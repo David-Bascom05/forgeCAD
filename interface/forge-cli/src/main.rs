@@ -45,7 +45,7 @@ fn usage() -> ExitCode {
            (the environment's timeline, or a turntable, to MP4 by ffmpeg or PNG frames; no window)\n       \
          forgecad build|check|query|measure|render|export FILE.fg [ARGS] [--json] [--labels SEL] [--px N] [--at FEAT] [-o OUT]\n       \
          forgecad edit FILE.fg 'OP'.. [--base VERSION]   (typed ops, as a part's fixes give them; export F.fg stl|3mf|obj|urdf|dxf [SHEET])\n       \
-         forgecad fea STUDY.fg [--inspect | --vtk RESULT.vtk]   (native prismatic Tet10 prototype)\n       \
+         forgecad fea STUDY.fg [--inspect | --vtk RESULT.vtk | --refine displacement|stress LEVELS]   (structural Tet10 study)\n       \
          forgecad cam FILE.fg [sheet] [--json] [-o OUT]   (a machining document: certified toolpaths, the program or setup sheet)\n       \
          forgecad bend FILE.fg [sheet|program] [--json] [-o OUT]   (a bending document: simulated; its setup sheet, or its press-brake program where the format is openly specified)\n       \
          forgecad diff A.fg B.fg [volume]   (what B changed from A: features, params, faces, volume)\n       \

@@ -17,6 +17,7 @@ struct Bore {
     center: Point2,
     r: f64,
     size: f64,
+    loaded: bool,
 }
 fn distance(p: Point2, a: Point2, b: Point2) -> f64 {
     let d = b - a;
@@ -57,6 +58,7 @@ pub(super) fn mesh(
     }
     let (profile, thickness, root) = base.ok_or("missing prismatic extrusion")?;
     let mut bores = vec![];
+    let mut side_selectors = selectors[..2].to_vec();
     let mut matched = BTreeSet::new();
     let refine = study.refine.as_ref().map(|_| &selectors[2]);
     let probe_selector = study
@@ -97,10 +99,15 @@ pub(super) fn mesh(
             probe_centre = Some(Point2::new(p.x, p.y + hole.diameter * 0.5 + probe.offset));
         }
         let local = refine.is_some_and(|s| wall.is_subset(s));
+        let loaded = study.pressure.is_some() && wall.is_subset(&selectors[1]);
+        if loaded {
+            side_selectors[1].retain(|name| !wall.contains(name));
+        }
         if local {
             matched.extend(wall);
         }
         bores.push(Bore {
+            loaded,
             center: Point2::new(p.x, p.y),
             r: 0.5 * hole.diameter,
             size: if local { study.local_h } else { study.h },
@@ -109,7 +116,7 @@ pub(super) fn mesh(
     if refine.is_some_and(|set| set != &matched) {
         return Err("local refinement must select complete cylindrical hole wall(s)".into());
     }
-    let mesh = sweep(profile, thickness, root, body, selectors, &bores, study.h)?;
+    let mesh = sweep(profile, thickness, root, body, &side_selectors, &bores, study)?;
     let samples = if let Some(probe) = &study.probe {
         let centre = probe_centre.ok_or("probe must select one complete plain through-hole wall")?;
         let half = probe.width / 2.;
@@ -159,8 +166,9 @@ fn sweep(
     body: &Body,
     selectors: &[BTreeSet<Name>],
     bores: &[Bore],
-    h: f64,
+    study: &Study,
 ) -> Result<Mesh, String> {
+    let h = study.h;
     let mut points = vec![];
     let mut loops = vec![];
     let mut sides = Vec::new();
@@ -203,6 +211,20 @@ fn sweep(
             .copied()
             .zip(corners.iter().copied().cycle().skip(1))
     };
+    let winding = edges()
+        .map(|(a, b)| (a - corners[0]).cross(b - corners[0]))
+        .sum::<f64>()
+        .signum();
+    let mut surfaces = sides
+        .iter()
+        .filter_map(|&(a, tag)| {
+            tag.map(|k| {
+                let b = (a + 1) % outer;
+                let d = points[b] - points[a];
+                (a, b, k, Vec2::new(d.y, -d.x) * winding)
+            })
+        })
+        .collect::<Vec<_>>();
     let mut arcs = BTreeMap::new();
     for (i, bore) in bores.iter().enumerate() {
         let pt = bore.center;
@@ -223,6 +245,12 @@ fn sweep(
             let angle = -(k as f64) * dmath::TAU / n as f64;
             points.push(pt + Vec2::new(dmath::cos(angle), dmath::sin(angle)) * bore.r);
             arcs.insert(edge(start + k, start + (k + 1) % n), *bore);
+        }
+        if bore.loaded {
+            for i in 0..n {
+                let (a, b) = (start + i, start + (i + 1) % n);
+                surfaces.push((a, b, 1, pt - points[a].lerp(points[b], 0.5)));
+            }
         }
         loops.push((start as u32..points.len() as u32).collect());
     }
@@ -331,15 +359,16 @@ fn sweep(
     }
     let mut fixed = BTreeSet::new();
     let mut loaded = vec![];
-    for (a, tag) in sides {
-        let Some(tag) = tag else {
-            continue;
-        };
-        let (a, b) = edge(a, (a + 1) % outer);
+    for (a, b, tag, outward) in surfaces {
+        let outward = profile.plane.vec_to_world(Vec3::new(outward.x, outward.y, 0.));
+        let (a, b) = edge(a, b);
         for k in 0..layers {
             let v = a + k * stride;
             let w = b + k * stride;
-            for [p, q, r] in [[v, w, w + stride], [v, v + stride, w + stride]] {
+            for [p, mut q, mut r] in [[v, w, w + stride], [v, v + stride, w + stride]] {
+                if study.pressure.is_some() && (xyz[q] - xyz[p]).cross(xyz[r] - xyz[p]).dot(outward) < 0. {
+                    std::mem::swap(&mut q, &mut r);
+                }
                 let face = [p, q, r, mids[&edge(p, q)], mids[&edge(q, r)], mids[&edge(r, p)]];
                 if tag == 0 {
                     fixed.extend(face);

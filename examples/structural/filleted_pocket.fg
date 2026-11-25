@@ -1,0 +1,18 @@
+# A blind cylindrical pocket with a circular fillet between its wall and floor.
+shared ri = 10
+shared blend = 2
+shared outer = 18
+shared floor_z = 4
+shared top_z = 12
+sketch prof(on: xz) {
+  back = line((0,0),(outer,0))
+  rim = line((outer,0),(outer,top_z))
+  top = line((outer,top_z),(ri,top_z))
+  wall = line((ri,top_z),(ri,floor_z+blend))
+  fillet_arc = arc(center: (ri-blend,floor_z+blend), from: (ri,floor_z+blend), to: (ri-blend,floor_z), cw: true)
+  base_floor = line((ri-blend,floor_z),(0,floor_z))
+  pole = line((0,floor_z),(0,0))
+  zax = line((0,0),(0,top_z), construction: true)
+}
+body = revolve(prof, axis: prof.zax)
+expect valid

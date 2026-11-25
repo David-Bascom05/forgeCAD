@@ -44,3 +44,5 @@ All rows use the same 10 mm bore, 1,000 N load and 1 mm probe cube. The displace
 The medium-to-fine change was 0.03% in displacement and 1.93% in probe stress. These differences describe mesh sensitivity. A certified stress error bound remains open. At the example settings, increasing the bore diameter to 11 mm moved the probe centre from Y = 25 to 25.5 mm and increased axial displacement to 0.839082 µm. Restoring the original part reproduced the original VTK byte-for-byte.
 
 On the pinned Rust 1.99.1 toolchain, the example's x86-64 Linux and wasm32-wasip1 CLI runs produced identical reports and VTK bytes. The analytical tension bar reproduced the axial field at every exported node and 50 MPa at every element centre. The transverse-loaded cantilever gave 0.00478921 mm versus 0.00476190 mm from slender-beam theory.
+
+The follow-on pressure studies include full-solid bore loading, revolved pockets, directional supports and automated mesh sensitivity. [Pressure studies and verification](pressure-and-refinement.md)
