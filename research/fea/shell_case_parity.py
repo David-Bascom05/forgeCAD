@@ -1,6 +1,7 @@
 """Compare native Linux and WASI static decks, inspection reports and binding errors."""
 from hashlib import sha256
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
@@ -10,18 +11,19 @@ NATIVE = [ROOT / "target/release/forgecad"]
 WASI = [ROOT / "tools/wasi-run.mjs", ROOT / "target/wasm32-wasip1/release/forgecad.wasm"]
 
 
-def check(work, label, study, case="transverse", expected_error=None):
+def check(work, label, study, case="transverse", expected_error=None, assembly=False):
     results = []
     for platform, command in (("native", NATIVE), ("wasi", WASI)):
         deck = work / f"{label}-{platform}.inp"
-        run = subprocess.run([*command, "fea", study, "--case-deck", case, deck], capture_output=True)
+        flag = "--assembly-case-deck" if assembly else "--case-deck"
+        run = subprocess.run([*command, "fea", study, flag, case, deck], capture_output=True)
         if expected_error:
             if run.returncode != 1 or expected_error not in run.stderr or deck.exists():
                 raise ValueError((label, platform, run.stderr))
             results.append((run.stderr.split(b"FEA:", 1)[1], b""))
         else:
             run.check_returncode()
-            inspect = subprocess.check_output([*command, "fea", study, "--inspect"])
+            inspect = run.stdout if assembly else subprocess.check_output([*command, "fea", study, "--inspect"])
             if inspect != run.stdout:
                 raise ValueError(f"{platform} case inspection differs from its export")
             readback = subprocess.check_output([*command, "fea", deck, "--check-deck"])
@@ -48,6 +50,19 @@ def main():
         check(work, "missing-cut", study, expected_error=b"did not resolve")
         study.write_text(channel)
         check(work, "missing-case", study, case="missing", expected_error=b"unknown static case")
+
+        coupled = work / "coupled"
+        shutil.copytree(EXAMPLES / "seam_plate", coupled)
+        manifest = coupled / "study.fg"
+        check(work, "joined-plate", manifest, "pull", assembly=True)
+        scene = coupled / "assembly.fg"
+        original = scene.read_text()
+        rotated = original.replace("128mm, 64mm, 0))", "128mm, 64mm, 0), x: (0,1,0), z: (0,0,1))")
+        rotated = rotated.replace("144mm, 74mm, 0))", "118mm, 80mm, 0), x: (0,1,0), z: (0,0,1))")
+        scene.write_text(rotated)
+        check(work, "rotated-join", manifest, "pull", assembly=True)
+        scene.write_text(original.replace("144mm, 74mm, 0", "144mm, 74mm, 0.01mm"))
+        check(work, "open-seam", manifest, "pull", b"noncoincident", assembly=True)
 
 
 if __name__ == "__main__":

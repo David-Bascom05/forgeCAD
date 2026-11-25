@@ -1,7 +1,7 @@
 //! Idealize a native sheet from its gauge, folded geometry and trimmed reference skins.
 mod bend;
-mod case;
-use super::{Fields, fields, scalar, string};
+pub(super) mod case;
+use super::{Fields, ccx, fields, scalar, string};
 use forge_geom::{Curve, CurveGeom, Surface};
 use forge_lang::{Options, anchors::Asked, build::role_faces, syntax};
 use forge_math::{Frame, Point2, Point3, dmath};
@@ -12,7 +12,6 @@ use forge_mesh::{
 use forge_topo::{Body, EdgeId, FaceId};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt::Write,
     fs,
     path::Path,
 };
@@ -329,13 +328,25 @@ pub(super) fn export(path: &Path, output: &Path, selected_case: Option<&str>) ->
     }
     let src = fs::read_to_string(path).map_err(|e| e.to_string())?;
     let prog = syntax::parse(&src).map_err(|e| format!("study syntax: {e:?}"))?;
-    prepare(path, fields(&prog)?, Some(output), selected_case, None).map(|s| s.report)
+    prepare(path, fields(&prog)?, Some(output), selected_case, None, false).map(|s| s.report)
+}
+
+/// Mesh in the native part frame, with zero-based indices. The first `loops` sets
+/// are individually ordered physical rims; later sets may group several complete rims.
+pub(super) struct ShellMesh {
+    pub(super) points: Vec<Point3>,
+    pub(super) triangles: Vec<[u32; 3]>,
+    pub(super) sets: Vec<(String, Vec<u32>)>,
+    pub(super) loops: usize,
+    /// Young's modulus in MPa, Poisson's ratio, thickness in mm.
+    pub(super) material: [f64; 3],
 }
 
 pub(super) struct ShellSummary {
     pub(super) nodes: usize,
     pub(super) elements: usize,
     pub(super) report: String,
+    mesh: Option<ShellMesh>,
 }
 
 pub(super) fn inspect_mesh(
@@ -343,7 +354,13 @@ pub(super) fn inspect_mesh(
     fields: Fields<'_>,
     expected: Option<&Body>,
 ) -> Result<ShellSummary, String> {
-    prepare(path, fields, None, None, expected)
+    prepare(path, fields, None, None, expected, false)
+}
+
+pub(super) fn build_mesh(path: &Path, fields: Fields<'_>, expected: &Body) -> Result<ShellMesh, String> {
+    prepare(path, fields, None, None, Some(expected), true)?
+        .mesh
+        .ok_or_else(|| "missing prepared shell mesh".into())
 }
 
 fn prepare(
@@ -352,6 +369,7 @@ fn prepare(
     output: Option<&Path>,
     selected_case: Option<&str>,
     expected: Option<&Body>,
+    collect_mesh: bool,
 ) -> Result<ShellSummary, String> {
     let mut take = |key: &str| {
         f.remove(key)
@@ -494,15 +512,9 @@ fn prepare(
             nodes: Vec::new(),
         });
     }
-    // A sizing selector may also carry a case assignment. Check the entire
-    // authored feature against physical contours before accepting that assignment.
-    let verify_selected = hole_feature.as_ref().is_some_and(|name| {
-        cases
-            .iter()
-            .flat_map(case::Case::targets)
-            .any(|target| target == name)
-    });
-    if let (true, Some(name), Some(sides)) = (verify_selected, &hole_feature, &selected_sides) {
+    // The named sizing rim is a public CAD assignment. Certify its complete
+    // face group in inspection, standalone decks and assembled meshes.
+    if let (Some(name), Some(sides)) = (&hole_feature, &selected_sides) {
         cut_sets.push(CutSet {
             name: name.clone(),
             sides: sides.clone(),
@@ -553,8 +565,8 @@ fn prepare(
             hole_feature.as_deref(),
             cut_sets,
         )?;
-        if verify_selected {
-            check_selected_group(&mut model.sets)?;
+        if hole_feature.is_some() {
+            check_selected_group(&mut model.sets, None)?;
         }
         let mut report = model.check(&sheet, thickness, size, area_limit, quality_limit)?;
         let cards = case::prepare(
@@ -579,6 +591,13 @@ fn prepare(
         return Ok(ShellSummary {
             nodes: model.points.len(),
             elements: model.triangles.len(),
+            mesh: collect_mesh.then_some(ShellMesh {
+                points: model.points,
+                triangles: model.triangles,
+                sets: model.sets,
+                loops: model.holes + 1,
+                material: [e, nu, thickness],
+            }),
             report,
         });
     }
@@ -607,10 +626,13 @@ fn prepare(
     for cut in &mut cut_sets {
         cut.collect(&body, face, &loops, 0)?;
     }
-    let extra_sets = cut_sets
+    let mut extra_sets = cut_sets
         .into_iter()
         .map(CutSet::finish)
         .collect::<Result<Vec<_>, _>>()?;
+    if let Some(i) = selected_loop {
+        check_selected_group(&mut extra_sets, Some(&loops[i]))?;
+    }
     let mut area = 0.;
     let mut min_quality = f64::INFINITY;
     let mut worst_element = 0;
@@ -641,14 +663,18 @@ fn prepare(
         ));
     }
     let mut case_report = String::new();
-    if output.is_some() || !cases.is_empty() || selected_case.is_some() {
+    let nodes = mesh.points.len();
+    let elements = mesh.triangles.len();
+    let loop_count = loops.len();
+    let mut prepared_mesh = None;
+    if collect_mesh || output.is_some() || !cases.is_empty() || selected_case.is_some() {
         let points = mesh
             .points
             .iter()
             .map(|p| frame.point_to_world(Point3::new(p.x, p.y, -thickness / 2.)))
             .collect::<Vec<_>>();
-        let mut sets = loops
-            .iter()
+        let sets = loops
+            .into_iter()
             .enumerate()
             .map(|(i, lp)| {
                 let name = if Some(i) == selected_loop {
@@ -658,19 +684,16 @@ fn prepare(
                 } else {
                     format!("LOOP_{i}")
                 };
-                (name, lp.clone())
+                (name, lp)
             })
             .chain(extra_sets)
             .collect::<Vec<_>>();
-        if verify_selected {
-            check_selected_group(&mut sets)?;
-        }
         let cards = case::prepare(
             &cases,
             selected_case,
             &points,
             &sets,
-            loops.len(),
+            loop_count,
             &mut case_report,
         )?;
         if let Some(path) = output {
@@ -684,59 +707,49 @@ fn prepare(
                 &cards,
             )?;
         }
+        if collect_mesh {
+            prepared_mesh = Some(ShellMesh {
+                points,
+                triangles: mesh.triangles,
+                sets,
+                loops: loop_count,
+                material: [e, nu, thickness],
+            });
+        }
     }
     let report = format!(
         "sheet {sheet}\ngauge {thickness} mm\nholes {}\nnodes {}\nS3 triangles {}\nCAD skin area {cad_area:.6} mm2\nmesh area {area:.6} mm2\nmaximum edge {max_edge:.6} mm\nmaximum arc chord deviation {max_sag:.8} mm\nminimum triangle quality {min_quality:.6} at element {worst_element}\n{case_report}",
-        loops.len() - 1,
-        mesh.points.len(),
-        mesh.triangles.len()
+        loop_count - 1,
+        nodes,
+        elements
     );
     Ok(ShellSummary {
-        nodes: mesh.points.len(),
-        elements: mesh.triangles.len(),
+        nodes,
+        elements,
+        mesh: prepared_mesh,
         report,
     })
 }
 
 // The last group independently resolves all contours owned by the sizing cut.
-fn check_selected_group(sets: &mut Vec<(String, Vec<u32>)>) -> Result<(), String> {
+fn check_selected_group(
+    sets: &mut Vec<(String, Vec<u32>)>,
+    planar_rim: Option<&[u32]>,
+) -> Result<(), String> {
     let (name, mut group) = sets.pop().ok_or("missing verified hole assignment")?;
-    let (_, single) = sets
-        .iter()
-        .find(|(n, _)| *n == name)
+    let single = planar_rim
+        .or_else(|| sets.iter().find(|(n, _)| *n == name).map(|(_, v)| v.as_slice()))
         .ok_or("missing selected hole")?;
-    let mut nodes = single.clone();
+    if single == group {
+        return Ok(());
+    }
+    let mut nodes = single.to_vec();
     nodes.sort_unstable();
     group.sort_unstable();
     if nodes != group {
         return Err(format!("{name} does not bind the complete authored hole group"));
     }
     Ok(())
-}
-
-// CalculiX reads only the first 20 characters of each real data field.
-fn write_real(out: &mut String, value: f64) -> Result<(), String> {
-    if !value.is_finite() {
-        return Err("nonfinite solver deck field".into());
-    }
-    let start = out.len();
-    write!(out, "{value}").unwrap();
-    if out.len() - start <= 20 {
-        return Ok(());
-    }
-    out.truncate(start);
-    write!(out, "{value:e}").unwrap();
-    if out.len() - start <= 20 {
-        return Ok(());
-    }
-    for precision in (12..=16).rev() {
-        out.truncate(start);
-        write!(out, "{value:.precision$e}").unwrap();
-        if out.len() - start <= 20 && out[start..].parse::<f64>().is_ok_and(|n| n.is_finite()) {
-            return Ok(());
-        }
-    }
-    Err("real value exceeds solver field precision or range".into())
 }
 
 fn write_deck(
@@ -756,37 +769,18 @@ fn write_deck(
     if !cards.is_empty() {
         deck.insert_str(0, "*HEADING\nForgeCAD shell static case (mm, N, MPa)\n");
     }
-    for (i, q) in points.iter().enumerate() {
-        write!(deck, "{}", i + 1).unwrap();
-        for value in [q.x, q.y, q.z] {
-            deck.push_str(", ");
-            write_real(&mut deck, value)?;
-        }
-        deck.push('\n');
+    for (i, &q) in points.iter().enumerate() {
+        ccx::node(&mut deck, i + 1, q)?;
     }
     deck.push_str("*ELEMENT, TYPE=S3, ELSET=SHEET\n");
-    for (i, tri) in triangles.iter().enumerate() {
-        let [a, b, c] = tri.map(|v| v + 1);
-        writeln!(deck, "{}, {a}, {b}, {c}", i + 1).unwrap();
+    for (i, &tri) in triangles.iter().enumerate() {
+        ccx::element(&mut deck, i + 1, tri);
     }
-    for (name, lp) in sets {
-        writeln!(deck, "*NSET, NSET={name}").unwrap();
-        for chunk in lp.chunks(16) {
-            let line = chunk
-                .iter()
-                .map(|v| (v + 1).to_string())
-                .collect::<Vec<_>>()
-                .join(", ");
-            writeln!(deck, "{line}").unwrap();
-        }
+    for (name, ids) in sets {
+        ccx::node_set(&mut deck, name, ids);
     }
-    deck.push_str("*MATERIAL, NAME=STOCK\n*ELASTIC\n");
-    write_real(&mut deck, e)?;
-    deck.push_str(", ");
-    write_real(&mut deck, nu)?;
-    deck.push_str("\n*SHELL SECTION, ELSET=SHEET, MATERIAL=STOCK\n");
-    write_real(&mut deck, thickness)?;
-    deck.push('\n');
+    ccx::elastic(&mut deck, "STOCK", e, nu)?;
+    ccx::section(&mut deck, "SHEET", "STOCK", thickness)?;
     deck.push_str(cards);
     fs::write(path, deck).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(())

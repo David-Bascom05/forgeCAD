@@ -1,8 +1,9 @@
-//! Read the standalone, single-material S3 static deck emitted by the sheet exporter.
+//! Read the standalone S3 static decks emitted by the sheet and conforming assembly exporters.
 //! All state comes from the deck. CalculiX itself does not assign physical units.
 use forge_math::{Point3, Vec3};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt::Write,
     fs::File,
     io::{BufRead, BufReader},
     path::Path,
@@ -141,25 +142,40 @@ fn root(parents: &mut [usize], mut i: usize) -> usize {
     i
 }
 
-// The exported domain is one orientable sheet with holes. The edge uses give
-// independent rim membership and the connected components of the triangles.
-fn boundaries(triangles: &[[u32; 3]], node_count: usize) -> Result<Boundaries, String> {
+fn join(parents: &mut [usize], a: usize, b: usize) {
+    let a = root(parents, a);
+    let b = root(parents, b);
+    parents[a.max(b)] = a.min(b);
+}
+
+fn next_corner(corner: usize) -> usize {
+    3 * (corner / 3) + (corner + 1) % 3
+}
+
+// Joining the two triangle fans at a single node without sharing an edge makes
+// a pinched surface. A connected triangle mesh can still have that fault.
+fn boundaries(triangles: &[[u32; 3]], node_count: usize, assembly: bool) -> Result<Boundaries, String> {
     if triangles.is_empty() {
         return Err("empty element set".into());
     }
-    let mut edges = Vec::with_capacity(triangles.len() * 3);
-    let mut used = BTreeSet::new();
-    for (index, &[a, b, c]) in triangles.iter().enumerate() {
-        used.extend([a, b, c]);
-        for (u, v) in [(a, b), (b, c), (c, a)] {
-            edges.push((u.min(v), u.max(v), u < v, index));
-        }
-    }
+    // All connectivity IDs already resolved against the node table during parsing.
+    // Check coverage in a compact array before allocating the full edge-use table.
+    let mut used: Vec<u32> = triangles.iter().flatten().copied().collect();
+    used.sort_unstable();
+    used.dedup();
     if used.len() != node_count {
         return Err("mesh contains unused nodes".into());
     }
+    drop(used);
+    let mut edges = Vec::with_capacity(triangles.len() * 3);
+    for (index, &[a, b, c]) in triangles.iter().enumerate() {
+        for (j, (u, v)) in [(a, b), (b, c), (c, a)].into_iter().enumerate() {
+            edges.push((u.min(v), u.max(v), u < v, index * 3 + j));
+        }
+    }
     edges.sort_unstable();
     let mut parent: Vec<usize> = (0..triangles.len()).collect();
+    let mut fans = assembly.then(|| (0..3 * triangles.len()).collect::<Vec<usize>>());
     let mut next = BTreeMap::new();
     let mut edge_count = 0;
     for uses in edges.chunk_by(|a, b| a.0 == b.0 && a.1 == b.1) {
@@ -173,15 +189,35 @@ fn boundaries(triangles: &[[u32; 3]], node_count: usize) -> Result<Boundaries, S
                 }
             }
             [_, other] if forward != other.2 => {
-                let a = root(&mut parent, i);
-                let b = root(&mut parent, other.3);
-                parent[a.max(b)] = a.min(b);
+                let j = other.3;
+                join(&mut parent, i / 3, j / 3);
+                if let Some(fans) = &mut fans {
+                    join(fans, i, next_corner(j));
+                    join(fans, next_corner(i), j);
+                }
             }
             _ => return Err(format!("nonmanifold or incoherently oriented S3 edge {lo},{hi}")),
         }
     }
     if (0..parent.len()).any(|i| root(&mut parent, i) != 0) {
         return Err("disconnected sheet".into());
+    }
+    // Incidence unions always join corners at the same node. Each independent fan
+    // has exactly one root, so having more roots than used nodes proves a pinch.
+    if let Some(fans) = fans {
+        let roots = fans
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &p)| (p == i).then_some(i));
+        if roots.clone().count() != node_count {
+            let mut seen = BTreeSet::new();
+            for i in roots {
+                let node = triangles[i / 3][i % 3];
+                if !seen.insert(node) {
+                    return Err(format!("disconnected S3 fan at node {node}"));
+                }
+            }
+        }
     }
     let mut sizes = vec![];
     let mut cycle = BTreeMap::new();
@@ -198,7 +234,9 @@ fn boundaries(triangles: &[[u32; 3]], node_count: usize) -> Result<Boundaries, S
         }
         sizes.push(count);
     }
-    if sizes.is_empty() || node_count as i64 - edge_count + triangles.len() as i64 != 2 - sizes.len() as i64 {
+    if sizes.is_empty()
+        || (!assembly && node_count as i64 - edge_count + triangles.len() as i64 != 2 - sizes.len() as i64)
+    {
         return Err("sheet topology disagrees with its boundary cycles".into());
     }
     Ok(Boundaries { cycle, sizes })
@@ -207,12 +245,12 @@ fn boundaries(triangles: &[[u32; 3]], node_count: usize) -> Result<Boundaries, S
 struct Mesh {
     nodes: BTreeMap<u32, Point3>,
     elements: usize,
-    elset: String,
+    regions: BTreeMap<String, usize>,
     sets: BTreeMap<String, BTreeSet<u32>>,
     rims: usize,
 }
 
-fn mesh<R: BufRead>(input: &mut Input<R>) -> Result<Mesh, String> {
+fn mesh<R: BufRead>(input: &mut Input<R>, assembly: bool) -> Result<Mesh, String> {
     input.card("*NODE", [])?;
     let mut nodes = BTreeMap::new();
     while input.data() {
@@ -226,35 +264,48 @@ fn mesh<R: BufRead>(input: &mut Input<R>) -> Result<Mesh, String> {
         }
         input.advance()?;
     }
-    let [kind, elset] = input.card("*ELEMENT", ["TYPE", "ELSET"])?;
-    if kind != "S3" {
-        return Err(format!("unsupported element type {kind}"));
-    }
     let mut elems = BTreeSet::new();
     let mut triangles = vec![];
-    while input.data() {
-        let [n, a, b, c] = fields(&input.line)?;
-        let n = id(n)?;
-        if !elems.insert(n) {
-            return Err(format!("duplicate element {n}"));
+    let mut regions = BTreeMap::new();
+    loop {
+        let start = triangles.len();
+        let [kind, elset] = input.card("*ELEMENT", ["TYPE", "ELSET"])?;
+        if kind != "S3" {
+            return Err(format!("unsupported element type {kind}"));
         }
-        let tri = [id(a)?, id(b)?, id(c)?];
-        let point = |v: u32| {
-            nodes
-                .get(&v)
-                .copied()
-                .ok_or_else(|| format!("element {n} references missing node {v}"))
-        };
-        let [a, b, c] = tri;
-        let p = point(a)?;
-        let normal = (point(b)? - p).cross(point(c)? - p);
-        if normal == Vec3::ZERO || !normal.is_finite() {
-            return Err(format!("degenerate S3 element {n}"));
+        while input.data() {
+            let [n, a, b, c] = fields(&input.line)?;
+            let n = id(n)?;
+            if !elems.insert(n) {
+                return Err(format!("duplicate element {n}"));
+            }
+            let tri = [id(a)?, id(b)?, id(c)?];
+            let point = |v: u32| {
+                nodes
+                    .get(&v)
+                    .copied()
+                    .ok_or_else(|| format!("element {n} references missing node {v}"))
+            };
+            let [a, b, c] = tri;
+            let p = point(a)?;
+            let normal = (point(b)? - p).cross(point(c)? - p);
+            if normal == Vec3::ZERO || !normal.is_finite() {
+                return Err(format!("degenerate S3 element {n}"));
+            }
+            triangles.push(tri);
+            input.advance()?;
         }
-        triangles.push(tri);
-        input.advance()?;
+        if triangles.len() == start {
+            return Err("empty element set".into());
+        }
+        if regions.insert(elset.clone(), triangles.len() - start).is_some() {
+            return Err(format!("duplicate element set {elset}"));
+        }
+        if !assembly || !input.at("*ELEMENT") {
+            break;
+        }
     }
-    let boundary = boundaries(&triangles, nodes.len())?;
+    let boundary = boundaries(&triangles, nodes.len(), assembly)?;
     let mut sets = BTreeMap::new();
     let mut covered = BTreeSet::new();
     while input.at("*NSET") {
@@ -284,13 +335,13 @@ fn mesh<R: BufRead>(input: &mut Input<R>) -> Result<Mesh, String> {
             return Err(format!("duplicate node set {name}"));
         }
     }
-    if !sets.contains_key("OUTER") || covered.len() != boundary.cycle.len() {
+    if (!assembly && !sets.contains_key("OUTER")) || covered.len() != boundary.cycle.len() {
         return Err("node sets omit shell rims".into());
     }
     Ok(Mesh {
         nodes,
         elements: triangles.len(),
-        elset,
+        regions,
         sets,
         rims: boundary.sizes.len(),
     })
@@ -326,36 +377,87 @@ impl Wrench {
     }
 }
 
+fn sections<R: BufRead>(
+    input: &mut Input<R>,
+    regions: &BTreeMap<String, usize>,
+    assembly: bool,
+) -> Result<String, String> {
+    let mut materials = BTreeMap::new();
+    loop {
+        let [material] = input.card("*MATERIAL", ["NAME"])?;
+        input.card("*ELASTIC", [])?;
+        let [e, nu] = fields(&input.line)?;
+        let (e, nu) = (real(e)?, real(nu)?);
+        if !(e > 0. && nu > -1. && nu < 0.5) {
+            return Err("invalid isotropic elastic material".into());
+        }
+        if materials.insert(material.clone(), (e, nu)).is_some() {
+            return Err(format!("duplicate material {material}"));
+        }
+        input.advance()?;
+        if !assembly || !input.at("*MATERIAL") {
+            break;
+        }
+    }
+    let mut sections = BTreeMap::new();
+    let mut used = BTreeSet::new();
+    loop {
+        let [region, stock] = input.card("*SHELL SECTION", ["ELSET", "MATERIAL"])?;
+        if !regions.contains_key(&region) || !materials.contains_key(&stock) {
+            return Err("shell section references unknown element set or material".into());
+        }
+        let thickness = real(input.line.trim())?;
+        if thickness <= 0. {
+            return Err("nonpositive shell thickness".into());
+        }
+        used.insert(stock.clone());
+        if sections.insert(region.clone(), (stock, thickness)).is_some() {
+            return Err(format!("duplicate shell section for {region}"));
+        }
+        input.advance()?;
+        if !assembly || !input.at("*SHELL SECTION") {
+            break;
+        }
+    }
+    if let Some(region) = regions.keys().find(|k| !sections.contains_key(*k)) {
+        return Err(format!("missing shell section for {region}"));
+    }
+    if let Some(material) = materials.keys().find(|k| !used.contains(*k)) {
+        return Err(format!("unused material {material}"));
+    }
+    let mut report = String::new();
+    for (name, (e, nu)) in &materials {
+        writeln!(report, "material {name} E {e} MPa, Poisson {nu}").unwrap();
+    }
+    for (region, (mat, thickness)) in &sections {
+        if assembly {
+            writeln!(
+                report,
+                "region {region} S3 triangles {} material {mat} shell thickness {thickness} mm",
+                regions[region]
+            )
+            .unwrap();
+        } else {
+            writeln!(report, "shell thickness {thickness} mm").unwrap();
+        }
+    }
+    Ok(report)
+}
+
 fn read<R: BufRead>(input: &mut Input<R>) -> Result<String, String> {
     input.advance()?;
     input.card("*HEADING", [])?;
-    if !input
-        .line
-        .trim()
-        .eq_ignore_ascii_case("ForgeCAD shell static case (mm, N, MPa)")
-    {
-        return Err("expected ForgeCAD shell static case heading declaring mm, N, MPa".into());
+    let heading = input.line.trim();
+    let assembly = heading.eq_ignore_ascii_case("ForgeCAD conforming shell assembly (mm, N, MPa)");
+    if !assembly && !heading.eq_ignore_ascii_case("ForgeCAD shell static case (mm, N, MPa)") {
+        return Err(
+            "expected ForgeCAD shell static case or conforming shell assembly heading declaring mm, N, MPa"
+                .into(),
+        );
     }
     input.advance()?;
-    let model = mesh(input)?;
-    let [material] = input.card("*MATERIAL", ["NAME"])?;
-    input.card("*ELASTIC", [])?;
-    let [e, nu] = fields(&input.line)?;
-    let e = real(e)?;
-    let nu = real(nu)?;
-    if !(e > 0. && nu > -1. && nu < 0.5) {
-        return Err("invalid isotropic elastic material".into());
-    }
-    input.advance()?;
-    let [region, stock] = input.card("*SHELL SECTION", ["ELSET", "MATERIAL"])?;
-    if region != model.elset || stock != material {
-        return Err("shell section references unknown element set or material".into());
-    }
-    let thickness = real(input.line.trim())?;
-    if thickness <= 0. {
-        return Err("nonpositive shell thickness".into());
-    }
-    input.advance()?;
+    let model = mesh(input, assembly)?;
+    let sections = sections(input, &model.regions, assembly)?;
     input.card("*BOUNDARY", [])?;
     let mut fixed_sets = BTreeSet::new();
     let mut fixed = BTreeSet::new();
@@ -459,8 +561,13 @@ fn read<R: BufRead>(input: &mut Input<R>) -> Result<String, String> {
         wrench.add(model.nodes[&id], Vec3::new(x, y, z));
     }
     let [fx, fy, fz, mx, my, mz] = wrench.values()?;
+    let kind = if assembly {
+        "conforming shell assembly"
+    } else {
+        "static case"
+    };
     Ok(format!(
-        "CalculiX S3 static case (mm, N, MPa)\nnodes {}\nS3 triangles {}\nphysical rims {}\nnode sets {}\nmaterial {material} E {e} MPa, Poisson {nu}\nshell thickness {thickness} mm\nrestrained nodes {}\nloaded nodes {}\nresultant N ({fx:.12e}, {fy:.12e}, {fz:.12e})\nmoment about origin N mm ({mx:.12e}, {my:.12e}, {mz:.12e})\n",
+        "CalculiX S3 {kind} (mm, N, MPa)\nnodes {}\nS3 triangles {}\nphysical rims {}\nnode sets {}\n{sections}restrained nodes {}\nloaded nodes {}\nresultant N ({fx:.12e}, {fy:.12e}, {fz:.12e})\nmoment about origin N mm ({mx:.12e}, {my:.12e}, {mz:.12e})\n",
         model.nodes.len(),
         model.elements,
         model.rims,

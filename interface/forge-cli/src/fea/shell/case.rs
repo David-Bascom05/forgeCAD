@@ -7,7 +7,7 @@ use std::{
     fmt::Write,
 };
 
-pub(super) struct Case {
+pub(in crate::fea) struct Case {
     name: String,
     fixed: Vec<String>,
     forces: Vec<(String, Vec3)>,
@@ -26,7 +26,7 @@ fn map<'a>(v: &'a ExprKind, label: &str) -> Result<Fields<'a>, String> {
     Ok(fields)
 }
 
-pub(super) fn parse(value: Option<&ExprKind>) -> Result<Vec<Case>, String> {
+pub(in crate::fea) fn parse(value: Option<&ExprKind>) -> Result<Vec<Case>, String> {
     let Some(value) = value else { return Ok(vec![]) };
     let mut cases = Vec::new();
     for (name, declaration) in map(value, "static_cases")? {
@@ -132,6 +132,20 @@ pub(super) fn prepare(
     loop_count: usize,
     report: &mut String,
 ) -> Result<String, String> {
+    prepare_with_sets(cases, selected, points, sets, loop_count, report, |target| {
+        Ok(set_name(target))
+    })
+}
+
+pub(in crate::fea) fn prepare_with_sets(
+    cases: &[Case],
+    selected: Option<&str>,
+    points: &[Point3],
+    sets: &[(String, Vec<u32>)],
+    loop_count: usize,
+    report: &mut String,
+    resolve: impl Fn(&str) -> Result<String, String>,
+) -> Result<String, String> {
     if let Some(name) = selected
         && !cases.iter().any(|c| c.name == name)
     {
@@ -160,7 +174,7 @@ pub(super) fn prepare(
             cards.push_str("*BOUNDARY\n");
         }
         for target in &case.fixed {
-            let set = set_name(target);
+            let set = resolve(target)?;
             let ids = groups
                 .get(set.as_str())
                 .ok_or_else(|| format!("missing support {target}"))?;
@@ -190,7 +204,7 @@ pub(super) fn prepare(
         writeln!(report, "static case {}", case.name).unwrap();
         for (target, sum) in rim_forces {
             let total = sum.value();
-            let set = set_name(target);
+            let set = resolve(target)?;
             let ids = groups
                 .get(set.as_str())
                 .ok_or_else(|| format!("missing load target {target}"))?;
@@ -239,7 +253,7 @@ pub(super) fn prepare(
                     continue;
                 }
                 field.clear();
-                super::write_real(&mut field, *value)?;
+                super::ccx::write_real(&mut field, *value)?;
                 *value = field.parse().map_err(|_| "invalid serialized rim force")?;
                 if emit {
                     if !started_loads {
@@ -282,7 +296,7 @@ pub(super) fn prepare(
                 writeln!(cards, "*NODE PRINT, NSET={set}\nU").unwrap();
             }
             for target in &case.fixed {
-                writeln!(cards, "*NODE PRINT, NSET={},TOTALS=ONLY\nRF", set_name(target)).unwrap();
+                writeln!(cards, "*NODE PRINT, NSET={},TOTALS=ONLY\nRF", resolve(target)?).unwrap();
             }
             cards.push_str("*END STEP\n");
         }

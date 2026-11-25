@@ -201,3 +201,129 @@ fn deck_reader_reports_known_wrench_and_diagnoses_altered_solver_semantics() {
         );
     }
 }
+
+#[test]
+fn assembly_reader_preserves_region_sections_shared_materials_and_wrench() {
+    let p = Project::new("readback-regions");
+    let sections = "*MATERIAL, NAME=M1\n*ELASTIC\n210000,0.3\n*MATERIAL, NAME=M2\n*ELASTIC\n74000,0.34\n*SHELL SECTION, ELSET=P1, MATERIAL=M1\n2\n*SHELL SECTION, ELSET=P2, MATERIAL=M2\n1.2\n";
+    let (model, _) = RING.split_once("*MATERIAL").unwrap();
+    let (_, case) = RING.split_once("*BOUNDARY").unwrap();
+    let assembly = format!(
+        "{}{}*BOUNDARY{}",
+        model
+            .replace("ForgeCAD shell static case", "ForgeCAD conforming shell assembly")
+            .replace("ELSET=Plate", "ELSET=P1")
+            .replace("5,3,4,8", "*ELEMENT, TYPE=S3, ELSET=P2\n5,3,4,8")
+            .replace("NSET=Outer", "NSET=L0"),
+        sections,
+        case.replace("OUTER", "L0")
+    );
+    let read = |deck: &str| {
+        p.write("assembly.inp", deck);
+        check(&p, "assembly.inp")
+    };
+    let report = read(&assembly).unwrap();
+    assert!(report.contains("region P1 S3 triangles 4 material M1 shell thickness 2 mm"));
+    assert!(report.contains("region P2 S3 triangles 4 material M2 shell thickness 1.2 mm"));
+    assert_eq!(vector(&report, "resultant N "), [3., 4., -5.]);
+    assert_eq!(vector(&report, "moment about origin N mm "), [1., 8., 7.]);
+    let shared = assembly
+        .replace("*MATERIAL, NAME=M2\n*ELASTIC\n74000,0.34\n", "")
+        .replace("ELSET=P2, MATERIAL=M2", "ELSET=P2, MATERIAL=M1");
+    assert!(
+        read(&shared)
+            .unwrap()
+            .contains("region P2 S3 triangles 4 material M1")
+    );
+    for (from, to, reason) in [
+        ("5,3,4,8", "1,3,4,8", "duplicate element"),
+        ("TYPE=S3, ELSET=P2", "TYPE=S3, ELSET=p1", "duplicate element set"),
+        ("NAME=M2", "NAME=m1", "duplicate material"),
+        (
+            "ELSET=P2, MATERIAL=M2",
+            "ELSET=P1, MATERIAL=M2",
+            "duplicate shell section",
+        ),
+        (
+            "*SHELL SECTION, ELSET=P2, MATERIAL=M2\n1.2\n",
+            "",
+            "missing shell section for P2",
+        ),
+        (
+            "ELSET=P2, MATERIAL=M2",
+            "ELSET=P3, MATERIAL=M2",
+            "unknown element set or material",
+        ),
+        (
+            "ELSET=P2, MATERIAL=M2",
+            "ELSET=P2, MATERIAL=M3",
+            "unknown element set or material",
+        ),
+        (
+            "ELSET=P2, MATERIAL=M2",
+            "ELSET=P2, MATERIAL=M1",
+            "unused material M2",
+        ),
+        ("*NSET, NSET=L0\n1,2,3,4\n", "", "node sets omit shell rims"),
+    ] {
+        let error = read(&assembly.replacen(from, to, 1)).unwrap_err();
+        assert!(error.contains(reason), "{from} -> {to}: {error}");
+    }
+}
+
+// A polygonal torus with two triangular openings supports either one connected
+// fan per interior vertex or a deliberate pinched vertex joining two disjoint fans.
+fn open_torus(pinched: bool) -> String {
+    use std::fmt::Write;
+    let directions = [(2, 0), (1, 2), (-1, 2), (-2, 0), (-1, -2), (1, -2)];
+    let profile = [(8, 0), (7, 2), (5, 2), (4, 0), (5, -2), (7, -2)];
+    let id = |i: usize, j: usize| 1 + 6 * (i % 6) + j % 6;
+    let mut deck = String::from("*HEADING\nForgeCAD conforming shell assembly (mm, N, MPa)\n*NODE\n");
+    for (i, (x, y)) in directions.iter().enumerate() {
+        for (j, (r, z)) in profile.iter().enumerate() {
+            if pinched && (i, j) == (3, 0) {
+                continue;
+            }
+            writeln!(deck, "{},{},{},{z}", id(i, j), r * x, r * y).unwrap();
+        }
+    }
+    let mut rims = Vec::new();
+    let mut element = 0;
+    for i in 0..6 {
+        if i % 3 == 0 {
+            writeln!(deck, "*ELEMENT, TYPE=S3, ELSET=P{}", 1 + i / 3).unwrap();
+        }
+        for j in 0..6 {
+            let (a, b, c, d) = (id(i, j), id(i + 1, j), id(i + 1, j + 1), id(i, j + 1));
+            for triangle in [[a, b, c], [a, c, d]] {
+                if [(0, 0), (3, 3)].contains(&(i, j)) && triangle[1] == b {
+                    rims.push(triangle);
+                    continue;
+                }
+                element += 1;
+                let [v, w, x] = triangle.map(|n| if pinched && n == id(3, 0) { id(0, 3) } else { n });
+                writeln!(deck, "{element},{v},{w},{x}").unwrap();
+            }
+        }
+    }
+    for (i, [a, b, c]) in rims.iter().enumerate() {
+        writeln!(deck, "*NSET,NSET=L{i}\n{a},{b},{c}").unwrap();
+    }
+    writeln!(deck,"*MATERIAL,NAME=M1\n*ELASTIC\n70000,0.3\n*SHELL SECTION,ELSET=P1,MATERIAL=M1\n1\n*SHELL SECTION,ELSET=P2,MATERIAL=M1\n1\n*BOUNDARY\nL0,1,3\n*STEP\n*STATIC\n*CLOAD\n{},1,7\n*NODE PRINT,NSET=L1\nU\n*NODE PRINT,NSET=L0,TOTALS=ONLY\nRF\n*END STEP",rims[1][0]).unwrap();
+    deck
+}
+
+#[test]
+fn assembly_reader_accepts_handles_and_refuses_disconnected_vertex_fans() {
+    let p = Project::new("readback-genus");
+    p.write("torus.inp", &open_torus(false));
+    let report = check(&p, "torus.inp").unwrap();
+    assert!(report.contains("S3 triangles 70\nphysical rims 2"));
+    assert_eq!(vector(&report, "resultant N "), [7., 0., 0.]);
+    p.write("torus.inp", &open_torus(true));
+    assert!(
+        check(&p, "torus.inp")
+            .unwrap_err()
+            .contains("disconnected S3 fan at node")
+    );
+}

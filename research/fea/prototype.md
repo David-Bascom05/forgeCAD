@@ -97,7 +97,7 @@ All three translations at each selected support node are fixed. Rotations are fr
 
 Inspection resolves every declared case and reports the applied force and its moment about the model origin in N mm. Standalone export writes only the selected case's step. CalculiX prints loaded displacements and summed reactions for each support group. `--shell-deck` continues to write the model include. If a revision removes a target, covers only part of a hole, or puts a load on a restrained node, validation fails before the output file is opened.
 
-The flat plate regression moves one of two unequal holes cut by the same feature. It reconstructs both rims from free S3 edges and checks each force component and the integrated moment after each revision. An opposing-load regression checks that combining +10²⁰, +1 and −10²⁰ N on the same rim still exports the single-newton deck. The external solver fixture reads the emitted cards independently, checks reactions and displacement under mesh refinement, then repeats the coarse mesh at −1.23456789012345 × 10⁻⁹ N to check field formatting and linear scaling. Verify Linux/WASI deck bytes, reports and refusal behavior with `python3 research/fea/shell_case_parity.py` after building both release targets. These cases cover rim loads on individual supported native sheets. Pressure, prescribed motion, assembly load paths and general solver interchange remain open.
+The flat plate regression moves one of two unequal holes cut by the same feature. It reconstructs both rims from free S3 edges and checks each force component and the integrated moment after each revision. An opposing-load regression checks that combining +10²⁰, +1 and −10²⁰ N on the same rim still exports the single-newton deck. The external solver fixture reads the emitted cards independently, checks reactions and displacement under mesh refinement, then repeats the coarse mesh at −1.23456789012345 × 10⁻⁹ N to check field formatting and linear scaling. Verify Linux/WASI deck bytes, reports and refusal behavior with `python3 research/fea/shell_case_parity.py` after building both release targets. These cases cover rim loads on individual supported native sheets. Pressure and prescribed motion on shells and general solver interchange remain open. The coupled example below extends rim loading to joined sheets.
 
 ## Keep a cut open through a fold
 
@@ -210,7 +210,7 @@ forgecad fea examples/structural/rack_hinge_shell_study.fg --case-deck transvers
 forgecad fea hinge.inp --check-deck
 ```
 
-The reader checks the declared mm/N/MPa standalone deck using the bytes on disk. It reconstructs connected, consistently oriented S3 elements and physical rims, checks complete boundary sets and material/section assignments, and resolves load, restraint and output references. It reports the resultant and moment from the serialized coordinates and nodal forces. Unsupported cards and options, duplicate identifiers, oversized records and ambiguous numeric-leading solver set names produce errors. This reader covers one isotropic material, one sheet section and one linear static step in the exported dialect. A deck alone cannot establish its CAD provenance.
+The reader checks the declared mm/N/MPa standalone deck using the bytes on disk. It reconstructs connected, consistently oriented S3 elements and physical rims, checks complete boundary sets and material/section assignments, and resolves load, restraint and output references. It reports the resultant and moment from the serialized coordinates and nodal forces. Unsupported cards and options, duplicate identifiers, oversized records and ambiguous numeric-leading solver set names produce errors. A single-sheet case has one isotropic material, one section and one linear static step. The coupled dialect below supports several regions, materials and gauges. A deck alone cannot establish its CAD provenance.
 
 On the 0.25 mm slotted-channel fixture the reader checked 73,301 nodes and 144,221 S3 triangles, with 503 restrained nodes and 338 loaded nodes. The 7,686,579-byte deck had a resultant of −100 N in Z and a moment of (−900, 3748.003227413, 0) N mm about the origin. Five fresh Linux x86-64 release processes on an AMD EPYC 9V74 had a median readback time of 0.217 s and maximum peak RSS of 23.5 MiB. The WASI readback of the same file printed a byte-identical report.
 
@@ -236,4 +236,45 @@ The scale fixture places 25,000 flat plates and 25,000 folded channels in nested
 
 A second run used 500 distinct sheet sources with 100 placements each. The additional plate designs vary gauge and width. Baseline preparation took 1.122 s at 144.5 MiB peak RSS, with 16,917,200 instanced triangles. Revising one plate gave 16,930,400 instanced triangles in 0.825 s at 144.4 MiB. The fixture checks the actual mesh cardinality of every definition against its own standalone run. Times are independent fresh-process measurements, including reevaluation and remeshing of every assigned definition.
 
-Each process meshes the assigned definitions locally and computes instanced triangle counts from physical placement quantities. The full occurrence lists and world frames matched between native Linux and WASI for both revisions. Persistent reuse between processes, per-instance mesh overrides, assembly deck export and connection realization still need acceptance fixtures.
+Each process meshes the assigned definitions locally and computes instanced triangle counts from physical placement quantities. The full occurrence lists and world frames matched between native Linux and WASI for both revisions. Persistent reuse between processes and per-instance mesh overrides remain open. The coupled export below covers conforming shell rims.
+
+## Solve through a conforming assembly seam
+
+```sh
+forgecad fea examples/structural/seam_plate/study.fg --assembly-case-deck pull joined.inp
+forgecad fea joined.inp --check-deck
+ccx -i joined
+python3 research/fea/assembly_seam_verify.py --ccx ccx
+python3 research/fea/assembly_seam_scale.py --runs 5 --compare-wasi
+python3 research/fea/assembly_seam_scale.py 64 --runs 5 --ccx ccx
+```
+
+The fixture places a flat insert in the rectangular opening of a translated frame. The assembly manifest below binds the frame's entire opening to the insert's outer boundary. All 100 N acts on the insert's bore. Only the frame's outer boundary has fixed translations.
+
+```fg
+structural
+assembly = "assembly.fg"
+shell_studies = {ring: "ring_study.fg", insert: "insert_study.fg"}
+seams = [("frame:opening", "plug:@outer")]
+static_cases = {pull: {fixed_translations: ["frame:@outer"], rim_forces: [{on: "plug:bore", total_n: (100, 0, 0)}]}}
+```
+
+Use the solved occurrence path before the colon and a named complete cut or `@outer` after it. The recipe exposes its cut through `boundary_features` or `hole_feature`. Each seam joins two complete, conforming physical rims. Each node must have one coincident partner, and adjacent nodes must describe the same edges in opposite directions. The matching bound is 16 machine epsilons times the coordinate scale, with a ceiling of one hundredth of the kernel linear tolerance. Pairs that exceed the roundoff certification limit, unmatched rim subdivisions, ambiguous nodes, repeated rims and coplanar fold-backs produce diagnostics. Complete CAD-face validation also applies to the selected sizing hole in standalone inspection and shell deck export.
+
+The writer shares node IDs only at declared joins, places all coordinates in the solved world frame and preserves a separate element region, isotropic material assignment and gauge for each occurrence. Loads stay in global XYZ coordinates. The writer checks serialized element edges and oriented area vectors against the original mesh under rigid placement. The reader checks connected oriented S3 elements, manifold node neighborhoods, open rim coverage and the serialized resultant and moment. Rejected exports preserve the last successful deck.
+
+At 0.5 mm mesh size, CalculiX 2.20 gave a load-weighted bore displacement of 0.000135424418 mm for the joined sheets and 0.000135423169 mm for an independently meshed continuous plate. The finest solutions differ by 0.00092%. The preceding refinement changed them by 0.307% and 0.295%, respectively. The largest force imbalance across the four pairs of solves was 5.91 × 10⁻¹³ N. At 2 mm sizing, reducing the insert modulus from 210 to 70 GPa increased the bore displacement from 0.000133840004 to 0.000295865721 mm. The verifier checks each triangle's material from its centroid against the known insert footprint.
+
+The connected scale fixture adds translated inserts to individually named cutouts in one frame. Each row covers a full model export. Timings are medians of five native Linux x86-64 release processes on an AMD EPYC 9V74. Peak RSS covers the export process. Linux and WASI exports and readback reports matched for each size.
+
+| Placed sheets | Shared seams | Solver nodes | S3 elements | Export | Peak RSS |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 17 | 16 | 10,519 | 19,560 | 0.047 s | 21.6 MiB |
+| 33 | 32 | 20,027 | 37,264 | 0.095 s | 30.9 MiB |
+| 65 | 64 | 39,097 | 72,780 | 0.223 s | 60.4 MiB |
+
+In the 65-sheet solve, support reactions balanced a 100 N load on the last insert to 1.25 × 10⁻¹³ N. The verification script traces shared edges for every insert, moves the bore on its part definition, and offsets a single inserted sheet to verify that a broken join is diagnosed. The explicit export currently has a pre-join budget of 600,000 nodes and 1,000,000 elements. The 50,000-occurrence assignment test above uses compact definition counts and does not cross this solver export path.
+
+This connection represents a continuous, rigidly bonded shell interface. Nonmatching meshes, partial edge attachments, sliding, separation, weld flexibility/failure, shell-to-solid coupling and whole-assembly collision checks remain open. A reference comparison with ANSA is still outstanding.
+
+On the existing 144,221-element single-sheet readback, the full node-use check now sorts and deduplicates a compact array of referenced IDs after validating every element reference. Thirty interleaved fresh processes per implementation on one pinned CPU took a median 124.8 ms at commit `fe29b8e14` and 110.8 ms with this change. Reports matched byte for byte.

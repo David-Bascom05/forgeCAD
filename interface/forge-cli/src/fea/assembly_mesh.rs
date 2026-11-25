@@ -9,7 +9,20 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(super) struct PlacedSheet {
+    pub(super) name: String,
+    pub(super) definition: usize,
+    pub(super) pose: Frame,
+}
+
+#[derive(Default)]
+pub(super) struct Scene {
+    pub(super) definitions: Vec<shell::ShellMesh>,
+    pub(super) occurrences: Vec<PlacedSheet>,
+}
+
 struct Recipe {
+    definition: usize,
     label: String,
     path: PathBuf,
     program: Vec<Stmt>,
@@ -30,13 +43,21 @@ fn parent(path: &Path) -> &Path {
     path.parent().unwrap_or(Path::new("."))
 }
 
-fn read_manifest(path: &Path) -> Result<(PathBuf, BTreeMap<PathBuf, Recipe>), String> {
-    let manifest = program(path)?;
-    let mut f = fields(&manifest)?;
+fn read_manifest(
+    path: &Path,
+    manifest: &[Stmt],
+    coupled: bool,
+) -> Result<(PathBuf, BTreeMap<PathBuf, Recipe>), String> {
+    let mut f = fields(manifest)?;
     let document = string(f.remove("assembly").ok_or("missing assembly")?)?;
     let Some(ExprKind::Map(entries)) = f.remove("shell_studies") else {
         return Err("shell_studies requires a map of names to shell study files".into());
     };
+    if coupled {
+        // The coupled case reader validates the entities attached to these meshes.
+        f.remove("seams");
+        f.remove("static_cases");
+    }
     if let Some(key) = f.keys().next() {
         return Err(format!("unknown assembly mesh manifest field {key}"));
     }
@@ -57,6 +78,7 @@ fn read_manifest(path: &Path) -> Result<(PathBuf, BTreeMap<PathBuf, Recipe>), St
         }
         let source = canonical(&parent(&path).join(string(f.get("part").ok_or("missing study part")?)?))?;
         let recipe = Recipe {
+            definition: 0,
             label: label.clone(),
             path,
             program: prog,
@@ -69,6 +91,9 @@ fn read_manifest(path: &Path) -> Result<(PathBuf, BTreeMap<PathBuf, Recipe>), St
                 source.display()
             ));
         }
+    }
+    for (index, recipe) in recipes.values_mut().enumerate() {
+        recipe.definition = index;
     }
     Ok((canonical(&parent(path).join(document))?, recipes))
 }
@@ -96,7 +121,23 @@ fn pose_text(out: &mut String, frame: Frame) {
 }
 
 pub(super) fn run(path: &Path, list: bool) -> Result<String, String> {
-    let (assembly_path, mut recipes) = read_manifest(path)?;
+    prepare(path, &program(path)?, list, None)
+}
+
+pub(super) fn scene(path: &Path, manifest: &[Stmt]) -> Result<Scene, String> {
+    let mut scene = Scene::default();
+    prepare(path, manifest, false, Some(&mut scene))?;
+    scene.occurrences.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    Ok(scene)
+}
+
+fn prepare(
+    path: &Path,
+    manifest: &[Stmt],
+    list: bool,
+    mut scene: Option<&mut Scene>,
+) -> Result<String, String> {
+    let (assembly_path, mut recipes) = read_manifest(path, manifest, scene.is_some())?;
     let root = parent(&assembly_path);
     let run = assembly::evaluate_for_connections(&assembly_path, true)?;
     if !run.ok() {
@@ -144,12 +185,24 @@ pub(super) fn run(path: &Path, list: bool) -> Result<String, String> {
                     let slot = asm.occ_part[i].ok_or_else(|| {
                         format!("assigned occurrence {name} of {doc} has no exact placed body")
                     })?;
+                    if let Some(scene) = scene.as_mut() {
+                        scene.occurrences.push(PlacedSheet {
+                            name: name.clone(),
+                            definition: recipe.definition,
+                            pose: *pose,
+                        });
+                    }
                     recipe.slots.insert(slot);
                     recipe.count += 1;
                     assigned += 1;
                     (Some(recipe.label.as_str()), None)
                 }
                 None => {
+                    if scene.is_some() {
+                        return Err(format!(
+                            "unassigned physical occurrence {name} of {doc} in coupled shell deck"
+                        ));
+                    }
                     unassigned += 1;
                     (
                         None,
@@ -241,6 +294,15 @@ pub(super) fn run(path: &Path, list: bool) -> Result<String, String> {
                 ));
             }
         }
+        if let Some(scene) = scene.as_mut() {
+            let mesh = shell::build_mesh(&recipe.path, fields(&recipe.program)?, expected)
+                .map_err(|e| format!("shell study {}: {e}", recipe.label))?;
+            nodes = instanced(nodes, recipe.count, mesh.points.len())?;
+            elements = instanced(elements, recipe.count, mesh.triangles.len())?;
+            super::assembly_seam::check_budget(nodes, elements)?;
+            scene.definitions.push(mesh);
+            continue;
+        }
         let mesh = shell::inspect_mesh(&recipe.path, fields(&recipe.program)?, Some(expected))
             .map_err(|e| format!("shell study {}: {e}", recipe.label))?;
         let display = source.strip_prefix(root).unwrap_or(source);
@@ -256,6 +318,9 @@ pub(super) fn run(path: &Path, list: bool) -> Result<String, String> {
         .unwrap();
         nodes = instanced(nodes, recipe.count, mesh.nodes)?;
         elements = instanced(elements, recipe.count, mesh.elements)?;
+    }
+    if scene.is_some() {
+        return Ok(String::new());
     }
     for ((state, doc, body), count) in excluded {
         writeln!(report, "{state} source {doc} body {body} occurrences {count}").unwrap();
