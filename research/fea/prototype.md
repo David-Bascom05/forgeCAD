@@ -62,3 +62,23 @@ Each study names the assembly, occurrence, placed body, candidate face roles and
 The report includes face names, bore diameters and areas, joint kinds and assembly-space axes for both mating endpoints. It resolves names on the finished physical body so both halves of a circular cut contribute. On the 1.88 mm hinge, each installed 6.6 mm screw bore has 38.980882 mm² of wall area and the 8.2 mm pin bore has 48.430792 mm². The preview shows the isolated folded bracket in part coordinates, with blue support faces and an orange load face. Comparison rebuilds both studies relative to their own files and compares the reported bindings at six decimal places. Keep the original assembly and parts alongside the baseline study. The 0.01 mm radial tolerance in the examples is a study input. The angular check uses the kernel's parallel-axis tolerance.
 
 This inspection establishes coaxiality on analytic bore faces. Axial engagement, fastener stiffness, contact, and the folded-shell solve remain separate engineering checks.
+
+### Assembly size and the scope of inspection
+
+The release inspector at `9056e47ca` was exercised on Linux with four CPUs available, using the lower rack hinge study. Synthetic mounted screw pairs add two occurrences and one joint per pair. Additional screw definitions use different shank lengths. Each measurement launches a fresh process. The test compares its report byte-for-byte against the unmodified rack, moves the pin bore 2 mm and checks for the measured failure. It also points the load carrier at the last added bolt and checks that its endpoint resolves and fails alignment.
+
+| Arrangement | Added occurrences | Screw definitions | Added joints | Valid inspections timed | Median elapsed (s) | Peak RSS (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Flat | 1,000 | 1 | 500 | 3 | 0.394 | 141.0 |
+| Flat | 1,000 | 500 | 500 | 3 | 2.508 | 272.6 |
+| Flat | 10,000 | 1 | 5,000 | 3 | 0.921 | 192.9 |
+| Flat | 10,000 | 500 | 5,000 | 3 | 4.215 | 325.8 |
+| Flat | 50,000 | 500 | 25,000 | 0 | Evaluator reached its 20,000-feature budget | — |
+| 500 subassemblies | 50,000 | 500 | 25,000 | 1 | 3.359 | 353.6 |
+
+```sh
+python3 research/fea/assembly_scale.py 1000:1 1000:500 10000:1 10000:500
+python3 research/fea/assembly_scale.py --nested 50000:500
+```
+
+These cases inspect one hinge within the assembly. They leave assembly-wide connection validation, meshing throughput, interactive editing, and incremental revision latency unmeasured. The flat failure can be reproduced by running the last command without `--nested`.
