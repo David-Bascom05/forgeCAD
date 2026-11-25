@@ -477,8 +477,21 @@ fn compare(path: &Path, baseline: &Path) -> Result<String, String> {
     new.compare(&old)
 }
 
+fn mesh_signature(path: &Path) -> Result<String, String> {
+    let source = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let program = forge_lang::syntax::parse(&source).map_err(|e| format!("study syntax: {e:?}"))?;
+    let fields = fields(&program)?;
+    let signature = if fields.contains_key("assembly") {
+        forge_fea_lang::AssemblyCache::default().update(path, &source)?.signature()
+    } else {
+        forge_fea_lang::preview(path, &source)?.signature()
+    };
+    Ok(format!("{signature}\n"))
+}
+
 pub fn command(args: &[String]) -> ExitCode {
     let result = match args {
+        [p, flag] if flag == "--mesh-signature" => mesh_signature(Path::new(p)),
         [p,flag,case,out] if flag == "--assembly-case-deck" => assembly_deck::export(Path::new(p),case,Path::new(out)),
         [p, flag] if flag == "--assembly-mesh" => assembly_mesh::run(Path::new(p), false),
         [p, flag, list] if flag == "--assembly-mesh" && list == "--list" => assembly_mesh::run(Path::new(p), true),
@@ -494,7 +507,7 @@ pub fn command(args: &[String]) -> ExitCode {
         [p, flag, baseline] if flag == "--compare" => compare(Path::new(p), Path::new(baseline)),
         [p, flag, out] if flag == "--vtk" => run(Path::new(p), false, Some(Path::new(out)),None),
         [p,flag,q,levels] if flag=="--refine"=>levels.parse().map_err(|_|"invalid level count".to_string()).and_then(|n|run(Path::new(p),false,None,Some((q,n)))),
-        _ => Err("usage: forgecad fea CASE.inp --check-deck\n       forgecad fea MANIFEST.fg --assembly-mesh [--list] | --assembly-case-deck NAME CASE.inp\n       forgecad fea ASSEMBLY_OR_MANIFEST.fg --connections [--list | --compare BASELINE.fg]\n       forgecad fea STUDY.fg [--inspect | --compare BASELINE.fg | --preview VIEW.png | --vtk RESULT.vtk | --shell-deck MODEL.inp | --case-deck NAME CASE.inp | --refine displacement|stress LEVELS]".into()),
+        _ => Err("usage: forgecad fea CASE.inp --check-deck\n       forgecad fea MANIFEST.fg --assembly-mesh [--list] | --mesh-signature | --assembly-case-deck NAME CASE.inp\n       forgecad fea ASSEMBLY_OR_MANIFEST.fg --connections [--list | --compare BASELINE.fg]\n       forgecad fea STUDY.fg [--inspect | --mesh-signature | --compare BASELINE.fg | --preview VIEW.png | --vtk RESULT.vtk | --shell-deck MODEL.inp | --case-deck NAME CASE.inp | --refine displacement|stress LEVELS]".into()),
     };
     match result {
         Ok(s) => {

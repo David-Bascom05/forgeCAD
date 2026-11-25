@@ -66,6 +66,7 @@ enum Ask {
     Apply(forge_lang::error::Op),
     /// The next frame's pixels, for the page (`app_pixels`).
     Pixels(js_sys::Function),
+    MeshSignature(js_sys::Function),
     /// An environment by name (`?env=`), entered once the document has built.
     Env(String),
     /// The Bend Simulation at a step and an instant in it.
@@ -604,6 +605,10 @@ impl Host {
                     }
                 }
                 Ask::Pixels(f) => self.pixels(f),
+                Ask::MeshSignature(f) => {
+                    let value = self.gui.fea_mesh_signature().map_or(JsValue::NULL, JsValue::from);
+                    let _ = f.call1(&JsValue::NULL, &value);
+                }
                 Ask::StoreFailed(path, why) => self.gui.store_failed(&path, &why),
                 Ask::StudyStored(ticket, why) => self.gui.store_study_result(ticket, why.as_deref()),
                 Ask::Say(text) => self.gui.shell.status = text,
@@ -1528,6 +1533,12 @@ pub fn app_say(text: String) {
 #[wasm_bindgen]
 pub fn app_pixels(then: js_sys::Function) {
     ask(Ask::Pixels(then));
+}
+
+/// The currently published mesh in the active structural tab, or null while preparing.
+#[wasm_bindgen]
+pub fn app_mesh_signature(then: js_sys::Function) {
+    ask(Ask::MeshSignature(then));
 }
 
 /// A Machine Builder command (`Gui::machine_command`: open, template KIND NAME, jog J V, check,

@@ -2566,33 +2566,61 @@ pub(crate) fn locate(
         }
         return crate::pins::locate(&p);
     }
-    let key = (dir.clone(), fence.clone(), file.to_string());
-    let hit = LOCATED.with(|m| m.borrow().as_ref().and_then(|m| m.get(&key).cloned()));
-    let found = hit.unwrap_or_else(|| {
-        let found = locate_now(dir, fence, file);
-        LOCATED.with(|m| {
-            if let Some(m) = m.borrow_mut().as_mut() {
-                m.insert(key, found.clone());
+    LOCATED.with(|m| {
+        let mut cache = m.borrow_mut();
+        let mut once;
+        let resolution = if let Some(cache) = cache.as_mut() {
+            let key = (dir.clone(), fence.clone(), file.to_string());
+            cache
+                .entry(key)
+                .or_insert_with(|| LocatedFile::new(dir, fence, file))
+        } else {
+            once = LocatedFile::new(dir, fence, file);
+            &mut once
+        };
+        if crate::deps::watching()
+            && !file.starts_with(crate::stdparts::KEY)
+            && let Some(dir) = dir
+        {
+            // A fresh nested watch must receive this dependency even when a
+            // previous watch (or unwatched lookup) already resolved the file.
+            if let Some(observed) = &resolution.observed {
+                crate::deps::replay(observed);
+            } else {
+                let watch = crate::deps::watch();
+                crate::deps::assembly_lookup(&dir.join(file), fence.as_deref(), resolution.target.as_deref());
+                resolution.observed = Some(watch.done());
             }
-        });
-        found
-    });
-    // read only once the fence, kind and size let it through; else only whether it is there
-    if !file.starts_with(crate::stdparts::KEY) {
-        match (&found, dir) {
-            (Some(p), _) => crate::deps::file(p),
-            (None, Some(d)) => crate::deps::looked(&d.join(file)),
-            (None, None) => {}
         }
-    }
-    found
+        resolution.target.clone()
+    })
 }
 
 type LocateKey = (Option<std::path::PathBuf>, Option<std::path::PathBuf>, String);
 
+struct LocatedFile {
+    target: Option<std::path::PathBuf>,
+    observed: Option<crate::deps::Deps>,
+}
+
+impl LocatedFile {
+    fn new(dir: &Option<std::path::PathBuf>, fence: &Option<std::path::PathBuf>, file: &str) -> Self {
+        let target = if file.starts_with(crate::stdparts::KEY) {
+            crate::stdparts::text_of(file).map(|_| std::path::PathBuf::from(file))
+        } else {
+            dir.as_ref()
+                .and_then(|d| locate_file(&d.join(file), fence.as_deref()))
+        };
+        Self {
+            target,
+            observed: None,
+        }
+    }
+}
+
 thread_local! {
     /// Files located during one assembly's finish (its `at` runs too): each path resolved once.
-    static LOCATED: std::cell::RefCell<Option<HashMap<LocateKey, Option<std::path::PathBuf>>>> =
+    static LOCATED: std::cell::RefCell<Option<HashMap<LocateKey, LocatedFile>>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -2620,26 +2648,58 @@ impl Drop for LocateScope {
     }
 }
 
-fn locate_now(
-    dir: &Option<std::path::PathBuf>,
-    fence: &Option<std::path::PathBuf>,
-    file: &str,
-) -> Option<std::path::PathBuf> {
-    // a standard part's key stands for its generated text, wherever the document is
-    if file.starts_with(crate::stdparts::KEY) {
-        return crate::stdparts::text_of(file).map(|_| std::path::PathBuf::from(file));
+#[cfg(test)]
+mod locate_tests {
+    use super::*;
+
+    #[test]
+    fn repeated_lookups_replay_one_observation_into_each_watch_and_expire_with_the_solve() {
+        let dir = forge_dirs::temp_dir().join(format!("forge-locate-scope-{}", forge_dirs::process_id()));
+        forge_dirs::fs::create_dir_all(&dir).unwrap();
+        let dir = forge_dirs::fs::canonicalize(dir).unwrap();
+        let part = dir.join("part.fg");
+        let root = Some(dir.clone());
+        forge_dirs::fs::write(&part, "old").unwrap();
+        {
+            let _scope = LocateScope::enter();
+            // Resolving before the first watch must not lose the dependency.
+            assert_eq!(locate(&root, &root, "part.fg").as_ref(), Some(&part));
+            let outer = crate::deps::watch();
+            let first = crate::deps::watch();
+            locate(&root, &root, "part.fg");
+            let original = first.done();
+            assert!(original.current() && !original.is_empty());
+            forge_dirs::fs::write(&part, "new").unwrap();
+            let inner = crate::deps::watch();
+            for _ in 0..50_000 {
+                locate(&root, &root, "part.fg");
+            }
+            assert_eq!(inner.done(), original);
+            assert!(!original.current());
+            // If a loader actually reads newer bytes, replay must preserve that read.
+            crate::deps::read(&part, Some(b"new"));
+            locate(&root, &root, "part.fg");
+            assert!(outer.done().current());
+        }
+        let _scope = LocateScope::enter();
+        let new = crate::deps::watch();
+        locate(&root, &root, "part.fg");
+        assert!(new.done().current());
+        let _ = forge_dirs::fs::remove_dir_all(dir);
     }
-    let p = forge_dirs::fs::canonicalize(dir.as_ref()?.join(file)).ok()?;
-    if p.extension().is_none_or(|x| x != "fg") {
+}
+
+/// Resolve only an admissible assembly input; this check never opens the file.
+pub(crate) fn locate_file(
+    path: &std::path::Path,
+    fence: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
+    let p = forge_dirs::fs::canonicalize(path).ok()?;
+    if fence.is_some_and(|f| !p.starts_with(f)) || p.extension().is_none_or(|x| x != "fg") {
         return None;
     }
     let meta = forge_dirs::fs::metadata(&p).ok()?;
     if !meta.is_file() || meta.len() > LIMIT {
-        return None;
-    }
-    if let Some(f) = fence
-        && !p.starts_with(f)
-    {
         return None;
     }
     Some(p)

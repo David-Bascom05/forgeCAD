@@ -2,7 +2,6 @@
 use super::{Fields, scalar, string};
 use forge_geom::Surface;
 use forge_lang::{
-    Options,
     asm::{AsmOut, LinkFamily},
     syntax::ExprKind,
 };
@@ -256,17 +255,11 @@ fn axis_text(frame: Frame) -> String {
 
 pub(super) fn evaluate_for_connections(path: &Path, geometry: bool) -> Result<forge_lang::Run, String> {
     let src = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let opts = Options {
-        dir: path.parent().map(Path::to_owned),
-        render: geometry,
-        comp_anchors: geometry,
-        meshes: false,
-        overlap: false,
-        expects: false,
-        checks: false,
-        ..Default::default()
-    };
-    Ok(forge_lang::run(&src, opts, Default::default()).0)
+    Ok(forge_fea_lang::assembly::evaluate(
+        &src,
+        path.parent().map(Path::to_owned),
+        geometry,
+    ))
 }
 
 pub(super) fn inspect(path: &Path, fields: Fields<'_>) -> Result<Inspection, String> {

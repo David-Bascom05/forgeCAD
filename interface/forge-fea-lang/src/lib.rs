@@ -1,7 +1,10 @@
 //! First-party shell preprocessing shared by native command-line and interactive study tools.
+pub mod assembly;
 pub mod ccx;
 mod edit;
+mod signature;
 pub mod shell;
+pub use assembly::{AssemblyCache, AssemblyDefinition, AssemblyPreview, PlacedSheet};
 pub use edit::set_hole_size;
 use forge_lang::syntax::{self, ExprKind, StmtKind, Unit};
 use forge_math::Vec3;

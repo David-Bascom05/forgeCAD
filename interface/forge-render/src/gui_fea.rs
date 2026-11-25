@@ -1,11 +1,12 @@
 //! Structural study text and its revision-bound preview, owned by the document tab.
-use super::{Gui, LastBuilt, Waker, gui_fea_view, name_of};
-use forge_fea_lang::Preview;
+use super::{Gui, LastBuilt, Waker, gui_fea_assembly_view, gui_fea_view, name_of};
+use forge_fea_lang::{AssemblyCache, AssemblyPreview, Preview};
 use forge_lang::deps::{self, Deps};
 #[cfg(not(target_arch = "wasm32"))]
 use std::io::Write as _;
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     sync::atomic::{AtomicU32, Ordering},
     sync::mpsc::{self, Receiver, TryRecvError},
 };
@@ -31,10 +32,35 @@ pub(super) fn is_structural(source: &str) -> bool {
         == Some("structural")
 }
 
+fn assembly_mode(source: &str) -> Option<bool> {
+    use forge_lang::syntax::{self, StmtKind};
+    let program = syntax::parse(source).ok()?;
+    Some(
+        program
+            .iter()
+            .any(|stmt| matches!(&stmt.kind, StmtKind::Assign { name, .. } if name == "assembly")),
+    )
+}
+
+fn preparing(assembly: bool) -> &'static str {
+    if assembly {
+        "Preparing assembly shell meshes"
+    } else {
+        "Preparing shell mesh"
+    }
+}
+
+enum Prepared {
+    Shell(Box<Preview>),
+    Assembly(AssemblyPreview),
+    Retry,
+}
+
 struct Completed {
     revision: u64,
-    result: Result<Preview, String>,
+    result: Result<Prepared, String>,
     dependencies: Deps,
+    cache: Option<AssemblyCache>,
 }
 
 #[derive(Default)]
@@ -64,12 +90,15 @@ pub(crate) struct Session {
     pub(super) path: String,
     pub(super) source: String,
     pub(super) preview: Option<Preview>,
+    pub(super) assembly_preview: Option<AssemblyPreview>,
+    pub(super) assembly_issues: Vec<String>,
     pub(super) status: String,
     pub(super) error: Option<String>,
     pub(super) pending: bool,
     pub(super) revision: u64,
     pub(super) inspector: gui_fea_view::Inspector,
-    pub(super) dependencies: Deps,
+    pub(super) assembly_inspector: gui_fea_assembly_view::Inspector,
+    pub(super) dependencies: Arc<Deps>,
     announced: String,
     saved: String,
     saved_target: Option<PathBuf>,
@@ -77,20 +106,26 @@ pub(crate) struct Session {
     undo: Vec<String>,
     redo: Vec<String>,
     job: Option<(u64, Receiver<Completed>)>,
+    assembly: bool,
+    assembly_cache: Option<AssemblyCache>,
 }
 
 impl Session {
     fn new(path: &str, text: &str) -> Self {
         let (undo, redo) = forge_lang::undo::history(Path::new(path), text).unwrap_or_default();
+        let assembly = assembly_mode(text).unwrap_or_default();
         Self {
             path: path.into(),
             source: text.into(),
             preview: None,
-            status: "Preparing shell mesh".into(),
+            assembly_preview: None,
+            assembly_issues: Vec::new(),
+            status: preparing(assembly).into(),
             error: None,
             pending: true,
             revision: 1,
             inspector: Default::default(),
+            assembly_inspector: Default::default(),
             dependencies: Default::default(),
             announced: String::new(),
             saved: text.into(),
@@ -99,7 +134,13 @@ impl Session {
             undo,
             redo,
             job: None,
+            assembly,
+            assembly_cache: None,
         }
+    }
+
+    pub(super) fn is_assembly(&self) -> bool {
+        self.assembly
     }
 
     pub(super) fn can_undo(&self) -> bool {
@@ -133,25 +174,42 @@ impl Session {
     }
 
     pub(super) fn resident(&self) -> bool {
-        self.preview.is_some() || self.job.is_some()
+        self.preview.is_some()
+            || self.assembly_preview.is_some()
+            || self.assembly_cache.is_some()
+            || self.job.is_some()
     }
 
     pub(super) fn evict(&mut self) {
         self.job = None;
         self.inspector = Default::default();
-        self.rebuild();
+        self.assembly_inspector = Default::default();
+        self.assembly_cache = None;
+        if self.error.is_none() {
+            self.rebuild();
+        }
     }
 
     pub(super) fn rebuild(&mut self) {
         self.preview = None;
+        self.assembly_preview = None;
+        self.assembly_issues.clear();
+        if let Some(mode) = assembly_mode(&self.source) {
+            if self.assembly && !mode {
+                self.assembly_cache = None;
+            }
+            self.assembly = mode;
+        }
         self.error = None;
         self.pending = true;
         self.revision += 1;
-        self.status = "Preparing shell mesh".into();
+        self.status = preparing(self.assembly).into();
     }
 
     fn failed(&mut self, why: String) {
         self.preview = None;
+        self.assembly_preview = None;
+        self.assembly_issues.clear();
         self.pending = false;
         self.status.clone_from(&why);
         self.error = Some(why);
@@ -161,7 +219,7 @@ impl Session {
         let Some(text) = text else {
             self.revision += 1;
             self.failed(format!("{} could not be read", self.path));
-            self.dependencies.0.clear();
+            self.dependencies = Arc::default();
             return;
         };
         if text == self.saved && target == self.saved_target && self.error.is_none() {
@@ -250,7 +308,7 @@ impl Session {
         if self.path != path {
             self.path = path.into();
             self.saved_target = forge_dirs::fs::canonicalize(path).ok();
-            self.dependencies = Deps::default();
+            self.dependencies = Arc::default();
             self.rebuild();
         }
         if ticket != 0 {
@@ -317,13 +375,22 @@ impl Session {
             match job.try_recv() {
                 Ok(done) => {
                     self.job = None;
+                    // A superseded assembly still returns its reusable definition
+                    // cache. The next update revalidates every candidate against
+                    // the latest authored inputs; its earlier scene is discarded.
+                    if self.assembly {
+                        self.assembly_cache = done.cache;
+                    }
                     if self.pending && self.revision == done.revision {
-                        self.dependencies = done.dependencies;
                         // Includes files first discovered by this job, before the tab could watch
                         // them. A pending result may never publish against different CAD bytes.
-                        if self.dependencies.current() && self.clean_study_current() {
+                        if !matches!(&done.result, Ok(Prepared::Retry))
+                            && done.dependencies.current()
+                            && self.clean_study_current()
+                        {
+                            self.dependencies = Arc::new(done.dependencies);
                             match done.result {
-                                Ok(preview) => {
+                                Ok(Prepared::Shell(preview)) => {
                                     self.status = preview.quality_issue.clone().unwrap_or_else(|| {
                                         format!(
                                             "Shell mesh ready · {} elements",
@@ -331,8 +398,37 @@ impl Session {
                                         )
                                     });
                                     self.pending = false;
-                                    self.preview = Some(preview);
+                                    self.preview = Some(*preview);
                                 }
+                                Ok(Prepared::Assembly(preview)) => {
+                                    self.assembly_issues = preview
+                                        .definitions
+                                        .iter()
+                                        .filter_map(|definition| {
+                                            let reason = definition.preview.quality_issue.as_ref()?;
+                                            Some(format!(
+                                                "{} · {} · Open the shell study to inspect the worst element and adjust mesh controls.",
+                                                definition.label, reason
+                                            ))
+                                        })
+                                        .collect();
+                                    self.status = format!(
+                                        "Assigned shell geometry · {} assigned · {} unassigned · {} reference · {} suppressed",
+                                        preview.occurrences.len(),
+                                        preview.unassigned,
+                                        preview.reference,
+                                        preview.suppressed,
+                                    );
+                                    self.pending = false;
+                                    if !self.assembly_issues.is_empty() {
+                                        self.status.push_str(&format!(
+                                            " · {} definitions below the quality threshold",
+                                            self.assembly_issues.len()
+                                        ));
+                                    }
+                                    self.assembly_preview = Some(preview);
+                                }
+                                Ok(Prepared::Retry) => unreachable!("retry handled before publication"),
                                 Err(why) => self.failed(why),
                             }
                             self.revision += 1;
@@ -361,14 +457,26 @@ impl Session {
         let source = self.source.clone();
         let revision = self.revision;
         let wake = wake.clone();
+        let mut cache = self
+            .assembly
+            .then(|| self.assembly_cache.take().unwrap_or_default());
         crate::plat::spawn("forge-fea-preview", move || {
             let watch = deps::watch();
-            let result = forge_fea_lang::preview(&path, &source);
+            let result = if let Some(cache) = cache.as_mut() {
+                cache
+                    .update_current(&path, &source)
+                    .map(|preview| preview.map_or(Prepared::Retry, Prepared::Assembly))
+            } else {
+                forge_fea_lang::preview(&path, &source)
+                    .map(Box::new)
+                    .map(Prepared::Shell)
+            };
             let dependencies = watch.done();
             let _ = tx.send(Completed {
                 revision,
                 result,
                 dependencies,
+                cache,
             });
             wake();
         });
@@ -377,10 +485,11 @@ impl Session {
 
 impl Gui {
     pub(super) fn open_fea(&mut self, path: &str, text: &str) -> bool {
-        self.fea = Some(Session::new(path, text));
+        let session = Session::new(path, text);
+        self.shell.status.clone_from(&session.status);
+        self.fea = Some(session);
         self.shell.fea_open = true;
         self.shell.name = name_of(path);
-        self.shell.status = "Preparing shell mesh".into();
         (self.waker)();
         true
     }
@@ -406,9 +515,16 @@ impl Gui {
             self.last_built = Some(LastBuilt {
                 seq: session.revision,
                 checked: !session.pending,
-                ok: session.preview.is_some() && quality.is_none(),
+                ok: (session.preview.is_some() && quality.is_none())
+                    || (session.assembly_preview.is_some() && session.assembly_issues.is_empty()),
                 measure: None,
-                issues: session.error.iter().chain(quality).cloned().collect(),
+                issues: session
+                    .error
+                    .iter()
+                    .chain(quality)
+                    .chain(&session.assembly_issues)
+                    .cloned()
+                    .collect(),
             });
         }
     }
@@ -426,6 +542,9 @@ impl Gui {
             Action::Save => {
                 let path = session.path.clone();
                 self.fea_save_to(&path);
+            }
+            Action::OpenDocument(path) => {
+                self.open_document(&path, true);
             }
         }
         self.fea_sync();
@@ -452,9 +571,21 @@ impl Gui {
     /// Read-only inspector state for the browser's normal UI test surface.
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn fea_state(&self) -> forge_agent::json::Json {
-        self.fea
-            .as_ref()
-            .map_or(forge_agent::json::Json::Null, gui_fea_view::ui_state)
+        match self.fea.as_ref() {
+            Some(session) if session.is_assembly() => gui_fea_assembly_view::ui_state(session),
+            Some(session) => gui_fea_view::ui_state(session),
+            None => forge_agent::json::Json::Null,
+        }
+    }
+
+    /// Fingerprint of the FE geometry published in the current editor tab.
+    pub fn fea_mesh_signature(&self) -> Option<String> {
+        let session = self.fea.as_ref().filter(|s| !s.pending && s.error.is_none())?;
+        if session.is_assembly() {
+            session.assembly_preview.as_ref().map(AssemblyPreview::signature)
+        } else {
+            session.preview.as_ref().map(Preview::signature)
+        }
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -565,6 +696,55 @@ mod tests {
         assert_eq!(session.source, draft);
     }
 
+    #[test]
+    fn mixed_assembly_generation_retries_even_with_current_dependencies() {
+        let mut session = Session::new("study.fg", "structural; assembly = \"assembly.fg\"");
+        session.edit("structural; assembly = \"new-assembly.fg\"".into());
+        let revision = session.revision;
+        let snapshot = session.dependencies.clone();
+        let (send, receive) = mpsc::channel();
+        assert!(send
+            .send(Completed {
+                revision,
+                result: Ok(Prepared::Retry),
+                dependencies: Deps::default(),
+                cache: Some(AssemblyCache::default()),
+            })
+            .is_ok());
+        session.job = Some((revision, receive));
+        let waker: Waker = Arc::new(|| {});
+        session.poll(&waker);
+        assert!(session.pending && session.job.is_some());
+        assert!(session.error.is_none() && session.assembly_preview.is_none());
+        assert!(Arc::ptr_eq(&snapshot, &session.dependencies));
+    }
+
+    #[test]
+    fn obsolete_assembly_work_can_return_its_cache_but_cannot_replace_the_current_error() {
+        let mut session = Session::new("study.fg", "structural; assembly = \"assembly.fg\"");
+        assert!(session.is_assembly());
+        let revision = session.revision;
+        let (send, receive) = mpsc::channel();
+        assert!(
+            send.send(Completed {
+                revision,
+                result: Err("obsolete job".into()),
+                dependencies: Deps::default(),
+                cache: Some(AssemblyCache::default()),
+            })
+            .is_ok()
+        );
+        session.job = Some((revision, receive));
+        session.file_changed(None, None);
+        let waker: Waker = std::sync::Arc::new(|| {});
+        session.poll(&waker);
+        assert_eq!(session.error.as_deref(), Some("study.fg could not be read"));
+        assert!(session.assembly_preview.is_none() && !session.pending);
+        assert!(session.assembly_cache.is_some() && session.resident());
+        session.evict();
+        assert!(!session.resident() && !session.pending);
+    }
+
     #[cfg(unix)]
     #[test]
     fn study_alias_uses_its_own_directory_and_save_refuses_retargeting() {
@@ -588,7 +768,10 @@ mod tests {
         session.poll(&waker);
         let (_, rx) = session.job.take().unwrap();
         let result = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
-        assert_eq!(result.result.unwrap().part, authors.join("part.fg"));
+        let Prepared::Shell(preview) = result.result.unwrap() else {
+            panic!("wrong preparation mode");
+        };
+        assert_eq!(preview.part, authors.join("part.fg"));
         session.edit(source.replace("size_mm = 2", "size_mm = 1"));
         forge_dirs::fs::remove_file(&input).unwrap();
         std::os::unix::fs::symlink(&new, &input).unwrap();

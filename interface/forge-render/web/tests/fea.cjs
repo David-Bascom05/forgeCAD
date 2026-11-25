@@ -148,6 +148,8 @@ function editPart(dir, operation) {
       return fs.readFileSync(deck);
     };
     assert.deepEqual(exportCase(dir), exportCase(oracle));
+    const expectedSignature = execFileSync(t.bins.forgecad, ["fea", study, "--mesh-signature"], { encoding: "utf8" }).trim();
+    assert.equal(await p.evaluate(() => window.forgecad.meshSignature()), expectedSignature);
     t.check(p);
     await p.close();
 

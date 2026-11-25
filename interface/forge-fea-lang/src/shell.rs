@@ -436,10 +436,17 @@ pub fn source_part(path: &Path, source: &str) -> Result<PathBuf, String> {
 /// Prepare the supplied (possibly unsaved) study, using the study path for relative CAD paths.
 pub fn preview(path: &Path, source: &str) -> Result<Preview, String> {
     let program = syntax::parse(source).map_err(|e| format!("study syntax: {e:?}"))?;
-    let fields = fields(&program)?;
+    preview_bound(path, fields(&program)?, None)
+}
+
+pub(crate) fn preview_bound(
+    path: &Path,
+    fields: Fields<'_>,
+    expected: Option<&Body>,
+) -> Result<Preview, String> {
     let mut data = InspectionData::default();
     let watch = forge_lang::deps::watch();
-    let result = prepare(path, fields, None, None, None, true, Some(&mut data));
+    let result = prepare(path, fields, None, None, expected, true, Some(&mut data));
     // Finish even on a refusal so an enclosing UI watch receives failed/missing input paths.
     let dependencies = watch.done();
     let summary = result?;

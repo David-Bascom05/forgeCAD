@@ -11,10 +11,11 @@ pub(super) enum Action {
     Undo,
     Redo,
     Save,
+    OpenDocument(String),
 }
 
 #[derive(Default, Clone, Copy, PartialEq)]
-enum View {
+pub(super) enum View {
     #[default]
     Iso,
     Xy,
@@ -44,7 +45,7 @@ impl View {
             self
         }
     }
-    fn project(self, p: Point3) -> [f64; 3] {
+    pub(super) fn project(self, p: Point3) -> [f64; 3] {
         let (x, y, z) = (p.x, p.y, p.z);
         match self {
             Self::Xy => [x, y, z],
@@ -96,12 +97,12 @@ impl Projection {
     }
 }
 
-const BACKGROUND: Color32 = Color32::from_rgb(27, 35, 43);
-const SELECTION: Color32 = Color32::from_rgb(255, 222, 130);
+pub(super) const BACKGROUND: Color32 = Color32::from_rgb(27, 35, 43);
+pub(super) const SELECTION: Color32 = Color32::from_rgb(255, 222, 130);
 
 // At most one megapixel per image. Raster work is incremental so edge-on,
 // heavily overdrawn models can be interrupted by a view change between frames.
-fn raster_size(rect: Rect, max_side: usize) -> [usize; 2] {
+pub(super) fn raster_size(rect: Rect, max_side: usize) -> [usize; 2] {
     let w = f64::from(rect.width().max(1.));
     let h = f64::from(rect.height().max(1.));
     let scale = (1_000_000. / (w * h))
@@ -114,7 +115,7 @@ fn raster_size(rect: Rect, max_side: usize) -> [usize; 2] {
     ]
 }
 
-struct Scan {
+pub(super) struct Scan {
     triangle: [[f64; 3]; 3],
     area: f64,
     lengths: [f64; 3],
@@ -130,10 +131,10 @@ fn edge(a: [f64; 3], b: [f64; 3], x: f64, y: f64) -> f64 {
 }
 
 impl Scan {
-    fn new(t: [[f64; 3]; 3], size: [usize; 2], quality: f64) -> Option<Self> {
+    pub(super) fn new(t: [[f64; 3]; 3], size: [usize; 2], quality: f64) -> Option<Self> {
         let [a, b, c] = t;
         let area = edge(a, b, c[0], c[1]);
-        if !area.is_finite() || area.abs() < 1e-12 {
+        if !area.is_finite() || area == 0. {
             return None;
         }
         let bounds = |k: usize| {
@@ -173,8 +174,88 @@ impl Scan {
             fill,
         })
     }
+    /// Continue a two-sided triangle through a bounded number of pixel tests.
+    pub(super) fn paint<I: Copy + Ord>(
+        &mut self,
+        depth: &mut [f64],
+        ids: &mut [I],
+        image: &mut ColorImage,
+        id: I,
+        budget: &mut usize,
+    ) -> bool {
+        let [a, b, c] = self.triangle;
+        while self.y <= self.ymax && *budget > 0 {
+            let end = self.xmax.min(self.x + *budget - 1);
+            *budget -= end - self.x + 1;
+            let y = self.y as f64 + 0.5;
+            for x in self.x..=end {
+                let px = x as f64 + 0.5;
+                let e = [edge(b, c, px, y), edge(c, a, px, y), edge(a, b, px, y)];
+                if e.iter()
+                    .any(|&d| d != 0. && d.is_sign_negative() != self.area.is_sign_negative())
+                {
+                    continue;
+                }
+                // The interpolation must preserve constant depth when a flat
+                // assembly is translated far from the world origin. The result
+                // is bounded by the three depths for every covered sample.
+                let z = (a[2] + (e[1] / self.area) * (b[2] - a[2]) + (e[2] / self.area) * (c[2] - a[2]))
+                    .clamp(a[2].min(b[2]).min(c[2]), a[2].max(b[2]).max(c[2]));
+                let offset = self.y * image.size[0] + x;
+                if z > depth[offset] || (z == depth[offset] && id < ids[offset]) {
+                    depth[offset] = z;
+                    ids[offset] = id;
+                    let show_wire =
+                        self.area.abs() > 8. && e.iter().zip(self.lengths).any(|(d, l)| d.abs() < 0.60 * l);
+                    image.pixels[offset] = if show_wire {
+                        Color32::from_rgb(52, 76, 86)
+                    } else {
+                        self.fill
+                    };
+                }
+            }
+            self.x = end + 1;
+            if self.x > self.xmax {
+                self.x = self.xmin;
+                self.y += 1;
+            }
+        }
+
+        self.y > self.ymax
+    }
 }
 
+pub(super) fn visible_samples<I: Default + Eq + Copy>(size: [usize; 2], ids: &[I]) -> Vec<(usize, I)> {
+    let mut samples = Vec::new();
+    for interior in [true, false] {
+        let w = size[0];
+        for (i, &id) in ids.iter().enumerate() {
+            if id == I::default() || samples.iter().any(|&(_, v)| v == id) {
+                continue;
+            }
+            let x = i % w;
+            let y = i / w;
+            if interior
+                && !(x > 1
+                    && x + 2 < w
+                    && y > 1
+                    && y + 2 < size[1]
+                    && [i - 2, i + 2, i - 2 * w, i + 2 * w].iter().all(|&j| ids[j] == id))
+            {
+                continue;
+            }
+            samples.push((i, id));
+            if samples.len() == 2 {
+                break;
+            }
+        }
+        if samples.len() == 2 {
+            break;
+        }
+    }
+
+    samples
+}
 struct Raster {
     size: [usize; 2],
     center: [f64; 2],
@@ -255,40 +336,13 @@ impl Raster {
                     continue;
                 }
             }
-            let s = self.scan.as_mut().unwrap();
-            let image = self.image.as_mut().unwrap();
-            let [a, b, c] = s.triangle;
-            while s.y <= s.ymax && budget > 0 {
-                let end = s.xmax.min(s.x + budget - 1);
-                budget -= end - s.x + 1;
-                let y = s.y as f64 + 0.5;
-                for x in s.x..=end {
-                    let px = x as f64 + 0.5;
-                    let e = [edge(b, c, px, y), edge(c, a, px, y), edge(a, b, px, y)];
-                    if e.iter().any(|d| *d * s.area < 0.) {
-                        continue;
-                    }
-                    let z = (e[0] * a[2] + e[1] * b[2] + e[2] * c[2]) / s.area;
-                    let offset = s.y * self.size[0] + x;
-                    if z > self.depth[offset] {
-                        self.depth[offset] = z;
-                        self.ids[offset] = self.element as u32 + 1;
-                        let show_wire =
-                            s.area.abs() > 8. && e.iter().zip(s.lengths).any(|(d, l)| d.abs() < 0.60 * l);
-                        image.pixels[offset] = if show_wire {
-                            Color32::from_rgb(52, 76, 86)
-                        } else {
-                            s.fill
-                        };
-                    }
-                }
-                s.x = end + 1;
-                if s.x > s.xmax {
-                    s.x = s.xmin;
-                    s.y += 1;
-                }
-            }
-            if s.y > s.ymax {
+            if self.scan.as_mut().unwrap().paint(
+                &mut self.depth,
+                &mut self.ids,
+                self.image.as_mut().unwrap(),
+                self.element as u32 + 1,
+                &mut budget,
+            ) {
                 self.element += 1;
                 self.scan = None;
             }
@@ -299,34 +353,7 @@ impl Raster {
             self.depth = Vec::new();
             // Find a visible point comfortably inside a triangle when possible,
             // to make pointer actions reproducible across pixel densities.
-            for interior in [true, false] {
-                let w = self.size[0];
-                for (i, &id) in self.ids.iter().enumerate() {
-                    if id == 0 || self.samples.iter().any(|&(_, v)| v == id) {
-                        continue;
-                    }
-                    let x = i % w;
-                    let y = i / w;
-                    if interior
-                        && !(x > 1
-                            && x + 2 < w
-                            && y > 1
-                            && y + 2 < self.size[1]
-                            && [i - 2, i + 2, i - 2 * w, i + 2 * w]
-                                .iter()
-                                .all(|&j| self.ids[j] == id))
-                    {
-                        continue;
-                    }
-                    self.samples.push((i, id));
-                    if self.samples.len() == 2 {
-                        break;
-                    }
-                }
-                if self.samples.len() == 2 {
-                    break;
-                }
-            }
+            self.samples = visible_samples(self.size, &self.ids);
         } else {
             ctx.request_repaint();
         }
@@ -397,7 +424,7 @@ impl Inspector {
     }
 }
 
-fn rim_membership(sets: &[(String, Vec<u32>)], loops: usize, tri: [u32; 3]) -> Vec<String> {
+pub(super) fn rim_membership(sets: &[(String, Vec<u32>)], loops: usize, tri: [u32; 3]) -> Vec<String> {
     let mut out = Vec::new();
     let edges = [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])];
     let mut boundary = [false; 3];
@@ -424,11 +451,17 @@ fn rim_membership(sets: &[(String, Vec<u32>)], loops: usize, tri: [u32; 3]) -> V
     out
 }
 
-fn note(places: &mut Vec<(String, Rect)>, key: &str, r: Rect) {
+pub(super) fn note(places: &mut Vec<(String, Rect)>, key: &str, r: Rect) {
     places.push((format!("fea:{key}"), r));
 }
 
-fn control(ui: &mut Ui, places: &mut Vec<(String, Rect)>, key: &str, label: &str, enabled: bool) -> bool {
+pub(super) fn control(
+    ui: &mut Ui,
+    places: &mut Vec<(String, Rect)>,
+    key: &str,
+    label: &str,
+    enabled: bool,
+) -> bool {
     let r = ui.add_enabled(enabled, egui::Button::new(label));
     note(places, key, r.rect);
     r.clicked()
@@ -730,9 +763,7 @@ pub(super) fn show(
                         act = Some(Action::Save);
                     }
                 });
-                if !status.is_empty()
-                    && p.and_then(|p| p.quality_issue.as_deref()) != Some(status.as_str())
-                {
+                if !status.is_empty() && p.and_then(|p| p.quality_issue.as_deref()) != Some(status.as_str()) {
                     ui.label(&status);
                 }
                 if let Some(e) = session.error.as_deref()
@@ -826,6 +857,23 @@ mod tests {
         assert!(View::Iso.for_element(wall) == View::Iso);
     }
 
+    #[test]
+    fn sample_coverage_preserves_tiny_cells_and_translated_constant_depth() {
+        for (xy, z) in [
+            (
+                [(0.4999999, 0.4999999), (0.5000001, 0.4999999), (0.5, 0.5000001)],
+                2.,
+            ),
+            ([(0.504, 0.518), (0.651, 0.588), (0.312, 0.208)], 1e8),
+        ] {
+            let mut scan = Scan::new(xy.map(|(x, y)| [x, y, z]), [1, 1], 1.).unwrap();
+            let mut depth = [f64::NEG_INFINITY];
+            let mut ids = [0u32];
+            let mut image = ColorImage::filled([1, 1], BACKGROUND);
+            assert!(scan.paint(&mut depth, &mut ids, &mut image, 1, &mut 2));
+            assert_eq!((ids[0], depth[0]), (1, z));
+        }
+    }
     #[test]
     fn projected_depth_selects_the_front_cell_at_each_pixel() {
         // Two shells occupy the same image footprint. Their depth ordering

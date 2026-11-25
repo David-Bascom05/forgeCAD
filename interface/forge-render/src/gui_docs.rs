@@ -684,11 +684,24 @@ fn folder_of(path: &str) -> Option<PathBuf> {
 
 /// What's watched: each open document's file and what its last build read, and the folders
 /// the documents are in.
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default)]
 struct Watched {
     files: Vec<PathBuf>,
     dirs: Vec<PathBuf>,
-    structural: Vec<(String, forge_lang::deps::Deps)>,
+    structural: Vec<(String, Arc<forge_lang::deps::Deps>)>,
+}
+
+impl PartialEq for Watched {
+    fn eq(&self, other: &Self) -> bool {
+        self.files == other.files
+            && self.dirs == other.dirs
+            && self.structural.len() == other.structural.len()
+            && self.structural.iter().zip(&other.structural).all(
+                |((path, deps), (other_path, other_deps))| {
+                    path == other_path && (Arc::ptr_eq(deps, other_deps) || deps == other_deps)
+                },
+            )
+    }
 }
 
 /// Observe the study alias as well as what its current target holds.
@@ -815,7 +828,7 @@ impl Gui {
         let mut files = watched.files;
         for (path, deps) in watched.structural {
             files.push(PathBuf::from(path));
-            files.extend(deps.0.into_keys());
+            files.extend(deps.paths().map(Path::to_path_buf));
         }
         files.sort();
         files.dedup();
@@ -933,8 +946,8 @@ impl Gui {
                     .and_then(|utf8| String::from_utf8(utf8).ok());
                 session.file_changed(new.target.clone(), text.as_deref());
             }
-            if !new.inputs_current && !session.dependencies.0.is_empty() {
-                session.dependencies.0.clear();
+            if !new.inputs_current && !session.dependencies.is_empty() {
+                session.dependencies = Default::default();
                 session.rebuild();
             }
         }
@@ -1044,6 +1057,23 @@ mod structural_watch_tests {
     use std::time::{Duration, UNIX_EPOCH};
 
     #[test]
+    fn structural_watch_clone_shares_snapshots_and_compares_replacements_by_value() {
+        let path = "study.fg".to_owned();
+        let original = Watched {
+            structural: vec![(path.clone(), Arc::default())],
+            ..Default::default()
+        };
+        let mut revised = original.clone();
+        assert!(Arc::ptr_eq(&original.structural[0].1, &revised.structural[0].1));
+        assert!(original == revised);
+        revised.structural[0].1 = Arc::default();
+        assert!(!Arc::ptr_eq(&original.structural[0].1, &revised.structural[0].1));
+        assert!(original == revised);
+        revised.structural[0].0 = "other-study.fg".to_owned();
+        assert!(original != revised);
+    }
+
+    #[test]
     fn document_watch_root_requires_a_real_repository_or_linked_worktree() {
         let base = forge_dirs::temp_dir().join(format!("forge-watch-root-{}", forge_dirs::process_id()));
         let project = base.join("project");
@@ -1101,7 +1131,7 @@ mod structural_watch_tests {
         let dependencies = watch.done();
         let study = study.to_str().unwrap().to_owned();
         let w = Watched {
-            structural: vec![(study.clone(), dependencies)],
+            structural: vec![(study.clone(), Arc::new(dependencies))],
             ..Default::default()
         };
         let baseline = sight(&w);

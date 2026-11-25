@@ -30,9 +30,30 @@ pub enum Seen {
 /// The most of a file that is read to hash it: what the loaders read at most.
 pub const LIMIT: u64 = crate::asm::LIMIT;
 
-/// Each path and what it held.
+/// What a loader checks before admitting a named path. A plain canonical lookup
+/// is also used for the primary paths explicitly chosen by a document.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Lookup {
+    Canonical,
+    Assembly(Option<PathBuf>),
+}
+
+impl Lookup {
+    fn resolve(&self, path: &Path) -> Option<PathBuf> {
+        match self {
+            Self::Canonical => forge_dirs::fs::canonicalize(path).ok(),
+            Self::Assembly(fence) => crate::asm::locate_file(path, fence.as_deref()),
+        }
+    }
+}
+
+/// The files read or looked at, and the names that resolved to them. Resolution
+/// is separate from contents: two equal documents can name different children.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Deps(pub BTreeMap<PathBuf, Seen>);
+pub struct Deps(
+    pub BTreeMap<PathBuf, Seen>,
+    BTreeMap<(PathBuf, Lookup), Option<PathBuf>>,
+);
 
 thread_local! {
     static WATCHING: RefCell<Vec<Deps>> = const { RefCell::new(Vec::new()) };
@@ -178,6 +199,29 @@ pub fn merge(d: &Deps) {
             for (p, h) in &d.0 {
                 top.0.insert(p.clone(), *h);
             }
+            for (name, target) in &d.1 {
+                top.1.insert(name.clone(), target.clone());
+            }
+        }
+    });
+}
+
+/// Replay an earlier lookup into the active watch, preserving any newer reads.
+/// A repeated occurrence usually already has both entries, so it allocates no
+/// dependency keys and never rereads the file.
+pub(crate) fn replay(d: &Deps) {
+    WATCHING.with(|w| {
+        if let Some(top) = w.borrow_mut().last_mut() {
+            for (path, seen) in &d.0 {
+                if !top.0.contains_key(path) {
+                    top.0.insert(path.clone(), *seen);
+                }
+            }
+            for (name, target) in &d.1 {
+                if !top.1.contains_key(name) {
+                    top.1.insert(name.clone(), target.clone());
+                }
+            }
         }
     });
 }
@@ -212,6 +256,36 @@ pub fn file(path: &Path) {
 pub fn looked(path: &Path) {
     if watching() {
         note(path, presence(path));
+    }
+}
+
+fn binding(name: &Path, lookup: Lookup, target: Option<&Path>) {
+    WATCHING.with(|w| {
+        if let Some(top) = w.borrow_mut().last_mut() {
+            top.1
+                .insert((name.to_owned(), lookup), target.map(Path::to_owned));
+        }
+    });
+}
+
+/// Canonicalize an explicitly chosen document path and retain its binding
+/// (including failure) without opening or hashing its contents.
+pub fn canonicalize(path: &Path) -> std::io::Result<PathBuf> {
+    let result = forge_dirs::fs::canonicalize(path);
+    if watching() {
+        binding(path, Lookup::Canonical, result.as_deref().ok());
+    }
+    result
+}
+
+/// Record a normal assembly lookup. Refused paths retain only their presence
+/// and their refusal by this locator; no outside file contents are read.
+pub(crate) fn assembly_lookup(name: &Path, fence: Option<&Path>, target: Option<&Path>) {
+    binding(name, Lookup::Assembly(fence.map(Path::to_owned)), target);
+    if let Some(path) = target {
+        file(path);
+    } else {
+        looked(name);
     }
 }
 
@@ -454,9 +528,26 @@ fn now(path: &Path, was: Seen) -> Seen {
 }
 
 impl Deps {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty() && self.1.is_empty()
+    }
+
+    /// Authored names and observed content paths. The same path may appear twice.
+    pub fn paths(&self) -> impl Iterator<Item = &Path> {
+        self.0
+            .keys()
+            .map(PathBuf::as_path)
+            .chain(self.1.keys().map(|(name, _)| name.as_path()))
+    }
+
     /// Whether every file still holds what it held (and every missing one is still missing).
     pub fn current(&self) -> bool {
-        self.0.iter().all(|(p, h)| now(p, *h) == *h)
+        // Recheck the original fence before reading any previously admitted
+        // target, including when an intermediate directory is now a symlink.
+        self.1
+            .iter()
+            .all(|((name, lookup), was)| lookup.resolve(name) == *was)
+            && self.0.iter().all(|(p, h)| now(p, *h) == *h)
     }
 
     /// One hash of all of it.
@@ -484,10 +575,18 @@ impl Deps {
                 }
             }
         }
+        if !self.1.is_empty() {
+            let mut bindings = crate::store::Out::default();
+            self.write_bindings(&mut bindings);
+            h.bytes(&bindings.0);
+        }
         h.finish()
     }
 
     pub fn write(&self, o: &mut crate::store::Out) {
+        // Older cache entries do not prove the names still resolve to the same
+        // admitted inputs. They must be regenerated on the first lookup.
+        o.u64(Self::FORMAT);
         o.u64(self.0.len() as u64);
         for (p, h) in &self.0 {
             o.str(&p.to_string_lossy());
@@ -506,9 +605,42 @@ impl Deps {
                 o.u64(*len);
             }
         }
+        self.write_bindings(o);
+    }
+
+    const FORMAT: u64 = u64::from_le_bytes(*b"FGDEPS02");
+
+    fn write_bindings(&self, o: &mut crate::store::Out) {
+        o.u64(self.1.len() as u64);
+        for ((name, lookup), target) in &self.1 {
+            o.str(&name.to_string_lossy());
+            o.bool(matches!(lookup, Lookup::Assembly(_)));
+            if let Lookup::Assembly(fence) = lookup {
+                Self::write_path(o, fence.as_deref());
+            }
+            Self::write_path(o, target.as_deref());
+        }
+    }
+
+    fn write_path(o: &mut crate::store::Out, path: Option<&Path>) {
+        o.bool(path.is_some());
+        if let Some(path) = path {
+            o.str(&path.to_string_lossy());
+        }
+    }
+
+    fn read_path(i: &mut crate::store::In) -> Option<Option<PathBuf>> {
+        Some(if i.bool()? {
+            Some(PathBuf::from(i.str()?))
+        } else {
+            None
+        })
     }
 
     pub fn read(i: &mut crate::store::In) -> Option<Deps> {
+        if i.u64()? != Self::FORMAT {
+            return None;
+        }
         let n = i.count(32)?;
         let mut d = Deps::default();
         for _ in 0..n {
@@ -527,6 +659,15 @@ impl Deps {
                 _ => return None,
             };
             d.0.insert(p, seen);
+        }
+        for _ in 0..i.count(10)? {
+            let name = PathBuf::from(i.str()?);
+            let lookup = if i.bool()? {
+                Lookup::Assembly(Self::read_path(i)?)
+            } else {
+                Lookup::Canonical
+            };
+            d.1.insert((name, lookup), Self::read_path(i)?);
         }
         Some(d)
     }
@@ -683,6 +824,56 @@ mod tests {
         // the link was seen, as there, not followed
         #[cfg(unix)]
         assert_eq!(d.0.get(&root.join("link.fg")), Some(&Seen::There));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn assembly_aliases_revalidate_the_named_file_and_the_original_fence() {
+        use std::os::unix::fs::symlink;
+        let (root, outside) = fenced("assembly-bindings");
+        let real = forge_dirs::fs::canonicalize(&root).unwrap();
+        for dir in ["a", "b"] {
+            let d = real.join(dir);
+            forge_dirs::fs::create_dir_all(&d).unwrap();
+            // Identical child text can resolve its relative parts differently.
+            forge_dirs::fs::write(d.join("kit.fg"), "assembly\n").unwrap();
+        }
+        let link = real.join("child");
+        let rebind = |target: &Path| {
+            let _ = forge_dirs::fs::remove_file(&link);
+            symlink(target, &link).unwrap();
+        };
+        rebind(&real.join("a"));
+        let (path, first) = located(&real, "child/kit.fg");
+        assert_eq!(path, Some(real.join("a/kit.fg")));
+        let mut bytes = crate::store::Out::default();
+        first.write(&mut bytes);
+        let saved = Deps::read(&mut crate::store::In(&bytes.0)).unwrap();
+        assert_eq!(saved, first);
+        assert!(saved.current());
+
+        rebind(&real.join("b"));
+        assert!(!saved.current());
+        let (_, changed) = located(&real, "child/kit.fg");
+        assert!(changed.current());
+        rebind(&outside);
+        forge_dirs::fs::write(outside.join("kit.fg"), "outside").unwrap();
+        let (denied, blocked) = located(&real, "child/kit.fg");
+        assert!(denied.is_none() && blocked.current() && !read_any(&blocked));
+        assert!(!changed.current());
+        rebind(&real.join("a"));
+        assert!(!blocked.current());
+
+        let future = real.join("future.fg");
+        let _ = forge_dirs::fs::remove_file(&future);
+        let dangling = real.join("dangling.fg");
+        let _ = forge_dirs::fs::remove_file(&dangling);
+        symlink(&future, &dangling).unwrap();
+        let (none, pending) = located(&real, "dangling.fg");
+        assert!(none.is_none() && pending.current());
+        forge_dirs::fs::write(&future, "assembly\n").unwrap();
+        assert!(!pending.current());
+        let _ = forge_dirs::fs::remove_dir_all(root.parent().unwrap());
     }
 
     #[test]

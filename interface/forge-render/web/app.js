@@ -411,6 +411,7 @@ window.forgecad = {
   problems,
   loaded,
   state: () => JSON.parse(fc.app_state()),
+  meshSignature: () => new Promise((resolve) => fc.app_mesh_signature(resolve)),
   settled: () => Promise.all([mirror?.settled(), home?.settled()]),
   files,
 };
