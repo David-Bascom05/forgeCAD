@@ -14,12 +14,21 @@ FIXTURES = {
 }
 
 
-def load_case(deck, loaded, fixed):
+def check_case(deck, loaded, fixed, total):
     nodes, rim = {}, []
+    applied = {}
+    supports = []
     section = ""
     for line in deck.splitlines():
         if line.startswith("*"):
             section = line
+        elif section == "*CLOAD":
+            v, dof, value = line.split(",")
+            if int(dof) != 3 or int(v) in applied:
+                raise ValueError(f"unexpected load card {line}")
+            applied[int(v)] = float(value)
+        elif section == "*BOUNDARY":
+            supports.append([s.strip() for s in line.split(",")])
         elif section == "*NODE":
             i, x, y, z = line.split(",")
             nodes[int(i)] = (float(x), float(y), float(z))
@@ -31,15 +40,15 @@ def load_case(deck, loaded, fixed):
     perimeter = sum(chords)
     # Uniform line traction on the polygonal rim. Half of each edge's load goes to either end.
     weights = {v: (chords[i-1] + chords[i]) / (2 * perimeter) for i, v in enumerate(rim)}
-    loads = [f"{v}, 3, {-100*w}" for v, w in weights.items()]
-    lines = ["*HEADING", "Folded shell bending fixture (mm, N, MPa)", "*INCLUDE, INPUT=model.inp",
-             "*BOUNDARY", f"{fixed}, 1, 3", "*STEP", "*STATIC", "*CLOAD", *loads,
-             f"*NODE PRINT, NSET={loaded}", "U", f"*NODE PRINT, NSET={fixed},TOTALS=ONLY", "RF",
-             "*END STEP"]
-    return "\n".join(lines) + "\n", weights
+    if supports != [[fixed, "1", "3"]] or applied.keys() != weights.keys():
+        raise ValueError("exported restraints or loaded rim differ from the authored case")
+    for v, w in weights.items():
+        if not math.isclose(applied[v], total*w, rel_tol=1e-12):
+            raise ValueError(f"incorrect edge-weighted load on node {v}")
+    return weights
 
 
-def read_fields(data, weights, loaded, fixed):
+def read_fields(data, weights, loaded, fixed, total):
     mode = None
     u, reaction = {}, None
     for line in data.splitlines():
@@ -59,33 +68,33 @@ def read_fields(data, weights, loaded, fixed):
     if u.keys() != weights.keys() or reaction is None or len(reaction) != 3:
         raise ValueError("incomplete rim displacement or support reaction field")
     tip = sum(weights[i] * uz for i, uz in u.items())
-    imbalance = math.dist(reaction, [0, 0, 100])
-    if not math.isfinite(imbalance) or imbalance > 1e-5 or not math.isfinite(tip) or tip >= 0:
+    imbalance = math.dist(reaction, [0, 0, -total])
+    if not math.isfinite(imbalance) or imbalance > abs(total)*1e-7 or not math.isfinite(tip) or tip >= 0:
         raise ValueError(f"incorrect reaction {reaction} N or rim displacement {tip} mm")
     return tip, imbalance
 
 
-def run(work, size, ccx, fixture):
+def run(work, size, ccx, fixture, total=-100):
     work.mkdir()
     study, part, loaded, fixed = FIXTURES[fixture]
     source = (STUDIES / study).read_text().replace(f'"{part}"', f'"{(STUDIES / part).resolve()}"')
+    source = source.replace("total_n: (0, 0, -100)", f"total_n: (0, 0, {total})")
     fields = dict(size_mm=size, hole_size_mm=size/5, max_chord_mm=0.01*(size/4)**2)
     lines = [f"{key} = {fields[key]}" if (key := line.partition(" = ")[0]) in fields else line
              for line in source.splitlines()]
     (work / "study.fg").write_text("\n".join(lines) + "\n")
     mesh = subprocess.run([ROOT / "target/release/forgecad", "fea", work / "study.fg",
-                           "--shell-deck", work / "model.inp"], text=True, capture_output=True)
+                           "--case-deck", "transverse", work / "case.inp"], text=True, capture_output=True)
     if mesh.returncode:
         raise RuntimeError(mesh.stderr)
     elements = int(next(l for l in mesh.stdout.splitlines() if l.startswith("S3 triangles ")).split()[-1])
-    case, weights = load_case((work / "model.inp").read_text(), loaded, fixed)
-    (work / "case.inp").write_text(case)
+    weights = check_case((work / "case.inp").read_text(), loaded, fixed, total)
     job = subprocess.run([ccx, "-i", "case"], cwd=work, text=True, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, env={**os.environ, "OMP_NUM_THREADS": "1"})
     if job.returncode or "*ERROR" in job.stdout or "Job finished" not in job.stdout:
         raise RuntimeError(job.stdout)
-    uz, imbalance = read_fields((work / "case.dat").read_text(), weights, loaded, fixed)
-    print(f"{size:g} mm, {elements} S3 elements, mean rim Uz {uz:.8f} mm, force residual {imbalance:.3g} N")
+    uz, imbalance = read_fields((work / "case.dat").read_text(), weights, loaded, fixed, total)
+    print(f"{size:g} mm, {elements} S3 elements, mean rim Uz {uz:.9g} mm, force residual {imbalance:.3g} N")
     return uz
 
 
@@ -97,6 +106,10 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         sizes = (4, 2, 1, 0.5) if args.fixture == "hinge" else (4, 2, 1, 0.5, 0.25)
         result = [run(Path(tmp)/str(size), size, args.ccx, args.fixture) for size in sizes]
+        small = -1.23456789012345e-9
+        small_tip = run(Path(tmp)/"small-force", sizes[0], args.ccx, args.fixture, small)
+        if not math.isclose(small_tip, result[0] * small / -100, rel_tol=1e-6):
+            raise ValueError("small-force response differs from linear scaling")
     changes = [abs(a/b - 1) for a, b in zip(result, result[1:])]
     if not all(a > b for a, b in zip(changes, changes[1:])) or changes[-1] > 0.03:
         raise ValueError(f"rim displacement sensitivity {changes}")

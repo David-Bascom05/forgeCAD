@@ -63,7 +63,7 @@ The study names sheet `leg`, bend feature `vert` and the pin cut `bore_cut`. The
 
 The fixture has 1.88 mm gauge, 1.6 mm inside bend radius and five holes. The CAD midsurface area is 2456.556022 mm². At the example settings the mesh area is 2457.090355 mm², the largest edge is 3.999917 mm, and the maximum arc chord deviation is 0.00998739 mm. The export checks manifold edge use, oriented hole and outer boundaries, Euler characteristic, wall and bend normals, and the relationship between midsurface area and solid volume. The revision test changes gauge and pin diameter and checks the actual coordinates in the named pin and screw sets. A second fixture deepens a wall-end relief by 1 mm and measures the 2 mm² loss on both upward and downward bends. The multi-bend and crossing-cut case below extends this fixture.
 
-The optional CalculiX 2.20 fixture constrains translations on the four screw rims and applies 100 N in the negative Z direction uniformly around the pin rim of the isolated bracket. Material parameters (210 GPa, Poisson ratio 0.3) and restraints are illustrative. Each level tightens chord tolerance and hole sizing along with global edge size. The largest force imbalance over the four runs was 1.07e−8 N.
+The optional CalculiX 2.20 fixture constrains translations on the four screw rims and applies 100 N in the negative Z direction uniformly around the pin rim of the isolated bracket. Material parameters (210 GPa, Poisson ratio 0.3) and restraints are illustrative. Each level tightens chord tolerance and hole sizing along with global edge size. The largest force imbalance over the four runs was 1.08e−8 N.
 
 | Size (mm) | S3 elements | Load-weighted pin displacement in Z (mm) |
 | ---: | ---: | ---: |
@@ -73,6 +73,31 @@ The optional CalculiX 2.20 fixture constrains translations on the four screw rim
 | 0.5 | 49,538 | −0.25830551 |
 
 The last refinement changed displacement by 2.179%. This comparison measures sensitivity to discretization under the stated restraints. It supplies no peak-stress error bound or validation of the installed hinge's bolt or pin contact. The base and revised rack decks, flat plate, downward-relief fixture and split-band refusal were compared across Linux and WASI. The base rack deck SHA-256 is `a861cd23a742827c793f1d8be87ca32b02ee84f680788f9b9b7310e58a2ede58`.
+
+## Author a standalone shell load case
+
+A shell study can contain several independent linear static cases. Each case uses the sheet's isotropic material and section. The rack hinge fixture includes this declaration.
+
+```fg
+static_cases = {
+  transverse: {
+    fixed_translations: ["screws"],
+    rim_forces: [{on: "bore_cut", total_n: (0, 0, -100)}]
+  }
+}
+```
+
+```sh
+forgecad fea examples/structural/rack_hinge_shell_study.fg --inspect
+forgecad fea examples/structural/rack_hinge_shell_study.fg --case-deck transverse hinge.inp
+ccx -i hinge
+```
+
+All three translations at each selected support node are fixed. Rotations are free. Use a cut feature's exact name or `"@outer"` for the sheet perimeter. `total_n` is a global XYZ force in newtons distributed uniformly per millimetre along the target's polygonal rims. A group of four holes receives the specified total once, shared according to each hole's perimeter. The application assigns half of each edge's contribution to each end. Multiple forces may act on one rim. Support groups must be disjoint and loaded nodes must be free.
+
+Inspection resolves every declared case and reports the applied force and its moment about the model origin in N mm. Standalone export writes only the selected case's step. CalculiX prints loaded displacements and summed reactions for each support group. `--shell-deck` continues to write the model include. If a revision removes a target, covers only part of a hole, or puts a load on a restrained node, validation fails before the output file is opened.
+
+The flat plate regression moves one of two unequal holes cut by the same feature. It reconstructs both rims from free S3 edges and checks each force component and the integrated moment after each revision. An opposing-load regression checks that combining +10²⁰, +1 and −10²⁰ N on the same rim still exports the single-newton deck. The external solver fixture reads the emitted cards independently, checks reactions and displacement under mesh refinement, then repeats the coarse mesh at −1.23456789012345 × 10⁻⁹ N to check field formatting and linear scaling. Verify Linux/WASI deck bytes, reports and refusal behavior with `python3 research/fea/shell_case_parity.py` after building both release targets. These cases cover rim loads on individual supported native sheets. Pressure, prescribed motion, assembly load paths and general solver interchange remain open.
 
 ## Keep a cut open through a fold
 
@@ -99,7 +124,7 @@ The CalculiX 2.20 fixture constrains translations at the return flange's mountin
 | 0.5 | 36,662 | −0.01984927 |
 | 0.25 | 144,221 | −0.02021551 |
 
-At 0.5 mm the last change in displacement was 5.75%. One more refinement brought the change to 1.812%. The finest mesh had a support force residual of 6.76e−9 N. The test checks load transfer and refinement sensitivity for this isolated component. Local stress convergence and assembly contact remain unverified.
+At 0.5 mm the last change in displacement was 5.75%. One more refinement brought the change to 1.812%. The finest mesh had a support force residual of 6.65e−9 N. The test checks load transfer and refinement sensitivity for this isolated component. Local stress convergence and assembly contact remain unverified.
 
 ## Bracket measurements
 

@@ -10,7 +10,7 @@ pub(super) struct Folded {
     pub points: Vec<Point3>,
     pub triangles: Vec<[u32; 3]>,
     pub sets: Vec<(String, Vec<u32>)>,
-    holes: usize,
+    pub(super) holes: usize,
     cad_area: f64,
     sag: f64,
     radii: Vec<f64>,

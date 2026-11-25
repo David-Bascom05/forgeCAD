@@ -65,6 +65,15 @@ fn scalar(v: &ExprKind) -> Result<f64, String> {
         _ => Err("expected a finite number in the field's stated units".into()),
     }
 }
+fn force_vector(v: &ExprKind, label: &str) -> Result<Vec3, String> {
+    if let ExprKind::Tuple(components) = v
+        && let [x, y, z] = components.as_slice()
+    {
+        return Ok(Vec3::new(scalar(&x.kind)?, scalar(&y.kind)?, scalar(&z.kind)?));
+    }
+    Err(format!("{label} requires three components"))
+}
+
 fn string(v: &ExprKind) -> Result<String, String> {
     match v {
         ExprKind::Str(s) if !s.is_empty() => Ok(s.clone()),
@@ -90,16 +99,7 @@ fn read(mut fields: Fields<'_>) -> Result<Study, String> {
         }
         (Vec3::ZERO, Some(p))
     } else {
-        let ExprKind::Tuple(components) = take("force_n")? else {
-            return Err("force_n requires three components".into());
-        };
-        let [x, y, z] = components.as_slice() else {
-            return Err("force_n requires three components".into());
-        };
-        (
-            Vec3::new(scalar(&x.kind)?, scalar(&y.kind)?, scalar(&z.kind)?),
-            None,
-        )
+        (force_vector(take("force_n")?, "force_n")?, None)
     };
     let circumferential = fields.remove("circumferential_mm").map(scalar).transpose()?;
     if circumferential.is_some_and(|h| !quarter || h <= 0.) {
@@ -233,9 +233,9 @@ fn run(
     let fields = fields(&prog)?;
     if fields.contains_key("sheet") {
         if inspect {
-            return shell::prepare(path, fields, None);
+            return shell::prepare(path, fields, None, None);
         }
-        return Err("shell preparation studies require --inspect or --shell-deck FILE.inp".into());
+        return Err("shell preparation studies require --inspect or --shell-deck FILE.inp or --case-deck NAME FILE.inp".into());
     }
     if fields.contains_key("assembly") {
         if !inspect {
@@ -524,14 +524,15 @@ pub fn command(args: &[String]) -> ExitCode {
         [p, flag] if flag == "--connections" => connections::run(Path::new(p),false,None),
         [p, flag, list] if flag == "--connections" && list == "--list" => connections::run(Path::new(p),true,None),
         [p, flag, cmp, old] if flag == "--connections" && cmp == "--compare" => connections::run(Path::new(p),false,Some(Path::new(old))),
-        [p, flag, out] if flag == "--shell-deck" => shell::export(Path::new(p), Path::new(out)),
+        [p, flag, out] if flag == "--shell-deck" => shell::export(Path::new(p), Path::new(out), None),
+        [p,flag,case,out] if flag == "--case-deck" => shell::export(Path::new(p), Path::new(out), Some(case)),
         [p] => run(Path::new(p), false, None,None),
         [p, flag] if flag == "--inspect" => run(Path::new(p), true, None,None),
         [p, flag, output] if flag == "--preview" => inspect_assembly(Path::new(p)).and_then(|s| s.preview(Path::new(output))),
         [p, flag, baseline] if flag == "--compare" => compare(Path::new(p), Path::new(baseline)),
         [p, flag, out] if flag == "--vtk" => run(Path::new(p), false, Some(Path::new(out)),None),
         [p,flag,q,levels] if flag=="--refine"=>levels.parse().map_err(|_|"invalid level count".to_string()).and_then(|n|run(Path::new(p),false,None,Some((q,n)))),
-        _ => Err("usage: forgecad fea ASSEMBLY_OR_MANIFEST.fg --connections [--list | --compare BASELINE.fg]\n       forgecad fea STUDY.fg [--inspect | --compare BASELINE.fg | --preview VIEW.png | --vtk RESULT.vtk | --shell-deck MODEL.inp | --refine displacement|stress LEVELS]".into()),
+        _ => Err("usage: forgecad fea ASSEMBLY_OR_MANIFEST.fg --connections [--list | --compare BASELINE.fg]\n       forgecad fea STUDY.fg [--inspect | --compare BASELINE.fg | --preview VIEW.png | --vtk RESULT.vtk | --shell-deck MODEL.inp | --case-deck NAME CASE.inp | --refine displacement|stress LEVELS]".into()),
     };
     match result {
         Ok(s) => {

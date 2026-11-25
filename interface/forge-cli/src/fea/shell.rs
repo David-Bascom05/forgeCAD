@@ -1,5 +1,6 @@
 //! Idealize a native sheet from its gauge, folded geometry and trimmed reference skins.
 mod bend;
+mod case;
 use super::{Fields, fields, scalar, string};
 use forge_geom::{Curve, CurveGeom, Surface};
 use forge_lang::{Options, anchors::Asked, build::role_faces, syntax};
@@ -15,6 +16,25 @@ use std::{
     fs,
     path::Path,
 };
+
+fn complete_faces(
+    body: &Body,
+    names: &[forge_topo::Name],
+    selector: &str,
+) -> Result<BTreeSet<FaceId>, String> {
+    let mut faces = BTreeSet::new();
+    for &role in names {
+        let resolved = role_faces(body, role);
+        if resolved.is_empty() {
+            return Err(format!("{selector} has an unresolved face on this sheet"));
+        }
+        faces.extend(resolved);
+    }
+    if faces.is_empty() {
+        return Err(format!("{selector} did not resolve to any sheet faces"));
+    }
+    Ok(faces)
+}
 
 struct CutSet {
     name: String,
@@ -303,16 +323,21 @@ fn skin_mesh(
     })
 }
 
-pub(super) fn export(path: &Path, output: &Path) -> Result<String, String> {
+pub(super) fn export(path: &Path, output: &Path, selected_case: Option<&str>) -> Result<String, String> {
     if output.extension().and_then(|s| s.to_str()) != Some("inp") {
         return Err("shell model output must end in .inp".into());
     }
     let src = fs::read_to_string(path).map_err(|e| e.to_string())?;
     let prog = syntax::parse(&src).map_err(|e| format!("study syntax: {e:?}"))?;
-    prepare(path, fields(&prog)?, Some(output))
+    prepare(path, fields(&prog)?, Some(output), selected_case)
 }
 
-pub(super) fn prepare(path: &Path, mut f: Fields<'_>, output: Option<&Path>) -> Result<String, String> {
+pub(super) fn prepare(
+    path: &Path,
+    mut f: Fields<'_>,
+    output: Option<&Path>,
+    selected_case: Option<&str>,
+) -> Result<String, String> {
     let mut take = |key: &str| {
         f.remove(key)
             .ok_or_else(|| format!("missing shell study field {key}"))
@@ -324,7 +349,7 @@ pub(super) fn prepare(path: &Path, mut f: Fields<'_>, output: Option<&Path>) -> 
     let nu = scalar(take("poisson")?)?;
     let hole_size = f.remove("hole_size_mm").map(scalar).transpose()?.unwrap_or(size);
     let hole_feature = f.remove("hole_feature").map(string).transpose()?;
-    let groups = match f.remove("boundary_features") {
+    let mut groups = match f.remove("boundary_features") {
         None => Vec::new(),
         Some(syntax::ExprKind::List(exprs)) => exprs
             .iter()
@@ -332,6 +357,14 @@ pub(super) fn prepare(path: &Path, mut f: Fields<'_>, output: Option<&Path>) -> 
             .collect::<Result<Vec<_>, _>>()?,
         Some(_) => return Err("boundary_features requires a list of authored cut names".into()),
     };
+    let cases = case::parse(f.remove("static_cases"))?;
+    let mut required = BTreeSet::new();
+    for target in cases.iter().flat_map(case::Case::targets) {
+        if target != "@outer" && Some(target) != hole_feature.as_ref() && !groups.contains(target) {
+            required.insert(target.clone());
+        }
+    }
+    groups.extend(required);
     let mut labels = BTreeSet::new();
     for name in hole_feature.iter().chain(&groups) {
         if name.len() > 70
@@ -430,7 +463,7 @@ pub(super) fn prepare(path: &Path, mut f: Fields<'_>, output: Option<&Path>) -> 
         let Some((_, Asked::Faces(names, _))) = resolved.next() else {
             return Err(format!("cut feature {name} did not resolve to sheet side faces"));
         };
-        Ok(names.iter().flat_map(|&n| role_faces(&body, n)).collect())
+        complete_faces(&body, names, name)
     };
     let selected_sides = hole_feature.as_deref().map(&mut take_sides).transpose()?;
     let mut cut_sets = Vec::new();
@@ -443,6 +476,22 @@ pub(super) fn prepare(path: &Path, mut f: Fields<'_>, output: Option<&Path>) -> 
             nodes: Vec::new(),
         });
     }
+    // A sizing selector may also carry a case assignment. Check the entire
+    // authored feature against physical contours before accepting that assignment.
+    let verify_selected = hole_feature.as_ref().is_some_and(|name| {
+        cases
+            .iter()
+            .flat_map(case::Case::targets)
+            .any(|target| target == name)
+    });
+    if let (true, Some(name), Some(sides)) = (verify_selected, &hole_feature, &selected_sides) {
+        cut_sets.push(CutSet {
+            name: name.clone(),
+            sides: sides.clone(),
+            seen: BTreeSet::new(),
+            nodes: vec![],
+        });
+    }
     let controls = Controls {
         size,
         hole_size,
@@ -453,11 +502,7 @@ pub(super) fn prepare(path: &Path, mut f: Fields<'_>, output: Option<&Path>) -> 
         let Some((selector, Asked::Faces(names, _))) = run.asked.get(i) else {
             return Err("sheet skin selector did not resolve".into());
         };
-        let faces: BTreeSet<_> = names.iter().flat_map(|&n| role_faces(&body, n)).collect();
-        if faces.is_empty() {
-            return Err(format!("{selector} selects no skin on the sheet"));
-        }
-        Ok(faces)
+        complete_faces(&body, names, selector)
     };
     let wall_at = |i| {
         let faces = faces_at(i)?;
@@ -483,14 +528,25 @@ pub(super) fn prepare(path: &Path, mut f: Fields<'_>, output: Option<&Path>) -> 
             flanges,
             mass: &mass,
         };
-        let model = bend::build(
+        let mut model = bend::build(
             domain,
             &controls,
             selected_sides.as_ref(),
             hole_feature.as_deref(),
             cut_sets,
         )?;
-        let report = model.check(&sheet, thickness, size, area_limit, quality_limit)?;
+        if verify_selected {
+            check_selected_group(&mut model.sets)?;
+        }
+        let mut report = model.check(&sheet, thickness, size, area_limit, quality_limit)?;
+        let cards = case::prepare(
+            &cases,
+            selected_case,
+            &model.points,
+            &model.sets,
+            model.holes + 1,
+            &mut report,
+        )?;
         if let Some(path) = output {
             write_deck(
                 path,
@@ -499,6 +555,7 @@ pub(super) fn prepare(path: &Path, mut f: Fields<'_>, output: Option<&Path>) -> 
                 &model.sets,
                 [e, nu, thickness],
                 true,
+                &cards,
             )?;
         }
         return Ok(report);
@@ -561,13 +618,14 @@ pub(super) fn prepare(path: &Path, mut f: Fields<'_>, output: Option<&Path>) -> 
             "shell mesh failed acceptance: area error {error:.8}, minimum quality {min_quality:.8} at element {worst_element}, maximum edge {max_edge:.8} mm"
         ));
     }
-    if let Some(path) = output {
+    let mut case_report = String::new();
+    if output.is_some() || !cases.is_empty() || selected_case.is_some() {
         let points = mesh
             .points
             .iter()
             .map(|p| frame.point_to_world(Point3::new(p.x, p.y, -thickness / 2.)))
             .collect::<Vec<_>>();
-        let sets = loops
+        let mut sets = loops
             .iter()
             .enumerate()
             .map(|(i, lp)| {
@@ -582,14 +640,76 @@ pub(super) fn prepare(path: &Path, mut f: Fields<'_>, output: Option<&Path>) -> 
             })
             .chain(extra_sets)
             .collect::<Vec<_>>();
-        write_deck(path, &points, &mesh.triangles, &sets, [e, nu, thickness], false)?;
+        if verify_selected {
+            check_selected_group(&mut sets)?;
+        }
+        let cards = case::prepare(
+            &cases,
+            selected_case,
+            &points,
+            &sets,
+            loops.len(),
+            &mut case_report,
+        )?;
+        if let Some(path) = output {
+            write_deck(
+                path,
+                &points,
+                &mesh.triangles,
+                &sets,
+                [e, nu, thickness],
+                false,
+                &cards,
+            )?;
+        }
     }
     Ok(format!(
-        "sheet {sheet}\ngauge {thickness} mm\nholes {}\nnodes {}\nS3 triangles {}\nCAD skin area {cad_area:.6} mm2\nmesh area {area:.6} mm2\nmaximum edge {max_edge:.6} mm\nmaximum arc chord deviation {max_sag:.8} mm\nminimum triangle quality {min_quality:.6} at element {worst_element}\n",
+        "sheet {sheet}\ngauge {thickness} mm\nholes {}\nnodes {}\nS3 triangles {}\nCAD skin area {cad_area:.6} mm2\nmesh area {area:.6} mm2\nmaximum edge {max_edge:.6} mm\nmaximum arc chord deviation {max_sag:.8} mm\nminimum triangle quality {min_quality:.6} at element {worst_element}\n{case_report}",
         loops.len() - 1,
         mesh.points.len(),
         mesh.triangles.len()
     ))
+}
+
+// The last group independently resolves all contours owned by the sizing cut.
+fn check_selected_group(sets: &mut Vec<(String, Vec<u32>)>) -> Result<(), String> {
+    let (name, mut group) = sets.pop().ok_or("missing verified hole assignment")?;
+    let (_, single) = sets
+        .iter()
+        .find(|(n, _)| *n == name)
+        .ok_or("missing selected hole")?;
+    let mut nodes = single.clone();
+    nodes.sort_unstable();
+    group.sort_unstable();
+    if nodes != group {
+        return Err(format!("{name} does not bind the complete authored hole group"));
+    }
+    Ok(())
+}
+
+// CalculiX reads only the first 20 characters of each real data field.
+fn write_real(out: &mut String, value: f64) -> Result<(), String> {
+    if !value.is_finite() {
+        return Err("nonfinite solver deck field".into());
+    }
+    let start = out.len();
+    write!(out, "{value}").unwrap();
+    if out.len() - start <= 20 {
+        return Ok(());
+    }
+    out.truncate(start);
+    write!(out, "{value:e}").unwrap();
+    if out.len() - start <= 20 {
+        return Ok(());
+    }
+    for precision in (12..=16).rev() {
+        out.truncate(start);
+        write!(out, "{value:.precision$e}").unwrap();
+        if out.len() - start <= 20 && out[start..].parse::<f64>().is_ok_and(|n| n.is_finite()) {
+            return Ok(());
+        }
+    }
+    Err("real value exceeds solver field precision or range".into())
 }
 
 fn write_deck(
@@ -599,14 +719,23 @@ fn write_deck(
     sets: &[(String, Vec<u32>)],
     material: [f64; 3],
     folded: bool,
+    cards: &str,
 ) -> Result<(), String> {
     let [e, nu, thickness] = material;
     let mut deck = format!(
         "** ForgeCAD {}sheet midsurface (mm, N, MPa)\n** LOOP_n node sets are local to this mesh revision.\n*NODE\n",
         if folded { "folded " } else { "flat " },
     );
+    if !cards.is_empty() {
+        deck.insert_str(0, "*HEADING\nForgeCAD shell static case (mm, N, MPa)\n");
+    }
     for (i, q) in points.iter().enumerate() {
-        writeln!(deck, "{}, {}, {}, {}", i + 1, q.x, q.y, q.z).unwrap();
+        write!(deck, "{}", i + 1).unwrap();
+        for value in [q.x, q.y, q.z] {
+            deck.push_str(", ");
+            write_real(&mut deck, value)?;
+        }
+        deck.push('\n');
     }
     deck.push_str("*ELEMENT, TYPE=S3, ELSET=SHEET\n");
     for (i, tri) in triangles.iter().enumerate() {
@@ -624,11 +753,38 @@ fn write_deck(
             writeln!(deck, "{line}").unwrap();
         }
     }
-    writeln!(
-        deck,
-        "*MATERIAL, NAME=STOCK\n*ELASTIC\n{e}, {nu}\n*SHELL SECTION, ELSET=SHEET, MATERIAL=STOCK\n{thickness}"
-    )
-    .unwrap();
+    deck.push_str("*MATERIAL, NAME=STOCK\n*ELASTIC\n");
+    write_real(&mut deck, e)?;
+    deck.push_str(", ");
+    write_real(&mut deck, nu)?;
+    deck.push_str("\n*SHELL SECTION, ELSET=SHEET, MATERIAL=STOCK\n");
+    write_real(&mut deck, thickness)?;
+    deck.push('\n');
+    deck.push_str(cards);
     fs::write(path, deck).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use forge_topo::Name;
+
+    #[test]
+    fn mixed_resolved_and_missing_face_roles_refuse_the_whole_selection() {
+        let mut body = Body::default();
+        let shell = body.add_shell();
+        let role = Name::feature(17);
+        let plane = Surface::Plane(forge_geom::Plane { frame: Frame::WORLD });
+        let face = body.add_face(shell, plane, true, role);
+        assert_eq!(
+            complete_faces(&body, &[role, role], "mount").unwrap(),
+            BTreeSet::from([face])
+        );
+        assert!(
+            complete_faces(&body, &[role, Name::feature(18)], "mount")
+                .unwrap_err()
+                .contains("unresolved face")
+        );
+    }
 }

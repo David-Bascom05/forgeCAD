@@ -11,3 +11,4 @@ young_mpa = 210000
 poisson = 0.3
 max_relative_area_error = 0.001
 min_quality = 0.1
+static_cases = {transverse: {fixed_translations: ["screws"], rim_forces: [{on: "bore_cut", total_n: (0, 0, -100)}]}}
