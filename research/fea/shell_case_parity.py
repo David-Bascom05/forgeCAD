@@ -24,7 +24,8 @@ def check(work, label, study, case="transverse", expected_error=None):
             inspect = subprocess.check_output([*command, "fea", study, "--inspect"])
             if inspect != run.stdout:
                 raise ValueError(f"{platform} case inspection differs from its export")
-            results.append((inspect, deck.read_bytes()))
+            readback = subprocess.check_output([*command, "fea", deck, "--check-deck"])
+            results.append((inspect + readback, deck.read_bytes()))
     if results[0] != results[1]:
         raise ValueError(f"{label} differs across platforms")
     print(label, "matching refusal" if expected_error else sha256(results[0][1]).hexdigest())

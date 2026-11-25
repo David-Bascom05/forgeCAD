@@ -329,15 +329,30 @@ pub(super) fn export(path: &Path, output: &Path, selected_case: Option<&str>) ->
     }
     let src = fs::read_to_string(path).map_err(|e| e.to_string())?;
     let prog = syntax::parse(&src).map_err(|e| format!("study syntax: {e:?}"))?;
-    prepare(path, fields(&prog)?, Some(output), selected_case)
+    prepare(path, fields(&prog)?, Some(output), selected_case, None).map(|s| s.report)
 }
 
-pub(super) fn prepare(
+pub(super) struct ShellSummary {
+    pub(super) nodes: usize,
+    pub(super) elements: usize,
+    pub(super) report: String,
+}
+
+pub(super) fn inspect_mesh(
+    path: &Path,
+    fields: Fields<'_>,
+    expected: Option<&Body>,
+) -> Result<ShellSummary, String> {
+    prepare(path, fields, None, None, expected)
+}
+
+fn prepare(
     path: &Path,
     mut f: Fields<'_>,
     output: Option<&Path>,
     selected_case: Option<&str>,
-) -> Result<String, String> {
+    expected: Option<&Body>,
+) -> Result<ShellSummary, String> {
     let mut take = |key: &str| {
         f.remove(key)
             .ok_or_else(|| format!("missing shell study field {key}"))
@@ -456,6 +471,9 @@ pub(super) fn prepare(
         );
     }
     let body = forge_model::finish(folded.clone());
+    if expected.is_some_and(|placed| placed != folded && placed != &body) {
+        return Err("placed assembly body differs from the native sheet used by this mesh recipe".into());
+    }
     let mass = forge_topo::mass::mass(&body).map_err(|e| e.to_string())?;
     let selector_offset = 1 + 2 * bends.len();
     let mut resolved = run.asked.iter().skip(selector_offset);
@@ -558,7 +576,11 @@ pub(super) fn prepare(
                 &cards,
             )?;
         }
-        return Ok(report);
+        return Ok(ShellSummary {
+            nodes: model.points.len(),
+            elements: model.triangles.len(),
+            report,
+        });
     }
     if !matches!(body.face(face).surface, Surface::Plane(_)) {
         return Err("sheet skin must be planar".into());
@@ -663,12 +685,17 @@ pub(super) fn prepare(
             )?;
         }
     }
-    Ok(format!(
+    let report = format!(
         "sheet {sheet}\ngauge {thickness} mm\nholes {}\nnodes {}\nS3 triangles {}\nCAD skin area {cad_area:.6} mm2\nmesh area {area:.6} mm2\nmaximum edge {max_edge:.6} mm\nmaximum arc chord deviation {max_sag:.8} mm\nminimum triangle quality {min_quality:.6} at element {worst_element}\n{case_report}",
         loops.len() - 1,
         mesh.points.len(),
         mesh.triangles.len()
-    ))
+    );
+    Ok(ShellSummary {
+        nodes: mesh.points.len(),
+        elements: mesh.triangles.len(),
+        report,
+    })
 }
 
 // The last group independently resolves all contours owned by the sizing cut.

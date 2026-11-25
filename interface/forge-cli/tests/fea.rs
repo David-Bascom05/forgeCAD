@@ -948,7 +948,11 @@ base = sheet(plan, t: 2, r: 2, bend: kfactor(ratio(0.4)))
     );
 }
 
-#[path = "fea/slotted_channel.rs"]
-mod slotted_channel;
+#[path = "fea/assembly_mesh.rs"]
+mod assembly_mesh;
+#[path = "fea/deck_readback.rs"]
+mod deck_readback;
 #[path = "fea/shell_cases.rs"]
 mod shell_cases;
+#[path = "fea/slotted_channel.rs"]
+mod slotted_channel;

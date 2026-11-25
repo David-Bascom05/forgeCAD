@@ -202,3 +202,38 @@ The scale check verifies that the summary includes every added joint. It then as
 With 50,000 added occurrences, 500 screw definitions and 25,000 added joints in the nested fixture, the manifest audit resolved 25,840 physical joints and constraints and checked both hinge studies. Three fresh native release processes on the four-CPU Linux host took a median 3.883 s with peak RSS of 424.5 MiB. On the same fixture, single-hinge inspection took 3.498 s with peak RSS of 424.2 MiB. The audit additionally enumerates, indexes, and classifies the complete connection inventory and checks the second hinge. These measurements cover endpoint and declared bore checks. The flat-document evaluator budget described above still applies.
 
 To verify report bytes and exit status across native Linux and WASI releases, run `python3 research/fea/connection_parity.py`. This includes the full rack listing through a pipe, revision comparison, the individual hinge reports, and a failed inspection of both hinges.
+
+## Read back a standalone structural deck
+
+```sh
+forgecad fea examples/structural/rack_hinge_shell_study.fg --case-deck transverse hinge.inp
+forgecad fea hinge.inp --check-deck
+```
+
+The reader checks the declared mm/N/MPa standalone deck using the bytes on disk. It reconstructs connected, consistently oriented S3 elements and physical rims, checks complete boundary sets and material/section assignments, and resolves load, restraint and output references. It reports the resultant and moment from the serialized coordinates and nodal forces. Unsupported cards and options, duplicate identifiers, oversized records and ambiguous numeric-leading solver set names produce errors. This reader covers one isotropic material, one sheet section and one linear static step in the exported dialect. A deck alone cannot establish its CAD provenance.
+
+On the 0.25 mm slotted-channel fixture the reader checked 73,301 nodes and 144,221 S3 triangles, with 503 restrained nodes and 338 loaded nodes. The 7,686,579-byte deck had a resultant of −100 N in Z and a moment of (−900, 3748.003227413, 0) N mm about the origin. Five fresh Linux x86-64 release processes on an AMD EPYC 9V74 had a median readback time of 0.217 s and maximum peak RSS of 23.5 MiB. The WASI readback of the same file printed a byte-identical report.
+
+## Assign native sheet meshes to an assembly
+
+```sh
+forgecad fea examples/structural/rack_assembly_mesh.fg --assembly-mesh
+forgecad fea examples/structural/rack_assembly_mesh.fg --assembly-mesh --list
+python3 research/fea/assembly_mesh_scale.py --occurrences 50000 --runs 5 --compare-wasi
+python3 research/fea/assembly_mesh_scale.py --occurrences 50000 --definitions 500 --runs 5 --compare-wasi
+```
+
+A structural manifest names its assembly and maps study labels to native sheet studies in `shell_studies`. Each study names its source part. Assignment uses its resolved document path and checks the exact placed solid against the study geometry. A part override, different body or vanished live target causes a diagnostic. Identically named files in other directories remain distinct. Listing includes solved world placements, with unassigned physical parts, reference geometry and suppressed occurrences identified separately.
+
+The rack manifest assigns four hinges to one definition with 659 nodes and 1,043 triangles. It identifies 849 other active physical occurrences and seven reference occurrences. On a nested placement revision the tests rotate a parent, verify the displaced child origin and axes, and check inherited reference and suppression states.
+
+The scale fixture places 25,000 flat plates and 25,000 folded channels in nested assemblies. It verifies each definition's mesh counts against standalone meshing, then widens the plate and reruns the assembly. The table measures fresh Linux x86-64 release CLI processes on an AMD EPYC 9V74. Elapsed values are medians of five runs per input. Peak RSS is the maximum for each input.
+
+| Input | Definition triangles (plate, channel) | Occurrences | Instanced triangles | Time | Peak RSS |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Base | 271, 1,075 | 50,000 | 33,650,000 | 0.108 s | 70.2 MiB |
+| Wider plate | 403, 1,075 | 50,000 | 36,950,000 | 0.109 s | 70.2 MiB |
+
+A second run used 500 distinct sheet sources with 100 placements each. The additional plate designs vary gauge and width. Baseline preparation took 1.122 s at 144.5 MiB peak RSS, with 16,917,200 instanced triangles. Revising one plate gave 16,930,400 instanced triangles in 0.825 s at 144.4 MiB. The fixture checks the actual mesh cardinality of every definition against its own standalone run. Times are independent fresh-process measurements, including reevaluation and remeshing of every assigned definition.
+
+Each process meshes the assigned definitions locally and computes instanced triangle counts from physical placement quantities. The full occurrence lists and world frames matched between native Linux and WASI for both revisions. Persistent reuse between processes, per-instance mesh overrides, assembly deck export and connection realization still need acceptance fixtures.

@@ -1,6 +1,8 @@
 //! Read-only CLI for a structural .fg companion study.
 mod assembly;
+mod assembly_mesh;
 mod connections;
+mod deck_readback;
 mod prism;
 mod revolved;
 mod shell;
@@ -233,7 +235,7 @@ fn run(
     let fields = fields(&prog)?;
     if fields.contains_key("sheet") {
         if inspect {
-            return shell::prepare(path, fields, None, None);
+            return shell::inspect_mesh(path, fields, None).map(|s| s.report);
         }
         return Err("shell preparation studies require --inspect or --shell-deck FILE.inp or --case-deck NAME FILE.inp".into());
     }
@@ -521,6 +523,9 @@ fn compare(path: &Path, baseline: &Path) -> Result<String, String> {
 
 pub fn command(args: &[String]) -> ExitCode {
     let result = match args {
+        [p, flag] if flag == "--assembly-mesh" => assembly_mesh::run(Path::new(p), false),
+        [p, flag, list] if flag == "--assembly-mesh" && list == "--list" => assembly_mesh::run(Path::new(p), true),
+        [p, flag] if flag == "--check-deck" => deck_readback::check(Path::new(p)),
         [p, flag] if flag == "--connections" => connections::run(Path::new(p),false,None),
         [p, flag, list] if flag == "--connections" && list == "--list" => connections::run(Path::new(p),true,None),
         [p, flag, cmp, old] if flag == "--connections" && cmp == "--compare" => connections::run(Path::new(p),false,Some(Path::new(old))),
@@ -532,7 +537,7 @@ pub fn command(args: &[String]) -> ExitCode {
         [p, flag, baseline] if flag == "--compare" => compare(Path::new(p), Path::new(baseline)),
         [p, flag, out] if flag == "--vtk" => run(Path::new(p), false, Some(Path::new(out)),None),
         [p,flag,q,levels] if flag=="--refine"=>levels.parse().map_err(|_|"invalid level count".to_string()).and_then(|n|run(Path::new(p),false,None,Some((q,n)))),
-        _ => Err("usage: forgecad fea ASSEMBLY_OR_MANIFEST.fg --connections [--list | --compare BASELINE.fg]\n       forgecad fea STUDY.fg [--inspect | --compare BASELINE.fg | --preview VIEW.png | --vtk RESULT.vtk | --shell-deck MODEL.inp | --case-deck NAME CASE.inp | --refine displacement|stress LEVELS]".into()),
+        _ => Err("usage: forgecad fea CASE.inp --check-deck\n       forgecad fea MANIFEST.fg --assembly-mesh [--list]\n       forgecad fea ASSEMBLY_OR_MANIFEST.fg --connections [--list | --compare BASELINE.fg]\n       forgecad fea STUDY.fg [--inspect | --compare BASELINE.fg | --preview VIEW.png | --vtk RESULT.vtk | --shell-deck MODEL.inp | --case-deck NAME CASE.inp | --refine displacement|stress LEVELS]".into()),
     };
     match result {
         Ok(s) => {
