@@ -72,3 +72,9 @@ The finest mesh gives 27,780.03 psi mid-wall hoop stress and 20,001.47 psi outer
 cargo run --locked -p forge-cli -- fea examples/structural/vm25/refined_pressure.fg --vtk vm25-fine.vtk
 cargo test --locked -p forge-cli --test fea vm25_through_wall -- --ignored
 ```
+
+### Runtime and reproducibility
+
+For the 10,152-element, 15,651-node study, one end-to-end release run took 16.56 s on x86-64 Linux and 22.59 s under Node WASI. Peak process RSS was 0.95 GiB and 1.16 GiB respectively. These were separate runs on the same host with a four-CPU quota, using Rust 1.99.1. Elapsed time includes process startup, CAD evaluation, meshing, assembly, factorization, recovery and ASCII VTK output. The WASI timing includes runtime startup. These single-run measurements provide a sizing reference.
+
+Native and WASI produced identical reports and VTK bytes for the open cylinder, filleted pocket, bracket bore pressure, and both VM25 pressure meshes shipped here. The finest VTK SHA-256 was `c603369d9c4103122e502b65c3c5aa054ee1513e43f87630e3e3b57cd317f906`. The original bracket total-force export also matched its pre-pressure fixture byte-for-byte.
