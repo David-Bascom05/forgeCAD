@@ -11,6 +11,7 @@ name = "forgecad"
 path = "src/main.rs"
 
 [dependencies]
+forge-fea-lang = { path = "../forge-fea-lang" }
 forge-fea = { path = "../../kernel/forge-fea" }
 forge-dirs = { path = "../../kernel/forge-dirs" }
 forge-workholding-builder = { path = "../forge-workholding-builder" }

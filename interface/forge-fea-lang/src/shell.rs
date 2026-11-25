@@ -1,7 +1,8 @@
 //! Idealize a native sheet from its gauge, folded geometry and trimmed reference skins.
 mod bend;
-pub(super) mod case;
+pub mod case;
 use super::{Fields, ccx, fields, scalar, string};
+use forge_dirs::fs;
 use forge_geom::{Curve, CurveGeom, Surface};
 use forge_lang::{Options, anchors::Asked, build::role_faces, syntax};
 use forge_math::{Frame, Point2, Point3, dmath};
@@ -12,8 +13,8 @@ use forge_mesh::{
 use forge_topo::{Body, EdgeId, FaceId};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
-    path::Path,
+    ops::Range,
+    path::{Path, PathBuf},
 };
 
 fn complete_faces(
@@ -322,43 +323,166 @@ fn skin_mesh(
     })
 }
 
-pub(super) fn export(path: &Path, output: &Path, selected_case: Option<&str>) -> Result<String, String> {
+pub fn export(path: &Path, output: &Path, selected_case: Option<&str>) -> Result<String, String> {
     if output.extension().and_then(|s| s.to_str()) != Some("inp") {
         return Err("shell model output must end in .inp".into());
     }
     let src = fs::read_to_string(path).map_err(|e| e.to_string())?;
     let prog = syntax::parse(&src).map_err(|e| format!("study syntax: {e:?}"))?;
-    prepare(path, fields(&prog)?, Some(output), selected_case, None, false).map(|s| s.report)
+    prepare(
+        path,
+        fields(&prog)?,
+        Some(output),
+        selected_case,
+        None,
+        false,
+        None,
+    )
+    .map(|s| s.report)
 }
 
 /// Mesh in the native part frame, with zero-based indices. The first `loops` sets
 /// are individually ordered physical rims; later sets may group several complete rims.
-pub(super) struct ShellMesh {
-    pub(super) points: Vec<Point3>,
-    pub(super) triangles: Vec<[u32; 3]>,
-    pub(super) sets: Vec<(String, Vec<u32>)>,
-    pub(super) loops: usize,
+#[derive(Debug)]
+pub struct ShellMesh {
+    pub points: Vec<Point3>,
+    pub triangles: Vec<[u32; 3]>,
+    pub sets: Vec<(String, Vec<u32>)>,
+    pub loops: usize,
     /// Young's modulus in MPa, Poisson's ratio, thickness in mm.
-    pub(super) material: [f64; 3],
+    pub material: [f64; 3],
 }
 
-pub(super) struct ShellSummary {
-    pub(super) nodes: usize,
-    pub(super) elements: usize,
-    pub(super) report: String,
+/// A contiguous range of triangles emitted by the mesher for a named CAD wall or bend.
+#[derive(Debug)]
+pub struct Patch {
+    pub feature: String,
+    pub bend: bool,
+    /// Zero-based indices in `mesh.triangles`.
+    pub elements: Range<usize>,
+}
+
+#[derive(Debug)]
+pub struct Preview {
+    pub part: PathBuf,
+    pub sheet: String,
+    pub mesh: ShellMesh,
+    /// Signed mean-ratio quality on flats and mean-ratio quality on folded shell triangles.
+    pub qualities: Vec<f64>,
+    pub minimum_quality: f64,
+    /// A quality-only refusal, inspectable in the editor. Solver export enforces the threshold.
+    pub quality_issue: Option<String>,
+    /// One-based solver element ID, also printed in the acceptance report.
+    pub worst_element: usize,
+    pub patches: Vec<Patch>,
+    pub size_mm: f64,
+    pub hole_size_mm: f64,
+    pub hole_feature: Option<String>,
+    pub report: String,
+    pub dependencies: forge_lang::deps::Deps,
+}
+
+#[derive(Default)]
+struct InspectionData {
+    part: PathBuf,
+    sheet: String,
+    size_mm: f64,
+    hole_size_mm: f64,
+    hole_feature: Option<String>,
+    patches: Vec<Patch>,
+    qualities: Vec<f64>,
+    quality_issue: Option<String>,
+}
+
+fn check_acceptance(
+    geometry_ok: bool,
+    quality: f64,
+    threshold: f64,
+    worst: usize,
+    preview: Option<&mut InspectionData>,
+    failure: impl FnOnce() -> String,
+) -> Result<(), String> {
+    if !geometry_ok {
+        return Err(failure());
+    }
+    if quality < threshold {
+        if let Some(view) = preview {
+            view.quality_issue = Some(format!(
+                "minimum triangle quality {quality:.8} at element {worst} is below the study minimum {threshold:.8}"
+            ));
+        } else {
+            return Err(failure());
+        }
+    }
+    Ok(())
+}
+
+fn part_path(path: &Path, part: &str) -> PathBuf {
+    path.parent().unwrap_or(Path::new(".")).join(part)
+}
+
+pub fn source_part(path: &Path, source: &str) -> Result<PathBuf, String> {
+    let program = syntax::parse(source).map_err(|e| format!("study syntax: {e:?}"))?;
+    let fields = fields(&program)?;
+    if !fields.contains_key("sheet") {
+        return Err("expected a native sheet study".into());
+    }
+    Ok(part_path(
+        path,
+        &string(fields.get("part").ok_or("missing shell study field part")?)?,
+    ))
+}
+
+/// Prepare the supplied (possibly unsaved) study, using the study path for relative CAD paths.
+pub fn preview(path: &Path, source: &str) -> Result<Preview, String> {
+    let program = syntax::parse(source).map_err(|e| format!("study syntax: {e:?}"))?;
+    let fields = fields(&program)?;
+    let mut data = InspectionData::default();
+    let watch = forge_lang::deps::watch();
+    let result = prepare(path, fields, None, None, None, true, Some(&mut data));
+    // Finish even on a refusal so an enclosing UI watch receives failed/missing input paths.
+    let dependencies = watch.done();
+    let summary = result?;
+    let (i, &minimum_quality) = data
+        .qualities
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| a.total_cmp(b))
+        .ok_or("empty preview mesh")?;
+    Ok(Preview {
+        part: data.part,
+        sheet: data.sheet,
+        mesh: summary.mesh.ok_or("missing preview mesh")?,
+        qualities: data.qualities,
+        minimum_quality,
+        quality_issue: data.quality_issue,
+        worst_element: i + 1,
+        patches: data.patches,
+        size_mm: data.size_mm,
+        hole_size_mm: data.hole_size_mm,
+        hole_feature: data.hole_feature,
+        report: summary.report,
+        dependencies,
+    })
+}
+
+pub struct ShellSummary {
+    pub nodes: usize,
+    pub elements: usize,
+    pub report: String,
     mesh: Option<ShellMesh>,
 }
 
-pub(super) fn inspect_mesh(
+pub fn inspect_mesh(
     path: &Path,
     fields: Fields<'_>,
     expected: Option<&Body>,
 ) -> Result<ShellSummary, String> {
-    prepare(path, fields, None, None, expected, false)
+    prepare(path, fields, None, None, expected, false, None)
 }
 
-pub(super) fn build_mesh(path: &Path, fields: Fields<'_>, expected: &Body) -> Result<ShellMesh, String> {
-    prepare(path, fields, None, None, Some(expected), true)?
+pub fn build_mesh(path: &Path, fields: Fields<'_>, expected: &Body) -> Result<ShellMesh, String> {
+    prepare(path, fields, None, None, Some(expected), true, None)?
         .mesh
         .ok_or_else(|| "missing prepared shell mesh".into())
 }
@@ -370,6 +494,7 @@ fn prepare(
     selected_case: Option<&str>,
     expected: Option<&Body>,
     collect_mesh: bool,
+    mut preview: Option<&mut InspectionData>,
 ) -> Result<ShellSummary, String> {
     let mut take = |key: &str| {
         f.remove(key)
@@ -442,10 +567,20 @@ fn prepare(
     {
         return Err("invalid shell size, quality limit, area tolerance or material".into());
     }
-    let part_path = path.parent().unwrap_or(Path::new(".")).join(&part);
-    let src = fs::read_to_string(&part_path).map_err(|err| format!("{}: {err}", part_path.display()))?;
+    let part_path = part_path(path, &part);
+    if let Some(data) = preview.as_mut() {
+        data.part = part_path.clone();
+        data.sheet = sheet.clone();
+        data.size_mm = size;
+        data.hole_size_mm = hole_size;
+        data.hole_feature = hole_feature.clone();
+    }
+    let bytes =
+        forge_lang::deps::read_source(&part_path).map_err(|err| format!("{}: {err}", part_path.display()))?;
+    let src = std::str::from_utf8(&bytes)
+        .map_err(|_| format!("{}: stream did not contain valid UTF-8", part_path.display()))?;
     let (run, cache) = forge_lang::run(
-        &src,
+        src,
         Options {
             asks: std::iter::once(format!("{sheet}.top"))
                 .chain(
@@ -564,11 +699,12 @@ fn prepare(
             selected_sides.as_ref(),
             hole_feature.as_deref(),
             cut_sets,
+            preview.as_deref_mut(),
         )?;
         if hole_feature.is_some() {
             check_selected_group(&mut model.sets, None)?;
         }
-        let mut report = model.check(&sheet, thickness, size, area_limit, quality_limit)?;
+        let mut report = model.check(&sheet, thickness, size, area_limit, quality_limit, preview)?;
         let cards = case::prepare(
             &cases,
             selected_case,
@@ -633,6 +769,14 @@ fn prepare(
     if let Some(i) = selected_loop {
         check_selected_group(&mut extra_sets, Some(&loops[i]))?;
     }
+    if let Some(data) = preview.as_mut() {
+        data.patches.push(Patch {
+            feature: sheet.clone(),
+            bend: false,
+            elements: 0..mesh.triangles.len(),
+        });
+        data.qualities.reserve_exact(mesh.triangles.len());
+    }
     let mut area = 0.;
     let mut min_quality = f64::INFINITY;
     let mut worst_element = 0;
@@ -645,6 +789,9 @@ fn prepare(
         if !quality.is_finite() || quality <= 0. {
             return Err("invalid shell triangle".into());
         }
+        if let Some(data) = preview.as_mut() {
+            data.qualities.push(quality);
+        }
         area += twice_area / 2.;
         if quality < min_quality {
             min_quality = quality;
@@ -653,15 +800,18 @@ fn prepare(
         max_edge = lengths.into_iter().fold(max_edge, f64::max);
     }
     let error = ((area - cad_area) / cad_area).abs();
-    if mesh.triangles.is_empty()
-        || error > area_limit
-        || min_quality < quality_limit
-        || max_edge > size * (1. + 1e-10)
-    {
-        return Err(format!(
-            "shell mesh failed acceptance: area error {error:.8}, minimum quality {min_quality:.8} at element {worst_element}, maximum edge {max_edge:.8} mm"
-        ));
-    }
+    check_acceptance(
+        !mesh.triangles.is_empty() && error <= area_limit && max_edge <= size * (1. + 1e-10),
+        min_quality,
+        quality_limit,
+        worst_element,
+        preview,
+        || {
+            format!(
+                "shell mesh failed acceptance: area error {error:.8}, minimum quality {min_quality:.8} at element {worst_element}, maximum edge {max_edge:.8} mm"
+            )
+        },
+    )?;
     let mut case_report = String::new();
     let nodes = mesh.points.len();
     let elements = mesh.triangles.len();

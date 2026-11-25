@@ -227,6 +227,11 @@ window.forge_fs_changed = (path, bytes) => {
   if (mirror?.owns(path)) mirror.changed(path, bytes);
   else if (home?.owns(path)) home.changed(path, bytes);
 };
+window.forge_study_write = (path, bytes, studyTicket) => {
+  if (mirror?.owns(path)) mirror.changed(path, bytes, studyTicket);
+  else if (home?.owns(path)) home.changed(path, bytes, studyTicket);
+  else fc.app_study_store_result(studyTicket, "No writable project storage for this path");
+};
 if (store) {
   mirror = new Mirror(store, MOUNT, fc, (e, path) => {
     problems.push(String(e));

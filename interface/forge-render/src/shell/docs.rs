@@ -56,6 +56,7 @@ per_doc!(
         sketch_pick: bool,
         content: super::content::ContentCenter,
         fg: Option<super::fg::FgPanel>,
+        fea_open: bool,
         fg_dim: Option<super::fgdim::FgDim>,
         sheet: super::sheet::SheetUi,
         env: Option<super::env::EnvId>,
@@ -113,6 +114,7 @@ impl ShellDoc {
             sketch_pick: false,
             content: Default::default(),
             fg: None,
+            fea_open: false,
             fg_dim: None,
             sheet: super::sheet::SheetUi::new(),
             env: None,
@@ -136,6 +138,7 @@ pub enum DocKind {
     #[default]
     Part,
     Assembly,
+    Structural,
     Drawing,
     /// A DWG file.
     Dwg,
@@ -267,7 +270,7 @@ impl Shell {
                 );
             }
             let icon = match d.kind {
-                DocKind::Part => "part",
+                DocKind::Part | DocKind::Structural => "part",
                 DocKind::Assembly => "subasm",
                 DocKind::Drawing => "dwgbase",
                 DocKind::Dwg => "polyline",

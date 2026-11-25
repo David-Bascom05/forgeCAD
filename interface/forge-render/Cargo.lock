@@ -1194,6 +1194,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "forge-fea-lang"
+version = "0.1.0"
+dependencies = [
+ "forge-dirs",
+ "forge-geom",
+ "forge-lang",
+ "forge-math",
+ "forge-mesh",
+ "forge-model",
+ "forge-sheet",
+ "forge-topo",
+]
+
+[[package]]
 name = "forge-font"
 version = "0.1.0"
 dependencies = [
@@ -1413,6 +1427,7 @@ dependencies = [
  "forge-dirs",
  "forge-draw",
  "forge-dwg",
+ "forge-fea-lang",
  "forge-geom",
  "forge-git",
  "forge-harness",

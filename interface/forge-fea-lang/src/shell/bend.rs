@@ -21,6 +21,7 @@ pub(super) struct Folded {
 }
 
 struct Band {
+    joint: forge_sheet::JointId,
     cylinder: Cylinder,
     angle: f64,
     radius: f64,
@@ -217,6 +218,7 @@ pub(super) fn build(
     selected: Option<&BTreeSet<FaceId>>,
     hole: Option<&str>,
     mut cut_sets: Vec<CutSet>,
+    mut preview: Option<&mut super::InspectionData>,
 ) -> Result<Folded, String> {
     let Domain {
         sheet,
@@ -306,6 +308,7 @@ pub(super) fn build(
             }
             cad_area += area(face)? * radius / cylinder.radius;
             bands.push(Band {
+                joint: bend.joint,
                 cylinder,
                 angle,
                 radius,
@@ -347,6 +350,20 @@ pub(super) fn build(
         }
         let skin = skin_mesh(body, wall, frame, controls, selected, Some(&steps))?;
         model.reserve_patch(skin.mesh.points.len(), skin.mesh.triangles.len())?;
+        if let Some(data) = preview.as_mut() {
+            let feature = &sheet
+                .walls
+                .iter()
+                .find(|(id, _)| *id == placement.wall)
+                .ok_or("missing wall provenance")?
+                .1;
+            let start = model.triangles.len();
+            data.patches.push(super::Patch {
+                feature: feature.clone(),
+                bend: false,
+                elements: start..start + skin.mesh.triangles.len(),
+            });
+        }
         let shift = model.points.len() as u32;
         for (id, local) in skin.edge_nodes {
             let nodes = local.into_iter().map(|i| i + shift).collect::<Vec<_>>();
@@ -390,7 +407,21 @@ pub(super) fn build(
     for band in bands {
         let [a, b] = band.tangents;
         let mut take = |edge| seams.remove(&edge).ok_or("missing tangent nodes");
+        let start = model.triangles.len();
         add_band(&mut model, &band, [take(a)?, take(b)?], controls)?;
+        if let Some(data) = preview.as_mut() {
+            let feature = &sheet
+                .joints
+                .iter()
+                .find(|(id, _)| *id == band.joint)
+                .ok_or("missing bend provenance")?
+                .1;
+            data.patches.push(super::Patch {
+                feature: feature.clone(),
+                bend: true,
+                elements: start..model.triangles.len(),
+            });
+        }
     }
     model.boundary(expected_holes, &mut cut_sets)?;
     for cut in cut_sets {
@@ -520,7 +551,11 @@ impl Folded {
         size: f64,
         area_limit: f64,
         quality_limit: f64,
+        mut preview: Option<&mut super::InspectionData>,
     ) -> Result<String, String> {
+        if let Some(data) = preview.as_mut() {
+            data.qualities.reserve_exact(self.triangles.len());
+        }
         let mut total = 0.;
         let mut min_q = f64::INFINITY;
         let mut worst = 0;
@@ -533,6 +568,9 @@ impl Folded {
             if !(q > 0. && q.is_finite()) {
                 return Err("degenerate shell triangle".into());
             }
+            if let Some(data) = preview.as_mut() {
+                data.qualities.push(q);
+            }
             if q < min_q {
                 min_q = q;
                 worst = i + 1;
@@ -541,11 +579,18 @@ impl Folded {
             total += twice / 2.;
         }
         let err = (total / self.cad_area - 1.).abs();
-        if err > area_limit || min_q < quality_limit || longest > size * (1. + 1e-10) {
-            return Err(format!(
-                "folded mesh failed acceptance: area error {err:.8}, minimum quality {min_q:.8} at element {worst}, maximum edge {longest:.8} mm"
-            ));
-        }
+        super::check_acceptance(
+            err <= area_limit && longest <= size * (1. + 1e-10),
+            min_q,
+            quality_limit,
+            worst,
+            preview,
+            || {
+                format!(
+                    "folded mesh failed acceptance: area error {err:.8}, minimum quality {min_q:.8} at element {worst}, maximum edge {longest:.8} mm"
+                )
+            },
+        )?;
         let radii = self
             .radii
             .iter()

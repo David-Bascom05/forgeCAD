@@ -51,10 +51,26 @@ def main():
         study.write_text(channel)
         check(work, "missing-case", study, case="missing", expected_error=b"unknown static case")
 
+        # The refined sizing and the CAD revision exercised in the editor acceptance test.
+        plate = work / "shell_plate.fg"
+        native_plate = (EXAMPLES / plate.name).read_text()
+        recipe = (EXAMPLES / "shell_plate_study.fg").read_text()
+        recipe = recipe.replace("min_quality = 0.18", "min_quality = 0.10").replace("hole_size_mm = 1", "hole_size_mm = 0.5")
+        study.write_text(recipe + 'static_cases = {pull: {fixed_translations: ["@outer"], rim_forces: [{on: "clearance", total_n: (100, 0, 0)}]}}\n')
+        plate.write_text(native_plate)
+        check(work, "editor-refined-bore", study, "pull")
+        plate.write_text(native_plate.replace("width / 2", "39"))
+        check(work, "editor-revised-bore", study, "pull")
+
         coupled = work / "coupled"
         shutil.copytree(EXAMPLES / "seam_plate", coupled)
         manifest = coupled / "study.fg"
         check(work, "joined-plate", manifest, "pull", assembly=True)
+        insert = coupled / "insert_study.fg"
+        original_insert = insert.read_text()
+        insert.write_text(original_insert.replace("hole_size_mm = 0.4", "hole_size_mm = 0.1"))
+        check(work, "editor-joined-insert", manifest, "pull", assembly=True)
+        insert.write_text(original_insert)
         scene = coupled / "assembly.fg"
         original = scene.read_text()
         rotated = original.replace("128mm, 64mm, 0))", "128mm, 64mm, 0), x: (0,1,0), z: (0,0,1))")

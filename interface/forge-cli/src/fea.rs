@@ -3,21 +3,16 @@ mod assembly;
 mod assembly_deck;
 mod assembly_mesh;
 mod assembly_seam;
-mod ccx;
 mod connections;
 mod deck_readback;
 mod prism;
 mod revolved;
-mod shell;
 use forge_fea::{Mesh, ResultField};
-use forge_lang::{
-    Options,
-    anchors::Asked,
-    syntax::{self, ExprKind, StmtKind, Unit},
-};
+use forge_fea_lang::{Fields, ccx, fields, force_vector, scalar, shell, string};
+use forge_lang::{Options, anchors::Asked, syntax};
 use forge_math::Vec3;
 use forge_topo::Name;
-use std::{collections::BTreeMap, fmt::Write as _, fs, path::Path, process::ExitCode};
+use std::{fmt::Write as _, fs, path::Path, process::ExitCode};
 
 #[derive(Clone)]
 struct BoreProbe {
@@ -42,48 +37,6 @@ struct Study {
     force: Vec3,
     pressure: Option<f64>,
     probe: Option<BoreProbe>,
-}
-
-type Fields<'a> = BTreeMap<&'a str, &'a ExprKind>;
-
-fn fields(prog: &[syntax::Stmt]) -> Result<Fields<'_>, String> {
-    if !matches!(prog.first().map(|s|&s.kind),Some(StmtKind::Expr(e)) if matches!(&e.kind,ExprKind::Name(s) if s=="structural"))
-    {
-        return Err("study must start with structural".into());
-    }
-    let mut fields = BTreeMap::new();
-    for st in prog.iter().skip(1) {
-        let StmtKind::Assign { name, value } = &st.kind else {
-            return Err("expected a study field assignment".into());
-        };
-        if fields.insert(name.as_str(), &value.kind).is_some() {
-            return Err(format!("duplicate field {name}"));
-        }
-    }
-    Ok(fields)
-}
-
-fn scalar(v: &ExprKind) -> Result<f64, String> {
-    match v {
-        ExprKind::Num(x, Unit::None) if x.is_finite() => Ok(*x),
-        ExprKind::Neg(e) => Ok(-scalar(&e.kind)?),
-        _ => Err("expected a finite number in the field's stated units".into()),
-    }
-}
-fn force_vector(v: &ExprKind, label: &str) -> Result<Vec3, String> {
-    if let ExprKind::Tuple(components) = v
-        && let [x, y, z] = components.as_slice()
-    {
-        return Ok(Vec3::new(scalar(&x.kind)?, scalar(&y.kind)?, scalar(&z.kind)?));
-    }
-    Err(format!("{label} requires three components"))
-}
-
-fn string(v: &ExprKind) -> Result<String, String> {
-    match v {
-        ExprKind::Str(s) if !s.is_empty() => Ok(s.clone()),
-        _ => Err("expected a nonempty quoted name, selector or path".into()),
-    }
 }
 
 fn read(mut fields: Fields<'_>) -> Result<Study, String> {

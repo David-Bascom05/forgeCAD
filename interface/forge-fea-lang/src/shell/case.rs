@@ -7,7 +7,7 @@ use std::{
     fmt::Write,
 };
 
-pub(in crate::fea) struct Case {
+pub struct Case {
     name: String,
     fixed: Vec<String>,
     forces: Vec<(String, Vec3)>,
@@ -26,7 +26,7 @@ fn map<'a>(v: &'a ExprKind, label: &str) -> Result<Fields<'a>, String> {
     Ok(fields)
 }
 
-pub(in crate::fea) fn parse(value: Option<&ExprKind>) -> Result<Vec<Case>, String> {
+pub fn parse(value: Option<&ExprKind>) -> Result<Vec<Case>, String> {
     let Some(value) = value else { return Ok(vec![]) };
     let mut cases = Vec::new();
     for (name, declaration) in map(value, "static_cases")? {
@@ -137,7 +137,7 @@ pub(super) fn prepare(
     })
 }
 
-pub(in crate::fea) fn prepare_with_sets(
+pub fn prepare_with_sets(
     cases: &[Case],
     selected: Option<&str>,
     points: &[Point3],

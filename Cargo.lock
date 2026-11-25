@@ -206,6 +206,7 @@ dependencies = [
  "forge-cam-lang",
  "forge-dirs",
  "forge-fea",
+ "forge-fea-lang",
  "forge-geom",
  "forge-import",
  "forge-keep",
@@ -286,6 +287,20 @@ version = "0.1.0"
 dependencies = [
  "forge-math",
  "forge-thermo",
+]
+
+[[package]]
+name = "forge-fea-lang"
+version = "0.1.0"
+dependencies = [
+ "forge-dirs",
+ "forge-geom",
+ "forge-lang",
+ "forge-math",
+ "forge-mesh",
+ "forge-model",
+ "forge-sheet",
+ "forge-topo",
 ]
 
 [[package]]

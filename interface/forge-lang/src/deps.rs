@@ -21,6 +21,10 @@ pub enum Seen {
     Bytes(u128),
     /// A plain file larger than any loader reads: its size and time.
     Big(u64, u64),
+    /// A source explicitly opened by path, following links. The byte length bounds revalidation.
+    Source { len: u64, hash: u128 },
+    /// An explicitly named source did not resolve to a readable regular file.
+    UnreadableSource,
 }
 
 /// The most of a file that is read to hash it: what the loaders read at most.
@@ -295,6 +299,18 @@ const NOFOLLOW: i32 = if cfg!(any(target_os = "macos", target_os = "ios", target
 /// at (device and inode), and read no further than `max` (a file grown since is refused).
 pub fn read_plain(p: &Path, max: u64) -> Result<Vec<u8>, Refused> {
     use std::io::Read;
+    let f = open_plain(p, max)?;
+    let mut data = Vec::new();
+    f.take(max.saturating_add(1))
+        .read_to_end(&mut data)
+        .map_err(|e| Refused::Io(e.to_string()))?;
+    if data.len() as u64 > max {
+        return Err(Refused::TooBig(data.len() as u64));
+    }
+    Ok(data)
+}
+
+fn open_plain(p: &Path, max: u64) -> Result<forge_dirs::fs::File, Refused> {
     let checked = forge_dirs::fs::symlink_metadata(p).map_err(|_| Refused::NotPlain)?;
     if !checked.is_file() {
         return Err(Refused::NotPlain);
@@ -318,14 +334,89 @@ pub fn read_plain(p: &Path, max: u64) -> Result<Vec<u8>, Refused> {
             return Err(Refused::NotPlain);
         }
     }
-    let mut data = Vec::new();
-    f.take(max.saturating_add(1))
-        .read_to_end(&mut data)
-        .map_err(|e| Refused::Io(e.to_string()))?;
-    if data.len() as u64 > max {
-        return Err(Refused::TooBig(data.len() as u64));
+    Ok(f)
+}
+
+const SOURCE_BLOCK: usize = 64 * 1024;
+
+/// A primary source chosen by the document. Follow its alias on each check and
+/// hash fixed-size blocks, including for inputs above the dependency loader cap.
+pub fn read_source(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let read = (|| {
+        let (real, _, mut file) = open_source(path)?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok((real, bytes))
+    })();
+    if watching() {
+        let stamp = read.as_ref().map_or(Seen::UnreadableSource, |(real, bytes)| {
+            let mut h = source_key(real);
+            for chunk in bytes.chunks(SOURCE_BLOCK) {
+                h.bytes(chunk);
+            }
+            Seen::Source {
+                len: bytes.len() as u64,
+                hash: h.finish(),
+            }
+        });
+        note(path, stamp);
     }
-    Ok(data)
+    read.map(|(_, bytes)| bytes)
+}
+
+fn open_source(path: &Path) -> std::io::Result<(PathBuf, u64, impl std::io::Read)> {
+    let real = forge_dirs::fs::canonicalize(path)?;
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    {
+        let file = open_plain(&real, u64::MAX)
+            .map_err(|_| std::io::Error::other("source is not a readable regular file"))?;
+        Ok((real, file.metadata()?.len(), file))
+    }
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    {
+        // Virtual file handles normally own a mutable buffer. For a read-only
+        // fingerprint use the exact immutable buffer and keep its Arc alive.
+        struct Bytes(std::sync::Arc<Vec<u8>>);
+        impl AsRef<[u8]> for Bytes {
+            fn as_ref(&self) -> &[u8] {
+                self.0.as_slice()
+            }
+        }
+        let bytes = forge_dirs::fs::read_shared(&real)?;
+        Ok((real, bytes.len() as u64, std::io::Cursor::new(Bytes(bytes))))
+    }
+}
+
+// Equal bytes in a newly selected directory can resolve relative CAD inputs differently.
+fn source_key(real: &Path) -> Hash128 {
+    let mut h = Hash128::new();
+    h.bytes(real.as_os_str().as_encoded_bytes());
+    h
+}
+
+fn source_now(path: &Path, expected_len: Option<u64>) -> Option<Seen> {
+    use std::io::Read;
+    let (real, len, mut f) = open_source(path).ok()?;
+    if expected_len.is_some_and(|expected| len != expected) {
+        return None;
+    }
+    let mut h = source_key(&real);
+    let mut remaining = len;
+    let mut buf = vec![0; len.min(SOURCE_BLOCK as u64) as usize];
+    while remaining > 0 {
+        let n = remaining.min(SOURCE_BLOCK as u64) as usize;
+        f.read_exact(&mut buf[..n]).ok()?;
+        h.bytes(&buf[..n]);
+        remaining -= n as u64;
+    }
+    if f.read(&mut [0]).ok()? != 0 {
+        return None;
+    }
+    Some(Seen::Source {
+        len,
+        hash: h.finish(),
+    })
 }
 
 /// What a plain file holds now: its hash, read no further than `limit`. Read every time: a file is
@@ -355,6 +446,8 @@ fn contents(path: &Path, limit: u64) -> Seen {
 /// What a path holds now, looked at as it was when recorded.
 fn now(path: &Path, was: Seen) -> Seen {
     match was {
+        Seen::Source { len, .. } => source_now(path, Some(len)).unwrap_or(Seen::UnreadableSource),
+        Seen::UnreadableSource => source_now(path, None).unwrap_or(Seen::UnreadableSource),
         Seen::Absent | Seen::There => presence(path),
         Seen::Bytes(_) | Seen::Big(..) => contents(path, LIMIT),
     }
@@ -372,6 +465,12 @@ impl Deps {
         for (p, x) in &self.0 {
             h.str(&p.to_string_lossy());
             match x {
+                Seen::Source { len, hash } => {
+                    h.word(4);
+                    h.word(*len);
+                    h.u128(*hash);
+                }
+                Seen::UnreadableSource => h.word(5),
                 Seen::Absent => h.word(0),
                 Seen::There => h.word(1),
                 Seen::Bytes(b) => {
@@ -393,6 +492,8 @@ impl Deps {
         for (p, h) in &self.0 {
             o.str(&p.to_string_lossy());
             let (tag, a, b) = match h {
+                Seen::Source { hash, .. } => (4, *hash as u64, (*hash >> 64) as u64),
+                Seen::UnreadableSource => (5, 0, 0),
                 Seen::Absent => (0, 0, 0),
                 Seen::There => (1, 0, 0),
                 Seen::Bytes(x) => (2, *x as u64, (*x >> 64) as u64),
@@ -401,6 +502,9 @@ impl Deps {
             o.u64(tag);
             o.u64(a);
             o.u64(b);
+            if let Seen::Source { len, .. } = h {
+                o.u64(*len);
+            }
         }
     }
 
@@ -415,6 +519,11 @@ impl Deps {
                 1 => Seen::There,
                 2 => Seen::Bytes(a as u128 | (b as u128) << 64),
                 3 => Seen::Big(a, b),
+                4 => Seen::Source {
+                    len: i.u64()?,
+                    hash: a as u128 | (b as u128) << 64,
+                },
+                5 => Seen::UnreadableSource,
                 _ => return None,
             };
             d.0.insert(p, seen);

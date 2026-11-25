@@ -348,6 +348,7 @@ pub struct Shell {
     pub tab: usize,
     pub name: String,
     pub status: String,
+    pub fea_open: bool,
     /// The status line's two layers: what a standing state last wrote there (`state_status`),
     /// and a command's own words over it, with when they came. An event is never written over
     /// by a state the next frame: it shows ~4 s or until the next press, then the state is back.
@@ -481,6 +482,7 @@ impl Default for Shell {
             waiting: None,
             status_shown: String::new(),
             status: String::new(),
+            fea_open: false,
             status_state: String::new(),
             status_event: None,
             view: ViewState::default(),
@@ -820,6 +822,21 @@ impl Shell {
         let s = ctx.content_rect();
         let p = ui.painter().clone();
         p.rect_filled(s, 0.0, t.bg);
+        if self.fea_open {
+            let top = s.top() + TITLE_H + TABS_H;
+            let bottom = (s.bottom() - DOCS_H - STATUS_H).max(top);
+            self.view_rect = Rect::from_min_max(pos2(s.left(), top), pos2(s.right(), bottom));
+            self.view_owned = true;
+            self.view_hidden = false;
+            self.title_bar(ui, s.width());
+            self.shortcuts(&ctx);
+            self.tabs_row(ui, s.width());
+            self.docs_and_status(ui, s, bottom);
+            self.resize_edges(ui, s);
+            self.menus(&ctx);
+            self.settings_window(&ctx);
+            return;
+        }
         if self.dwgdoc.is_some() {
             self.dwgdoc_ui(ui);
             self.settings_window(&ctx);
@@ -1077,7 +1094,11 @@ impl Shell {
             }
         }
         // a Forge file with edits not yet written says so, as File > Save clears it
-        let dirty = self.drawing.is_none() && self.fg.as_ref().is_some_and(|f| f.dirty);
+        let dirty = if self.fea_open {
+            self.doc_tabs.get(self.active_doc).is_some_and(|d| d.dirty)
+        } else {
+            self.drawing.is_none() && self.fg.as_ref().is_some_and(|f| f.dirty)
+        };
         let name = if dirty {
             format!("{} (unsaved)", self.name)
         } else {
@@ -1145,6 +1166,16 @@ impl Shell {
         self.note("file", file);
         if resp.clicked() {
             self.file_menu = !self.file_menu;
+        }
+        if self.fea_open {
+            p.text(
+                pos2(72.0, y + TABS_H * 0.5),
+                Align2::LEFT_CENTER,
+                "Structural study",
+                semi(13.0),
+                t.ink,
+            );
+            return;
         }
         let mut x = 66.0;
         let drawing = self.drawing.is_some();
@@ -1944,7 +1975,13 @@ impl Shell {
                 ("Open…", Some(Action::Open)),
             ];
             // a Forge file is written when asked (Ctrl+S too)
-            items.push(("Save", model_open.then_some(Action::Fg(FgCmd::Save))));
+            items.push((
+                "Save",
+                (model_open || self.fea_open).then_some(Action::Fg(FgCmd::Save)),
+            ));
+            if self.fea_open {
+                items.push(("Save As…", Some(Action::SaveAs)));
+            }
             items.push(("New Drawing…", model_open.then_some(Action::NewDrawing)));
             // the part's mesh for printing and viewers: natively where the file dialog says, in a
             // page to the browser's downloads

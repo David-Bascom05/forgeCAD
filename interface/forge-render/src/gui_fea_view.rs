@@ -1,0 +1,908 @@
+//! Orthographic shell inspection. The same depth sample supplies the visible
+//! colour and element ID, including where a fold obscures another sheet wall.
+use super::gui_fea::Session;
+use egui::{Color32, ColorImage, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use forge_agent::json::Json;
+use forge_fea_lang::Preview;
+use forge_math::Point3;
+
+pub(super) enum Action {
+    SetHoleSize(f64),
+    Undo,
+    Redo,
+    Save,
+}
+
+#[derive(Default, Clone, Copy, PartialEq)]
+enum View {
+    #[default]
+    Iso,
+    Xy,
+    Xz,
+    Yz,
+}
+
+impl View {
+    // Avoid presenting an edge-on line when locating a triangle on a folded wall.
+    fn for_element(self, [a, b, c]: [Point3; 3]) -> Self {
+        let n = (b - a).cross(c - a);
+        let facing = |v: Self| match v {
+            Self::Iso => (n.x + n.y + n.z).abs() / 3_f64.sqrt(),
+            Self::Xy => n.z.abs(),
+            Self::Xz => n.y.abs(),
+            Self::Yz => n.x.abs(),
+        };
+        let mut best = self;
+        for v in [Self::Xy, Self::Xz, Self::Yz] {
+            if facing(v) > facing(best) {
+                best = v;
+            }
+        }
+        if facing(self) < 0.25 * facing(best) {
+            best
+        } else {
+            self
+        }
+    }
+    fn project(self, p: Point3) -> [f64; 3] {
+        let (x, y, z) = (p.x, p.y, p.z);
+        match self {
+            Self::Xy => [x, y, z],
+            Self::Xz => [x, z, -y],
+            Self::Yz => [y, z, x],
+            Self::Iso => [
+                (y - x) * std::f64::consts::FRAC_1_SQRT_2,
+                (2. * z - x - y) / 6_f64.sqrt(),
+                (x + y + z) / 3_f64.sqrt(),
+            ],
+        }
+    }
+}
+
+struct Projection {
+    nodes: Vec<[f64; 3]>,
+    min: [f64; 2],
+    max: [f64; 2],
+}
+impl Projection {
+    fn new(mesh: &[Point3], view: View) -> Self {
+        let origin = mesh.first().copied().unwrap_or(Point3::ORIGIN);
+        let mut min = [f64::INFINITY; 2];
+        let mut max = [f64::NEG_INFINITY; 2];
+        let nodes = mesh
+            .iter()
+            .map(|p| {
+                let v = *p - origin;
+                let q = view.project(Point3::new(v.x, v.y, v.z));
+                for k in 0..2 {
+                    min[k] = min[k].min(q[k]);
+                    max[k] = max[k].max(q[k]);
+                }
+                q
+            })
+            .collect();
+        Self { nodes, min, max }
+    }
+    fn center(&self) -> [f64; 2] {
+        [
+            (self.min[0] + self.max[0]) * 0.5,
+            (self.min[1] + self.max[1]) * 0.5,
+        ]
+    }
+    fn scale(&self, size: [usize; 2]) -> f64 {
+        ((size[0] as f64) / (self.max[0] - self.min[0]).max(1e-12))
+            .min(size[1] as f64 / (self.max[1] - self.min[1]).max(1e-12))
+            * 0.92
+    }
+}
+
+const BACKGROUND: Color32 = Color32::from_rgb(27, 35, 43);
+const SELECTION: Color32 = Color32::from_rgb(255, 222, 130);
+
+// At most one megapixel per image. Raster work is incremental so edge-on,
+// heavily overdrawn models can be interrupted by a view change between frames.
+fn raster_size(rect: Rect, max_side: usize) -> [usize; 2] {
+    let w = f64::from(rect.width().max(1.));
+    let h = f64::from(rect.height().max(1.));
+    let scale = (1_000_000. / (w * h))
+        .sqrt()
+        .min(1.)
+        .min(max_side.max(1) as f64 / w.max(h));
+    [
+        (w * scale).floor().max(1.) as usize,
+        (h * scale).floor().max(1.) as usize,
+    ]
+}
+
+struct Scan {
+    triangle: [[f64; 3]; 3],
+    area: f64,
+    lengths: [f64; 3],
+    xmin: usize,
+    xmax: usize,
+    ymax: usize,
+    x: usize,
+    y: usize,
+    fill: Color32,
+}
+fn edge(a: [f64; 3], b: [f64; 3], x: f64, y: f64) -> f64 {
+    (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0])
+}
+
+impl Scan {
+    fn new(t: [[f64; 3]; 3], size: [usize; 2], quality: f64) -> Option<Self> {
+        let [a, b, c] = t;
+        let area = edge(a, b, c[0], c[1]);
+        if !area.is_finite() || area.abs() < 1e-12 {
+            return None;
+        }
+        let bounds = |k: usize| {
+            let min = t.iter().fold(f64::INFINITY, |v, p| v.min(p[k]));
+            let max = t.iter().fold(f64::NEG_INFINITY, |v, p| v.max(p[k]));
+            (
+                (min - 0.5).ceil().max(0.) as usize,
+                (max - 0.5).floor().clamp(-1., size[k] as f64 - 1.),
+            )
+        };
+        let (xmin, xmax) = bounds(0);
+        let (ymin, ymax) = bounds(1);
+        if (xmin as f64) > xmax || (ymin as f64) > ymax {
+            return None;
+        }
+        let lengths = [(b, c), (c, a), (a, b)].map(|(p, q)| {
+            let x = p[0] - q[0];
+            let y = p[1] - q[1];
+            (x * x + y * y).sqrt()
+        });
+        let fill = if quality < 0.2 {
+            Color32::from_rgb(228, 132, 82)
+        } else if quality < 0.5 {
+            Color32::from_rgb(172, 184, 143)
+        } else {
+            Color32::from_rgb(137, 181, 194)
+        };
+        Some(Self {
+            triangle: t,
+            area,
+            lengths,
+            xmin,
+            xmax: xmax as usize,
+            ymax: ymax as usize,
+            x: xmin,
+            y: ymin,
+            fill,
+        })
+    }
+}
+
+struct Raster {
+    size: [usize; 2],
+    center: [f64; 2],
+    scale: f64,
+    depth: Vec<f64>,
+    ids: Vec<u32>,
+    image: Option<ColorImage>,
+    texture: Option<egui::TextureHandle>,
+    element: usize,
+    scan: Option<Scan>,
+    samples: Vec<(usize, u32)>,
+}
+
+impl Raster {
+    fn new(size: [usize; 2], center: [f64; 2], scale: f64) -> Self {
+        let n = size[0] * size[1];
+        Self {
+            size,
+            center,
+            scale,
+            depth: vec![f64::NEG_INFINITY; n],
+            ids: vec![0; n],
+            image: Some(ColorImage::filled(size, BACKGROUND)),
+            texture: None,
+            element: 0,
+            scan: None,
+            samples: Vec::new(),
+        }
+    }
+    fn sample(&self, selected: Option<usize>) -> Option<(usize, u32)> {
+        self.samples
+            .iter()
+            .find(|(_, id)| Some(*id as usize) != selected)
+            .or(self.samples.first())
+            .copied()
+    }
+    fn pixel(&self, p: [f64; 3]) -> [f64; 3] {
+        [
+            (p[0] - self.center[0]) * self.scale + self.size[0] as f64 / 2.,
+            (self.center[1] - p[1]) * self.scale + self.size[1] as f64 / 2.,
+            p[2],
+        ]
+    }
+    fn screen(&self, p: [f64; 3], rect: Rect) -> Pos2 {
+        let q = self.pixel(p);
+        Pos2::new(
+            rect.left() + q[0] as f32 * rect.width() / self.size[0] as f32,
+            rect.top() + q[1] as f32 * rect.height() / self.size[1] as f32,
+        )
+    }
+    fn panned_center(&self, delta: Vec2, rect: Rect) -> [f64; 2] {
+        [
+            self.center[0] - f64::from(delta.x / rect.width()) * self.size[0] as f64 / self.scale,
+            self.center[1] + f64::from(delta.y / rect.height()) * self.size[1] as f64 / self.scale,
+        ]
+    }
+    fn pick(&self, p: Pos2, rect: Rect) -> Option<usize> {
+        if self.texture.is_none() || !rect.contains(p) {
+            return None;
+        }
+        let x = (((p.x - rect.left()) / rect.width() * self.size[0] as f32) as usize).min(self.size[0] - 1);
+        let y = (((p.y - rect.top()) / rect.height() * self.size[1] as f32) as usize).min(self.size[1] - 1);
+        let id = self.ids[y * self.size[0] + x];
+        (id > 0).then_some(id as usize)
+    }
+    fn draw(&mut self, ctx: &egui::Context, triangles: &[[u32; 3]], qualities: &[f64], pr: &Projection) {
+        if self.texture.is_some() {
+            return;
+        }
+        let mut budget = 400_000usize;
+        while self.element < triangles.len() && budget > 0 {
+            if self.scan.is_none() {
+                budget = budget.saturating_sub(24);
+                let tri = triangles[self.element].map(|i| self.pixel(pr.nodes[i as usize]));
+                self.scan = Scan::new(tri, self.size, qualities[self.element]);
+                if self.scan.is_none() {
+                    self.element += 1;
+                    continue;
+                }
+            }
+            let s = self.scan.as_mut().unwrap();
+            let image = self.image.as_mut().unwrap();
+            let [a, b, c] = s.triangle;
+            while s.y <= s.ymax && budget > 0 {
+                let end = s.xmax.min(s.x + budget - 1);
+                budget -= end - s.x + 1;
+                let y = s.y as f64 + 0.5;
+                for x in s.x..=end {
+                    let px = x as f64 + 0.5;
+                    let e = [edge(b, c, px, y), edge(c, a, px, y), edge(a, b, px, y)];
+                    if e.iter().any(|d| *d * s.area < 0.) {
+                        continue;
+                    }
+                    let z = (e[0] * a[2] + e[1] * b[2] + e[2] * c[2]) / s.area;
+                    let offset = s.y * self.size[0] + x;
+                    if z > self.depth[offset] {
+                        self.depth[offset] = z;
+                        self.ids[offset] = self.element as u32 + 1;
+                        let show_wire =
+                            s.area.abs() > 8. && e.iter().zip(s.lengths).any(|(d, l)| d.abs() < 0.60 * l);
+                        image.pixels[offset] = if show_wire {
+                            Color32::from_rgb(52, 76, 86)
+                        } else {
+                            s.fill
+                        };
+                    }
+                }
+                s.x = end + 1;
+                if s.x > s.xmax {
+                    s.x = s.xmin;
+                    s.y += 1;
+                }
+            }
+            if s.y > s.ymax {
+                self.element += 1;
+                self.scan = None;
+            }
+        }
+        if self.element == triangles.len() {
+            let image = self.image.take().unwrap();
+            self.texture = Some(ctx.load_texture("FE shell elements", image, egui::TextureOptions::NEAREST));
+            self.depth = Vec::new();
+            // Find a visible point comfortably inside a triangle when possible,
+            // to make pointer actions reproducible across pixel densities.
+            for interior in [true, false] {
+                let w = self.size[0];
+                for (i, &id) in self.ids.iter().enumerate() {
+                    if id == 0 || self.samples.iter().any(|&(_, v)| v == id) {
+                        continue;
+                    }
+                    let x = i % w;
+                    let y = i / w;
+                    if interior
+                        && !(x > 1
+                            && x + 2 < w
+                            && y > 1
+                            && y + 2 < self.size[1]
+                            && [i - 2, i + 2, i - 2 * w, i + 2 * w]
+                                .iter()
+                                .all(|&j| self.ids[j] == id))
+                    {
+                        continue;
+                    }
+                    self.samples.push((i, id));
+                    if self.samples.len() == 2 {
+                        break;
+                    }
+                }
+                if self.samples.len() == 2 {
+                    break;
+                }
+            }
+        } else {
+            ctx.request_repaint();
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Inspector {
+    revision: Option<u64>,
+    have_preview: bool,
+    view: View,
+    projection: Option<Projection>,
+    raster: Option<Raster>,
+    center: Option<[f64; 2]>,
+    zoom: f64,
+    selected: Option<usize>,
+    rims: Vec<String>,
+    draft: String,
+    rim_bounds: Vec<(String, Json)>,
+    drag_origin: Option<Pos2>,
+}
+impl Inspector {
+    fn reset(&mut self, rev: u64, preview: Option<&Preview>) {
+        if self.revision != Some(rev) || self.have_preview != preview.is_some() {
+            self.revision = Some(rev);
+            self.have_preview = preview.is_some();
+            self.projection = None;
+            self.raster = None;
+            self.center = None;
+            self.zoom = 1.;
+            self.selected = None;
+            self.rims.clear();
+            self.drag_origin = None;
+            self.rim_bounds.clear();
+            if let Some(p) = preview {
+                self.draft = p.hole_size_mm.to_string();
+                for (name, ids) in &p.mesh.sets {
+                    if name != "OUTER" && !name.starts_with("CUT_") {
+                        continue;
+                    }
+                    let mut lo = [f64::INFINITY; 3];
+                    let mut hi = [f64::NEG_INFINITY; 3];
+                    for &i in ids {
+                        let v = p.mesh.points[i as usize];
+                        for k in 0..3 {
+                            lo[k] = lo[k].min(v[k]);
+                            hi[k] = hi[k].max(v[k]);
+                        }
+                    }
+                    self.rim_bounds.push((
+                        name.clone(),
+                        Json::Arr(
+                            [lo, hi]
+                                .into_iter()
+                                .map(|q| Json::Arr(q.into_iter().map(Json::Num).collect()))
+                                .collect(),
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    fn select(&mut self, id: Option<usize>, p: &Preview) {
+        self.selected = id;
+        self.rims = id.map_or_else(Vec::new, |id| {
+            rim_membership(&p.mesh.sets, p.mesh.loops, p.mesh.triangles[id - 1])
+        });
+    }
+}
+
+fn rim_membership(sets: &[(String, Vec<u32>)], loops: usize, tri: [u32; 3]) -> Vec<String> {
+    let mut out = Vec::new();
+    let edges = [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])];
+    let mut boundary = [false; 3];
+    for (_, rim) in &sets[..loops] {
+        for (&u, &v) in rim.iter().zip(rim.iter().cycle().skip(1)) {
+            for (i, &(a, b)) in edges.iter().enumerate() {
+                boundary[i] |= (u == a && v == b) || (u == b && v == a);
+            }
+        }
+    }
+    for (name, ids) in sets {
+        let named = name == "OUTER" || name.starts_with("CUT_");
+        if !named {
+            continue;
+        }
+        let hits = tri.map(|v| ids.contains(&v));
+        let n = hits.iter().filter(|x| **x).count();
+        if n == 0 {
+            continue;
+        }
+        let on_edge = (0..3).any(|i| boundary[i] && hits[i] && hits[(i + 1) % 3]);
+        out.push(format!("{name} ({})", if on_edge { "edge" } else { "node" }));
+    }
+    out
+}
+
+fn note(places: &mut Vec<(String, Rect)>, key: &str, r: Rect) {
+    places.push((format!("fea:{key}"), r));
+}
+
+fn control(ui: &mut Ui, places: &mut Vec<(String, Rect)>, key: &str, label: &str, enabled: bool) -> bool {
+    let r = ui.add_enabled(enabled, egui::Button::new(label));
+    note(places, key, r.rect);
+    r.clicked()
+}
+
+pub(super) fn show(
+    ui: &mut Ui,
+    rect: Rect,
+    session: &mut Session,
+    places: &mut Vec<(String, Rect)>,
+) -> Option<Action> {
+    if rect.width() < 10. || rect.height() < 10. {
+        return None;
+    }
+    let can_undo = session.can_undo();
+    let can_redo = session.can_redo();
+    let saving = session.saving();
+    let status = session.status().to_owned();
+    let p = session
+        .preview
+        .as_ref()
+        .filter(|_| !session.pending && session.error.is_none());
+    let state = &mut session.inspector;
+    state.reset(session.revision, p);
+    let bg = ui.visuals().panel_fill;
+    ui.painter().rect_filled(rect, 0., bg);
+    let pad = 6.;
+    let narrow = rect.width() < 480.;
+    let (canvas, panel) = if narrow {
+        let mid = rect.top() + rect.height() * 0.48;
+        (
+            Rect::from_min_max(rect.min, Pos2::new(rect.right(), mid)),
+            Rect::from_min_max(Pos2::new(rect.left(), mid + pad), rect.max),
+        )
+    } else {
+        let split = rect.right() - 215.;
+        (
+            Rect::from_min_max(rect.min, Pos2::new(split, rect.bottom())),
+            Rect::from_min_max(
+                Pos2::new(split + pad, rect.top() + pad),
+                rect.max - Vec2::splat(pad),
+            ),
+        )
+    };
+    let mut act = None;
+    let max_side = ui.input(|i| i.max_texture_side);
+    let camera = (state.view, state.center, state.zoom);
+    note(places, "mesh", canvas);
+    let pointer = ui.interact(canvas, ui.scope_id().with("fea-mesh"), Sense::click_and_drag());
+    let paint = ui.painter().with_clip_rect(canvas);
+    paint.rect_filled(canvas, 0., BACKGROUND);
+    if let Some(p) = p {
+        let pr = state
+            .projection
+            .get_or_insert_with(|| Projection::new(&p.mesh.points, state.view));
+        let size = raster_size(canvas, max_side);
+        let center = state.center.unwrap_or_else(|| pr.center());
+        let scale = pr.scale(size) * state.zoom;
+        if state
+            .raster
+            .as_ref()
+            .is_none_or(|r| r.size != size || r.center != center || r.scale != scale)
+        {
+            state.raster = Some(Raster::new(size, center, scale));
+        }
+        let raster = state.raster.as_mut().unwrap();
+        raster.draw(ui.ctx(), &p.mesh.triangles, &p.qualities, pr);
+        let mut selection = None;
+        if pointer.drag_started() {
+            state.drag_origin = ui.input(|i| i.pointer.press_origin());
+        }
+        let drag = state
+            .drag_origin
+            .zip(
+                pointer
+                    .interact_pointer_pos()
+                    .or_else(|| ui.input(|i| i.pointer.latest_pos())),
+            )
+            .map_or(Vec2::ZERO, |(a, b)| b - a);
+        let image_rect = canvas.translate(drag);
+        if let Some(tex) = &raster.texture {
+            paint.image(
+                tex.id(),
+                image_rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
+                Color32::WHITE,
+            );
+            if raster.samples.is_empty() {
+                paint.text(
+                    canvas.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "No visible element area · Fit or change view",
+                    egui::FontId::proportional(14.),
+                    Color32::WHITE,
+                );
+            }
+            if pointer.clicked()
+                && let Some(pos) = pointer.interact_pointer_pos()
+            {
+                selection = Some(raster.pick(pos, canvas));
+            }
+            if let Some((offset, _)) = raster.sample(selection.unwrap_or(state.selected)) {
+                let pos = Pos2::new(
+                    canvas.left() + ((offset % size[0]) as f32 + 0.5) * canvas.width() / size[0] as f32,
+                    canvas.top() + ((offset / size[0]) as f32 + 0.5) * canvas.height() / size[1] as f32,
+                );
+                note(places, "sample", Rect::from_center_size(pos, Vec2::splat(2.)));
+            }
+            if let Some(id) = state.selected {
+                let t = p.mesh.triangles[id - 1].map(|n| raster.screen(pr.nodes[n as usize], image_rect));
+                for i in 0..3 {
+                    paint.line_segment([t[i], t[(i + 1) % 3]], Stroke::new(2.5, SELECTION));
+                }
+            }
+        } else {
+            paint.text(
+                canvas.center(),
+                egui::Align2::CENTER_CENTER,
+                format!("Drawing mesh · {} / {}", raster.element, p.mesh.triangles.len()),
+                egui::FontId::proportional(14.),
+                Color32::WHITE,
+            );
+        }
+        if pointer.drag_stopped() {
+            state.drag_origin = None;
+            state.center = Some(raster.panned_center(drag, canvas));
+            ui.ctx().request_repaint();
+        }
+        if let Some(selection) = selection {
+            state.select(selection, p);
+            ui.ctx().request_repaint();
+        }
+    } else {
+        paint.text(
+            canvas.center(),
+            egui::Align2::CENTER_CENTER,
+            if session.pending {
+                "Preparing shell mesh…"
+            } else {
+                "Mesh unavailable"
+            },
+            egui::FontId::proportional(15.),
+            Color32::WHITE,
+        );
+    }
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .id_salt("fea-controls")
+            .max_rect(panel)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+        |ui| {
+            ui.set_clip_rect(panel);
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.heading("Shell mesh");
+                if let Some(p) = p {
+                    ui.label(format!(
+                        "{} nodes · {} S3 elements",
+                        p.mesh.points.len(),
+                        p.mesh.triangles.len()
+                    ));
+                    ui.label(format!("Sheet {}", p.sheet));
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        for (key, label, view) in [
+                            ("iso", "Iso", View::Iso),
+                            ("xy", "XY", View::Xy),
+                            ("xz", "XZ", View::Xz),
+                            ("yz", "YZ", View::Yz),
+                        ] {
+                            let r = ui.selectable_label(state.view == view, label);
+                            note(places, key, r.rect);
+                            if r.clicked() && state.view != view {
+                                state.view = view;
+                                state.projection = None;
+                                state.center = None;
+                                state.zoom = 1.;
+                                state.raster = None;
+                                ui.ctx().request_repaint();
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if control(ui, places, "out", "−", state.zoom > 0.125) {
+                            state.zoom = (state.zoom / 1.6).max(0.125);
+                            ui.ctx().request_repaint();
+                        }
+                        if control(ui, places, "in", "+", state.zoom < 1e6) {
+                            state.zoom = (state.zoom * 1.6).min(1e6);
+                            ui.ctx().request_repaint();
+                        }
+                        if control(ui, places, "fit", "Fit", true) {
+                            state.center = None;
+                            state.zoom = 1.;
+                            ui.ctx().request_repaint();
+                        }
+                    });
+                    ui.small("Click to inspect · Drag to pan");
+                    ui.separator();
+                    ui.label(format!("Minimum quality {:.5}", p.minimum_quality));
+                    ui.horizontal_wrapped(|ui| {
+                        for (color, label) in [
+                            (Color32::from_rgb(228, 132, 82), "<0.2"),
+                            (Color32::from_rgb(172, 184, 143), "0.2–0.5"),
+                            (Color32::from_rgb(137, 181, 194), "≥0.5"),
+                        ] {
+                            let (r, _) = ui.allocate_exact_size(Vec2::splat(8.), Sense::hover());
+                            ui.painter().rect_filled(r, 1., color);
+                            ui.small(label);
+                        }
+                    });
+                    if let Some(error) = &p.quality_issue {
+                        ui.colored_label(ui.visuals().error_fg_color, error);
+                    }
+                    if control(ui, places, "worst", "Locate worst element", true) {
+                        state.select(Some(p.worst_element), p);
+                        let tri = p.mesh.triangles[p.worst_element - 1];
+                        let view = state.view.for_element(tri.map(|id| p.mesh.points[id as usize]));
+                        if state.view != view {
+                            state.view = view;
+                            state.projection = None;
+                        }
+
+                        let pr = state
+                            .projection
+                            .get_or_insert_with(|| Projection::new(&p.mesh.points, state.view));
+                        let nodes = p.mesh.triangles[p.worst_element - 1].map(|n| pr.nodes[n as usize]);
+                        let mut c = [0.; 2];
+                        let mut span = 0f64;
+                        for k in 0..2 {
+                            let [a, b, d] = nodes.map(|v| v[k]);
+                            c[k] = (a + b + d) / 3.;
+                            span = span.max(a.max(b).max(d) - a.min(b).min(d));
+                        }
+                        let size = raster_size(canvas, max_side);
+                        state.center = Some(c);
+                        state.zoom = (0.18 * (size[0].min(size[1]) as f64)
+                            / (span * pr.scale(size)).max(1e-12))
+                        .clamp(1., 1e6);
+                        ui.ctx().request_repaint();
+                    }
+                    if let Some(id) = state.selected {
+                        let row = ui.strong(format!("S3 element {id}"));
+                        note(places, "selected", row.rect);
+                        ui.label(format!("Quality {:.6}", p.qualities[id - 1]));
+                        if let Some(patch) = p.patches.iter().find(|patch| patch.elements.contains(&(id - 1)))
+                        {
+                            ui.label(format!(
+                                "{} {}",
+                                if patch.bend { "Bend" } else { "Wall" },
+                                patch.feature
+                            ));
+                        }
+                        let n = p.mesh.triangles[id - 1].map(|i| p.mesh.points[i as usize]);
+                        ui.label(format!(
+                            "Edges {:.4}, {:.4}, {:.4} mm",
+                            n[0].distance(n[1]),
+                            n[1].distance(n[2]),
+                            n[2].distance(n[0])
+                        ));
+                        ui.label(if state.rims.is_empty() {
+                            "Named rims  None".to_owned()
+                        } else {
+                            format!("Named rims  {}", state.rims.join(", "))
+                        });
+                    }
+                    ui.separator();
+                }
+                let target = p.and_then(|p| p.hole_feature.as_deref()).unwrap_or("inner rims");
+                ui.label(format!("Rim mesh size · {target} (mm)"));
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut state.draft)
+                        .desired_width(100.)
+                        .hint_text("mm"),
+                );
+                note(places, "size", r.rect);
+                let value = state
+                    .draft
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite() && *v > 0.);
+                if control(
+                    ui,
+                    places,
+                    "apply",
+                    "Apply mesh size",
+                    value.is_some() && !session.pending,
+                ) {
+                    act = value.map(Action::SetHoleSize);
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if control(ui, places, "undo", "Undo", can_undo) {
+                        act = Some(Action::Undo);
+                    }
+                    if control(ui, places, "redo", "Redo", can_redo) {
+                        act = Some(Action::Redo);
+                    }
+                    if control(ui, places, "save", "Save", !saving) {
+                        act = Some(Action::Save);
+                    }
+                });
+                if !status.is_empty()
+                    && p.and_then(|p| p.quality_issue.as_deref()) != Some(status.as_str())
+                {
+                    ui.label(&status);
+                }
+                if let Some(e) = session.error.as_deref()
+                    && !status.contains(e)
+                {
+                    ui.colored_label(ui.visuals().error_fg_color, e);
+                }
+            });
+        },
+    );
+    if camera != (state.view, state.center, state.zoom) {
+        state.raster = None;
+        places.retain(|(key, _)| key != "fea:sample");
+        ui.ctx().request_repaint();
+    }
+    act
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn ui_state(s: &Session) -> Json {
+    let p = s.preview.as_ref().filter(|_| !s.pending && s.error.is_none());
+    let i = &s.inspector;
+    let valid = p.is_some() && i.revision == Some(s.revision);
+    let selected = i.selected.filter(|_| valid);
+    let raster = i.raster.as_ref().filter(|r| valid && r.texture.is_some());
+    let integer = |v: Option<usize>| v.map_or(Json::Null, |n| Json::Num(n as f64));
+    Json::obj(vec![
+        ("path", Json::Str(s.path.clone())),
+        ("revision", Json::Num(s.revision as f64)),
+        ("pending", s.pending.into()),
+        ("dirty", s.dirty().into()),
+        ("status", Json::Str(s.status().to_owned())),
+        ("saving", s.saving().into()),
+        ("error", s.error.clone().map_or(Json::Null, Json::Str)),
+        ("nodes", integer(p.map(|p| p.mesh.points.len()))),
+        ("elements", integer(p.map(|p| p.mesh.triangles.len()))),
+        ("size_mm", p.map_or(Json::Null, |p| Json::Num(p.size_mm))),
+        (
+            "hole_size_mm",
+            p.map_or(Json::Null, |p| Json::Num(p.hole_size_mm)),
+        ),
+        (
+            "quality_issue",
+            p.and_then(|p| p.quality_issue.clone())
+                .map_or(Json::Null, Json::Str),
+        ),
+        (
+            "rim_bounds",
+            Json::Obj(if valid { i.rim_bounds.clone() } else { vec![] }),
+        ),
+        ("worst_element", integer(p.map(|p| p.worst_element))),
+        ("selected_element", integer(selected)),
+        (
+            "quality",
+            p.zip(selected)
+                .map_or(Json::Null, |(p, n)| Json::Num(p.qualities[n - 1])),
+        ),
+        (
+            "rims",
+            Json::Arr(if valid {
+                i.rims.iter().cloned().map(Json::Str).collect()
+            } else {
+                vec![]
+            }),
+        ),
+        ("viewport_ready", raster.is_some().into()),
+        (
+            "sample_element",
+            integer(raster.and_then(|r| r.sample(selected).map(|(_, v)| v as usize))),
+        ),
+        ("can_undo", s.can_undo().into()),
+        ("can_redo", s.can_redo().into()),
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wide_monitor_stays_within_device_texture_dimension_and_pixel_budget() {
+        for size in [Vec2::new(10000., 20.), Vec2::new(9000., 5000.)] {
+            let [w, h] = raster_size(Rect::from_min_size(Pos2::ZERO, size), 2048);
+            assert!(w <= 2048 && h <= 2048 && w * h <= 1_000_000);
+        }
+    }
+    #[test]
+    fn locate_keeps_a_visible_view_and_turns_an_edge_on_wall_into_view() {
+        let wall = [Point3::ORIGIN, Point3::new(2., 0., 0.), Point3::new(1., 0., 3.)];
+        assert!(View::Xy.for_element(wall) == View::Xz);
+        assert!(View::Iso.for_element(wall) == View::Iso);
+    }
+
+    #[test]
+    fn projected_depth_selects_the_front_cell_at_each_pixel() {
+        // Two shells occupy the same image footprint. Their depth ordering
+        // reverses across the image, so a sort by element centroid cannot pick them.
+        let points = [
+            (-1., -1., 0.),
+            (1., -1., 0.),
+            (0., 1., 0.),
+            (-1., -1., -1.),
+            (1., -1., 1.),
+            (0., 1., 0.),
+        ]
+        .map(|(x, y, z)| Point3::new(x, y, z));
+        let projection = Projection::new(&points, View::Xy);
+        let rect = Rect::from_min_size(Pos2::new(3., 7.), Vec2::splat(64.));
+        let mut r = Raster::new([64, 64], projection.center(), 24.);
+        assert_eq!(r.pick(rect.center(), rect), None);
+        r.draw(
+            &egui::Context::default(),
+            &[[0, 1, 2], [5, 4, 3]],
+            &[1., 0.3],
+            &projection,
+        );
+        for (x, id) in [(24., 1), (40., 2)] {
+            assert_eq!(r.pick(rect.min + Vec2::new(x, 40.), rect), Some(id));
+        }
+        assert_eq!(r.pick(rect.min, rect), None);
+        let (_, second) = r.sample(Some(1)).unwrap();
+        assert_eq!(second, 2);
+    }
+
+    #[test]
+    fn drag_preview_and_committed_world_center_agree_with_non_square_pixels() {
+        let rect = Rect::from_min_size(Pos2::new(83., 37.), Vec2::new(600., 320.));
+        let old = Raster::new([300, 160], [8., 17.], 5.);
+        let start = rect.center();
+        let stop = start + Vec2::new(31., -14.);
+        let delta = stop - start;
+        let new = Raster::new(old.size, old.panned_center(delta, rect), old.scale);
+        let world = [13., 21., 2.];
+        assert!((new.screen(world, rect) - old.screen(world, rect.translate(delta))).length() < 1e-4);
+    }
+
+    #[test]
+    fn grouped_cuts_report_only_physical_rim_edges() {
+        let sets = vec![
+            ("OUTER".into(), vec![0, 1, 2]),
+            ("LOOP_1".into(), vec![3, 4, 5, 6]),
+            ("LOOP_2".into(), vec![7, 8, 9, 10]),
+            ("CUT_ports".into(), vec![3, 4, 5, 6, 7, 8, 9, 10]),
+        ];
+        assert_eq!(rim_membership(&sets, 3, [6, 7, 11]), ["CUT_ports (node)"]);
+        assert_eq!(rim_membership(&sets, 3, [5, 6, 11]), ["CUT_ports (edge)"]);
+        assert_eq!(
+            rim_membership(&sets, 3, [3, 5, 2]),
+            ["OUTER (node)", "CUT_ports (node)"]
+        );
+    }
+
+    #[test]
+    fn partial_mesh_image_is_unpickable_until_the_last_depth_pass() {
+        let points = [
+            Point3::new(-1., -1., 0.),
+            Point3::new(1., -1., 0.),
+            Point3::new(0., 1., 0.),
+        ];
+        let pr = Projection::new(&points, View::Xy);
+        let elements = vec![[0, 1, 2]; 5];
+        let mut r = Raster::new([512, 512], pr.center(), 250.);
+        let ctx = egui::Context::default();
+        r.draw(&ctx, &elements, &[1.; 5], &pr);
+        assert!(r.texture.is_none());
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(512.));
+        assert_eq!(r.pick(rect.center(), rect), None);
+        for _ in 0..8 {
+            r.draw(&ctx, &elements, &[1.; 5], &pr);
+        }
+        assert_eq!(r.pick(rect.center(), rect), Some(1));
+    }
+}
