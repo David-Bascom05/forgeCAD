@@ -23,9 +23,11 @@ struct Study {
     part: String,
     domain: String,
     fixed: String,
+    coupled_z: Option<String>,
     loaded: String,
     refine: Option<String>,
     h: f64,
+    circumferential: Option<f64>,
     local_h: f64,
     e: f64,
     nu: f64,
@@ -90,6 +92,14 @@ fn read(src: &str) -> Result<Study, String> {
             None,
         )
     };
+    let circumferential = fields.remove("circumferential_mm").map(scalar).transpose()?;
+    if circumferential.is_some_and(|h| !quarter || h <= 0.) {
+        return Err("circumferential_mm requires a positive size in a quarter-revolution study".into());
+    }
+    let coupled_z = fields.remove("coupled_z").map(string).transpose()?;
+    if coupled_z.is_some() && !quarter {
+        return Err("coupled_z currently requires a revolved quarter".into());
+    }
     let (refine, local_h) = match (fields.remove("refine"), fields.remove("local_mm")) {
         (Some(r), Some(s)) => (Some(string(r)?), scalar(s)?),
         (None, None) => (None, h),
@@ -132,9 +142,11 @@ fn read(src: &str) -> Result<Study, String> {
         part,
         domain,
         fixed,
+        coupled_z,
         loaded,
         refine,
         h,
+        circumferential,
         local_h,
         e,
         nu,
@@ -144,7 +156,7 @@ fn read(src: &str) -> Result<Study, String> {
     })
 }
 
-fn vtk(mesh: &Mesh, field: &ResultField) -> String {
+fn vtk(mesh: &Mesh, field: &ResultField, study: &Study) -> String {
     let mut s = format!(
         "# vtk DataFile Version 3.0\nForgeCAD structural study (mm, N, MPa)\nASCII\nDATASET UNSTRUCTURED_GRID\nPOINTS {} double\n",
         mesh.points.len()
@@ -172,6 +184,12 @@ fn vtk(mesh: &Mesh, field: &ResultField) -> String {
     .unwrap();
     for v in &field.u {
         writeln!(s, "{} {} {}", v.x, v.y, v.z).unwrap();
+    }
+    if !field.stress.is_empty() {
+        writeln!(s, "TENSORS recovered_stress_MPa double").unwrap();
+        for [xx, yy, zz, xy, yz, zx] in forge_fea::recovered_stress(mesh, field, study.e, study.nu) {
+            writeln!(s, "{xx} {xy} {zx}\n{xy} {yy} {yz}\n{zx} {yz} {zz}").unwrap();
+        }
     }
     writeln!(s, "CELL_DATA {}", mesh.cells.len()).unwrap();
     if field.stress.is_empty() {
@@ -219,8 +237,13 @@ fn run(
             _ => "mean displacement along force",
         };
         let mut study = study;
+        let angular_label = if study.circumferential.is_some() {
+            "  circumferential_mm"
+        } else {
+            ""
+        };
         let mut report = format!(
-            "observed mesh sensitivity: {measure} ({})\nlevel  global_mm  local_mm  Tet10  value  change_pct  elapsed_s\n",
+            "observed mesh sensitivity: {measure} ({})\nlevel  global_mm  local_mm{angular_label}  Tet10  value  change_pct  elapsed_s\n",
             if quantity == "stress" { "MPa" } else { "mm" }
         );
         let mut prev: Option<f64> = None;
@@ -246,9 +269,13 @@ fn run(
                 (Some(p), Some(d)) if p != 0. => format!("{:.5}", 100. * d / p.abs()),
                 _ => "--".into(),
             };
+            let angular = study
+                .circumferential
+                .map(|h| format!("  {h:.5}"))
+                .unwrap_or_default();
             writeln!(
                 report,
-                "{level}  {:.5}  {:.5}  {}  {:.10e}  {pct}  {:.4}",
+                "{level}  {:.5}  {:.5}{angular}  {}  {:.10e}  {pct}  {:.4}",
                 study.h,
                 study.local_h,
                 m.cells,
@@ -260,6 +287,7 @@ fn run(
                 report.push_str("change reversed direction across levels\n");
             }
             prev = Some(value);
+            study.circumferential = study.circumferential.map(|h| h * 0.75);
             study.h *= 0.75;
             study.local_h *= 0.75;
         }
@@ -279,6 +307,7 @@ fn evaluate(
     let mut asks = vec![study.fixed.clone(), study.loaded.clone()];
     asks.extend(study.refine.clone());
     asks.extend(study.probe.as_ref().map(|p| p.wall.clone()));
+    asks.extend(study.coupled_z.clone());
     let opts = Options {
         asks,
         dir: dir.map(Path::to_owned),
@@ -311,7 +340,8 @@ fn evaluate(
     let labels = [if quarter { "fixed_z" } else { "fixed" }, "loaded"]
         .into_iter()
         .chain(study.refine.as_ref().map(|_| "refine"))
-        .chain(study.probe.as_ref().map(|_| "probe"));
+        .chain(study.probe.as_ref().map(|_| "probe"))
+        .chain(study.coupled_z.as_ref().map(|_| "coupled_z"));
     for ((expr, value), label) in run.asked.iter().zip(labels) {
         let Asked::Faces(roles, _) = value else {
             return Err(format!("selection {expr} did not resolve to faces"));
@@ -351,6 +381,7 @@ fn evaluate(
             study.nu,
             &sector.free,
             study.pressure.ok_or("quarter domain requires pressure")?,
+            &sector.tied_z,
         )?;
         (sector.mesh, sector.probe, f, 0.25)
     } else {
@@ -360,7 +391,7 @@ fn evaluate(
             for &i in &mesh.fixed {
                 free[i] = 0;
             }
-            forge_fea::solve_pressure(&mesh, study.e, study.nu, &free, p)?
+            forge_fea::solve_pressure(&mesh, study.e, study.nu, &free, p, &[])?
         } else {
             forge_fea::solve(&mesh, study.e, study.nu, study.force)?
         };
@@ -442,7 +473,7 @@ fn evaluate(
         if out.extension().is_none_or(|e| e != "vtk") {
             return Err("--vtk output requires .vtk extension".into());
         }
-        fs::write(out, vtk(&mesh, &field)).map_err(|e| e.to_string())?;
+        fs::write(out, vtk(&mesh, &field, study)).map_err(|e| e.to_string())?;
     }
     Ok((report, metrics))
 }

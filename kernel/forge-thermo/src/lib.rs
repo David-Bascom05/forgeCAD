@@ -23,22 +23,34 @@ pub mod sparse {
         free: &[u8],
         loads: &[[f64; 3]],
     ) -> Option<Vec<[f64; 3]>> {
+        solve_fixed_many(k, xy, free, [loads]).map(|[x]| x)
+    }
+
+    /// Solve multiple load vectors using the same ordering, pattern and numeric factor.
+    pub fn solve_fixed_many<const N: usize>(
+        k: &Blocks,
+        xy: &[[f64; 2]],
+        free: &[u8],
+        loads: [&[[f64; 3]]; N],
+    ) -> Option<[Vec<[f64; 3]>; N]> {
         let mut chol = Chol::default();
         chol.pattern(free, &dissect(xy, k), k);
         if !chol.factor(&k.val, None, 0.) {
             return None;
         }
-        let mut rhs = chol
-            .dofs()
-            .iter()
-            .map(|&(a, i)| loads[a as usize][i as usize])
-            .collect::<Vec<_>>();
-        chol.solve(&mut rhs);
-        let mut disp = vec![[0.; 3]; free.len()];
-        for (&(a, i), v) in chol.dofs().iter().zip(rhs) {
-            disp[a as usize][i as usize] = v;
-        }
-        Some(disp)
+        Some(loads.map(|loads| {
+            let mut rhs = chol
+                .dofs()
+                .iter()
+                .map(|&(a, i)| loads[a as usize][i as usize])
+                .collect::<Vec<_>>();
+            chol.solve(&mut rhs);
+            let mut disp = vec![[0.; 3]; free.len()];
+            for (&(a, i), v) in chol.dofs().iter().zip(rhs) {
+                disp[a as usize][i as usize] = v;
+            }
+            disp
+        }))
     }
 }
 pub mod prepare;

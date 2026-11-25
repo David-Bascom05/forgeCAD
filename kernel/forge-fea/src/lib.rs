@@ -1,5 +1,6 @@
 //! Small-strain, isotropic Tet10 elasticity. Lengths in mm, forces in N, stresses in MPa.
 mod restraints;
+mod tied;
 use forge_math::Vec3;
 use forge_thermo::sparse::{Blocks, solve_fixed};
 
@@ -101,7 +102,7 @@ pub fn solve(mesh: &Mesh, young: f64, nu: f64, force: Vec3) -> Result<ResultFiel
     for &i in &mesh.fixed {
         *free.get_mut(i).ok_or("invalid fixed node")? = 0;
     }
-    solve_loaded(mesh, young, nu, &free, Load::Force(force))
+    solve_loaded(mesh, young, nu, &free, &[], Load::Force(force))
 }
 
 /// Positive pressure acts into the material. Each six-node facet must wind outward.
@@ -112,11 +113,12 @@ pub fn solve_pressure(
     nu: f64,
     free: &[u8],
     pressure: f64,
+    tied_z: &[usize],
 ) -> Result<ResultField, String> {
     if !pressure.is_finite() || pressure <= 0. {
         return Err("pressure must be positive and finite".into());
     }
-    solve_loaded(mesh, young, nu, free, Load::Pressure(pressure))
+    solve_loaded(mesh, young, nu, free, tied_z, Load::Pressure(pressure))
 }
 
 #[derive(Clone, Copy)]
@@ -160,7 +162,14 @@ fn pressure_face(x: [Vec3; 6], p: f64) -> (f64, [f64; 6], [Vec3; 6]) {
     (area, weights, loads)
 }
 
-fn solve_loaded(mesh: &Mesh, young: f64, nu: f64, mask: &[u8], load: Load) -> Result<ResultField, String> {
+fn solve_loaded(
+    mesh: &Mesh,
+    young: f64,
+    nu: f64,
+    mask: &[u8],
+    tied_z: &[usize],
+    load: Load,
+) -> Result<ResultField, String> {
     let n = mesh.points.len();
     if !(young.is_finite() && young > 0. && nu > -1. && nu < 0.5)
         || mesh.cells.is_empty()
@@ -177,7 +186,14 @@ fn solve_loaded(mesh: &Mesh, young: f64, nu: f64, mask: &[u8], load: Load) -> Re
     {
         return Err("invalid material, domain, boundary or node reference".into());
     }
-    restraints::check(mesh, mask)?;
+    let mut tied = vec![false; n];
+    for &node in tied_z {
+        if node >= n || mask[node] & 4 == 0 {
+            return Err("coupled Z coordinates must be free before tying".into());
+        }
+        tied[node] = true;
+    }
+    restraints::check(mesh, mask, tied_z)?;
     let mu = young / (2. * (1. + nu));
     let lambda = 2. * mu * nu / (1. - 2. * nu);
     let mut weights = vec![0.; n];
@@ -246,8 +262,13 @@ fn solve_loaded(mesh: &Mesh, young: f64, nu: f64, mask: &[u8], load: Load) -> Re
     }
     let xy = mesh.points.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>();
     let loads = nodal.iter().map(|v| [v.x, v.y, v.z]).collect::<Vec<_>>();
-    let disp = solve_fixed(&k, &xy, mask, &loads)
-        .ok_or("stiffness is not positive definite; check restraints and mesh")?;
+    let disp = if tied_z.is_empty() {
+        solve_fixed(&k, &xy, mask, &loads)
+    } else {
+        tied::solve(&k, &xy, mask, &loads, &tied)
+    }
+    .ok_or("stiffness is not positive definite; check restraints and mesh")?;
+    let mut tie_balance = 0.;
     let u: Vec<_> = disp.iter().map(|&[x, y, z]| Vec3::new(x, y, z)).collect();
     let mut reaction = Vec3::ZERO;
     let mut moment_error = Vec3::ZERO;
@@ -279,7 +300,13 @@ fn solve_loaded(mesh: &Mesh, young: f64, nu: f64, mask: &[u8], load: Load) -> Re
         );
         reaction += supported;
         moment_error += lever.cross(supported);
-        residual2 += (res - supported).length_sq();
+        let mut free_res = res - supported;
+        if tied[a] {
+            tie_balance += res.z;
+            moment_error += lever.cross(Vec3::Z * res.z);
+            free_res.z = 0.;
+        }
+        residual2 += free_res.length_sq();
         mean += u[a] * w;
     }
     let mut axial_mpa = Vec::new();
@@ -293,7 +320,7 @@ fn solve_loaded(mesh: &Mesh, young: f64, nu: f64, mask: &[u8], load: Load) -> Re
             Load::Pressure(_) => stress.push(tensor(&x, &u, l, lambda, mu)),
         }
     }
-    let free_residual_n = residual2.sqrt();
+    let free_residual_n = (residual2 + tie_balance * tie_balance).sqrt();
     if !free_residual_n.is_finite() || free_residual_n > 1e-7 * scale {
         return Err(format!(
             "free-equation residual {free_residual_n} N exceeds tolerance"
@@ -333,6 +360,39 @@ fn tensor(x: &[Vec3; 10], u: &[Vec3; 10], l: [f64; 4], lambda: f64, mu: f64) -> 
         mu * (grad[1].z + grad[2].y),
         mu * (grad[2].x + grad[0].z),
     ]
+}
+
+/// Arithmetic mean of incident elements' displacement-gradient stresses at each node.
+/// This is a recovered visualization field for a single homogeneous material.
+pub fn recovered_stress(mesh: &Mesh, field: &ResultField, young: f64, nu: f64) -> Vec<[f64; 6]> {
+    let mu = young / (2. * (1. + nu));
+    let lambda = 2. * mu * nu / (1. - 2. * nu);
+    let mut sum = vec![[0.; 6]; mesh.points.len()];
+    let mut count = vec![0; sum.len()];
+    for cell in &mesh.cells {
+        let x = cell.map(|a| mesh.points[a]);
+        let u = cell.map(|a| field.u[a]);
+        for (j, &node) in cell.iter().enumerate() {
+            let mut l = [0.; 4];
+            if j < 4 {
+                l[j] = 1.;
+            } else {
+                let (a, b) = EDGES[j - 4];
+                l[a] = 0.5;
+                l[b] = 0.5;
+            }
+            for (v, s) in sum[node].iter_mut().zip(tensor(&x, &u, l, lambda, mu)) {
+                *v += s;
+            }
+            count[node] += 1;
+        }
+    }
+    for (s, n) in sum.iter_mut().zip(count) {
+        for v in s {
+            *v /= f64::from(n);
+        }
+    }
+    sum
 }
 
 /// Interpolate stress at a physical location using the local element displacement gradient.
@@ -457,7 +517,7 @@ mod tests {
             free[i] = 0;
         }
         assert!(
-            restraints::check(&mesh, &free)
+            restraints::check(&mesh, &free, &[])
                 .unwrap_err()
                 .contains("6 independent")
         );
@@ -465,12 +525,14 @@ mod tests {
             free[i] = 0;
         }
         assert!(
-            restraints::check(&mesh, &free)
+            restraints::check(&mesh, &free, &[])
                 .unwrap_err()
                 .contains("1 independent")
         );
+        // Two free Z coordinates at different Y remove the remaining X rotation.
+        restraints::check(&mesh, &free, &[12, 13]).unwrap();
         free[12] = 3; // Constrain Z at a point off the line through 10 and 11.
-        restraints::check(&mesh, &free).unwrap();
+        restraints::check(&mesh, &free, &[]).unwrap();
     }
     #[test]
     fn strain_recovery_is_exact_for_affine_fields_on_a_curved_tet() {

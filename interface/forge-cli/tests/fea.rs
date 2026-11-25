@@ -187,7 +187,7 @@ fn cylinder_field_errors(vtk: &str) -> [f64; 3] {
         .iter()
         .map(|l| xyz(l))
         .collect::<Vec<_>>();
-    let displacements = &lines[find("VECTORS ") + 1..find("CELL_DATA ")];
+    let displacements = &lines[find("VECTORS ") + 1..find("TENSORS recovered_stress")];
     let cells = &lines[find("CELLS ") + 1..find("CELL_TYPES ")];
     let tensors = &lines[find("TENSORS stress_MPa") + 1..];
     assert_eq!(cells.len() * 3, tensors.len());
@@ -308,6 +308,15 @@ fn sensitivity_preserves_completed_levels_when_mesh_budget_is_reached() {
     p.write("study.fg", CYLINDER_STUDY);
     let report = p.run(&["--refine", "stress", "3"]).unwrap();
     assert!(report.contains("mean probe hoop stress") && report.contains("change reversed direction"));
+    let baseline = scalar(&p.run(&[]).unwrap(), "Tet10 elements ");
+    p.write("study.fg", &format!("{CYLINDER_STUDY}\ncircumferential_mm = 8\n"));
+    let angular = scalar(&p.run(&[]).unwrap(), "Tet10 elements ");
+    assert_eq!(angular * 2., baseline);
+    assert!(
+        p.run(&["--refine", "displacement", "2"])
+            .unwrap()
+            .contains("circumferential_mm")
+    );
     // Use a slender section whose angular cap triggers on the second refinement.
     p.write(
         "pressure_cylinder.fg",
@@ -325,4 +334,71 @@ fn sensitivity_preserves_completed_levels_when_mesh_budget_is_reached() {
             && partial.contains("mesh budget"),
         "{partial}"
     );
+}
+
+#[test]
+fn vm25_internal_pressure_matches_published_targets_at_the_reported_nodes() {
+    check_vm25(
+        "vm25",
+        include_str!("../../../examples/structural/vm25/internal_pressure.fg"),
+        0.03,
+        60.,
+    );
+}
+
+#[test]
+#[ignore = "full 10,152-element VM25 verification"]
+fn vm25_through_wall_refinement_matches_the_radial_stress_target() {
+    check_vm25(
+        "vm25-fine",
+        include_str!("../../../examples/structural/vm25/refined_pressure.fg"),
+        0.003,
+        4.,
+    );
+}
+
+fn check_vm25(name: &str, study: &str, radial_tolerance: f64, zero_tolerance: f64) {
+    let p = Project::new(name);
+    p.write(
+        "cylinder.fg",
+        include_str!("../../../examples/structural/vm25/cylinder.fg"),
+    );
+    p.write("study.fg", study);
+    let report = p.run(&["--vtk", "vm25.vtk"]).unwrap();
+    assert!(report.contains("coupled_z body.side(prof.section[2])"));
+    let vtk = fs::read_to_string(p.0.join("vm25.vtk")).unwrap();
+    let lines = vtk.lines().collect::<Vec<_>>();
+    let index = |s: &str| lines.iter().position(|l| l.starts_with(s)).unwrap();
+    let points = lines[index("POINTS ") + 1..index("CELLS ")]
+        .iter()
+        .map(|l| xyz(l))
+        .collect::<Vec<_>>();
+    let displacement = index("VECTORS ") + 1;
+    let stress = index("TENSORS recovered_stress") + 1;
+    let mut top_z = None;
+    for (i, &[_, _, z]) in points.iter().enumerate() {
+        if (z - 25.4).abs() < 1e-10 {
+            let uz = xyz(lines[displacement + i])[2];
+            assert!(uz < 0.);
+            assert_eq!(*top_z.get_or_insert(uz), uz);
+        }
+    }
+    assert!(top_z.is_some());
+    let psi_to_mpa = 0.006894757293168;
+    for (r, radial, hoop) in [(4., -30000., 50000.), (6., -7778., 27778.), (8., 0., 20000.)] {
+        let i = points
+            .iter()
+            .position(|&[x, y, z]| (x - r * 25.4).abs() < 1e-9 && y == 0. && z == 0.)
+            .unwrap();
+        let rr = xyz(lines[stress + 3 * i])[0] / psi_to_mpa;
+        let tt = xyz(lines[stress + 3 * i + 1])[1] / psi_to_mpa;
+        assert!(
+            (rr - radial).abs() < (radial_tolerance * radial.abs()).max(zero_tolerance),
+            "r {r}, radial {rr}"
+        );
+        assert!((tt / hoop - 1.).abs() < 0.002, "r {r}, hoop {tt}");
+        if r == 4. {
+            assert!((xyz(lines[displacement + i])[0] / 25.4 / 0.0078666 - 1.).abs() < 0.001);
+        }
+    }
 }

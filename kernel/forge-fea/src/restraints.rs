@@ -12,7 +12,24 @@ fn root(parent: &mut [usize], mut i: usize) -> usize {
     i
 }
 
-pub(super) fn check(mesh: &Mesh, free: &[u8]) -> Result<(), String> {
+fn add(basis: &mut Vec<[f64; 6]>, mut row: [f64; 6]) {
+    // Reorthogonalize before testing independence. Row coefficients are
+    // dimensionless, with rotations scaled by the size of this piece.
+    for _ in 0..2 {
+        for b in basis.iter() {
+            let d = row.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
+            for (x, y) in row.iter_mut().zip(b) {
+                *x -= d * y;
+            }
+        }
+    }
+    let len = row.iter().map(|v| v * v).sum::<f64>().sqrt();
+    if len > 1e-10 {
+        basis.push(row.map(|x| x / len));
+    }
+}
+
+pub(super) fn check(mesh: &Mesh, free: &[u8], tied_z: &[usize]) -> Result<(), String> {
     let mut parent = (0..mesh.points.len()).collect::<Vec<_>>();
     for cell in &mesh.cells {
         let first = root(&mut parent, cell[0]);
@@ -25,7 +42,11 @@ pub(super) fn check(mesh: &Mesh, free: &[u8]) -> Result<(), String> {
     for i in 0..mesh.points.len() {
         pieces.entry(root(&mut parent, i)).or_default().push(i);
     }
-    for nodes in pieces.values() {
+    let group = tied_z.first().map(|&i| root(&mut parent, i));
+    if tied_z.iter().any(|&i| Some(root(&mut parent, i)) != group) {
+        return Err("coupled_z must select nodes of one connected component".into());
+    }
+    for (&component, nodes) in &pieces {
         let origin = mesh.points[nodes[0]];
         let span = nodes
             .iter()
@@ -42,27 +63,25 @@ pub(super) fn check(mesh: &Mesh, free: &[u8]) -> Result<(), String> {
                     continue;
                 }
                 let rot = r.cross(axis);
-                let mut row = [axis.x, axis.y, axis.z, rot.x, rot.y, rot.z];
-                // Reorthogonalize before testing independence. Row coefficients are
-                // dimensionless, with rotations scaled by the size of this piece.
-                for _ in 0..2 {
-                    for b in &basis {
-                        let d = row.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
-                        for (x, y) in row.iter_mut().zip(b) {
-                            *x -= d * y;
-                        }
-                    }
-                }
-                let len = row.iter().map(|v| v * v).sum::<f64>().sqrt();
-                if len > 1e-10 {
-                    basis.push(row.map(|x| x / len));
-                }
+                let row = [axis.x, axis.y, axis.z, rot.x, rot.y, rot.z];
+                add(&mut basis, row);
                 if basis.len() == 6 {
                     break;
                 }
             }
             if basis.len() == 6 {
                 break;
+            }
+        }
+        if basis.len() < 6 && Some(component) == group {
+            // u_z(i) - u_z(j) = 0 cancels translation and constrains relative tilt.
+            let reference = mesh.points[tied_z[0]];
+            for &i in &tied_z[1..] {
+                let rot = ((mesh.points[i] - reference) / span).cross(Vec3::Z);
+                add(&mut basis, [0., 0., 0., rot.x, rot.y, rot.z]);
+                if basis.len() == 6 {
+                    break;
+                }
             }
         }
         if basis.len() < 6 {

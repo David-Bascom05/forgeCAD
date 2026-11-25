@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct Sector {
     pub mesh: Mesh,
     pub free: Vec<u8>,
+    pub tied_z: Vec<usize>,
     pub probe: Option<(Vec3, [Vec3; 8])>,
 }
 fn edge(a: usize, b: usize) -> (usize, usize) {
@@ -103,7 +104,8 @@ pub(super) fn mesh(
                 m.extend(&faces);
             }
         }
-        if tagged[0] && !matches!(seg,Segment::Line{a,b} if a.y==b.y) {
+        let tied = study.coupled_z.is_some() && tagged[names.len() - 1];
+        if (tagged[0] || tied) && !matches!(seg,Segment::Line{a,b} if a.y==b.y) {
             return Err("axial restraint requires a horizontal meridian edge".into());
         }
         if let Some(probe) = &study.probe
@@ -133,7 +135,7 @@ pub(super) fn mesh(
         for i in 0..n {
             points.push(geometry(seg, i as f64 / n as f64));
             boundary_mids.push(geometry(seg, (i as f64 + 0.5) / n as f64));
-            tags.push((tagged[0], tagged[1]));
+            tags.push((tagged[0], tagged[1], tied));
         }
     }
     if covered != names {
@@ -161,7 +163,9 @@ pub(super) fn mesh(
     let r = points.iter().map(|p| p.x).fold(0., f64::max);
     let lo = points.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
     let hi = points.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max);
-    let ntheta = (dmath::TAU * 0.25 * r / study.h).ceil().max(4.) as usize;
+    let ntheta = (dmath::TAU * 0.25 * r / study.circumferential.unwrap_or(study.h))
+        .ceil()
+        .max(4.) as usize;
     let nr = (r / study.h).ceil() as usize;
     let nz = ((hi - lo) / study.h).ceil() as usize;
     if ntheta > 256 || nr.saturating_mul(nz) > 10000 {
@@ -215,7 +219,7 @@ pub(super) fn mesh(
     for pair in planes.windows(2) {
         let (low, high) = (&pair[0], &pair[1]);
         for (i, &tag) in tags.iter().enumerate() {
-            if !tag.0 && !tag.1 {
+            if !tag.0 && !tag.1 && !tag.2 {
                 continue;
             }
             let (a, b) = edge(i, (i + 1) % n);
@@ -277,7 +281,8 @@ pub(super) fn mesh(
     }
     let mut free = xyz.iter().map(|&p| free_mask(p)).collect::<Vec<_>>();
     let mut loaded = Vec::new();
-    for ([a, mut b, mut c], ((support, pressure), opp)) in surface {
+    let mut tied_z = BTreeSet::new();
+    for ([a, mut b, mut c], ((support, pressure, tied), opp)) in surface {
         let inside = xyz[opp.ok_or("missing selected boundary triangle")?] - xyz[a];
         if (xyz[b] - xyz[a]).cross(xyz[c] - xyz[a]).dot(inside) > 0. {
             std::mem::swap(&mut b, &mut c);
@@ -287,6 +292,9 @@ pub(super) fn mesh(
             for i in face {
                 free[i] &= !4;
             }
+        }
+        if tied {
+            tied_z.extend(face);
         }
         if pressure {
             loaded.push(face);
@@ -309,6 +317,7 @@ pub(super) fn mesh(
             loaded,
         },
         free,
+        tied_z: tied_z.into_iter().collect(),
         probe,
     })
 }
