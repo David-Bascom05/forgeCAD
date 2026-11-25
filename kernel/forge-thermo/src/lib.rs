@@ -9,6 +9,38 @@ pub mod field;
 pub mod fit;
 pub mod material;
 mod newton;
+
+/// First-party sparse block factorization shared with structural analysis.
+pub mod sparse {
+    pub use crate::newton::Blocks;
+    use crate::newton::{Chol, dissect};
+
+    /// Solve a positive-definite system with prescribed zero displacement at fixed nodes.
+    /// XY coordinates supply the dissection ordering. Each call builds its own symbolic pattern.
+    pub fn solve_fixed(
+        k: &Blocks,
+        xy: &[[f64; 2]],
+        free: &[u8],
+        loads: &[[f64; 3]],
+    ) -> Option<Vec<[f64; 3]>> {
+        let mut chol = Chol::default();
+        chol.pattern(free, &dissect(xy, k), k);
+        if !chol.factor(&k.val, None, 0.) {
+            return None;
+        }
+        let mut rhs = chol
+            .dofs()
+            .iter()
+            .map(|&(a, i)| loads[a as usize][i as usize])
+            .collect::<Vec<_>>();
+        chol.solve(&mut rhs);
+        let mut disp = vec![[0.; 3]; free.len()];
+        for (&(a, i), v) in chol.dofs().iter().zip(rhs) {
+            disp[a as usize][i as usize] = v;
+        }
+        Some(disp)
+    }
+}
 pub mod prepare;
 pub mod scale;
 pub mod sdf;

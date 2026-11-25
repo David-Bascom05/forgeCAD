@@ -11,14 +11,14 @@ use forge_math::{Vec3, dmath};
 
 /// A symmetric matrix over the nodes: a 3x3 block (row-major) for each ordered pair of nodes that
 /// share a triangle or a hinge.
-pub(crate) struct Blocks {
+pub struct Blocks {
     start: Vec<usize>,
     col: Vec<u32>,
-    pub(crate) val: Vec<[f64; 9]>,
+    pub val: Vec<[f64; 9]>,
 }
 
 impl Blocks {
-    pub(crate) fn new(nodes: usize, groups: &[&[usize]]) -> Blocks {
+    pub fn new(nodes: usize, groups: &[&[usize]]) -> Blocks {
         let mut adj: Vec<Vec<u32>> = (0..nodes).map(|k| vec![k as u32]).collect();
         for g in groups {
             for &u in *g {
@@ -38,7 +38,7 @@ impl Blocks {
     }
 
     /// The block of nodes (u, v).
-    pub(crate) fn at(&self, u: usize, v: usize) -> usize {
+    pub fn at(&self, u: usize, v: usize) -> usize {
         let r = self.start[u]..self.start[u + 1];
         r.start
             + self.col[r]
@@ -46,7 +46,8 @@ impl Blocks {
                 .expect("nodes sharing a triangle")
     }
 
-    fn row(&self, u: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
+    /// Block indices and neighboring nodes for a matrix-vector product.
+    pub fn row(&self, u: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
         (self.start[u]..self.start[u + 1]).map(|k| (k, self.col[k] as usize))
     }
 }
