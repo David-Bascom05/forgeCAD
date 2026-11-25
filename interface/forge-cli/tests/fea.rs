@@ -646,3 +646,127 @@ fn connection_audit_reports_faults_and_rechecks_only_affected_bore_studies() {
         .unwrap();
     assert!(renamed.contains("added joint new_seat") && renamed.contains("removed joint seat"));
 }
+
+const SHELL_PART: &str = include_str!("../../../examples/structural/shell_plate.fg");
+const SHELL_STUDY: &str = include_str!("../../../examples/structural/shell_plate_study.fg");
+
+#[test]
+fn shell_deck_tracks_the_named_cut_through_a_revision_on_a_rotated_plate() {
+    use std::collections::{BTreeMap, BTreeSet};
+    let project = Project::new("shell-deck");
+    project.write(
+        "study.fg",
+        &SHELL_STUDY.replace("min_quality = 0.18", "min_quality = 0"),
+    );
+    let base = SHELL_PART.replace("on: xy", "on: yz");
+    let revision = base.replace("sketch pierce", "sketch extra(on: plate.top) { o = circle((10, 10), 2) }\nother = cutout(extra, wall: plate)\nsketch pierce")
+        .replace("shared bore_r = 4", "shared bore_r = 5");
+    for (part, radius, holes) in [(&base, 4_f64, 1), (&revision, 5., 2)] {
+        project.write("shell_plate.fg", part);
+        let report = project.run(&["--shell-deck", "plate.inp"]).unwrap();
+        assert!(report.contains(&format!("holes {holes}\n")), "{report}");
+        let deck = fs::read_to_string(project.0.join("plate.inp")).unwrap();
+        assert!(deck.ends_with("*SHELL SECTION, ELSET=SHEET, MATERIAL=STOCK\n2\n"));
+        let mut nodes = BTreeMap::new();
+        let mut triangles = Vec::new();
+        let mut cut = BTreeSet::new();
+        let mut section = "";
+        for line in deck.lines() {
+            if line.starts_with('*') {
+                section = line;
+                continue;
+            }
+            let mut fields = line.split(',').map(str::trim);
+            match section {
+                "*NODE" => {
+                    let id: usize = fields.next().unwrap().parse().unwrap();
+                    let xyz: Vec<f64> = fields.map(|s| s.parse().unwrap()).collect();
+                    assert_eq!(xyz.len(), 3);
+                    assert!((xyz[0] + 1.).abs() < 1e-12);
+                    assert!(nodes.insert(id, (xyz[1], xyz[2])).is_none());
+                }
+                "*ELEMENT, TYPE=S3, ELSET=SHEET" => {
+                    let tri: Vec<usize> = fields.skip(1).map(|s| s.parse().unwrap()).collect();
+                    triangles.push(<[usize; 3]>::try_from(tri).unwrap());
+                }
+                "*NSET, NSET=CUT_clearance" => cut.extend(fields.map(|s| s.parse::<usize>().unwrap())),
+                _ => {}
+            }
+        }
+        let mut edges = BTreeMap::new();
+        let mut area = 0.;
+        for [a, b, c] in triangles {
+            let [p, q, r] = [a, b, c].map(|v| nodes[&v]);
+            let signed = ((q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0)) / 2.;
+            assert!(signed > 0., "inverted shell");
+            area += signed;
+            for (a, b) in [(a, b), (b, c), (c, a)] {
+                *edges.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+            }
+        }
+        let cad_area =
+            60. * 32. - std::f64::consts::PI * (radius * radius + if holes == 2 { 4. } else { 0. });
+        assert!((area / cad_area - 1.).abs() < 0.001);
+        let distance_to_cut = |x: f64, y: f64| {
+            let (dx, dy) = (x - 30., y - 16.);
+            (dx * dx + dy * dy).sqrt()
+        };
+        let mut rim_edges = 0;
+        for ((a, b), uses) in edges {
+            assert!(uses == 1 || uses == 2);
+            if uses == 1 && cut.contains(&a) {
+                assert!(cut.contains(&b));
+                let (x, y) = nodes[&a];
+                assert!((distance_to_cut(x, y) - radius).abs() < 1e-10);
+                let (qx, qy) = nodes[&b];
+                let mid_radius = distance_to_cut((x + qx) / 2., (y + qy) / 2.);
+                assert!(radius - mid_radius <= 0.01 + 1e-12);
+                rim_edges += 1;
+            }
+        }
+        assert_eq!(rim_edges, cut.len());
+        assert!(rim_edges >= 32);
+    }
+}
+
+#[test]
+fn shell_acceptance_refuses_invalid_features_and_preserves_the_last_valid_deck() {
+    let p = Project::new("shell-refusals");
+    p.write("shell_plate.fg", SHELL_PART);
+    p.write("study.fg", SHELL_STUDY);
+    let export = || p.run(&["--shell-deck", "plate.inp"]);
+    let good = export().unwrap();
+    assert_eq!(good, p.run(&["--inspect"]).unwrap());
+    let original = fs::read(p.0.join("plate.inp")).unwrap();
+    for (study, reason) in [
+        (SHELL_STUDY.replace("0.18", "0.99999"), "failed acceptance"),
+        (SHELL_STUDY.replace("0.001", "0.00000001"), "failed acceptance"),
+        (
+            SHELL_STUDY.replace("clearance", "plate"),
+            "complete inner contour",
+        ),
+        (
+            SHELL_STUDY.replace("clearance", "absent_feature"),
+            "did not resolve",
+        ),
+        (format!("{SHELL_STUDY}\nsmooth_passes = 2.4\n"), "smooth_passes"),
+    ] {
+        p.write("study.fg", &study);
+        let err = export().unwrap_err();
+        assert!(err.contains(reason), "{err}");
+        assert_eq!(original, fs::read(p.0.join("plate.inp")).unwrap());
+    }
+    p.write("study.fg", SHELL_STUDY);
+    p.write(
+        "shell_plate.fg",
+        &format!(
+            "{SHELL_PART}\nside = flange(plate.edge(plan.outline[0]), height: 12, position: \"outside\")\n"
+        ),
+    );
+    assert!(export().unwrap_err().contains("flat wall"));
+    p.write("shell_plate.fg", &format!("{SHELL_PART}\nsketch recess(on: plate.top) {{ o = circle((10, 10), 2) }}\npocket = cut(recess.o, 1)\n"));
+    let err = export().unwrap_err();
+    assert!(err.contains("OrdinaryOnSheet") && err.contains("pocket"), "{err}");
+
+    assert_eq!(original, fs::read(p.0.join("plate.inp")).unwrap());
+}

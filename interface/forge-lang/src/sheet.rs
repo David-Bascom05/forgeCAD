@@ -372,6 +372,8 @@ pub struct Sheets {
 #[derive(Clone, Debug)]
 pub struct SheetOut {
     pub id: String,
+    /// The folded sheet's solid in the evaluation history.
+    pub solid_id: usize,
     pub sheet: fs::Sheet,
     pub walls: Vec<(WallId, String)>,
     pub joints: Vec<(JointId, String)>,
@@ -4960,6 +4962,7 @@ pub fn outputs(ev: &Eval) -> Vec<SheetOut> {
         .iter()
         .map(|st| SheetOut {
             id: st.id.clone(),
+            solid_id: st.idx,
             sheet: st.sheet.clone(),
             walls: st.walls.iter().map(|w| (w.0, w.1.clone())).collect(),
             joints: st.joints.iter().map(|j| (j.0, j.1.clone())).collect(),

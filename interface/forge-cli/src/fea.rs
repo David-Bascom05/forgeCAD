@@ -3,6 +3,7 @@ mod assembly;
 mod connections;
 mod prism;
 mod revolved;
+mod shell;
 use forge_fea::{Mesh, ResultField};
 use forge_lang::{
     Options,
@@ -230,6 +231,12 @@ fn run(
     let src = fs::read_to_string(path).map_err(|e| e.to_string())?;
     let prog = syntax::parse(&src).map_err(|e| format!("study syntax: {e:?}"))?;
     let fields = fields(&prog)?;
+    if fields.contains_key("sheet") {
+        if inspect {
+            return shell::prepare(path, fields, None);
+        }
+        return Err("shell preparation studies require --inspect or --shell-deck FILE.inp".into());
+    }
     if fields.contains_key("assembly") {
         if !inspect {
             return Err("assembly binding studies require --inspect".into());
@@ -517,13 +524,14 @@ pub fn command(args: &[String]) -> ExitCode {
         [p, flag] if flag == "--connections" => connections::run(Path::new(p),false,None),
         [p, flag, list] if flag == "--connections" && list == "--list" => connections::run(Path::new(p),true,None),
         [p, flag, cmp, old] if flag == "--connections" && cmp == "--compare" => connections::run(Path::new(p),false,Some(Path::new(old))),
+        [p, flag, out] if flag == "--shell-deck" => shell::export(Path::new(p), Path::new(out)),
         [p] => run(Path::new(p), false, None,None),
         [p, flag] if flag == "--inspect" => run(Path::new(p), true, None,None),
         [p, flag, output] if flag == "--preview" => inspect_assembly(Path::new(p)).and_then(|s| s.preview(Path::new(output))),
         [p, flag, baseline] if flag == "--compare" => compare(Path::new(p), Path::new(baseline)),
         [p, flag, out] if flag == "--vtk" => run(Path::new(p), false, Some(Path::new(out)),None),
         [p,flag,q,levels] if flag=="--refine"=>levels.parse().map_err(|_|"invalid level count".to_string()).and_then(|n|run(Path::new(p),false,None,Some((q,n)))),
-        _ => Err("usage: forgecad fea ASSEMBLY_OR_MANIFEST.fg --connections [--list | --compare BASELINE.fg]\n       forgecad fea STUDY.fg [--inspect | --compare BASELINE.fg | --preview VIEW.png | --vtk RESULT.vtk | --refine displacement|stress LEVELS]".into()),
+        _ => Err("usage: forgecad fea ASSEMBLY_OR_MANIFEST.fg --connections [--list | --compare BASELINE.fg]\n       forgecad fea STUDY.fg [--inspect | --compare BASELINE.fg | --preview VIEW.png | --vtk RESULT.vtk | --shell-deck MODEL.inp | --refine displacement|stress LEVELS]".into()),
     };
     match result {
         Ok(s) => {

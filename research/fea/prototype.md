@@ -23,12 +23,34 @@ The native assembly uses small-strain, linear isotropic elasticity with ten-node
 
 Each run checks positive Jacobian coefficients over each entire cell, loaded area against the selected CAD faces, integrated mesh volume against the evaluated part, free-equation residual, and force and moment equilibrium. A failed check returns an error. These checks do not estimate the discretization error in stress. Refined studies currently have a limit of 12,000 tetrahedra and rebuild and refactor from scratch.
 
-For a folded sheet, set `domain` to the authored sheet name and use `--inspect` to resolve faces in the folded body. Shell elements, assemblies, contact, and general solid meshing are outside this prototype.
+For a folded sheet, set `domain` to the authored sheet name and use `--inspect` to resolve faces in the folded body. The flat sheet preparation command below exports shell elements. Folded-shell analysis, assembly contact and general solid meshing remain open.
 
 ```sh
 cargo test --locked -p forge-fea
 cargo test --locked -p forge-cli --test fea
 ```
+
+## Prepare a flat sheet for a shell model
+
+```sh
+forgecad fea examples/structural/shell_plate_study.fg --inspect
+forgecad fea examples/structural/shell_plate_study.fg --shell-deck plate.inp
+```
+
+The study selects one native sheet by name. Its graph supplies gauge, reference plane and material side. The finished reference skin supplies the trimmed loops. Nodes lie half a gauge below the reference skin in the sheet frame. Right-handed S3 elements face the reference skin. The model include contains the elastic material, shell section, mesh and boundary node sets. A solver input can include it and supply restraints, loads, analysis steps and output requests.
+
+`size_mm` bounds triangle edges. The optional `hole_feature` names the authored cut whose complete inner loop gets `hole_size_mm` and a `CUT_<feature>` node set. With no feature specified, the hole size applies to all inner loops. `OUTER` holds the outer boundary. Additional `LOOP_n` sets are local to that export. Set `max_chord_mm` to bound the sagitta of **each** circular boundary chord (default 0.02 mm). The separate `max_relative_area_error` compares total triangle area to the finished CAD skin (default 0.005).
+
+`smooth_passes` allows zero through twenty passes over interior nodes (default five). The CAD boundary stays fixed. A move must improve the worst mean-ratio quality among the incident cells and respect the edge bound. The quality scale runs from zero for a degenerate triangle to one for an equilateral triangle. `min_quality` sets a refusal threshold. The example sets 0.18. Engineers must choose the appropriate acceptance limits for their load case. Current input support covers a single flat wall with line and circular trims. Forms, hardware, punches and bends require further idealization.
+
+The 60 × 32 × 2 mm example with a 4 mm radius hole exports 174 nodes and 271 triangles. Maximum arc deviation is 0.009744 mm, measured against the study's 0.01 mm limit. The native Linux and WASI release builds produced identical deck bytes. An independent CalculiX 2.20 membrane patch test prescribes the analytical in-plane displacement on the outside and hole boundaries. All interior in-plane degrees of freedom are solved. The maximum displacement component error was 4.99e−9 mm and the maximum stress component error across 542 integration points was 6.95e−12 MPa against 210 MPa axial stress and zero other components. This fixture exercises membrane behavior. Bending, curved shells, remeshing an assembly and revision transfer of analysis loads need their own fixtures.
+
+```sh
+# Optional external verifier with a release ForgeCAD build and CalculiX ccx available.
+python3 research/fea/shell_patch.py
+```
+
+For the remaining product scope and the acceptance fixtures for each discipline, see [Engineering preprocessor coverage](preprocessor.md).
 
 ## Bracket measurements
 
