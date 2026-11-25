@@ -32,8 +32,14 @@ pub fn solve<P: Parts>(asm: &Assembly, parts: &P, opts: &Options) -> Solution {
     Solver::new(asm.clone(), parts, *opts).solution
 }
 
-/// The anchor pass alone: every joint end looked up by name, and nothing solved.
+/// Broken ends of active joints and loose constraints at this assembly level.
 pub fn check_anchors<P: Parts>(asm: &Assembly, parts: &P) -> Vec<Diagnostic> {
+    // Only resolve_links emits a returned diagnostic, while looking up an end
+    // of an unsuppressed joint or loose constraint. Diagnostics from level,
+    // including nested assembly planning, are intentionally discarded below.
+    if asm.joints.iter().all(|j| j.suppressed) && asm.constraints.iter().all(|c| c.suppressed) {
+        return Vec::new();
+    }
     let mut diags = Vec::new();
     let mut subs = BTreeMap::new();
     let (bodies, of, _, suppressed) = plan::level(asm, parts, &mut subs, &mut Vec::new(), &mut diags);

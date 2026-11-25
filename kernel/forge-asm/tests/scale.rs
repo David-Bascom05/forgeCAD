@@ -277,6 +277,74 @@ impl Parts for Counted<'_> {
     }
 }
 
+#[test]
+fn anchor_check_skips_nested_lookups_only_without_active_ends() {
+    let mut catalog = Catalog::default();
+    let part = PartRef::new("plate", 0);
+    catalog
+        .parts
+        .insert((part.doc.clone(), part.body), PartInfo::default());
+    let plate = Instance::part(1, part, Frame::WORLD).grounded();
+    let broken = Joint::new(
+        17,
+        JointKind::Fastened,
+        End::named(&[99], "hole"),
+        End::local(&[1], Frame::WORLD),
+    );
+    let sub = DocId("kit".into());
+    // A broken child joint belongs to the child's own anchor check.
+    catalog.assemblies.insert(
+        sub.clone(),
+        Assembly {
+            instances: vec![plate.clone()],
+            joints: vec![broken.clone()],
+            ..Assembly::default()
+        },
+    );
+    let mut asm = Assembly {
+        instances: vec![
+            plate.clone(),
+            Instance {
+                id: InstanceId(2),
+                of: Component::Assembly(sub),
+                ..plate
+            },
+        ],
+        ..Assembly::default()
+    };
+    let counted = Counted::new(&catalog);
+    assert!(check_anchors(&asm, &counted).is_empty());
+    let mut loose = Constraint::new(
+        18,
+        ConstraintKind::Coincident,
+        End::named(&[99], "hole"),
+        End::local(&[1], Frame::WORLD),
+    );
+    loose.suppressed = true;
+    asm.constraints.push(loose);
+    asm.joints.push(broken);
+    asm.joints[0].suppressed = true;
+    assert!(check_anchors(&asm, &counted).is_empty());
+    assert_eq!(counted.n.load(Ordering::Relaxed), 0);
+
+    let missing = |joint, constraint| Diagnostic::BrokenAnchor {
+        joint,
+        constraint,
+        side: Side::A,
+        anchor: "hole".into(),
+        reason: AnchorReason::NoInstance { at: 0 },
+    };
+    asm.joints[0].suppressed = false;
+    assert_eq!(check_anchors(&asm, &counted), [missing(Some(JointId(17)), None)]);
+    assert!(counted.n.load(Ordering::Relaxed) > 0);
+    asm.joints[0].suppressed = true;
+    asm.constraints[0].suppressed = false;
+    assert_eq!(
+        check_anchors(&asm, &counted),
+        [missing(None, Some(ConstraintId::Loose(18)))]
+    );
+}
+
 fn best<T>(n: usize, mut f: impl FnMut() -> T) -> (Duration, T) {
     let mut out = None;
     let mut t = Duration::MAX;
