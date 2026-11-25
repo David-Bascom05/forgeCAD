@@ -1,0 +1,13 @@
+structural
+part = "../rack18u/panels/hinge_bracket.fg"
+sheet = "leg"
+bend_feature = "vert"
+hole_feature = "bore_cut"
+boundary_features = ["screws"]
+size_mm = 4
+hole_size_mm = 0.8
+max_chord_mm = 0.01
+young_mpa = 210000
+poisson = 0.3
+max_relative_area_error = 0.001
+min_quality = 0.1

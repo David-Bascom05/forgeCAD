@@ -217,6 +217,7 @@ dependencies = [
  "forge-mesh",
  "forge-model",
  "forge-ops",
+ "forge-sheet",
  "forge-step",
  "forge-tooling-builder",
  "forge-topo",

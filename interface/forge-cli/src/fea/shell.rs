@@ -1,4 +1,5 @@
-//! Idealize one native flat sheet from its gauge, reference frame and finished, trimmed skin.
+//! Idealize a native sheet from its gauge, folded geometry and trimmed reference skins.
+mod bend;
 use super::{Fields, fields, scalar, string};
 use forge_geom::{Curve, CurveGeom, Surface};
 use forge_lang::{Options, anchors::Asked, build::role_faces, syntax};
@@ -7,8 +8,55 @@ use forge_mesh::{
     Triangulation,
     cdt::{Refine, triangulate_refined},
 };
-use forge_topo::{Body, FaceId};
+use forge_topo::{Body, EdgeId, FaceId};
 use std::{collections::BTreeSet, fmt::Write, fs, path::Path};
+
+struct CutSet {
+    name: String,
+    sides: BTreeSet<FaceId>,
+    seen: BTreeSet<FaceId>,
+    nodes: Vec<u32>,
+}
+
+impl CutSet {
+    // The side faces on every edge must cover a complete physical hole. A cut operation
+    // may own several holes; the export keeps that authored group across CAD revisions.
+    fn collect(&mut self, body: &Body, wall: FaceId, loops: &[Vec<u32>], shift: u32) -> Result<(), String> {
+        for (i, (&lp, nodes)) in body.face(wall).loops.iter().zip(loops).enumerate() {
+            let lp = body.lp(lp);
+            let mut hits = 0;
+            for c in lp.coedges() {
+                let side = body
+                    .edge(body.coedge(c).edge)
+                    .coedges
+                    .iter()
+                    .find(|&&other| other != c)
+                    .map(|&other| body.coedge_face(other));
+                if let Some(id) = side.filter(|f| self.sides.contains(f)) {
+                    self.seen.insert(id);
+                    hits += 1;
+                }
+            }
+            if hits > 0 {
+                if i == 0 || hits != lp.coedges().count() {
+                    return Err(format!("{} selects a partial or exterior cut contour", self.name));
+                }
+                self.nodes.extend(nodes.iter().map(|v| v + shift));
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<(String, Vec<u32>), String> {
+        if self.nodes.is_empty() || self.seen != self.sides {
+            return Err(format!(
+                "{} does not map completely to inner contours on this sheet",
+                self.name
+            ));
+        }
+        Ok((format!("CUT_{}", self.name), self.nodes))
+    }
+}
 
 struct Size(f64);
 impl Refine for Size {
@@ -28,6 +76,7 @@ struct SkinMesh {
     loops: Vec<Vec<u32>>,
     selected_loop: Option<usize>,
     max_sag: f64,
+    tangent_nodes: Vec<u32>,
 }
 
 struct Controls {
@@ -97,6 +146,7 @@ fn skin_mesh(
     frame: Frame,
     controls: &Controls,
     selected_sides: Option<&BTreeSet<FaceId>>,
+    tangent: Option<(EdgeId, usize)>,
 ) -> Result<SkinMesh, String> {
     let Controls {
         size,
@@ -104,6 +154,7 @@ fn skin_mesh(
         chord,
         smoothing,
     } = *controls;
+    let mut tangent_nodes = Vec::new();
     let mut selected_loop = None;
     let mut max_sag = 0_f64;
     let mut points = Vec::new();
@@ -132,9 +183,13 @@ fn skin_mesh(
         };
         let spacing = if selected { hole_size } else { size };
         let start = points.len() as u32;
+        let mut tangent_range = None;
         for c in body.lp(lp).coedges() {
             let co = body.coedge(c);
             let edge = body.edge(co.edge);
+            let tangent_steps = tangent
+                .filter(|(edge, _)| *edge == co.edge)
+                .map(|(_, steps)| steps);
             let span = edge.range.hi - edge.range.lo;
             let count = match &edge.curve {
                 Curve::Line(_) => (span / spacing).ceil(),
@@ -152,8 +207,12 @@ fn skin_mesh(
                 _ => return Err("shell contour requires line or circular edges".into()),
             }
             .max(1.);
+            let count = tangent_steps.map_or(count, |steps| steps as f64);
             if !count.is_finite() || points.len() as f64 + count > 50000. {
                 return Err("shell boundary exceeds the 50000 node budget".into());
+            }
+            if tangent_steps.is_some() {
+                tangent_range = Some((points.len() as u32, points.len() as u32 + count as u32));
             }
             for j in 0..count as usize {
                 let world = if j == 0 {
@@ -173,9 +232,14 @@ fn skin_mesh(
                 points.push(Point2::new(p.x, p.y));
             }
         }
-        loops.push((start..points.len() as u32).collect());
+        let end = points.len() as u32;
+        if let Some((a, b)) = tangent_range {
+            tangent_nodes.extend(a..b);
+            tangent_nodes.push(if b == end { start } else { b });
+        }
+        loops.push((start..end).collect());
     }
-    if selected_sides.is_some() && selected_loop.is_none() {
+    if tangent.is_none() && selected_sides.is_some() && selected_loop.is_none() {
         return Err("hole_feature has no complete inner contour on this sheet".into());
     }
     // A staggered lattice supplies well-spaced interior nodes before edge-length refinement.
@@ -217,6 +281,7 @@ fn skin_mesh(
         loops,
         selected_loop,
         max_sag,
+        tangent_nodes,
     })
 }
 
@@ -241,11 +306,24 @@ pub(super) fn prepare(path: &Path, mut f: Fields<'_>, output: Option<&Path>) -> 
     let nu = scalar(take("poisson")?)?;
     let hole_size = f.remove("hole_size_mm").map(scalar).transpose()?.unwrap_or(size);
     let hole_feature = f.remove("hole_feature").map(string).transpose()?;
-    if let Some(name) = &hole_feature
-        && (name.len() > 70 || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'))
-    {
-        return Err("hole_feature requires a simple authored feature name up to 70 characters".into());
+    let groups = match f.remove("boundary_features") {
+        None => Vec::new(),
+        Some(syntax::ExprKind::List(exprs)) => exprs
+            .iter()
+            .map(|e| string(&e.kind))
+            .collect::<Result<Vec<_>, _>>()?,
+        Some(_) => return Err("boundary_features requires a list of authored cut names".into()),
+    };
+    let mut labels = BTreeSet::new();
+    for name in hole_feature.iter().chain(&groups) {
+        if name.len() > 70
+            || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            || !labels.insert(name.to_ascii_uppercase())
+        {
+            return Err("cut features require distinct simple authored names up to 70 characters".into());
+        }
     }
+    let bend_feature = f.remove("bend_feature").map(string).transpose()?;
     let chord = f.remove("max_chord_mm").map(scalar).transpose()?.unwrap_or(0.02);
     let smoothing = f.remove("smooth_passes").map(scalar).transpose()?.unwrap_or(5.);
     if !(0. ..=20.).contains(&smoothing) || smoothing.fract() != 0. {
@@ -278,7 +356,12 @@ pub(super) fn prepare(path: &Path, mut f: Fields<'_>, output: Option<&Path>) -> 
         &src,
         Options {
             asks: std::iter::once(format!("{sheet}.top"))
-                .chain(hole_feature.iter().map(|n| format!("{n}.faces")))
+                .chain(
+                    bend_feature
+                        .iter()
+                        .flat_map(|n| [format!("{n}.top"), format!("{n}.bend_top")]),
+                )
+                .chain(hole_feature.iter().chain(&groups).map(|n| format!("{n}.faces")))
                 .collect(),
             dir: part_path.parent().map(Path::to_owned),
             ..Default::default()
@@ -294,13 +377,11 @@ pub(super) fn prepare(path: &Path, mut f: Fields<'_>, output: Option<&Path>) -> 
         .find(|s| s.id == sheet)
         .ok_or("named native sheet not found")?;
     let graph = &s.sheet;
-    if graph.walls.len() != 1
-        || !graph.joints.is_empty()
-        || !graph.forms.is_empty()
-        || !graph.mounts.is_empty()
-        || !graph.punches.is_empty()
-    {
-        return Err("shell preparation requires one flat wall without formed or hardware features".into());
+    if !graph.forms.is_empty() || !graph.mounts.is_empty() || !graph.punches.is_empty() {
+        return Err("shell preparation cannot yet represent forming, punches or hardware".into());
+    }
+    if bend_feature.is_none() && (graph.walls.len() != 1 || !graph.joints.is_empty()) {
+        return Err("select a flat wall or specify bend_feature for a two-wall folded sheet".into());
     }
     let frame = graph.frame;
     let thickness = graph.gauge.thickness;
@@ -316,18 +397,74 @@ pub(super) fn prepare(path: &Path, mut f: Fields<'_>, output: Option<&Path>) -> 
         );
     }
     let body = forge_model::finish(folded.clone());
-    let Some((_, Asked::Faces(names, _))) = run.asked.first() else {
-        return Err("sheet reference skin did not resolve".into());
+    let mass = forge_topo::mass::mass(&body).map_err(|e| e.to_string())?;
+    let selector_offset = if bend_feature.is_some() { 3 } else { 1 };
+    let mut resolved = run.asked.iter().skip(selector_offset);
+    let mut take_sides = |name: &str| -> Result<BTreeSet<FaceId>, String> {
+        let Some((_, Asked::Faces(names, _))) = resolved.next() else {
+            return Err(format!("cut feature {name} did not resolve to sheet side faces"));
+        };
+        Ok(names.iter().flat_map(|&n| role_faces(&body, n)).collect())
     };
-    let faces: BTreeSet<_> = names.iter().flat_map(|&n| role_faces(&body, n)).collect();
-    let mut faces = faces.into_iter();
-    let (Some(face), None) = (faces.next(), faces.next()) else {
-        return Err("expected one connected reference skin".into());
+    let selected_sides = hole_feature.as_deref().map(&mut take_sides).transpose()?;
+    let mut cut_sets = Vec::new();
+    for name in groups {
+        let sides = take_sides(&name)?;
+        cut_sets.push(CutSet {
+            name,
+            sides,
+            seen: BTreeSet::new(),
+            nodes: Vec::new(),
+        });
+    }
+    let controls = Controls {
+        size,
+        hole_size,
+        chord,
+        smoothing: smoothing as usize,
     };
+    let face_at = |i: usize| -> Result<FaceId, String> {
+        let Some((selector, Asked::Faces(names, _))) = run.asked.get(i) else {
+            return Err("sheet skin selector did not resolve".into());
+        };
+        let faces: BTreeSet<_> = names.iter().flat_map(|&n| role_faces(&body, n)).collect();
+        if faces.len() != 1 {
+            return Err(format!("{selector} requires one connected skin face"));
+        }
+        Ok(*faces.first().unwrap())
+    };
+    let face = face_at(0)?;
+    if let Some(feature) = bend_feature {
+        let domain = bend::Domain {
+            sheet: s,
+            body: &body,
+            faces: [face, face_at(1)?, face_at(2)?],
+            feature: &feature,
+            mass: &mass,
+        };
+        let model = bend::build(
+            domain,
+            &controls,
+            selected_sides.as_ref(),
+            hole_feature.as_deref(),
+            cut_sets,
+        )?;
+        let report = model.check(&sheet, thickness, size, area_limit, quality_limit)?;
+        if let Some(path) = output {
+            write_deck(
+                path,
+                &model.points,
+                &model.triangles,
+                &model.sets,
+                [e, nu, thickness],
+                true,
+            )?;
+        }
+        return Ok(report);
+    }
     if !matches!(body.face(face).surface, Surface::Plane(_)) {
         return Err("sheet skin must be planar".into());
     }
-    let mass = forge_topo::mass::mass(&body).map_err(|e| e.to_string())?;
     let cad_area = mass
         .faces
         .iter()
@@ -340,26 +477,20 @@ pub(super) fn prepare(path: &Path, mut f: Fields<'_>, output: Option<&Path>) -> 
     if cad_area / size / size > 100000. {
         return Err("shell area exceeds the meshing budget for size_mm".into());
     }
-    let selected_sides = if hole_feature.is_some() {
-        let Some((_, Asked::Faces(names, _))) = run.asked.get(1) else {
-            return Err("hole_feature did not resolve to sheet side faces".into());
-        };
-        Some(names.iter().flat_map(|&n| role_faces(&body, n)).collect())
-    } else {
-        None
-    };
-    let controls = Controls {
-        size,
-        hole_size,
-        chord,
-        smoothing: smoothing as usize,
-    };
     let SkinMesh {
         mesh,
         loops,
         selected_loop,
         max_sag,
-    } = skin_mesh(&body, face, frame, &controls, selected_sides.as_ref())?;
+        ..
+    } = skin_mesh(&body, face, frame, &controls, selected_sides.as_ref(), None)?;
+    for cut in &mut cut_sets {
+        cut.collect(&body, face, &loops, 0)?;
+    }
+    let extra_sets = cut_sets
+        .into_iter()
+        .map(CutSet::finish)
+        .collect::<Result<Vec<_>, _>>()?;
     let mut area = 0.;
     let mut min_quality = f64::INFINITY;
     let mut worst_element = 0;
@@ -390,38 +521,27 @@ pub(super) fn prepare(path: &Path, mut f: Fields<'_>, output: Option<&Path>) -> 
         ));
     }
     if let Some(path) = output {
-        let mut deck = String::from(
-            "** ForgeCAD flat sheet midsurface (mm, N, MPa)\n** LOOP_n node sets are local to this mesh revision.\n*NODE\n",
-        );
-        for (i, p) in mesh.points.iter().enumerate() {
-            let q = frame.point_to_world(Point3::new(p.x, p.y, -thickness / 2.));
-            writeln!(deck, "{}, {}, {}, {}", i + 1, q.x, q.y, q.z).unwrap();
-        }
-        deck.push_str("*ELEMENT, TYPE=S3, ELSET=SHEET\n");
-        for (i, tri) in mesh.triangles.iter().enumerate() {
-            let [a, b, c] = tri.map(|v| v + 1);
-            writeln!(deck, "{}, {a}, {b}, {c}", i + 1).unwrap();
-        }
-        for (i, lp) in loops.iter().enumerate() {
-            let name = if Some(i) == selected_loop {
-                format!("CUT_{}", hole_feature.as_deref().unwrap())
-            } else if i == 0 {
-                "OUTER".into()
-            } else {
-                format!("LOOP_{i}")
-            };
-            writeln!(deck, "*NSET, NSET={name}").unwrap();
-            for chunk in lp.chunks(16) {
-                let line = chunk
-                    .iter()
-                    .map(|v| (v + 1).to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                writeln!(deck, "{line}").unwrap();
-            }
-        }
-        writeln!(deck,"*MATERIAL, NAME=STOCK\n*ELASTIC\n{e}, {nu}\n*SHELL SECTION, ELSET=SHEET, MATERIAL=STOCK\n{thickness}").unwrap();
-        fs::write(path, deck).map_err(|e| format!("{}: {e}", path.display()))?;
+        let points = mesh
+            .points
+            .iter()
+            .map(|p| frame.point_to_world(Point3::new(p.x, p.y, -thickness / 2.)))
+            .collect::<Vec<_>>();
+        let sets = loops
+            .iter()
+            .enumerate()
+            .map(|(i, lp)| {
+                let name = if Some(i) == selected_loop {
+                    format!("CUT_{}", hole_feature.as_deref().unwrap())
+                } else if i == 0 {
+                    "OUTER".into()
+                } else {
+                    format!("LOOP_{i}")
+                };
+                (name, lp.clone())
+            })
+            .chain(extra_sets)
+            .collect::<Vec<_>>();
+        write_deck(path, &points, &mesh.triangles, &sets, [e, nu, thickness], false)?;
     }
     Ok(format!(
         "sheet {sheet}\ngauge {thickness} mm\nholes {}\nnodes {}\nS3 triangles {}\nCAD skin area {cad_area:.6} mm2\nmesh area {area:.6} mm2\nmaximum edge {max_edge:.6} mm\nmaximum arc chord deviation {max_sag:.8} mm\nminimum triangle quality {min_quality:.6} at element {worst_element}\n",
@@ -429,4 +549,45 @@ pub(super) fn prepare(path: &Path, mut f: Fields<'_>, output: Option<&Path>) -> 
         mesh.points.len(),
         mesh.triangles.len()
     ))
+}
+
+fn write_deck(
+    path: &Path,
+    points: &[Point3],
+    triangles: &[[u32; 3]],
+    sets: &[(String, Vec<u32>)],
+    material: [f64; 3],
+    folded: bool,
+) -> Result<(), String> {
+    let [e, nu, thickness] = material;
+    let mut deck = format!(
+        "** ForgeCAD {}sheet midsurface (mm, N, MPa)\n** LOOP_n node sets are local to this mesh revision.\n*NODE\n",
+        if folded { "folded " } else { "flat " },
+    );
+    for (i, q) in points.iter().enumerate() {
+        writeln!(deck, "{}, {}, {}, {}", i + 1, q.x, q.y, q.z).unwrap();
+    }
+    deck.push_str("*ELEMENT, TYPE=S3, ELSET=SHEET\n");
+    for (i, tri) in triangles.iter().enumerate() {
+        let [a, b, c] = tri.map(|v| v + 1);
+        writeln!(deck, "{}, {a}, {b}, {c}", i + 1).unwrap();
+    }
+    for (name, lp) in sets {
+        writeln!(deck, "*NSET, NSET={name}").unwrap();
+        for chunk in lp.chunks(16) {
+            let line = chunk
+                .iter()
+                .map(|v| (v + 1).to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            writeln!(deck, "{line}").unwrap();
+        }
+    }
+    writeln!(
+        deck,
+        "*MATERIAL, NAME=STOCK\n*ELASTIC\n{e}, {nu}\n*SHELL SECTION, ELSET=SHEET, MATERIAL=STOCK\n{thickness}"
+    )
+    .unwrap();
+    fs::write(path, deck).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(())
 }

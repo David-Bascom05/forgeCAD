@@ -770,3 +770,176 @@ fn shell_acceptance_refuses_invalid_features_and_preserves_the_last_valid_deck()
 
     assert_eq!(original, fs::read(p.0.join("plate.inp")).unwrap());
 }
+
+const HINGE_SHELL: &str = include_str!("../../../examples/structural/rack_hinge_shell_study.fg");
+const HINGE_PART: &str = include_str!("../../../examples/rack18u/panels/hinge_bracket.fg");
+
+#[test]
+fn folded_rack_hinge_preserves_pin_and_four_screw_rims_across_gauge_and_bore_edits() {
+    use std::collections::{BTreeMap, BTreeSet};
+    let project = Project::new("rack-hinge-shell");
+    let study = HINGE_SHELL.replace("../rack18u/panels/hinge_bracket.fg", "part.fg");
+    project.write("study.fg", &study);
+    for (t, diameter) in [(1.88, 8.2), (2.08, 9.2)] {
+        let src = HINGE_PART
+            .replace("t2 = 1.88", &format!("t2 = {t}"))
+            .replace("d_pin = 8.2", &format!("d_pin = {diameter}"));
+        project.write("part.fg", &src);
+        let report = project.run(&["--shell-deck", "hinge.inp"]).unwrap();
+        assert!(report.contains("walls 2\nbends 1\n") && report.contains("holes 5\n"));
+        let deck = fs::read_to_string(project.0.join("hinge.inp")).unwrap();
+        let mut nodes = BTreeMap::new();
+        let mut sets = BTreeMap::<String, BTreeSet<usize>>::new();
+        let mut edges = BTreeMap::new();
+        let mut section = "";
+        let mut cells = 0;
+        for line in deck.lines() {
+            if line.starts_with('*') {
+                section = line;
+                continue;
+            }
+            let fields: Vec<_> = line.split(',').map(str::trim).collect();
+            if section == "*NODE" {
+                let id = fields[0].parse::<usize>().unwrap();
+                nodes.insert(id, [1, 2, 3].map(|i| fields[i].parse::<f64>().unwrap()));
+            } else if let Some(set) = section.strip_prefix("*NSET, NSET=") {
+                sets.entry(set.into())
+                    .or_default()
+                    .extend(fields.iter().map(|v| v.parse::<usize>().unwrap()));
+            } else if section.starts_with("*ELEMENT,") {
+                let [a, b, c] = [1, 2, 3].map(|i| fields[i].parse::<usize>().unwrap());
+                cells += 1;
+                for (u, v) in [(a, b), (b, c), (c, a)] {
+                    let uses = edges.entry((u.min(v), u.max(v))).or_insert([0; 2]);
+                    uses[usize::from(u > v)] += 1;
+                }
+            }
+        }
+        assert_eq!(nodes.len() as i64 - edges.len() as i64 + cells, 1 - 5);
+        let mut boundary = BTreeSet::new();
+        for ((a, b), uses) in edges {
+            match uses {
+                [1, 1] => {}
+                [0, 1] | [1, 0] => {
+                    boundary.extend([a, b]);
+                }
+                _ => panic!("incorrect edge incidence"),
+            }
+        }
+        let declared: BTreeSet<_> = ["OUTER", "CUT_bore_cut", "CUT_screws"]
+            .into_iter()
+            .flat_map(|n| sets[n].iter().copied())
+            .collect();
+        assert_eq!(boundary, declared);
+        // The part dimensions place the wall tangencies at y = 21 - t - inside radius
+        // and z = inside radius. Check each interior arc row against this independent circle.
+        let mid_radius = 1.6 + t / 2.;
+        let mut arc_nodes = 0;
+        for &[_, y, z] in nodes.values() {
+            if (z + t / 2.).abs() < 1e-8 || (y - (21. - t / 2.)).abs() < 1e-8 {
+                continue;
+            }
+            let dy = y - (21. - t - 1.6);
+            let dz = z - 1.6;
+            assert!(dy > 0. && dz < 0. && ((dy * dy + dz * dz).sqrt() - mid_radius).abs() < 1e-8);
+            arc_nodes += 1;
+        }
+        assert!(arc_nodes > 10);
+        for id in &sets["CUT_bore_cut"] {
+            let [x, y, z] = nodes[id];
+            assert!((z + t / 2.).abs() < 1e-8 && ((x * x + y * y).sqrt() - diameter / 2.).abs() < 1e-8);
+        }
+        let mut screw_counts = [0; 4];
+        for id in &sets["CUT_screws"] {
+            let [x, y, z] = nodes[id];
+            assert!((y - (21. - t / 2.)).abs() < 1e-8);
+            let quadrant = usize::from(x > 0.) + 2 * usize::from(z > 28.92);
+            let dx = x.abs() - 12.;
+            let dz = z - if z > 28.92 { 36.92 } else { 20.92 };
+            assert!(((dx * dx + dz * dz).sqrt() - 3.3).abs() < 1e-8);
+            screw_counts[quadrant] += 1;
+        }
+        assert!(screw_counts.iter().all(|n| *n >= 32));
+    }
+}
+
+#[test]
+fn folded_shell_refuses_wrong_source_or_uncertified_geometry_before_export() {
+    let p = Project::new("folded-shell-refusals");
+    p.write("part.fg", HINGE_PART);
+    let study = HINGE_SHELL.replace("../rack18u/panels/hinge_bracket.fg", "part.fg");
+    p.write("study.fg", &study);
+    let export = || p.run(&["--shell-deck", "deck.inp"]);
+    export().unwrap();
+    let saved = fs::read(p.0.join("deck.inp")).unwrap();
+    for (invalid, reason) in [
+        (study.replace("\"vert\"", "\"screws\""), "skin"),
+        (study.replace("[\"screws\"]", "[\"bogus\"]"), "did not resolve"),
+        (study.replace("[\"screws\"]", "[\"leg\"]"), "exterior"),
+        (study.replace("0.001", "0.0000001"), "failed acceptance"),
+        (study.replace("0.1\n", "0.99999\n"), "failed acceptance"),
+    ] {
+        p.write("study.fg", &invalid);
+        let err = export().unwrap_err();
+        assert!(err.contains(reason), "{err}");
+        assert_eq!(saved, fs::read(p.0.join("deck.inp")).unwrap());
+    }
+    let flat = SHELL_PART.to_owned();
+    let hem = format!(
+        "{flat}\nside = hem(plate.edge(plan.outline[0]), kind: \"rolled\", r: 3, angle: 90deg, length: 6)\n"
+    );
+    p.write("part.fg", &hem);
+    p.write(
+        "study.fg",
+        &SHELL_STUDY
+            .replace("shell_plate.fg", "part.fg")
+            .replace("sheet = \"plate\"", "sheet = \"plate\"\nbend_feature = \"side\""),
+    );
+    let err = export().unwrap_err();
+    assert!(err.contains("hems"), "{err}");
+    assert_eq!(saved, fs::read(p.0.join("deck.inp")).unwrap());
+}
+
+#[test]
+fn folded_shell_keeps_relief_trims_for_both_bend_directions_and_rejects_a_split_band() {
+    let p = Project::new("bend-relief");
+    let study = r#"structural
+part = "part.fg"
+sheet = "base"
+bend_feature = "up"
+size_mm = 3
+max_chord_mm = 0.01
+young_mpa = 210000
+poisson = 0.3
+"#;
+    p.write("study.fg", study);
+    let blank = r#"sketch plan(on: xy) { outline = poly([(0,0),(40,0),(40,18),(40,30),(0,30)]) }
+base = sheet(plan, t: 2, r: 2, bend: kfactor(ratio(0.4)))
+"#;
+    let area = |report: &str| -> f64 {
+        report
+            .lines()
+            .find_map(|l| l.strip_prefix("mesh area "))
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    for side in ["up", "down"] {
+        let mut areas = Vec::new();
+        for depth in [4.5, 5.5] {
+            p.write("part.fg",&format!("{blank}up = flange(base.edge(plan.outline[1]), height: 25, measure: \"inner\", side: \"{side}\", relief: rect(2,{depth}))\n"));
+            let report = p.run(&["--inspect"]).unwrap();
+            areas.push(area(&report));
+        }
+        // Increasing a single rectangular relief's depth by 1 mm removes width × 1 mm.
+        assert!((areas[0] - areas[1] - 2.).abs() < 1e-8);
+    }
+    let slot = "sketch slot_s(on: base.top) { opening = rect(corner: (35, 8), size: (6, 2)) }\npierce = cutout(slot_s, wall: base, crosses_bend: true)\n";
+    p.write("part.fg",&format!("{blank}up = flange(base.edge(plan.outline[1]), height: 25, measure: \"inner\", relief: rect(2,4.5))\n{slot}"));
+    let err = p.run(&["--shell-deck", "split.inp"]).unwrap_err();
+    assert!(err.contains("bend_top requires one connected skin face"), "{err}");
+    assert!(!p.0.join("split.inp").exists());
+}
