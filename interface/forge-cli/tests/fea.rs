@@ -131,6 +131,12 @@ fn folded_sheet_resolves_in_presence_of_its_unfold() {
     let result = p.run(&["--inspect"]).unwrap();
     assert!(result.contains("loaded vert.bottom: 1 face(s)"));
     assert!(p.run(&[]).unwrap_err().contains("shell solve is unimplemented"));
+    p.write("study.fg", &study.replace("vert.bottom", "bore_cut.faces"));
+    assert!(
+        p.run(&["--inspect"])
+            .unwrap()
+            .contains("1 face(s), 48.430792 mm2")
+    );
 }
 
 #[test]
@@ -401,4 +407,132 @@ fn check_vm25(name: &str, study: &str, radial_tolerance: f64, zero_tolerance: f6
             assert!((xyz(lines[displacement + i])[0] / 25.4 / 0.0078666 - 1.).abs() < 0.001);
         }
     }
+}
+
+#[test]
+fn hinge_bindings_follow_revisions_and_refuse_stale_connections() {
+    const HINGE: &str = include_str!("../../../examples/rack18u/panels/hinge_bracket.fg");
+    const BOLT: &str = include_str!("../../../examples/rack18u/hw/iso7380_m6x12.fg");
+    const ASSEMBLY: &str = r#"assembly
+bracket = part("bracket.fg", body: "leg", ground: true, at: pose(at: (13, 25, 87), z: (0, 0, -1), x: (-1, 0, 0)))
+for i in 0..2 {
+  bolt = part("bolt.fg")
+  screw_joint = slider(bolt.head, bracket.scr[i])
+}
+spacer = part("bolt.fg")
+pin = part("bolt.fg")
+seat = fastened(spacer.head, bracket.pin)
+carrier = fastened(pin.head, spacer.tip)
+"#;
+    const STUDY: &str = r#"structural
+assembly = "assembly.fg"
+occurrence = "bracket"
+domain = "leg"
+supports = [("screw_joint[0]", "scr[0]", "bolt[0].head"), ("screw_joint[1]", "scr[1]", "bolt[1].head")]
+support_bores = "screws.faces"
+load = ("seat", "pin", "spacer.head")
+load_bore = "bore_cut.faces"
+load_carrier = "pin"
+carrier_joint = ("carrier", "head", "spacer.tip")
+axis_tolerance_mm = 0.01
+"#;
+    let p = Project::new("hinge-revision");
+    p.write("bolt.fg", BOLT);
+    p.write("bracket.fg", HINGE);
+    p.write("assembly.fg", ASSEMBLY);
+    p.write("study.fg", STUDY);
+    let inspect = || p.run(&["--inspect"]);
+    let original = inspect().unwrap();
+    assert_eq!(
+        original
+            .lines()
+            .filter(|line| line.starts_with("support "))
+            .count(),
+        2
+    );
+    assert!(original.contains("carrier pin.head"));
+    assert!(original.contains("diameter 8.200000 mm, area 48.430792 mm2"));
+    assert_eq!(
+        original
+            .matches("diameter 6.600000 mm, area 38.980882 mm2")
+            .count(),
+        2
+    );
+    assert!(p.run(&[]).unwrap_err().contains("require --inspect"));
+
+    fs::create_dir(p.0.join("baseline")).unwrap();
+    for name in ["assembly.fg", "bolt.fg", "bracket.fg", "study.fg"] {
+        fs::copy(p.0.join(name), p.0.join("baseline").join(name)).unwrap();
+    }
+    let compare = || p.run(&["--compare", "baseline/study.fg"]);
+    let moved = HINGE.replace("bore = circle((0, 0)", "bore = circle((2, 0)");
+    p.write("bracket.fg", &moved);
+    assert!(inspect().unwrap_err().contains("axis offset 2.000000 mm"));
+    p.write("bracket.fg", &moved.replace("c0 = pt(0, 0)", "c0 = pt(2, 0)"));
+    assert!(inspect().unwrap().contains("carrier pin.head"));
+    let diff = compare().unwrap();
+    assert!(diff.contains("changed load seat") && diff.contains("changed carrier"));
+    assert!(diff.contains("unchanged support screw_joint[1]"));
+    p.write("bracket.fg", &HINGE.replace("flat.gap = 60", "flat.gap = 90"));
+    assert_eq!(original, inspect().unwrap());
+    assert_eq!(
+        compare()
+            .unwrap()
+            .lines()
+            .filter(|s| s.starts_with("unchanged "))
+            .count(),
+        4
+    );
+
+    p.write(
+        "assembly.fg",
+        &ASSEMBLY.replace("bracket.scr[i])", "bracket.scr[i], along: 2)"),
+    );
+    assert!(
+        compare()
+            .unwrap()
+            .lines()
+            .any(|l| l == "changed support screw_joint[0]")
+    );
+    p.write(
+        "assembly.fg",
+        &ASSEMBLY.replace("bracket.scr[i])", "bracket.scr[i], suppressed: true)"),
+    );
+    assert!(inspect().unwrap_err().contains("suppressed joint screw_joint[0]"));
+    p.write(
+        "assembly.fg",
+        &ASSEMBLY.replace(
+            "bolt = part(\"bolt.fg\")",
+            "bolt = part(\"bolt.fg\", reference: true)",
+        ),
+    );
+    assert!(inspect().unwrap_err().contains("reference occurrence bolt[0]"));
+    p.write("assembly.fg", ASSEMBLY);
+    p.run(&["--preview", "preview.png"]).unwrap();
+    let preview = fs::read(p.0.join("preview.png")).unwrap();
+    assert!(preview.starts_with(b"\x89PNG\r\n\x1a\n"));
+    p.write("study.fg", &STUDY.replace("screw_joint[1]", "missing_joint"));
+    assert!(inspect().unwrap_err().contains("missing joint missing_joint"));
+    p.write("study.fg", &STUDY.replace("bolt[1].head", "bolt[0].head"));
+    assert!(inspect().unwrap_err().contains("no longer connects"));
+    p.write(
+        "study.fg",
+        &STUDY.replace("axis_tolerance_mm = 0.01", "axis_tolerance_mm = 100"),
+    );
+    assert!(inspect().unwrap_err().contains("multiple coaxial faces"));
+    p.write("study.fg", STUDY);
+    p.write(
+        "assembly.fg",
+        &ASSEMBLY.replace(
+            "fastened(pin.head, spacer.tip)",
+            "fastened(pin.head, bolt[0].tip)",
+        ),
+    );
+    assert!(inspect().unwrap_err().contains("no longer connects"));
+    p.write("study.fg", &STUDY.replace("spacer.tip", "bolt[0].tip"));
+    assert!(
+        inspect()
+            .unwrap_err()
+            .contains("load carrier pin.head: no bore axis parallel")
+    );
 }

@@ -46,3 +46,19 @@ The medium-to-fine change was 0.03% in displacement and 1.93% in probe stress. T
 On the pinned Rust 1.99.1 toolchain, the example's x86-64 Linux and wasm32-wasip1 CLI runs produced identical reports and VTK bytes. The analytical tension bar reproduced the axial field at every exported node and 50 MPa at every element centre. The transverse-loaded cantilever gave 0.00478921 mm versus 0.00476190 mm from slender-beam theory.
 
 The follow-on pressure studies include full-solid bore loading, revolved pockets, directional supports and automated mesh sensitivity. [Pressure studies and verification](pressure-and-refinement.md)
+
+### Inspecting the installed rack hinges
+
+The two assembly studies in `examples/rack18u/asm` bind the support and load locations on the folded bracket occurrence. Run these commands from the repository root with the built `forgecad` CLI on the path.
+
+```sh
+forgecad fea examples/rack18u/asm/hinge_lower_study.fg --inspect
+forgecad fea examples/rack18u/asm/hinge_upper_study.fg --preview upper.png
+forgecad fea revised/asm/hinge_lower_study.fg --compare original/asm/hinge_lower_study.fg
+```
+
+Each study names the assembly, occurrence, placed body, candidate face roles and required joints. Each joint binding records the joint path, the anchor on the occurrence and its intended mating endpoint. The load carrier has its own occurrence and joint because the shoulder screw is fastened to the door. The inspector resolves both ends of each selected joint in the solved assembly, checks the bracket and mating axes against the exact cylindrical bore, and checks the carrier axis on the load bore. Each support and the load must resolve to distinct faces. An ambiguous, missing, or misaligned binding stops inspection.
+
+The report includes face names, bore diameters and areas, joint kinds and assembly-space axes for both mating endpoints. It resolves names on the finished physical body so both halves of a circular cut contribute. On the 1.88 mm hinge, each installed 6.6 mm screw bore has 38.980882 mm² of wall area and the 8.2 mm pin bore has 48.430792 mm². The preview shows the isolated folded bracket in part coordinates, with blue support faces and an orange load face. Comparison rebuilds both studies relative to their own files and compares the reported bindings at six decimal places. Keep the original assembly and parts alongside the baseline study. The 0.01 mm radial tolerance in the examples is a study input. The angular check uses the kernel's parallel-axis tolerance.
+
+This inspection establishes coaxiality on analytic bore faces. Axial engagement, fastener stiffness, contact, and the folded-shell solve remain separate engineering checks.

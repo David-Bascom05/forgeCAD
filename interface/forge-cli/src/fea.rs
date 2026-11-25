@@ -1,4 +1,5 @@
 //! Read-only CLI for a structural .fg companion study.
+mod assembly;
 mod prism;
 mod revolved;
 use forge_fea::{Mesh, ResultField};
@@ -36,8 +37,9 @@ struct Study {
     probe: Option<BoreProbe>,
 }
 
-fn read(src: &str) -> Result<Study, String> {
-    let prog = syntax::parse(src).map_err(|e| format!("study syntax: {e:?}"))?;
+type Fields<'a> = BTreeMap<&'a str, &'a ExprKind>;
+
+fn fields(prog: &[syntax::Stmt]) -> Result<Fields<'_>, String> {
     if !matches!(prog.first().map(|s|&s.kind),Some(StmtKind::Expr(e)) if matches!(&e.kind,ExprKind::Name(s) if s=="structural"))
     {
         return Err("study must start with structural".into());
@@ -51,21 +53,26 @@ fn read(src: &str) -> Result<Study, String> {
             return Err(format!("duplicate field {name}"));
         }
     }
+    Ok(fields)
+}
+
+fn scalar(v: &ExprKind) -> Result<f64, String> {
+    match v {
+        ExprKind::Num(x, Unit::None) if x.is_finite() => Ok(*x),
+        ExprKind::Neg(e) => Ok(-scalar(&e.kind)?),
+        _ => Err("expected a finite number in the field's stated units".into()),
+    }
+}
+fn string(v: &ExprKind) -> Result<String, String> {
+    match v {
+        ExprKind::Str(s) if !s.is_empty() => Ok(s.clone()),
+        _ => Err("expected a nonempty quoted name, selector or path".into()),
+    }
+}
+
+fn read(mut fields: Fields<'_>) -> Result<Study, String> {
     let has_pressure = fields.contains_key("pressure_mpa");
     let mut take = |k: &str| fields.remove(k).ok_or_else(|| format!("missing study field {k}"));
-    fn scalar(v: &ExprKind) -> Result<f64, String> {
-        match v {
-            ExprKind::Num(x, Unit::None) if x.is_finite() => Ok(*x),
-            ExprKind::Neg(e) => Ok(-scalar(&e.kind)?),
-            _ => Err("expected a finite number in the field's stated units".into()),
-        }
-    }
-    fn string(v: &ExprKind) -> Result<String, String> {
-        match v {
-            ExprKind::Str(s) if !s.is_empty() => Ok(s.clone()),
-            _ => Err("expected a nonempty quoted name, selector or path".into()),
-        }
-    }
     let part = string(take("part")?)?;
     let domain = string(take("domain")?)?;
     let quarter = domain == "revolved_quarter";
@@ -219,7 +226,16 @@ fn run(
     output: Option<&Path>,
     refine: Option<(&str, usize)>,
 ) -> Result<String, String> {
-    let study = read(&fs::read_to_string(path).map_err(|e| e.to_string())?)?;
+    let src = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let prog = syntax::parse(&src).map_err(|e| format!("study syntax: {e:?}"))?;
+    let fields = fields(&prog)?;
+    if fields.contains_key("assembly") {
+        if !inspect {
+            return Err("assembly binding studies require --inspect".into());
+        }
+        return assembly::inspect(path, fields).map(|study| study.report());
+    }
+    let study = read(fields)?;
     let part = path.parent().unwrap_or(Path::new(".")).join(&study.part);
     let src = fs::read_to_string(&part).map_err(|e| format!("{}: {e}", part.display()))?;
     if let Some((quantity, levels)) = refine {
@@ -318,6 +334,7 @@ fn evaluate(
         return Err(format!("part evaluation: {:?}", run.errors));
     }
     let quarter = study.domain == "revolved_quarter";
+    let folded;
     let body = if study.domain == "solid" || quarter {
         if run.solids.len() != 1 || run.asm.is_some() || !run.sheets.is_empty() {
             return Err(
@@ -327,10 +344,14 @@ fn evaluate(
         }
         run.body.as_ref()
     } else {
-        run.sheets
+        // The selector saw the finished faces, including a bore made from two half-cylinders.
+        folded = run
+            .sheets
             .iter()
             .find(|s| s.id == study.domain)
-            .and_then(|s| s.folded.as_ref())
+            .and_then(|s| s.folded.clone())
+            .map(forge_model::finish);
+        folded.as_ref()
     }
     .ok_or_else(|| format!("unavailable physical domain {}", study.domain))?;
     let mass = forge_topo::mass::mass(body).map_err(|e| format!("domain mass properties: {e}"))?;
@@ -478,13 +499,27 @@ fn evaluate(
     Ok((report, metrics))
 }
 
+fn inspect_assembly(p: &Path) -> Result<assembly::Inspection, String> {
+    let src = fs::read_to_string(p).map_err(|e| e.to_string())?;
+    let prog = syntax::parse(&src).map_err(|e| format!("study syntax: {e:?}"))?;
+    assembly::inspect(p, fields(&prog)?)
+}
+
+fn compare(path: &Path, baseline: &Path) -> Result<String, String> {
+    let old = inspect_assembly(baseline).map_err(|e| format!("baseline {}: {e}", baseline.display()))?;
+    let new = inspect_assembly(path).map_err(|e| format!("current {}: {e}", path.display()))?;
+    new.compare(&old)
+}
+
 pub fn command(args: &[String]) -> ExitCode {
     let result = match args {
         [p] => run(Path::new(p), false, None,None),
         [p, flag] if flag == "--inspect" => run(Path::new(p), true, None,None),
+        [p, flag, output] if flag == "--preview" => inspect_assembly(Path::new(p)).and_then(|s| s.preview(Path::new(output))),
+        [p, flag, baseline] if flag == "--compare" => compare(Path::new(p), Path::new(baseline)),
         [p, flag, out] if flag == "--vtk" => run(Path::new(p), false, Some(Path::new(out)),None),
         [p,flag,q,levels] if flag=="--refine"=>levels.parse().map_err(|_|"invalid level count".to_string()).and_then(|n|run(Path::new(p),false,None,Some((q,n)))),
-        _ => Err("usage: forgecad fea STUDY.fg [--inspect | --vtk RESULT.vtk | --refine displacement|stress LEVELS]".into()),
+        _ => Err("usage: forgecad fea STUDY.fg [--inspect | --compare BASELINE.fg | --preview VIEW.png | --vtk RESULT.vtk | --refine displacement|stress LEVELS]".into()),
     };
     match result {
         Ok(s) => {
