@@ -37,6 +37,10 @@ impl Blocks {
         Blocks { start, col, val }
     }
 
+    pub(crate) fn nodes(&self) -> usize {
+        self.start.len() - 1
+    }
+
     /// The block of nodes (u, v).
     pub fn at(&self, u: usize, v: usize) -> usize {
         let r = self.start[u]..self.start[u + 1];
@@ -588,6 +592,18 @@ impl Chol {
             }
         }
         true
+    }
+
+    /// Keep only the permutation and triangular panels needed to solve new
+    /// right-hand sides. Newton's refactorable matrix retains its symbolic data.
+    pub(crate) fn into_solve_only(self) -> Self {
+        Self {
+            at: self.at,
+            rows: self.rows,
+            sup: self.sup,
+            panel: self.panel,
+            ..Self::default()
+        }
     }
 
     /// Solves the factored system in place (`x` by the coordinates' order).

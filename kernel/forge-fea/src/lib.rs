@@ -2,7 +2,8 @@
 mod restraints;
 mod tied;
 use forge_math::Vec3;
-use forge_thermo::sparse::{Blocks, solve_fixed};
+use forge_thermo::sparse::{Blocks, FixedFactor};
+use std::sync::{Arc, OnceLock};
 
 /// VTK quadratic tetrahedron edge order.
 pub const EDGES: [(usize, usize); 6] = [(0, 1), (1, 2), (2, 0), (0, 3), (1, 3), (2, 3)];
@@ -95,14 +96,10 @@ fn gradients(x: &[Vec3; 10], l: [f64; 4]) -> ([Vec3; 10], f64) {
 }
 
 pub fn solve(mesh: &Mesh, young: f64, nu: f64, force: Vec3) -> Result<ResultField, String> {
-    if !force.length().is_finite() || force.length() == 0. {
-        return Err("invalid total force".into());
-    }
-    let mut free = vec![7; mesh.points.len()];
-    for &i in &mesh.fixed {
-        *free.get_mut(i).ok_or("invalid fixed node")? = 0;
-    }
-    solve_loaded(mesh, young, nu, &free, &[], Load::Force(force))
+    let load = Load::force(force)?;
+    let validated = ValidatedModel::new(mesh, young, nu, fixed_mask(mesh)?, &[])?;
+    let applied = validated.load(load)?;
+    PreparedModel::factor(validated)?.recover(load, applied)
 }
 
 /// Positive pressure acts into the material. Each six-node facet must wind outward.
@@ -115,16 +112,32 @@ pub fn solve_pressure(
     pressure: f64,
     tied_z: &[usize],
 ) -> Result<ResultField, String> {
-    if !pressure.is_finite() || pressure <= 0. {
-        return Err("pressure must be positive and finite".into());
-    }
-    solve_loaded(mesh, young, nu, free, tied_z, Load::Pressure(pressure))
+    let load = Load::pressure(pressure)?;
+    let validated = ValidatedModel::new(mesh, young, nu, free.to_vec(), tied_z)?;
+    let applied = validated.load(load)?;
+    PreparedModel::factor(validated)?.recover(load, applied)
 }
 
 #[derive(Clone, Copy)]
 enum Load {
     Force(Vec3),
     Pressure(f64),
+}
+
+impl Load {
+    fn force(force: Vec3) -> Result<Self, String> {
+        if !force.length().is_finite() || force.length() == 0. {
+            return Err("invalid total force".into());
+        }
+        Ok(Self::Force(force))
+    }
+
+    fn pressure(pressure: f64) -> Result<Self, String> {
+        if !pressure.is_finite() || pressure <= 0. {
+            return Err("pressure must be positive and finite".into());
+        }
+        Ok(Self::Pressure(pressure))
+    }
 }
 
 // Six-point degree-four triangle rule. N_i (dx/ds × dx/dt) is quartic on a Tri6.
@@ -162,190 +175,366 @@ fn pressure_face(x: [Vec3; 6], p: f64) -> (f64, [f64; 6], [Vec3; 6]) {
     (area, weights, loads)
 }
 
-fn solve_loaded(
-    mesh: &Mesh,
-    young: f64,
-    nu: f64,
-    mask: &[u8],
-    tied_z: &[usize],
-    load: Load,
-) -> Result<ResultField, String> {
-    let n = mesh.points.len();
-    if !(young.is_finite() && young > 0. && nu > -1. && nu < 0.5)
-        || mesh.cells.is_empty()
-        || mesh.loaded.is_empty()
-        || mask.len() != n
-        || mask.iter().all(|&m| m == 7)
-        || mask.iter().any(|&m| m > 7)
-        || mesh
-            .cells
-            .iter()
-            .flatten()
-            .chain(mesh.loaded.iter().flatten())
-            .any(|&a| a >= n)
-    {
-        return Err("invalid material, domain, boundary or node reference".into());
+enum Factor {
+    Fixed(FixedFactor),
+    Tied(tied::TiedFactor),
+}
+
+fn fixed_mask(mesh: &Mesh) -> Result<Vec<u8>, String> {
+    let mut mask = vec![7; mesh.points.len()];
+    for &i in &mesh.fixed {
+        *mask.get_mut(i).ok_or("invalid fixed node")? = 0;
     }
-    let mut tied = vec![false; n];
-    for &node in tied_z {
-        if node >= n || mask[node] & 4 == 0 {
-            return Err("coupled Z coordinates must be free before tying".into());
+    Ok(mask)
+}
+
+struct Weights {
+    area: f64,
+    nodal: Vec<f64>,
+}
+
+struct AppliedLoad {
+    weights: Arc<Weights>,
+    nodal: Vec<Vec3>,
+    scale: f64,
+}
+
+struct ValidatedModel<'mesh> {
+    mesh: &'mesh Mesh,
+    mask: Vec<u8>,
+    tied: Vec<bool>,
+    lambda: f64,
+    mu: f64,
+    force_weights: OnceLock<Arc<Weights>>,
+}
+
+impl<'mesh> ValidatedModel<'mesh> {
+    fn new(mesh: &'mesh Mesh, young: f64, nu: f64, mask: Vec<u8>, tied_z: &[usize]) -> Result<Self, String> {
+        let n = mesh.points.len();
+        if !(young.is_finite() && young > 0. && nu > -1. && nu < 0.5)
+            || mesh.cells.is_empty()
+            || mesh.loaded.is_empty()
+            || mask.len() != n
+            || mask.iter().all(|&m| m == 7)
+            || mask.iter().any(|&m| m > 7)
+            || mesh
+                .cells
+                .iter()
+                .flatten()
+                .chain(mesh.loaded.iter().flatten())
+                .any(|&a| a >= n)
+        {
+            return Err("invalid material, domain, boundary or node reference".into());
         }
-        tied[node] = true;
-    }
-    restraints::check(mesh, mask, tied_z)?;
-    let mu = young / (2. * (1. + nu));
-    let lambda = 2. * mu * nu / (1. - 2. * nu);
-    let mut weights = vec![0.; n];
-    let mut area = 0.;
-    let mut nodal = vec![Vec3::ZERO; n];
-    for &face in &mesh.loaded {
-        let x = face.map(|i| mesh.points[i]);
-        match load {
-            Load::Force(_) => {
-                let ar = (x[1] - x[0]).cross(x[2] - x[0]).length() * 0.5;
-                area += ar;
-                for &i in &face[3..] {
-                    weights[i] += ar / 3.;
-                }
+        let mut tied = vec![false; n];
+        for &node in tied_z {
+            if node >= n || mask[node] & 4 == 0 {
+                return Err("coupled Z coordinates must be free before tying".into());
             }
-            Load::Pressure(p) => {
-                let (ar, w, f) = pressure_face(x, p);
-                area += ar;
-                for (j, i) in face.into_iter().enumerate() {
-                    weights[i] += w[j];
-                    nodal[i] += f[j];
-                }
-            }
+            tied[node] = true;
         }
+        restraints::check(mesh, &mask, tied_z)?;
+        let mu = young / (2. * (1. + nu));
+        let lambda = 2. * mu * nu / (1. - 2. * nu);
+        Ok(Self {
+            mesh,
+            mask,
+            tied,
+            lambda,
+            mu,
+            force_weights: OnceLock::new(),
+        })
     }
+
+    fn load(&self, load: Load) -> Result<AppliedLoad, String> {
+        let mut nodal = vec![Vec3::ZERO; self.mesh.points.len()];
+        let (weights, scale) = match load {
+            Load::Force(force) => {
+                let weights = self.force_weights.get_or_init(|| {
+                    let mut weights = Weights {
+                        area: 0.,
+                        nodal: vec![0.; self.mesh.points.len()],
+                    };
+                    for face in &self.mesh.loaded {
+                        let x = face.map(|i| self.mesh.points[i]);
+                        let area = (x[1] - x[0]).cross(x[2] - x[0]).length() * 0.5;
+                        weights.area += area;
+                        for &i in &face[3..] {
+                            weights.nodal[i] += area / 3.;
+                        }
+                    }
+                    Arc::new(weights)
+                });
+                check_area(weights.area)?;
+                for (v, &w) in nodal.iter_mut().zip(&weights.nodal) {
+                    *v = force * (w / weights.area);
+                }
+                (Arc::clone(weights), force.length())
+            }
+            Load::Pressure(pressure) => {
+                let mut weights = Weights {
+                    area: 0.,
+                    nodal: vec![0.; self.mesh.points.len()],
+                };
+                for face in &self.mesh.loaded {
+                    let x = face.map(|i| self.mesh.points[i]);
+                    let (area, w, f) = pressure_face(x, pressure);
+                    weights.area += area;
+                    for (j, &i) in face.iter().enumerate() {
+                        weights.nodal[i] += w[j];
+                        nodal[i] += f[j];
+                    }
+                }
+                check_area(weights.area)?;
+                let scale = pressure * weights.area;
+                (Arc::new(weights), scale)
+            }
+        };
+        if !scale.is_finite() || scale <= 0. {
+            return Err("load magnitude or pressure times area is out of range".into());
+        }
+        Ok(AppliedLoad {
+            weights,
+            nodal,
+            scale,
+        })
+    }
+}
+
+fn check_area(area: f64) -> Result<(), String> {
     if !area.is_finite() || area <= 0. {
         return Err("invalid loaded area".into());
     }
-    let scale = match load {
-        Load::Force(f) => {
-            for (v, w) in nodal.iter_mut().zip(&weights) {
-                *v = f * (*w / area);
-            }
-            f.length()
-        }
-        Load::Pressure(p) => p * area,
-    };
-    let groups: Vec<_> = mesh.cells.iter().map(|t| t.as_slice()).collect();
-    let mut k = Blocks::new(n, &groups);
-    let small = (5. - 5_f64.sqrt()) / 20.;
-    let mut volume = 0.;
-    for (id, cell) in mesh.cells.iter().enumerate() {
-        let x = cell.map(|a| mesh.points[a]);
-        volume += positive_volume(&x)
-            .ok_or_else(|| format!("cell {id}: curved Jacobian positivity check failed; refine the mesh"))?;
-        let slots = cell.map(|a| cell.map(|b| k.at(a, b)));
-        for q in 0..4 {
-            let mut l = [small; 4];
-            l[q] = 1. - 3. * small;
-            let (g, j) = gradients(&x, l);
-            for a in 0..10 {
-                for b in 0..10 {
-                    let block = &mut k.val[slots[a][b]];
-                    let diagonal = mu * g[a].dot(g[b]);
-                    for i in 0..3 {
-                        for h in 0..3 {
-                            let v = lambda * g[a][i] * g[b][h]
-                                + mu * g[a][h] * g[b][i]
-                                + if i == h { diagonal } else { 0. };
-                            block[3 * i + h] += v * (j / 24.);
+    Ok(())
+}
+
+/// Prepared linear Tet10 system for repeated loads on the same boundary.
+/// The mesh (including load facets) is borrowed for the lifetime of the factor.
+/// Material and restraints are fixed at preparation.
+pub struct PreparedModel<'mesh> {
+    domain: ValidatedModel<'mesh>,
+    k: Blocks,
+    factor: Factor,
+    volume: f64,
+}
+
+impl<'mesh> PreparedModel<'mesh> {
+    /// Restrain all three translations at the nodes in `mesh.fixed`.
+    pub fn new(mesh: &'mesh Mesh, young: f64, nu: f64) -> Result<Self, String> {
+        Self::factor(ValidatedModel::new(mesh, young, nu, fixed_mask(mesh)?, &[])?)
+    }
+
+    /// Set free coordinate bits per node and optionally tie a group of free Z coordinates.
+    pub fn with_restraints(
+        mesh: &'mesh Mesh,
+        young: f64,
+        nu: f64,
+        free: &[u8],
+        tied_z: &[usize],
+    ) -> Result<Self, String> {
+        Self::factor(ValidatedModel::new(mesh, young, nu, free.to_vec(), tied_z)?)
+    }
+
+    /// Apply a new total force distributed over the prepared planar boundary.
+    pub fn solve_force(&self, force: Vec3) -> Result<ResultField, String> {
+        let load = Load::force(force)?;
+        self.recover(load, self.domain.load(load)?)
+    }
+
+    /// Apply a new positive inward pressure over the prepared outward-wound boundary.
+    pub fn solve_pressure(&self, pressure: f64) -> Result<ResultField, String> {
+        let load = Load::pressure(pressure)?;
+        self.recover(load, self.domain.load(load)?)
+    }
+
+    fn factor(domain: ValidatedModel<'mesh>) -> Result<Self, String> {
+        let ValidatedModel {
+            mesh,
+            mask,
+            tied,
+            lambda,
+            mu,
+            ..
+        } = &domain;
+        let n = mesh.points.len();
+        let groups: Vec<_> = mesh.cells.iter().map(|t| t.as_slice()).collect();
+        let mut k = Blocks::new(n, &groups);
+        let small = (5. - 5_f64.sqrt()) / 20.;
+        let mut volume = 0.;
+        for (id, cell) in mesh.cells.iter().enumerate() {
+            let x = cell.map(|a| mesh.points[a]);
+            volume += positive_volume(&x).ok_or_else(|| {
+                format!("cell {id}: curved Jacobian positivity check failed; refine the mesh")
+            })?;
+            let slots = cell.map(|a| cell.map(|b| k.at(a, b)));
+            for q in 0..4 {
+                let mut l = [small; 4];
+                l[q] = 1. - 3. * small;
+                let (g, j) = gradients(&x, l);
+                for a in 0..10 {
+                    for b in 0..10 {
+                        let block = &mut k.val[slots[a][b]];
+                        let diagonal = *mu * g[a].dot(g[b]);
+                        for i in 0..3 {
+                            for h in 0..3 {
+                                let v = *lambda * g[a][i] * g[b][h]
+                                    + *mu * g[a][h] * g[b][i]
+                                    + if i == h { diagonal } else { 0. };
+                                block[3 * i + h] += v * (j / 24.);
+                            }
                         }
                     }
                 }
             }
         }
+        let xy = mesh.points.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>();
+        if !volume.is_finite() {
+            return Err("mesh volume is out of range".into());
+        }
+        let factor = if tied.iter().any(|&on| on) {
+            tied::TiedFactor::new(&k, &xy, mask, tied).map(Factor::Tied)
+        } else {
+            FixedFactor::new(&k, &xy, mask).map(Factor::Fixed)
+        }
+        .ok_or("stiffness is not positive definite; check restraints and mesh")?;
+        Ok(Self {
+            domain,
+            k,
+            factor,
+            volume,
+        })
     }
-    let xy = mesh.points.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>();
-    let loads = nodal.iter().map(|v| [v.x, v.y, v.z]).collect::<Vec<_>>();
-    let disp = if tied_z.is_empty() {
-        solve_fixed(&k, &xy, mask, &loads)
-    } else {
-        tied::solve(&k, &xy, mask, &loads, &tied)
-    }
-    .ok_or("stiffness is not positive definite; check restraints and mesh")?;
-    let mut tie_balance = 0.;
-    let u: Vec<_> = disp.iter().map(|&[x, y, z]| Vec3::new(x, y, z)).collect();
-    let mut reaction = Vec3::ZERO;
-    let mut moment_error = Vec3::ZERO;
-    let mut span: f64 = 0.;
-    let mut residual2 = 0.;
-    let mut work = 0.;
-    let mut applied = Vec3::ZERO;
-    let mut mean = Vec3::ZERO;
-    for a in 0..n {
-        let mut internal = [0.; 3];
-        for (slot, b) in k.row(a) {
-            for (v, row) in internal.iter_mut().zip(k.val[slot].as_chunks::<3>().0) {
-                for (coefficient, displacement) in row.iter().zip(disp[b]) {
-                    *v += coefficient * displacement;
+
+    fn recover(&self, load: Load, applied: AppliedLoad) -> Result<ResultField, String> {
+        let Self {
+            domain,
+            k,
+            factor,
+            volume,
+        } = self;
+        let ValidatedModel {
+            mesh,
+            mask,
+            tied,
+            lambda,
+            mu,
+            ..
+        } = domain;
+        let AppliedLoad {
+            weights,
+            nodal,
+            scale,
+        } = applied;
+        let area = weights.area;
+        let n = mesh.points.len();
+        let loads = nodal.iter().map(|v| [v.x, v.y, v.z]).collect::<Vec<_>>();
+        let disp = match factor {
+            Factor::Fixed(factor) => factor.solve(&loads),
+            Factor::Tied(factor) => factor.solve(&loads),
+        }
+        .ok_or("stiffness is not positive definite; check restraints and mesh")?;
+        let mut tie_balance = 0.;
+        let u: Vec<_> = disp.iter().map(|&[x, y, z]| Vec3::new(x, y, z)).collect();
+        let mut reaction = Vec3::ZERO;
+        let mut moment_error = Vec3::ZERO;
+        let mut span: f64 = 0.;
+        let mut residual2 = 0.;
+        let mut work = 0.;
+        let mut applied = Vec3::ZERO;
+        let mut mean = Vec3::ZERO;
+        for a in 0..n {
+            let mut internal = [0.; 3];
+            for (slot, b) in k.row(a) {
+                for (v, row) in internal.iter_mut().zip(k.val[slot].as_chunks::<3>().0) {
+                    for (coefficient, displacement) in row.iter().zip(disp[b]) {
+                        *v += coefficient * displacement;
+                    }
                 }
             }
+            let w = weights.nodal[a] / area;
+            let res = Vec3::new(internal[0], internal[1], internal[2]) - nodal[a];
+            let lever = mesh.points[a] - mesh.points[0];
+            span = span.max(lever.length());
+            applied += nodal[a];
+            work += u[a].dot(nodal[a]);
+            moment_error += lever.cross(nodal[a]);
+            let supported = Vec3::new(
+                if mask[a] & 1 == 0 { res.x } else { 0. },
+                if mask[a] & 2 == 0 { res.y } else { 0. },
+                if mask[a] & 4 == 0 { res.z } else { 0. },
+            );
+            reaction += supported;
+            moment_error += lever.cross(supported);
+            let mut free_res = res - supported;
+            if tied[a] {
+                tie_balance += res.z;
+                moment_error += lever.cross(Vec3::Z * res.z);
+                free_res.z = 0.;
+            }
+            residual2 += free_res.length_sq();
+            mean += u[a] * w;
         }
-        let w = weights[a] / area;
-        let res = Vec3::new(internal[0], internal[1], internal[2]) - nodal[a];
-        let lever = mesh.points[a] - mesh.points[0];
-        span = span.max(lever.length());
-        applied += nodal[a];
-        work += u[a].dot(nodal[a]);
-        moment_error += lever.cross(nodal[a]);
-        let supported = Vec3::new(
-            if mask[a] & 1 == 0 { res.x } else { 0. },
-            if mask[a] & 2 == 0 { res.y } else { 0. },
-            if mask[a] & 4 == 0 { res.z } else { 0. },
-        );
-        reaction += supported;
-        moment_error += lever.cross(supported);
-        let mut free_res = res - supported;
-        if tied[a] {
-            tie_balance += res.z;
-            moment_error += lever.cross(Vec3::Z * res.z);
-            free_res.z = 0.;
+        let free_residual_n = (residual2 + tie_balance * tie_balance).sqrt();
+        if !free_residual_n.is_finite() || free_residual_n > 1e-7 * scale {
+            return Err(format!(
+                "free-equation residual {free_residual_n} N exceeds tolerance"
+            ));
         }
-        residual2 += free_res.length_sq();
-        mean += u[a] * w;
-    }
-    let mut axial_mpa = Vec::new();
-    let mut stress = Vec::new();
-    for cell in &mesh.cells {
-        let x = cell.map(|i| mesh.points[i]);
-        let u = cell.map(|i| u[i]);
+        let unbalanced = (applied + reaction).length();
+        if !unbalanced.is_finite()
+            || unbalanced > 1e-7 * scale
+            || !moment_error.length().is_finite()
+            || moment_error.length() > 1e-7 * span * scale
+        {
+            return Err("applied loads and support reactions fail equilibrium".into());
+        }
+        let mean_inward_mm = work / scale;
+        if !mean_inward_mm.is_finite() || !mean.is_finite() {
+            return Err("nonfinite displacement or load work".into());
+        }
+        let cell_fields = mesh
+            .cells
+            .iter()
+            .map(|cell| (cell.map(|i| mesh.points[i]), cell.map(|i| u[i])));
         let l = [0.25; 4];
-        match load {
-            Load::Force(f) => axial_mpa.push(axial(&x, &u, l, lambda, mu, f / f.length())),
-            Load::Pressure(_) => stress.push(tensor(&x, &u, l, lambda, mu)),
-        }
+        let (axial_mpa, stress) = match load {
+            Load::Force(f) => {
+                let direction = f / scale;
+                let axial_mpa = cell_fields
+                    .map(|(x, u)| {
+                        let value = axial(&x, &u, l, *lambda, *mu, direction);
+                        value.is_finite().then_some(value).ok_or("nonfinite axial stress")
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                (axial_mpa, Vec::new())
+            }
+            Load::Pressure(_) => {
+                let stress = cell_fields
+                    .map(|(x, u)| {
+                        let value = tensor(&x, &u, l, *lambda, *mu);
+                        value
+                            .iter()
+                            .all(|s| s.is_finite())
+                            .then_some(value)
+                            .ok_or("nonfinite stress tensor")
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                (Vec::new(), stress)
+            }
+        };
+        Ok(ResultField {
+            u,
+            reaction,
+            moment_error,
+            mean_loaded_u: mean,
+            loaded_area: area,
+            volume: *volume,
+            mean_inward_mm,
+            stress,
+            axial_mpa,
+            free_residual_n,
+        })
     }
-    let free_residual_n = (residual2 + tie_balance * tie_balance).sqrt();
-    if !free_residual_n.is_finite() || free_residual_n > 1e-7 * scale {
-        return Err(format!(
-            "free-equation residual {free_residual_n} N exceeds tolerance"
-        ));
-    }
-    let unbalanced = (applied + reaction).length();
-    if !unbalanced.is_finite()
-        || unbalanced > 1e-7 * scale
-        || !moment_error.length().is_finite()
-        || moment_error.length() > 1e-7 * span * scale
-    {
-        return Err("applied loads and support reactions fail equilibrium".into());
-    }
-    Ok(ResultField {
-        u,
-        reaction,
-        moment_error,
-        mean_loaded_u: mean,
-        loaded_area: area,
-        volume,
-        mean_inward_mm: work / scale,
-        stress,
-        axial_mpa,
-        free_residual_n,
-    })
 }
 
 fn tensor(x: &[Vec3; 10], u: &[Vec3; 10], l: [f64; 4], lambda: f64, mu: f64) -> [f64; 6] {
@@ -489,6 +678,93 @@ mod tests {
         }
         x
     }
+    fn field_bits(field: ResultField) -> Vec<u64> {
+        let xyz = |v: Vec3| [v.x, v.y, v.z];
+        field
+            .u
+            .into_iter()
+            .flat_map(xyz)
+            .chain(xyz(field.reaction))
+            .chain(xyz(field.moment_error))
+            .chain(xyz(field.mean_loaded_u))
+            .chain([
+                field.loaded_area,
+                field.volume,
+                field.mean_inward_mm,
+                field.free_residual_n,
+            ])
+            .chain(field.stress.into_iter().flatten())
+            .chain(field.axial_mpa)
+            .map(f64::to_bits)
+            .collect()
+    }
+
+    #[test]
+    fn prepared_replay_recomputes_force_and_tied_pressure_with_exact_recovery() {
+        let mut points = unit_tet();
+        points[9] += Vec3::Z * 0.03;
+        let mesh = Mesh {
+            points: points.to_vec(),
+            cells: vec![std::array::from_fn(|i| i)],
+            fixed: vec![0, 4, 6],
+            loaded: vec![[1, 2, 3, 5, 9, 8]],
+        };
+        let force_model = PreparedModel::new(&mesh, 200_000., 0.29).unwrap();
+        assert!(force_model.solve_force(Vec3::ZERO).is_err());
+        for force in [Vec3::Z * 80., Vec3::new(-17., 12., 30.), Vec3::Z * 80.] {
+            let field = force_model.solve_force(force).unwrap();
+            assert!((field.reaction + force).length() < 1e-8);
+            assert_eq!(field.axial_mpa.len(), 1);
+            assert_eq!(
+                field_bits(field),
+                field_bits(solve(&mesh, 200_000., 0.29, force).unwrap())
+            );
+        }
+        let mut free = [7; 10];
+        for &id in &mesh.fixed {
+            free[id] = 0;
+        }
+        let pressure_model = PreparedModel::with_restraints(&mesh, 200_000., 0.29, &free, &[1, 2]).unwrap();
+        assert!(pressure_model.solve_pressure(f64::NAN).is_err());
+        for pressure in [5., 1.7, 5.] {
+            let field = pressure_model.solve_pressure(pressure).unwrap();
+            assert_eq!(field.u[1].z.to_bits(), field.u[2].z.to_bits());
+            assert!(field.mean_inward_mm > 0.);
+            assert_eq!(field.stress.len(), 1);
+            assert_eq!(
+                field_bits(field),
+                field_bits(solve_pressure(&mesh, 200_000., 0.29, &free, pressure, &[1, 2]).unwrap())
+            );
+        }
+    }
+
+    #[test]
+    fn cold_load_rejects_invalid_area_before_building_stiffness() {
+        let mut points = unit_tet();
+        points[4] = Vec3::X * 0.23;
+        let mesh = Mesh {
+            points: points.to_vec(),
+            cells: vec![std::array::from_fn(|i| i)],
+            fixed: vec![0, 2, 3],
+            loaded: vec![[0; 6]],
+        };
+        let err = solve(&mesh, 200_000., 0.29, Vec3::X).err().unwrap();
+        assert_eq!(err, "invalid loaded area");
+    }
+
+    #[test]
+    fn replay_refuses_nonfinite_recovered_work() {
+        let mesh = Mesh {
+            points: unit_tet().to_vec(),
+            cells: vec![std::array::from_fn(|i| i)],
+            fixed: vec![0, 4, 6],
+            loaded: vec![[1, 2, 3, 5, 9, 8]],
+        };
+        let model = PreparedModel::new(&mesh, 1e-12, 0.29).unwrap();
+        let err = model.solve_force(Vec3::Z * 1e154).err().unwrap();
+        assert_eq!(err, "nonfinite displacement or load work");
+    }
+
     #[test]
     fn jacobian_rejects_an_inversion_near_a_corner_missed_by_quadrature() {
         let mut x = unit_tet();

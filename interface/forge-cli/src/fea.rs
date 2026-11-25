@@ -7,7 +7,7 @@ mod connections;
 mod deck_readback;
 mod prism;
 mod revolved;
-use forge_fea::{Mesh, ResultField};
+use forge_fea::{Mesh, PreparedModel, ResultField};
 use forge_fea_lang::{Fields, ccx, fields, force_vector, scalar, shell, string};
 use forge_lang::{Options, anchors::Asked, syntax};
 use forge_math::Vec3;
@@ -180,12 +180,30 @@ struct Metrics {
     stress: Option<f64>,
 }
 
-fn run(
-    path: &Path,
-    inspect: bool,
-    output: Option<&Path>,
-    refine: Option<(&str, usize)>,
-) -> Result<String, String> {
+enum Analysis<'a> {
+    Solve,
+    Inspect,
+    Vtk(&'a Path),
+    Refine(&'a str, usize),
+    LoadScales { factors: Vec<f64>, timings: bool },
+}
+
+fn load_scales(path: &Path, list: &str, timings: bool) -> Result<String, String> {
+    let factors = list
+        .split(',')
+        .map(|item| {
+            item.trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite() && *n != 0.)
+                .ok_or_else(|| format!("invalid load scale {item:?}; expected a finite, nonzero number"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    run(path, Analysis::LoadScales { factors, timings })
+}
+
+fn run(path: &Path, analysis: Analysis<'_>) -> Result<String, String> {
+    let inspect = matches!(analysis, Analysis::Inspect);
     let src = fs::read_to_string(path).map_err(|e| e.to_string())?;
     let prog = syntax::parse(&src).map_err(|e| format!("study syntax: {e:?}"))?;
     let fields = fields(&prog)?;
@@ -204,7 +222,7 @@ fn run(
     let study = read(fields)?;
     let part = path.parent().unwrap_or(Path::new(".")).join(&study.part);
     let src = fs::read_to_string(&part).map_err(|e| format!("{}: {e}", part.display()))?;
-    if let Some((quantity, levels)) = refine {
+    if let Analysis::Refine(quantity, levels) = analysis {
         if !(2..=10).contains(&levels) {
             return Err("refinement requires 2 to 10 levels".into());
         }
@@ -233,7 +251,7 @@ fn run(
         let mut reversed = false;
         for level in 1..=levels {
             let start = std::time::Instant::now();
-            let (_, m) = evaluate(&study, &src, part.parent(), false, None)
+            let (_, m) = evaluate(&study, &src, part.parent(), &Analysis::Solve)
                 .map_err(|e| format!("{report}stopped at level {level}: {e}"))?;
             let value = if quantity == "stress" {
                 m.stress.ok_or("missing probe output")?
@@ -275,7 +293,7 @@ fn run(
         }
         Ok(report)
     } else {
-        evaluate(&study, &src, part.parent(), inspect, output).map(|(report, _)| report)
+        evaluate(&study, &src, part.parent(), &analysis).map(|(report, _)| report)
     }
 }
 
@@ -283,9 +301,31 @@ fn evaluate(
     study: &Study,
     src: &str,
     dir: Option<&Path>,
-    inspect: bool,
-    output: Option<&Path>,
+    analysis: &Analysis<'_>,
 ) -> Result<(String, Metrics), String> {
+    let (scales, timings) = if let Analysis::LoadScales { factors, timings } = analysis {
+        for &scale in factors {
+            if let Some(pressure) = study.pressure {
+                let scaled = pressure * scale;
+                if !scaled.is_finite() || scaled <= 0. {
+                    return Err(format!(
+                        "load scale {scale} requires a positive finite scaled pressure"
+                    ));
+                }
+            } else {
+                let norm = (study.force * scale).length();
+                if !norm.is_finite() || norm == 0. {
+                    return Err(format!(
+                        "load scale {scale} requires a finite, nonzero scaled force"
+                    ));
+                }
+            }
+        }
+        (Some(factors.as_slice()), *timings)
+    } else {
+        (None, false)
+    };
+    let cad_start = timings.then(std::time::Instant::now);
     let mut asks = vec![study.fixed.clone(), study.loaded.clone()];
     asks.extend(study.refine.clone());
     asks.extend(study.probe.as_ref().map(|p| p.wall.clone()));
@@ -354,115 +394,192 @@ fn evaluate(
     if !names[0].is_disjoint(&names[1]) {
         return Err("fixed and loaded faces overlap".into());
     }
-    if inspect {
+    if matches!(analysis, Analysis::Inspect) {
         return Ok((report, Metrics::default()));
     }
     if study.domain != "solid" && !quarter {
         return Err("folded sheet inspection available; shell solve is unimplemented".into());
     }
-    let (mesh, probe, field, fraction) = if quarter {
+    let (mesh, probe, restraints, fraction) = if quarter {
         let sector = revolved::mesh(study, &cache, body, &names)?;
-        let f = forge_fea::solve_pressure(
-            &sector.mesh,
-            study.e,
-            study.nu,
-            &sector.free,
-            study.pressure.ok_or("quarter domain requires pressure")?,
-            &sector.tied_z,
-        )?;
-        (sector.mesh, sector.probe, f, 0.25)
+        (
+            sector.mesh,
+            sector.probe,
+            Some((sector.free, sector.tied_z)),
+            0.25,
+        )
     } else {
         let (mesh, probe) = prism::mesh(study, &cache, body, &names)?;
-        let f = if let Some(p) = study.pressure {
-            let mut free = vec![7; mesh.points.len()];
-            for &i in &mesh.fixed {
-                free[i] = 0;
-            }
-            forge_fea::solve_pressure(&mesh, study.e, study.nu, &free, p, &[])?
-        } else {
-            forge_fea::solve(&mesh, study.e, study.nu, study.force)?
-        };
-        (mesh, probe, f, 1.)
+        (mesh, probe, None, 1.)
     };
-    let area_tol = if study.pressure.is_some() { 1e-3 } else { 1e-8 };
-    if (areas[1] * fraction - field.loaded_area).abs() > area_tol * areas[1] * fraction {
-        return Err("loaded mesh area disagrees with the selected CAD faces".into());
-    }
-    if (field.volume - mass.volume * fraction).abs() > 1e-3 * mass.volume * fraction {
-        return Err(
-            "mesh volume differs from the evaluated CAD domain by more than 0.1%; refine the mesh".into(),
+    let domain = Domain {
+        mesh,
+        probe,
+        fraction,
+        cad_volume: mass.volume * fraction,
+        loaded_area: areas[1] * fraction,
+    };
+    if let Some(start) = cad_start {
+        eprintln!(
+            "FEA CAD evaluation and meshing ms {:.6}",
+            start.elapsed().as_secs_f64() * 1000.
         );
     }
-    let mut metrics = Metrics {
-        cells: mesh.cells.len(),
-        displacement: field.mean_inward_mm,
-        stress: None,
+    let prepare_start = timings.then(std::time::Instant::now);
+    let model = match restraints {
+        Some((free, tied_z)) => {
+            PreparedModel::with_restraints(&domain.mesh, study.e, study.nu, &free, &tied_z)?
+        }
+        None => PreparedModel::new(&domain.mesh, study.e, study.nu)?,
     };
-    if study.pressure.is_some() {
-        writeln!(
-            report,
-            "model fraction {fraction}\nmean inward displacement mm {:.12}",
-            field.mean_inward_mm
-        )
-        .unwrap();
+    if let Some(start) = prepare_start {
+        eprintln!(
+            "FEA operator assembly and factorization ms {:.6}",
+            start.elapsed().as_secs_f64() * 1000.
+        );
     }
-    writeln!(report, "Tet10 elements {}", mesh.cells.len()).unwrap();
-    writeln!(report, "nodes {}", mesh.points.len()).unwrap();
-    writeln!(report, "CAD volume mm3 {:.9}", mass.volume * fraction).unwrap();
-    writeln!(report, "mesh volume mm3 {:.9}", field.volume).unwrap();
-    writeln!(report, "loaded area mm2 {:.9}", field.loaded_area).unwrap();
-    writeln!(report, "mean loaded displacement mm {:?}", field.mean_loaded_u).unwrap();
-    writeln!(report, "reaction N {:?}", field.reaction).unwrap();
-    writeln!(report, "moment imbalance N mm {:?}", field.moment_error).unwrap();
-    writeln!(report, "free residual N {:.6e}", field.free_residual_n).unwrap();
-    if let Some((centre, samples)) = probe {
-        if quarter {
-            let mut radial = 0.;
-            let mut hoop = 0.;
-            for p in samples {
-                let [xx, yy, _, xy, _, _] = forge_fea::sample_stress(&mesh, &field, study.e, study.nu, p)?;
-                let r = (p.x * p.x + p.y * p.y).sqrt();
-                let (c, s) = (p.x / r, p.y / r);
-                radial += (c * c * xx + s * s * yy + 2. * c * s * xy) / 8.;
-                hoop += (s * s * xx + c * c * yy - 2. * c * s * xy) / 8.;
-            }
-            metrics.stress = Some(hoop);
-            writeln!(report,"probe centre mm {centre:?}\nprobe radial stress MPa {radial:.9}\nprobe hoop stress MPa {hoop:.9}").unwrap();
-        } else if study.pressure.is_some() {
-            let mut mises = 0.;
-            for point in samples {
-                let [x, y, z, xy, yz, zx] =
-                    forge_fea::sample_stress(&mesh, &field, study.e, study.nu, point)?;
-                mises += (((x - y) * (x - y) + (y - z) * (y - z) + (z - x) * (z - x)) / 2.
-                    + 3. * (xy * xy + yz * yz + zx * zx))
-                    .sqrt()
-                    / 8.;
-            }
-            metrics.stress = Some(mises);
-            writeln!(
-                report,
-                "probe centre mm {centre:?}\nprobe mean von Mises stress MPa {mises:.9}"
-            )
-            .unwrap();
+    let header = report;
+    let mut report = String::new();
+    let mut metrics = Metrics::default();
+    for &scale in scales.unwrap_or(&[1.]) {
+        if scales.is_some() {
+            writeln!(report, "load scale {scale}").unwrap();
+        }
+        report.push_str(&header);
+        let solve_start = timings.then(std::time::Instant::now);
+        let force = study.force * scale;
+        let field = if let Some(pressure) = study.pressure {
+            model.solve_pressure(pressure * scale)?
         } else {
-            let stress = forge_fea::sample_axial(&mesh, &field, study.e, study.nu, study.force, &samples)?;
-            writeln!(
-                report,
-                "probe centre mm {:?}\nprobe mean axial stress MPa {:.9}",
-                centre,
-                stress.iter().sum::<f64>() / stress.len() as f64
-            )
-            .unwrap();
-            metrics.stress = Some(stress.iter().sum::<f64>() / stress.len() as f64);
+            model.solve_force(force)?
+        };
+        if let Some(start) = solve_start {
+            eprintln!(
+                "FEA scale {scale} load solve and field recovery ms {:.6}",
+                start.elapsed().as_secs_f64() * 1000.
+            );
         }
-    }
-    if let Some(out) = output {
-        if out.extension().is_none_or(|e| e != "vtk") {
-            return Err("--vtk output requires .vtk extension".into());
+        let report_start = timings.then(std::time::Instant::now);
+        metrics = domain.report(study, force, &field, &mut report)?;
+        if let Analysis::Vtk(out) = analysis {
+            if out.extension().is_none_or(|e| e != "vtk") {
+                return Err("--vtk output requires .vtk extension".into());
+            }
+            fs::write(out, vtk(&domain.mesh, &field, study)).map_err(|e| e.to_string())?;
         }
-        fs::write(out, vtk(&mesh, &field, study)).map_err(|e| e.to_string())?;
+        if let Some(start) = report_start {
+            eprintln!(
+                "FEA scale {scale} CAD checks, probe sampling and report ms {:.6}",
+                start.elapsed().as_secs_f64() * 1000.
+            );
+        }
     }
     Ok((report, metrics))
+}
+
+struct Domain {
+    mesh: Mesh,
+    probe: Option<(Vec3, [Vec3; 8])>,
+    fraction: f64,
+    cad_volume: f64,
+    loaded_area: f64,
+}
+
+impl Domain {
+    fn report(
+        &self,
+        study: &Study,
+        force: Vec3,
+        field: &ResultField,
+        report: &mut String,
+    ) -> Result<Metrics, String> {
+        let mesh = &self.mesh;
+        let fraction = self.fraction;
+        let area_tol = if study.pressure.is_some() { 1e-3 } else { 1e-8 };
+        if !self.loaded_area.is_finite()
+            || !field.loaded_area.is_finite()
+            || (self.loaded_area - field.loaded_area).abs() > area_tol * self.loaded_area
+        {
+            return Err("loaded mesh area disagrees with the selected CAD faces".into());
+        }
+        if !self.cad_volume.is_finite()
+            || !field.volume.is_finite()
+            || (field.volume - self.cad_volume).abs() > 1e-3 * self.cad_volume
+        {
+            return Err(
+                "mesh volume differs from the evaluated CAD domain by more than 0.1%; refine the mesh".into(),
+            );
+        }
+        let mut metrics = Metrics {
+            cells: mesh.cells.len(),
+            displacement: field.mean_inward_mm,
+            stress: None,
+        };
+        if study.pressure.is_some() {
+            writeln!(
+                report,
+                "model fraction {fraction}\nmean inward displacement mm {:.12}",
+                field.mean_inward_mm
+            )
+            .unwrap();
+        }
+        writeln!(report, "Tet10 elements {}", mesh.cells.len()).unwrap();
+        writeln!(report, "nodes {}", mesh.points.len()).unwrap();
+        writeln!(report, "CAD volume mm3 {:.9}", self.cad_volume).unwrap();
+        writeln!(report, "mesh volume mm3 {:.9}", field.volume).unwrap();
+        writeln!(report, "loaded area mm2 {:.9}", field.loaded_area).unwrap();
+        writeln!(report, "mean loaded displacement mm {:?}", field.mean_loaded_u).unwrap();
+        writeln!(report, "reaction N {:?}", field.reaction).unwrap();
+        writeln!(report, "moment imbalance N mm {:?}", field.moment_error).unwrap();
+        writeln!(report, "free residual N {:.6e}", field.free_residual_n).unwrap();
+        if let Some((centre, samples)) = self.probe {
+            if study.domain == "revolved_quarter" {
+                let mut radial = 0.;
+                let mut hoop = 0.;
+                for p in samples {
+                    let [xx, yy, _, xy, _, _] = forge_fea::sample_stress(mesh, field, study.e, study.nu, p)?;
+                    let r = (p.x * p.x + p.y * p.y).sqrt();
+                    let (c, s) = (p.x / r, p.y / r);
+                    radial += (c * c * xx + s * s * yy + 2. * c * s * xy) / 8.;
+                    hoop += (s * s * xx + c * c * yy - 2. * c * s * xy) / 8.;
+                }
+                if !radial.is_finite() {
+                    return Err("nonfinite probe radial stress".into());
+                }
+                metrics.stress = Some(hoop);
+                writeln!(report,"probe centre mm {centre:?}\nprobe radial stress MPa {radial:.9}\nprobe hoop stress MPa {hoop:.9}").unwrap();
+            } else if study.pressure.is_some() {
+                let mut mises = 0.;
+                for point in samples {
+                    let [x, y, z, xy, yz, zx] =
+                        forge_fea::sample_stress(mesh, field, study.e, study.nu, point)?;
+                    mises += (((x - y) * (x - y) + (y - z) * (y - z) + (z - x) * (z - x)) / 2.
+                        + 3. * (xy * xy + yz * yz + zx * zx))
+                        .sqrt()
+                        / 8.;
+                }
+                metrics.stress = Some(mises);
+                writeln!(
+                    report,
+                    "probe centre mm {centre:?}\nprobe mean von Mises stress MPa {mises:.9}"
+                )
+                .unwrap();
+            } else {
+                let stress = forge_fea::sample_axial(mesh, field, study.e, study.nu, force, &samples)?;
+                let mean = stress.iter().sum::<f64>() / stress.len() as f64;
+                writeln!(
+                    report,
+                    "probe centre mm {centre:?}\nprobe mean axial stress MPa {mean:.9}"
+                )
+                .unwrap();
+                metrics.stress = Some(mean);
+            }
+        }
+        if metrics.stress.is_some_and(|s| !s.is_finite()) {
+            return Err("nonfinite probe stress".into());
+        }
+        Ok(metrics)
+    }
 }
 
 fn inspect_assembly(p: &Path) -> Result<assembly::Inspection, String> {
@@ -482,7 +599,9 @@ fn mesh_signature(path: &Path) -> Result<String, String> {
     let program = forge_lang::syntax::parse(&source).map_err(|e| format!("study syntax: {e:?}"))?;
     let fields = fields(&program)?;
     let signature = if fields.contains_key("assembly") {
-        forge_fea_lang::AssemblyCache::default().update(path, &source)?.signature()
+        forge_fea_lang::AssemblyCache::default()
+            .update(path, &source)?
+            .signature()
     } else {
         forge_fea_lang::preview(path, &source)?.signature()
     };
@@ -491,6 +610,8 @@ fn mesh_signature(path: &Path) -> Result<String, String> {
 
 pub fn command(args: &[String]) -> ExitCode {
     let result = match args {
+        [p, flag, list] if flag == "--load-scales" => load_scales(Path::new(p), list, false),
+        [p, flag, list, timing] if flag == "--load-scales" && timing == "--timings" => load_scales(Path::new(p), list, true),
         [p, flag] if flag == "--mesh-signature" => mesh_signature(Path::new(p)),
         [p,flag,case,out] if flag == "--assembly-case-deck" => assembly_deck::export(Path::new(p),case,Path::new(out)),
         [p, flag] if flag == "--assembly-mesh" => assembly_mesh::run(Path::new(p), false),
@@ -501,13 +622,13 @@ pub fn command(args: &[String]) -> ExitCode {
         [p, flag, cmp, old] if flag == "--connections" && cmp == "--compare" => connections::run(Path::new(p),false,Some(Path::new(old))),
         [p, flag, out] if flag == "--shell-deck" => shell::export(Path::new(p), Path::new(out), None),
         [p,flag,case,out] if flag == "--case-deck" => shell::export(Path::new(p), Path::new(out), Some(case)),
-        [p] => run(Path::new(p), false, None,None),
-        [p, flag] if flag == "--inspect" => run(Path::new(p), true, None,None),
+        [p] => run(Path::new(p), Analysis::Solve),
+        [p, flag] if flag == "--inspect" => run(Path::new(p), Analysis::Inspect),
         [p, flag, output] if flag == "--preview" => inspect_assembly(Path::new(p)).and_then(|s| s.preview(Path::new(output))),
         [p, flag, baseline] if flag == "--compare" => compare(Path::new(p), Path::new(baseline)),
-        [p, flag, out] if flag == "--vtk" => run(Path::new(p), false, Some(Path::new(out)),None),
-        [p,flag,q,levels] if flag=="--refine"=>levels.parse().map_err(|_|"invalid level count".to_string()).and_then(|n|run(Path::new(p),false,None,Some((q,n)))),
-        _ => Err("usage: forgecad fea CASE.inp --check-deck\n       forgecad fea MANIFEST.fg --assembly-mesh [--list] | --mesh-signature | --assembly-case-deck NAME CASE.inp\n       forgecad fea ASSEMBLY_OR_MANIFEST.fg --connections [--list | --compare BASELINE.fg]\n       forgecad fea STUDY.fg [--inspect | --mesh-signature | --compare BASELINE.fg | --preview VIEW.png | --vtk RESULT.vtk | --shell-deck MODEL.inp | --case-deck NAME CASE.inp | --refine displacement|stress LEVELS]".into()),
+        [p, flag, out] if flag == "--vtk" => run(Path::new(p), Analysis::Vtk(Path::new(out))),
+        [p,flag,q,levels] if flag=="--refine"=>levels.parse().map_err(|_|"invalid level count".to_string()).and_then(|n|run(Path::new(p), Analysis::Refine(q,n))),
+        _ => Err("usage: forgecad fea CASE.inp --check-deck\n       forgecad fea MANIFEST.fg --assembly-mesh [--list] | --mesh-signature | --assembly-case-deck NAME CASE.inp\n       forgecad fea ASSEMBLY_OR_MANIFEST.fg --connections [--list | --compare BASELINE.fg]\n       forgecad fea STUDY.fg [--inspect | --mesh-signature | --compare BASELINE.fg | --preview VIEW.png | --vtk RESULT.vtk | --shell-deck MODEL.inp | --case-deck NAME CASE.inp | --refine displacement|stress LEVELS]\n       forgecad fea SOLID_STUDY.fg --load-scales FACTOR[,FACTOR...] [--timings]\n       Reuse one mesh and factorization. Each nonzero factor multiplies the original force or pressure. Pressure scales must be positive. Timings are in milliseconds on stderr.".into()),
     };
     match result {
         Ok(s) => {

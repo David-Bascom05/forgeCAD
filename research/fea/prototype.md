@@ -21,7 +21,7 @@ The optional probe uses a cube aligned to the extrusion sketch at mid-thickness.
 
 The native assembly uses small-strain, linear isotropic elasticity with ten-node isoparametric tetrahedra, four-point stiffness integration and the repository's sparse Cholesky factorization. The mesher accepts one positive, straight extrusion of a line-segment polygon with optional disjoint, perpendicular, plain through-holes. The fixed and loaded regions must be complete planar extrusion side faces. Bore midside nodes are projected onto the analytic cylinder. Curved element surfaces between those nodes approximate the CAD surface.
 
-Each run checks positive Jacobian coefficients over each entire cell, loaded area against the selected CAD faces, integrated mesh volume against the evaluated part, free-equation residual, and force and moment equilibrium. A failed check returns an error. These checks do not estimate the discretization error in stress. Refined studies currently have a limit of 12,000 tetrahedra and rebuild and refactor from scratch.
+Each run checks positive Jacobian coefficients over each entire cell, loaded area against the selected CAD faces, integrated mesh volume against the evaluated part, free-equation residual, and force and moment equilibrium. A failed check returns an error. These checks do not estimate the discretization error in stress. Refined studies currently have a limit of 12,000 tetrahedra. A new mesh requires fresh stiffness assembly and factorization. Load changes on a fixed mesh can reuse the factor.
 
 For a folded sheet, set `domain` to the authored sheet name and use `--inspect` to resolve faces in the folded body. The sheet preparation commands below export flat and folded shell elements. The native shell solver, assembly contact and general solid meshing remain open.
 
@@ -318,3 +318,31 @@ On the dispersed 50,000-placement, two-definition fixture in the single-threaded
 The moved overview required 317,238 triangle projections using adaptive spatial subdivision, compared with 13,698,119 using consecutive 64-element blocks on the same fixture. The latter run took 160.63 s for the placement edit. Both implementations matched the native mesh signatures through all three revisions. Full-assembly redraw still costs tens of seconds under these conditions. These counts describe instanced local meshes. Global solver matrix assembly and solution have separate scale gates.
 
 The threaded browser also completed the fixture with 500 distinct definitions and 50,000 placements. Open took 42.60 s. The group move took 37.17 s and reused all 500 local meshes. Widening the shared plate took 23.67 s and rebuilt one definition, updating 100 placements. Framing took 2.00 s and visited 15 placements. WebAssembly linear memory measured 177.9 MiB after open and 204.9 MiB after editing. The original, moved and widened geometry signatures matched on Linux, WASI and Chromium. The widened assembly represents 10,545,300 nodes and 16,930,400 S3 elements. Browser memory figures exclude the JavaScript heap, browser processes and GPU allocations. Native Windows and macOS runs, a representative customer assembly, and a licensed ANSA comparison remain open.
+
+## Interactive numerical updates
+
+Use a load sweep to change the magnitude of an authored solid study's load. The native solver prepares the mesh, material, and restraints once, then computes equilibrium, stress, and reactions for each load. Fields and checks are produced at each step. Negative factors reverse a total force. Pressure factors must be positive.
+
+```sh
+forgecad fea examples/machined/bracket_fea.fg --load-scales 1,0.5,1.5 --timings
+cargo run --release -p forge-fea --example solve_latency
+python3 research/fea/solve_latency.py --runs 20
+```
+
+The target is p95 below 16 ms for an interactive mathematical update. The CLI writes deterministic field reports to stdout and optional phase durations in milliseconds to stderr. The load-solve time includes load integration, sparse substitution, reactions, equilibrium checks and element stress recovery. CAD evaluation and meshing, stiffness preparation, and CAD cross-checks/probe sampling/reporting each have their own timer. A change in mesh, material, load facets or restraints requires a new prepared model. The 50,000-placement shell-preparation benchmark measures a different workflow.
+
+For assembly placement, run `cargo run --release -p forge-lang --example assembly_placement -- MAIN.fg ALTERNATE.fg 32`. The alternate changes one authored ground pose. The benchmark compares solved placements with an independent solve outside the timed region. On the real rack, moving the grounded base changed all 860 placement frames. Anchor checks plus the placement solve took 5.64 ms at p50 and 7.67 ms at p95. Full document evaluation took 57.00 ms at p95. In the dispersed fixture with 500 definitions, moving a group changed 200 out of 50,000 placements. Anchor checks plus the solve took 82.46 ms at p50 and 99.89 ms at p95. Full document evaluation took 353.86 ms at p95. The prior p95 for the same mathematical update was 170.50 ms. The separate unchanged-cache p95 was 0.095 ms after skipping a nested anchor pass with no active endpoints. These are Linux release measurements with 32 actual edits per fixture.
+
+On the two-definition 50,000-placement fixture, 256 alternating edits moved 500 placements apiece. Anchor checks plus actual placement solve measured 6.42 ms at p50 and 9.35 ms at p95. Four edits exceeded 16 ms, with a maximum of 138.8 ms. The full document p95 was 73.16 ms. The pre-change p95 for the same combined mathematical phase was 9.54 ms.
+
+The in-process Tet10 fixture applied four distinct force vectors, recording 40 samples per phase. The process was a Linux x86-64 release build on the EPYC host identified above, with no cgroup throttling during the run. For 162 elements and 882 free degrees of freedom, a cold full solve took 11.45 ms at p95 and a retained load solve took 0.324 ms. For 384 elements and 1,944 free degrees of freedom, cold full solve p95 was 96.22 ms and retained p95 was 11.09 ms. All 34,592 values compared from the 16 archived pre-change fields matched bit for bit across the two solve paths.
+
+On authored studies, the command above ran four loads per process after one warm-up process. The table uses 20 preparations and 80 complete load updates per study, pinned to one CPU with zero cgroup-throttled periods. Other processes consumed an average of 0.019 cores during the 13.75-second measurement.
+
+| Authored study | Tet10 elements | Nodes | New stiffness preparation p95 | Load update p50 | Load update p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Machined bracket, force | 1,146 | 2,115 | 203.62 ms | 3.65 ms | 4.77 ms |
+| Machined bracket, bore pressure | 1,146 | 2,115 | 231.75 ms | 3.85 ms | 4.92 ms |
+| VM25 cylinder, tied pressure | 1,296 | 2,405 | 205.61 ms | 3.30 ms | 4.26 ms |
+
+The cold path also checks that every returned field is finite. In a separate paired run alternating the old and new cold kernels, the 162-element p95 was 14.08 ms before and 16.97 ms after. The 384-element p95 was 109.65 ms before and 107.47 ms after. The paired run and independent run place the 162-element cold case on either side of the target. The new path retains the factor through recovery and initializes shared load weights. The archived CLI and isolated kernel benchmark also differ in the transitive forge-num `real` feature. Their numerical outputs matched. The paired timings do not isolate feature-codegen differences, individual bookkeeping costs or the finite-field checks. The authored-study table uses the release CLI throughout. Load-only replay meets the measured targets on these studies. A fresh factorization at bracket scale remains over budget. The 12 native and WASI study reports and VTK fields (four studies at three load levels) matched the archived cold outputs byte for byte.

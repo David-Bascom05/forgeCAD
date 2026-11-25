@@ -958,3 +958,102 @@ mod deck_readback;
 mod shell_cases;
 #[path = "fea/slotted_channel.rs"]
 mod slotted_channel;
+
+#[test]
+fn load_scales_match_independent_cold_force_cases_including_reversal() {
+    let p = Project::new("scales-force");
+    p.write("bracket.fg", BRACKET);
+    let study = STUDY.replace("(1000, 0, 0)", "(1000, -120, 27)");
+    p.write("study.fg", &study);
+    let scaled = p.run(&["--load-scales", "0.5, -1, 2"]).unwrap();
+    assert_eq!(fs::read_to_string(p.0.join("study.fg")).unwrap(), study);
+    let mut expected = String::new();
+    for (factor, load) in [
+        ("0.5", "(500, -60, 13.5)"),
+        ("-1", "(-1000, 120, -27)"),
+        ("2", "(2000, -240, 54)"),
+    ] {
+        p.write("study.fg", &study.replace("(1000, -120, 27)", load));
+        expected.push_str(&format!("load scale {factor}\n"));
+        expected.push_str(&p.run(&[]).unwrap());
+    }
+    assert!(expected.contains("probe mean axial stress MPa"));
+    assert_eq!(scaled, expected);
+}
+
+#[test]
+fn load_scales_match_cold_curved_pressure_cases_with_coupled_axes() {
+    let p = Project::new("scales-pressure");
+    p.write("pressure_cylinder.fg", CYLINDER);
+    let study = format!("{CYLINDER_STUDY}\ncoupled_z = \"body.side(prof.section[2])\"\n");
+    p.write("study.fg", &study);
+    let scaled = p.run(&["--load-scales", "0.5,1,2"]).unwrap();
+    let timed = Command::new(env!("CARGO_BIN_EXE_forgecad"))
+        .current_dir(&p.0)
+        .args(["fea", "study.fg", "--load-scales", "0.5,1,2", "--timings"])
+        .output()
+        .unwrap();
+    assert!(timed.status.success());
+    assert_eq!(timed.stdout, scaled.as_bytes());
+    let timings = String::from_utf8(timed.stderr).unwrap();
+    assert_eq!(
+        timings.matches("operator assembly and factorization ms").count(),
+        1
+    );
+    assert_eq!(timings.matches("load solve and field recovery ms").count(), 3);
+    let mut expected = String::new();
+    for (factor, pressure) in [("0.5", 5), ("1", 10), ("2", 20)] {
+        p.write(
+            "study.fg",
+            &study.replace("pressure_mpa = 10", &format!("pressure_mpa = {pressure}")),
+        );
+        expected.push_str(&format!("load scale {factor}\n"));
+        expected.push_str(&p.run(&[]).unwrap());
+    }
+    assert!(expected.contains("coupled_z ") && expected.contains("probe hoop stress MPa"));
+    assert_eq!(scaled, expected);
+}
+
+#[test]
+fn load_scales_use_the_prism_pressure_boundary_and_stress_probe() {
+    let p = Project::new("scales-bore-pressure");
+    p.write("bracket.fg", BRACKET);
+    let study = include_str!("../../../examples/structural/bracket_pressure_study.fg")
+        .replace("../machined/bracket.fg", "bracket.fg");
+    p.write("study.fg", &study);
+    let scaled = p.run(&["--load-scales", "3,1"]).unwrap();
+    let base = p.run(&[]).unwrap();
+    p.write(
+        "study.fg",
+        &study.replace("pressure_mpa = 10", "pressure_mpa = 30"),
+    );
+    let triple = p.run(&[]).unwrap();
+    assert!(triple.contains("probe mean von Mises stress MPa"));
+    assert_eq!(scaled, format!("load scale 3\n{triple}load scale 1\n{base}"));
+}
+
+#[test]
+fn load_scales_reject_empty_nonfinite_and_invalid_physical_loads() {
+    let p = Project::new("scales-invalid");
+    p.write("study.fg", STUDY);
+    p.write("bracket.fg", BRACKET);
+    for list in [
+        "", "0", "-0", "1,", "0.5,,1", "NaN", "inf", "1e999", "1,foo", "1e308", "1e-320",
+    ] {
+        assert!(
+            p.run(&["--load-scales", list])
+                .unwrap_err()
+                .contains("load scale"),
+            "{list}"
+        );
+    }
+    p.write("study.fg", CYLINDER_STUDY);
+    p.write("pressure_cylinder.fg", CYLINDER);
+    for list in ["1,-1", "1e308"] {
+        assert!(
+            p.run(&["--load-scales", list])
+                .unwrap_err()
+                .contains("positive finite scaled pressure")
+        );
+    }
+}
