@@ -9,7 +9,12 @@ use forge_mesh::{
     cdt::{Refine, triangulate_refined},
 };
 use forge_topo::{Body, EdgeId, FaceId};
-use std::{collections::BTreeSet, fmt::Write, fs, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write,
+    fs,
+    path::Path,
+};
 
 struct CutSet {
     name: String,
@@ -24,25 +29,36 @@ impl CutSet {
     fn collect(&mut self, body: &Body, wall: FaceId, loops: &[Vec<u32>], shift: u32) -> Result<(), String> {
         for (i, (&lp, nodes)) in body.face(wall).loops.iter().zip(loops).enumerate() {
             let lp = body.lp(lp);
-            let mut hits = 0;
-            for c in lp.coedges() {
-                let side = body
-                    .edge(body.coedge(c).edge)
-                    .coedges
-                    .iter()
-                    .find(|&&other| other != c)
-                    .map(|&other| body.coedge_face(other));
-                if let Some(id) = side.filter(|f| self.sides.contains(f)) {
-                    self.seen.insert(id);
-                    hits += 1;
-                }
+            let sides = lp
+                .coedges()
+                .map(|c| {
+                    body.edge(body.coedge(c).edge)
+                        .coedges
+                        .iter()
+                        .find(|&&other| other != c)
+                        .map(|&other| body.coedge_face(other))
+                        .ok_or("missing side face at shell boundary")
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            self.bind_loop(&sides, i == 0, nodes, shift)?;
+        }
+        Ok(())
+    }
+
+    fn bind_loop(
+        &mut self,
+        sides: &[FaceId],
+        exterior: bool,
+        nodes: &[u32],
+        shift: u32,
+    ) -> Result<(), String> {
+        let hits = sides.iter().filter(|id| self.sides.contains(id)).count();
+        if hits > 0 {
+            if exterior || hits != sides.len() {
+                return Err(format!("{} selects a partial or exterior cut contour", self.name));
             }
-            if hits > 0 {
-                if i == 0 || hits != lp.coedges().count() {
-                    return Err(format!("{} selects a partial or exterior cut contour", self.name));
-                }
-                self.nodes.extend(nodes.iter().map(|v| v + shift));
-            }
+            self.seen.extend(sides);
+            self.nodes.extend(nodes.iter().map(|v| v + shift));
         }
         Ok(())
     }
@@ -76,7 +92,7 @@ struct SkinMesh {
     loops: Vec<Vec<u32>>,
     selected_loop: Option<usize>,
     max_sag: f64,
-    tangent_nodes: Vec<u32>,
+    edge_nodes: BTreeMap<EdgeId, Vec<u32>>,
 }
 
 struct Controls {
@@ -146,7 +162,7 @@ fn skin_mesh(
     frame: Frame,
     controls: &Controls,
     selected_sides: Option<&BTreeSet<FaceId>>,
-    tangent: Option<(EdgeId, usize)>,
+    tangents: Option<&BTreeMap<EdgeId, usize>>,
 ) -> Result<SkinMesh, String> {
     let Controls {
         size,
@@ -154,7 +170,7 @@ fn skin_mesh(
         chord,
         smoothing,
     } = *controls;
-    let mut tangent_nodes = Vec::new();
+    let mut edge_nodes = BTreeMap::new();
     let mut selected_loop = None;
     let mut max_sag = 0_f64;
     let mut points = Vec::new();
@@ -183,13 +199,11 @@ fn skin_mesh(
         };
         let spacing = if selected { hole_size } else { size };
         let start = points.len() as u32;
-        let mut tangent_range = None;
+        let mut ranges = Vec::new();
         for c in body.lp(lp).coedges() {
             let co = body.coedge(c);
             let edge = body.edge(co.edge);
-            let tangent_steps = tangent
-                .filter(|(edge, _)| *edge == co.edge)
-                .map(|(_, steps)| steps);
+            let tangent_steps = tangents.and_then(|t| t.get(&co.edge)).copied();
             let span = edge.range.hi - edge.range.lo;
             let count = match &edge.curve {
                 Curve::Line(_) => (span / spacing).ceil(),
@@ -211,8 +225,8 @@ fn skin_mesh(
             if !count.is_finite() || points.len() as f64 + count > 50000. {
                 return Err("shell boundary exceeds the 50000 node budget".into());
             }
-            if tangent_steps.is_some() {
-                tangent_range = Some((points.len() as u32, points.len() as u32 + count as u32));
+            if tangents.is_some() {
+                ranges.push((co.edge, points.len() as u32, points.len() as u32 + count as u32));
             }
             for j in 0..count as usize {
                 let world = if j == 0 {
@@ -233,13 +247,17 @@ fn skin_mesh(
             }
         }
         let end = points.len() as u32;
-        if let Some((a, b)) = tangent_range {
-            tangent_nodes.extend(a..b);
-            tangent_nodes.push(if b == end { start } else { b });
+        for (edge, a, b) in ranges {
+            let nodes = (a..b)
+                .chain(std::iter::once(if b == end { start } else { b }))
+                .collect();
+            if edge_nodes.insert(edge, nodes).is_some() {
+                return Err("repeated wall trim edge".into());
+            }
         }
         loops.push((start..end).collect());
     }
-    if tangent.is_none() && selected_sides.is_some() && selected_loop.is_none() {
+    if tangents.is_none() && selected_sides.is_some() && selected_loop.is_none() {
         return Err("hole_feature has no complete inner contour on this sheet".into());
     }
     // A staggered lattice supplies well-spaced interior nodes before edge-length refinement.
@@ -281,7 +299,7 @@ fn skin_mesh(
         loops,
         selected_loop,
         max_sag,
-        tangent_nodes,
+        edge_nodes,
     })
 }
 
@@ -323,7 +341,15 @@ pub(super) fn prepare(path: &Path, mut f: Fields<'_>, output: Option<&Path>) -> 
             return Err("cut features require distinct simple authored names up to 70 characters".into());
         }
     }
-    let bend_feature = f.remove("bend_feature").map(string).transpose()?;
+    let bends = match (f.remove("bend_feature"), f.remove("bend_features")) {
+        (None, None) => vec![],
+        (Some(name), None) => vec![string(name)?],
+        (None, Some(syntax::ExprKind::List(names))) if !names.is_empty() => names
+            .iter()
+            .map(|e| string(&e.kind))
+            .collect::<Result<Vec<_>, _>>()?,
+        _ => return Err("use bend_feature or a nonempty bend_features list".into()),
+    };
     let chord = f.remove("max_chord_mm").map(scalar).transpose()?.unwrap_or(0.02);
     let smoothing = f.remove("smooth_passes").map(scalar).transpose()?.unwrap_or(5.);
     if !(0. ..=20.).contains(&smoothing) || smoothing.fract() != 0. {
@@ -357,7 +383,7 @@ pub(super) fn prepare(path: &Path, mut f: Fields<'_>, output: Option<&Path>) -> 
         Options {
             asks: std::iter::once(format!("{sheet}.top"))
                 .chain(
-                    bend_feature
+                    bends
                         .iter()
                         .flat_map(|n| [format!("{n}.top"), format!("{n}.bend_top")]),
                 )
@@ -380,8 +406,8 @@ pub(super) fn prepare(path: &Path, mut f: Fields<'_>, output: Option<&Path>) -> 
     if !graph.forms.is_empty() || !graph.mounts.is_empty() || !graph.punches.is_empty() {
         return Err("shell preparation cannot yet represent forming, punches or hardware".into());
     }
-    if bend_feature.is_none() && (graph.walls.len() != 1 || !graph.joints.is_empty()) {
-        return Err("select a flat wall or specify bend_feature for a two-wall folded sheet".into());
+    if bends.is_empty() && (graph.walls.len() != 1 || !graph.joints.is_empty()) {
+        return Err("select a flat wall or name each flange with bend_feature or bend_features".into());
     }
     let frame = graph.frame;
     let thickness = graph.gauge.thickness;
@@ -398,7 +424,7 @@ pub(super) fn prepare(path: &Path, mut f: Fields<'_>, output: Option<&Path>) -> 
     }
     let body = forge_model::finish(folded.clone());
     let mass = forge_topo::mass::mass(&body).map_err(|e| e.to_string())?;
-    let selector_offset = if bend_feature.is_some() { 3 } else { 1 };
+    let selector_offset = 1 + 2 * bends.len();
     let mut resolved = run.asked.iter().skip(selector_offset);
     let mut take_sides = |name: &str| -> Result<BTreeSet<FaceId>, String> {
         let Some((_, Asked::Faces(names, _))) = resolved.next() else {
@@ -423,23 +449,38 @@ pub(super) fn prepare(path: &Path, mut f: Fields<'_>, output: Option<&Path>) -> 
         chord,
         smoothing: smoothing as usize,
     };
-    let face_at = |i: usize| -> Result<FaceId, String> {
+    let faces_at = |i: usize| -> Result<BTreeSet<FaceId>, String> {
         let Some((selector, Asked::Faces(names, _))) = run.asked.get(i) else {
             return Err("sheet skin selector did not resolve".into());
         };
         let faces: BTreeSet<_> = names.iter().flat_map(|&n| role_faces(&body, n)).collect();
+        if faces.is_empty() {
+            return Err(format!("{selector} selects no skin on the sheet"));
+        }
+        Ok(faces)
+    };
+    let wall_at = |i| {
+        let faces = faces_at(i)?;
         if faces.len() != 1 {
-            return Err(format!("{selector} requires one connected skin face"));
+            return Err("expected one connected planar wall skin".to_owned());
         }
         Ok(*faces.first().unwrap())
     };
-    let face = face_at(0)?;
-    if let Some(feature) = bend_feature {
+    let face = wall_at(0)?;
+    if !bends.is_empty() {
+        let mut flanges = Vec::new();
+        for (i, name) in bends.iter().enumerate() {
+            flanges.push(bend::Flange {
+                name,
+                wall: wall_at(1 + i * 2)?,
+                bands: faces_at(2 + i * 2)?,
+            });
+        }
         let domain = bend::Domain {
             sheet: s,
             body: &body,
-            faces: [face, face_at(1)?, face_at(2)?],
-            feature: &feature,
+            base: face,
+            flanges,
             mass: &mass,
         };
         let model = bend::build(

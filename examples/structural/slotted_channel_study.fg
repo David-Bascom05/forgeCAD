@@ -1,0 +1,12 @@
+structural
+part = "slotted_channel.fg"
+sheet = "base"
+bend_features = ["raised", "returned"]
+hole_feature = "mount_cut"
+boundary_features = ["service_cut"]
+size_mm = 3
+hole_size_mm = 0.6
+max_chord_mm = 0.01
+max_relative_area_error = 0.001
+young_mpa = 210000
+poisson = 0.3

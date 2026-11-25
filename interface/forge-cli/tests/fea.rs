@@ -901,7 +901,7 @@ fn folded_shell_refuses_wrong_source_or_uncertified_geometry_before_export() {
 }
 
 #[test]
-fn folded_shell_keeps_relief_trims_for_both_bend_directions_and_rejects_a_split_band() {
+fn folded_shell_keeps_relief_trims_for_both_bend_directions_and_a_split_band() {
     let p = Project::new("bend-relief");
     let study = r#"structural
 part = "part.fg"
@@ -939,7 +939,14 @@ base = sheet(plan, t: 2, r: 2, bend: kfactor(ratio(0.4)))
     }
     let slot = "sketch slot_s(on: base.top) { opening = rect(corner: (35, 8), size: (6, 2)) }\npierce = cutout(slot_s, wall: base, crosses_bend: true)\n";
     p.write("part.fg",&format!("{blank}up = flange(base.edge(plan.outline[1]), height: 25, measure: \"inner\", relief: rect(2,4.5))\n{slot}"));
-    let err = p.run(&["--shell-deck", "split.inp"]).unwrap_err();
-    assert!(err.contains("bend_top requires one connected skin face"), "{err}");
-    assert!(!p.0.join("split.inp").exists());
+    let report = p.run(&["--shell-deck", "split.inp"]).unwrap();
+    assert!(report.contains("holes 1\n"));
+    assert!(
+        fs::read_to_string(p.0.join("split.inp"))
+            .unwrap()
+            .contains("NSET=LOOP_1")
+    );
 }
+
+#[path = "fea/slotted_channel.rs"]
+mod slotted_channel;

@@ -23,7 +23,7 @@ The native assembly uses small-strain, linear isotropic elasticity with ten-node
 
 Each run checks positive Jacobian coefficients over each entire cell, loaded area against the selected CAD faces, integrated mesh volume against the evaluated part, free-equation residual, and force and moment equilibrium. A failed check returns an error. These checks do not estimate the discretization error in stress. Refined studies currently have a limit of 12,000 tetrahedra and rebuild and refactor from scratch.
 
-For a folded sheet, set `domain` to the authored sheet name and use `--inspect` to resolve faces in the folded body. The sheet preparation commands below export flat and single-bend shell elements. The native shell solver, assembly contact and general solid meshing remain open.
+For a folded sheet, set `domain` to the authored sheet name and use `--inspect` to resolve faces in the folded body. The sheet preparation commands below export flat and folded shell elements. The native shell solver, assembly contact and general solid meshing remain open.
 
 ```sh
 cargo test --locked -p forge-fea
@@ -41,7 +41,7 @@ The study selects one native sheet by name. Its graph supplies gauge, reference 
 
 `size_mm` bounds triangle edges. The optional `hole_feature` names the authored cut whose complete inner loop gets `hole_size_mm` and a `CUT_<feature>` node set. With no feature specified, the hole size applies to all inner loops. `OUTER` holds the outer boundary. Additional `LOOP_n` sets are local to that export. Set `max_chord_mm` to bound the sagitta of **each** circular boundary chord (default 0.02 mm). The separate `max_relative_area_error` compares total triangle area to the finished CAD skin (default 0.005).
 
-`smooth_passes` allows zero through twenty passes over interior nodes (default five). The CAD boundary stays fixed. A move must improve the worst mean-ratio quality among the incident cells and respect the edge bound. The quality scale runs from zero for a degenerate triangle to one for an equilateral triangle. `min_quality` sets a refusal threshold. The example sets 0.18. Engineers must choose the appropriate acceptance limits for their load case. The flat workflow accepts line and circular trims. The folded workflow below also accepts one ordinary cylindrical bend. Forms, hardware and punches require further idealization.
+`smooth_passes` allows zero through twenty passes over interior nodes (default five). The CAD boundary stays fixed. A move must improve the worst mean-ratio quality among the incident cells and respect the edge bound. The quality scale runs from zero for a degenerate triangle to one for an equilateral triangle. `min_quality` sets a refusal threshold. The example sets 0.18. Engineers must choose the appropriate acceptance limits for their load case. The flat workflow accepts line and circular trims. The folded workflow below accepts ordinary cylindrical bends whose surviving pieces have two straight tangencies and two constant-station circular ends. Forms, hardware and punches require further idealization.
 
 The 60 × 32 × 2 mm example with a 4 mm radius hole exports 174 nodes and 271 triangles. Maximum arc deviation is 0.009744 mm, measured against the study's 0.01 mm limit. The native Linux and WASI release builds produced identical deck bytes. An independent CalculiX 2.20 membrane patch test prescribes the analytical in-plane displacement on the outside and hole boundaries. All interior in-plane degrees of freedom are solved. The maximum displacement component error was 4.99e−9 mm and the maximum stress component error across 542 integration points was 6.95e−12 MPa against 210 MPa axial stress and zero other components. This fixture exercises membrane behavior. Bending, curved shells, remeshing an assembly and revision transfer of analysis loads need their own fixtures.
 
@@ -61,7 +61,7 @@ python3 research/fea/hinge_bending.py --ccx ccx
 
 The study names sheet `leg`, bend feature `vert` and the pin cut `bore_cut`. The `boundary_features` list names `screws`, whose four hole contours form a single solver node set. Each side face of a named group must map to a complete inner contour on the selected sheet. The exporter takes the folded body from the final model, including when the document also contains a displaced unfold. It meshes the two trimmed wall midsurfaces, then connects their tangent edge nodes on the cylinder at inside radius plus half the gauge. The blank's development K factor does not set this radius.
 
-The fixture has 1.88 mm gauge, 1.6 mm inside bend radius and five holes. The CAD midsurface area is 2456.556022 mm². At the example settings the mesh area is 2457.090355 mm², the largest edge is 3.999917 mm, and the maximum arc chord deviation is 0.00998739 mm. The export checks manifold edge use, oriented hole and outer boundaries, Euler characteristic, wall and bend normals, and the relationship between midsurface area and solid volume. The revision test changes gauge and pin diameter and checks the actual coordinates in the named pin and screw sets. A second fixture deepens a wall-end relief by 1 mm and measures the 2 mm² loss on both upward and downward bends. Bands split by a crossing cut, hems, and multi-bend sheets still need support.
+The fixture has 1.88 mm gauge, 1.6 mm inside bend radius and five holes. The CAD midsurface area is 2456.556022 mm². At the example settings the mesh area is 2457.090355 mm², the largest edge is 3.999917 mm, and the maximum arc chord deviation is 0.00998739 mm. The export checks manifold edge use, oriented hole and outer boundaries, Euler characteristic, wall and bend normals, and the relationship between midsurface area and solid volume. The revision test changes gauge and pin diameter and checks the actual coordinates in the named pin and screw sets. A second fixture deepens a wall-end relief by 1 mm and measures the 2 mm² loss on both upward and downward bends. The multi-bend and crossing-cut case below extends this fixture.
 
 The optional CalculiX 2.20 fixture constrains translations on the four screw rims and applies 100 N in the negative Z direction uniformly around the pin rim of the isolated bracket. Material parameters (210 GPa, Poisson ratio 0.3) and restraints are illustrative. Each level tightens chord tolerance and hole sizing along with global edge size. The largest force imbalance over the four runs was 1.07e−8 N.
 
@@ -73,6 +73,33 @@ The optional CalculiX 2.20 fixture constrains translations on the four screw rim
 | 0.5 | 49,538 | −0.25830551 |
 
 The last refinement changed displacement by 2.179%. This comparison measures sensitivity to discretization under the stated restraints. It supplies no peak-stress error bound or validation of the installed hinge's bolt or pin contact. The base and revised rack decks, flat plate, downward-relief fixture and split-band refusal were compared across Linux and WASI. The base rack deck SHA-256 is `a861cd23a742827c793f1d8be87ca32b02ee84f680788f9b9b7310e58a2ede58`.
+
+## Keep a cut open through a fold
+
+```sh
+forgecad fea examples/structural/slotted_channel_study.fg --shell-deck channel.inp
+python3 research/fea/hinge_bending.py --fixture channel --ccx ccx
+```
+
+The channel has a base, a raised flange, and a return flange attached to the raised flange about a different axis. The study names both flanges in `bend_features`. Every ordinary bend must appear once. The exporter takes their geometry and orientation from their final CAD faces. Reversing the names gives the same deck. `bend_feature` remains available for one bend.
+
+A 6 × 2 mm opening in the developed sheet crosses the first bend. The finished cylinder has two remaining rectangular faces. Each gets its own mesh strip, attached to the corresponding wall edges. The solver set `CUT_service_cut` follows the whole opening across the walls and curved strips. `CUT_mount_cut` follows the hole in the return flange. A revised fixture moves the slot by 3 mm and widens it by 1 mm. The predicted midsurface area removed by widening is 6.314159 mm², accounting for the difference between the K-factor development radius and the geometrical midsurface radius. Tests check the area change, both rim positions, open edges, and the absence of triangles spanning the gap in the bend. Two independent crossing cuts can also divide one bend into three strips.
+
+At 3 mm sizing the fixture has 627 nodes and 1,075 S3 elements. Its mesh covers 1767.494059 mm² against 1767.544236 mm² from the CAD. The SHA-256 of the deck is `2f2463086bbcc2f500a9ee664e4c9c76a00349b5e51b352612302ab7128dcdc6`. A cut ending partway across the cylinder produces a different trim topology and currently returns a refusal. Hemmed and formed parts and divided planar walls remain open. Folded exports have cumulative limits of 600,000 nodes and 1,000,000 triangles, in addition to the patch limits.
+
+For the existing cases, native Linux release inspection was compared with commit `4e9fa67aa`. Both binaries were copied to the same directory, warmed up twice and run in alternating order on one pinned CPU. Median times for 101 fresh processes each were 2.15 ms before and after for the flat plate, and 6.15 to 6.11 ms for the rack hinge. At 49,538 triangles the hinge took 41.21 to 36.27 ms over 31 runs per version. The new connectivity check sorts edge uses in a contiguous array and indexes only free edges for boundary traversal.
+
+The CalculiX 2.20 fixture constrains translations at the return flange's mounting hole and distributes 100 N in negative Z around the service opening. Mean displacement is weighted by the load on each rim node.
+
+| Global size (mm) | S3 elements | Mean slot displacement in Z (mm) |
+| ---: | ---: | ---: |
+| 4 | 705 | −0.01266006 |
+| 2 | 2,585 | −0.01645368 |
+| 1 | 9,426 | −0.01870874 |
+| 0.5 | 36,662 | −0.01984927 |
+| 0.25 | 144,221 | −0.02021551 |
+
+At 0.5 mm the last change in displacement was 5.75%. One more refinement brought the change to 1.812%. The finest mesh had a support force residual of 6.76e−9 N. The test checks load transfer and refinement sensitivity for this isolated component. Local stress convergence and assembly contact remain unverified.
 
 ## Bracket measurements
 

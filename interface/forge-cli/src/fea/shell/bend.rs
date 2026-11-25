@@ -1,8 +1,8 @@
-//! Conforming midsurface of two trimmed planar walls and one constant-width cylindrical bend.
+//! Conforming midsurface of planar walls joined by rectangular pieces of cylindrical bends.
 use super::{Controls, CutSet, skin_mesh};
 use forge_geom::{Curve, Cylinder, Surface};
 use forge_lang::sheet::SheetOut;
-use forge_math::{Point3, dmath, tol};
+use forge_math::{Point2, Point3, dmath, tol};
 use forge_topo::{Body, EdgeId, FaceId, mass::MassProps};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,7 +13,31 @@ pub(super) struct Folded {
     holes: usize,
     cad_area: f64,
     sag: f64,
+    radii: Vec<f64>,
+    wall_count: usize,
+    developed: Vec<Point2>,
+    // The thickness face on the other side of each free boundary segment.
+    trim_faces: BTreeMap<(u32, u32), FaceId>,
+}
+
+struct Band {
+    cylinder: Cylinder,
+    angle: f64,
     radius: f64,
+    outward: bool,
+    tangents: [EdgeId; 2],
+    ends: [FaceId; 2],
+}
+
+fn adjacent_face(body: &Body, face: FaceId, edge: EdgeId) -> Result<FaceId, String> {
+    let uses = &body.edge(edge).coedges;
+    if uses.len() != 2 {
+        return Err("bend trim does not have two incident skins".into());
+    }
+    uses.iter()
+        .map(|&c| body.coedge_face(c))
+        .find(|&f| f != face)
+        .ok_or("missing adjacent trim face".into())
 }
 
 fn band_edges(
@@ -22,16 +46,15 @@ fn band_edges(
     bend: FaceId,
     angle: f64,
     cylinder: Cylinder,
-) -> Result<[EdgeId; 2], String> {
+) -> Result<([EdgeId; 2], [FaceId; 2]), String> {
     let face = body.face(bend);
     if face.loops.len() != 1 || body.lp(face.loops[0]).coedges().count() != 4 {
         return Err(
-            "bend must have two straight tangent edges and two circular ends; trimmed bend unsupported"
-                .into(),
+            "each surviving bend face requires two straight tangent edges and two circular ends".into(),
         );
     }
     let mut seams = [None; 2];
-    let mut ends = 0;
+    let mut ends = Vec::new();
     for c in body.lp(face.loops[0]).coedges() {
         let co = body.coedge(c);
         let edge = body.edge(co.edge);
@@ -49,7 +72,7 @@ fn band_edges(
         } else if matches!(&edge.curve,Curve::Circle(cc) if (cc.radius-cylinder.radius).abs() <= tol::LINEAR && cc.frame.z().dot(cylinder.frame.z().get()).abs() > 1.-1e-12)
             && (edge.range.hi - edge.range.lo - angle).abs() < 1e-9
         {
-            ends += 1;
+            ends.push((co.edge, body.coedge_face(*other)));
         } else {
             return Err("bend ends must be complete constant-station circular arcs".into());
         }
@@ -57,21 +80,41 @@ fn band_edges(
     let [Some(a), Some(b)] = seams else {
         return Err("bend does not join the two selected wall skins".into());
     };
-    if ends != 2 {
+    if ends.len() != 2 {
         return Err("expected two circular bend ends".into());
     }
-    Ok([a, b])
+    let a_edge = body.edge(a);
+    let wall_use = a_edge
+        .coedges
+        .iter()
+        .find(|&&c| body.coedge_face(c) == walls[0])
+        .ok_or("missing tangent wall")?;
+    let start = if body.coedge(*wall_use).forward {
+        a_edge.start
+    } else {
+        a_edge.end
+    };
+    let end_faces = if body.edge(ends[0].0).start == start || body.edge(ends[0].0).end == start {
+        [ends[0].1, ends[1].1]
+    } else {
+        [ends[1].1, ends[0].1]
+    };
+    Ok(([a, b], end_faces))
 }
 
 fn add_band(
     model: &mut Folded,
-    cylinder: Cylinder,
+    band: &Band,
     seams: [Vec<u32>; 2],
-    angle: f64,
-    radius: f64,
     controls: &Controls,
-    outward: bool,
 ) -> Result<(), String> {
+    let Band {
+        cylinder,
+        angle,
+        radius,
+        outward,
+        ..
+    } = *band;
     let [first, mut last] = seams;
     last.reverse();
     if first.len() < 2 || first.len() != last.len() {
@@ -111,6 +154,7 @@ fn add_band(
     if rows.saturating_mul(first.len()) > 200000 {
         return Err("bend subdivisions exceed the mesh budget".into());
     }
+    model.reserve_patch((rows - 1) * first.len(), 2 * rows * (first.len() - 1))?;
     let sine = dmath::sin(angle / (4. * rows as f64));
     model.sag = model.sag.max(2. * radius * sine * sine);
     let mut prev = first.clone();
@@ -121,14 +165,21 @@ fn add_band(
         } else {
             first
                 .iter()
-                .map(|&v| {
+                .zip(&last)
+                .map(|(&v, &w)| {
                     let q = radial_point(theta, station(model.points[v as usize]).z);
                     let id = model.points.len() as u32;
                     model.points.push(q);
+                    model.developed.push(
+                        model.developed[v as usize].lerp(model.developed[w as usize], k as f64 / rows as f64),
+                    );
                     id
                 })
                 .collect()
         };
+        for (end, side) in [0, prev.len() - 1].into_iter().zip(band.ends) {
+            model.tag(prev[end], next[end], side)?;
+        }
         for (p, q) in prev.windows(2).zip(next.windows(2)) {
             for tri in [[p[1], p[0], q[0]], [p[1], q[0], q[1]]] {
                 let [a, b, c] = tri.map(|v| model.points[v as usize]);
@@ -146,11 +197,17 @@ fn add_band(
     Ok(())
 }
 
+pub(super) struct Flange<'a> {
+    pub name: &'a str,
+    pub wall: FaceId,
+    pub bands: BTreeSet<FaceId>,
+}
+
 pub(super) struct Domain<'a> {
     pub sheet: &'a SheetOut,
     pub body: &'a Body,
-    pub faces: [FaceId; 3],
-    pub feature: &'a str,
+    pub base: FaceId,
+    pub flanges: Vec<Flange<'a>>,
     pub mass: &'a MassProps,
 }
 
@@ -164,61 +221,100 @@ pub(super) fn build(
     let Domain {
         sheet,
         body,
-        faces,
-        feature,
+        base,
+        flanges,
         mass,
     } = domain;
-    if !matches!(sheet.sheet.joints.as_slice(), [joint] if matches!(joint.kind, forge_sheet::JointKind::Bend{..}))
-    {
-        return Err(
-            "folded shell requires a single ordinary bend; hems and other joint types are unsupported".into(),
-        );
-    }
     let layout = sheet.layout.as_ref().ok_or("missing folded placements")?;
-    let [bend] = layout.bends.as_slice() else {
-        return Err("bend_feature requires exactly one cylindrical bend".into());
-    };
-    if layout.walls.len() != 2
-        || sheet.sheet.joints.len() != 1
-        || sheet.sheet.walls.len() != 2
-        || !sheet
+    if !sheet
+        .sheet
+        .joints
+        .iter()
+        .all(|j| matches!(j.kind, forge_sheet::JointKind::Bend { .. }))
+    {
+        return Err("hems and other non-bend joints are unsupported".into());
+    }
+    if layout.bends.len() != flanges.len()
+        || layout.walls.len() != flanges.len() + 1
+        || sheet.sheet.joints.len() != flanges.len()
+    {
+        return Err("the study must name every ordinary bend of the sheet exactly once".into());
+    }
+    let mut walls = BTreeMap::from([(sheet.sheet.walls[0].id, base)]);
+    let mut joints = BTreeMap::new();
+    for flange in flanges {
+        let id = sheet
             .joints
             .iter()
-            .any(|(id, name)| *id == bend.joint && name == feature)
-    {
-        return Err("bend_feature must name the joint of the selected two-wall sheet".into());
+            .find(|(_, name)| name == flange.name)
+            .ok_or("bend feature belongs to a different sheet")?
+            .0;
+        let bend = layout
+            .bends
+            .iter()
+            .find(|b| b.joint == id)
+            .ok_or("missing bend layout")?;
+        if walls.insert(bend.b, flange.wall).is_some() || joints.insert(id, flange.bands).is_some() {
+            return Err("bend features must name distinct flanges".into());
+        }
     }
-    let [base, flange, band] = faces;
-    let angle = bend.angle.abs();
-    let Surface::Cylinder(cylinder) = body.face(band).surface else {
-        return Err("selected bend skin must be cylindrical".into());
-    };
-    let thickness = sheet.sheet.gauge.thickness;
-    let radius = bend.radius + thickness / 2.;
-    let outward = body.face(band).same_sense;
-    let expected_radius = cylinder.radius + if outward { -thickness / 2. } else { thickness / 2. };
-    if (expected_radius - radius).abs() > tol::LINEAR || !(angle > 0. && angle < dmath::PI) {
-        return Err("unsupported bend radius or angle".into());
-    }
-    let walls = [base, flange];
-    let tangent_edges = band_edges(body, walls, band, angle, cylinder)?;
-    // Both skins use one subdivision count even when the two edge spans round differently.
-    let axial_length = tangent_edges
-        .iter()
-        .map(|&id| {
-            let e = body.edge(id);
-            e.range.hi - e.range.lo
-        })
-        .fold(0_f64, f64::max);
-    let axial_steps = (axial_length / (controls.size / 2_f64.sqrt())).ceil().max(1.) as usize;
     let area = |f| {
         mass.faces
             .iter()
             .find(|(id, _)| *id == f)
-            .map(|&(_, a)| a)
+            .map(|(_, a)| *a)
             .ok_or("missing CAD skin area")
     };
-    let cad_area = area(base)? + area(flange)? + area(band)? * radius / cylinder.radius;
+    let thickness = sheet.sheet.gauge.thickness;
+    let mut cad_area = 0.;
+    for &face in walls.values() {
+        cad_area += area(face)?;
+    }
+    let mut bands = Vec::new();
+    let mut radii = Vec::new();
+    let mut steps = BTreeMap::new();
+    for bend in &layout.bends {
+        let angle = bend.angle.abs();
+        let radius = bend.radius + thickness / 2.;
+        radii.push(radius);
+        let wall_pair = [
+            *walls.get(&bend.a).ok_or("missing parent wall")?,
+            *walls.get(&bend.b).ok_or("missing flange wall")?,
+        ];
+        for &face in joints.get(&bend.joint).ok_or("missing bend feature")? {
+            let Surface::Cylinder(cylinder) = body.face(face).surface else {
+                return Err("selected bend skin must be cylindrical".into());
+            };
+            let outward = body.face(face).same_sense;
+            let expected = cylinder.radius + if outward { -thickness / 2. } else { thickness / 2. };
+            if (expected - radius).abs() > tol::LINEAR || !(angle > 0. && angle < dmath::PI) {
+                return Err("unsupported bend radius or angle".into());
+            }
+            let (tangents, ends) = band_edges(body, wall_pair, face, angle, cylinder)?;
+            let axial = tangents
+                .iter()
+                .map(|&edge| {
+                    let e = body.edge(edge);
+                    e.range.hi - e.range.lo
+                })
+                .fold(0_f64, f64::max);
+            let n = (axial / (controls.size / 2_f64.sqrt())).ceil().max(1.) as usize;
+            for edge in tangents {
+                if steps.insert(edge, n).is_some() {
+                    return Err("overlapping bend seams".into());
+                }
+            }
+            cad_area += area(face)? * radius / cylinder.radius;
+            bands.push(Band {
+                cylinder,
+                angle,
+                radius,
+                outward,
+                tangents,
+                ends,
+            });
+        }
+    }
     if !(cad_area > 0. && (cad_area * thickness - mass.volume).abs() <= 1e-8 * mass.volume) {
         return Err("folded midsurface area times gauge disagrees with solid volume".into());
     }
@@ -232,18 +328,16 @@ pub(super) fn build(
         holes: 0,
         cad_area,
         sag: 0.,
-        radius,
+        radii,
+        wall_count: walls.len(),
+        developed: vec![],
+        trim_faces: BTreeMap::new(),
     };
-    let mut seams = [Vec::new(), Vec::new()];
+    let mut seams = BTreeMap::new();
     let mut selected_count = 0;
-    for (i, wall) in walls.into_iter().enumerate() {
-        let id = [bend.a, bend.b][i];
-        let frame = layout
-            .walls
-            .iter()
-            .find(|w| w.wall == id)
-            .ok_or("missing folded wall frame")?
-            .frame;
+    for placement in &layout.walls {
+        let wall = *walls.get(&placement.wall).ok_or("missing source wall")?;
+        let frame = placement.frame;
         let Surface::Plane(plane) = body.face(wall).surface else {
             return Err("folded wall must be planar".into());
         };
@@ -251,17 +345,19 @@ pub(super) fn build(
         if sign * plane.frame.z().dot(frame.z().get()) < 1. - 1e-12 {
             return Err("wall reference normals disagree".into());
         }
-        let skin = skin_mesh(
-            body,
-            wall,
-            frame,
-            controls,
-            selected,
-            Some((tangent_edges[i], axial_steps)),
-        )?;
+        let skin = skin_mesh(body, wall, frame, controls, selected, Some(&steps))?;
+        model.reserve_patch(skin.mesh.points.len(), skin.mesh.triangles.len())?;
         let shift = model.points.len() as u32;
-        for cut in &mut cut_sets {
-            cut.collect(body, wall, &skin.loops, shift)?;
+        for (id, local) in skin.edge_nodes {
+            let nodes = local.into_iter().map(|i| i + shift).collect::<Vec<_>>();
+            if steps.contains_key(&id) {
+                seams.insert(id, nodes);
+            } else {
+                let side = adjacent_face(body, wall, id)?;
+                for pair in nodes.windows(2) {
+                    model.tag(pair[0], pair[1], side)?;
+                }
+            }
         }
         model.points.extend(
             skin.mesh
@@ -270,9 +366,11 @@ pub(super) fn build(
                 .map(|p| frame.point_to_world(Point3::new(p.x, p.y, -thickness / 2.))),
         );
         model
+            .developed
+            .extend(skin.mesh.points.iter().map(|&p| placement.developed.apply(p)));
+        model
             .triangles
             .extend(skin.mesh.triangles.iter().map(|tri| tri.map(|id| id + shift)));
-        seams[i] = skin.tangent_nodes.iter().map(|v| v + shift).collect();
         model.sag = model.sag.max(skin.max_sag);
         for (k, lp) in skin.loops.iter().enumerate().skip(1) {
             model.holes += 1;
@@ -288,8 +386,13 @@ pub(super) fn build(
     if hole.is_some() && selected_count != 1 {
         return Err("hole_feature must own exactly one complete inner contour on the folded sheet".into());
     }
-    add_band(&mut model, cylinder, seams, angle, radius, controls, outward)?;
-    model.boundary()?;
+    let expected_holes = model.holes + bands.len() - layout.bends.len();
+    for band in bands {
+        let [a, b] = band.tangents;
+        let mut take = |edge| seams.remove(&edge).ok_or("missing tangent nodes");
+        add_band(&mut model, &band, [take(a)?, take(b)?], controls)?;
+    }
+    model.boundary(expected_holes, &mut cut_sets)?;
     for cut in cut_sets {
         model.sets.push(cut.finish()?);
     }
@@ -297,51 +400,116 @@ pub(super) fn build(
 }
 
 impl Folded {
-    fn boundary(&mut self) -> Result<(), String> {
-        let mut edges = BTreeMap::new();
-        for &[a, b, c] in &self.triangles {
-            for (i, j) in [(a, b), (b, c), (c, a)] {
-                let counts = edges.entry((i.min(j), i.max(j))).or_insert([0u32; 2]);
-                counts[usize::from(i > j)] += 1;
-            }
-        }
-        let mut next = BTreeMap::new();
-        for (&(a, b), &uses) in &edges {
-            let (i, j) = match uses {
-                [1, 1] => continue,
-                [1, 0] => (a, b),
-                [0, 1] => (b, a),
-                _ => return Err("nonmanifold or inconsistently oriented shell edge".into()),
-            };
-            if next.insert(i, j).is_some() {
-                return Err("branching shell boundary".into());
-            }
-        }
-        // Remove each exact CAD hole cycle. What remains must be one closed outer cycle.
-        for (_, nodes) in &self.sets {
-            for (&a, &b) in nodes.iter().zip(nodes.iter().cycle().skip(1)) {
-                if next.remove(&a) != Some(b) {
-                    return Err("mesh boundary disagrees with a CAD inner contour".into());
-                }
-            }
-        }
-        let start = *next.keys().next().ok_or("missing outer shell boundary")?;
-        let mut outer = Vec::new();
-        let mut v = start;
-        loop {
-            outer.push(v);
-            v = next.remove(&v).ok_or("open outer shell contour")?;
-            if v == start {
-                break;
-            }
-        }
-        if !next.is_empty()
-            || self.points.len() as i64 - edges.len() as i64 + self.triangles.len() as i64
-                != 1 - self.holes as i64
+    fn reserve_patch(&mut self, nodes: usize, cells: usize) -> Result<(), String> {
+        if self.points.len().saturating_add(nodes) > 600000
+            || self.triangles.len().saturating_add(cells) > 1000000
         {
-            return Err("shell connectivity disagrees with the source sheet".into());
+            return Err("cumulative folded shell budget exceeded; increase size_mm or max_chord_mm".into());
         }
-        self.sets.insert(0, ("OUTER".into(), outer));
+        self.points.reserve(nodes);
+        self.developed.reserve(nodes);
+        self.triangles.reserve(cells);
+        Ok(())
+    }
+
+    fn tag(&mut self, a: u32, b: u32, side: FaceId) -> Result<(), String> {
+        if self.trim_faces.insert((a.min(b), a.max(b)), side).is_some() {
+            return Err("duplicate boundary face assignment".into());
+        }
+        Ok(())
+    }
+
+    fn boundary(&mut self, expected_holes: usize, cut_sets: &mut [CutSet]) -> Result<(), String> {
+        // Sort contiguous edge uses once. Only the free edges need a node-to-node map.
+        let mut uses = Vec::with_capacity(self.triangles.len() * 3);
+        for &[a, b, c] in &self.triangles {
+            for (u, v) in [(a, b), (b, c), (c, a)] {
+                uses.push((u.min(v), u.max(v), u < v));
+            }
+        }
+        uses.sort_unstable();
+        let mut edge_count = 0;
+        let mut next = BTreeMap::new();
+        for group in uses.chunk_by(|a, b| a.0 == b.0 && a.1 == b.1) {
+            edge_count += 1;
+            let (u, v, forward) = group[0];
+            match group {
+                [_, other] if other.2 != forward => continue,
+                [_] => {
+                    let (i, j) = if forward { (u, v) } else { (v, u) };
+                    if next.insert(i, j).is_some() {
+                        return Err("branching shell boundary".into());
+                    }
+                }
+                _ => return Err("nonmanifold or inconsistently oriented shell edge".into()),
+            }
+        }
+        if self.trim_faces.len() != next.len() {
+            return Err("mesh boundary count disagrees with the source trims".into());
+        }
+        // Keep the established starting vertex of a planar hole. A slot crossing a fold
+        // instead closes through two or more wall and bend patches.
+        let mut outer = None;
+        let known = std::mem::take(&mut self.sets);
+        let mut known = known.into_iter();
+        loop {
+            let named = known.next();
+            let first = match &named {
+                Some((_, nodes)) => nodes[0],
+                None => match next.first_key_value() {
+                    Some((&v, _)) => v,
+                    None => break,
+                },
+            };
+            let mut nodes = Vec::new();
+            let mut sides = Vec::new();
+            let mut winding = 0.;
+            let mut a = first;
+            loop {
+                let b = next.remove(&a).ok_or("open or repeated trim boundary")?;
+                let side = self
+                    .trim_faces
+                    .remove(&(a.min(b), a.max(b)))
+                    .ok_or("missing CAD side on a free shell edge")?;
+                nodes.push(a);
+                sides.push(side);
+                winding += (self.developed[a as usize] - self.developed[first as usize])
+                    .cross(self.developed[b as usize] - self.developed[first as usize]);
+                if b == first {
+                    break;
+                }
+                a = b;
+            }
+            let exterior = winding > 0.;
+            if winding == 0. || !winding.is_finite() {
+                return Err("degenerate developed boundary".into());
+            }
+            for cut in cut_sets.iter_mut() {
+                cut.bind_loop(&sides, exterior, &nodes, 0)?;
+            }
+            if let Some((name, original)) = named {
+                if exterior || original != nodes {
+                    return Err("mesh boundary disagrees with CAD hole".into());
+                }
+                self.sets.push((name, nodes));
+            } else if exterior {
+                if outer.replace(nodes).is_some() {
+                    return Err("multiple outer shell contours".into());
+                }
+            } else {
+                self.holes += 1;
+                self.sets.push((format!("LOOP_{}", self.holes), nodes));
+            }
+        }
+        if self.holes != expected_holes
+            || self.points.len() as i64 - edge_count + self.triangles.len() as i64 != 1 - self.holes as i64
+        {
+            return Err("shell connectivity disagrees with CAD wall and bend patches".into());
+        }
+        self.sets.insert(
+            0,
+            ("OUTER".into(), outer.ok_or("missing exterior shell contour")?),
+        );
         Ok(())
     }
 
@@ -378,9 +546,17 @@ impl Folded {
                 "folded mesh failed acceptance: area error {err:.8}, minimum quality {min_q:.8} at element {worst}, maximum edge {longest:.8} mm"
             ));
         }
+        let radii = self
+            .radii
+            .iter()
+            .map(|r| format!("{r:.6}"))
+            .collect::<Vec<_>>()
+            .join(", ");
         Ok(format!(
-            "sheet {sheet}\ngauge {t} mm\nwalls 2\nbends 1\nbend midsurface radius {:.6} mm\nholes {}\nnodes {}\nS3 triangles {}\nCAD midsurface area {:.6} mm2\nmesh area {total:.6} mm2\nmaximum edge {longest:.6} mm\nmaximum arc chord deviation {:.8} mm\nminimum triangle quality {min_q:.6} at element {worst}\n",
-            self.radius,
+            "sheet {sheet}\ngauge {t} mm\nwalls {}\nbends {}\nbend midsurface radius {} mm\nholes {}\nnodes {}\nS3 triangles {}\nCAD midsurface area {:.6} mm2\nmesh area {total:.6} mm2\nmaximum edge {longest:.6} mm\nmaximum arc chord deviation {:.8} mm\nminimum triangle quality {min_q:.6} at element {worst}\n",
+            self.wall_count,
+            self.radii.len(),
+            radii,
             self.holes,
             self.points.len(),
             self.triangles.len(),
