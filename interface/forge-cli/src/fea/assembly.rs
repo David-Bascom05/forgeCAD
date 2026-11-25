@@ -13,7 +13,54 @@ use std::{
     fmt::Write,
     fs,
     path::Path,
+    sync::Arc,
 };
+
+/// One index per solved assembly; repeated studies share finished geometry by placed body.
+pub(super) struct AssemblyIndex<'a> {
+    asm: &'a AsmOut,
+    pub(super) placed: BTreeMap<&'a str, usize>,
+    joints: BTreeMap<(&'a str, &'a str), Option<usize>>,
+    finished: BTreeMap<usize, Arc<Body>>,
+}
+
+impl<'a> AssemblyIndex<'a> {
+    pub(super) fn new(asm: &'a AsmOut) -> Self {
+        let placed = asm
+            .occurrences
+            .iter()
+            .enumerate()
+            .map(|(i, (name, _, _))| (name.as_str(), i))
+            .collect();
+        let mut joints = BTreeMap::new();
+        for (i, link) in asm
+            .links
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.family == LinkFamily::Joint)
+        {
+            joints
+                .entry((link.owner.as_str(), link.id.as_str()))
+                .and_modify(|v| *v = None)
+                .or_insert(Some(i));
+        }
+        Self {
+            asm,
+            placed,
+            joints,
+            finished: BTreeMap::new(),
+        }
+    }
+
+    fn body(&mut self, occurrence: usize) -> Result<Arc<Body>, String> {
+        let part = self.asm.occ_part[occurrence].ok_or("placed body unavailable")?;
+        Ok(self
+            .finished
+            .entry(part)
+            .or_insert_with(|| Arc::new(forge_model::finish((*self.asm.parts[part]).clone())))
+            .clone())
+    }
+}
 
 struct Binding {
     joint: String,
@@ -36,27 +83,29 @@ impl Binding {
         })
     }
 
-    fn placement<'a>(&self, asm: &'a AsmOut, occurrence: &str) -> Result<(&'a str, Frame, Frame), String> {
-        let (owner, id) = self.joint.rsplit_once('.').unwrap_or(("", &self.joint));
-        let mut joints = asm
-            .links
-            .iter()
-            .zip(&asm.link_at)
-            .filter(|(link, _)| link.family == LinkFamily::Joint && link.owner == owner && link.id == id);
-        let (link, frames) = joints
-            .next()
-            .ok_or_else(|| format!("missing joint {}", self.joint))?;
-        if joints.next().is_some() || link.suppressed {
-            return Err(format!("ambiguous or suppressed joint {}", self.joint));
+    fn placement<'a>(
+        &self,
+        index: &AssemblyIndex<'a>,
+        occurrence: &str,
+    ) -> Result<(&'a str, Frame, Frame), String> {
+        let asm = index.asm;
+        let key = self.joint.rsplit_once('.').unwrap_or(("", &self.joint));
+        let i = index
+            .joints
+            .get(&key)
+            .ok_or_else(|| format!("missing joint {}", self.joint))?
+            .ok_or_else(|| format!("ambiguous joint {}", self.joint))?;
+        let (link, frames) = (&asm.links[i], &asm.link_at[i]);
+        if link.suppressed {
+            return Err(format!("suppressed joint {}", self.joint));
         }
         for (i, (end, peer)) in [(&link.a, &link.b), (&link.b, &link.a)].into_iter().enumerate() {
             if end.0 == occurrence && end.1 == self.anchor && format!("{}.{}", peer.0, peer.1) == self.peer {
                 for path in [&end.0, &peer.0] {
-                    let physical = asm
-                        .occurrences
-                        .iter()
-                        .zip(&asm.occ_body)
-                        .any(|((name, _, _), (_, reference))| name == path && !reference);
+                    let physical = index
+                        .placed
+                        .get(path.as_str())
+                        .is_some_and(|&i| !asm.occ_body[i].1);
                     if !physical {
                         return Err(format!(
                             "missing or reference occurrence {path} on joint {}",
@@ -119,7 +168,7 @@ pub(super) struct Inspection {
     occurrence: String,
     domain: String,
     rows: BTreeMap<String, String>,
-    body: Body,
+    body: Arc<Body>,
     highlights: Vec<(FaceId, [u8; 3])>,
     tolerance: f64,
 }
@@ -205,7 +254,50 @@ fn axis_text(frame: Frame) -> String {
     )
 }
 
-pub(super) fn inspect(path: &Path, mut fields: Fields<'_>) -> Result<Inspection, String> {
+pub(super) fn evaluate_for_connections(path: &Path, geometry: bool) -> Result<forge_lang::Run, String> {
+    let src = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let opts = Options {
+        dir: path.parent().map(Path::to_owned),
+        render: geometry,
+        comp_anchors: geometry,
+        meshes: false,
+        overlap: false,
+        expects: false,
+        checks: false,
+        ..Default::default()
+    };
+    Ok(forge_lang::run(&src, opts, Default::default()).0)
+}
+
+pub(super) fn inspect(path: &Path, fields: Fields<'_>) -> Result<Inspection, String> {
+    let file = string(fields.get("assembly").ok_or("missing assembly")?)?;
+    let run = evaluate_for_connections(&path.parent().unwrap_or(Path::new(".")).join(file), true)?;
+    if !run.ok() {
+        return Err(format!("assembly evaluation: {:?}", run.errors));
+    }
+    inspect_loaded(
+        fields,
+        &mut AssemblyIndex::new(run.asm.as_ref().ok_or("expected an assembly")?),
+    )
+}
+
+/// The exact joints read by a bore study. Invalid or incomplete declarations cannot reuse a result.
+pub(super) fn required_joints(fields: &Fields<'_>) -> Option<Vec<String>> {
+    let ExprKind::List(supports) = fields.get("supports")? else {
+        return None;
+    };
+    supports
+        .iter()
+        .map(|s| &s.kind)
+        .chain([*fields.get("load")?, *fields.get("carrier_joint")?])
+        .map(|expr| Binding::read(expr).ok().map(|b| format!("joint {}", b.joint)))
+        .collect()
+}
+
+pub(super) fn inspect_loaded(
+    mut fields: Fields<'_>,
+    index: &mut AssemblyIndex<'_>,
+) -> Result<Inspection, String> {
     let mut take = |k: &str| fields.remove(k).ok_or_else(|| format!("missing study field {k}"));
     let file = string(take("assembly")?)?;
     let occurrence = string(take("occurrence")?)?;
@@ -231,27 +323,10 @@ pub(super) fn inspect(path: &Path, mut fields: Fields<'_>) -> Result<Inspection,
         return Err("expected a positive axis tolerance and at least one support".into());
     }
 
-    let path = path.parent().unwrap_or(Path::new(".")).join(&file);
-    let src = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let opts = Options {
-        dir: path.parent().map(Path::to_owned),
-        render: true,
-        comp_anchors: true,
-        meshes: false,
-        overlap: false,
-        expects: false,
-        checks: false,
-        ..Default::default()
-    };
-    let (run, _) = forge_lang::run(&src, opts, Default::default());
-    if !run.ok() {
-        return Err(format!("assembly evaluation: {:?}", run.errors));
-    }
-    let asm = run.asm.as_ref().ok_or("expected an assembly")?;
-    let i = asm
-        .occurrences
-        .iter()
-        .position(|(name, _, _)| name == &occurrence)
+    let asm = index.asm;
+    let i = *index
+        .placed
+        .get(occurrence.as_str())
         .ok_or_else(|| format!("missing or suppressed occurrence {occurrence}"))?;
     if asm.occ_body[i] != (forge_lang::build::history_id(&domain), false) {
         return Err(format!(
@@ -260,8 +335,7 @@ pub(super) fn inspect(path: &Path, mut fields: Fields<'_>) -> Result<Inspection,
     }
     // Role names belong to the finished part. A named body placed in an assembly can still
     // carry the two construction faces of a circular cut. Finish this body in isolation.
-    let placed = &asm.parts[asm.occ_part[i].ok_or("placed body unavailable")?];
-    let finished = forge_model::finish((**placed).clone());
+    let finished = index.body(i)?;
     let body = &finished;
     let anchors = asm.occ_anchors[i].as_ref().ok_or("part roles unavailable")?;
     let faces = |role: &str| -> Result<BTreeSet<FaceId>, String> {
@@ -278,66 +352,78 @@ pub(super) fn inspect(path: &Path, mut fields: Fields<'_>) -> Result<Inspection,
         }
         Ok(ids)
     };
-    let support_faces = faces(&support_bores)?;
-    let load_faces = faces(&load_bore)?;
+    let support_faces = faces(&support_bores);
+    let load_faces = faces(&load_bore);
     let local = asm.occurrences[i].2.inverse();
     let mut rows = BTreeMap::new();
     let mut highlights = Vec::new();
     let mut used = BTreeSet::new();
+    let mut errors = Vec::new();
     for (kind, role, candidates, binding) in supports
         .iter()
         .map(|b| ("support", &support_bores, &support_faces, b))
         .chain(std::iter::once(("load", &load_bore, &load_faces, &load)))
     {
-        let (joint_kind, anchor, peer) = binding.placement(asm, &occurrence)?;
-        let label = format!("{kind} {} {occurrence}.{}", binding.joint, binding.anchor);
-        let (id, offset) = bind(
-            body,
-            candidates.iter().copied(),
-            local.compose(&anchor),
-            tolerance,
-            &label,
-        )?;
-        let peer_label = format!("{label} mating endpoint {}", binding.peer);
-        let (_, peer_offset) = bind(body, [id], local.compose(&peer), tolerance, &peer_label)?;
-        if kind == "load" {
-            let (carrier_kind, axis, mate) = carrier.placement(asm, &carrier_occurrence)?;
-            let label = format!("load carrier {carrier_occurrence}.{}", carrier.anchor);
-            let (_, offset) = bind(body, [id], local.compose(&axis), tolerance, &label)?;
-            let (_, mate_offset) = bind(
+        let mut check = || -> Result<(), String> {
+            let candidates = candidates.as_ref().map_err(Clone::clone)?;
+            let (joint_kind, anchor, peer) = binding.placement(index, &occurrence)?;
+            let label = format!("{kind} {} {occurrence}.{}", binding.joint, binding.anchor);
+            let (id, offset) = bind(
                 body,
-                [id],
-                local.compose(&mate),
+                candidates.iter().copied(),
+                local.compose(&anchor),
                 tolerance,
-                &format!("{label} mating endpoint {}", carrier.peer),
+                &label,
             )?;
-            rows.insert("carrier".into(), format!(
+            let peer_label = format!("{label} mating endpoint {}", binding.peer);
+            let (_, peer_offset) = bind(body, [id], local.compose(&peer), tolerance, &peer_label)?;
+            if kind == "load" {
+                let (carrier_kind, axis, mate) = carrier.placement(index, &carrier_occurrence)?;
+                let label = format!("load carrier {carrier_occurrence}.{}", carrier.anchor);
+                let (_, offset) = bind(body, [id], local.compose(&axis), tolerance, &label)?;
+                let (_, mate_offset) = bind(
+                    body,
+                    [id],
+                    local.compose(&mate),
+                    tolerance,
+                    &format!("{label} mating endpoint {}", carrier.peer),
+                )?;
+                rows.insert("carrier".into(), format!(
                 "{carrier_occurrence}.{} via {carrier_kind} {} to {} -> {role}, carrier {}, mate {}, axis offsets {offset:.6} and {mate_offset:.6} mm",
                 carrier.anchor, carrier.joint, carrier.peer, axis_text(axis), axis_text(mate)
             ));
-        }
-        if !used.insert(id) {
-            return Err(format!("{label}: bore already bound"));
-        }
-        highlights.push((
-            id,
-            if kind == "load" {
-                [231, 111, 31]
-            } else {
-                [0, 102, 190]
-            },
-        ));
-        let Surface::Cylinder(cylinder) = &body.face(id).surface else {
-            unreachable!()
-        };
-        let area = forge_topo::mass::face_area(body, id).map_err(|e| format!("{label}: bore area: {e}"))?;
-        let bore = asm.occurrences[i].2.compose(&cylinder.frame);
-        let bore_origin = xyz(bore.origin.to_vec());
+            }
+            if !used.insert(id) {
+                return Err(format!("{label}: bore already bound"));
+            }
+            highlights.push((
+                id,
+                if kind == "load" {
+                    [231, 111, 31]
+                } else {
+                    [0, 102, 190]
+                },
+            ));
+            let Surface::Cylinder(cylinder) = &body.face(id).surface else {
+                unreachable!()
+            };
+            let area =
+                forge_topo::mass::face_area(body, id).map_err(|e| format!("{label}: bore area: {e}"))?;
+            let bore = asm.occurrences[i].2.compose(&cylinder.frame);
+            let bore_origin = xyz(bore.origin.to_vec());
 
-        rows.insert(format!("{kind} {}", binding.joint), format!(
+            rows.insert(format!("{kind} {}", binding.joint), format!(
             "{occurrence}.{} to {} -> {role} face {:?}, diameter {:.6} mm, area {area:.6} mm2, bore origin mm {bore_origin}, joint {joint_kind}, anchor {}, mate {}, axis offsets {offset:.6} and {peer_offset:.6} mm",
             binding.anchor, binding.peer, body.face(id).name, 2. * cylinder.radius, axis_text(anchor), axis_text(peer)
         ));
+            Ok(())
+        };
+        if let Err(e) = check() {
+            errors.push(format!("{kind} {}: {e}", binding.joint));
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors.join("\n"));
     }
     Ok(Inspection {
         assembly: file,

@@ -3586,6 +3586,7 @@ fn structure(
     depth: usize,
     insts: &mut Vec<InstOut>,
     links: &mut Vec<LinkOut>,
+    locals: &mut BTreeMap<(usize, usize), Frame>,
 ) {
     let join = |id: &str| {
         if owner.is_empty() {
@@ -3616,7 +3617,7 @@ fn structure(
             && depth < 16
             && let Some((s, sdir)) = sub_of(dir, &i.file)
         {
-            structure(&s.0, &path, &sdir, fence, subs, depth + 1, insts, links);
+            structure(&s.0, &path, &sdir, fence, subs, depth + 1, insts, links, locals);
         }
     }
     // an end's occurrence path through subassemblies, and the anchor left on it
@@ -3642,6 +3643,11 @@ fn structure(
         (join(&names.join(".")), path_text(segs))
     };
     for l in &d.links {
+        for (side, end) in [&l.a, &l.b].into_iter().enumerate() {
+            if let Some(reference) = end.local {
+                locals.insert((links.len(), side), reference.frame);
+            }
+        }
         let (family, kind) = match l.kind {
             LinkKind::Joint(k) => (LinkFamily::Joint, k.name()),
             LinkKind::Constraint(k) => (LinkFamily::Constraint, k.name()),
@@ -4355,7 +4361,18 @@ pub fn finish(
         part_docs,
         ..AsmOut::default()
     };
-    structure(&d, "", &dir, &fence, &subs, 0, &mut out.insts, &mut out.links);
+    let mut locals = BTreeMap::new();
+    structure(
+        &d,
+        "",
+        &dir,
+        &fence,
+        &subs,
+        0,
+        &mut out.insts,
+        &mut out.links,
+        &mut locals,
+    );
     out.sources = d.insts.iter().map(|i| (i.id.clone(), i.source)).collect();
     out.evals = d
         .insts
@@ -4433,8 +4450,11 @@ pub fn finish(
         .iter()
         .map(|o| (occ_name(&o.path), (o.pose, &o.part)))
         .collect();
-    let world = |end: &(String, String)| -> Option<Frame> {
+    let world = |end: &(String, String), key| -> Option<Frame> {
         let (pose, part) = placed.get(&end.0)?;
+        if let Some(local) = locals.get(&key) {
+            return Some(pose.compose(local));
+        }
         if end.1.is_empty() {
             return Some(*pose);
         }
@@ -4448,8 +4468,9 @@ pub fn finish(
     out.link_at = out
         .links
         .iter()
-        .map(|l| match l.family {
-            LinkFamily::Joint | LinkFamily::Constraint => [world(&l.a), world(&l.b)],
+        .enumerate()
+        .map(|(i, l)| match l.family {
+            LinkFamily::Joint | LinkFamily::Constraint => [world(&l.a, (i, 0)), world(&l.b, (i, 1))],
             _ => [None, None],
         })
         .collect();

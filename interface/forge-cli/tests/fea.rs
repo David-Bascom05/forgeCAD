@@ -409,11 +409,9 @@ fn check_vm25(name: &str, study: &str, radial_tolerance: f64, zero_tolerance: f6
     }
 }
 
-#[test]
-fn hinge_bindings_follow_revisions_and_refuse_stale_connections() {
-    const HINGE: &str = include_str!("../../../examples/rack18u/panels/hinge_bracket.fg");
-    const BOLT: &str = include_str!("../../../examples/rack18u/hw/iso7380_m6x12.fg");
-    const ASSEMBLY: &str = r#"assembly
+const HINGE: &str = include_str!("../../../examples/rack18u/panels/hinge_bracket.fg");
+const BOLT: &str = include_str!("../../../examples/rack18u/hw/iso7380_m6x12.fg");
+const ASSEMBLY: &str = r#"assembly
 bracket = part("bracket.fg", body: "leg", ground: true, at: pose(at: (13, 25, 87), z: (0, 0, -1), x: (-1, 0, 0)))
 for i in 0..2 {
   bolt = part("bolt.fg")
@@ -424,7 +422,7 @@ pin = part("bolt.fg")
 seat = fastened(spacer.head, bracket.pin)
 carrier = fastened(pin.head, spacer.tip)
 "#;
-    const STUDY: &str = r#"structural
+const HINGE_STUDY: &str = r#"structural
 assembly = "assembly.fg"
 occurrence = "bracket"
 domain = "leg"
@@ -436,11 +434,14 @@ load_carrier = "pin"
 carrier_joint = ("carrier", "head", "spacer.tip")
 axis_tolerance_mm = 0.01
 "#;
+
+#[test]
+fn hinge_bindings_follow_revisions_and_refuse_stale_connections() {
     let p = Project::new("hinge-revision");
     p.write("bolt.fg", BOLT);
     p.write("bracket.fg", HINGE);
     p.write("assembly.fg", ASSEMBLY);
-    p.write("study.fg", STUDY);
+    p.write("study.fg", HINGE_STUDY);
     let inspect = || p.run(&["--inspect"]);
     let original = inspect().unwrap();
     assert_eq!(
@@ -511,16 +512,19 @@ axis_tolerance_mm = 0.01
     p.run(&["--preview", "preview.png"]).unwrap();
     let preview = fs::read(p.0.join("preview.png")).unwrap();
     assert!(preview.starts_with(b"\x89PNG\r\n\x1a\n"));
-    p.write("study.fg", &STUDY.replace("screw_joint[1]", "missing_joint"));
+    p.write(
+        "study.fg",
+        &HINGE_STUDY.replace("screw_joint[1]", "missing_joint"),
+    );
     assert!(inspect().unwrap_err().contains("missing joint missing_joint"));
-    p.write("study.fg", &STUDY.replace("bolt[1].head", "bolt[0].head"));
+    p.write("study.fg", &HINGE_STUDY.replace("bolt[1].head", "bolt[0].head"));
     assert!(inspect().unwrap_err().contains("no longer connects"));
     p.write(
         "study.fg",
-        &STUDY.replace("axis_tolerance_mm = 0.01", "axis_tolerance_mm = 100"),
+        &HINGE_STUDY.replace("axis_tolerance_mm = 0.01", "axis_tolerance_mm = 100"),
     );
     assert!(inspect().unwrap_err().contains("multiple coaxial faces"));
-    p.write("study.fg", STUDY);
+    p.write("study.fg", HINGE_STUDY);
     p.write(
         "assembly.fg",
         &ASSEMBLY.replace(
@@ -529,10 +533,116 @@ axis_tolerance_mm = 0.01
         ),
     );
     assert!(inspect().unwrap_err().contains("no longer connects"));
-    p.write("study.fg", &STUDY.replace("spacer.tip", "bolt[0].tip"));
+    p.write("study.fg", &HINGE_STUDY.replace("spacer.tip", "bolt[0].tip"));
     assert!(
         inspect()
             .unwrap_err()
             .contains("load carrier pin.head: no bore axis parallel")
     );
+}
+
+#[test]
+fn connection_audit_reports_faults_and_rechecks_only_affected_bore_studies() {
+    let p = Project::new("connection-audit");
+    let manifest = "structural\nassembly = \"assembly.fg\"\nstudies = [\"bearing.fg\", \"other.fg\"]\n";
+    p.write("study.fg", manifest);
+    p.write("assembly.fg", ASSEMBLY);
+    p.write("bracket.fg", HINGE);
+    p.write("bolt.fg", BOLT);
+    p.write("bearing.fg", HINGE_STUDY);
+    p.write("other.fg", HINGE_STUDY);
+    let baseline = p.0.join("baseline");
+    fs::create_dir(&baseline).unwrap();
+    for file in [
+        "assembly.fg",
+        "bracket.fg",
+        "bolt.fg",
+        "bearing.fg",
+        "other.fg",
+        "study.fg",
+    ] {
+        fs::copy(p.0.join(file), baseline.join(file)).unwrap();
+    }
+    let compare = || p.run(&["--connections", "--compare", "baseline/study.fg"]);
+    let list = p.run(&["--connections", "--list"]).unwrap();
+    assert!(list.contains("4 resolved joints/constraints") && list.contains("2 passed geometry studies"));
+    let unchanged = compare().unwrap();
+    assert!(
+        unchanged.contains("reused study bearing.fg") && unchanged.contains("reused study other.fg"),
+        "{unchanged}"
+    );
+
+    let with_spare = ASSEMBLY.replacen(
+        "assembly\n",
+        "assembly\nspare = part(\"bolt.fg\", ground: true, at: pose(at: (90, 0, 0)))\n",
+        1,
+    );
+    p.write("assembly.fg", &with_spare);
+    let addition = compare().unwrap();
+    assert!(
+        addition.contains("reused study bearing.fg") && addition.contains("reused study other.fg"),
+        "{addition}"
+    );
+    p.write("assembly.fg", ASSEMBLY);
+
+    // A project can keep its study definitions in a different directory from the assembly.
+    fs::create_dir(p.0.join("studies")).unwrap();
+    p.write(
+        "studies/nested.fg",
+        &HINGE_STUDY.replace("assembly.fg", "../assembly.fg"),
+    );
+    p.write("study.fg", &manifest.replace("bearing.fg", "studies/nested.fg"));
+    assert!(
+        p.run(&["--connections"])
+            .unwrap()
+            .contains("2 passed geometry studies")
+    );
+    p.write("study.fg", manifest);
+    let broken = HINGE_STUDY
+        .replace("screw_joint[0]", "gone_a")
+        .replace("screw_joint[1]", "gone_b");
+    p.write("bearing.fg", &broken);
+    let issues = compare().unwrap_err();
+    assert!(issues.contains("missing joint gone_a") && issues.contains("missing joint gone_b"));
+    assert!(issues.contains("reused study other.fg") && issues.contains("1 issue rows"));
+
+    p.write("baseline/bearing.fg", &broken);
+    p.write("bearing.fg", HINGE_STUDY);
+    let repair = compare().unwrap();
+    assert!(repair.contains("repaired study bearing.fg") && repair.contains("rechecked study bearing.fg"));
+    assert!(repair.contains("reused study other.fg"));
+
+    // Endpoints have the same world frames after this geometry-only edit.
+    p.write(
+        "bracket.fg",
+        &HINGE.replace("bore = circle((0, 0)", "bore = circle((2, 0)"),
+    );
+    let drift = compare().unwrap_err();
+    assert_eq!(drift.matches("bore axis offset 2.000000 mm").count(), 2);
+    assert!(!drift.contains("reused study"));
+    p.write("bracket.fg", HINGE);
+    p.write(
+        "assembly.fg",
+        &ASSEMBLY.replace(
+            "bolt = part(\"bolt.fg\")",
+            "bolt = part(\"bolt.fg\", reference: true)",
+        ),
+    );
+    let refs = p.run(&["--connections", "--list"]).unwrap_err();
+    assert!(refs.contains("reference-only joint screw_joint[0]") && refs.contains("2 issue rows"));
+    // Without an FEA requirement a suppressed CAD joint is an explicit exclusion.
+    p.write(
+        "study.fg",
+        &ASSEMBLY.replace("bracket.scr[i])", "bracket.scr[i], suppressed: true)"),
+    );
+    let inventory = p.run(&["--connections", "--list"]).unwrap();
+    assert!(inventory.contains("2 suppressed") && inventory.contains("suppressed joint screw_joint[0]"));
+    p.write(
+        "study.fg",
+        &ASSEMBLY.replace("seat = fastened", "new_seat = fastened"),
+    );
+    let renamed = p
+        .run(&["--connections", "--compare", "baseline/assembly.fg"])
+        .unwrap();
+    assert!(renamed.contains("added joint new_seat") && renamed.contains("removed joint seat"));
 }

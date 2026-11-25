@@ -82,3 +82,27 @@ python3 research/fea/assembly_scale.py --nested 50000:500
 ```
 
 These cases inspect one hinge within the assembly. They leave assembly-wide connection validation, meshing throughput, interactive editing, and incremental revision latency unmeasured. The flat failure can be reproduced by running the last command without `--nested`.
+
+### Auditing connections throughout an assembly
+
+```sh
+forgecad fea examples/rack18u/asm/rack.fg --connections --list
+forgecad fea examples/rack18u/asm/hinge_connections.fg --connections
+forgecad fea revised/asm/hinge_connections.fg --connections --compare baseline/asm/hinge_connections.fg
+```
+
+The first command resolves the endpoints of every authored CAD joint and constraint through nested occurrences in one assembly evaluation. The list identifies both ends, the joint kind, suppressed connections, and connections to reference-only parts. It also lists fit declarations, fit rules, and motion relations. Resolving CAD endpoints establishes their placed frames. Contact, stiffness, fastener engagement, and the intended physical analysis representation need separate checks.
+
+A structural connection manifest declares an `assembly` and a list of `studies`. Each study uses the existing occurrence-study format and targets the same assembly. The audit evaluates all listed studies against the shared assembly, reuses finished geometry for repeated occurrences of a part, and reports independent binding failures together. A bad required endpoint, a failed study, or an assembly error produces a nonzero exit status. An explicitly suppressed CAD connection or a CAD connection locating a reference part is listed separately. A study that assigns its load or support to such a connection fails.
+
+Revision comparison rebuilds the baseline and current assembly and compares their endpoint inventories. The report identifies added, removed, and changed rows and repaired studies. Within that comparison, a previously passed bore study can reuse its result when its declaration, target body and face roles, and the required joints' endpoints, frames, occurrence poses, part source signatures and physical-body selections match. Body comparisons are shared across occurrences of the same built part. A failed or unproven study runs again. The reuse decision concerns the geometric binding checks; assembly evaluation still runs for both revisions. A source-only edit can conservatively trigger a recheck.
+
+```sh
+python3 research/fea/assembly_scale.py --connections --nested --runs 3 50000:500
+```
+
+The scale check verifies that the summary includes every added joint. It then assigns the load to the final generated bolt and checks the resulting alignment diagnostic. Finally it displaces the real bracket bore by 2 mm and requires failures for both hinge studies.
+
+With 50,000 added occurrences, 500 screw definitions and 25,000 added joints in the nested fixture, the manifest audit resolved 25,840 physical joints and constraints and checked both hinge studies. Three fresh native release processes on the four-CPU Linux host took a median 3.883 s with peak RSS of 424.5 MiB. On the same fixture, single-hinge inspection took 3.498 s with peak RSS of 424.2 MiB. The audit additionally enumerates, indexes, and classifies the complete connection inventory and checks the second hinge. These measurements cover endpoint and declared bore checks. The flat-document evaluator budget described above still applies.
+
+To verify report bytes and exit status across native Linux and WASI releases, run `python3 research/fea/connection_parity.py`. This includes the full rack listing through a pipe, revision comparison, the individual hinge reports, and a failed inspection of both hinges.

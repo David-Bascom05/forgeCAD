@@ -1,5 +1,6 @@
 //! Read-only CLI for a structural .fg companion study.
 mod assembly;
+mod connections;
 mod prism;
 mod revolved;
 use forge_fea::{Mesh, ResultField};
@@ -513,13 +514,16 @@ fn compare(path: &Path, baseline: &Path) -> Result<String, String> {
 
 pub fn command(args: &[String]) -> ExitCode {
     let result = match args {
+        [p, flag] if flag == "--connections" => connections::run(Path::new(p),false,None),
+        [p, flag, list] if flag == "--connections" && list == "--list" => connections::run(Path::new(p),true,None),
+        [p, flag, cmp, old] if flag == "--connections" && cmp == "--compare" => connections::run(Path::new(p),false,Some(Path::new(old))),
         [p] => run(Path::new(p), false, None,None),
         [p, flag] if flag == "--inspect" => run(Path::new(p), true, None,None),
         [p, flag, output] if flag == "--preview" => inspect_assembly(Path::new(p)).and_then(|s| s.preview(Path::new(output))),
         [p, flag, baseline] if flag == "--compare" => compare(Path::new(p), Path::new(baseline)),
         [p, flag, out] if flag == "--vtk" => run(Path::new(p), false, Some(Path::new(out)),None),
         [p,flag,q,levels] if flag=="--refine"=>levels.parse().map_err(|_|"invalid level count".to_string()).and_then(|n|run(Path::new(p),false,None,Some((q,n)))),
-        _ => Err("usage: forgecad fea STUDY.fg [--inspect | --compare BASELINE.fg | --preview VIEW.png | --vtk RESULT.vtk | --refine displacement|stress LEVELS]".into()),
+        _ => Err("usage: forgecad fea ASSEMBLY_OR_MANIFEST.fg --connections [--list | --compare BASELINE.fg]\n       forgecad fea STUDY.fg [--inspect | --compare BASELINE.fg | --preview VIEW.png | --vtk RESULT.vtk | --refine displacement|stress LEVELS]".into()),
     };
     match result {
         Ok(s) => {

@@ -1538,6 +1538,20 @@ b2 = part(box(w: 60), at: (200, 0, 0), ground: true)
     };
     let run = forge_lang::run(src, opts, Default::default()).0;
     let asm = run.asm.as_ref().expect("an assembly");
+    // base.end is a local body reference. The reported world frame must follow the solved
+    // subassembly pose just like the named reference on the mating lid.
+    for (owner, expected_x) in [("b1", 0.), ("b2", 200.)] {
+        let i = asm
+            .links
+            .iter()
+            .position(|l| l.owner == owner && l.id == "j")
+            .unwrap();
+        let [Some(lid), Some(base)] = asm.link_at[i] else {
+            panic!("missing frames for {owner}.j");
+        };
+        assert!(lid.origin.distance(base.origin) < 1e-8);
+        assert!((base.origin.x - expected_x).abs() < 1e-8 && (base.origin.z - 20.).abs() < 1e-8);
+    }
     let files: Vec<&str> = run.comp_anchors.iter().map(|c| c.0.as_str()).collect();
     // every occurrence of a call is found, under its own file, its faces named by its own anchors
     for (path, file, _) in &asm.occurrences {
