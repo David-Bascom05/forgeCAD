@@ -159,25 +159,107 @@ def compare_assembly(binary, manifest):
     return signature
 
 
-def check_shared_swap(binary, manifest, args, labels, baseline):
+def check_split_definition(before, after, element, slot):
+    """Decode the solver decks without relying on the editor's selected-edge or midpoint API."""
+    cells_key = "*ELEMENT, TYPE=S3, ELSET=SHEET"
+    for card in before.keys() | after.keys():
+        if card not in ("*NODE", cells_key) and before.get(card) != after.get(card):
+            raise ValueError(f"split changed protected deck card {card}")
+    nodes = {int(i): tuple(map(float, xyz)) for i, *xyz in before["*NODE"]}
+    new_nodes = {int(i): tuple(map(float, xyz)) for i, *xyz in after["*NODE"]}
+    midpoint_id = max(nodes) + 1
+    if midpoint_id not in new_nodes or {i: xyz for i, xyz in new_nodes.items() if i != midpoint_id} != nodes:
+        raise ValueError("split must append exactly one node and preserve all previous coordinates")
+    old_cells = {int(i): tuple(map(int, tri)) for i, *tri in before[cells_key]}
+    new_cells = {int(i): tuple(map(int, tri)) for i, *tri in after[cells_key]}
+    selected = old_cells[element]
+    a, b = selected[slot - 1], selected[slot % 3]
+    midpoint = tuple((x + y) / 2 for x, y in zip(nodes[a], nodes[b]))
+    if math.dist(new_nodes[midpoint_id], midpoint) > 1e-11:
+        raise ValueError(f"unexpected split node {new_nodes[midpoint_id]}, expected {midpoint}")
+    parents = {i: tri for i, tri in old_cells.items() if a in tri and b in tri}
+    appended = {max(old_cells) + 1, max(old_cells) + 2}
+    if len(parents) != 2 or set(new_cells) != set(old_cells) | appended:
+        raise ValueError("an interior split must retain prior IDs and append exactly two S3s")
+    retained = {i: tri for i, tri in new_cells.items() if i not in parents and i not in appended}
+    if retained != {i: tri for i, tri in old_cells.items() if i not in parents}:
+        raise ValueError("split changed an element outside its two parents")
+    expected = []
+    for tri in parents.values():
+        opposite, = (i for i in tri if i not in (a, b))
+        expected.extend(sorted((end, midpoint_id, opposite)) for end in (a, b))
+    children = [sorted(new_cells[i]) for i in parents.keys() | appended]
+    if sorted(expected) != sorted(children):
+        raise ValueError("the four child triangles do not partition their two parents")
+
+
+def check_shared_edge_edit(binary, manifest, args, labels, baseline):
+    split = args.split_edge is not None
+    operation = "split-edge" if split else "swap-edge"
+    element, slot = args.split_edge if split else args.swap_edge
     commands = [[binary], WASI] if args.compare_wasi else [[binary]]
+
     def snapshot():
         listing, _ = compare(commands, ["fea", manifest, "--assembly-mesh", "--list"])
         signature, _ = compare(commands, ["fea", manifest, "--mesh-signature"])
         return listing, signature
-    original_listing, original_sig = snapshot()
+
     study = manifest.with_name("plate_study.fg")
+    deck_path = manifest.with_name("shared-plate.inp")
+    def export_plate_mesh():
+        _, deck = compare(commands, ["fea", study, "--shell-deck", deck_path], output=deck_path)
+        return cards(deck)
+
+    original_listing, original_sig = snapshot()
     original = study.read_bytes()
-    edited, _ = compare(commands, ["fea", study, "--swap-edge", *map(str, args.swap_edge)])
+    original_deck = export_plate_mesh() if split else None
+    edited, _ = compare(commands, ["fea", study, f"--{operation}", str(element), str(slot)])
     study.write_bytes(edited)
-    changed = measure(binary, manifest, "swap-edge", args.occurrences, args.runs, labels)
+    changed = measure(binary, manifest, operation, args.occurrences, args.runs, labels)
     new_listing, new_sig = snapshot()
-    if changed != baseline or new_listing != original_listing or new_sig == original_sig:
-        raise ValueError("edge swap must change connectivity while preserving all counts and placements")
+    if new_sig == original_sig:
+        raise ValueError(f"{operation} did not change the assembly mesh signature")
+    if split:
+        expected = dict(baseline)
+        nodes, cells = expected["plate"]
+        expected["plate"] = nodes + 1, cells + 2
+        if changed != expected:
+            raise ValueError(f"unexpected definition sizes after split: {changed} vs {expected}")
+        copies = args.occurrences // len(labels)
+        old = original_listing.decode()
+        new = new_listing.decode()
+        if (value(new, "instanced nodes") - value(old, "instanced nodes"),
+            value(new, "instanced S3 elements") - value(old, "instanced S3 elements")) != (copies, 2 * copies):
+            raise ValueError("split totals must be multiplied by the edited definition's occurrence count")
+        old_places = [line for line in old.splitlines() if line.startswith("occurrence ")]
+        new_places = [line for line in new.splitlines() if line.startswith("occurrence ")]
+        if len(old_places) != args.occurrences or old_places != new_places:
+            raise ValueError("a split changed a placement or its definition assignment")
+        check_split_definition(original_deck, export_plate_mesh(), element, slot)
+        # The group instances are distinct even when they read the same group document.
+        # Check the index and complete frame of the furthest edited plate copy.
+        group, index = divmod(copies - 1, 250)
+        x_axis = "0, 1, 0" if args.imported_plates else "1, 0, 0"
+        placement = (f"occurrence g_{group}.p[{index}] assigned plate source plate.fg "
+                     f"origin mm ({220 * index}, {100 * group}, 0) x ({x_axis}) z (0, 0, 1)")
+        if placement not in new.splitlines():
+            raise ValueError(f"missing terminal placement of the edited definition: {placement}")
+        # Stale the triangulation in a way that is valid for native and imported recipes.
+        if edited.count(b"size_mm = 6\n") != 1:
+            raise ValueError("fixture lacks its original global size")
+        study.write_bytes(edited.replace(b"size_mm = 6\n", b"size_mm = 5\n"))
+        compare(commands, ["fea", manifest, "--assembly-mesh"], reject="stale.*edge")
+        compare(commands, ["fea", study, "--shell-deck", deck_path], output=deck_path, reject="stale.*edge")
+        study.write_bytes(edited)
+        if snapshot() != (new_listing, new_sig):
+            raise ValueError("restoring valid split guards failed to restore the assembly mesh")
+    elif changed != baseline or new_listing != original_listing:
+        raise ValueError("edge swap must preserve all counts and placements")
     study.write_bytes(original)
     if snapshot() != (original_listing, original_sig):
         raise ValueError("restoring the study failed to restore the assembly mesh")
-    print("Edge-swap assembly signatures:", original_sig.decode().strip(), "->", new_sig.decode().strip(),
+    action = "Edge-split" if split else "Edge-swap"
+    print(f"{action} assembly signatures:", original_sig.decode().strip(), "->", new_sig.decode().strip(),
           file=sys.stderr)
 
 
@@ -213,6 +295,8 @@ def main():
     revision = parser.add_mutually_exclusive_group()
     revision.add_argument("--swap-edge", nargs=2, type=int, metavar=("ELEMENT", "LOCAL_EDGE"),
                           help="swap a diagonal on the first shared plate and verify all placements")
+    revision.add_argument("--split-edge", nargs=2, type=int, metavar=("ELEMENT", "LOCAL_EDGE"),
+                          help="bisect a shared interior plate edge and check occurrence-scaled mesh growth")
     revision.add_argument("--placement-benchmark", type=Path, metavar="EXAMPLE",
                         help="time a 55 mm group placement edit with the assembly_placement example")
     args = parser.parse_args()
@@ -227,8 +311,8 @@ def main():
             return
         print("revision,occurrences,definitions,instanced_nodes,instanced_S3,runs,median_s,peak_MiB")
         baseline = measure(binary, manifest, "base", args.occurrences, args.runs, labels)
-        if args.swap_edge:
-            check_shared_swap(binary, manifest, args, labels, baseline)
+        if args.swap_edge or args.split_edge:
+            check_shared_edge_edit(binary, manifest, args, labels, baseline)
             return
         if args.compare_wasi:
             original_signature = compare_assembly(binary, manifest)

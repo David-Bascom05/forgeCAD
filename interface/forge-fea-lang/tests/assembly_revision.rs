@@ -44,7 +44,7 @@ fn rim_tip(s: &AssemblyPreview, name: &str) -> Point3 {
 }
 
 fn project(name: &str) -> Project {
-    let p = Project(std::env::temp_dir().join(format!("forge-fea-{name}-{}", std::process::id())));
+    let p = Project(forge_dirs::temp_dir().join(format!("forge-fea-{name}-{}", forge_dirs::process_id())));
     fs::create_dir_all(&p.0).unwrap();
     p.put("analysis.fg", MANIFEST);
     p.put("scene.fg", SCENE);
@@ -71,16 +71,16 @@ fn retained_local_meshes_follow_occurrence_revisions_and_recover_named_cuts() {
     assert!(!base.placement_incremental);
     // Transfer the retained solve between the same sort of independent workers
     // as the desktop/browser editor, then check geometry against a cold pass.
-    let (mut cache, warm) = std::thread::scope(|scope| {
-        let project = &p;
-        scope
-            .spawn(move || {
-                let warm = project.update(&mut cache).unwrap();
-                (cache, warm)
-            })
-            .join()
-            .unwrap()
-    });
+    let project = &p;
+    let resume = move || {
+        let warm = project.update(&mut cache).unwrap();
+        (cache, warm)
+    };
+    #[cfg(not(target_os = "wasi"))]
+    let (mut cache, warm) = std::thread::scope(|scope| scope.spawn(resume).join().unwrap());
+    // The WASI runner has a single thread. Exercise the same ownership transfer and geometry.
+    #[cfg(target_os = "wasi")]
+    let (mut cache, warm) = resume();
     assert!(warm.placement_incremental);
     assert_eq!(warm.placement_parts_built, 0);
     assert_eq!(base.signature(), warm.signature());
@@ -305,4 +305,119 @@ fn edited_diagonal_reaches_both_instances_of_its_definition() {
     assert!(issue.contains("stale edge swap"), "{issue}");
     p.put("front.fg", PLATE);
     assert_eq!(changed.signature(), p.update(&mut cache).unwrap().signature());
+}
+
+#[test]
+fn shared_edge_bisection_updates_every_placed_midpoint_and_survives_cache_recovery() {
+    let p = project("split-shared");
+    let mut cache = AssemblyCache::default();
+    let base = p.update(&mut cache).unwrap();
+    let original = definition(&base, "front");
+    let source = fs::read_to_string(p.0.join("front_study.fg")).unwrap();
+    let (element, slot) = (24, 3);
+    let tri = original.mesh.triangles[element - 1];
+    let [a, b] = [tri[slot - 1], tri[slot % 3]];
+    let original_mid = original.mesh.points[a as usize].lerp(original.mesh.points[b as usize], 0.5);
+    let parents: Vec<_> = original
+        .mesh
+        .triangles
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.contains(&a) && t.contains(&b))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(parents.len(), 2);
+    let edited = forge_fea_lang::append_edge_split(&source, original, element, slot).unwrap();
+    p.put("front_study.fg", &edited);
+    let changed = p.update(&mut cache).unwrap();
+    let updated = definition(&changed, "front");
+    assert_eq!(
+        (changed.remeshed, changed.reused, changed.placement_parts_built),
+        (1, 1, 0)
+    );
+    assert!(Arc::ptr_eq(
+        definition(&base, "back"),
+        definition(&changed, "back")
+    ));
+    assert_eq!(updated.mesh.points.len(), original.mesh.points.len() + 1);
+    assert_eq!(updated.mesh.triangles.len(), original.mesh.triangles.len() + 2);
+    let mid = original.mesh.points.len() as u32;
+    assert_eq!(updated.mesh.points[..mid as usize], original.mesh.points);
+    assert!(updated.mesh.points[mid as usize].distance(original_mid) < 1e-12);
+    assert_eq!(original.mesh.sets, updated.mesh.sets);
+    assert_eq!(original.mesh.material, updated.mesh.material);
+    for (i, old) in original.mesh.triangles.iter().enumerate() {
+        if !parents.contains(&i) {
+            assert_eq!(updated.mesh.triangles[i], *old);
+        }
+    }
+    let mut expected_children = Vec::new();
+    for &parent in &parents {
+        let p = original.mesh.triangles[parent];
+        let opposite = *p.iter().find(|&&i| i != a && i != b).unwrap();
+        let mut pair = [[mid, a, opposite], [mid, b, opposite]];
+        for tri in &mut pair {
+            tri.sort_unstable();
+        }
+        expected_children.extend(pair);
+    }
+    let mut actual_children: Vec<_> = updated
+        .mesh
+        .triangles
+        .iter()
+        .filter(|t| t.contains(&mid))
+        .map(|&t| {
+            let mut v = t;
+            v.sort_unstable();
+            v
+        })
+        .collect();
+    expected_children.sort_unstable();
+    actual_children.sort_unstable();
+    assert_eq!(actual_children, expected_children);
+    let counts = |s: &AssemblyPreview| {
+        s.occurrences.iter().fold((0, 0), |(n, k), occ| {
+            let mesh = &s.definitions[occ.definition].preview.mesh;
+            (n + mesh.points.len(), k + mesh.triangles.len())
+        })
+    };
+    let (nodes, elements) = counts(&base);
+    assert_eq!(counts(&changed), (nodes + 2, elements + 4));
+    for (name, dx) in [("kit.front_a", 0.), ("kit.front_b", 85.)] {
+        let placed = changed.occurrences.iter().find(|occ| occ.name == name).unwrap();
+        assert!(Arc::ptr_eq(
+            &changed.definitions[placed.definition].preview,
+            updated
+        ));
+        // The fixture rotates the kit by +90° about Z and nests both plate offsets.
+        let expected = Point3::new(
+            5. - original_mid.y,
+            10. + dx + original_mid.x,
+            30. + original_mid.z,
+        );
+        assert!(
+            placed
+                .pose
+                .point_to_world(updated.mesh.points[mid as usize])
+                .distance(expected)
+                < 1e-12
+        );
+        assert_eq!(rim_tip(&base, name), rim_tip(&changed, name));
+    }
+    let unchanged = p.update(&mut cache).unwrap();
+    assert_eq!((unchanged.remeshed, unchanged.reused), (0, 2));
+    assert_eq!(unchanged.signature(), changed.signature());
+    assert_eq!(
+        p.update(&mut AssemblyCache::default()).unwrap().signature(),
+        changed.signature()
+    );
+    p.put("front.fg", &PLATE.replace("width / 2", "39"));
+    let issue = p.update(&mut cache).unwrap_err();
+    assert!(issue.contains("stale") && issue.contains("edge"), "{issue}");
+    p.put("front.fg", PLATE);
+    assert_eq!(p.update(&mut cache).unwrap().signature(), changed.signature());
+    p.put("front_study.fg", &source);
+    let undone = p.update(&mut cache).unwrap();
+    assert_eq!(undone.signature(), base.signature());
+    assert_eq!(counts(&undone), counts(&base));
 }

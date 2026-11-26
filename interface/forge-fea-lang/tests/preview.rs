@@ -57,7 +57,7 @@ fn folded_preview_exposes_actual_walls_bands_rims_and_gate_quality() {
 
 #[test]
 fn flat_preview_uses_unsaved_recipe_and_tracks_missing_or_changed_source() {
-    let dir = std::env::temp_dir().join(format!("forge-shell-preview-deps-{}", std::process::id()));
+    let dir = forge_dirs::temp_dir().join(format!("forge-shell-preview-deps-{}", forge_dirs::process_id()));
     fs::create_dir_all(&dir).unwrap();
     let recipe = include_str!("../../../examples/structural/shell_plate_study.fg")
         .replace("hole_size_mm = 1", "hole_size_mm = 0.5");
@@ -96,7 +96,7 @@ fn flat_preview_uses_unsaved_recipe_and_tracks_missing_or_changed_source() {
 #[test]
 fn quality_only_failures_remain_locatable_and_do_not_authorize_export() {
     use forge_fea_lang::shell::export;
-    let dir = std::env::temp_dir().join(format!("forge-shell-preview-quality-{}", std::process::id()));
+    let dir = forge_dirs::temp_dir().join(format!("forge-shell-preview-quality-{}", forge_dirs::process_id()));
     fs::create_dir_all(&dir).unwrap();
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/structural");
     for (study, part) in [
@@ -147,7 +147,7 @@ fn quality_only_failures_remain_locatable_and_do_not_authorize_export() {
 #[test]
 fn symlinked_part_source_remains_current_until_its_bytes_or_target_change() {
     use std::os::unix::fs::symlink;
-    let dir = std::env::temp_dir().join(format!("forge-shell-preview-link-{}", std::process::id()));
+    let dir = forge_dirs::temp_dir().join(format!("forge-shell-preview-link-{}", forge_dirs::process_id()));
     fs::create_dir_all(&dir).unwrap();
     let recipe = include_str!("../../../examples/structural/shell_plate_study.fg");
     let cad = include_str!("../../../examples/structural/shell_plate.fg");
@@ -186,7 +186,7 @@ fn symlinked_part_source_remains_current_until_its_bytes_or_target_change() {
 fn primary_source_validation_streams_past_the_general_dependency_limit() {
     use forge_lang::deps;
     use std::io::{Seek, SeekFrom, Write};
-    let path = std::env::temp_dir().join(format!("forge-shell-source-large-{}.fg", std::process::id()));
+    let path = forge_dirs::temp_dir().join(format!("forge-shell-source-large-{}.fg", forge_dirs::process_id()));
     let mut file = fs::File::create(&path).unwrap();
     file.set_len(deps::LIMIT + 1).unwrap();
     let watch = deps::watch();

@@ -5,7 +5,7 @@ use std::{fs, os::unix::fs::symlink};
 
 #[test]
 fn an_unassigned_recipe_can_recover_when_its_part_alias_changes() {
-    let dir = std::env::temp_dir().join(format!("forge-fea-recipe-alias-{}", std::process::id()));
+    let dir = forge_dirs::temp_dir().join(format!("forge-fea-recipe-alias-{}", forge_dirs::process_id()));
     fs::create_dir(&dir).unwrap();
     let plate = include_str!("../../../examples/structural/shell_plate.fg");
     // The copy has identical geometry, but is a separate, unplaced source.

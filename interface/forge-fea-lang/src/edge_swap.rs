@@ -931,7 +931,8 @@ mod tests {
         let mut points = vec![Point2::new(0., 0.)];
         for i in 0..N {
             let theta = std::f64::consts::TAU * i as f64 / N as f64;
-            points.push(Point2::new(theta.cos(), theta.sin()));
+            let (sin, cos) = forge_math::dmath::sin_cos(theta);
+            points.push(Point2::new(cos, sin));
         }
         // An isolated base node immediately before the first appended midpoint
         // exercises both an empty packed range and a node absent from the base.

@@ -91,7 +91,7 @@ fn folded_preview_and_authored_record_refuse_before_touching_any_patch() {
 
 #[test]
 fn same_numbered_triangles_on_different_gauge_cannot_inherit_an_authored_swap() {
-    let dir = std::env::temp_dir().join(format!("forge-fea-swap-gauge-{}", std::process::id()));
+    let dir = forge_dirs::temp_dir().join(format!("forge-fea-swap-gauge-{}", forge_dirs::process_id()));
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join("study.fg");
     let cad = dir.join("shell_plate.fg");

@@ -659,7 +659,7 @@ mod tests {
 
     #[test]
     fn an_overwritten_read_requeues_early_binding_errors_and_successes() {
-        let path = std::env::temp_dir().join(format!("forge-fea-mixed-generation-{}.fg", std::process::id()));
+        let path = forge_dirs::temp_dir().join(format!("forge-fea-mixed-generation-{}.fg", forge_dirs::process_id()));
         let mut cache = AssemblyCache::default();
         for prepared in [Err("placed body differs".into()), Ok(String::new())] {
             std::fs::write(&path, "first geometry revision").unwrap();
