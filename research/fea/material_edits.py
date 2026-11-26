@@ -70,6 +70,11 @@ def verify(work, study, native, wasm, runs):
     shutil.copyfile(study.parent / part, directory / part)
     path = directory / study.name
     path.write_text(source)
+    if study == STUDIES[0]:
+        for bad in ("", "0:0.25", "70000:0.5", "nan:0", "70000:0.3,", "70000:0.3,1.7976931348623157e308:0.49"):
+            result = subprocess.run([*native, "fea", path, "--materials", bad], capture_output=True)
+            if not result.returncode or result.stdout or not result.stderr:
+                raise ValueError(f"expected an atomic rejection of material list {bad!r}")
     fresh = directory / "fresh_material.fg"
     expected = bytearray()
     initial_fields = []

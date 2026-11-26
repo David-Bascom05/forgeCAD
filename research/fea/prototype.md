@@ -316,6 +316,31 @@ At 1,280 × 800 in Chromium 156 with software WebGPU, the dense folded channel h
 
 The revised native dense-shell inspection also ran against the prior executable in 40 pinned four-process blocks with balanced order. The paired CPU time difference was −0.11%, with a bootstrap 95% interval from −1.13% to +0.75%. Every report matched. A separate 32-block run with the original relative file paths gave median CPU times of 102.98 and 102.87 ms.
 
+### Swap a planar shell diagonal
+
+Pick a planar S3 triangle and open its edge controls. The edges follow the triangle’s winding and display their endpoint node IDs. Selecting an eligible edge shows the old and proposed diagonals. Applying the swap writes an `edge_swaps` entry to the study. Undo, redo and save use the same source history as a bore-size edit.
+
+```sh
+cd examples/structural
+forgecad fea shell_plate_study.fg --swap-edge 24 3 > edited_plate.fg
+forgecad fea edited_plate.fg --shell-deck edited_plate.inp
+```
+
+The CLI prints the updated study. Save the output beside the original study so its relative CAD paths resolve. Element numbers are one-based. Local edges 1, 2 and 3 connect the first to second, second to third, and third to first nodes in the exported S3 row. A swap replaces an interior diagonal shared by exactly two consistently oriented triangles in a strictly convex quadrilateral. Both element IDs stay in place. It checks for a duplicate diagonal, locks CAD rim edges and enforces element size and quality limits. An intermediate draft can still show a pre-existing quality issue elsewhere. Solver export checks the whole mesh.
+
+Each operation records a fingerprint of its CAD trims, sheet frame, thickness, mesh points, ordered connectivity, rims and predecessor edits. Changing a material or load case preserves an eligible edit. Replacing or remeshing the CAD can invalidate the selection even if the same element number still exists. The study reports which edit went stale. Undo can remove edits made in the current session. For a saved study reopened after an upstream CAD change, remove the stale entry and its successors from the recipe and reselect the desired edges. Guarded connectivity editing currently covers planar triangles; bent sheets keep their existing sizing and CAD remeshing workflow.
+
+```sh
+python3 research/fea/shell_swap_parity.py --ccx /path/to/ccx
+python3 research/fea/assembly_mesh_scale.py --occurrences 50000 --swap-edge 24 3 --compare-wasi
+```
+
+In the independent pull fixture, local edge 3 of element 24 was shared with element 84. The mean displacement of the loaded rim was 0.000102858973 mm before the edit, 0.000102857900 mm after one swap and 0.000102854676 mm after two. All three CalculiX solutions balanced the 100 N load and agreed with the external work calculation. Refinement from 3 to 1.5 mm changed the displacement by 1.37%. The native and WASI fixtures also check the actual element and boundary cards and refuse export on a stale moved bore. The browser test selects an edge by endpoint IDs, checks a protected rim refusal and verifies that the saved, undone and redone studies reproduce the corresponding decks.
+
+On the 50,000-placement fixture, editing one of the two shared mesh definitions kept the full placement listing and counts (20,025,000 instanced nodes and 33,650,000 instanced S3s). The assembly mesh signature changed from `fcdf68264b02cc32149e9ccbadc582ec` to `de2e59f4bc83c62e1e13f1465e9e963f` on native Linux and WASI. Restoring the original study recovered the original signature on both targets. A separate retained-cache regression checks that both placements of the edited plate resolve to the revised mesh and that the unaffected definition keeps the same allocation.
+
+A paired single-CPU Linux benchmark timed the release CLI computing unedited mesh signatures. Median wall time before and after adding edge editing was 2.20 → 2.25 ms for the small plate, 38.59 → 38.98 ms for a 29,787-node, 58,997-element plate and 110.74 → 111.26 ms for the 50,000-placement assembly. The paired 95% bootstrap intervals for the wall-time differences included zero on all three. On the dense plate, proposing and validating the first or second swap took 84.50 and 84.82 ms at the median. Rebuilding from a recipe with one or two persisted swaps took 44.33 and 44.71 ms. These are whole CLI operations including mesh preparation. They exclude rendering and structural solution.
+
 ### Revise an assembly in the editor
 
 Open `examples/structural/rack_assembly_mesh.fg` as a project document. The inspector draws the assigned S3 definitions at their solved occurrence frames. The inventory distinguishes unassigned physical occurrences, references and suppressed declarations. Select a triangle to inspect its occurrence path, definition-local element ID, source feature, quality and world-space centroid. **Open mesh study** opens the selected definition's sizing recipe. After a saved change, return to the assembly tab to inspect the revised placements.
@@ -389,7 +414,35 @@ Across both CPU affinities, 762 of 768 retained updates finished below 16 ms. Co
 
 Both the complete production VTK fields and the single-load and four-load reports for all four fixtures matched their frozen baseline byte for byte on native Linux at one and four threads and on WASI. A separate review compared 20,000 regular, curved and near-singular Tet10 geometry cases against frozen code. It also compared 164 matrices, including rejected pivots, across both solver versions on Linux and WASI. Geometry decisions, numerical factors and solutions matched bit for bit on those cases. The shared factorization also runs in nonlinear thermoforming. Two independent forming runs reproduced all reported fields and iteration counts. Over 24 paired end-to-end trials the female cup median was 45.60 → 44.86 ms and the bending box was 95.27 → 91.57 ms. Their tail times varied widely (cup p95 89 → 133 ms). Tiny synthetic factors have a measurable packing overhead (32-node chain approximately 4.7 → 6.8 μs). A separate scalar path for narrow panels had higher median wall times on both real forming fixtures and was omitted.
 
-An exploratory ordering experiment on the same bracket reduced the number of stored factor entries from 2,178,141 to 1,383,513 using a deterministic minimum-degree ordering. Numeric factorization alone fell from 53.5 to 34.1 ms at the median of six trials. Constructing that ordering in the Python prototype cost 562 ms and changed the order of floating-point operations. It remains experimental. Reusing the symbolic plan on material edits with identical connectivity, effective restraint mask and permutation is another opportunity.
+An exploratory ordering experiment on the same bracket reduced the number of stored factor entries from 2,178,141 to 1,383,513 using a deterministic minimum-degree ordering. Numeric factorization alone fell from 53.5 to 34.1 ms at the median of six trials. Constructing that ordering in the Python prototype cost 562 ms and changed the order of floating-point operations. It remains experimental. The material-edit path below reuses the symbolic plan on a fixed mesh and restraint mask.
+
+### Revising an elastic material
+
+```sh
+forgecad fea examples/machined/bracket_fea.fg --materials 210000:0.3,70000:0.3,70000:0.23,210000:0.3 --timings
+python3 research/fea/material_edits.py --compare-wasi --runs 24
+```
+
+Each entry supplies Young’s modulus in MPa and Poisson’s ratio. The first entry prepares the model. Subsequent entries reuse the mesh, restraints, geometric validity checks, ordering and symbolic sparsity pattern. An edit assembles new elastic coefficients and computes a new numerical factor, including the coupling correction for tied coordinates. The previous usable model survives a rejected edit. The ordinary cold and load-only entry points release the symbolic working data as before.
+
+The paired native production comparison used the same four Tet10 studies as the load benchmark, on one- and four-CPU affinity masks. Each study exercised a change in modulus, a change in Poisson’s ratio and a return to the original material, 24 times apiece. Each edit was compared with an independently prepared model at the same material and mesh. Math includes numerical preparation, solution, reactions and stress recovery. CAD meshing, probe reporting and rendering are outside the timer. There were 960 CLI invocations, 0.104 average competing cores and no cgroup-throttled intervals.
+
+| Study | One CPU fresh p50 / p95, ms | One CPU edited p50 / p95, ms | Four CPUs edited p50 / p95, ms | Edits below 16 ms across both configurations |
+| --- | ---: | ---: | ---: | ---: |
+| Force bracket | 86.21 / 157.84 | 72.72 / 94.33 | 63.60 / 86.71 | 0/144 |
+| Pressure bracket | 85.78 / 110.11 | 69.31 / 106.85 | 65.69 / 93.57 | 0/144 |
+| VM25 tied cylinder | 89.04 / 249.39 | 65.49 / 104.12 | 61.08 / 94.94 | 0/144 |
+| Small pressure cylinder | 16.38 / 20.52 | 10.14 / 11.68 | 10.42 / 13.91 | 142/144 |
+
+On one CPU, numerical preparation accounted for 68.93 ms of the force-bracket median edit, followed by 3.75 ms for the load solution and field recovery. The process peak RSS (median of the high-water marks) was 76.68 MiB for the material sweep and 49.58 MiB for the ordinary load study. At four CPUs these measured 88.21 and 56.31 MiB. The material path retains symbolic information and holds the old and proposed factors until the new material passes its checks.
+
+An independent 36-cell shared-node fixture covered straight and curved elements, full and partial restraints and a tied group. Across 144 proposals and 576 force or pressure solves, all fields after successful edits, reversals, repeats and rejections matched frozen cold reconstruction on native Linux and WASI. Three additional all-fixed cases rejected overflowed material constants, overflowed stiffness coefficients in constrained rows and an underflowed shear modulus. The production fixtures also check the linear-elastic prediction that displacements scale inversely with modulus and stresses remain constant under the same load and Poisson’s ratio.
+
+In the ordinary four-CPU cold pressure-bracket control, the initial 24 pairs showed a 2.13% increase in paired median wall time. In a separate 64-pair confirmation the change was +1.30% (95% paired bootstrap interval −1.52% to +4.31%). Process CPU time in stiffness preparation changed by +0.28% (−1.93% to +3.05%). This second run did not resolve a slowdown. Cold wall p95 in that run was 203.2 ms before and 131.5 ms after. It remains possible for an individual cold solve to exceed either median by a wide margin.
+
+The shared numerical kernel was also checked against the nonlinear thermoforming cup and box fixtures. Native Linux and WASI preserved all fields and their 159 and 379 Newton iterations respectively. Six simultaneous factorizations matched the compact solver and remained usable after their input matrices and the shared plan were dropped. In 16 quiet, alternating process pairs, within-process median solve times were 22.79 → 22.17 ms for the cup and 71.07 → 72.91 ms for the box. The paired median changes were −0.75% and +0.74%; their bootstrap intervals included zero. Box p95 increased from 82.9 to 97.6 ms in this sample.
+
+An exploratory kernel changed only Young’s modulus in a homogeneous model at constant Poisson’s ratio, load and homogeneous restraints. It scaled displacement from one solved reference, then integrated the new material’s element forces, checked equilibrium and recomputed centroid stresses. Across three modulus edits on each of the four studies, all 120 samples finished under 16 ms on one CPU. The highest time observed was 1.85 ms. This excludes the initial solve, optional nodal recovery, CAD, reporting and display. A separate freshly assembled stiffness matrix checked each predicted solution, and the force check detected a deliberately perturbed free displacement on all twelve cases. The largest differences from fresh reconstruction were 4.79 × 10⁻¹⁴ mm for displacement and 2.91 × 10⁻¹¹ MPa for recovered nodal stress. The experiment changes floating-point results and has yet to establish bounds on poorly conditioned models. The production material command uses the bit-preserving factorization measured above.
 
 ### Revising grounded placements
 
