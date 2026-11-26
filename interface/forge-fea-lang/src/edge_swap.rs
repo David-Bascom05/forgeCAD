@@ -31,13 +31,13 @@ pub struct EdgeSplit {
     pub world_midpoint: Point3,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Operation {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellEdgeEdit {
     Swap,
     Split,
 }
 
-impl Operation {
+impl ShellEdgeEdit {
     fn name(self) -> &'static str {
         match self {
             Self::Swap => "swap",
@@ -48,6 +48,7 @@ impl Operation {
 
 #[derive(Debug)]
 pub struct EdgeSwapState {
+    pub(crate) reference: Option<shell::FlatReference>,
     seed: Hash128,
     revision: OnceLock<u128>,
     pub(crate) source: u128,
@@ -58,7 +59,7 @@ pub struct EdgeSwapState {
 }
 
 pub(crate) struct Record {
-    operation: Operation,
+    operation: ShellEdgeEdit,
     revision: u128,
     element: usize,
     edge: usize,
@@ -92,13 +93,13 @@ pub(crate) fn read(value: Option<&ExprKind>, mixed: bool) -> Result<Vec<Record>,
                     return Err("expected edge edit operation".into());
                 };
                 let op = match string(&kind.kind)?.as_str() {
-                    "swap" => Operation::Swap,
-                    "split" => Operation::Split,
+                    "swap" => ShellEdgeEdit::Swap,
+                    "split" => ShellEdgeEdit::Split,
                     _ => return Err("expected edge edit operation swap or split".into()),
                 };
                 (op, tail)
             } else {
-                (Operation::Swap, v.as_slice())
+                (ShellEdgeEdit::Swap, v.as_slice())
             };
             let [guard, element, edge] = fields else {
                 return Err(expected.into());
@@ -503,6 +504,74 @@ fn candidate(
     })
 }
 
+impl Record {
+    fn next_revision(&self) -> u128 {
+        let mut h = Hash128::new();
+        if self.operation == ShellEdgeEdit::Split {
+            h.str("split");
+        }
+        h.u128(self.revision);
+        h.word(self.element as u64);
+        h.word(self.edge as u64);
+        h.finish()
+    }
+}
+
+struct PreparedPatch {
+    neighbor: usize,
+    replacements: [[u32; 3]; 2],
+    split: Option<(Point2, Point3, [[u32; 3]; 2])>,
+}
+
+impl PreparedPatch {
+    fn new(
+        operation: ShellEdgeEdit,
+        points: &[Point2],
+        tris: &[[u32; 3]],
+        inc: &Incidence,
+        geometry: EditGeometry,
+        element: usize,
+        edge: usize,
+    ) -> Result<Self, String> {
+        match operation {
+            ShellEdgeEdit::Swap => {
+                let op = candidate(points, tris, inc, geometry.size, geometry.minimum, element, edge)?;
+                Ok(Self {
+                    neighbor: op.info.neighbor - 1,
+                    replacements: op.cells,
+                    split: None,
+                })
+            }
+            ShellEdgeEdit::Split => {
+                let op = bisection(points, tris, inc, geometry, element, edge)?;
+                let [a, b, c, d] = op.cells;
+                Ok(Self {
+                    neighbor: op.info.neighbor - 1,
+                    replacements: [a, b],
+                    split: Some((op.midpoint, op.info.world_midpoint, [c, d])),
+                })
+            }
+        }
+    }
+
+    fn commit(&self, cell: usize, points: &mut Vec<Point2>, tris: &mut Vec<[u32; 3]>, inc: &mut Incidence) {
+        inc.replace(tris, cell, self.replacements[0]);
+        inc.replace(tris, self.neighbor, self.replacements[1]);
+        if let Some((mid, world, extra)) = self.split {
+            if let Some(known) = inc.world_nodes.get_mut() {
+                known.insert(point_key(world));
+            }
+            points.push(mid);
+            for tri in extra {
+                for v in tri {
+                    inc.star_mut(v).push(tris.len());
+                }
+                tris.push(tri);
+            }
+        }
+    }
+}
+
 pub(crate) fn replay(
     seed: Hash128,
     mesh: &mut Triangulation,
@@ -535,53 +604,20 @@ pub(crate) fn replay(
                 loops.iter().map(Vec::as_slice),
             )
         });
-        match record.operation {
-            Operation::Swap => {
-                let op = candidate(
-                    &mesh.points,
-                    &mesh.triangles,
-                    inc,
-                    geometry.size,
-                    geometry.minimum,
-                    record.element,
-                    record.edge,
-                )?;
-                inc.replace(&mut mesh.triangles, record.element - 1, op.cells[0]);
-                inc.replace(&mut mesh.triangles, op.info.neighbor - 1, op.cells[1]);
-            }
-            Operation::Split => {
-                let op = bisection(
-                    &mesh.points,
-                    &mesh.triangles,
-                    inc,
-                    geometry,
-                    record.element,
-                    record.edge,
-                )?;
-                if let Some(known) = inc.world_nodes.get_mut() {
-                    known.insert(point_key(op.info.world_midpoint));
-                }
-                mesh.points.push(op.midpoint);
-                inc.replace(&mut mesh.triangles, record.element - 1, op.cells[0]);
-                inc.replace(&mut mesh.triangles, op.info.neighbor - 1, op.cells[1]);
-                for tri in &op.cells[2..] {
-                    for &v in tri {
-                        inc.star_mut(v).push(mesh.triangles.len());
-                    }
-                    mesh.triangles.push(*tri);
-                }
-            }
-        }
-        let mut h = Hash128::new();
-        if record.operation == Operation::Split {
-            h.str("split");
-        }
-        h.u128(record.revision);
-        h.word(record.element as u64);
-        h.word(record.edge as u64);
-        revision = Some(h.finish());
+        let patch = PreparedPatch::new(
+            record.operation,
+            &mesh.points,
+            &mesh.triangles,
+            inc,
+            geometry,
+            record.element,
+            record.edge,
+        )?;
+        patch.commit(record.element - 1, &mut mesh.points, &mut mesh.triangles, inc);
+        revision = Some(record.next_revision());
     }
     Ok(preview.then(|| EdgeSwapState {
+        reference: None,
         seed,
         revision: revision.map(OnceLock::from).unwrap_or_default(),
         source: 0,
@@ -641,6 +677,104 @@ impl Preview {
     }
 }
 
+/// Apply a guarded interior mesh edit to a standalone planar preview. The CAD
+/// dependencies are revalidated before publishing, and the supplied recipe must
+/// match the displayed source. The caller owns any on-disk recipe write.
+pub fn apply_edge_edit(
+    preview: &mut Preview,
+    source: &str,
+    operation: ShellEdgeEdit,
+    element: usize,
+    edge: usize,
+) -> Result<String, String> {
+    let (state, inc) = preview.edit_state()?;
+    let reference = state
+        .reference
+        .as_ref()
+        .ok_or("missing planar CAD measurements")?;
+    let edited = append_edit(source, preview, element, edge, operation)?;
+    let record = Record {
+        revision: *state.revision.get().expect("authored revision"),
+        operation,
+        element,
+        edge,
+    };
+    let patch = PreparedPatch::new(
+        operation,
+        &state.points,
+        &preview.mesh.triangles,
+        inc,
+        state.geometry,
+        element,
+        edge,
+    )?;
+    let cell = element - 1;
+    let current = &preview.mesh.triangles;
+    // Stage only the two replacements and optional appended triangles. Scan in
+    // cold element order, including the appended cells last, for bitwise area
+    // accumulation and first-element quality ties.
+    let replaced = current.iter().enumerate().map(|(i, &tri)| {
+        if i == cell {
+            patch.replacements[0]
+        } else if i == patch.neighbor {
+            patch.replacements[1]
+        } else {
+            tri
+        }
+    });
+    let additions = patch
+        .split
+        .as_ref()
+        .map(|(_, _, extra)| extra.as_slice())
+        .unwrap_or_default();
+    let elements = current.len() + additions.len();
+    let nodes = state.points.len() + usize::from(patch.split.is_some());
+    let mut qualities = Vec::with_capacity(elements);
+    let metrics = shell::FlatMetrics::scan(
+        replaced.chain(additions.iter().copied()),
+        |i| {
+            if i as usize == state.points.len() {
+                patch.split.as_ref().expect("new midpoint").0
+            } else {
+                state.points[i as usize]
+            }
+        },
+        Some(&mut qualities),
+    )?;
+    let issue = metrics.accept_edit(reference, state.geometry.size, state.geometry.minimum)?;
+    let report = reference.report(
+        &preview.sheet,
+        preview.mesh.material[2],
+        preview.mesh.loops,
+        nodes,
+        elements,
+        &metrics,
+    );
+    let next = record.next_revision();
+    forge_lang::deps::merge(&preview.dependencies);
+    if !preview.dependencies.current() {
+        return Err("stale CAD dependencies for edge edit; rebuild the preview".into());
+    }
+    let state = preview
+        .edge_swap_state
+        .as_mut()
+        .expect("validated planar preview");
+    let inc = state.incidence.get_mut().expect("validated incidence");
+    patch.commit(cell, &mut state.points, &mut preview.mesh.triangles, inc);
+    if let Some((_, world, _)) = patch.split {
+        preview.mesh.points.push(world);
+    }
+    state.revision = OnceLock::from(next);
+    state.source = hash128(edited.as_bytes());
+    preview.qualities = qualities;
+    preview.minimum_quality = metrics.min_quality;
+    preview.worst_element = metrics.worst_element;
+    preview.quality_issue = issue;
+    preview.report = report;
+    preview.patches[0].elements.end = elements;
+    Ok(edited)
+}
+
 /// Author a guarded edit against this exact displayed source. Undo restores the previous source.
 pub fn append_edge_swap(
     source: &str,
@@ -649,7 +783,7 @@ pub fn append_edge_swap(
     edge: usize,
 ) -> Result<String, String> {
     preview.edge_swap(element_id, edge)?;
-    append_edit(source, preview, element_id, edge, Operation::Swap)
+    append_edit(source, preview, element_id, edge, ShellEdgeEdit::Swap)
 }
 
 pub fn append_edge_split(
@@ -659,7 +793,7 @@ pub fn append_edge_split(
     edge: usize,
 ) -> Result<String, String> {
     preview.edge_split(element_id, edge)?;
-    append_edit(source, preview, element_id, edge, Operation::Split)
+    append_edit(source, preview, element_id, edge, ShellEdgeEdit::Split)
 }
 
 fn append_edit(
@@ -667,7 +801,7 @@ fn append_edit(
     preview: &Preview,
     element_id: usize,
     edge: usize,
-    op: Operation,
+    op: ShellEdgeEdit,
 ) -> Result<String, String> {
     let state = preview.edge_swap_state.as_ref().expect("accepted planar edit");
     if state.source != hash128(source.as_bytes()) {
@@ -675,7 +809,7 @@ fn append_edit(
     }
     let prog = syntax::parse(source).map_err(|e| format!("study syntax: {e:?}"))?;
     let parsed = fields(&prog)?;
-    let mixed = op == Operation::Split || parsed.contains_key("edge_edits");
+    let mixed = op == ShellEdgeEdit::Split || parsed.contains_key("edge_edits");
     let key = if mixed { "edge_edits" } else { "edge_swaps" };
     let revision = state.revision.get_or_init(|| {
         mesh_revision(
@@ -965,10 +1099,10 @@ mod tests {
         let mut revision = mesh_revision(seed, &base.points, &base.triangles, std::iter::empty());
         let mut records = Vec::new();
         for (operation, element, edge) in [
-            (Operation::Split, 1, 1),
-            (Operation::Swap, N / 2, 1),
+            (ShellEdgeEdit::Split, 1, 1),
+            (ShellEdgeEdit::Swap, N / 2, 1),
             // This split queries a new node and a cell appended by the first split.
-            (Operation::Split, N + 1, 1),
+            (ShellEdgeEdit::Split, N + 1, 1),
         ] {
             records.push(Record {
                 revision,
@@ -1014,7 +1148,7 @@ mod tests {
         for i in 0..5000 {
             let edge = if i == 0 { 1 } else { 3 };
             records.push(Record {
-                operation: Operation::Swap,
+                operation: ShellEdgeEdit::Swap,
                 revision,
                 element: 1,
                 edge,

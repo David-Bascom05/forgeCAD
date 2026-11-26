@@ -619,28 +619,27 @@ fn edit_edge(
     path: &Path,
     element: &str,
     edge: &str,
-    append: fn(&str, &forge_fea_lang::Preview, usize, usize) -> Result<String, String>,
+    operation: forge_fea_lang::ShellEdgeEdit,
 ) -> Result<String, String> {
     let element = element.parse().map_err(|_| "expected a one-based S3 element number")?;
     let edge = edge.parse().map_err(|_| "expected local edge 1, 2 or 3")?;
     let source = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let original = forge_fea_lang::preview(path, &source)?;
-    let edited = append(&source, &original, element, edge)?;
-    let revised = forge_fea_lang::preview(path, &edited)?;
-    if let Some(issue) = revised.quality_issue {
-        eprintln!("FEA draft: {issue}. The solver deck requires all elements to pass.");
-    }
+    let mut preview = forge_fea_lang::preview(path, &source)?;
+    let edited = forge_fea_lang::apply_edge_edit(&mut preview, &source, operation, element, edge)?;
     let head = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    if head != source || !forge_lang::deps::Deps::current_many([&original.dependencies, &revised.dependencies]) {
+    if head != source || !preview.dependencies.current() {
         return Err("shell inputs changed while validating the edge edit; retry on the revised model".into());
+    }
+    if let Some(issue) = preview.quality_issue {
+        eprintln!("FEA draft: {issue}. The solver deck requires all elements to pass.");
     }
     Ok(edited)
 }
 
 pub fn command(args: &[String]) -> ExitCode {
     let result = match args {
-        [p, flag, element, edge] if flag == "--swap-edge" => edit_edge(Path::new(p), element, edge, forge_fea_lang::append_edge_swap),
-        [p, flag, element, edge] if flag == "--split-edge" => edit_edge(Path::new(p), element, edge, forge_fea_lang::append_edge_split),
+        [p, flag, element, edge] if flag == "--swap-edge" => edit_edge(Path::new(p), element, edge, forge_fea_lang::ShellEdgeEdit::Swap),
+        [p, flag, element, edge] if flag == "--split-edge" => edit_edge(Path::new(p), element, edge, forge_fea_lang::ShellEdgeEdit::Split),
         [p, flag, list] if flag == "--materials" => materials::run(Path::new(p), list, false),
         [p, flag, list, timing] if flag == "--materials" && timing == "--timings" => materials::run(Path::new(p), list, true),
         [p, flag, list] if flag == "--load-scales" => load_scales(Path::new(p), list, false),

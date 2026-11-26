@@ -3,7 +3,9 @@ pub mod assembly;
 pub mod ccx;
 mod edge_swap;
 mod edit;
-pub use edge_swap::{EdgeSplit, EdgeSwap, EdgeSwapState, append_edge_split, append_edge_swap};
+pub use edge_swap::{
+    EdgeSplit, EdgeSwap, EdgeSwapState, ShellEdgeEdit, append_edge_split, append_edge_swap, apply_edge_edit,
+};
 pub mod imported_plate;
 pub mod shell;
 mod signature;

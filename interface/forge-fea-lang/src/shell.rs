@@ -919,41 +919,12 @@ fn prepare(
         });
         data.qualities.reserve_exact(mesh.triangles.len());
     }
-    let mut area = 0.;
-    let mut min_quality = f64::INFINITY;
-    let mut worst_element = 0;
-    let mut max_edge = 0_f64;
-    for (i, tri) in mesh.triangles.iter().enumerate() {
-        let [a, b, c] = tri.map(|i| mesh.points[i as usize]);
-        let twice_area = (b - a).cross(c - a);
-        let lengths = [a.distance(b), b.distance(c), c.distance(a)];
-        let quality = quality([a, b, c]);
-        if !quality.is_finite() || quality <= 0. {
-            return Err("invalid shell triangle".into());
-        }
-        if let Some(data) = preview.as_mut() {
-            data.qualities.push(quality);
-        }
-        area += twice_area / 2.;
-        if quality < min_quality {
-            min_quality = quality;
-            worst_element = i + 1;
-        }
-        max_edge = lengths.into_iter().fold(max_edge, f64::max);
-    }
-    let error = ((area - cad_area) / cad_area).abs();
-    check_acceptance(
-        !mesh.triangles.is_empty() && error <= area_limit && max_edge <= size * (1. + 1e-10),
-        min_quality,
-        quality_limit,
-        worst_element,
-        preview.as_deref_mut(),
-        || {
-            format!(
-                "shell mesh failed acceptance: area error {error:.8}, minimum quality {min_quality:.8} at element {worst_element}, maximum edge {max_edge:.8} mm"
-            )
-        },
+    let metrics = FlatMetrics::scan(
+        mesh.triangles.iter().copied(),
+        |i| mesh.points[i as usize],
+        preview.as_mut().map(|data| &mut data.qualities),
     )?;
+    metrics.accept(cad_area, area_limit, size, quality_limit, preview.as_deref_mut())?;
     let mut case_report = String::new();
     let nodes = mesh.points.len();
     let elements = mesh.triangles.len();
@@ -965,7 +936,10 @@ fn prepare(
             .iter()
             .map(|p| frame.point_to_world(Point3::new(p.x, p.y, -thickness / 2.)))
             .collect::<Vec<_>>();
-        if let Some(state) = preview.and_then(|data| data.edge_swap_state.as_mut()) {
+        if let Some(state) = preview
+            .as_deref_mut()
+            .and_then(|data| data.edge_swap_state.as_mut())
+        {
             state.points = mesh.points;
         }
         let sets = loops
@@ -1012,18 +986,151 @@ fn prepare(
             });
         }
     }
-    let report = format!(
-        "sheet {sheet}\ngauge {thickness} mm\nholes {}\nnodes {}\nS3 triangles {}\nCAD skin area {cad_area:.6} mm2\nmesh area {area:.6} mm2\nmaximum edge {max_edge:.6} mm\nmaximum arc chord deviation {max_sag:.8} mm\nminimum triangle quality {min_quality:.6} at element {worst_element}\n{case_report}",
-        loop_count - 1,
-        nodes,
-        elements
-    );
+    let reference = FlatReference {
+        cad_area,
+        area_limit,
+        max_sag,
+        case_report,
+    };
+    let report = reference.report(&sheet, thickness, loop_count, nodes, elements, &metrics);
+    if let Some(state) = preview.and_then(|data| data.edge_swap_state.as_mut()) {
+        state.reference = Some(reference);
+    }
     Ok(ShellSummary {
         nodes,
         elements,
         mesh: prepared_mesh,
         report,
     })
+}
+
+#[derive(Debug)]
+pub(crate) struct FlatReference {
+    pub cad_area: f64,
+    pub area_limit: f64,
+    max_sag: f64,
+    case_report: String,
+}
+
+impl FlatReference {
+    pub(crate) fn report(
+        &self,
+        sheet: &str,
+        thickness: f64,
+        loop_count: usize,
+        nodes: usize,
+        elements: usize,
+        metrics: &FlatMetrics,
+    ) -> String {
+        let Self {
+            cad_area,
+            max_sag,
+            case_report,
+            ..
+        } = self;
+        let FlatMetrics {
+            area,
+            min_quality,
+            worst_element,
+            max_edge,
+        } = metrics;
+        format!(
+            "sheet {sheet}\ngauge {thickness} mm\nholes {}\nnodes {}\nS3 triangles {}\nCAD skin area {cad_area:.6} mm2\nmesh area {area:.6} mm2\nmaximum edge {max_edge:.6} mm\nmaximum arc chord deviation {max_sag:.8} mm\nminimum triangle quality {min_quality:.6} at element {worst_element}\n{case_report}",
+            loop_count - 1,
+            nodes,
+            elements
+        )
+    }
+}
+
+pub(crate) struct FlatMetrics {
+    area: f64,
+    pub min_quality: f64,
+    pub worst_element: usize,
+    max_edge: f64,
+}
+
+impl FlatMetrics {
+    pub(crate) fn scan(
+        triangles: impl Iterator<Item = [u32; 3]>,
+        point: impl Fn(u32) -> Point2,
+        mut qualities: Option<&mut Vec<f64>>,
+    ) -> Result<Self, String> {
+        let mut area = 0.;
+        let mut min_quality = f64::INFINITY;
+        let mut worst_element = 0;
+        let mut max_edge = 0_f64;
+        for (i, tri) in triangles.enumerate() {
+            let [a, b, c] = tri.map(&point);
+            let twice_area = (b - a).cross(c - a);
+            let lengths = [a.distance(b), b.distance(c), c.distance(a)];
+            let quality = quality([a, b, c]);
+            if !quality.is_finite() || quality <= 0. {
+                return Err("invalid shell triangle".into());
+            }
+            if let Some(data) = qualities.as_mut() {
+                data.push(quality);
+            }
+            area += twice_area / 2.;
+            if quality < min_quality {
+                min_quality = quality;
+                worst_element = i + 1;
+            }
+            max_edge = lengths.into_iter().fold(max_edge, f64::max);
+        }
+        Ok(Self {
+            area,
+            min_quality,
+            worst_element,
+            max_edge,
+        })
+    }
+
+    fn accept(
+        &self,
+        cad_area: f64,
+        area_limit: f64,
+        size: f64,
+        quality_limit: f64,
+        preview: Option<&mut InspectionData>,
+    ) -> Result<(), String> {
+        let Self {
+            area,
+            min_quality,
+            worst_element,
+            max_edge,
+        } = *self;
+        let error = ((area - cad_area) / cad_area).abs();
+        check_acceptance(
+            worst_element != 0 && error <= area_limit && max_edge <= size * (1. + 1e-10),
+            min_quality,
+            quality_limit,
+            worst_element,
+            preview,
+            || {
+                format!(
+                    "shell mesh failed acceptance: area error {error:.8}, minimum quality {min_quality:.8} at element {worst_element}, maximum edge {max_edge:.8} mm"
+                )
+            },
+        )
+    }
+
+    pub(crate) fn accept_edit(
+        &self,
+        reference: &FlatReference,
+        size: f64,
+        minimum: f64,
+    ) -> Result<Option<String>, String> {
+        let mut draft = InspectionData::default();
+        self.accept(
+            reference.cad_area,
+            reference.area_limit,
+            size,
+            minimum,
+            Some(&mut draft),
+        )?;
+        Ok(draft.quality_issue)
+    }
 }
 
 // The last group independently resolves all contours owned by the sizing cut.
