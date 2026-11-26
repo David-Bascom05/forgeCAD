@@ -17,13 +17,15 @@ use std::sync::{Arc, Mutex};
 /// Files read, by path: the bytes read and what they came to. A file is known by its bytes alone,
 /// never by its size and time: a file replaced with its time put back (`cp -p`, `rsync -t`, a
 /// checkout) is read anew.
-type Cache<T> = Mutex<Option<HashMap<PathBuf, (Arc<[u8]>, Arc<T>)>>>;
+type Cache<T> = Mutex<Option<HashMap<PathBuf, (&'static str, Arc<[u8]>, Arc<T>)>>>;
 
 static FONTS: Cache<forge_font::Font> = Mutex::new(None);
 static SOLIDS: Cache<Body> = Mutex::new(None);
 
 const FONT_KINDS: &[&str] = &["ttf", "otf"];
-const SOLID_KINDS: &[&str] = &["step", "stp", "brep", "igs", "iges", "x_t", "x_b", "xmt_txt", "xmt_bin"];
+const SOLID_KINDS: &[&str] = &[
+    "step", "stp", "brep", "igs", "iges", "x_t", "x_b", "xmt_txt", "xmt_bin",
+];
 /// The most a file may be: larger ones are refused unread.
 const LIMIT: u64 = 64 << 20;
 
@@ -47,43 +49,26 @@ fn find(dir: Option<&Path>, root: Option<&Path>, file: &str, kinds: &[&str], spa
         return Err(err(FileProblem::WrongKind));
     }
     let dir = dir.ok_or_else(|| err(FileProblem::Missing))?;
-    let found = find_in(dir, root, file, span);
-    // read only once the fence, kind and size let it through; else only whether it is there
-    match &found {
-        Ok(p) => crate::deps::file(p),
-        Err(_) => crate::deps::looked(&dir.join(file)),
-    }
-    found
+    let found = locate(dir, root, file);
+    crate::deps::media_lookup(dir, root, file, found.as_deref());
+    found.map_err(err)
 }
 
-fn find_in(dir: &Path, root: Option<&Path>, file: &str, span: Span) -> R<PathBuf> {
-    let err = |problem| -> Error {
-        FeatError::File {
-            span,
-            file: file.into(),
-            problem,
-        }
-        .into()
-    };
+/// Repeat precisely the original authoring directory and fence checks on a
+/// watched failure. No device, directory or file outside the root is opened.
+pub(crate) fn locate(dir: &Path, root: Option<&Path>, file: &str) -> Result<PathBuf, FileProblem> {
     if crate::outside(Some(dir), root, file) {
-        return Err(err(FileProblem::Outside));
+        return Err(FileProblem::Outside);
     }
-    // Keep the admitted name as well as the bytes read from its resolved file.
-    // Retargeting a link can otherwise leave a retained part bound to its old body.
-    let p = crate::deps::canonicalize(&dir.join(file)).map_err(|_| err(FileProblem::Missing))?;
+    let p = forge_dirs::fs::canonicalize(dir.join(file)).map_err(|_| FileProblem::Missing)?;
     if root.is_some_and(|r| !p.starts_with(r)) {
-        return Err(err(FileProblem::Outside));
+        return Err(FileProblem::Outside);
     }
-    let meta = forge_dirs::fs::metadata(&p).map_err(|_| err(FileProblem::Missing))?;
-    // a device, a fifo, a socket, a folder: no file of its kind, never opened
-    if !meta.is_file() {
-        return Err(err(FileProblem::WrongKind));
-    }
-    if meta.len() > LIMIT {
-        return Err(err(FileProblem::Unreadable(format!(
-            "larger than {} MB",
-            LIMIT >> 20
-        ))));
+    if !forge_dirs::fs::metadata(&p)
+        .map_err(|_| FileProblem::Missing)?
+        .is_file()
+    {
+        return Err(FileProblem::WrongKind);
     }
     Ok(p)
 }
@@ -91,16 +76,24 @@ fn find_in(dir: &Path, root: Option<&Path>, file: &str, span: Span) -> R<PathBuf
 fn cached<T>(
     cache: &Cache<T>,
     path: PathBuf,
+    format: &'static str,
     parse: impl FnOnce(&[u8]) -> Result<T, FileProblem>,
 ) -> Result<Arc<T>, FileProblem> {
     // a refusal says nothing of what the file holds
-    let data = crate::deps::read_plain(&path, LIMIT).map_err(|r| match r {
-        crate::deps::Refused::NotPlain => FileProblem::WrongKind,
-        crate::deps::Refused::TooBig(_) => FileProblem::Unreadable(format!("larger than {} MB", LIMIT >> 20)),
-        crate::deps::Refused::Io(_) => FileProblem::Unreadable("could not be read".into()),
+    let data = crate::deps::read_plain(&path, LIMIT).map_err(|r| {
+        crate::deps::media_read_failure(&path, &r);
+        match r {
+            crate::deps::Refused::NotPlain => FileProblem::WrongKind,
+            crate::deps::Refused::TooBig(_) => {
+                FileProblem::Unreadable(format!("larger than {} MB", LIMIT >> 20))
+            }
+            crate::deps::Refused::Io(_) => FileProblem::Unreadable("could not be read".into()),
+        }
     })?;
+    crate::deps::media(&path, &data);
     if let Ok(c) = cache.lock()
-        && let Some((b, v)) = c.as_ref().and_then(|m| m.get(&path))
+        && let Some((kind, b, v)) = c.as_ref().and_then(|m| m.get(&path))
+        && *kind == format
         && **b == data[..]
     {
         return Ok(v.clone());
@@ -108,7 +101,7 @@ fn cached<T>(
     let v = Arc::new(parse(&data)?);
     if let Ok(mut c) = cache.lock() {
         c.get_or_insert_with(HashMap::new)
-            .insert(path, (data.into(), v.clone()));
+            .insert(path, (format, data.into(), v.clone()));
     }
     Ok(v)
 }
@@ -180,7 +173,7 @@ fn ext_of(file: &str) -> String {
 
 pub fn font(dir: Option<&Path>, root: Option<&Path>, file: &str, span: Span) -> R<Arc<forge_font::Font>> {
     let p = find(dir, root, file, FONT_KINDS, span)?;
-    cached(&FONTS, p, |data| {
+    cached(&FONTS, p, "font", |data| {
         // its kind by what it holds (a font's tag and table directory), else never parsed
         if !is_font(data, data.len() as u64) {
             return Err(FileProblem::WrongKind);
@@ -251,22 +244,20 @@ pub fn font_for(
 pub fn solid(dir: Option<&Path>, root: Option<&Path>, file: &str, span: Span) -> R<Arc<Body>> {
     let p = find(dir, root, file, SOLID_KINDS, span)?;
     let ext = ext_of(file);
-    cached(&SOLIDS, p, |data| {
+    let kind = match ext.as_str() {
+        "step" | "stp" => "STEP",
+        "igs" | "iges" => "IGES",
+        "brep" => "BREP",
+        _ => "Parasolid",
+    };
+    cached(&SOLIDS, p, kind, |data| {
         // its kind by what it holds (the format's header), else never parsed
         if !is_model(&ext, data) {
             return Err(FileProblem::WrongKind);
         }
         // the reader's words would quote the file: only how far it got
         let imp = forge_step::import(data, &forge_step::Limits::default())
-            .map_err(|_| {
-                let kind = match ext.as_str() {
-                    "step" | "stp" => "STEP",
-                    "igs" | "iges" => "IGES",
-                    "brep" => "BREP",
-                    _ => "Parasolid",
-                };
-                FileProblem::Unreadable(format!("couldn't be read as a {kind} model"))
-            })?;
+            .map_err(|_| FileProblem::Unreadable(format!("couldn't be read as a {kind} model")))?;
         if imp.solids.is_empty() {
             return Err(FileProblem::Unreadable("no solid this reads".into()));
         }
@@ -522,4 +513,286 @@ pub fn entity(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
         });
     }
     Ok(Value::Edges(std::rc::Rc::new(edges)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::deps::{self, Seen};
+    use std::fs;
+
+    fn dir(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("forge-media-{name}-{}", std::process::id()));
+        fs::create_dir_all(&path).unwrap();
+        path.canonicalize().unwrap()
+    }
+
+    #[test]
+    fn warm_and_cold_media_observe_the_same_bytes_as_the_parser() {
+        let root = dir("content");
+        let path = root.join("test.step");
+        let cache = Mutex::new(None);
+        for warm in [false, true] {
+            fs::write(&path, b"first").unwrap();
+            let watch = deps::watch();
+            let found = find(
+                Some(&root),
+                Some(&root),
+                "test.step",
+                SOLID_KINDS,
+                Span::default(),
+            )
+            .unwrap();
+            // A save between canonical lookup and the bounded read.
+            fs::write(&path, b"second").unwrap();
+            let got = cached(&cache, found, "STEP", |data| {
+                assert!(!warm, "cache hit must reuse the parsed bytes");
+                Ok(data.to_vec())
+            })
+            .unwrap();
+            assert_eq!(**got, *b"second");
+            let seen = watch.done();
+            assert_eq!(seen.0[&path], Seen::Bytes(forge_math::hash::hash128(b"second")));
+            assert!(seen.current());
+            fs::write(&path, b"first").unwrap();
+            assert!(
+                !seen.current(),
+                "restoring the earlier bytes must invalidate a newer parse"
+            );
+        }
+        let watch = deps::watch();
+        assert!(cached(&cache, path.clone(), "STEP", |_| Err(FileProblem::WrongKind)).is_err());
+        let failed = watch.done();
+        assert!(failed.current());
+        fs::write(&path, b"repair").unwrap();
+        assert!(
+            !failed.current(),
+            "parse refusals are also about the actual bytes"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_oversized_media_refusal_tracks_length_without_opening_the_payload() {
+        let root = dir("size");
+        let path = root.join("large.step");
+        fs::File::create(&path).unwrap().set_len(LIMIT + 1).unwrap();
+        let watch = deps::watch();
+        assert!(solid(Some(&root), Some(&root), "large.step", Span::default()).is_err());
+        let seen = watch.done();
+        assert!(matches!(seen.0.get(&path),Some(Seen::Big(n,_)) if *n==LIMIT+1));
+        assert!(seen.current());
+        fs::write(&path, b"replacement").unwrap();
+        assert!(!seen.current());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn disk_record(observed: &deps::Deps) -> deps::Deps {
+        let mut bytes = crate::store::Out::default();
+        observed.write(&mut bytes);
+        let recovered = deps::Deps::read(&mut crate::store::In(&bytes.0)).unwrap();
+        assert_eq!(observed, &recovered);
+        recovered
+    }
+
+    fn slab_step(gauge: u32) -> String {
+        let body = crate::run(
+            &format!(
+                "sketch p(on: xy) {{\n r = rect(corner: (0,0),size: (20,10))\n}}\nblank=extrude(p,{gauge})\n"
+            ),
+            Default::default(),
+            Default::default(),
+        )
+        .0
+        .body
+        .unwrap();
+        forge_step::export(&body, &Default::default()).unwrap().text
+    }
+
+    #[test]
+    fn two_imports_of_one_file_cannot_publish_different_solids_in_one_revision() {
+        let root = dir("both-solids");
+        let file = root.join("part.step");
+        let watch = deps::watch();
+        for gauge in [2, 5] {
+            let inner = deps::watch();
+            fs::write(&file, slab_step(gauge)).unwrap();
+            let body = solid(Some(&root), Some(&root), "part.step", Span::default()).unwrap();
+            let mass = forge_topo::mass::mass(&body).unwrap();
+            assert!((mass.volume - 200. * f64::from(gauge)).abs() < 1e-6);
+            assert!(inner.done().current());
+        }
+        let mixed = disk_record(&watch.done());
+        assert!(!mixed.current());
+        assert!(!deps::Deps::current_many([&mixed]));
+        let remote = deps::watch();
+        deps::replay(&mixed);
+        assert!(!remote.done().current());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn source_and_decoded_media_retain_both_observations_in_either_order() {
+        let root = dir("source-and-media");
+        let p = root.join("cad.step");
+        let read_source = |explicit| {
+            let w = deps::watch();
+            if explicit {
+                deps::read_source(&p).unwrap();
+            } else {
+                deps::read(&p, Some(&fs::read(&p).unwrap()));
+            }
+            w.done()
+        };
+        let decoded = || {
+            let w = deps::watch();
+            cached(&Mutex::new(None), p.clone(), "STEP", |b| Ok(b.len())).unwrap();
+            w.done()
+        };
+        for explicit in [false, true] {
+            for change in [false, true] {
+                fs::write(&p, b"one").unwrap();
+                let a = read_source(explicit);
+                if change {
+                    fs::write(&p, b"two").unwrap();
+                }
+                let b = decoded();
+                for (first, second) in [(&a, &b), (&b, &a)] {
+                    for replay in [true, false] {
+                        let w = deps::watch();
+                        deps::merge(first);
+                        if replay {
+                            deps::replay(second)
+                        } else {
+                            deps::merge(second)
+                        }
+                        let got = disk_record(&w.done());
+                        assert_eq!(got.current(), !change);
+                        assert_eq!(deps::Deps::current_many([&got]), !change);
+                    }
+                }
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn identical_byte_alias_rebinding_cannot_be_erased_by_later_lookups() {
+        let root = dir("mixed-alias");
+        let alias = root.join("part.step");
+        let contents = slab_step(2);
+        let a = root.join("first.step");
+        let b = root.join("second.step");
+        fs::write(&a, &contents).unwrap();
+        fs::write(&b, &contents).unwrap();
+        std::os::unix::fs::symlink(&a, &alias).unwrap();
+        let observe = || {
+            let w = deps::watch();
+            assert!(solid(Some(&root), Some(&root), "part.step", Span::default()).is_ok());
+            w.done()
+        };
+        let outer = deps::watch();
+        let first = observe();
+        fs::remove_file(&alias).unwrap();
+        std::os::unix::fs::symlink(&b, &alias).unwrap();
+        let later = observe();
+        assert!(later.current());
+        assert!(!disk_record(&outer.done()).current());
+        let w = deps::watch();
+        deps::replay(&first);
+        deps::merge(&later);
+        let mixed = disk_record(&w.done());
+        assert!(!deps::Deps::current_many([&mixed]));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recovery_from_read_open_and_stream_failures_rechecks_admission() {
+        let root = dir("failed-read");
+        let p = root.join("file.step");
+        let w = deps::watch();
+        deps::media_read_failure(&p, &deps::Refused::NotPlain);
+        let failed = disk_record(&w.done());
+        assert!(failed.current());
+        fs::write(&p, b"now readable").unwrap();
+        assert!(!failed.current());
+        let w = deps::watch();
+        deps::media_read_failure(&p, &deps::Refused::Io("injected stream failure".into()));
+        assert!(!disk_record(&w.done()).current());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repair_of_outside_dangling_or_nonregular_media_invalidates_the_failure() {
+        let base = dir("repairs");
+        let root = base.join("inside");
+        fs::create_dir(&root).unwrap();
+        let valid = root.join("valid.step");
+        let outside = base.join("external.step");
+        let absent = root.join("later");
+        let alias = root.join("file.step");
+        let contents = slab_step(2);
+        fs::write(&valid, &contents).unwrap();
+        fs::write(&outside, &contents).unwrap();
+        let failed = || {
+            let w = deps::watch();
+            assert!(solid(Some(&root), Some(&root), "file.step", Span::default()).is_err());
+            let seen = disk_record(&w.done());
+            assert!(seen.current());
+            assert!(
+                !seen.0.contains_key(&outside),
+                "outside contents must never be recorded"
+            );
+            seen
+        };
+        std::os::unix::fs::symlink(&outside, &alias).unwrap();
+        let denied = failed();
+        fs::remove_file(&alias).unwrap();
+        std::os::unix::fs::symlink(&absent, &alias).unwrap();
+        assert!(!denied.current());
+        let missing = failed();
+        fs::create_dir(&absent).unwrap();
+        assert!(!missing.current(), "a directory produces a different diagnostic");
+        let directory = failed();
+        fs::remove_dir(&absent).unwrap();
+        fs::write(&absent, contents).unwrap();
+        assert!(!directory.current());
+        assert!(solid(Some(&root), Some(&root), "file.step", Span::default()).is_ok());
+        fs::remove_file(&alias).unwrap();
+        std::os::unix::fs::symlink(&outside, &alias).unwrap();
+        let denied = failed();
+        fs::remove_file(&alias).unwrap();
+        std::os::unix::fs::symlink(&valid, &alias).unwrap();
+        assert!(!denied.current());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn warmed_step_cannot_change_iges_alias_admission_or_hide_retargeting() {
+        let root = dir("formats");
+        let path = root.join("good.step");
+        let step = slab_step(2);
+        fs::write(&path, &step).unwrap();
+        let alias = root.join("other.iges");
+        std::os::unix::fs::symlink(&path, &alias).unwrap();
+        let load = |name| solid(Some(&root), Some(&root), name, Span::default());
+        assert!(load("other.iges").is_err());
+        assert!(load("good.step").is_ok());
+        let watch = deps::watch();
+        assert!(load("other.iges").is_err());
+        let refused = watch.done();
+        assert!(refused.current());
+        let other = root.join("identical.step");
+        fs::write(&other, step).unwrap();
+        fs::remove_file(&alias).unwrap();
+        std::os::unix::fs::symlink(other, &alias).unwrap();
+        assert!(
+            !refused.current(),
+            "the admitted name changed even though the bytes match"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
 }

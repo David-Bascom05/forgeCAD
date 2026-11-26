@@ -22,9 +22,15 @@ pub enum Seen {
     /// A plain file larger than any loader reads: its size and time.
     Big(u64, u64),
     /// A source explicitly opened by path, following links. The byte length bounds revalidation.
-    Source { len: u64, hash: u128 },
+    Source {
+        len: u64,
+        hash: u128,
+    },
     /// An explicitly named source did not resolve to a readable regular file.
     UnreadableSource,
+    /// An admitted media path could not be opened, or its bounded stream failed.
+    MediaOpenFailure,
+    MediaReadFailure,
 }
 
 /// The most of a file that is read to hash it: what the loaders read at most.
@@ -36,13 +42,47 @@ pub const LIMIT: u64 = crate::asm::LIMIT;
 enum Lookup {
     Canonical,
     Assembly(Option<PathBuf>),
+    Media {
+        directory: PathBuf,
+        fence: Option<PathBuf>,
+        file: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Resolution {
+    Missing,
+    Found(PathBuf),
+    Outside,
+    WrongKind,
+}
+
+impl Resolution {
+    fn path(p: Option<PathBuf>) -> Self {
+        p.map_or(Self::Missing, Self::Found)
+    }
+
+    fn media(result: Result<&Path, &crate::feat_error::FileProblem>) -> Self {
+        use crate::feat_error::FileProblem;
+        match result {
+            Ok(p) => Self::Found(p.to_owned()),
+            Err(FileProblem::Outside) => Self::Outside,
+            Err(FileProblem::WrongKind) => Self::WrongKind,
+            Err(_) => Self::Missing,
+        }
+    }
 }
 
 impl Lookup {
-    fn resolve(&self, path: &Path) -> Option<PathBuf> {
+    fn resolve(&self, path: &Path) -> Resolution {
         match self {
-            Self::Canonical => forge_dirs::fs::canonicalize(path).ok(),
-            Self::Assembly(fence) => crate::asm::locate_file(path, fence.as_deref()),
+            Self::Canonical => Resolution::path(forge_dirs::fs::canonicalize(path).ok()),
+            Self::Assembly(fence) => Resolution::path(crate::asm::locate_file(path, fence.as_deref())),
+            Self::Media {
+                directory,
+                fence,
+                file,
+            } => Resolution::media(crate::media::locate(directory, fence.as_deref(), file).as_deref()),
         }
     }
 }
@@ -52,8 +92,16 @@ impl Lookup {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Deps(
     pub BTreeMap<PathBuf, Seen>,
-    BTreeMap<(PathBuf, Lookup), Option<PathBuf>>,
+    BTreeMap<(PathBuf, Lookup), Resolution>,
+    MediaReads,
 );
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct MediaReads {
+    // A wrapper can read one solid twice in a build, including through another loader.
+    bytes: BTreeMap<PathBuf, u128>,
+    mixed: bool,
+}
 
 thread_local! {
     static WATCHING: RefCell<Vec<Deps>> = const { RefCell::new(Vec::new()) };
@@ -196,12 +244,8 @@ pub fn watching() -> bool {
 pub fn merge(d: &Deps) {
     WATCHING.with(|w| {
         if let Some(top) = w.borrow_mut().last_mut() {
-            for (p, h) in &d.0 {
-                top.0.insert(p.clone(), *h);
-            }
-            for (name, target) in &d.1 {
-                top.1.insert(name.clone(), target.clone());
-            }
+            top.merge_files(d, false);
+            top.merge_inputs(d);
         }
     });
 }
@@ -212,16 +256,8 @@ pub fn merge(d: &Deps) {
 pub(crate) fn replay(d: &Deps) {
     WATCHING.with(|w| {
         if let Some(top) = w.borrow_mut().last_mut() {
-            for (path, seen) in &d.0 {
-                if !top.0.contains_key(path) {
-                    top.0.insert(path.clone(), *seen);
-                }
-            }
-            for (name, target) in &d.1 {
-                if !top.1.contains_key(name) {
-                    top.1.insert(name.clone(), target.clone());
-                }
-            }
+            top.merge_files(d, true);
+            top.merge_inputs(d);
         }
     });
 }
@@ -244,11 +280,35 @@ pub fn read(path: &Path, bytes: Option<&[u8]>) {
     }
 }
 
+/// The bytes used to decode a solid or font. Keep each distinct asset's
+/// expectation even if another kind of read shares its path.
+pub(crate) fn media(path: &Path, data: &[u8]) {
+    WATCHING.with(|w| {
+        if let Some(top) = w.borrow_mut().last_mut() {
+            let hash = hash128(data);
+            // Other loaders' stamps must survive in either observation order.
+            top.0.entry(path.to_owned()).or_insert(Seen::Bytes(hash));
+            top.remember_media(path, hash);
+        }
+    });
+}
+
 /// A file a loader let through: its bytes now (hashed each time it is looked at, at most `LIMIT`
 /// of them, and only of a plain file).
 pub fn file(path: &Path) {
     if watching() {
         note(path, contents(path, LIMIT));
+    }
+}
+
+/// The bounded reader refused this length. Keep metadata only, so a smaller
+/// replacement is retried without opening an oversized file to validate it.
+pub(crate) fn oversized(path: &Path, len: u64) {
+    if watching() {
+        let stamp = forge_dirs::fs::symlink_metadata(path)
+            .ok()
+            .map_or(0, |m| modified_nanos(&m));
+        note(path, Seen::Big(len, stamp));
     }
 }
 
@@ -259,13 +319,36 @@ pub fn looked(path: &Path) {
     }
 }
 
-fn binding(name: &Path, lookup: Lookup, target: Option<&Path>) {
+fn binding(name: &Path, lookup: Lookup, target: Resolution) {
     WATCHING.with(|w| {
         if let Some(top) = w.borrow_mut().last_mut() {
-            top.1
-                .insert((name.to_owned(), lookup), target.map(Path::to_owned));
+            top.record_binding((name.to_owned(), lookup), target);
         }
     });
+}
+
+pub(crate) fn media_lookup(
+    directory: &Path,
+    fence: Option<&Path>,
+    file: &str,
+    target: Result<&Path, &crate::feat_error::FileProblem>,
+) {
+    if !watching() {
+        return;
+    }
+    let name = directory.join(file);
+    binding(
+        &name,
+        Lookup::Media {
+            directory: directory.into(),
+            fence: fence.map(Path::to_owned),
+            file: file.into(),
+        },
+        Resolution::media(target),
+    );
+    if target.is_err() {
+        looked(&name);
+    }
 }
 
 /// Canonicalize an explicitly chosen document path and retain its binding
@@ -273,7 +356,11 @@ fn binding(name: &Path, lookup: Lookup, target: Option<&Path>) {
 pub fn canonicalize(path: &Path) -> std::io::Result<PathBuf> {
     let result = forge_dirs::fs::canonicalize(path);
     if watching() {
-        binding(path, Lookup::Canonical, result.as_deref().ok());
+        binding(
+            path,
+            Lookup::Canonical,
+            Resolution::path(result.as_ref().ok().cloned()),
+        );
     }
     result
 }
@@ -281,7 +368,14 @@ pub fn canonicalize(path: &Path) -> std::io::Result<PathBuf> {
 /// Record a normal assembly lookup. Refused paths retain only their presence
 /// and their refusal by this locator; no outside file contents are read.
 pub(crate) fn assembly_lookup(name: &Path, fence: Option<&Path>, target: Option<&Path>) {
-    binding(name, Lookup::Assembly(fence.map(Path::to_owned)), target);
+    if !watching() {
+        return;
+    }
+    binding(
+        name,
+        Lookup::Assembly(fence.map(Path::to_owned)),
+        Resolution::path(target.map(Path::to_owned)),
+    );
     if let Some(path) = target {
         file(path);
     } else {
@@ -505,16 +599,29 @@ fn contents(path: &Path, limit: u64) -> Seen {
     if !meta.is_file() {
         return Seen::There;
     }
-    let nanos = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(forge_math::clock::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_nanos() as u64);
     match read_plain(path, limit) {
         Ok(data) => Seen::Bytes(hash128(&data)),
-        Err(Refused::TooBig(n)) => Seen::Big(n, nanos),
+        Err(Refused::TooBig(n)) => Seen::Big(n, modified_nanos(&meta)),
         Err(_) => Seen::There,
     }
+}
+
+pub(crate) fn media_read_failure(path: &Path, why: &Refused) {
+    if !watching() {
+        return;
+    }
+    match why {
+        Refused::TooBig(n) => oversized(path, *n),
+        Refused::NotPlain => note(path, Seen::MediaOpenFailure),
+        Refused::Io(_) => note(path, Seen::MediaReadFailure),
+    }
+}
+
+fn modified_nanos(meta: &forge_dirs::fs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(forge_math::clock::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos() as u64)
 }
 
 /// What a path holds now, looked at as it was when recorded.
@@ -523,11 +630,86 @@ fn now(path: &Path, was: Seen) -> Seen {
         Seen::Source { len, .. } => source_now(path, Some(len)).unwrap_or(Seen::UnreadableSource),
         Seen::UnreadableSource => source_now(path, None).unwrap_or(Seen::UnreadableSource),
         Seen::Absent | Seen::There => presence(path),
-        Seen::Bytes(_) | Seen::Big(..) => contents(path, LIMIT),
+        Seen::Bytes(_) => contents(path, LIMIT),
+        Seen::MediaOpenFailure => {
+            if matches!(open_plain(path, LIMIT), Err(Refused::NotPlain)) {
+                was
+            } else {
+                Seen::There
+            }
+        }
+        Seen::MediaReadFailure => {
+            use std::io::Read;
+            let failed = open_plain(path, LIMIT)
+                .is_ok_and(|f| std::io::copy(&mut f.take(LIMIT + 1), &mut std::io::sink()).is_err());
+            if failed { was } else { Seen::There }
+        }
+        Seen::Big(..) => match forge_dirs::fs::symlink_metadata(path) {
+            Ok(m) if m.is_file() && m.len() > LIMIT => Seen::Big(m.len(), modified_nanos(&m)),
+            _ => presence(path),
+        },
     }
 }
 
 impl Deps {
+    fn remember_media(&mut self, path: &Path, hash: u128) {
+        if let Some(&old) = self.2.bytes.get(path) {
+            self.2.mixed |= old != hash;
+        } else {
+            self.2.bytes.insert(path.to_owned(), hash);
+        }
+    }
+
+    fn record_binding(&mut self, key: (PathBuf, Lookup), target: Resolution) {
+        if let Some(old) = self.1.get(&key) {
+            self.2.mixed |= *old != target;
+        } else {
+            self.1.insert(key, target);
+        }
+    }
+
+    fn is_media_stamp(&self, path: &Path, stamp: Seen) -> bool {
+        matches!(stamp, Seen::Bytes(hash) if self.2.bytes.get(path) == Some(&hash))
+    }
+
+    fn merge_files(&mut self, other: &Self, replay: bool) {
+        for (path, &seen) in &other.0 {
+            // Media always has its own exact witness. Keep the other reader's
+            // proof in the ordinary row when the two kinds share a name.
+            let accept = match self.0.get(path) {
+                None => true,
+                Some(_) if other.is_media_stamp(path, seen) => false,
+                Some(&held) => !replay || self.is_media_stamp(path, held),
+            };
+            if accept {
+                self.0.insert(path.clone(), seen);
+            }
+        }
+    }
+
+    fn merge_inputs(&mut self, other: &Self) {
+        self.2.mixed |= other.2.mixed;
+        for (path, &hash) in &other.2.bytes {
+            self.remember_media(path, hash);
+        }
+        for (key, target) in &other.1 {
+            if let Some(held) = self.1.get(key) {
+                self.2.mixed |= held != target;
+            } else {
+                self.1.insert(key.clone(), target.clone());
+            }
+        }
+    }
+
+    // Normally .0 already contains the exact media bytes. An explicit source
+    // or presence lookup can replace that row with a different kind of stamp.
+    fn displaced_media(&self) -> impl Iterator<Item = (&PathBuf, Seen)> {
+        self.2.bytes.iter().filter_map(|(path, &hash)| {
+            let expected = Seen::Bytes(hash);
+            (self.0.get(path) != Some(&expected)).then_some((path, expected))
+        })
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty() && self.1.is_empty()
     }
@@ -544,10 +726,18 @@ impl Deps {
     pub fn current(&self) -> bool {
         // Recheck the original fence before reading any previously admitted
         // target, including when an intermediate directory is now a symlink.
-        self.1
-            .iter()
-            .all(|((name, lookup), was)| lookup.resolve(name) == *was)
+        !self.2.mixed
+            && self
+                .1
+                .iter()
+                .all(|((name, lookup), was)| lookup.resolve(name) == *was)
             && self.0.iter().all(|(p, h)| now(p, *h) == *h)
+            && self.displaced_media().all(|(p, h)| {
+                !matches!(
+                    self.0.get(p),
+                    Some(Seen::Bytes(_) | Seen::Big(..) | Seen::MediaOpenFailure | Seen::MediaReadFailure)
+                ) && now(p, h) == h
+            })
     }
 
     /// Check independent observations without letting a later read erase an
@@ -564,15 +754,25 @@ impl Deps {
         let mut bindings = BTreeMap::new();
         let mut files = BTreeMap::new();
         for observation in observations {
+            if observation.2.mixed {
+                return false;
+            }
             for (binding, target) in &observation.1 {
                 if bindings.insert(binding, target).is_some_and(|old| old != target) {
                     return false;
                 }
             }
-            for (path, &seen) in &observation.0 {
+            for (path, seen) in observation
+                .0
+                .iter()
+                .map(|(p, h)| (p, *h))
+                .chain(observation.displaced_media())
+            {
                 let read = match seen {
                     Seen::There | Seen::Absent => Read::Presence,
-                    Seen::Bytes(_) | Seen::Big(..) => Read::Contents,
+                    Seen::Bytes(_) | Seen::Big(..) | Seen::MediaOpenFailure | Seen::MediaReadFailure => {
+                        Read::Contents
+                    }
                     Seen::Source { .. } | Seen::UnreadableSource => Read::Source,
                 };
                 if files.insert((path, read), seen).is_some_and(|old| old != seen) {
@@ -598,6 +798,8 @@ impl Deps {
                     h.u128(*hash);
                 }
                 Seen::UnreadableSource => h.word(5),
+                Seen::MediaOpenFailure => h.word(6),
+                Seen::MediaReadFailure => h.word(7),
                 Seen::Absent => h.word(0),
                 Seen::There => h.word(1),
                 Seen::Bytes(b) => {
@@ -616,6 +818,17 @@ impl Deps {
             self.write_bindings(&mut bindings);
             h.bytes(&bindings.0);
         }
+        if self.2.mixed {
+            h.str("contradictory inputs");
+        }
+        for (p, expected) in self.displaced_media() {
+            let Seen::Bytes(hash) = expected else {
+                unreachable!()
+            };
+            h.str("decoded media");
+            h.str(&p.to_string_lossy());
+            h.u128(hash);
+        }
         h.finish()
     }
 
@@ -629,6 +842,8 @@ impl Deps {
             let (tag, a, b) = match h {
                 Seen::Source { hash, .. } => (4, *hash as u64, (*hash >> 64) as u64),
                 Seen::UnreadableSource => (5, 0, 0),
+                Seen::MediaOpenFailure => (6, 0, 0),
+                Seen::MediaReadFailure => (7, 0, 0),
                 Seen::Absent => (0, 0, 0),
                 Seen::There => (1, 0, 0),
                 Seen::Bytes(x) => (2, *x as u64, (*x >> 64) as u64),
@@ -642,19 +857,44 @@ impl Deps {
             }
         }
         self.write_bindings(o);
+        o.bool(self.2.mixed);
+        o.u64(self.2.bytes.len() as u64);
+        for (p, h) in &self.2.bytes {
+            o.str(&p.to_string_lossy());
+            o.u64(*h as u64);
+            o.u64((*h >> 64) as u64);
+        }
     }
 
-    const FORMAT: u64 = u64::from_le_bytes(*b"FGDEPS02");
+    const FORMAT: u64 = u64::from_le_bytes(*b"FGDEPS03");
 
     fn write_bindings(&self, o: &mut crate::store::Out) {
         o.u64(self.1.len() as u64);
         for ((name, lookup), target) in &self.1 {
             o.str(&name.to_string_lossy());
-            o.bool(matches!(lookup, Lookup::Assembly(_)));
-            if let Lookup::Assembly(fence) = lookup {
-                Self::write_path(o, fence.as_deref());
+            match lookup {
+                Lookup::Canonical => o.bool(false),
+                Lookup::Assembly(fence) => {
+                    o.bool(true);
+                    Self::write_path(o, fence.as_deref());
+                }
+                Lookup::Media {
+                    directory,
+                    fence,
+                    file,
+                } => {
+                    o.0.push(2);
+                    o.str(&directory.to_string_lossy());
+                    Self::write_path(o, fence.as_deref());
+                    o.str(file);
+                }
             }
-            Self::write_path(o, target.as_deref());
+            match target {
+                Resolution::Missing => o.bool(false),
+                Resolution::Found(p) => Self::write_path(o, Some(p)),
+                Resolution::Outside => o.0.push(2),
+                Resolution::WrongKind => o.0.push(3),
+            }
         }
     }
 
@@ -692,18 +932,42 @@ impl Deps {
                     hash: a as u128 | (b as u128) << 64,
                 },
                 5 => Seen::UnreadableSource,
+                6 => Seen::MediaOpenFailure,
+                7 => Seen::MediaReadFailure,
                 _ => return None,
             };
             d.0.insert(p, seen);
         }
         for _ in 0..i.count(10)? {
             let name = PathBuf::from(i.str()?);
-            let lookup = if i.bool()? {
-                Lookup::Assembly(Self::read_path(i)?)
-            } else {
-                Lookup::Canonical
+            let (&tag, rest) = i.0.split_first()?;
+            i.0 = rest;
+            let lookup = match tag {
+                0 => Lookup::Canonical,
+                1 => Lookup::Assembly(Self::read_path(i)?),
+                2 => Lookup::Media {
+                    directory: i.str()?.into(),
+                    fence: Self::read_path(i)?,
+                    file: i.str()?.into(),
+                },
+                _ => return None,
             };
-            d.1.insert((name, lookup), Self::read_path(i)?);
+            let (&tag, rest) = i.0.split_first()?;
+            i.0 = rest;
+            let target = match tag {
+                0 => Resolution::Missing,
+                1 => Resolution::Found(i.str()?.into()),
+                2 => Resolution::Outside,
+                3 => Resolution::WrongKind,
+                _ => return None,
+            };
+            d.1.insert((name, lookup), target);
+        }
+        d.2.mixed = i.bool()?;
+        for _ in 0..i.count(24)? {
+            let path = PathBuf::from(i.str()?);
+            let h = i.u64()? as u128 | ((i.u64()? as u128) << 64);
+            d.remember_media(&path, h);
         }
         Some(d)
     }
