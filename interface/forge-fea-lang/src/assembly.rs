@@ -222,7 +222,7 @@ impl Recipe {
             deps::merge(&cached.preview.dependencies);
             return Ok((Arc::clone(cached), true));
         }
-        let preview = shell::preview_bound(&self.path, fields(&self.program)?, Some(placed))
+        let preview = shell::preview_bound(&self.path, &self.source, fields(&self.program)?, Some(placed))
             .map_err(|e| format!("shell study {}: {e}", self.label))?;
         if canonical(&preview.part)? != source {
             return Err(format!(

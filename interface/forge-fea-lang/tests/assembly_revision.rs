@@ -256,3 +256,53 @@ fn portable_placement_cache_revalidates_a_child_alias() {
         p.update(&mut AssemblyCache::default()).unwrap().signature()
     );
 }
+
+#[test]
+fn edited_diagonal_reaches_both_instances_of_its_definition() {
+    let p = project("swap-shared");
+    let mut cache = AssemblyCache::default();
+    let base = p.update(&mut cache).unwrap();
+    let original = definition(&base, "front");
+    let study = fs::read_to_string(p.0.join("front_study.fg")).unwrap();
+    let (element, slot) = (24, 3);
+    let neighbor = original.edge_swap(element, slot).unwrap().neighbor;
+    let edited = forge_fea_lang::append_edge_swap(&study, original, element, slot).unwrap();
+    p.put("front_study.fg", &edited);
+    let changed = p.update(&mut cache).unwrap();
+    assert_eq!((changed.remeshed, changed.reused), (1, 1));
+    assert!(Arc::ptr_eq(
+        definition(&base, "back"),
+        definition(&changed, "back")
+    ));
+    let updated = definition(&changed, "front");
+    assert_eq!(original.mesh.points, updated.mesh.points);
+    assert_eq!(original.mesh.sets, updated.mesh.sets);
+    let changed_ids: Vec<_> = original
+        .mesh
+        .triangles
+        .iter()
+        .zip(&updated.mesh.triangles)
+        .enumerate()
+        .filter_map(|(i, (before, after))| (before != after).then_some(i + 1))
+        .collect();
+    let mut expected = [element, neighbor];
+    expected.sort_unstable();
+    assert_eq!(changed_ids, expected);
+    for name in ["kit.front_a", "kit.front_b"] {
+        let placed = changed.occurrences.iter().find(|occ| occ.name == name).unwrap();
+        assert!(Arc::ptr_eq(
+            &changed.definitions[placed.definition].preview,
+            updated
+        ));
+        assert_eq!(rim_tip(&base, name), rim_tip(&changed, name));
+    }
+    assert_eq!(
+        changed.signature(),
+        p.update(&mut AssemblyCache::default()).unwrap().signature()
+    );
+    p.put("front.fg", &PLATE.replace("width / 2", "39"));
+    let issue = p.update(&mut cache).unwrap_err();
+    assert!(issue.contains("stale edge swap"), "{issue}");
+    p.put("front.fg", PLATE);
+    assert_eq!(changed.signature(), p.update(&mut cache).unwrap().signature());
+}

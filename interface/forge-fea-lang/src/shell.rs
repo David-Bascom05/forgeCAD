@@ -123,7 +123,7 @@ struct Controls {
 }
 
 // Mean-ratio triangle quality, signed so a flipped triangle cannot pass an improvement test.
-fn quality([a, b, c]: [Point2; 3]) -> f64 {
+pub(crate) fn quality([a, b, c]: [Point2; 3]) -> f64 {
     let sum = (a - b).length_sq() + (b - c).length_sq() + (c - a).length_sq();
     2. * 3_f64.sqrt() * (b - a).cross(c - a) / sum
 }
@@ -380,10 +380,12 @@ pub struct Preview {
     pub hole_feature: Option<String>,
     pub report: String,
     pub dependencies: forge_lang::deps::Deps,
+    pub edge_swap_state: Option<crate::EdgeSwapState>,
 }
 
 #[derive(Default)]
 struct InspectionData {
+    edge_swap_state: Option<crate::EdgeSwapState>,
     part: PathBuf,
     sheet: String,
     size_mm: f64,
@@ -483,11 +485,12 @@ pub fn source_part(path: &Path, source: &str) -> Result<PathBuf, String> {
 /// Prepare the supplied (possibly unsaved) study, using the study path for relative CAD paths.
 pub fn preview(path: &Path, source: &str) -> Result<Preview, String> {
     let program = syntax::parse(source).map_err(|e| format!("study syntax: {e:?}"))?;
-    preview_bound(path, fields(&program)?, None)
+    preview_bound(path, source, fields(&program)?, None)
 }
 
 pub(crate) fn preview_bound(
     path: &Path,
+    source: &str,
     fields: Fields<'_>,
     expected: Option<&Body>,
 ) -> Result<Preview, String> {
@@ -503,7 +506,11 @@ pub(crate) fn preview_bound(
         .enumerate()
         .min_by(|(_, a), (_, b)| a.total_cmp(b))
         .ok_or("empty preview mesh")?;
+    if let Some(state) = &mut data.edge_swap_state {
+        state.source = forge_math::hash::hash128(source.as_bytes());
+    }
     Ok(Preview {
+        edge_swap_state: data.edge_swap_state,
         part: data.part,
         sheet: data.sheet,
         mesh: summary.mesh.ok_or("missing preview mesh")?,
@@ -594,6 +601,7 @@ fn prepare(
             return Err("cut features require distinct simple authored names up to 70 characters".into());
         }
     }
+    let swaps = crate::edge_swap::read(f.remove("edge_swaps"))?;
     let bends = match (f.remove("bend_feature"), f.remove("bend_features")) {
         (None, None) => vec![],
         (Some(name), None) => vec![string(name)?],
@@ -603,6 +611,9 @@ fn prepare(
             .collect::<Result<Vec<_>, _>>()?,
         _ => return Err("use bend_feature or a nonempty bend_features list".into()),
     };
+    if !bends.is_empty() && !swaps.is_empty() {
+        return Err("edge swaps require a planar shell; folded and curved patches are unsupported".into());
+    }
     if imported && !groups.is_empty() {
         return Err(
             "imported_plate supports the exterior and a bore named by hole_feature and bore_center_mm".into(),
@@ -861,7 +872,7 @@ fn prepare(
         return Err("shell area exceeds the meshing budget for size_mm".into());
     }
     let SkinMesh {
-        mesh,
+        mut mesh,
         loops,
         selected_loop,
         max_sag,
@@ -876,6 +887,24 @@ fn prepare(
         .collect::<Result<Vec<_>, _>>()?;
     if let Some(i) = selected_loop {
         check_selected_group(&mut extra_sets, Some(&loops[i]))?;
+    }
+    if preview.is_some() || !swaps.is_empty() {
+        if let Some(seed) = crate::edge_swap::cad_seed(&body, face, frame, thickness, (&part, &sheet)) {
+            let state = crate::edge_swap::replay(
+                seed,
+                &mut mesh,
+                &loops,
+                &swaps,
+                size,
+                quality_limit,
+                preview.is_some(),
+            )?;
+            if let Some(data) = preview.as_mut() {
+                data.edge_swap_state = state;
+            }
+        } else if !swaps.is_empty() {
+            return Err("edge swaps require validated planar line and circular trims".into());
+        }
     }
     if let Some(data) = preview.as_mut() {
         data.patches.push(Patch {
@@ -913,7 +942,7 @@ fn prepare(
         min_quality,
         quality_limit,
         worst_element,
-        preview,
+        preview.as_deref_mut(),
         || {
             format!(
                 "shell mesh failed acceptance: area error {error:.8}, minimum quality {min_quality:.8} at element {worst_element}, maximum edge {max_edge:.8} mm"
@@ -931,6 +960,9 @@ fn prepare(
             .iter()
             .map(|p| frame.point_to_world(Point3::new(p.x, p.y, -thickness / 2.)))
             .collect::<Vec<_>>();
+        if let Some(state) = preview.and_then(|data| data.edge_swap_state.as_mut()) {
+            state.points = mesh.points;
+        }
         let sets = loops
             .into_iter()
             .enumerate()

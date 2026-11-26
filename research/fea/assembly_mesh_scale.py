@@ -159,6 +159,28 @@ def compare_assembly(binary, manifest):
     return signature
 
 
+def check_shared_swap(binary, manifest, args, labels, baseline):
+    commands = [[binary], WASI] if args.compare_wasi else [[binary]]
+    def snapshot():
+        listing, _ = compare(commands, ["fea", manifest, "--assembly-mesh", "--list"])
+        signature, _ = compare(commands, ["fea", manifest, "--mesh-signature"])
+        return listing, signature
+    original_listing, original_sig = snapshot()
+    study = manifest.with_name("plate_study.fg")
+    original = study.read_bytes()
+    edited, _ = compare(commands, ["fea", study, "--swap-edge", *map(str, args.swap_edge)])
+    study.write_bytes(edited)
+    changed = measure(binary, manifest, "swap-edge", args.occurrences, args.runs, labels)
+    new_listing, new_sig = snapshot()
+    if changed != baseline or new_listing != original_listing or new_sig == original_sig:
+        raise ValueError("edge swap must change connectivity while preserving all counts and placements")
+    study.write_bytes(original)
+    if snapshot() != (original_listing, original_sig):
+        raise ValueError("restoring the study failed to restore the assembly mesh")
+    print("Edge-swap assembly signatures:", original_sig.decode().strip(), "->", new_sig.decode().strip(),
+          file=sys.stderr)
+
+
 def measure_placement(work, args):
     original = work / "assembly.fg"
     moved = work / "moved.fg"
@@ -188,7 +210,10 @@ def main():
     parser.add_argument("--imported-plates", action="store_true", help="use exact STEP plates and replace one STEP file in place")
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--binary", type=Path, default=ROOT / "target/release/forgecad")
-    parser.add_argument("--placement-benchmark", type=Path, metavar="EXAMPLE",
+    revision = parser.add_mutually_exclusive_group()
+    revision.add_argument("--swap-edge", nargs=2, type=int, metavar=("ELEMENT", "LOCAL_EDGE"),
+                          help="swap a diagonal on the first shared plate and verify all placements")
+    revision.add_argument("--placement-benchmark", type=Path, metavar="EXAMPLE",
                         help="time a 55 mm group placement edit with the assembly_placement example")
     args = parser.parse_args()
     if args.definitions < 2 or args.definitions % 2 or args.occurrences < 1 or args.occurrences % args.definitions or args.runs < 1:
@@ -202,6 +227,9 @@ def main():
             return
         print("revision,occurrences,definitions,instanced_nodes,instanced_S3,runs,median_s,peak_MiB")
         baseline = measure(binary, manifest, "base", args.occurrences, args.runs, labels)
+        if args.swap_edge:
+            check_shared_swap(binary, manifest, args, labels, baseline)
+            return
         if args.compare_wasi:
             original_signature = compare_assembly(binary, manifest)
         if args.imported_plates:
