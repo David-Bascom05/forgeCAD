@@ -4362,13 +4362,17 @@ pub fn finish(
                 },
             );
             if let Some(b) = body {
-                exact.idents.insert(
-                    (doc.clone(), k),
-                    crate::store::key("body", |h| {
-                        h.u128(load.ident);
-                        h.word(k);
-                    }),
-                );
+                // A linked component call has no verified solid identity. Hashing its
+                // zero sentinel with a body name would alias unrelated exact volumes.
+                if load.ident != 0 {
+                    exact.idents.insert(
+                        (doc.clone(), k),
+                        crate::store::key("body", |h| {
+                            h.u128(load.ident);
+                            h.word(k);
+                        }),
+                    );
+                }
                 exact.bodies.insert((doc.clone(), k), b);
             }
         }

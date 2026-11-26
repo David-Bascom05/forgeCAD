@@ -1020,6 +1020,39 @@ m6 = fit_rule(external_thread, internal_thread, size: m)
 }
 
 #[test]
+fn linked_component_variants_measure_their_own_exact_overlap() {
+    let d = dir("linked-component-overlap");
+    write(
+        &d,
+        "lib.fg",
+        r#"component block(h: 2) {
+  sketch profile(on: xy) {
+    outline = rect(corner: (0, 0), size: (10, 8))
+  }
+  solid = extrude(profile, h)
+}
+"#,
+    );
+    // Each pair overlaps 7 × 7 mm in XY; the two heights are 2 and 5 mm.
+    // The fits leave the two requested measurements to run in authored order.
+    let src = r#"lib = use("lib.fg")
+a = part(lib.block(h: 2), ground: true)
+b = part(lib.block(h: 2), ground: true, at: (3, 1, 0))
+c = part(lib.block(h: 5), ground: true, at: (100, 0, 0))
+d = part(lib.block(h: 5), ground: true, at: (103, 1, 0))
+fit_ab = fit(a, b)
+fit_cd = fit(c, d)
+expect interference(a, b) = 98 +- 0.000001
+expect interference(c, d) = 245 +- 0.000001
+"#;
+    let run = run_in(&d, src);
+    assert!(run.ok(), "{:?}", errors(&run));
+    let asm = run.asm.expect("a solved assembly");
+    assert_eq!(asm.expects.len(), 2);
+    assert!(asm.expects.iter().all(|e| e.ok), "{:?}", asm.expects);
+}
+
+#[test]
 fn clearance_and_interference_measure_subassemblies_and_fitted_pairs() {
     let d = mech_dir("sub-measure");
     write(
