@@ -537,6 +537,27 @@ impl Gui {
                 Ok(text) => session.edit(text),
                 Err(why) => session.status = why,
             },
+            Action::SwapEdge {
+                revision,
+                element,
+                edge,
+            } => {
+                if !session.pending
+                    && session.error.is_none()
+                    && revision == session.revision
+                    && session.clean_study_current()
+                    && let Some(preview) = session.preview.as_ref()
+                {
+                    if !preview.dependencies.current() {
+                        session.rebuild();
+                    } else {
+                        match forge_fea_lang::append_edge_swap(&session.source, preview, element, edge) {
+                            Ok(text) => session.edit(text),
+                            Err(why) => session.status = why,
+                        }
+                    }
+                }
+            }
             Action::Undo => session.undo(),
             Action::Redo => session.redo(),
             Action::Save => {

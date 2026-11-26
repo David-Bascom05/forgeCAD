@@ -3,11 +3,16 @@
 use super::gui_fea::Session;
 use egui::{Color32, ColorImage, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use forge_agent::json::Json;
-use forge_fea_lang::Preview;
+use forge_fea_lang::{EdgeSwap, Preview};
 use forge_math::Point3;
 
 pub(super) enum Action {
     SetHoleSize(f64),
+    SwapEdge {
+        revision: u64,
+        element: usize,
+        edge: usize,
+    },
     Undo,
     Redo,
     Save,
@@ -99,6 +104,8 @@ impl Projection {
 
 pub(super) const BACKGROUND: Color32 = Color32::from_rgb(27, 35, 43);
 pub(super) const SELECTION: Color32 = Color32::from_rgb(255, 222, 130);
+const OLD_EDGE: Color32 = Color32::from_rgb(255, 164, 66);
+const NEW_EDGE: Color32 = Color32::from_rgb(87, 220, 240);
 
 // At most one megapixel per image. Raster work is incremental so edge-on,
 // heavily overdrawn models can be interrupted by a view change between frames.
@@ -370,6 +377,8 @@ pub(super) struct Inspector {
     center: Option<[f64; 2]>,
     zoom: f64,
     selected: Option<usize>,
+    edge_tools_open: bool,
+    edge: Option<(usize, Result<EdgeSwap, String>)>,
     rims: Vec<String>,
     draft: String,
     rim_bounds: Vec<(String, Json)>,
@@ -385,6 +394,7 @@ impl Inspector {
             self.center = None;
             self.zoom = 1.;
             self.selected = None;
+            self.edge = None;
             self.rims.clear();
             self.drag_origin = None;
             self.rim_bounds.clear();
@@ -418,6 +428,7 @@ impl Inspector {
     }
     fn select(&mut self, id: Option<usize>, p: &Preview) {
         self.selected = id;
+        self.edge = None;
         self.rims = id.map_or_else(Vec::new, |id| {
             rim_membership(&p.mesh.sets, p.mesh.loops, p.mesh.triangles[id - 1])
         });
@@ -575,6 +586,19 @@ pub(super) fn show(
                 for i in 0..3 {
                     paint.line_segment([t[i], t[(i + 1) % 3]], Stroke::new(2.5, SELECTION));
                 }
+                if let Some((edge, swap)) = &state.edge {
+                    let ends = [t[edge - 1], t[edge % 3]];
+                    paint.line_segment(ends, Stroke::new(4., OLD_EDGE));
+                    for pos in ends {
+                        paint.circle_filled(pos, 4., OLD_EDGE);
+                    }
+                    if let Ok(swap) = swap {
+                        let next = swap
+                            .new_nodes
+                            .map(|n| raster.screen(pr.nodes[n as usize - 1], image_rect));
+                        paint.line_segment(next, Stroke::new(2.5, NEW_EDGE));
+                    }
+                }
             }
         } else {
             paint.text(
@@ -726,6 +750,47 @@ pub(super) fn show(
                         } else {
                             format!("Named rims  {}", state.rims.join(", "))
                         });
+                        if p.edge_swap_state.is_some() {
+                            let header = ui.toggle_value(&mut state.edge_tools_open, "Edit mesh edge");
+                            note(places, "edit-edge", header.rect);
+                            if !state.edge_tools_open {
+                                state.edge = None;
+                            } else {
+                                let nodes = p.mesh.triangles[id - 1].map(|n| n + 1);
+                                ui.horizontal_wrapped(|ui| {
+                                    for i in 0..3 {
+                                        let label = format!("N{}–N{}", nodes[i], nodes[(i + 1) % 3]);
+                                        let selected = state.edge.as_ref().is_some_and(|(e, _)| *e == i + 1);
+                                        let r = ui.selectable_label(selected, label);
+                                        note(places, &format!("edge-{}", i + 1), r.rect);
+                                        if r.clicked() {
+                                            state.edge = Some((i + 1, p.edge_swap(id, i + 1)));
+                                        }
+                                    }
+                                });
+                                if let Some((edge, result)) = &state.edge {
+                                    match result {
+                                        Ok(swap) => {
+                                            let [a, b] = swap.new_nodes;
+                                            ui.colored_label(
+                                                NEW_EDGE,
+                                                format!("New edge N{a}–N{b} · adjacent S3 {}", swap.neighbor),
+                                            );
+                                            if control(ui, places, "swap", "Swap diagonal", true) {
+                                                act = Some(Action::SwapEdge {
+                                                    revision: session.revision,
+                                                    element: id,
+                                                    edge: *edge,
+                                                });
+                                            }
+                                        }
+                                        Err(why) => {
+                                            ui.label(why);
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                     ui.separator();
                 }
@@ -789,6 +854,11 @@ pub(super) fn ui_state(s: &Session) -> Json {
     let valid = p.is_some() && i.revision == Some(s.revision);
     let selected = i.selected.filter(|_| valid);
     let raster = i.raster.as_ref().filter(|r| valid && r.texture.is_some());
+    let edge = i.edge.as_ref().filter(|_| selected.is_some());
+    let center = raster.zip(p).and_then(|(r, p)| {
+        let origin = i.view.project(*p.mesh.points.first()?);
+        Some([origin[0] + r.center[0], origin[1] + r.center[1]])
+    });
     let integer = |v: Option<usize>| v.map_or(Json::Null, |n| Json::Num(n as f64));
     Json::obj(vec![
         ("path", Json::Str(s.path.clone())),
@@ -816,6 +886,46 @@ pub(super) fn ui_state(s: &Session) -> Json {
         ),
         ("worst_element", integer(p.map(|p| p.worst_element))),
         ("selected_element", integer(selected)),
+        ("edge_slot", integer(edge.map(|(slot, _)| *slot))),
+        (
+            "edge_rejection",
+            edge.and_then(|(_, s)| s.as_ref().err())
+                .map_or(Json::Null, |e| Json::Str(e.clone())),
+        ),
+        (
+            "replacement_edge",
+            edge.and_then(|(_, s)| s.as_ref().ok()).map_or(Json::Null, |s| {
+                Json::Arr(s.new_nodes.into_iter().map(|n| Json::Num(n as f64)).collect())
+            }),
+        ),
+        (
+            "view",
+            Json::Str(
+                match i.view {
+                    View::Xy => "XY",
+                    View::Xz => "XZ",
+                    View::Yz => "YZ",
+                    View::Iso => "Iso",
+                }
+                .into(),
+            ),
+        ),
+        (
+            "center_exact",
+            center.map_or(Json::Null, |c| {
+                Json::Arr(c.into_iter().map(|v| Json::Str(v.to_string())).collect())
+            }),
+        ),
+        (
+            "raster_size",
+            raster.map_or(Json::Null, |r| {
+                Json::Arr(r.size.into_iter().map(|n| Json::Num(n as f64)).collect())
+            }),
+        ),
+        (
+            "pixels_per_mm_exact",
+            raster.map_or(Json::Null, |r| Json::Str(r.scale.to_string())),
+        ),
         (
             "quality",
             p.zip(selected)

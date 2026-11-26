@@ -1277,6 +1277,7 @@ mod tests {
                 loops: 1,
                 material: [2e5, 0.3, 1.],
             },
+            edge_swap_state: None,
             qualities: vec![0.7, 0.7],
             minimum_quality: 0.7,
             worst_element: 1,
