@@ -1,5 +1,6 @@
 //! Mesh native sheet definitions once and bind each mesh to its solved physical occurrences.
 use crate::{fields, shell, string};
+use forge_lang::asm::PortableAssembly;
 use forge_lang::deps::{self, Deps};
 use forge_lang::syntax::{self, ExprKind, Stmt};
 use forge_math::Frame;
@@ -44,23 +45,55 @@ pub struct AssemblyPreview {
     pub unassigned: usize,
     pub reference: usize,
     pub suppressed: usize,
+    /// The language engine kept the prior placed solver state.
+    pub placement_incremental: bool,
+    pub placement_ground_pose_update: bool,
+    pub placement_parts_built: usize,
+    pub placement_partitions_solved: usize,
+    pub placement_partitions_reused: usize,
     pub dependencies: Deps,
 }
 
 struct Cached {
     study: PathBuf,
     source: Arc<str>,
+    switches: Arc<str>,
     placed: Arc<Body>,
     preview: Arc<shell::Preview>,
 }
 
 type Entries = BTreeMap<PathBuf, Arc<Cached>>;
 
-/// Definitions from the last successful revision. Clones share immutable meshes
-/// and exact placed bodies; failed updates never publish a partial revision.
-#[derive(Clone, Default)]
+struct PlacedCache {
+    path: PathBuf,
+    switches: Arc<str>,
+    state: PortableAssembly,
+}
+
+#[derive(Default)]
+struct PlacementUpdate {
+    switches: Arc<str>,
+    previous: Option<PlacedCache>,
+    next: Option<PlacedCache>,
+}
+
+/// Reusable definition meshes and the last placed solve for one preview host.
+/// A rejected generation preserves the last accepted meshes. The movable solve
+/// can be discarded after an assembly error or stale run, and rebuilt on retry.
+#[derive(Default)]
 pub struct AssemblyCache {
     entries: Arc<Entries>,
+    placement: Option<PlacedCache>,
+}
+
+impl Clone for AssemblyCache {
+    /// Share definition meshes. The clone starts its own placed solver state.
+    fn clone(&self) -> Self {
+        Self {
+            entries: Arc::clone(&self.entries),
+            placement: None,
+        }
+    }
 }
 
 impl AssemblyCache {
@@ -70,11 +103,16 @@ impl AssemblyCache {
     }
 
     /// A changed input during preparation returns `Ok(None)`: start a fresh revision.
-    /// A stable invalid study returns its diagnostic. Neither case replaces the cache.
+    /// A stable invalid study returns its diagnostic. Both preserve the last accepted meshes.
     pub fn update_current(&mut self, path: &Path, source: &str) -> Result<Option<AssemblyPreview>, String> {
-        let mut phases = Vec::with_capacity(2);
+        let mut phases = Vec::with_capacity(3);
         let mut snapshot = AssemblyPreview::default();
         let mut next = Entries::new();
+        let mut placement = PlacementUpdate {
+            switches: forge_model::switches().into(),
+            previous: self.placement.take(),
+            next: None,
+        };
         let observation = deps::watch();
         let prepared = syntax::parse(source)
             .map_err(|e| format!("{}: {e:?}", path.display()))
@@ -84,6 +122,7 @@ impl AssemblyCache {
                     &manifest,
                     Output::Preview {
                         phases: &mut phases,
+                        placement: &mut placement,
                         previous: &self.entries,
                         next: &mut next,
                         snapshot: &mut snapshot,
@@ -91,28 +130,34 @@ impl AssemblyCache {
                 )
             });
         snapshot.dependencies = observation.done();
-        self.publish(snapshot, next, &phases, prepared)
+        self.publish(snapshot, next, placement, &phases, prepared)
     }
 
     fn publish(
         &mut self,
         snapshot: AssemblyPreview,
         next: Entries,
+        placement: PlacementUpdate,
         phases: &[Deps],
         prepared: Result<String, String>,
     ) -> Result<Option<AssemblyPreview>, String> {
         // The most recent read wins in a combined watch. Earlier assembly/recipe
         // reads can thus be stale even if all files in the combined watch match.
         // Check this on errors too: a mixed generation can fail exact body binding.
-        if !snapshot.dependencies.current()
-            || !phases.iter().all(Deps::current)
-            || !snapshot
-                .definitions
-                .iter()
-                .all(|d| d.preview.dependencies.current())
-        {
+        let observations = std::iter::once(&snapshot.dependencies)
+            .chain(phases)
+            .chain(
+                placement
+                    .next
+                    .iter()
+                    .flat_map(|placed| placed.state.observations()),
+            )
+            .chain(snapshot.definitions.iter().map(|d| &d.preview.dependencies));
+        if !Deps::current_many(observations) {
             return Ok(None);
         }
+        // A stable failed mesh recipe can reuse its independently valid placed solve.
+        self.placement = placement.next.or(placement.previous);
         prepared?;
         self.entries = Arc::new(next);
         Ok(Some(snapshot))
@@ -129,6 +174,7 @@ enum Output<'a> {
     },
     Preview {
         phases: &'a mut Vec<Deps>,
+        placement: &'a mut PlacementUpdate,
         previous: &'a Entries,
         next: &'a mut Entries,
         snapshot: &'a mut AssemblyPreview,
@@ -164,10 +210,12 @@ impl Recipe {
         source: &Path,
         placed: &Arc<Body>,
         previous: &Entries,
+        switches: &Arc<str>,
     ) -> Result<(Arc<Cached>, bool), String> {
         if let Some(cached) = previous.get(source)
             && cached.study == self.path
             && cached.source == self.source
+            && &cached.switches == switches
             && &cached.placed == placed
             && cached.preview.dependencies.current()
         {
@@ -186,6 +234,7 @@ impl Recipe {
             Arc::new(Cached {
                 study: self.path.clone(),
                 source: Arc::clone(&self.source),
+                switches: Arc::clone(switches),
                 placed: Arc::clone(placed),
                 preview: Arc::new(preview),
             }),
@@ -317,7 +366,11 @@ pub fn scene(
 
 /// Evaluate the exact bodies and solved placements consumed by structural bindings.
 pub fn evaluate(source: &str, dir: Option<PathBuf>, geometry: bool) -> forge_lang::Run {
-    let options = forge_lang::Options {
+    forge_lang::run(source, options(dir, geometry), Default::default()).0
+}
+
+fn options(dir: Option<PathBuf>, geometry: bool) -> forge_lang::Options {
+    forge_lang::Options {
         dir,
         render: geometry,
         comp_anchors: geometry,
@@ -326,20 +379,48 @@ pub fn evaluate(source: &str, dir: Option<PathBuf>, geometry: bool) -> forge_lan
         expects: false,
         checks: false,
         ..Default::default()
-    };
-    forge_lang::run(source, options, Default::default()).0
+    }
+}
+
+fn evaluate_placed(source: &str, path: &Path, placement: &mut PlacementUpdate) -> forge_lang::Run {
+    let switches = &placement.switches;
+    let cache = placement
+        .previous
+        .take()
+        .filter(|old| old.path == path && &old.switches == switches)
+        .map(|old| old.state.into_cache())
+        .unwrap_or_default();
+    let (run, cache) = forge_lang::run(source, options(path.parent().map(Path::to_owned), true), cache);
+    if run.ok() && run.asm.is_some() {
+        placement.next = Some(PlacedCache {
+            path: path.to_owned(),
+            switches: Arc::clone(switches),
+            state: PortableAssembly::from_cache(cache),
+        });
+    }
+    run
 }
 
 fn prepare(path: &Path, manifest: &[Stmt], mut output: Output<'_>) -> Result<String, String> {
     let list = matches!(output, Output::Audit { list: true });
     let coupled_fields = !matches!(output, Output::Audit { .. });
     let (authored, mut recipes) = output.observe(|| read_manifest(path, manifest, coupled_fields))?;
-    let (assembly_path, run) = output.observe(|| {
+    let (assembly_path, src) = output.observe(|| {
         let src = read_source(&authored)?;
         let assembly_path = canonical(&authored)?;
-        let run = evaluate(&src, assembly_path.parent().map(Path::to_owned), true);
-        Ok::<_, String>((assembly_path, run))
+        Ok::<_, String>((assembly_path, src))
     })?;
+    let run = match &mut output {
+        Output::Preview {
+            placement, phases, ..
+        } => {
+            let watch = deps::watch();
+            let run = evaluate_placed(&src, &assembly_path, placement);
+            phases.push(watch.done());
+            run
+        }
+        _ => evaluate(&src, assembly_path.parent().map(Path::to_owned), true),
+    };
     let root = parent(&assembly_path);
     if !run.ok() {
         return Err(format!(
@@ -505,11 +586,12 @@ fn prepare(path: &Path, manifest: &[Stmt], mut output: Output<'_>) -> Result<Str
         if let Output::Preview {
             previous,
             next,
+            placement,
             snapshot,
             ..
         } = &mut output
         {
-            let (entry, reused) = recipe.preview(source, expected, previous)?;
+            let (entry, reused) = recipe.preview(source, expected, previous, &placement.switches)?;
             if reused {
                 snapshot.reused += 1;
             } else {
@@ -549,6 +631,11 @@ fn prepare(path: &Path, manifest: &[Stmt], mut output: Output<'_>) -> Result<Str
         elements = instanced(elements, recipe.count, mesh.elements)?;
     }
     if let Output::Preview { snapshot, .. } = &mut output {
+        snapshot.placement_incremental = asm.timings.incremental;
+        snapshot.placement_ground_pose_update = asm.timings.ground_pose_update;
+        snapshot.placement_parts_built = asm.timings.built;
+        snapshot.placement_partitions_solved = asm.stats.partitions_solved;
+        snapshot.placement_partitions_reused = asm.stats.partitions_reused;
         snapshot.assembly = assembly_path;
         snapshot.unassigned = unassigned;
         snapshot.reference = reference;
@@ -580,8 +667,10 @@ mod tests {
             let mut next = Entries::new();
             let mut phases = Vec::new();
             let outer = deps::watch();
+            let mut placement = PlacementUpdate::default();
             let mut output = Output::Preview {
                 phases: &mut phases,
+                placement: &mut placement,
                 previous: &cache.entries,
                 next: &mut next,
                 snapshot: &mut snapshot,
@@ -594,7 +683,7 @@ mod tests {
             assert!(snapshot.dependencies.current());
             assert!(
                 cache
-                    .publish(snapshot, next, &phases, prepared)
+                    .publish(snapshot, next, placement, &phases, prepared)
                     .unwrap()
                     .is_none()
             );
@@ -607,7 +696,13 @@ mod tests {
         };
         assert!(
             cache
-                .publish(snapshot, Entries::new(), &[], Ok(String::new()))
+                .publish(
+                    snapshot,
+                    Entries::new(),
+                    PlacementUpdate::default(),
+                    &[],
+                    Ok(String::new())
+                )
                 .unwrap()
                 .is_some()
         );

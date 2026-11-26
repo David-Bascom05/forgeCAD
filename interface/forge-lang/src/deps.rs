@@ -550,6 +550,42 @@ impl Deps {
             && self.0.iter().all(|(p, h)| now(p, *h) == *h)
     }
 
+    /// Check independent observations without letting a later read erase an
+    /// earlier expectation. Inconsistent histories are rejected before looking
+    /// at disk, so a concurrent write cannot make both expectations appear true.
+    pub fn current_many<'a>(observations: impl IntoIterator<Item = &'a Self>) -> bool {
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        enum Read {
+            Presence,
+            Contents,
+            Source,
+        }
+
+        let mut bindings = BTreeMap::new();
+        let mut files = BTreeMap::new();
+        for observation in observations {
+            for (binding, target) in &observation.1 {
+                if bindings.insert(binding, target).is_some_and(|old| old != target) {
+                    return false;
+                }
+            }
+            for (path, &seen) in &observation.0 {
+                let read = match seen {
+                    Seen::There | Seen::Absent => Read::Presence,
+                    Seen::Bytes(_) | Seen::Big(..) => Read::Contents,
+                    Seen::Source { .. } | Seen::UnreadableSource => Read::Source,
+                };
+                if files.insert((path, read), seen).is_some_and(|old| old != seen) {
+                    return false;
+                }
+            }
+        }
+        bindings
+            .into_iter()
+            .all(|((path, lookup), target)| lookup.resolve(path) == *target)
+            && files.into_iter().all(|((path, _), seen)| now(path, seen) == seen)
+    }
+
     /// One hash of all of it.
     pub fn digest(&self) -> u128 {
         let mut h = Hash128::new();
@@ -724,6 +760,11 @@ mod tests {
         assert!(seen.current());
         put(b"two");
         assert!(!seen.current(), "same length and time, new bytes");
+        let w = watch();
+        file(&a);
+        let revised = w.done();
+        assert!(Deps::current_many([&revised, &revised]));
+        assert!(!Deps::current_many([&revised, &seen, &revised]));
         let _ = forge_dirs::fs::remove_dir_all(&d);
     }
 
@@ -856,6 +897,8 @@ mod tests {
         assert!(!saved.current());
         let (_, changed) = located(&real, "child/kit.fg");
         assert!(changed.current());
+        assert!(Deps::current_many([&changed, &changed]));
+        assert!(!Deps::current_many([&changed, &saved, &changed]));
         rebind(&outside);
         forge_dirs::fs::write(outside.join("kit.fg"), "outside").unwrap();
         let (denied, blocked) = located(&real, "child/kit.fg");

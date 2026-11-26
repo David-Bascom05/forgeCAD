@@ -68,7 +68,9 @@ fn find_in(dir: &Path, root: Option<&Path>, file: &str, span: Span) -> R<PathBuf
     if crate::outside(Some(dir), root, file) {
         return Err(err(FileProblem::Outside));
     }
-    let p = forge_dirs::fs::canonicalize(dir.join(file)).map_err(|_| err(FileProblem::Missing))?;
+    // Keep the admitted name as well as the bytes read from its resolved file.
+    // Retargeting a link can otherwise leave a retained part bound to its old body.
+    let p = crate::deps::canonicalize(&dir.join(file)).map_err(|_| err(FileProblem::Missing))?;
     if root.is_some_and(|r| !p.starts_with(r)) {
         return Err(err(FileProblem::Outside));
     }

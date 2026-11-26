@@ -35,13 +35,16 @@ fn rim_tip(s: &AssemblyPreview, name: &str) -> Point3 {
     let occ = s.occurrences.iter().find(|o| o.name == name).unwrap();
     let mesh = &s.definitions[occ.definition].preview.mesh;
     let ids = &mesh.sets.iter().find(|(k, _)| k == "CUT_clearance").unwrap().1;
-    let tip = ids.iter().map(|&id| mesh.points[id as usize]).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+    let tip = ids
+        .iter()
+        .map(|&id| mesh.points[id as usize])
+        .max_by(|a, b| a.x.total_cmp(&b.x))
+        .unwrap();
     occ.pose.point_to_world(tip)
 }
 
-#[test]
-fn retained_local_meshes_follow_occurrence_revisions_and_recover_named_cuts() {
-    let p = Project(std::env::temp_dir().join(format!("forge-fea-retained-{}", std::process::id())));
+fn project(name: &str) -> Project {
+    let p = Project(std::env::temp_dir().join(format!("forge-fea-{name}-{}", std::process::id())));
     fs::create_dir_all(&p.0).unwrap();
     p.put("analysis.fg", MANIFEST);
     p.put("scene.fg", SCENE);
@@ -49,17 +52,56 @@ fn retained_local_meshes_follow_occurrence_revisions_and_recover_named_cuts() {
     let study = STUDY.replace("min_quality = 0.18", "min_quality = 0.10");
     for label in ["front", "back"] {
         p.put(&format!("{label}.fg"), PLATE);
-        p.put(&format!("{label}_study.fg"), &study.replace("shell_plate.fg", &format!("{label}.fg")));
+        p.put(
+            &format!("{label}_study.fg"),
+            &study.replace("shell_plate.fg", &format!("{label}.fg")),
+        );
     }
+    p
+}
+
+#[test]
+fn retained_local_meshes_follow_occurrence_revisions_and_recover_named_cuts() {
+    let p = project("retained");
+    let study = STUDY.replace("min_quality = 0.18", "min_quality = 0.10");
     let mut cache = AssemblyCache::default();
     let base = p.update(&mut cache).unwrap();
     assert_eq!((base.remeshed, base.reused, base.occurrences.len()), (2, 0, 4));
     assert_eq!((base.reference, base.suppressed, base.unassigned), (1, 1, 0));
+    assert!(!base.placement_incremental);
+    // Transfer the retained solve between the same sort of independent workers
+    // as the desktop/browser editor, then check geometry against a cold pass.
+    let (mut cache, warm) = std::thread::scope(|scope| {
+        let project = &p;
+        scope
+            .spawn(move || {
+                let warm = project.update(&mut cache).unwrap();
+                (cache, warm)
+            })
+            .join()
+            .unwrap()
+    });
+    assert!(warm.placement_incremental);
+    assert_eq!(warm.placement_parts_built, 0);
+    assert_eq!(base.signature(), warm.signature());
+    let fork = p.update(&mut cache.clone()).unwrap();
+    assert!(!fork.placement_incremental);
+    assert_eq!((fork.remeshed, fork.reused), (0, 2));
+    assert_eq!(fork.signature(), warm.signature());
     let initial_tip = rim_tip(&base, "kit.front_b");
     assert!((initial_tip.x + 11.).abs() < 1e-8 && (initial_tip.y - 129.).abs() < 1e-8);
-    p.put("scene.fg", &SCENE.replace("(5,10,20), x: (0,1,0)", "(14,30,42), x: (0,-1,0)"));
+    p.put(
+        "scene.fg",
+        &SCENE.replace("(5,10,20), x: (0,1,0)", "(14,30,42), x: (0,-1,0)"),
+    );
     let moved = p.update(&mut cache).unwrap();
     assert_ne!(moved.signature(), base.signature());
+    assert!(moved.placement_ground_pose_update);
+    assert_eq!(moved.placement_parts_built, 0);
+    assert_eq!(
+        moved.signature(),
+        p.update(&mut AssemblyCache::default()).unwrap().signature()
+    );
     assert_eq!((moved.remeshed, moved.reused), (0, 2));
     for label in ["front", "back"] {
         assert!(Arc::ptr_eq(definition(&base, label), definition(&moved, label)));
@@ -70,8 +112,17 @@ fn retained_local_meshes_follow_occurrence_revisions_and_recover_named_cuts() {
     p.put("front.fg", &offset);
     let revised = p.update(&mut cache).unwrap();
     assert_ne!(revised.signature(), moved.signature());
+    assert!(!revised.placement_incremental);
+    assert!(revised.placement_parts_built > 0);
+    assert_eq!(
+        revised.signature(),
+        p.update(&mut AssemblyCache::default()).unwrap().signature()
+    );
     assert_eq!((revised.remeshed, revised.reused), (1, 1));
-    assert!(Arc::ptr_eq(definition(&moved, "back"), definition(&revised, "back")));
+    assert!(Arc::ptr_eq(
+        definition(&moved, "back"),
+        definition(&revised, "back")
+    ));
     for name in ["kit.front_a", "kit.front_b"] {
         assert!((rim_tip(&revised, name).y - rim_tip(&moved, name).y + 9.).abs() < 1e-8);
     }
@@ -83,7 +134,10 @@ fn retained_local_meshes_follow_occurrence_revisions_and_recover_named_cuts() {
     p.put("front.fg", &offset);
     let recovered = p.update(&mut cache).unwrap();
     assert_eq!(recovered.signature(), revised.signature());
-    assert_eq!(rim_tip(&recovered, "kit.front_b"), rim_tip(&revised, "kit.front_b"));
+    assert_eq!(
+        rim_tip(&recovered, "kit.front_b"),
+        rim_tip(&revised, "kit.front_b")
+    );
 
     let front_recipe = study.replace("shell_plate.fg", "front.fg");
     p.put("front_study.fg", &front_recipe.replace("210000", "200000"));
@@ -94,11 +148,67 @@ fn retained_local_meshes_follow_occurrence_revisions_and_recover_named_cuts() {
     assert_eq!(definition(&material, "back").mesh.material[0], 210000.);
 
     let ambiguous = MANIFEST.replace("back_study.fg", "./front_study.fg");
-    let error = cache
-        .update(&p.0.join("analysis.fg"), &ambiguous)
-        .unwrap_err();
-    assert!(error.contains("multiple shell studies target the same part"), "{error}");
+    let error = cache.update(&p.0.join("analysis.fg"), &ambiguous).unwrap_err();
+    assert!(
+        error.contains("multiple shell studies target the same part"),
+        "{error}"
+    );
     let restored = p.update(&mut cache).unwrap();
     assert_eq!(restored.signature(), material.signature());
     assert_eq!((restored.remeshed, restored.reused), (0, 2));
+}
+
+#[test]
+fn portable_placement_cache_follows_a_rebound_manifest_path() {
+    let first = project("placement-first");
+    let second = project("placement-second");
+    // Same authored manifest, same-length edit to a child in its new parent.
+    second.put("kit.fg", &KIT.replace("(85,0,10)", "(95,0,10)"));
+    let mut cache = AssemblyCache::default();
+    let initial = first.update(&mut cache).unwrap();
+    let rebound = second.update(&mut cache).unwrap();
+    assert_ne!(initial.signature(), rebound.signature());
+    assert!(!rebound.placement_incremental);
+    assert_eq!(
+        rebound.signature(),
+        second.update(&mut AssemblyCache::default()).unwrap().signature()
+    );
+    let regular = second.update(&mut cache).unwrap();
+    assert!(regular.placement_incremental);
+    assert_eq!(regular.placement_parts_built, 0);
+    assert_eq!(regular.signature(), rebound.signature());
+
+    second.put("kit.fg", KIT);
+    assert!(!regular.dependencies.current());
+    let child_changed = second.update(&mut cache).unwrap();
+    assert!(!child_changed.placement_incremental);
+    assert_eq!(child_changed.signature(), initial.signature());
+}
+
+#[cfg(unix)]
+#[test]
+fn portable_placement_cache_revalidates_a_child_alias() {
+    use std::os::unix::fs::symlink;
+    let p = project("placement-child-alias");
+    fs::rename(p.0.join("kit.fg"), p.0.join("kit-a.fg")).unwrap();
+    p.put("kit-b.fg", &KIT.replace("(85,0,10)", "(95,0,10)"));
+    let alias = p.0.join("kit.fg");
+    symlink("kit-a.fg", &alias).unwrap();
+    let mut cache = AssemblyCache::default();
+    let first = p.update(&mut cache).unwrap();
+    let warm = p.update(&mut cache).unwrap();
+    assert!(warm.placement_incremental);
+    assert_eq!(warm.signature(), first.signature());
+    assert!(warm.dependencies.current());
+
+    fs::remove_file(&alias).unwrap();
+    symlink("kit-b.fg", &alias).unwrap();
+    assert!(!warm.dependencies.current());
+    let revised = p.update(&mut cache).unwrap();
+    assert!(!revised.placement_incremental);
+    assert_ne!(revised.signature(), warm.signature());
+    assert_eq!(
+        revised.signature(),
+        p.update(&mut AssemblyCache::default()).unwrap().signature()
+    );
 }

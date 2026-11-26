@@ -91,6 +91,27 @@ def measure(binary, manifest, label, count, runs, labels):
     return sizes
 
 
+def measure_placement(work, args):
+    original = work / "assembly.fg"
+    moved = work / "moved.fg"
+    source = original.read_text()
+    start = "(0, 0mm, 0)"
+    if source.count(start) != 1:
+        raise ValueError("expected one group at the origin")
+    moved.write_text(source.replace(start, "(0, 55mm, 0)"))
+    inputs = [original, moved, str(args.runs)]
+    native = subprocess.check_output([args.placement_benchmark.resolve(), *inputs], text=True)
+    print(native, end="")
+    if args.compare_wasi:
+        wasm = ROOT / "target/wasm32-wasip1/release/examples/assembly_placement.wasm"
+        wasi = subprocess.check_output([ROOT / "tools/wasi-run.mjs", wasm, *inputs], text=True)
+        fingerprints = r"^(?:Original|Revised) placements [0-9a-f]{32}$"
+        expected = re.findall(fingerprints, native, re.MULTILINE)
+        if len(expected) != 2 or re.findall(fingerprints, wasi, re.MULTILINE) != expected:
+            raise ValueError("native and WASI solved placement fingerprints differ")
+        print("WASI matched both native placement fingerprints.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--occurrences", type=int, default=50000)
@@ -98,6 +119,8 @@ def main():
     parser.add_argument("--compare-wasi", action="store_true", help="compare full placement lists with the WASI release CLI")
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--binary", type=Path, default=ROOT / "target/release/forgecad")
+    parser.add_argument("--placement-benchmark", type=Path, metavar="EXAMPLE",
+                        help="time a 55 mm group placement edit with the assembly_placement example")
     args = parser.parse_args()
     if args.definitions < 2 or args.definitions % 2 or args.occurrences < 1 or args.occurrences % args.definitions or args.runs < 1:
         parser.error("use an even definition count of at least two, an occurrence count divisible by it and at least one run")
@@ -105,6 +128,9 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         manifest, labels = write_model(work, args.occurrences, args.definitions)
+        if args.placement_benchmark:
+            measure_placement(work, args)
+            return
         print("revision,occurrences,definitions,instanced_nodes,instanced_S3,runs,median_s,peak_MiB")
         baseline = measure(binary, manifest, "base", args.occurrences, args.runs, labels)
         if args.compare_wasi:

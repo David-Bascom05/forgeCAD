@@ -14,6 +14,7 @@ use forge_fea_lang::{AssemblyPreview, PlacedSheet, Preview};
 use forge_math::{Frame, Point3};
 use std::{
     collections::BTreeSet,
+    path::PathBuf,
     sync::{Arc, Weak},
 };
 
@@ -606,6 +607,14 @@ impl Picture {
     }
 }
 
+struct FramedOccurrence {
+    assembly: PathBuf,
+    name: String,
+    study: PathBuf,
+    part: PathBuf,
+    raster_size: [usize; 2],
+}
+
 #[derive(Default)]
 pub(super) struct Inspector {
     revision: Option<u64>,
@@ -619,6 +628,7 @@ pub(super) struct Inspector {
     rims: Vec<String>,
     query: String,
     query_error: Option<String>,
+    framed: Option<FramedOccurrence>,
     drag_origin: Option<Pos2>,
 }
 impl Inspector {
@@ -641,6 +651,49 @@ impl Inspector {
             self.index.reset_poses();
         }
     }
+    fn frame_bounds(&mut self, occurrence: &PlacedSheet, size: [usize; 2]) {
+        let b = self.index.definitions[occurrence.definition]
+            .bounds
+            .tight_projection(occurrence.pose, self.view);
+        self.center = Some(b.center());
+        self.zoom = b.scale(size) / self.index.bounds.scale(size);
+    }
+
+    fn frame(&mut self, scene: &AssemblyPreview, occurrence: &PlacedSheet, size: [usize; 2]) {
+        self.frame_bounds(occurrence, size);
+        let definition = &scene.definitions[occurrence.definition];
+        self.framed = Some(FramedOccurrence {
+            assembly: scene.assembly.clone(),
+            name: occurrence.name.clone(),
+            study: definition.study.clone(),
+            part: definition.preview.part.clone(),
+            raster_size: size,
+        });
+        self.query_error = None;
+    }
+
+    // Re-resolve the named occurrence on the new scene before drawing its first
+    // image. Element IDs and pick buffers belong to the previous mesh revision.
+    fn restore_frame(&mut self, scene: &AssemblyPreview, size: [usize; 2]) {
+        let Some(framed) = &mut self.framed else {
+            return;
+        };
+        if self.center.is_some() && framed.raster_size == size {
+            return;
+        }
+        let occurrence = scene.occurrences.iter().find(|o| o.name == framed.name);
+        if let Some(o) = occurrence
+            && framed.assembly == scene.assembly
+            && framed.study == scene.definitions[o.definition].study
+            && framed.part == scene.definitions[o.definition].preview.part
+        {
+            framed.raster_size = size;
+            self.frame_bounds(o, size);
+        } else {
+            self.framed = None;
+        }
+    }
+
     fn select(&mut self, id: Option<u64>, s: &AssemblyPreview) {
         self.selected = id;
         self.rims.clear();
@@ -712,10 +765,11 @@ pub(super) fn show(
         Sense::click_and_drag(),
     );
     let size = raster_size(canvas, ui.input(|i| i.max_texture_side));
-    let old = (i.view, i.center, i.zoom);
+    let mut old = (i.view, i.center, i.zoom);
     let mut message = None;
     if let Some(s) = s {
         if s.occurrences.is_empty() {
+            i.framed = None;
             message = Some("No assigned physical sheet occurrences".into());
         } else if !i.index.tick(s, i.view) {
             message = Some(format!(
@@ -725,6 +779,8 @@ pub(super) fn show(
             ));
             ui.ctx().request_repaint();
         } else {
+            i.restore_frame(s, size);
+            old = (i.view, i.center, i.zoom);
             let camera = Camera {
                 size,
                 center: i.center.unwrap_or_else(|| i.index.bounds.center()),
@@ -787,6 +843,7 @@ pub(super) fn show(
                 ));
             }
             if response.drag_stopped() {
+                i.framed = None;
                 i.drag_origin = None;
                 i.center = Some([
                     camera.center[0] - f64::from(drag.x / canvas.width()) * size[0] as f64 / camera.scale,
@@ -874,12 +931,15 @@ pub(super) fn show(
                     });
                     ui.horizontal(|ui| {
                         if control(ui, places, "out", "−", i.zoom > 0.125) {
+                            i.framed = None;
                             i.zoom = (i.zoom / 1.6).max(0.125);
                         }
                         if control(ui, places, "in", "+", i.zoom < 1e9) {
+                            i.framed = None;
                             i.zoom = (i.zoom * 1.6).min(1e9);
                         }
                         if control(ui, places, "fit", "Fit assembly", true) {
+                            i.framed = None;
                             i.center = None;
                             i.zoom = 1.;
                         }
@@ -896,16 +956,8 @@ pub(super) fn show(
                         "Frame occurrence",
                         !i.query.trim().is_empty() && i.index.placed.len() == s.occurrences.len(),
                     ) {
-                        match s.occurrences.iter().position(|o| o.name == i.query.trim()) {
-                            Some(k) => {
-                                let occ = &s.occurrences[k];
-                                let b = i.index.definitions[occ.definition]
-                                    .bounds
-                                    .tight_projection(occ.pose, i.view);
-                                i.center = Some(b.center());
-                                i.zoom = b.scale(size) / i.index.bounds.scale(size);
-                                i.query_error = None;
-                            }
+                        match s.occurrences.iter().find(|o| o.name == i.query.trim()) {
+                            Some(o) => i.frame(s, o, size),
                             None => i.query_error = Some(format!("Unknown occurrence {}", i.query)),
                         }
                     }
@@ -1145,6 +1197,14 @@ pub(super) fn ui_state(session: &Session) -> Json {
         data.extend([
             ("remeshed", num(s.remeshed)),
             ("reused", num(s.reused)),
+            ("placement_incremental", s.placement_incremental.into()),
+            (
+                "placement_ground_pose_update",
+                s.placement_ground_pose_update.into(),
+            ),
+            ("placement_parts_built", num(s.placement_parts_built)),
+            ("placement_partitions_solved", num(s.placement_partitions_solved)),
+            ("placement_partitions_reused", num(s.placement_partitions_reused)),
             ("unassigned", num(s.unassigned)),
             ("reference", num(s.reference)),
             ("suppressed", num(s.suppressed)),
@@ -1278,6 +1338,48 @@ mod tests {
             }
         ));
         assert_eq!(capped, 256);
+    }
+
+    #[test]
+    fn framed_occurrence_follows_revisions_and_drops_obsolete_picks() {
+        let mut scene = square();
+        scene.assembly = "kit.fg".into();
+        scene.occurrences.push(placement("front", Frame::WORLD));
+        scene.occurrences.push(placement("back", Frame::WORLD));
+        let size = [300, 200];
+        let mut inspector = Inspector {
+            view: View::Xy,
+            ..Default::default()
+        };
+        inspector.sync(1, Some(&scene));
+        while !inspector.index.tick(&scene, inspector.view) {}
+        inspector.frame(&scene, &scene.occurrences[0], size);
+        inspector.select(Some(element_id(0, 0)), &scene);
+
+        inspector.sync(2, None);
+        assert!(inspector.selected.is_none());
+        scene.occurrences.swap(0, 1);
+        scene.occurrences[1].pose =
+            Frame::from_zx(Point3::new(120., -35., 6.), UnitVec3::Z, Vec3::Y).unwrap();
+        inspector.sync(2, Some(&scene));
+        while !inspector.index.tick(&scene, inspector.view) {}
+        inspector.restore_frame(&scene, size);
+        assert_eq!(inspector.center, Some([120., -35.]));
+        assert!(inspector.zoom > 10.);
+        assert!(inspector.selected.is_none());
+        inspector.restore_frame(&scene, [100, 400]);
+        assert_eq!(inspector.framed.as_ref().unwrap().raster_size, [100, 400]);
+
+        // Reusing the study pathname for another part is a new binding.
+        let mut replacement = square().definitions.pop().unwrap();
+        Arc::get_mut(&mut replacement.preview).unwrap().part = "replacement.fg".into();
+        scene.definitions[0] = replacement;
+        inspector.sync(3, Some(&scene));
+        while !inspector.index.tick(&scene, inspector.view) {}
+        inspector.restore_frame(&scene, size);
+        assert!(inspector.framed.is_none());
+        assert_eq!(inspector.center, None);
+        assert_eq!(inspector.zoom, 1.);
     }
 
     #[test]

@@ -43,6 +43,7 @@ async function parity(p, dir) {
   const native = cli(path.join(dir, "analysis.fg"), "--mesh-signature");
   assert.ok(native);
   assert.equal(await p.evaluate(() => window.forgecad.meshSignature()), native);
+  return native;
 }
 
 async function clickPlace(p, name) {
@@ -76,9 +77,37 @@ async function open(b, server) {
   return p;
 }
 
+// A new browser context loads the saved project with an empty placement and mesh cache.
+async function compareFresh(b, server, edited, expectedSignature) {
+  const fresh = await open(b, server);
+  try {
+    const state = await ready(fresh, edited.fea.definitions, 0, edited.fea.occurrences);
+    assertFullPlacement(state);
+    assert.equal(await fresh.evaluate(() => window.forgecad.meshSignature()), expectedSignature);
+    assert.deepEqual(state.fea.placements, edited.fea.placements);
+    assert.deepEqual(state.fea.definition_list, edited.fea.definition_list);
+    t.check(fresh);
+  } finally {
+    await fresh.close();
+  }
+}
+
+function assertFullPlacement(state) {
+  assert.equal(state.fea.placement_incremental, false);
+  assert.equal(state.fea.placement_ground_pose_update, false);
+  assert.ok(state.fea.placement_parts_built > 0, "evaluated the changed or newly opened parts");
+}
+
+function assertGroundedPlacement(state) {
+  assert.equal(state.fea.placement_incremental, true);
+  assert.equal(state.fea.placement_ground_pose_update, true);
+  assert.equal(state.fea.placement_parts_built, 0);
+  assert.equal(state.fea.placement_partitions_solved, 0);
+}
+
 // Read the native local S3 connectivity. Choose a large triangle so rounding a pointer to the
 // nearest raster pixel leaves the ray comfortably inside its independently predicted cell.
-function pickOracle(dir, study = "front_study.fg") {
+function pickOracle(dir, study = "front_study.fg", acceptPoint = () => true) {
   const deck = path.join(dir, "pointer.inp");
   cli(path.join(dir, study), "--shell-deck", deck);
   const nodes = new Map();
@@ -93,6 +122,7 @@ function pickOracle(dir, study = "front_study.fg") {
     if (section === "*NODE") nodes.set(id, values);
     if (section !== "*ELEMENT") continue;
     const [a, b, c] = values.map((v) => nodes.get(v));
+    if (![a, b, c].every(acceptPoint)) continue;
     const cross = Math.abs((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]));
     const side = (p, q) => Math.hypot(p[0]-q[0], p[1]-q[1]);
     const clearance = cross / (3 * Math.max(side(a,b), side(b,c), side(c,a)));
@@ -134,15 +164,19 @@ async function exercise(b, app, dir) {
   try {
     const p = await open(b, server);
     const initial = await ready(p, 2, 0, 4);
+    assertFullPlacement(initial);
     assert.equal(initial.fea.reference, 1);
     assert.equal(initial.fea.suppressed, 1);
-    await parity(p, dir);
+    const initialSignature = await parity(p, dir);
     const cell = pickOracle(dir);
     await pickFront(p, cell, false);
     const scene = read(path.join(dir, "scene.fg")).replace("(5,10,20), x: (0,1,0)", "(14,30,42), x: (0,-1,0)");
     await replaceFile(p, dir, "scene.fg", scene);
-    await ready(p, 0, 2, 4);
-    await parity(p, dir);
+    const placed = await ready(p, 0, 2, 4);
+    assertGroundedPlacement(placed);
+    const poseSignature = await parity(p, dir);
+    assert.notEqual(poseSignature, initialSignature, "saved root pose changed the assembly");
+    await compareFresh(b, server, placed, poseSignature);
     await clickPlace(p, "fea:fit");
     await pickFront(p, cell, true);
     if (process.env.FEA_ASSEMBLY_SCREENSHOT) {
@@ -158,8 +192,11 @@ async function exercise(b, app, dir) {
     }
     const moved = read(path.join(dir, "front.fg")).replace("width / 2", "39");
     await replaceFile(p, dir, "front.fg", moved);
-    await ready(p, 1, 1, 4);
-    await parity(p, dir);
+    const revised = await ready(p, 1, 1, 4);
+    assertFullPlacement(revised);
+    const geometrySignature = await parity(p, dir);
+    assert.notEqual(geometrySignature, poseSignature, "saved cut change altered the assembly mesh");
+    await compareFresh(b, server, revised, geometrySignature);
     await pickFront(p, pickOracle(dir), true);
     await replaceFile(p, dir, "front.fg", moved.replace("clearance =", "different_cut ="));
     await t.until(p, (s) => s.fea?.path === "/project/analysis.fg" && !s.fea.pending
@@ -205,6 +242,7 @@ async function scale(b, app, dir, count) {
     const begin = performance.now();
     const p = await open(b, server);
     const base = await ready(p, definitions, 0, count, 600000);
+    assertFullPlacement(base);
     const initialMs = performance.now() - begin;
     console.log("scale", 'cold', count, definitions, Math.round(initialMs), "ms");
     const wasmBytes = () => p.evaluate(async () => (await window.forgecad.fc.default()).memory.buffer.byteLength);
@@ -220,6 +258,7 @@ async function scale(b, app, dir, count) {
     };
     await reload("assembly.fg", scene);
     const moved = await ready(p, 0, definitions, count, 600000);
+    assertGroundedPlacement(moved);
     const revisionMs = performance.now() - revision;
     console.log("scale", 'pose', count, definitions, Math.round(revisionMs), "ms");
     await parity(p, dir);
@@ -228,6 +267,7 @@ async function scale(b, app, dir, count) {
     const resized = performance.now();
     await reload("plate.fg", plate.replace("shared width = 60", "shared width = 96"));
     const changed = await ready(p, 1, definitions-1, count, 600000);
+    assertFullPlacement(changed);
     const geometryMs = performance.now() - resized;
     console.log("scale", 'width', count, definitions, Math.round(geometryMs), "ms");
     await parity(p, dir);
@@ -247,10 +287,36 @@ async function scale(b, app, dir, count) {
       && Math.abs(Number(s.fea.center_exact[1]) - 71) < 1e-6,
       "focused occurrence has a pickable mesh", 60000);
     const focusMs = performance.now() - framed;
-    const cell = pickOracle(dir, "plate_study.fg");
+    // Keep the first ray below the next row at y=100, including after the 83 mm edit.
+    const cell = pickOracle(dir, "plate_study.fg", ([, y]) => y < 16);
     await clickWorldXY(p, focused, [ordinal * 220 + cell.center[0], 55 + cell.center[1]], cell.clearance);
     await t.until(p, (s) => s.fea?.selected_occurrence === target
       && s.fea.selected_element === cell.id, "picked a local element of the requested occurrence", 30000);
+    // A focused edit must follow the original occurrence to its new position,
+    // clear the old pick, and allow a new ray to hit the independently known cell.
+    const following = performance.now();
+    await reload("assembly.fg", scene.replace("55mm, 0)", "83mm, 0)"));
+    const followed = await ready(p, 0, definitions, count, 600000);
+    const followMs = performance.now() - following;
+    assertGroundedPlacement(followed);
+    assert.equal(followed.fea.selected_element, null);
+    assert.equal(followed.fea.selected_occurrence, null);
+    assert.ok(Math.abs(Number(followed.fea.center_exact[0]) - (ordinal * 220 + 48)) < 1e-6);
+    assert.ok(Math.abs(Number(followed.fea.center_exact[1]) - 99) < 1e-6);
+    await parity(p, dir);
+    await clickWorldXY(p, followed, [ordinal * 220 + cell.center[0], 83 + cell.center[1]], cell.clearance);
+    await t.until(p, (s) => s.fea?.selected_occurrence === target && s.fea.selected_element === cell.id,
+      "independent ray hits the moved occurrence in the retained camera", 30000);
+    if (scene.split("\n").some((line) => line.startsWith('g_1 = subassembly("group_plate_2_'))) {
+      // In the 500-definition fixture, the thinner g_1 plate at y=100 lies above
+      // the edited plate at y=83. This strip lies inside both outlines and clear
+      // of both holes. Read its front S3 and depth independently from its native deck.
+      const front = pickOracle(dir, "plate_2_study.fg", ([x, y]) => x > 0 && x < 24 && y > 0 && y < 14);
+      assert.ok(front.center[2] > cell.center[2], "second row lies closer to the XY camera");
+      await clickWorldXY(p, followed, [ordinal * 220 + front.center[0], 100 + front.center[1]], front.clearance);
+      await t.until(p, (s) => s.fea?.selected_occurrence === "g_1.p[" + ordinal + "]"
+        && s.fea.selected_element === front.id, "independent overlap ray selects front row", 30000);
+    }
     const counted = cli(path.join(dir, "analysis.fg"), "--assembly-mesh");
     const instancedNodes = Number(counted.match(/^instanced nodes (\d+)$/m)[1]);
     const instancedElements = Number(counted.match(/^instanced S3 elements (\d+)$/m)[1]);
@@ -259,7 +325,8 @@ async function scale(b, app, dir, count) {
       shared_part_edit_ms: Math.round(geometryMs), initial_remeshed: base.fea.remeshed,
       placement_remeshed: moved.fea.remeshed, geometry_remeshed: changed.fea.remeshed,
       overview_index_frames: base.fea.index_frames, overview_raster_frames: base.fea.raster_frames,
-      frame_occurrence_ms: Math.round(focusMs), focused_visited_occurrences: focused.fea.visited_occurrences,
+      frame_occurrence_ms: Math.round(focusMs), focused_placement_edit_ms: Math.round(followMs),
+      followed_visited_occurrences: followed.fea.visited_occurrences, focused_visited_occurrences: focused.fea.visited_occurrences,
       focused_rasterized_elements: focused.fea.rasterized_elements, candidate_occurrences: moved.fea.candidate_occurrences, rasterized_elements: moved.fea.rasterized_elements }));
     t.check(p);
     await p.close();
@@ -273,6 +340,7 @@ async function scale(b, app, dir, count) {
   try {
     b = await t.browser();
     await exercise(b, app, dir);
+    console.log("ok - grounded pose reuse and source fallback match fresh browser and native assemblies");
     if (process.env.FEA_ASSEMBLY_SCALE) await scale(b, app, large, Number(process.env.FEA_ASSEMBLY_SCALE));
     console.log("ok - retained assembly meshes, transformed picks, cut refusal and recovery");
   } finally {
