@@ -601,7 +601,8 @@ fn prepare(
             return Err("cut features require distinct simple authored names up to 70 characters".into());
         }
     }
-    let swaps = crate::edge_swap::read(f.remove("edge_swaps"))?;
+    let mut swaps = crate::edge_swap::read(f.remove("edge_swaps"), false)?;
+    swaps.extend(crate::edge_swap::read(f.remove("edge_edits"), true)?);
     let bends = match (f.remove("bend_feature"), f.remove("bend_features")) {
         (None, None) => vec![],
         (Some(name), None) => vec![string(name)?],
@@ -612,7 +613,7 @@ fn prepare(
         _ => return Err("use bend_feature or a nonempty bend_features list".into()),
     };
     if !bends.is_empty() && !swaps.is_empty() {
-        return Err("edge swaps require a planar shell; folded and curved patches are unsupported".into());
+        return Err("edge edits require a planar shell; folded and curved patches are unsupported".into());
     }
     if imported && !groups.is_empty() {
         return Err(
@@ -895,15 +896,19 @@ fn prepare(
                 &mut mesh,
                 &loops,
                 &swaps,
-                size,
-                quality_limit,
+                crate::edge_swap::EditGeometry {
+                    frame,
+                    depth: -thickness / 2.,
+                    size,
+                    minimum: quality_limit,
+                },
                 preview.is_some(),
             )?;
             if let Some(data) = preview.as_mut() {
                 data.edge_swap_state = state;
             }
         } else if !swaps.is_empty() {
-            return Err("edge swaps require validated planar line and circular trims".into());
+            return Err("edge edits require validated planar line and circular trims".into());
         }
     }
     if let Some(data) = preview.as_mut() {

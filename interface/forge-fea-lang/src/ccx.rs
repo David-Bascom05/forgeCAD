@@ -27,6 +27,16 @@ pub fn write_real(out: &mut String, value: f64) -> Result<(), String> {
     Err("real value exceeds solver field precision or range".into())
 }
 
+/// Return the coordinates CalculiX reads from our finite-width *NODE fields.
+pub fn solver_point(scratch: &mut String, point: Point3) -> Result<Point3, String> {
+    let mut number = |value| -> Result<f64, String> {
+        scratch.clear();
+        write_real(scratch, value)?;
+        scratch.parse().map_err(|_| "invalid solver coordinate".into())
+    };
+    Ok(Point3::new(number(point.x)?, number(point.y)?, number(point.z)?))
+}
+
 pub fn node(out: &mut String, id: usize, p: Point3) -> Result<(), String> {
     write!(out, "{id}").unwrap();
     for v in [p.x, p.y, p.z] {

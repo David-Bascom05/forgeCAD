@@ -41,11 +41,7 @@ fn seams(input: Option<&&ExprKind>) -> Result<Vec<(String, String)>, String> {
 fn solver_geometry(scene: &Scene, model: &mut Model) -> Result<(), String> {
     let mut field = String::new();
     for point in &mut model.points {
-        for coord in [&mut point.x, &mut point.y, &mut point.z] {
-            field.clear();
-            ccx::write_real(&mut field, *coord)?;
-            *coord = field.parse().map_err(|_| "invalid serialized shell coordinate")?;
-        }
+        *point = ccx::solver_point(&mut field, *point)?;
     }
     for (occ, cells) in scene.occurrences.iter().zip(&model.triangles) {
         let mesh = &scene.definitions[occ.definition];

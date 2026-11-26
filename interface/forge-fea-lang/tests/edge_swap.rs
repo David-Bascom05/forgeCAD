@@ -117,3 +117,117 @@ fn same_numbered_triangles_on_different_gauge_cannot_inherit_an_authored_swap() 
     assert_eq!(fs::read_to_string(&previous).unwrap(), "verified deck");
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn conforming_split_replays_after_legacy_swap_and_before_subsequent_edits() {
+    use forge_fea_lang::append_edge_split;
+    for name in ["shell_plate_study.fg", "imported_plate/study.fg"] {
+        let path = example(name);
+        let source = fs::read_to_string(&path).unwrap();
+        let original = preview(&path, &source).unwrap();
+        let (old, edge) = legal(&original);
+        let legacy = append_edge_swap(&source, &original, old, edge).unwrap();
+        let before = preview(&path, &legacy).unwrap();
+        let (element, local, op) = (1..=before.mesh.triangles.len())
+            .find_map(|id| (1..=3).find_map(|e| before.edge_split(id, e).ok().map(|op| (id, e, op))))
+            .unwrap();
+        let first = append_edge_split(&legacy, &before, element, local).unwrap();
+        assert!(first.starts_with(&legacy));
+        assert!(first.contains("edge_edits = [(\"split\""));
+        let split = preview(&path, &first).unwrap();
+        let n = before.mesh.points.len();
+        let count = before.mesh.triangles.len();
+        assert_eq!(split.mesh.points.len(), n + 1);
+        assert_eq!(&split.mesh.points[..n], &before.mesh.points);
+        assert_eq!(op.new_node as usize, n + 1);
+        assert_eq!(split.mesh.sets, before.mesh.sets);
+        assert_eq!(split.mesh.triangles.len(), count + 2);
+        let midpoint = split.mesh.points[n];
+        let [u, v] = op.old_nodes.map(|i| before.mesh.points[(i - 1) as usize]);
+        assert!(midpoint.distance(u + (v - u) * 0.5) < 1e-12);
+        let mut touched = Vec::new();
+        for (i, cell) in split.mesh.triangles.iter().enumerate() {
+            if cell.contains(&(n as u32)) {
+                touched.push(i + 1);
+            } else {
+                assert_eq!(cell, &before.mesh.triangles[i]);
+            }
+        }
+        let mut expected = [element, op.neighbor, count + 1, count + 2];
+        expected.sort();
+        assert_eq!(touched, expected);
+        // Address an appended element, which only exists after replaying the split.
+        let (next, e) = (count + 1..=count + 2)
+            .find_map(|id| {
+                (1..=3)
+                    .find(|&e| split.edge_split(id, e).is_ok())
+                    .map(|e| (id, e))
+            })
+            .unwrap();
+        let second = append_edge_split(&first, &split, next, e).unwrap();
+        let twice = preview(&path, &second).unwrap();
+        assert_eq!(twice.mesh.points.len(), n + 2);
+        let (s, e) = legal(&twice);
+        let mixed = append_edge_swap(&second, &twice, s, e).unwrap();
+        assert!(mixed.contains(", (\"swap\","));
+        assert_ne!(
+            preview(&path, &mixed).unwrap().mesh.triangles,
+            twice.mesh.triangles
+        );
+        let broken = mixed
+            .lines()
+            .filter(|l| !l.starts_with("edge_swaps"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(preview(&path, &broken).unwrap_err().contains("stale edge split"));
+        assert!(
+            append_edge_split(&format!("{legacy}# changed"), &before, element, local)
+                .unwrap_err()
+                .contains("stale")
+        );
+        let resized = first.replace("size_mm = 6", "size_mm = 5");
+        assert!(preview(&path, &resized).unwrap_err().contains("stale"));
+    }
+}
+
+#[test]
+fn folded_shell_cannot_replay_or_offer_bisection() {
+    let path = example("slotted_channel_study.fg");
+    let src = fs::read_to_string(&path).unwrap();
+    assert!(
+        preview(&path, &src)
+            .unwrap()
+            .edge_split(1, 1)
+            .unwrap_err()
+            .contains("folded")
+    );
+    let forged = format!("{src}edge_edits = [(\"split\", \"00000000000000000000000000000000\", 1, 1)]\n");
+    assert!(preview(&path, &forged).unwrap_err().contains("folded"));
+}
+
+#[test]
+fn refined_native_and_step_plate_match_the_reference_mesh_bits() {
+    use forge_fea_lang::append_edge_split;
+
+    // Independent native Linux and WASI exports of the accepted four-child patch.
+    for (name, element, edge, signature) in [
+        (
+            "shell_plate_study.fg",
+            59,
+            1,
+            "forgecad.shell/1 258bd920dd3c6a121348f12189b0a671",
+        ),
+        (
+            "imported_plate/study.fg",
+            55,
+            2,
+            "forgecad.shell/1 4ae328ca5887d06a66c441334c3b75b4",
+        ),
+    ] {
+        let path = example(name);
+        let source = fs::read_to_string(&path).unwrap();
+        let original = preview(&path, &source).unwrap();
+        let recipe = append_edge_split(&source, &original, element, edge).unwrap();
+        assert_eq!(preview(&path, &recipe).unwrap().signature(), signature, "{name}");
+    }
+}

@@ -615,26 +615,32 @@ fn mesh_signature(path: &Path) -> Result<String, String> {
     Ok(format!("{signature}\n"))
 }
 
-fn swap_edge(path: &Path, element: &str, edge: &str) -> Result<String, String> {
+fn edit_edge(
+    path: &Path,
+    element: &str,
+    edge: &str,
+    append: fn(&str, &forge_fea_lang::Preview, usize, usize) -> Result<String, String>,
+) -> Result<String, String> {
     let element = element.parse().map_err(|_| "expected a one-based S3 element number")?;
     let edge = edge.parse().map_err(|_| "expected local edge 1, 2 or 3")?;
     let source = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let original = forge_fea_lang::preview(path, &source)?;
-    let edited = forge_fea_lang::append_edge_swap(&source, &original, element, edge)?;
+    let edited = append(&source, &original, element, edge)?;
     let revised = forge_fea_lang::preview(path, &edited)?;
     if let Some(issue) = revised.quality_issue {
         eprintln!("FEA draft: {issue}. The solver deck requires all elements to pass.");
     }
     let head = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if head != source || !forge_lang::deps::Deps::current_many([&original.dependencies, &revised.dependencies]) {
-        return Err("shell inputs changed while validating the swap; retry on the revised model".into());
+        return Err("shell inputs changed while validating the edge edit; retry on the revised model".into());
     }
     Ok(edited)
 }
 
 pub fn command(args: &[String]) -> ExitCode {
     let result = match args {
-        [p, flag, element, edge] if flag == "--swap-edge" => swap_edge(Path::new(p), element, edge),
+        [p, flag, element, edge] if flag == "--swap-edge" => edit_edge(Path::new(p), element, edge, forge_fea_lang::append_edge_swap),
+        [p, flag, element, edge] if flag == "--split-edge" => edit_edge(Path::new(p), element, edge, forge_fea_lang::append_edge_split),
         [p, flag, list] if flag == "--materials" => materials::run(Path::new(p), list, false),
         [p, flag, list, timing] if flag == "--materials" && timing == "--timings" => materials::run(Path::new(p), list, true),
         [p, flag, list] if flag == "--load-scales" => load_scales(Path::new(p), list, false),
@@ -655,7 +661,7 @@ pub fn command(args: &[String]) -> ExitCode {
         [p, flag, baseline] if flag == "--compare" => compare(Path::new(p), Path::new(baseline)),
         [p, flag, out] if flag == "--vtk" => run(Path::new(p), Analysis::Vtk(Path::new(out))),
         [p,flag,q,levels] if flag=="--refine"=>levels.parse().map_err(|_|"invalid level count".to_string()).and_then(|n|run(Path::new(p), Analysis::Refine(q,n))),
-        _ => Err("usage: forgecad fea CASE.inp --check-deck\n       forgecad fea MANIFEST.fg --assembly-mesh [--list] | --mesh-signature | --assembly-case-deck NAME CASE.inp\n       forgecad fea ASSEMBLY_OR_MANIFEST.fg --connections [--list | --compare BASELINE.fg]\n       forgecad fea STUDY.fg [--inspect | --mesh-signature | --compare BASELINE.fg | --preview VIEW.png | --vtk RESULT.vtk | --shell-deck MODEL.inp | --case-deck NAME CASE.inp | --refine displacement|stress LEVELS]\n       forgecad fea SHELL_STUDY.fg --swap-edge ELEMENT EDGE (print updated recipe, local edges 1=AB, 2=BC, 3=CA)\n       forgecad fea SOLID_STUDY.fg --load-scales FACTOR[,FACTOR...] [--timings]\n       Reuse one mesh and factorization. Each nonzero factor multiplies the original force or pressure. Pressure scales must be positive. Timings are in milliseconds on stderr.\n       forgecad fea SOLID_STUDY.fg --materials YOUNG_MPA:POISSON[,YOUNG_MPA:POISSON...] [--timings]\n       Compute fields for each material on the same mesh and restraints.".into()),
+        _ => Err("usage: forgecad fea CASE.inp --check-deck\n       forgecad fea MANIFEST.fg --assembly-mesh [--list] | --mesh-signature | --assembly-case-deck NAME CASE.inp\n       forgecad fea ASSEMBLY_OR_MANIFEST.fg --connections [--list | --compare BASELINE.fg]\n       forgecad fea STUDY.fg [--inspect | --mesh-signature | --compare BASELINE.fg | --preview VIEW.png | --vtk RESULT.vtk | --shell-deck MODEL.inp | --case-deck NAME CASE.inp | --refine displacement|stress LEVELS]\n       forgecad fea SHELL_STUDY.fg --swap-edge|--split-edge ELEMENT EDGE (print updated recipe, local edges 1=AB, 2=BC, 3=CA)\n       forgecad fea SOLID_STUDY.fg --load-scales FACTOR[,FACTOR...] [--timings]\n       Reuse one mesh and factorization. Each nonzero factor multiplies the original force or pressure. Pressure scales must be positive. Timings are in milliseconds on stderr.\n       forgecad fea SOLID_STUDY.fg --materials YOUNG_MPA:POISSON[,YOUNG_MPA:POISSON...] [--timings]\n       Compute fields for each material on the same mesh and restraints.".into()),
     };
     match result {
         Ok(s) => {

@@ -1,9 +1,9 @@
-//! Persisted changes to interior diagonals of a planar shell. Node and element IDs stay fixed.
+//! Revision-pinned swaps and conforming bisections of planar shell interior edges.
 use crate::{Preview, fields, scalar, shell, string};
 use forge_geom::Curve;
 use forge_lang::syntax::{self, ExprKind, StmtKind, TokKind};
 use forge_math::{
-    Frame, Point2, Vec3,
+    Frame, Point2, Point3, Vec3,
     hash::{Hash128, hash128},
     predicates::orient2d,
 };
@@ -20,31 +20,61 @@ pub struct EdgeSwap {
 }
 
 #[derive(Debug)]
+pub struct EdgeSplit {
+    /// One-based solver element and node IDs.
+    pub neighbor: usize,
+    pub old_nodes: [u32; 2],
+    pub new_node: u32,
+    pub world_midpoint: Point3,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Operation {
+    Swap,
+    Split,
+}
+
+impl Operation {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Swap => "swap",
+            Self::Split => "split",
+        }
+    }
+}
+
+#[derive(Debug)]
 pub struct EdgeSwapState {
     seed: Hash128,
     revision: OnceLock<u128>,
     pub(crate) source: u128,
     /// Exact plane coordinates used by the mesher and acceptance tests.
     pub(crate) points: Vec<Point2>,
-    minimum: f64,
+    geometry: EditGeometry,
     incidence: OnceLock<Incidence>,
 }
 
 pub(crate) struct Record {
+    operation: Operation,
     revision: u128,
     element: usize,
     edge: usize,
 }
 
-pub(crate) fn read(value: Option<&ExprKind>) -> Result<Vec<Record>, String> {
+pub(crate) fn read(value: Option<&ExprKind>, mixed: bool) -> Result<Vec<Record>, String> {
     let Some(value) = value else { return Ok(Vec::new()) };
     let ExprKind::List(entries) = value else {
-        return Err("edge_swaps requires a list".into());
+        return Err("edge edit history requires a list".into());
+    };
+    let expected = if mixed {
+        "edge_edits entries require (operation, revision, element, local_edge)"
+    } else {
+        "edge_swaps entries require (revision, element, local_edge)"
     };
     let index = |v: &ExprKind, max: u32| -> Result<usize, String> {
         let n = scalar(v)?;
         if n.fract() != 0. || n < 1. || n > f64::from(max) {
-            return Err(format!("edge swap index must be an integer from 1 to {max}"));
+            return Err(format!("edge edit index must be an integer from 1 to {max}"));
         }
         Ok(n as usize)
     };
@@ -52,16 +82,30 @@ pub(crate) fn read(value: Option<&ExprKind>) -> Result<Vec<Record>, String> {
         .iter()
         .map(|item| {
             let ExprKind::Tuple(v) = &item.kind else {
-                return Err("edge swap requires (revision, element, local_edge)".into());
+                return Err(expected.into());
             };
-            let [guard, element, edge] = v.as_slice() else {
-                return Err("edge swap requires (revision, element, local_edge)".into());
+            let (operation, fields) = if mixed {
+                let Some((kind, tail)) = v.split_first() else {
+                    return Err("expected edge edit operation".into());
+                };
+                let op = match string(&kind.kind)?.as_str() {
+                    "swap" => Operation::Swap,
+                    "split" => Operation::Split,
+                    _ => return Err("expected edge edit operation swap or split".into()),
+                };
+                (op, tail)
+            } else {
+                (Operation::Swap, v.as_slice())
+            };
+            let [guard, element, edge] = fields else {
+                return Err(expected.into());
             };
             let s = string(&guard.kind)?;
             if s.len() != 32 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err("edge swap revision must be 32 hexadecimal digits".into());
+                return Err("edge edit revision must be 32 hexadecimal digits".into());
             }
             Ok(Record {
+                operation,
                 revision: u128::from_str_radix(&s, 16).expect("validated hexadecimal"),
                 element: index(&element.kind, u32::MAX)?,
                 edge: index(&edge.kind, 3)?,
@@ -161,10 +205,29 @@ fn mesh_revision<'a>(
     h.finish()
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EditGeometry {
+    pub frame: Frame,
+    pub depth: f64,
+    pub size: f64,
+    pub minimum: f64,
+}
+
+impl EditGeometry {
+    fn world(self, p: Point2) -> Point3 {
+        self.frame.point_to_world(Point3::new(p.x, p.y, self.depth))
+    }
+}
+
+fn point_key(p: Point3) -> [u64; 3] {
+    [p.x, p.y, p.z].map(|v| if v == 0. { 0 } else { v.to_bits() })
+}
+
 #[derive(Debug)]
 struct Incidence {
     stars: Vec<Vec<usize>>,
     rims: BTreeSet<[u32; 2]>,
+    world_nodes: OnceLock<BTreeSet<[u64; 3]>>,
 }
 
 fn undirected(a: u32, b: u32) -> [u32; 2] {
@@ -185,7 +248,11 @@ impl Incidence {
                 rims.insert(undirected(a, b));
             }
         }
-        Self { stars, rims }
+        Self {
+            stars,
+            rims,
+            world_nodes: OnceLock::new(),
+        }
     }
     fn replace(&mut self, tris: &mut [[u32; 3]], cell: usize, new: [u32; 3]) {
         for &v in &tris[cell] {
@@ -203,6 +270,151 @@ struct Candidate {
     cells: [[u32; 3]; 2],
 }
 
+fn incident(
+    tris: &[[u32; 3]],
+    inc: &Incidence,
+    element: usize,
+    edge: usize,
+) -> Result<(usize, [u32; 4]), String> {
+    let i = element
+        .checked_sub(1)
+        .and_then(|i| tris.get(i))
+        .ok_or("edge edit element is outside the mesh")?;
+    if !(1..=3).contains(&edge) {
+        return Err("edge edit local edge must be 1, 2 or 3".into());
+    }
+    let (u, v, a) = (i[edge - 1], i[edge % 3], i[(edge + 1) % 3]);
+    if inc.rims.contains(&undirected(u, v)) {
+        return Err("edge edit refused on a protected CAD rim".into());
+    }
+    let mut neighbors = inc.stars[u as usize]
+        .iter()
+        .copied()
+        .filter(|&c| c != element - 1 && tris[c].contains(&v));
+    let j = neighbors.next().ok_or("edge edit needs two incident triangles")?;
+    if neighbors.next().is_some() {
+        return Err("edge edit needs exactly two incident triangles".into());
+    }
+    let other = tris[j];
+    let k = (0..3)
+        .find(|&k| other[k] == v && other[(k + 1) % 3] == u)
+        .ok_or("edge edit neighbors have inconsistent orientation")?;
+    let b = other[(k + 2) % 3];
+    Ok((j, [u, v, a, b]))
+}
+
+struct Bisection {
+    info: EdgeSplit,
+    midpoint: Point2,
+    cells: [[u32; 3]; 4],
+}
+
+fn check_placed_bisection(
+    [u, v, a, b, m]: [Point3; 5],
+    geometry: EditGeometry,
+    space: &str,
+) -> Result<(), String> {
+    // Compare endpoint-relative differences: another absolute rounded midpoint
+    // could hide a half-ULP displacement at a large translation.
+    let chord = v - u;
+    let residual = ((m - u) - chord * 0.5).length();
+    if !residual.is_finite() || residual > 1e-10 * chord.length() {
+        return Err(format!(
+            "edge split midpoint cannot be represented on the original {space}-space edge"
+        ));
+    }
+    let normal = geometry.frame.z().get();
+    for [x, y, z] in [[u, v, a], [v, u, b]] {
+        let area = (y - x).cross(z - x).dot(normal);
+        if !area.is_finite() || area <= 0. {
+            return Err(format!(
+                "edge split has a degenerate parent in {space} coordinates"
+            ));
+        }
+    }
+    let limit = geometry.size * (1. + 1e-10);
+    for [x, y, z] in [[u, m, a], [v, m, b], [m, v, a], [m, u, b]] {
+        let lengths = [(y - x).length_sq(), (z - y).length_sq(), (x - z).length_sq()];
+        if lengths.iter().any(|&d| !d.is_finite() || d > limit * limit) {
+            return Err(format!("edge split would exceed size_mm in {space} coordinates"));
+        }
+        let area = (y - x).cross(z - x).dot(normal);
+        let q = 2. * 3_f64.sqrt() * area / lengths.iter().sum::<f64>();
+        if !q.is_finite() || q <= 0. || q < geometry.minimum {
+            return Err(format!(
+                "edge split would invert or violate the minimum quality in {space} coordinates"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn bisection(
+    points: &[Point2],
+    tris: &[[u32; 3]],
+    inc: &Incidence,
+    geometry: EditGeometry,
+    element: usize,
+    edge: usize,
+) -> Result<Bisection, String> {
+    let (j, [u, v, a, b]) = incident(tris, inc, element, edge)?;
+    let mid = u32::try_from(points.len())
+        .ok()
+        .filter(|&n| n < u32::MAX)
+        .ok_or("edge split exceeds node ID range")?;
+    if tris.len() > u32::MAX as usize - 2 {
+        return Err("edge split exceeds element ID range".into());
+    }
+    let left = points[u as usize];
+    let right = points[v as usize];
+    let midpoint = Point2::new(left.x.midpoint(right.x), left.y.midpoint(right.y));
+    let world_midpoint = geometry.world(midpoint);
+    let key = point_key(world_midpoint);
+    let known = inc
+        .world_nodes
+        .get_or_init(|| points.iter().map(|&p| point_key(geometry.world(p))).collect());
+    if known.contains(&key) {
+        return Err("edge split midpoint coincides with an existing world-space node".into());
+    }
+    let world = [left, right, points[a as usize], points[b as usize], midpoint].map(|p| geometry.world(p));
+    check_placed_bisection(world, geometry, "world")?;
+    let mut solver = world;
+    let mut scratch = String::with_capacity(32);
+    for p in &mut solver {
+        *p = crate::ccx::solver_point(&mut scratch, *p)?;
+    }
+    if world != solver {
+        check_placed_bisection(solver, geometry, "solver")?;
+    }
+    let cells = [[u, mid, a], [v, mid, b], [mid, v, a], [mid, u, b]];
+    for tri in cells {
+        let p = tri.map(|n| if n == mid { midpoint } else { points[n as usize] });
+        let sign = orient2d(p[0], p[1], p[2]);
+        if !sign.is_finite() || sign <= 0. {
+            return Err("edge split would collapse or invert a child triangle".into());
+        }
+        for k in 0..3 {
+            if p[k].distance(p[(k + 1) % 3]) > geometry.size * (1. + 1e-10) {
+                return Err("edge split would exceed size_mm".into());
+            }
+        }
+        let q = shell::quality(p);
+        if !q.is_finite() || q <= 0. || q < geometry.minimum {
+            return Err("edge split would violate the minimum triangle quality".into());
+        }
+    }
+    Ok(Bisection {
+        info: EdgeSplit {
+            neighbor: j + 1,
+            old_nodes: [u + 1, v + 1],
+            new_node: mid + 1,
+            world_midpoint,
+        },
+        midpoint,
+        cells,
+    })
+}
+
 fn candidate(
     points: &[Point2],
     tris: &[[u32; 3]],
@@ -212,30 +424,9 @@ fn candidate(
     element: usize,
     edge: usize,
 ) -> Result<Candidate, String> {
-    let i = element
-        .checked_sub(1)
-        .and_then(|i| tris.get(i))
-        .ok_or("edge swap element is outside the mesh")?;
-    if !(1..=3).contains(&edge) {
-        return Err("edge swap local edge must be 1, 2 or 3".into());
-    }
-    let (u, v, a) = (i[edge - 1], i[edge % 3], i[(edge + 1) % 3]);
-    if inc.rims.contains(&undirected(u, v)) {
-        return Err("edge swap refused on a protected CAD rim".into());
-    }
-    let mut neighbors = inc.stars[u as usize]
-        .iter()
-        .copied()
-        .filter(|&c| c != element - 1 && tris[c].contains(&v));
-    let j = neighbors.next().ok_or("edge swap needs two incident triangles")?;
-    if neighbors.next().is_some() {
-        return Err("edge swap needs exactly two incident triangles".into());
-    }
+    let (j, [u, v, a, b]) = incident(tris, inc, element, edge)?;
+    let i = &tris[element - 1];
     let other = tris[j];
-    let k = (0..3)
-        .find(|&k| other[k] == v && other[(k + 1) % 3] == u)
-        .ok_or("edge swap neighbors have inconsistent orientation")?;
-    let b = other[(k + 2) % 3];
     if a == b || inc.stars[a as usize].iter().any(|&cell| tris[cell].contains(&b)) {
         return Err("edge swap would duplicate an existing edge".into());
     }
@@ -271,8 +462,7 @@ pub(crate) fn replay(
     mesh: &mut Triangulation,
     loops: &[Vec<u32>],
     records: &[Record],
-    size: f64,
-    minimum: f64,
+    geometry: EditGeometry,
     preview: bool,
 ) -> Result<Option<EdgeSwapState>, String> {
     let mut revision = (!records.is_empty()).then(|| {
@@ -287,7 +477,8 @@ pub(crate) fn replay(
     for (index, record) in records.iter().enumerate() {
         if Some(record.revision) != revision {
             return Err(format!(
-                "stale edge swap {}: the CAD or preceding mesh topology changed",
+                "stale edge {} {}: the CAD or preceding mesh topology changed",
+                record.operation.name(),
                 index + 1
             ));
         }
@@ -298,18 +489,48 @@ pub(crate) fn replay(
                 loops.iter().map(Vec::as_slice),
             )
         });
-        let op = candidate(
-            &mesh.points,
-            &mesh.triangles,
-            inc,
-            size,
-            minimum,
-            record.element,
-            record.edge,
-        )?;
-        inc.replace(&mut mesh.triangles, record.element - 1, op.cells[0]);
-        inc.replace(&mut mesh.triangles, op.info.neighbor - 1, op.cells[1]);
+        match record.operation {
+            Operation::Swap => {
+                let op = candidate(
+                    &mesh.points,
+                    &mesh.triangles,
+                    inc,
+                    geometry.size,
+                    geometry.minimum,
+                    record.element,
+                    record.edge,
+                )?;
+                inc.replace(&mut mesh.triangles, record.element - 1, op.cells[0]);
+                inc.replace(&mut mesh.triangles, op.info.neighbor - 1, op.cells[1]);
+            }
+            Operation::Split => {
+                let op = bisection(
+                    &mesh.points,
+                    &mesh.triangles,
+                    inc,
+                    geometry,
+                    record.element,
+                    record.edge,
+                )?;
+                if let Some(known) = inc.world_nodes.get_mut() {
+                    known.insert(point_key(op.info.world_midpoint));
+                }
+                mesh.points.push(op.midpoint);
+                inc.stars.push(Vec::with_capacity(4));
+                inc.replace(&mut mesh.triangles, record.element - 1, op.cells[0]);
+                inc.replace(&mut mesh.triangles, op.info.neighbor - 1, op.cells[1]);
+                for tri in &op.cells[2..] {
+                    for &v in tri {
+                        inc.stars[v as usize].push(mesh.triangles.len());
+                    }
+                    mesh.triangles.push(*tri);
+                }
+            }
+        }
         let mut h = Hash128::new();
+        if record.operation == Operation::Split {
+            h.str("split");
+        }
         h.u128(record.revision);
         h.word(record.element as u64);
         h.word(record.edge as u64);
@@ -320,18 +541,17 @@ pub(crate) fn replay(
         revision: revision.map(OnceLock::from).unwrap_or_default(),
         source: 0,
         points: Vec::new(),
-        minimum,
+        geometry,
         incidence: incidence.map(OnceLock::from).unwrap_or_default(),
     }))
 }
 
 impl Preview {
-    /// Inspect an edge of a planar S3 by one-based solver indices; edges follow the cell winding.
-    pub fn edge_swap(&self, element_id: usize, edge: usize) -> Result<EdgeSwap, String> {
+    fn edit_state(&self) -> Result<(&EdgeSwapState, &Incidence), String> {
         let state = self
             .edge_swap_state
             .as_ref()
-            .ok_or("edge swaps require a planar shell; folded and curved patches are unsupported")?;
+            .ok_or("edge edits require a planar shell; folded and curved patches are unsupported")?;
         let inc = state.incidence.get_or_init(|| {
             Incidence::new(
                 state.points.len(),
@@ -343,12 +563,32 @@ impl Preview {
                     .map(|(_, lp)| lp.as_slice()),
             )
         });
+        Ok((state, inc))
+    }
+
+    /// Bisect both incident triangles at the edge midpoint, with one shared new node.
+    pub fn edge_split(&self, element_id: usize, edge: usize) -> Result<EdgeSplit, String> {
+        let (state, inc) = self.edit_state()?;
+        bisection(
+            &state.points,
+            &self.mesh.triangles,
+            inc,
+            state.geometry,
+            element_id,
+            edge,
+        )
+        .map(|op| op.info)
+    }
+
+    /// Inspect an edge by one-based solver indices; edges follow the cell winding.
+    pub fn edge_swap(&self, element_id: usize, edge: usize) -> Result<EdgeSwap, String> {
+        let (state, inc) = self.edit_state()?;
         candidate(
             &state.points,
             &self.mesh.triangles,
             inc,
             self.size_mm,
-            state.minimum,
+            state.geometry.minimum,
             element_id,
             edge,
         )
@@ -364,12 +604,34 @@ pub fn append_edge_swap(
     edge: usize,
 ) -> Result<String, String> {
     preview.edge_swap(element_id, edge)?;
+    append_edit(source, preview, element_id, edge, Operation::Swap)
+}
+
+pub fn append_edge_split(
+    source: &str,
+    preview: &Preview,
+    element_id: usize,
+    edge: usize,
+) -> Result<String, String> {
+    preview.edge_split(element_id, edge)?;
+    append_edit(source, preview, element_id, edge, Operation::Split)
+}
+
+fn append_edit(
+    source: &str,
+    preview: &Preview,
+    element_id: usize,
+    edge: usize,
+    op: Operation,
+) -> Result<String, String> {
     let state = preview.edge_swap_state.as_ref().expect("accepted planar edit");
     if state.source != hash128(source.as_bytes()) {
-        return Err("edge swap preview is stale for this study source".into());
+        return Err("edge edit preview is stale for this study source".into());
     }
     let prog = syntax::parse(source).map_err(|e| format!("study syntax: {e:?}"))?;
-    fields(&prog)?;
+    let parsed = fields(&prog)?;
+    let mixed = op == Operation::Split || parsed.contains_key("edge_edits");
+    let key = if mixed { "edge_edits" } else { "edge_swaps" };
     let revision = state.revision.get_or_init(|| {
         mesh_revision(
             state.seed,
@@ -383,14 +645,19 @@ pub fn append_edge_swap(
                 .map(|(_, lp)| lp.as_slice()),
         )
     });
-    let item = format!("(\"{revision:032x}\", {element_id}, {edge})");
+    let kind = if mixed {
+        format!("\"{}\", ", op.name())
+    } else {
+        String::new()
+    };
+    let item = format!("({kind}\"{revision:032x}\", {element_id}, {edge})");
     let mut out = source.to_owned();
     if let Some(value) = prog.iter().find_map(|st| match &st.kind {
-        StmtKind::Assign { name, value } if name == "edge_swaps" => Some(value),
+        StmtKind::Assign { name, value } if name == key => Some(value),
         _ => None,
     }) {
         let ExprKind::List(items) = &value.kind else {
-            return Err("edge_swaps requires a list".into());
+            return Err("edge edit history requires a list".into());
         };
         if let Some(last) = items.last() {
             out.insert_str(last.span.hi as usize, &format!(", {item}"));
@@ -416,7 +683,7 @@ pub fn append_edge_swap(
         if !source.ends_with('\n') {
             out.push_str(nl);
         }
-        out.push_str(&format!("edge_swaps = [{item}]"));
+        out.push_str(&format!("{key} = [{item}]"));
         if source.ends_with('\n') {
             out.push_str(nl);
         }
@@ -488,6 +755,113 @@ mod tests {
     }
 
     #[test]
+    fn bisection_checks_incidence_and_world_geometry() {
+        let geometry = EditGeometry {
+            frame: Frame::WORLD,
+            depth: 0.,
+            size: 2.,
+            minimum: 0.,
+        };
+        let split = |points: &[Point2], cells: &[[u32; 3]], rims: &[Vec<u32>], geo| {
+            let inc = Incidence::new(points.len(), cells, rims.iter().map(Vec::as_slice));
+            bisection(points, cells, &inc, geo, 1, 1).map(|s| s.info)
+        };
+        assert_eq!(split(&square(), &CELLS, &[], geometry).unwrap().new_node, 5);
+        for (cells, rims, reason) in [
+            (vec![CELLS[0]], vec![], "two incident"),
+            (vec![CELLS[0], CELLS[1], CELLS[1]], vec![], "exactly two"),
+            (vec![CELLS[0], [0, 1, 3]], vec![], "orientation"),
+            (CELLS.to_vec(), vec![vec![0, 1, 3]], "protected"),
+        ] {
+            assert!(
+                split(&square(), &cells, &rims, geometry)
+                    .unwrap_err()
+                    .contains(reason)
+            );
+        }
+        assert!(
+            split(
+                &square(),
+                &CELLS,
+                &[],
+                EditGeometry {
+                    minimum: 0.99,
+                    ..geometry
+                }
+            )
+            .unwrap_err()
+            .contains("quality")
+        );
+        assert!(
+            split(
+                &square(),
+                &CELLS,
+                &[],
+                EditGeometry {
+                    size: 0.99,
+                    ..geometry
+                }
+            )
+            .unwrap_err()
+            .contains("size_mm")
+        );
+        let at = Point3::new(2_f64.powi(52), 2_f64.powi(52), 0.);
+        let translated = EditGeometry {
+            frame: Frame::WORLD.with_origin(at),
+            ..geometry
+        };
+        assert!(
+            split(&square(), &CELLS, &[], translated)
+                .unwrap_err()
+                .contains("coincides")
+        );
+        // The diagonal (0,0)→(1,2) has distinct endpoints and a distinct
+        // rounded world midpoint (0,1), almost half a millimetre off its line.
+        let skew = [
+            Point2::new(0., 0.),
+            Point2::new(1., 2.),
+            Point2::new(-2., 1.),
+            Point2::new(3., -1.),
+        ];
+        assert!(
+            split(
+                &skew,
+                &CELLS,
+                &[],
+                EditGeometry {
+                    size: 8.,
+                    ..translated
+                }
+            )
+            .unwrap_err()
+            .contains("represented")
+        );
+        // Deck formatting can collapse distinct world coordinates even when
+        // the binary midpoint lies exactly on the original edge.
+        let bits = 0x3f202e85be180b74u64;
+        let x = f64::from_bits(bits);
+        let y = f64::from_bits(bits + 4);
+        let thin = [
+            Point2::new(x, 0.),
+            Point2::new(y, 0.),
+            Point2::new(x, y - x),
+            Point2::new(y, x - y),
+        ];
+        assert!(
+            split(&thin, &CELLS, &[], geometry)
+                .unwrap_err()
+                .contains("solver")
+        );
+        let mut points = square().to_vec();
+        points.push(Point2::new(0.5, 0.5));
+        assert!(
+            split(&points, &CELLS, &[], geometry)
+                .unwrap_err()
+                .contains("coincides")
+        );
+    }
+
+    #[test]
     fn invalid_guard_and_indices_are_rejected_at_decode() {
         for rhs in [
             "0",
@@ -499,7 +873,7 @@ mod tests {
         ] {
             let prog = syntax::parse(&format!("structural\nedge_swaps = {rhs}")).unwrap();
             assert!(
-                read(fields(&prog).unwrap().get("edge_swaps").copied()).is_err(),
+                read(fields(&prog).unwrap().get("edge_swaps").copied(), false).is_err(),
                 "{rhs}"
             );
         }
@@ -518,6 +892,7 @@ mod tests {
         for i in 0..5000 {
             let edge = if i == 0 { 1 } else { 3 };
             records.push(Record {
+                operation: Operation::Swap,
                 revision,
                 element: 1,
                 edge,
@@ -528,8 +903,14 @@ mod tests {
             h.word(edge as u64);
             revision = h.finish();
         }
+        let geometry = EditGeometry {
+            frame: Frame::WORLD,
+            depth: 0.,
+            size: 2.,
+            minimum: 0.,
+        };
         let initial = mesh.clone();
-        replay(seed, &mut mesh, &[], &records, 2., 0., false).unwrap();
+        replay(seed, &mut mesh, &[], &records, geometry, false).unwrap();
         let normalize = |tris: &[[u32; 3]]| {
             let mut t: Vec<_> = tris
                 .iter()
@@ -544,7 +925,7 @@ mod tests {
         };
         assert_eq!(normalize(&mesh.triangles), normalize(&initial.triangles));
         assert!(
-            replay(seed, &mut mesh, &[], &records[1..], 2., 0., false)
+            replay(seed, &mut mesh, &[], &records[1..], geometry, false)
                 .unwrap_err()
                 .contains("stale edge swap 1")
         );
