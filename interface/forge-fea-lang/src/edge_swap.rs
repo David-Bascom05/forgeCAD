@@ -9,7 +9,10 @@ use forge_math::{
 };
 use forge_mesh::Triangulation;
 use forge_topo::{Body, FaceId};
-use std::{collections::BTreeSet, sync::OnceLock};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::OnceLock,
+};
 
 #[derive(Debug)]
 pub struct EdgeSwap {
@@ -225,7 +228,10 @@ fn point_key(p: Point3) -> [u64; 3] {
 
 #[derive(Debug)]
 struct Incidence {
-    stars: Vec<Vec<usize>>,
+    // The base mesh is packed. Only vertices touched by a saved edit need mutable lists.
+    offsets: Vec<usize>,
+    cells: Vec<usize>,
+    changed: BTreeMap<u32, Vec<usize>>,
     rims: BTreeSet<[u32; 2]>,
     world_nodes: OnceLock<BTreeSet<[u64; 3]>>,
 }
@@ -236,10 +242,25 @@ fn undirected(a: u32, b: u32) -> [u32; 2] {
 
 impl Incidence {
     fn new<'a>(n: usize, tris: &[[u32; 3]], loops: impl Iterator<Item = &'a [u32]>) -> Self {
-        let mut stars = vec![Vec::new(); n];
-        for (i, t) in tris.iter().enumerate() {
-            for &v in t {
-                stars[v as usize].push(i);
+        let mut offsets = vec![0; n + 1];
+        for tri in tris {
+            for &vertex in tri {
+                offsets[vertex as usize] += 1;
+            }
+        }
+        // Start at each list's exclusive end. Filling backwards leaves its start
+        // in offsets and preserves the incident cells' original order.
+        let mut total = 0;
+        for end in &mut offsets {
+            total += *end;
+            *end = total;
+        }
+        let mut cells = vec![0; total];
+        for (cell, tri) in tris.iter().enumerate().rev() {
+            for &vertex in tri {
+                let end = &mut offsets[vertex as usize];
+                *end -= 1;
+                cells[*end] = cell;
             }
         }
         let mut rims = BTreeSet::new();
@@ -249,18 +270,42 @@ impl Incidence {
             }
         }
         Self {
-            stars,
+            offsets,
+            cells,
+            changed: BTreeMap::new(),
             rims,
             world_nodes: OnceLock::new(),
         }
     }
+    fn base_star<'a>(offsets: &[usize], cells: &'a [usize], vertex: u32) -> &'a [usize] {
+        let i = vertex as usize;
+        match offsets.get(i..).and_then(|s| s.get(..2)) {
+            Some(range) => &cells[range[0]..range[1]],
+            // A midpoint appended by a previous edit has no incident cells in the base.
+            None => &[],
+        }
+    }
+
+    fn star(&self, vertex: u32) -> &[usize] {
+        self.changed.get(&vertex).map_or_else(
+            || Self::base_star(&self.offsets, &self.cells, vertex),
+            Vec::as_slice,
+        )
+    }
+
+    fn star_mut(&mut self, vertex: u32) -> &mut Vec<usize> {
+        self.changed
+            .entry(vertex)
+            .or_insert_with(|| Self::base_star(&self.offsets, &self.cells, vertex).to_vec())
+    }
+
     fn replace(&mut self, tris: &mut [[u32; 3]], cell: usize, new: [u32; 3]) {
         for &v in &tris[cell] {
-            self.stars[v as usize].retain(|&id| id != cell);
+            self.star_mut(v).retain(|&id| id != cell);
         }
         tris[cell] = new;
         for v in new {
-            self.stars[v as usize].push(cell);
+            self.star_mut(v).push(cell);
         }
     }
 }
@@ -287,7 +332,8 @@ fn incident(
     if inc.rims.contains(&undirected(u, v)) {
         return Err("edge edit refused on a protected CAD rim".into());
     }
-    let mut neighbors = inc.stars[u as usize]
+    let mut neighbors = inc
+        .star(u)
         .iter()
         .copied()
         .filter(|&c| c != element - 1 && tris[c].contains(&v));
@@ -427,7 +473,7 @@ fn candidate(
     let (j, [u, v, a, b]) = incident(tris, inc, element, edge)?;
     let i = &tris[element - 1];
     let other = tris[j];
-    if a == b || inc.stars[a as usize].iter().any(|&cell| tris[cell].contains(&b)) {
+    if a == b || inc.star(a).iter().any(|&cell| tris[cell].contains(&b)) {
         return Err("edge swap would duplicate an existing edge".into());
     }
     let cells = [[a, u, b], [a, b, v]];
@@ -516,12 +562,11 @@ pub(crate) fn replay(
                     known.insert(point_key(op.info.world_midpoint));
                 }
                 mesh.points.push(op.midpoint);
-                inc.stars.push(Vec::with_capacity(4));
                 inc.replace(&mut mesh.triangles, record.element - 1, op.cells[0]);
                 inc.replace(&mut mesh.triangles, op.info.neighbor - 1, op.cells[1]);
                 for tri in &op.cells[2..] {
                     for &v in tri {
-                        inc.stars[v as usize].push(mesh.triangles.len());
+                        inc.star_mut(v).push(mesh.triangles.len());
                     }
                     mesh.triangles.push(*tri);
                 }
@@ -805,7 +850,8 @@ mod tests {
             .unwrap_err()
             .contains("size_mm")
         );
-        let at = Point3::new(2_f64.powi(52), 2_f64.powi(52), 0.);
+        let coordinate = (1_u64 << 52) as f64;
+        let at = Point3::new(coordinate, coordinate, 0.);
         let translated = EditGeometry {
             frame: Frame::WORLD.with_origin(at),
             ..geometry
@@ -876,6 +922,81 @@ mod tests {
                 read(fields(&prog).unwrap().get("edge_swaps").copied(), false).is_err(),
                 "{rhs}"
             );
+        }
+    }
+
+    #[test]
+    fn packed_and_edited_stars_match_a_full_triangle_scan() {
+        const N: usize = 64;
+        let mut points = vec![Point2::new(0., 0.)];
+        for i in 0..N {
+            let theta = std::f64::consts::TAU * i as f64 / N as f64;
+            points.push(Point2::new(theta.cos(), theta.sin()));
+        }
+        // An isolated base node immediately before the first appended midpoint
+        // exercises both an empty packed range and a node absent from the base.
+        points.push(Point2::new(10., 10.));
+        let base = Triangulation {
+            points,
+            triangles: (0..N)
+                .map(|i| [0, (1 + i) as u32, (1 + (i + 1) % N) as u32])
+                .collect(),
+        };
+        let geometry = EditGeometry {
+            frame: Frame::WORLD,
+            depth: 0.,
+            size: 2.,
+            minimum: 0.,
+        };
+        let seed = Hash128::new();
+        let original = Incidence::new(base.points.len(), &base.triangles, std::iter::empty());
+        let scan = |mesh: &Triangulation, node: u32| {
+            mesh.triangles
+                .iter()
+                .enumerate()
+                .filter_map(|(i, t)| t.contains(&node).then_some(i))
+                .collect::<Vec<_>>()
+        };
+        for node in 0..base.points.len() as u32 {
+            assert_eq!(original.star(node), scan(&base, node));
+        }
+        assert_eq!(original.star(0).len(), N);
+        let mut revision = mesh_revision(seed, &base.points, &base.triangles, std::iter::empty());
+        let mut records = Vec::new();
+        for (operation, element, edge) in [
+            (Operation::Split, 1, 1),
+            (Operation::Swap, N / 2, 1),
+            // This split queries a new node and a cell appended by the first split.
+            (Operation::Split, N + 1, 1),
+        ] {
+            records.push(Record {
+                revision,
+                operation,
+                element,
+                edge,
+            });
+            let mut mesh = base.clone();
+            let state = replay(seed, &mut mesh, &[], &records, geometry, true)
+                .unwrap()
+                .unwrap();
+            revision = *state.revision.get().unwrap();
+            let index = state.incidence.get().unwrap();
+            for node in 0..mesh.points.len() as u32 {
+                let expected = scan(&mesh, node);
+                let mut actual = index.star(node).to_vec();
+                actual.sort_unstable();
+                assert_eq!(actual, expected, "incident elements of node {node}");
+            }
+            if records.len() == 1 {
+                // The first cell is removed and reinserted; the last cell no
+                // longer touches the hub, and the second appended child does.
+                let expected: Vec<_> = (1..N - 1).chain([0, N + 1]).collect();
+                assert_eq!(index.star(0), expected);
+            }
+            // These outer ring nodes are remote from all three edits.
+            for node in [12, 48] {
+                assert_eq!(index.star(node), original.star(node));
+            }
         }
     }
 
