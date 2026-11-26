@@ -2,8 +2,9 @@
 pub mod assembly;
 pub mod ccx;
 mod edit;
-mod signature;
+pub mod imported_plate;
 pub mod shell;
+mod signature;
 pub use assembly::{AssemblyCache, AssemblyDefinition, AssemblyPreview, PlacedSheet};
 pub use edit::set_hole_size;
 use forge_lang::syntax::{self, ExprKind, StmtKind, Unit};

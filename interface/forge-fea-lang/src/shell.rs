@@ -421,12 +421,59 @@ fn part_path(path: &Path, part: &str) -> PathBuf {
     path.parent().unwrap_or(Path::new(".")).join(part)
 }
 
+/// A shell recipe selects either a native sheet or a solid from an exact import.
+pub fn is_study(fields: &Fields<'_>) -> bool {
+    fields.contains_key("sheet") || fields.contains_key("imported_plate")
+}
+
+pub(super) enum ShellSelection {
+    Native(String),
+    ImportedPlate(String),
+}
+
+impl ShellSelection {
+    pub(super) fn read(fields: &Fields<'_>) -> Result<Self, String> {
+        match (fields.get("sheet"), fields.get("imported_plate")) {
+            (Some(name), None) => Ok(Self::Native(string(name)?)),
+            (None, Some(name)) => Ok(Self::ImportedPlate(string(name)?)),
+            _ => Err("choose exactly one sheet or imported_plate for a shell study".into()),
+        }
+    }
+
+    pub(super) fn bore_center(&self, fields: &Fields<'_>) -> Result<Option<Point3>, String> {
+        let center = fields.get("bore_center_mm");
+        match self {
+            Self::Native(_) if center.is_some() => {
+                return Err("bore_center_mm requires imported_plate".into());
+            }
+            Self::ImportedPlate(_) => {
+                if center.is_some() != fields.contains_key("hole_feature") {
+                    return Err(
+                        "pair hole_feature with bore_center_mm to name an imported through-bore".into(),
+                    );
+                }
+                if ["boundary_features", "bend_feature", "bend_features"]
+                    .iter()
+                    .any(|k| fields.contains_key(k))
+                {
+                    return Err("imported_plate supports the exterior and a bore named by hole_feature and bore_center_mm".into());
+                }
+            }
+            _ => {}
+        }
+        center
+            .map(|expr| {
+                let v = super::force_vector(expr, "bore_center_mm")?;
+                Ok(Point3::new(v.x, v.y, v.z))
+            })
+            .transpose()
+    }
+}
+
 pub fn source_part(path: &Path, source: &str) -> Result<PathBuf, String> {
     let program = syntax::parse(source).map_err(|e| format!("study syntax: {e:?}"))?;
     let fields = fields(&program)?;
-    if !fields.contains_key("sheet") {
-        return Err("expected a native sheet study".into());
-    }
+    ShellSelection::read(&fields)?;
     Ok(part_path(
         path,
         &string(fields.get("part").ok_or("missing shell study field part")?)?,
@@ -503,17 +550,25 @@ fn prepare(
     collect_mesh: bool,
     mut preview: Option<&mut InspectionData>,
 ) -> Result<ShellSummary, String> {
+    let selection = ShellSelection::read(&f)?;
+    let bore_center = selection.bore_center(&f)?;
+    let (sheet, imported) = match selection {
+        ShellSelection::Native(name) => (name, false),
+        ShellSelection::ImportedPlate(name) => (name, true),
+    };
+    f.remove("sheet");
+    f.remove("imported_plate");
     let mut take = |key: &str| {
         f.remove(key)
             .ok_or_else(|| format!("missing shell study field {key}"))
     };
     let part = string(take("part")?)?;
-    let sheet = string(take("sheet")?)?;
     let size = scalar(take("size_mm")?)?;
     let e = scalar(take("young_mpa")?)?;
     let nu = scalar(take("poisson")?)?;
     let hole_size = f.remove("hole_size_mm").map(scalar).transpose()?.unwrap_or(size);
     let hole_feature = f.remove("hole_feature").map(string).transpose()?;
+    f.remove("bore_center_mm");
     let mut groups = match f.remove("boundary_features") {
         None => Vec::new(),
         Some(syntax::ExprKind::List(exprs)) => exprs
@@ -548,6 +603,11 @@ fn prepare(
             .collect::<Result<Vec<_>, _>>()?,
         _ => return Err("use bend_feature or a nonempty bend_features list".into()),
     };
+    if imported && !groups.is_empty() {
+        return Err(
+            "imported_plate supports the exterior and a bore named by hole_feature and bore_center_mm".into(),
+        );
+    }
     let chord = f.remove("max_chord_mm").map(scalar).transpose()?.unwrap_or(0.02);
     let smoothing = f.remove("smooth_passes").map(scalar).transpose()?.unwrap_or(5.);
     if !(0. ..=20.).contains(&smoothing) || smoothing.fract() != 0. {
@@ -589,14 +649,18 @@ fn prepare(
     let (run, cache) = forge_lang::run(
         src,
         Options {
-            asks: std::iter::once(format!("{sheet}.top"))
-                .chain(
-                    bends
-                        .iter()
-                        .flat_map(|n| [format!("{n}.top"), format!("{n}.bend_top")]),
-                )
-                .chain(hole_feature.iter().chain(&groups).map(|n| format!("{n}.faces")))
-                .collect(),
+            asks: if imported {
+                Vec::new()
+            } else {
+                std::iter::once(format!("{sheet}.top"))
+                    .chain(
+                        bends
+                            .iter()
+                            .flat_map(|n| [format!("{n}.top"), format!("{n}.bend_top")]),
+                    )
+                    .chain(hole_feature.iter().chain(&groups).map(|n| format!("{n}.faces")))
+                    .collect()
+            },
             dir: part_path.parent().map(Path::to_owned),
             ..Default::default()
         },
@@ -605,34 +669,50 @@ fn prepare(
     if !run.ok() {
         return Err(format!("part evaluation: {:?}", run.errors));
     }
-    let s = run
-        .sheets
-        .iter()
-        .find(|s| s.id == sheet)
-        .ok_or("named native sheet not found")?;
-    let graph = &s.sheet;
-    if !graph.forms.is_empty() || !graph.mounts.is_empty() || !graph.punches.is_empty() {
-        return Err("shell preparation cannot yet represent forming, punches or hardware".into());
-    }
-    if bends.is_empty() && (graph.walls.len() != 1 || !graph.joints.is_empty()) {
-        return Err("select a flat wall or name each flange with bend_feature or bend_features".into());
-    }
-    let frame = graph.frame;
-    let thickness = graph.gauge.thickness;
-    let folded = s.folded.as_ref().ok_or("missing finished sheet")?;
-    let physical = cache
-        .stage_rcs()
-        .last()
-        .and_then(|stage| stage.solids.iter().find(|v| v.id == s.solid_id));
-    if !physical.is_some_and(|v| &v.body == folded) {
-        return Err(
-            "final physical solid differs from the native sheet graph; check subsequent solid operations"
-                .into(),
-        );
-    }
-    let body = forge_model::finish(folded.clone());
-    if expected.is_some_and(|placed| placed != folded && placed != &body) {
-        return Err("placed assembly body differs from the native sheet used by this mesh recipe".into());
+    let last = cache.stage_rcs().last().ok_or("missing final solid stage")?;
+    let (native, physical) = if imported {
+        let mut matching = run.feats.iter().filter(|f| f.id == sheet && f.kind == "import");
+        let feature = matching
+            .next()
+            .ok_or_else(|| format!("imported solid {sheet} not found"))?;
+        if matching.next().is_some() {
+            return Err(format!("ambiguous imported solid {sheet}"));
+        }
+        let solid = last
+            .solids
+            .iter()
+            .find(|s| s.id == feature.idx)
+            .ok_or_else(|| format!("imported solid {sheet} is absent from the final part"))?;
+        (None, &solid.body)
+    } else {
+        let s = run
+            .sheets
+            .iter()
+            .find(|s| s.id == sheet)
+            .ok_or("named native sheet not found")?;
+        let graph = &s.sheet;
+        if !graph.forms.is_empty() || !graph.mounts.is_empty() || !graph.punches.is_empty() {
+            return Err("shell preparation cannot yet represent forming, punches or hardware".into());
+        }
+        if bends.is_empty() && (graph.walls.len() != 1 || !graph.joints.is_empty()) {
+            return Err("select a flat wall or name each flange with bend_feature or bend_features".into());
+        }
+        let folded = s.folded.as_ref().ok_or("missing finished sheet")?;
+        if !last
+            .solids
+            .iter()
+            .any(|v| v.id == s.solid_id && &v.body == folded)
+        {
+            return Err(
+                "final physical solid differs from the native sheet graph; check subsequent solid operations"
+                    .into(),
+            );
+        }
+        (Some(s), folded)
+    };
+    let body = forge_model::finish(physical.clone());
+    if expected.is_some_and(|placed| placed != physical && placed != &body) {
+        return Err("placed assembly body differs from the solid used by this mesh recipe".into());
     }
     let mass = forge_topo::mass::mass(&body).map_err(|e| e.to_string())?;
     let selector_offset = 1 + 2 * bends.len();
@@ -643,7 +723,42 @@ fn prepare(
         };
         complete_faces(&body, names, name)
     };
-    let selected_sides = hole_feature.as_deref().map(&mut take_sides).transpose()?;
+    let faces_at = |i: usize| -> Result<BTreeSet<FaceId>, String> {
+        let Some((selector, Asked::Faces(names, _))) = run.asked.get(i) else {
+            return Err("sheet skin selector did not resolve".into());
+        };
+        complete_faces(&body, names, selector)
+    };
+    let wall_at = |i| {
+        let faces = faces_at(i)?;
+        if faces.len() != 1 {
+            return Err("expected one connected planar wall skin".to_owned());
+        }
+        Ok(*faces.first().unwrap())
+    };
+    let (face, frame, thickness, selected_sides) = if let Some(s) = native {
+        let sides = hole_feature.as_deref().map(&mut take_sides).transpose()?;
+        (wall_at(0)?, s.sheet.frame, s.sheet.gauge.thickness, sides)
+    } else {
+        let plate = crate::imported_plate::extract_with_mass(&body, &mass)?;
+        let sides = bore_center
+            .map(|center| {
+                let mut matches = plate
+                    .bores
+                    .iter()
+                    .filter(|b| b.center.distance(center) <= forge_math::tol::LINEAR);
+                let side = matches
+                    .next()
+                    .ok_or("bore_center_mm does not match a through-bore midpoint")?
+                    .side;
+                if matches.next().is_some() {
+                    return Err("bore_center_mm matches multiple through-bores");
+                }
+                Ok(BTreeSet::from([side]))
+            })
+            .transpose()?;
+        (plate.skin, plate.frame, plate.thickness, sides)
+    };
     let mut cut_sets = Vec::new();
     for name in groups {
         let sides = take_sides(&name)?;
@@ -670,21 +785,7 @@ fn prepare(
         chord,
         smoothing: smoothing as usize,
     };
-    let faces_at = |i: usize| -> Result<BTreeSet<FaceId>, String> {
-        let Some((selector, Asked::Faces(names, _))) = run.asked.get(i) else {
-            return Err("sheet skin selector did not resolve".into());
-        };
-        complete_faces(&body, names, selector)
-    };
-    let wall_at = |i| {
-        let faces = faces_at(i)?;
-        if faces.len() != 1 {
-            return Err("expected one connected planar wall skin".to_owned());
-        }
-        Ok(*faces.first().unwrap())
-    };
-    let face = wall_at(0)?;
-    if !bends.is_empty() {
+    if let Some(s) = native.filter(|_| !bends.is_empty()) {
         let mut flanges = Vec::new();
         for (i, name) in bends.iter().enumerate() {
             flanges.push(bend::Flange {

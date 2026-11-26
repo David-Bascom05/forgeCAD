@@ -294,8 +294,8 @@ fn read_manifest(
         let text = read_source(&path)?;
         let prog = program(&path, &text)?;
         let f = fields(&prog)?;
-        if !f.contains_key("sheet") {
-            return Err(format!("{label} must be a native sheet study"));
+        if !shell::is_study(&f) {
+            return Err(format!("{label} must be a shell study"));
         }
         let source = canonical(&parent(&path).join(string(f.get("part").ok_or("missing study part")?)?))?;
         let recipe = Recipe {

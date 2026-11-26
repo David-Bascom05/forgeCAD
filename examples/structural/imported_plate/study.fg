@@ -1,0 +1,13 @@
+structural
+part = "imported.fg"
+imported_plate = "plate"
+size_mm = 6
+hole_size_mm = 1
+max_chord_mm = 0.01
+hole_feature = "clearance"
+bore_center_mm = (29, 6, 1.5)
+young_mpa = 210000
+poisson = 0.3
+max_relative_area_error = 0.001
+min_quality = 0.10
+static_cases = {pull: {fixed_translations: ["@outer"], rim_forces: [{on: "clearance", total_n: (120, 0, 0)}]}}

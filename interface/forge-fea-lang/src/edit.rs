@@ -1,4 +1,4 @@
-//! Edit the named hole's mesh size in the native structural study.
+//! Edit the named hole's mesh size in a shell study.
 use crate::{fields, scalar, string};
 use forge_lang::syntax::{self, ExprKind, StmtKind, TokKind, Unit};
 use std::collections::BTreeSet;
@@ -9,7 +9,7 @@ pub fn set_hole_size(source: &str, value: f64) -> Result<String, String> {
     let program = syntax::parse(source).map_err(|e| format!("study syntax: {e:?}"))?;
     let fields = fields(&program)?;
     string(fields.get("part").ok_or("missing shell study part")?)?;
-    string(fields.get("sheet").ok_or("missing named native sheet")?)?;
+    crate::shell::ShellSelection::read(&fields)?.bore_center(&fields)?;
     let name = string(
         fields
             .get("hole_feature")
@@ -139,6 +139,25 @@ mod tests {
             assert_eq!(edited, format!("{STUDY}hole_size_mm = {new}\n"));
             let parsed = syntax::parse(&edited).unwrap();
             assert_eq!(scalar(fields(&parsed).unwrap()["hole_size_mm"]).unwrap(), 0.75);
+        }
+    }
+
+    #[test]
+    fn editing_an_imported_bore_requires_a_valid_geometric_selector() {
+        let plate = STUDY.replace("sheet =", "imported_plate =");
+        let valid = format!("{plate}bore_center_mm = (4,5,1.5)\r\n");
+        assert_eq!(
+            set_hole_size(&valid, 0.5).unwrap(),
+            format!("{valid}hole_size_mm = 0.5\r\n")
+        );
+        for bad in [
+            plate,
+            valid.replace("(4,5,1.5)", "(4,5)"),
+            valid.replace("(4,5,1.5)", "(4,5,1e400)"),
+            format!("{valid}boundary_features = [\"other\"]\n"),
+            format!("{valid}bend_feature = \"bend\"\n"),
+        ] {
+            assert!(set_hole_size(&bad, 0.5).is_err(), "{bad}");
         }
     }
 

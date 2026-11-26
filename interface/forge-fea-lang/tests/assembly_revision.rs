@@ -159,6 +159,50 @@ fn retained_local_meshes_follow_occurrence_revisions_and_recover_named_cuts() {
 }
 
 #[test]
+fn same_length_step_revision_invalidates_all_occurrences_and_rebinds_only_its_mesh() {
+    let p = project("imported-revision");
+    let plate = include_str!("../../../examples/structural/imported_plate/plate.step");
+    let wrapper = include_str!("../../../examples/structural/imported_plate/imported.fg");
+    let study = include_str!("../../../examples/structural/imported_plate/study.fg")
+        .replace("imported.fg", "front.fg");
+    p.put("front.fg", wrapper);
+    p.put("front_study.fg", &study);
+    p.put("plate.step", plate);
+    let mut cache = AssemblyCache::default();
+    let base = p.update(&mut cache).unwrap();
+    let unchanged = p.update(&mut cache).unwrap();
+    assert_eq!((unchanged.remeshed, unchanged.reused), (0, 2));
+
+    // Move the cylinder axis, both rim centers and the seam vertices together.
+    let moved = plate
+        .replace("(29.,6.,", "(29.,9.,")
+        .replace("(33.,6.,", "(33.,9.,");
+    assert_eq!(moved.len(), plate.len());
+    assert_ne!(moved, plate);
+    p.put("plate.step", &moved);
+    assert!(!unchanged.dependencies.current());
+    let error = p.update(&mut cache).unwrap_err();
+    assert!(error.contains("bore_center_mm"), "{error}");
+    p.put("front_study.fg", &study.replace("(29, 6, 1.5)", "(29, 9, 1.5)"));
+    let rebound = p.update(&mut cache).unwrap();
+    assert_eq!((rebound.remeshed, rebound.reused), (1, 1));
+    assert!(Arc::ptr_eq(
+        definition(&base, "back"),
+        definition(&rebound, "back")
+    ));
+    assert_ne!(base.signature(), rebound.signature());
+    assert_eq!(
+        rebound.signature(),
+        p.update(&mut AssemblyCache::default()).unwrap().signature()
+    );
+    for name in ["kit.front_a", "kit.front_b"] {
+        // The kit rotates local +Y to world -X.
+        let delta = rim_tip(&rebound, name) - rim_tip(&base, name);
+        assert!((delta.x + 3.).abs() < 1e-8 && delta.y.abs() < 1e-8 && delta.z.abs() < 1e-8);
+    }
+}
+
+#[test]
 fn portable_placement_cache_follows_a_rebound_manifest_path() {
     let first = project("placement-first");
     let second = project("placement-second");

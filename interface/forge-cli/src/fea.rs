@@ -207,7 +207,7 @@ fn run(path: &Path, analysis: Analysis<'_>) -> Result<String, String> {
     let src = fs::read_to_string(path).map_err(|e| e.to_string())?;
     let prog = syntax::parse(&src).map_err(|e| format!("study syntax: {e:?}"))?;
     let fields = fields(&prog)?;
-    if fields.contains_key("sheet") {
+    if shell::is_study(&fields) {
         if inspect {
             return shell::inspect_mesh(path, fields, None).map(|s| s.report);
         }
