@@ -219,7 +219,7 @@ impl Fronts<'_> {
             map[i as usize] = q as u32;
         }
         p.iter_mut().for_each(|v| *v = 0.0);
-        let mut w = vec![0.0; m * m];
+        let mut w = vec![0.0; m * (m + 1) / 2];
         let mut diag = vec![0.0; k];
         for c in 0..k {
             for q in self.ap[f + c]..self.ap[f + c + 1] {
@@ -237,52 +237,115 @@ impl Fronts<'_> {
             let u = take(c);
             let sc = self.sup[c as usize];
             let below = &self.rows[sc.rows.0 + sc.k..sc.rows.1];
-            let mc = below.len();
+            // Adjacent child rows often remain adjacent in the parent. Copy the
+            // matching runs together, preserving the addition order at each entry.
+            let mut runs: Vec<(usize, usize, usize)> = Vec::new();
             for (x, &gi) in below.iter().enumerate() {
                 let li = map[gi as usize] as usize;
-                for (y, &gj) in below[..=x].iter().enumerate() {
-                    let lj = map[gj as usize] as usize;
-                    let v = u[x * mc + y];
-                    if lj < k {
-                        p[li * k + lj] += v;
+                if let Some((_, start, count)) = runs.last_mut()
+                    && *start + *count == li
+                    && li != k
+                {
+                    *count += 1;
+                } else {
+                    runs.push((x, li, 1));
+                }
+                let begin = x * (x + 1) / 2;
+                let src = &u[begin..begin + x + 1];
+                for &(offset, start, len) in &runs {
+                    let target = if start < k {
+                        let first = li * k + start;
+                        &mut p[first..first + len]
                     } else {
-                        w[(li - k) * m + lj - k] += v;
+                        let row = li - k;
+                        let first = row * (row + 1) / 2 + start - k;
+                        &mut w[first..first + len]
+                    };
+                    for (dst, &v) in target.iter_mut().zip(&src[offset..offset + len]) {
+                        *dst += v;
                     }
                 }
             }
         }
-        // the panel, column by column (left-looking in it)
-        for c in 0..k {
-            for i in c..r {
-                let (head, tail) = p.split_at_mut(i * k);
-                let row_i = &mut tail[..k];
-                let s = if i == c {
-                    dot(&row_i[..c], &row_i[..c])
-                } else {
-                    dot(&row_i[..c], &head[c * k..c * k + c])
-                };
-                row_i[c] -= s;
+        // Complete neighboring panel rows at a time. Rows outside this
+        // band are final, and each cell uses exactly its original prefix.
+        let mut packed = vec![[0.; FRONT_ROWS]; k];
+        for first in (0..r).step_by(FRONT_ROWS) {
+            let width = (r - first).min(FRONT_ROWS);
+            let end = first.min(k);
+            for c in 0..end {
+                let coeffs = &p[c * k..c * k + c];
+                let sums = packed_dot(coeffs, &packed[..c]);
+                let d = p[c * k + c];
+                for lane in 0..width {
+                    packed[c][lane] = (p[(first + lane) * k + c] - sums[lane]) / d;
+                }
             }
-            let d = p[c * k + c];
-            if d.is_nan() || d <= 1e-13 * diag[c] {
-                return None;
-            }
-            let d = d.sqrt();
-            p[c * k + c] = d;
-            for i in c + 1..r {
-                p[i * k + c] /= d;
+            for lane in 0..width {
+                let i = first + lane;
+                let (before, row) = p.split_at_mut(i * k);
+                let row = &mut row[..k];
+                for (cell, col) in row[..end].iter_mut().zip(&packed[..end]) {
+                    *cell = col[lane];
+                }
+                for c in end..i.min(k) {
+                    let prev = &before[c * k..(c + 1) * k];
+                    row[c] = (row[c] - dot(&row[..c], &prev[..c])) / prev[c];
+                }
+                if i < k {
+                    let d = row[i] - dot(&row[..i], &row[..i]);
+                    if d.is_nan() || d <= 1e-13 * diag[i] {
+                        return None;
+                    }
+                    row[i] = d.sqrt();
+                }
             }
         }
-        // what it leaves its parent: its rows below less their panel rows' products
+        // Transpose neighboring rows so each SIMD lane computes one
+        // independent original dot product with the same four partial sums.
         let low = &p[k * k..];
-        for x in 0..m {
-            let rx = &low[x * k..x * k + k];
-            for y in 0..=x {
-                w[x * m + y] -= dot(rx, &low[y * k..y * k + k]);
+        for y in (0..m).step_by(FRONT_ROWS) {
+            let width = (m - y).min(FRONT_ROWS);
+            for lane in 0..width {
+                for (row, &v) in packed.iter_mut().zip(&low[(y + lane) * k..(y + lane + 1) * k]) {
+                    row[lane] = v;
+                }
+            }
+            for x in y..m {
+                let sums = packed_dot(&low[x * k..(x + 1) * k], &packed);
+                let offset = x * (x + 1) / 2 + y;
+                let n = width.min(x - y + 1);
+                for (dst, &sum) in w[offset..offset + n].iter_mut().zip(&sums[..n]) {
+                    *dst -= sum;
+                }
             }
         }
         Some(w)
     }
+}
+
+// Independent rows share a coefficient load while retaining each dot product’s reduction order.
+const FRONT_ROWS: usize = 12;
+
+#[inline]
+fn packed_dot(left: &[f64], right: &[[f64; FRONT_ROWS]]) -> [f64; FRONT_ROWS] {
+    let mut sums = [[0.; FRONT_ROWS]; 4];
+    let (x4, xt) = left.as_chunks::<4>();
+    let (y4, yt) = right.as_chunks::<4>();
+    for (x, y) in x4.iter().zip(y4) {
+        for k in 0..4 {
+            for lane in 0..FRONT_ROWS {
+                sums[k][lane] += x[k] * y[k][lane];
+            }
+        }
+    }
+    let mut out = std::array::from_fn(|i| (sums[0][i] + sums[2][i]) + (sums[1][i] + sums[3][i]));
+    for (&x, y) in xt.iter().zip(yt) {
+        for i in 0..FRONT_ROWS {
+            out[i] += x * y[i];
+        }
+    }
+    out
 }
 
 /// a . b, in four running sums (the same order everywhere).
@@ -861,6 +924,21 @@ pub(crate) fn element(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_rows_keep_scalar_dot_bits() {
+        let left: Vec<_> = (0..37).map(|k| (k as f64 - 18.125) / 7.0).collect();
+        let right: Vec<_> = (0..left.len())
+            .map(|k| std::array::from_fn(|lane| (((k + 3) * (lane + 1)) as f64 - 79.8) / 13.0))
+            .collect();
+        for n in 0..=left.len() {
+            let band = packed_dot(&left[..n], &right[..n]);
+            for (lane, result) in band.into_iter().enumerate() {
+                let column: Vec<_> = right[..n].iter().map(|row| row[lane]).collect();
+                assert_eq!(result.to_bits(), dot(&left[..n], &column).to_bits());
+            }
+        }
+    }
 
     fn energy(law: &Law, x: [Vec3; 3], dinv: [[f64; 2]; 2], vol: f64, wrinkle: bool) -> f64 {
         let (e1, e2) = (x[1] - x[0], x[2] - x[0]);

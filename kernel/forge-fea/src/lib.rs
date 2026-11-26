@@ -46,22 +46,39 @@ fn derivatives(l: [f64; 4]) -> [Vec3; 10] {
     d
 }
 
-fn jacobian(x: &[Vec3; 10], d: &[Vec3; 10]) -> [Vec3; 3] {
-    std::array::from_fn(|i| (1..10).fold(Vec3::ZERO, |v, a| v + (x[a] - x[0]) * d[a][i]))
+fn offsets(x: &[Vec3; 10]) -> [Vec3; 10] {
+    x.map(|p| p - x[0])
+}
+
+fn jacobian(delta: &[Vec3; 10], d: &[Vec3; 10]) -> [Vec3; 3] {
+    std::array::from_fn(|i| (1..10).fold(Vec3::ZERO, |v, a| v + delta[a] * d[a][i]))
+}
+
+fn rules(small: f64, large: f64) -> [[Vec3; 10]; 4] {
+    std::array::from_fn(|i| {
+        let mut l = [small; 4];
+        l[i] = large;
+        derivatives(l)
+    })
 }
 
 fn det(a: Vec3, b: Vec3, c: Vec3) -> f64 {
     a.dot(b.cross(c))
 }
 
+#[cfg(test)]
+fn positive_volume(x: &[Vec3; 10]) -> Option<f64> {
+    certified_volume(&offsets(x), &rules(0., 1.))
+}
+
 /// J is affine in barycentric coordinates. Multilinearity expresses det(J) as a cubic
 /// Bernstein polynomial; each coefficient is the symmetrized mixed-column determinant.
-fn positive_volume(x: &[Vec3; 10]) -> Option<f64> {
-    let j: [[Vec3; 3]; 4] = std::array::from_fn(|i| {
-        let mut l = [0.; 4];
-        l[i] = 1.;
-        jacobian(x, &derivatives(l))
-    });
+fn certified_volume(x: &[Vec3; 10], corners: &[[Vec3; 10]; 4]) -> Option<f64> {
+    let j = corners.each_ref().map(|d| jacobian(x, d));
+    // Each ordered pair of columns supplies the same cofactors to several
+    // Bernstein terms. Reuse those products without regrouping any term sums.
+    let cross = j.map(|b| j.map(|c| b[1].cross(c[2])));
+    let determinants = j.map(|a| cross.map(|row| row.map(|cofactor| a[0].dot(cofactor))));
     let scale = j.iter().flatten().map(|v| v.length()).fold(0., f64::max);
     let margin = 128. * f64::EPSILON * scale * scale * scale;
     let mut total = 0.;
@@ -70,7 +87,7 @@ fn positive_volume(x: &[Vec3; 10]) -> Option<f64> {
             for c in b..4 {
                 let mut sum = 0.;
                 for (i, k, m) in [(a, b, c), (a, c, b), (b, a, c), (b, c, a), (c, a, b), (c, b, a)] {
-                    sum += det(j[i][0], j[k][1], j[m][2]);
+                    sum += determinants[i][k][m];
                 }
                 if !sum.is_finite() || sum <= 6. * margin {
                     return None;
@@ -85,8 +102,11 @@ fn positive_volume(x: &[Vec3; 10]) -> Option<f64> {
 }
 
 fn gradients(x: &[Vec3; 10], l: [f64; 4]) -> ([Vec3; 10], f64) {
-    let d = derivatives(l);
-    let [a, b, c] = jacobian(x, &d);
+    physical_gradients(&offsets(x), &derivatives(l))
+}
+
+fn physical_gradients(x: &[Vec3; 10], d: &[Vec3; 10]) -> ([Vec3; 10], f64) {
+    let [a, b, c] = jacobian(x, d);
     let cof = [b.cross(c), c.cross(a), a.cross(b)];
     let volume = a.dot(cof[0]);
     (
@@ -360,27 +380,34 @@ impl<'mesh> PreparedModel<'mesh> {
         let groups: Vec<_> = mesh.cells.iter().map(|t| t.as_slice()).collect();
         let mut k = Blocks::new(n, &groups);
         let small = (5. - 5_f64.sqrt()) / 20.;
+        let corners = rules(0., 1.);
+        let quadrature = rules(small, 1. - 3. * small);
         let mut volume = 0.;
         for (id, cell) in mesh.cells.iter().enumerate() {
-            let x = cell.map(|a| mesh.points[a]);
-            volume += positive_volume(&x).ok_or_else(|| {
+            let x = offsets(&cell.map(|a| mesh.points[a]));
+            volume += certified_volume(&x, &corners).ok_or_else(|| {
                 format!("cell {id}: curved Jacobian positivity check failed; refine the mesh")
             })?;
             let slots = cell.map(|a| cell.map(|b| k.at(a, b)));
-            for q in 0..4 {
-                let mut l = [small; 4];
-                l[q] = 1. - 3. * small;
-                let (g, j) = gradients(&x, l);
-                for a in 0..10 {
-                    for b in 0..10 {
-                        let block = &mut k.val[slots[a][b]];
+            // Keep element, quadrature and local pair updates in their original
+            // order. This also preserves rounding when two pairs share a slot.
+            for reference in &quadrature {
+                let (g, j) = physical_gradients(&x, reference);
+                let weight = j / 24.;
+                let xyz = g.map(|v| [v.x, v.y, v.z]);
+                for (a, slot_row) in slots.iter().enumerate() {
+                    let lambda_a = xyz[a].map(|v| *lambda * v);
+                    let mu_a = xyz[a].map(|v| *mu * v);
+                    for (b, &slot) in slot_row.iter().enumerate() {
+                        let gb = xyz[b];
+                        let block = &mut k.val[slot];
                         let diagonal = *mu * g[a].dot(g[b]);
-                        for i in 0..3 {
-                            for h in 0..3 {
-                                let v = *lambda * g[a][i] * g[b][h]
-                                    + *mu * g[a][h] * g[b][i]
+                        for (i, row) in block.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                            for (h, entry) in row.iter_mut().enumerate() {
+                                let v = lambda_a[i] * gb[h]
+                                    + mu_a[h] * gb[i]
                                     + if i == h { diagonal } else { 0. };
-                                block[3 * i + h] += v * (j / 24.);
+                                *entry += v * weight;
                             }
                         }
                     }
@@ -627,7 +654,7 @@ fn locate(x: &[Vec3; 10], p: Vec3) -> Option<[f64; 4]> {
         if r.length() <= tol {
             return l.iter().all(|&w| (-1e-10..=1. + 1e-10).contains(&w)).then_some(l);
         }
-        let [a, b, c] = jacobian(x, &derivatives(l));
+        let [a, b, c] = jacobian(&offsets(x), &derivatives(l));
         let j = det(a, b, c);
         if !j.is_finite() || j == 0. {
             return None;
