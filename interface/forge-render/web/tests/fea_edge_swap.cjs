@@ -13,11 +13,13 @@ function parseDeck(bytes) {
   const nodes = new Map(),
     cells = new Map(),
     incidences = new Map(),
-    physical = [];
+    physical = [],
+    analysis = [];
   let card = "";
   for (const line of bytes.split("\n")) {
     if (line.startsWith("*")) card = line.split(",")[0];
     if (card !== "*ELEMENT" || line.startsWith("*")) physical.push(line);
+    if ((card !== "*ELEMENT" && card !== "*NODE") || line.startsWith("*")) analysis.push(line);
     if (line.startsWith("*") || !line.trim()) continue;
     const [id, ...row] = line.split(",").map(Number);
     if (card === "*NODE") nodes.set(id, row);
@@ -32,7 +34,7 @@ function parseDeck(bytes) {
     }
   }
   const boundary = [...incidences].filter(([, s]) => s.length === 1).map(([k]) => k).sort();
-  return {nodes, cells, incidences, physical, boundary};
+  return {nodes, cells, incidences, physical, boundary, analysis};
 }
 
 // Work only from the native solver deck. Choose a convex two-triangle patch with a short
@@ -85,6 +87,32 @@ function checkSwapped(before, after, e, f) {
     assert.ok(sign(before) !== 0 && sign(before) === sign(after), "orientation changed");
   }
 }
+
+function checkSplit(before, after, e, f) {
+  const mid = before.nodes.size + 1;
+  assert.equal(after.nodes.size, mid);
+  const endpoints = [e.a, e.b].map(n => before.nodes.get(n));
+  const middle = after.nodes.get(mid);
+  // Both the deck and the idealizer may round the last bit of a translated midpoint.
+  middle.forEach((x, k) => assert.ok(Math.abs(x - (endpoints[0][k]+endpoints[1][k])/2) <= 1e-12));
+  for (const [id, point] of before.nodes) assert.deepEqual(after.nodes.get(id), point);
+  assert.deepEqual(after.analysis, before.analysis, "rim sets, material, restraints and nodal loads must be byte-identical");
+  assert.deepEqual(after.boundary, before.boundary);
+  assert.ok(!after.incidences.has(key(e.a, e.b)), "old interior edge survives the split");
+  for (const end of [e.a, e.b, e.c, f.c]) assert.equal(after.incidences.get(key(mid, end)).length, 2);
+  assert.equal(after.cells.size, before.cells.size + 2);
+  for (const [id, tri] of before.cells) {
+    if (id !== e.id && id !== f.id) assert.deepEqual(after.cells.get(id), tri);
+  }
+  const patch = [e.id, f.id, before.cells.size+1, before.cells.size+2].map(id => after.cells.get(id));
+  const expected = [e, f].flatMap(({a,b,c}) => [[a,mid,c], [mid,b,c]]);
+  // Rotating a triangle's first corner preserves winding; reversing its order does not.
+  const oriented = (tri) => {
+    const i = tri.indexOf(Math.min(...tri));
+    return [tri[i],tri[(i+1)%3],tri[(i+2)%3]].join();
+  };
+  assert.deepEqual(patch.map(oriented).sort(), expected.map(oriented).sort());
+}
 const place = (s, key) => s.audit?.places.find(([k]) => k === `fea:${key}`)?.[1];
 const state = (p, msg, test) => t.until(p, s => s.fea?.path === "/project/study.fg" && test(s), msg, 60000);
 const ready = s => s.fea.viewport_ready && !s.fea.pending && !s.fea.error;
@@ -103,6 +131,38 @@ async function pick(p, mesh, edge) {
   const scale = Number(v.pixels_per_mm_exact);
   await p.mouse.click(x + w / 2 + (cx - Number(v.center_exact[0])) * scale * w / rw, y + h / 2 - (cy - Number(v.center_exact[1])) * scale * h / rh);
   await state(p, `independent S3 ${edge.id} picked`, s => s.fea.selected_element === edge.id);
+}
+async function captureProposal(p, proposal, before, e, file) {
+  if (!file) return;
+  // Move the displayed patch to the center using the ordinary canvas pan, then zoom in.
+  const v = proposal.fea;
+  const [x, y, w, h] = place(proposal, "mesh");
+  const [rw, rh] = v.raster_size;
+  const mid = [0, 1].map(i => (before.nodes.get(e.a)[i] + before.nodes.get(e.b)[i]) / 2);
+  const scale = Number(v.pixels_per_mm_exact);
+  const dx = (mid[0] - Number(v.center_exact[0])) * scale * w / rw;
+  const dy = (Number(v.center_exact[1]) - mid[1]) * scale * h / rh;
+  await p.mouse.move(x+w/2+dx, y+h/2+dy);
+  await p.mouse.down();
+  await p.evaluate(async () => { await window.forgecad.pixels(); });
+  await p.mouse.move(x+w/2, y+h/2, {steps: 9});
+  await p.evaluate(async () => { await window.forgecad.pixels(); });
+  await p.mouse.up();
+  await state(p, "patch centered", s => ready(s) && Math.abs(Number(s.fea.center_exact[1])-mid[1]) < 1);
+  for (let n = 1; n <= 2; n++) {
+    await click(p, "in");
+    await state(p, "enlarged mesh", s => ready(s) && Number(s.fea.pixels_per_mm_exact) > scale * 1.5**n);
+  }
+  await p.mouse.move(x+15, y+15);
+  const png = await p.evaluate(async () => {
+    const frame = await window.forgecad.pixels();
+    const canvas = document.createElement("canvas");
+    canvas.width = frame.width;
+    canvas.height = frame.height;
+    canvas.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(frame.rgba), frame.width, frame.height), 0, 0);
+    return canvas.toDataURL("image/png").split(",")[1];
+  });
+  fs.writeFileSync(file, Buffer.from(png, "base64"));
 }
 (async () => {
   const dir = t.tmpdir("fea-edge"),
@@ -138,47 +198,68 @@ async function pick(p, mesh, edge) {
       await state(p, "saved recipe", s => !s.fea.dirty && !s.fea.saving);
       await p.evaluate(() => window.forgecad.settled());
     }
+    async function changeWidth(width) {
+      fs.writeFileSync(cad, part.replace("shared width = 60", `shared width = ${width}`));
+      await p.evaluate(() => window.forgecad.mirror.reload("shell_plate.fg"));
+    }
+    async function rejectStale(reason, lastDeck) {
+      await changeWidth(64);
+      await state(p, "revised CAD clears stale edit and geometry", s => !s.fea.pending && reason.test(s.fea.error) && !s.fea.viewport_ready && !s.fea.selected_element);
+      assert.equal(await liveSig(), null);
+      const refused = spawnSync(t.bins.forgecad, ["fea", study, "--case-deck", "pull", output], {encoding: "utf8"});
+      assert.equal(refused.status, 1, refused.stderr);
+      assert.match(refused.stderr, reason);
+      assert.equal(fs.readFileSync(output, "utf8"), lastDeck);
+    }
     assert.equal(await liveSig(), baseSig);
     await click(p, "xy");
     await pick(p, before, border);
     await click(p, "edit-edge");
     await click(p, `edge-${border.slot}`);
     await state(p, "rim edge reports refusal", s => /protected CAD rim/i.test(s.fea.edge_rejection) && !place(s, "swap") && !s.fea.dirty);
+    await click(p, "split-mode");
+    await state(p, "split rejects the same protected rim", s => /protected CAD rim/i.test(s.fea.edge_rejection) && !place(s, "split") && !s.fea.dirty);
     await pick(p, before, e);
     await click(p, `edge-${e.slot}`);
+    const proposalSplit = await state(p, "midpoint proposal on the selected edge", s => s.fea.split_node === before.nodes.size+1 && place(s, "split"));
+    assert.equal(proposalSplit.fea.replacement_edge, null);
+    await captureProposal(p, proposalSplit, before, e, process.env.FEA_SPLIT_SCREENSHOT);
+    await click(p, "split");
+    await state(p, "two cells become four", s => ready(s) && s.fea.dirty && !s.fea.selected_element && s.fea.nodes === before.nodes.size+1 && s.fea.elements === before.cells.size+2);
+    assert.equal(fs.readFileSync(study, "utf8"), source);
+    const splitSignature = await liveSig();
+    assert.notEqual(splitSignature, baseSig);
+    await save();
+    const splitSource = fs.readFileSync(study, "utf8"), splitDeck = deck();
+    assert.equal(signature(study), splitSignature);
+    checkSplit(before, parseDeck(splitDeck), e, f);
+    await click(p, "undo");
+    await state(p, "undo restores unsplit cells", s => ready(s) && s.fea.can_redo && s.fea.nodes === before.nodes.size);
+    assert.equal(await liveSig(), baseSig);
+    await save();
+    assert.equal(fs.readFileSync(study, "utf8"), source);
+    assert.equal(deck(), original);
+    await click(p, "redo");
+    await state(p, "redo regenerates midpoint", s => ready(s) && s.fea.nodes === before.nodes.size+1);
+    assert.equal(await liveSig(), splitSignature);
+    await save();
+    assert.equal(fs.readFileSync(study, "utf8"), splitSource);
+    assert.equal(deck(), splitDeck);
+    await rejectStale(/stale edge split/i, splitDeck);
+    await changeWidth(60);
+    await state(p, "restoring the exact CAD recovers the saved split", s => ready(s) && s.fea.nodes === before.nodes.size+1);
+    assert.equal(await liveSig(), splitSignature);
+    await click(p, "undo");
+    await state(p, "return to unsplit geometry for diagonal edit", s => ready(s) && s.fea.nodes === before.nodes.size);
+    await save();
+    assert.equal(deck(), original);
+    await click(p, "xy");
+    await pick(p, before, e);
+    await click(p, `edge-${e.slot}`);
+    await click(p, "swap-mode");
     const proposal = await state(p, "interior pair accepted", s => s.fea.replacement_edge && place(s, "swap"));
     assert.deepEqual(sorted(proposal.fea.replacement_edge), sorted([e.c, f.c]));
-    if (process.env.FEA_EDGE_SCREENSHOT) {
-      // Move the displayed patch to the center using the ordinary canvas pan, then zoom in.
-      const v = proposal.fea;
-      const [x, y, w, h] = place(proposal, "mesh");
-      const [rw, rh] = v.raster_size;
-      const mid = [0, 1].map(i => (before.nodes.get(e.a)[i] + before.nodes.get(e.b)[i]) / 2);
-      const scale = Number(v.pixels_per_mm_exact);
-      const dx = (mid[0] - Number(v.center_exact[0])) * scale * w / rw;
-      const dy = (Number(v.center_exact[1]) - mid[1]) * scale * h / rh;
-      await p.mouse.move(x+w/2+dx, y+h/2+dy);
-      await p.mouse.down();
-      await p.evaluate(async () => { await window.forgecad.pixels(); });
-      await p.mouse.move(x+w/2, y+h/2, {steps: 9});
-      await p.evaluate(async () => { await window.forgecad.pixels(); });
-      await p.mouse.up();
-      await state(p, "patch centered", s => ready(s) && Math.abs(Number(s.fea.center_exact[1])-mid[1]) < 1);
-      for (let n = 1; n <= 2; n++) {
-        await click(p, "in");
-        await state(p, "enlarged mesh", s => ready(s) && Number(s.fea.pixels_per_mm_exact) > scale * 1.5**n);
-      }
-      await p.mouse.move(x+15, y+15);
-      const png = await p.evaluate(async () => {
-        const frame = await window.forgecad.pixels();
-        const canvas = document.createElement("canvas");
-        canvas.width = frame.width;
-        canvas.height = frame.height;
-        canvas.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(frame.rgba), frame.width, frame.height), 0, 0);
-        return canvas.toDataURL("image/png").split(",")[1];
-      });
-      fs.writeFileSync(process.env.FEA_EDGE_SCREENSHOT, Buffer.from(png, "base64"));
-    }
+    await captureProposal(p, proposal, before, e, process.env.FEA_EDGE_SCREENSHOT);
     await click(p, "swap");
     await state(p, "local edit rebuilt", s => ready(s) && s.fea.dirty && !s.fea.selected_element);
     const swapped = await liveSig();
@@ -201,16 +282,7 @@ async function pick(p, mesh, edge) {
     await save();
     assert.equal(fs.readFileSync(study, "utf8"), edited);
     assert.equal(deck(), editedDeck);
-    fs.writeFileSync(cad, part.replace("shared width = 60", "shared width = 64"));
-    await p.evaluate(() => window.forgecad.mirror.reload("shell_plate.fg"));
-    await state(p, "CAD revision clears stale edit and geometry", s => !s.fea.pending && /stale edge swap/i.test(s.fea.error) && !s.fea.viewport_ready && !s.fea.selected_element);
-    assert.equal(await liveSig(), null);
-    const refused = spawnSync(t.bins.forgecad, ["fea", study, "--case-deck", "pull", output], {
-      encoding: "utf8"
-    });
-    assert.equal(refused.status, 1, refused.stderr);
-    assert.match(refused.stderr, /stale edge swap/i);
-    assert.equal(fs.readFileSync(output, "utf8"), editedDeck);
+    await rejectStale(/stale edge swap/i, editedDeck);
     await click(p, "undo");
     await state(p, "undo on updated CAD recovers", s => ready(s) && s.fea.dirty);
     await save();
@@ -218,7 +290,7 @@ async function pick(p, mesh, edge) {
     assert.equal(await liveSig(), signature(study));
     assert.notEqual(await liveSig(), baseSig);
     t.check(p);
-    console.log(`ok - S3 ${e.id}/${f.id}, N${e.a}–N${e.b} → N${e.c}–N${f.c}; saved deck loads, rims, undo and stale CAD checked`);
+    console.log(`ok - S3 ${e.id}/${f.id} split around midpoint N${before.nodes.size+1}, then independently swapped; saved deck connectivity, loads, rims, undo, redo and stale CAD checked`);
   } finally {
     await b?.close();
     server?.proc.kill();

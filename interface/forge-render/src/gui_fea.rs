@@ -537,7 +537,8 @@ impl Gui {
                 Ok(text) => session.edit(text),
                 Err(why) => session.status = why,
             },
-            Action::SwapEdge {
+            Action::EditEdge {
+                operation,
                 revision,
                 element,
                 edge,
@@ -551,7 +552,7 @@ impl Gui {
                     if !preview.dependencies.current() {
                         session.rebuild();
                     } else {
-                        match forge_fea_lang::append_edge_swap(&session.source, preview, element, edge) {
+                        match operation.apply(&session.source, preview, element, edge) {
                             Ok(text) => session.edit(text),
                             Err(why) => session.status = why,
                         }

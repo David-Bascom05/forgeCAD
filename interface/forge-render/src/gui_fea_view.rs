@@ -3,12 +3,13 @@
 use super::gui_fea::Session;
 use egui::{Color32, ColorImage, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use forge_agent::json::Json;
-use forge_fea_lang::{EdgeSwap, Preview};
+use forge_fea_lang::{EdgeSplit, EdgeSwap, Preview};
 use forge_math::Point3;
 
 pub(super) enum Action {
     SetHoleSize(f64),
-    SwapEdge {
+    EditEdge {
+        operation: EdgeOperation,
         revision: u64,
         element: usize,
         edge: usize,
@@ -17,6 +18,39 @@ pub(super) enum Action {
     Redo,
     Save,
     OpenDocument(String),
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) enum EdgeOperation {
+    #[default]
+    Swap,
+    Split,
+}
+
+enum Proposal {
+    Swap(EdgeSwap),
+    Split(EdgeSplit),
+}
+
+impl EdgeOperation {
+    fn proposal(self, preview: &Preview, element: usize, edge: usize) -> Result<Proposal, String> {
+        match self {
+            Self::Swap => preview.edge_swap(element, edge).map(Proposal::Swap),
+            Self::Split => preview.edge_split(element, edge).map(Proposal::Split),
+        }
+    }
+    pub(super) fn apply(
+        self,
+        source: &str,
+        preview: &Preview,
+        element: usize,
+        edge: usize,
+    ) -> Result<String, String> {
+        match self {
+            Self::Swap => forge_fea_lang::append_edge_swap(source, preview, element, edge),
+            Self::Split => forge_fea_lang::append_edge_split(source, preview, element, edge),
+        }
+    }
 }
 
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -50,6 +84,10 @@ impl View {
             self
         }
     }
+    fn project_relative(self, point: Point3, origin: Point3) -> [f64; 3] {
+        let v = point - origin;
+        self.project(Point3::new(v.x, v.y, v.z))
+    }
     pub(super) fn project(self, p: Point3) -> [f64; 3] {
         let (x, y, z) = (p.x, p.y, p.z);
         match self {
@@ -78,8 +116,7 @@ impl Projection {
         let nodes = mesh
             .iter()
             .map(|p| {
-                let v = *p - origin;
-                let q = view.project(Point3::new(v.x, v.y, v.z));
+                let q = view.project_relative(*p, origin);
                 for k in 0..2 {
                     min[k] = min[k].min(q[k]);
                     max[k] = max[k].max(q[k]);
@@ -378,7 +415,8 @@ pub(super) struct Inspector {
     zoom: f64,
     selected: Option<usize>,
     edge_tools_open: bool,
-    edge: Option<(usize, Result<EdgeSwap, String>)>,
+    operation: EdgeOperation,
+    edge: Option<(usize, Result<Proposal, String>)>,
     rims: Vec<String>,
     draft: String,
     rim_bounds: Vec<(String, Json)>,
@@ -586,17 +624,38 @@ pub(super) fn show(
                 for i in 0..3 {
                     paint.line_segment([t[i], t[(i + 1) % 3]], Stroke::new(2.5, SELECTION));
                 }
-                if let Some((edge, swap)) = &state.edge {
+                if let Some((edge, proposal)) = &state.edge {
                     let ends = [t[edge - 1], t[edge % 3]];
                     paint.line_segment(ends, Stroke::new(4., OLD_EDGE));
                     for pos in ends {
                         paint.circle_filled(pos, 4., OLD_EDGE);
                     }
-                    if let Ok(swap) = swap {
-                        let next = swap
-                            .new_nodes
-                            .map(|n| raster.screen(pr.nodes[n as usize - 1], image_rect));
-                        paint.line_segment(next, Stroke::new(2.5, NEW_EDGE));
+                    match proposal {
+                        Ok(Proposal::Swap(swap)) => {
+                            let next = swap
+                                .new_nodes
+                                .map(|n| raster.screen(pr.nodes[n as usize - 1], image_rect));
+                            paint.line_segment(next, Stroke::new(2.5, NEW_EDGE));
+                        }
+                        Ok(Proposal::Split(split)) => {
+                            let projected = state
+                                .view
+                                .project_relative(split.world_midpoint, p.mesh.points[0]);
+                            let midpoint = raster.screen(projected, image_rect);
+                            for cell in [id, split.neighbor] {
+                                let apex = p.mesh.triangles[cell - 1]
+                                    .iter()
+                                    .find(|&&n| !split.old_nodes.contains(&(n + 1)));
+                                if let Some(&n) = apex {
+                                    paint.line_segment(
+                                        [midpoint, raster.screen(pr.nodes[n as usize], image_rect)],
+                                        Stroke::new(2.5, NEW_EDGE),
+                                    );
+                                }
+                            }
+                            paint.circle_filled(midpoint, 4.5, NEW_EDGE);
+                        }
+                        Err(_) => {}
                     }
                 }
             }
@@ -756,37 +815,65 @@ pub(super) fn show(
                             if !state.edge_tools_open {
                                 state.edge = None;
                             } else {
+                                let old_operation = state.operation;
+                                ui.horizontal(|ui| {
+                                    for (op, label, key) in [
+                                        (EdgeOperation::Swap, "Swap", "swap-mode"),
+                                        (EdgeOperation::Split, "Split", "split-mode"),
+                                    ] {
+                                        let r = ui.selectable_value(&mut state.operation, op, label);
+                                        note(places, key, r.rect);
+                                    }
+                                });
+                                let mut slot = state.edge.as_ref().map(|(slot, _)| *slot);
                                 let nodes = p.mesh.triangles[id - 1].map(|n| n + 1);
                                 ui.horizontal_wrapped(|ui| {
                                     for i in 0..3 {
                                         let label = format!("N{}–N{}", nodes[i], nodes[(i + 1) % 3]);
-                                        let selected = state.edge.as_ref().is_some_and(|(e, _)| *e == i + 1);
-                                        let r = ui.selectable_label(selected, label);
+                                        let r = ui.selectable_value(&mut slot, Some(i + 1), label);
                                         note(places, &format!("edge-{}", i + 1), r.rect);
-                                        if r.clicked() {
-                                            state.edge = Some((i + 1, p.edge_swap(id, i + 1)));
-                                        }
                                     }
                                 });
+                                if let Some(slot) = slot
+                                    && (old_operation != state.operation
+                                        || state.edge.as_ref().is_none_or(|(old, _)| *old != slot))
+                                {
+                                    state.edge = Some((slot, state.operation.proposal(p, id, slot)));
+                                }
                                 if let Some((edge, result)) = &state.edge {
-                                    match result {
-                                        Ok(swap) => {
+                                    let button = match result {
+                                        Ok(Proposal::Swap(swap)) => {
                                             let [a, b] = swap.new_nodes;
                                             ui.colored_label(
                                                 NEW_EDGE,
                                                 format!("New edge N{a}–N{b} · adjacent S3 {}", swap.neighbor),
                                             );
-                                            if control(ui, places, "swap", "Swap diagonal", true) {
-                                                act = Some(Action::SwapEdge {
-                                                    revision: session.revision,
-                                                    element: id,
-                                                    edge: *edge,
-                                                });
-                                            }
+                                            Some(("swap", "Swap diagonal"))
+                                        }
+                                        Ok(Proposal::Split(split)) => {
+                                            ui.colored_label(
+                                                NEW_EDGE,
+                                                format!(
+                                                    "Midpoint N{} · S3 {id} and {} become four triangles",
+                                                    split.new_node, split.neighbor
+                                                ),
+                                            );
+                                            Some(("split", "Split at midpoint"))
                                         }
                                         Err(why) => {
                                             ui.label(why);
+                                            None
                                         }
+                                    };
+                                    if let Some((key, label)) = button
+                                        && control(ui, places, key, label, true)
+                                    {
+                                        act = Some(Action::EditEdge {
+                                            operation: state.operation,
+                                            revision: session.revision,
+                                            element: id,
+                                            edge: *edge,
+                                        });
                                     }
                                 }
                             }
@@ -894,9 +981,19 @@ pub(super) fn ui_state(s: &Session) -> Json {
         ),
         (
             "replacement_edge",
-            edge.and_then(|(_, s)| s.as_ref().ok()).map_or(Json::Null, |s| {
-                Json::Arr(s.new_nodes.into_iter().map(|n| Json::Num(n as f64)).collect())
-            }),
+            match edge.and_then(|(_, s)| s.as_ref().ok()) {
+                Some(Proposal::Swap(s)) => {
+                    Json::Arr(s.new_nodes.into_iter().map(|n| Json::Num(n as f64)).collect())
+                }
+                _ => Json::Null,
+            },
+        ),
+        (
+            "split_node",
+            match edge.and_then(|(_, s)| s.as_ref().ok()) {
+                Some(Proposal::Split(s)) => Json::Num(s.new_node as f64),
+                _ => Json::Null,
+            },
         ),
         (
             "view",
