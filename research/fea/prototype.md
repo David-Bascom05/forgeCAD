@@ -52,6 +52,27 @@ python3 research/fea/shell_patch.py
 
 For the remaining product scope and the acceptance fixtures for each discipline, see [Engineering preprocessor coverage](preprocessor.md).
 
+## Prepare an imported STEP plate
+
+Open `examples/structural/imported_plate/study.fg` in the structural editor. The referenced Forge part imports an exact STEP body. The study names its import feature with `imported_plate`. It binds a through-bore by its three-dimensional midpoint on the midsurface, gives that rim a study name, and attaches its mesh size and total force to the name. This selector deliberately requires rebinding when the bore moves. An assembly can assign this study to multiple occurrences.
+
+```sh
+forgecad fea examples/structural/imported_plate/study.fg --case-deck pull plate.inp
+forgecad fea plate.inp --check-deck
+python3 research/fea/imported_plate_parity.py
+python3 research/fea/imported_plate_parity.py --ccx /path/to/ccx
+```
+
+The recognizer checks both trimmed rectangular skins, their spacing and orientation, each exterior wall, each circular rim and cylindrical side, and the solid volume and skin areas. It chooses a consistent outward normal and projects the mesh halfway between the skins. The fixture measures 64 × 36 × 3 mm with an 8 mm bore. The default mesh has 193 nodes, 307 oriented S3 elements and 45 nodes on the loaded rim, all on the plane z = 1.5 mm. The independent readback checks the rectangle and bore in physical coordinates, boundary connectivity, chord error, the 120 N resultant and its moment. A rotated plate exercises a different world axis. A blind pocket and a cube with no unique thin axis are refused. Accepted geometry currently requires a single closed rectangular plate of uniform thickness. Bends, adjoining ribs, countersunk holes and arbitrary imported walls need further recognition and meshing work.
+
+The Chromium fixture picks a displayed triangle, changes the bore sizing from 1 to 0.5 mm, saves and verifies the resulting mesh signature and static deck against native execution. A STEP replacement moves the bore center from y = 6 to y = 9 mm. The old binding fails and clears the selected cell and mesh. After rebinding, the same 120 N produces a moment of −1080 N·mm about Z, previously −720 N·mm. The native and WASI batch fixture also compares reports, signatures, case decks and regenerated STEP bytes. [Browser fixture](../../interface/forge-render/web/tests/fea_imported.cjs) · [Batch and solver fixture](imported_plate_parity.py)
+
+The optional CalculiX run independently solves the imported plate and an exact native sheet of the same dimensions. Both use a fixed outer rim and a 120 N in-plane bore load. The meshes differ. With nominal sizes of 6, 3 and 1.5 mm, the force-weighted bore displacements of the imported model were 0.0000799154, 0.0000823368 and 0.0000834652 mm. The relative differences against the native plate were 0.584%, 0.208% and 0.0263%. All six support reactions balanced the applied load within 0.00001 N. CalculiX is an optional external verifier for this fixture.
+
+For retained revisions, the cache records the exact bytes decoded as each solid and the format admitted under the authored file name. Changing a STEP through a symlink, replacing it with equal-length bytes, or reading two different versions during one update invalidates the affected result. The on-disk dependency record changed format, so previously persisted entries are rebuilt on first use. The original source and STEP files remain independently editable.
+
+A second acceptance fixture places two imported definitions 25,000 times each. Run `python3 research/fea/assembly_mesh_scale.py --imported-plates --occurrences 50000 --runs 2 --compare-wasi`. Before the edit, two local meshes represented 9,725,000 placed nodes and 15,500,000 S3 elements. Replacing one STEP and rebinding its bore produced 11,425,000 nodes and 18,650,000 elements across the occurrences. A retained assembly preview rebuilt one definition and kept the same mesh allocation for the other. The rotated occurrence's 45 bore nodes followed its new center from (46854, 8729, 1.5) to (46856, 8736, 1.5) mm. Native and WASI agreed on the complete placement listing and mesh signature at both revisions. Across two checks of two fresh assignments each, the native audit peaked at 69.9 MiB. The median original/revised times were 185/223 ms in one check and 90/101 ms in the other. Other verification was running on the same host. This measures instanced mesh assignment and revision. Assembling and solving a global stiffness matrix at that size remains open.
+
 ## Prepare the folded rack hinge
 
 ```sh
@@ -350,6 +371,25 @@ The cold path also checks that every returned field is finite. In a separate pai
 A second native run split cold bracket preparation into phases with 20 alternating production and instrumented runs per study on one pinned CPU. Median numerical Cholesky factorization took **127.85 ms for force and 134.49 ms for pressure**. Integrating the Tet10 stiffness contributions took 33.71 and 34.74 ms, and constructing the symbolic factor pattern took 13.46 and 14.14 ms. Numerical factorization accounted for about 72% of preparation. The instrumented build reproduced the production VTK fields and reports for all four loads. Production preparation p95 in these runs was 187.64 and 220.81 ms. Other processes averaged 0.019 cores and the cgroup recorded zero throttled periods.
 
 A separate matched test ran the production force study 20 times per CPU allocation with the default thread setting. With one CPU, median preparation was 180.79 ms and p95 was 282.59 ms. With four CPUs, median was 214.60 ms and p95 was 300.52 ms. An untimed trace counted four thread creations during the four-CPU preparation. Reports and fields agreed byte for byte. These results cover this mesh and host. The timings do not attribute the difference to a specific thread or memory cost.
+
+### Fresh structural solve and retained load latency
+
+The Tet10 kernel reuses the fixed quadrature derivatives and per-element Jacobian cofactors during stiffness integration. The direct solver stores only the lower triangle of each update and evaluates adjacent independent factor rows together, retaining the original dot-product reduction order and pivot tests. An independent force-bracket integration benchmark measured a median of 31.92 ms before and 5.36 ms after on one CPU. The production figures below include assembly, symbolic and numerical factorization, one load solve, reactions and stress recovery. Repeated load changes reuse the stiffness factor and recompute the requested fields. CAD evaluation, meshing and report formatting are timed separately.
+
+The paired Linux x86-64 release runs used the production CLI at baseline `e7f6f047b` and the revised kernels. The test changed load magnitude four times per process and alternated baseline and revised processes across one- and four-CPU affinity masks. There were 32 preparations and 96 retained updates per study, revision and affinity, with zero cgroup throttling and an average of 0.061 cores in unrelated use. Times below are milliseconds on one CPU. The p95 figures include the observed tails.
+
+| Study | Tet10 elements | Cold p50 before → after | Cold p95 before → after | Retained p50 after | Retained p95 after | Retained updates below 16 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Machined bracket, total force | 1,146 | 186.05 → 92.09 | 358.67 → 105.66 | 3.04 | 3.92 | 96/96 |
+| Machined bracket, bore pressure | 1,146 | 186.16 → 89.88 | 481.46 → 334.60 | 3.11 | 3.84 | 96/96 |
+| VM25 cylinder, tied pressure | 1,296 | 177.89 → 86.63 | 223.97 → 115.69 | 2.82 | 8.16 | 92/96 |
+| Pressure cylinder | 288 | 30.90 → 16.63 | 79.86 → 70.60 | 0.49 | 1.65 | 96/96 |
+
+Across both CPU affinities, 762 of 768 retained updates finished below 16 ms. Cold solves met the target in 9 of 64 small-cylinder runs and 0 of 192 larger runs. Four CPUs produced higher cold medians on this host. For example, the force bracket took 105.53 ms at p50 and 205.82 ms at p95 with four CPUs. Frequency of long tails varied even in the baseline, including in algorithmically unchanged phases. The measured p95 for retained updates rose from 3.67 to 8.16 ms on the single-CPU VM25 run. The substitution and recovery algorithms were unchanged. These measurements establish the p95 target on these retained fixtures and leave cold, heterogeneous and larger models open.
+
+Both the complete production VTK fields and the single-load and four-load reports for all four fixtures matched their frozen baseline byte for byte on native Linux at one and four threads and on WASI. A separate review compared 20,000 regular, curved and near-singular Tet10 geometry cases against frozen code. It also compared 164 matrices, including rejected pivots, across both solver versions on Linux and WASI. Geometry decisions, numerical factors and solutions matched bit for bit on those cases. The shared factorization also runs in nonlinear thermoforming. Two independent forming runs reproduced all reported fields and iteration counts. Over 24 paired end-to-end trials the female cup median was 45.60 → 44.86 ms and the bending box was 95.27 → 91.57 ms. Their tail times varied widely (cup p95 89 → 133 ms). Tiny synthetic factors have a measurable packing overhead (32-node chain approximately 4.7 → 6.8 μs). A separate scalar path for narrow panels had higher median wall times on both real forming fixtures and was omitted.
+
+An exploratory ordering experiment on the same bracket reduced the number of stored factor entries from 2,178,141 to 1,383,513 using a deterministic minimum-degree ordering. Numeric factorization alone fell from 53.5 to 34.1 ms at the median of six trials. Constructing that ordering in the Python prototype cost 562 ms and changed the order of floating-point operations. It remains experimental. Reusing the symbolic plan on material edits with identical connectivity, effective restraint mask and permutation is another opportunity.
 
 ### Revising grounded placements
 
