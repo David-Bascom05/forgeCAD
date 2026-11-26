@@ -208,6 +208,67 @@ def run_pair(work, size, forgecad, ccx):
     return tuple(result)
 
 
+def triangles_by_position(deck, offset=(0., 0., 0.)):
+    """Use physical coordinates so solver renumbering cannot disguise a different patch."""
+    nodes, elements = {}, {}
+    for card, _, rows in cards(deck):
+        if card == "*NODE":
+            nodes.update((int(i), tuple(round(float(x)+d, 10) for x, d in zip(xyz, offset)))
+                         for i, *xyz in rows)
+        elif card == "*ELEMENT":
+            elements.update((int(i), tuple(nodes[int(n)] for n in tri)) for i, *tri in rows)
+    if not elements:
+        raise ValueError("missing triangular mesh")
+    return elements
+
+
+def verify_interface_edit(work, forgecad, ccx):
+    stage(work, 2.0)
+    study = work / "insert_study.fg"
+    original_source = study.read_bytes()
+    local = work / "insert.inp"
+    subprocess.run([forgecad, "fea", study, "--shell-deck", local], capture_output=True, check=True)
+    # Local edge 1 of insert S3 60 reaches the left joined rim. S3 244 is its neighbor.
+    patch = triangles_by_position(local.read_text(), (144., 74., 0.))
+    a, b, c = patch[60]
+    d, = set(patch[244]) - {a, b}
+    if not (a in patch[244] and b in patch[244] and (a[0] == 144.) != (b[0] == 144.)):
+        raise ValueError("fixture edit must meet the seam at exactly one endpoint")
+    midpoint = tuple(round((x+y)/2, 9) for x,y in zip(a,b))
+    # Match exported assembly coordinates within the accuracy of the solver fields.
+    def shape(*points):
+        return frozenset(tuple(round(x, 9) for x in p) for p in points)
+
+    meshes, displacements = [], []
+    for tag in ("original", "refined"):
+        if tag == "refined":
+            edit = subprocess.run([forgecad, "fea", study, "--split-edge", "60", "1"],
+                                  capture_output=True, check=True)
+            study.write_bytes(edit.stdout)
+        run, deck = export(forgecad, work, "study.fg", "--assembly-case-deck", tag + ".inp")
+        run.check_returncode()
+        cells = triangles_by_position(deck.read_text())
+        triangles = {shape(*t) for t in cells.values()}
+        if len(triangles) != len(cells):
+            raise ValueError("duplicate coupled triangle")
+        meshes.append(triangles)
+        ux, residual, _ = solve(work, deck, ccx, PLACEMENT, 2.)
+        displacements.append(ux)
+        print(f"seam-adjacent {tag}: {len(triangles)} S3, mean bore Ux {ux:.12g} mm, force residual {residual:.3g} N")
+    before, after = meshes
+    if before-after != {shape(a,b,c),shape(a,b,d)} or after-before != {
+        shape(a,midpoint,c),shape(midpoint,b,c),shape(a,midpoint,d),shape(midpoint,b,d)
+    }:
+        raise ValueError("coupled mesh changed outside the requested four-child patch")
+    if not math.isclose(displacements[0], displacements[1], rel_tol=0.005):
+        raise ValueError("local edit changed the seam load response beyond the fixture envelope")
+    study.write_bytes(original_source)
+    run, restored = export(forgecad, work, "study.fg", "--assembly-case-deck", "restored.inp")
+    run.check_returncode()
+    if restored.read_bytes() != (work / "original.inp").read_bytes():
+        raise ValueError("undo did not recover the coupled solver model")
+
+
 def verify_two_materials(work, forgecad, ccx, uniform_displacement):
     stage(work, 2.0)
     recipe = work / "insert_study.fg"
@@ -261,10 +322,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ccx", default="ccx", help="CalculiX on PATH or its absolute path")
     parser.add_argument("--forgecad", default=ROOT / "target/release/forgecad", type=Path)
+    parser.add_argument("--interface-edit-only", action="store_true", help="run only the local refinement and undo at a joined rim")
     args = parser.parse_args()
     forgecad = args.forgecad.resolve()
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
+        verify_interface_edit(work / "interface-edit", forgecad, args.ccx)
+        if args.interface_edit_only:
+            return
         results = [run_pair(work / f"size-{size:g}", size, forgecad, args.ccx)
                    for size in (4.0, 2.0, 1.0, 0.5)]
         verify_two_materials(work / "materials", forgecad, args.ccx, results[1][0])

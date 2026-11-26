@@ -71,6 +71,12 @@ def main():
         insert.write_text(original_insert.replace("hole_size_mm = 0.4", "hole_size_mm = 0.1"))
         check(work, "editor-joined-insert", manifest, "pull", assembly=True)
         insert.write_text(original_insert)
+        edits = [subprocess.check_output([*cli, "fea", insert, "--split-edge", "60", "1"]) for cli in (NATIVE, WASI)]
+        if edits[0] != edits[1]:
+            raise ValueError("coupled insert edit produced different guarded recipes")
+        insert.write_bytes(edits[0])
+        check(work, "refined-seam-adjacent-insert", manifest, "pull", assembly=True)
+        insert.write_text(original_insert)
         scene = coupled / "assembly.fg"
         original = scene.read_text()
         rotated = original.replace("128mm, 64mm, 0))", "128mm, 64mm, 0), x: (0,1,0), z: (0,0,1))")
