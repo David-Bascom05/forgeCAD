@@ -5,6 +5,7 @@ mod assembly_mesh;
 mod assembly_seam;
 mod connections;
 mod deck_readback;
+mod materials;
 mod prism;
 mod revolved;
 use forge_fea::{Mesh, PreparedModel, ResultField};
@@ -186,6 +187,7 @@ enum Analysis<'a> {
     Vtk(&'a Path),
     Refine(&'a str, usize),
     LoadScales { factors: Vec<f64>, timings: bool },
+    Materials { values: Vec<(f64, f64)>, timings: bool },
 }
 
 fn load_scales(path: &Path, list: &str, timings: bool) -> Result<String, String> {
@@ -322,6 +324,8 @@ fn evaluate(
             }
         }
         (Some(factors.as_slice()), *timings)
+    } else if let Analysis::Materials { timings, .. } = analysis {
+        (None, *timings)
     } else {
         (None, false)
     };
@@ -424,6 +428,9 @@ fn evaluate(
             "FEA CAD evaluation and meshing ms {:.6}",
             start.elapsed().as_secs_f64() * 1000.
         );
+    }
+    if let Analysis::Materials { values, .. } = analysis {
+        return materials::evaluate(&domain, study, restraints, &report, values, timings);
     }
     let prepare_start = timings.then(std::time::Instant::now);
     let model = match restraints {
@@ -610,6 +617,8 @@ fn mesh_signature(path: &Path) -> Result<String, String> {
 
 pub fn command(args: &[String]) -> ExitCode {
     let result = match args {
+        [p, flag, list] if flag == "--materials" => materials::run(Path::new(p), list, false),
+        [p, flag, list, timing] if flag == "--materials" && timing == "--timings" => materials::run(Path::new(p), list, true),
         [p, flag, list] if flag == "--load-scales" => load_scales(Path::new(p), list, false),
         [p, flag, list, timing] if flag == "--load-scales" && timing == "--timings" => load_scales(Path::new(p), list, true),
         [p, flag] if flag == "--mesh-signature" => mesh_signature(Path::new(p)),
@@ -628,7 +637,7 @@ pub fn command(args: &[String]) -> ExitCode {
         [p, flag, baseline] if flag == "--compare" => compare(Path::new(p), Path::new(baseline)),
         [p, flag, out] if flag == "--vtk" => run(Path::new(p), Analysis::Vtk(Path::new(out))),
         [p,flag,q,levels] if flag=="--refine"=>levels.parse().map_err(|_|"invalid level count".to_string()).and_then(|n|run(Path::new(p), Analysis::Refine(q,n))),
-        _ => Err("usage: forgecad fea CASE.inp --check-deck\n       forgecad fea MANIFEST.fg --assembly-mesh [--list] | --mesh-signature | --assembly-case-deck NAME CASE.inp\n       forgecad fea ASSEMBLY_OR_MANIFEST.fg --connections [--list | --compare BASELINE.fg]\n       forgecad fea STUDY.fg [--inspect | --mesh-signature | --compare BASELINE.fg | --preview VIEW.png | --vtk RESULT.vtk | --shell-deck MODEL.inp | --case-deck NAME CASE.inp | --refine displacement|stress LEVELS]\n       forgecad fea SOLID_STUDY.fg --load-scales FACTOR[,FACTOR...] [--timings]\n       Reuse one mesh and factorization. Each nonzero factor multiplies the original force or pressure. Pressure scales must be positive. Timings are in milliseconds on stderr.".into()),
+        _ => Err("usage: forgecad fea CASE.inp --check-deck\n       forgecad fea MANIFEST.fg --assembly-mesh [--list] | --mesh-signature | --assembly-case-deck NAME CASE.inp\n       forgecad fea ASSEMBLY_OR_MANIFEST.fg --connections [--list | --compare BASELINE.fg]\n       forgecad fea STUDY.fg [--inspect | --mesh-signature | --compare BASELINE.fg | --preview VIEW.png | --vtk RESULT.vtk | --shell-deck MODEL.inp | --case-deck NAME CASE.inp | --refine displacement|stress LEVELS]\n       forgecad fea SOLID_STUDY.fg --load-scales FACTOR[,FACTOR...] [--timings]\n       Reuse one mesh and factorization. Each nonzero factor multiplies the original force or pressure. Pressure scales must be positive. Timings are in milliseconds on stderr.\n       forgecad fea SOLID_STUDY.fg --materials YOUNG_MPA:POISSON[,YOUNG_MPA:POISSON...] [--timings]\n       Compute fields for each material on the same mesh and restraints.".into()),
     };
     match result {
         Ok(s) => {

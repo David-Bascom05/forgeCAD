@@ -1,10 +1,49 @@
 //! Reusable sparse Cholesky factors for a system with prescribed zero displacements.
 pub use crate::newton::Blocks;
 use crate::newton::{Chol, dissect};
+use std::sync::Arc;
+
+/// Symbolic Cholesky plan for an indexed block graph, fixed free-DOF mask and
+/// the permutation computed from its original XY coordinates.
+pub struct FixedPlan {
+    chol: Arc<Chol>,
+    start: Vec<usize>,
+    col: Vec<u32>,
+}
+
+impl FixedPlan {
+    pub fn new(k: &Blocks, xy: &[[f64; 2]], free: &[u8]) -> Option<Self> {
+        let (start, col) = k.graph();
+        if xy.len() != k.nodes() || free.len() != k.nodes() {
+            return None;
+        }
+        let chol = Chol::symbolic(free, &dissect(xy, k), k);
+        Some(Self {
+            chol: Arc::new(chol),
+            start: start.to_vec(),
+            col: col.to_vec(),
+        })
+    }
+
+    /// Build an independent numeric factor. A graph mismatch or failed pivot
+    /// leaves both the plan and previously returned factors usable.
+    pub fn factor(&self, k: &Blocks) -> Option<FixedFactor> {
+        if k.graph() != (self.start.as_slice(), self.col.as_slice()) || k.val.len() != self.col.len() {
+            return None;
+        }
+        let panel = self.chol.numeric_panel(&k.val)?;
+        Some(FixedFactor {
+            chol: self.chol.clone(),
+            panel,
+            nodes: k.nodes(),
+        })
+    }
+}
 
 /// Factorization and coordinate permutation for a single stiffness matrix and free-DOF mask.
 pub struct FixedFactor {
-    chol: Chol,
+    chol: Arc<Chol>,
+    panel: Vec<f64>,
     nodes: usize,
 }
 
@@ -20,8 +59,10 @@ impl FixedFactor {
         if !chol.factor(&k.val, None, 0.) {
             return None;
         }
+        let (layout, panel) = chol.into_solve_only();
         Some(Self {
-            chol: chol.into_solve_only(),
+            chol: Arc::new(layout),
+            panel,
             nodes,
         })
     }
@@ -37,7 +78,7 @@ impl FixedFactor {
             .iter()
             .map(|&(a, i)| loads[a as usize][i as usize])
             .collect::<Vec<_>>();
-        self.chol.solve(&mut rhs);
+        self.chol.solve_panel(&self.panel, &mut rhs);
         let mut disp = vec![[0.; 3]; self.nodes];
         for (&(a, i), v) in self.chol.dofs().iter().zip(rhs) {
             disp[a as usize][i as usize] = v;
@@ -68,6 +109,48 @@ pub fn solve_fixed_many<const N: usize>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numeric_revisions_preserve_old_factor_and_reject_different_graph() {
+        let mut k = Blocks::new(3, &[&[0, 2], &[0, 1]]);
+        let xy = [[0., 2.], [1., 0.], [4., 1.]];
+        let mask = [5, 3, 7];
+        let loads = [[-0.17, 1.2, -0.3], [2.2, -4.1, 0.], [-1.1, 0.6, 3.7]];
+        let bits = |f: &FixedFactor| {
+            f.solve(&loads)
+                .unwrap()
+                .into_iter()
+                .map(|v| v.map(f64::to_bits))
+                .collect::<Vec<_>>()
+        };
+
+        let plan = FixedPlan::new(&k, &xy, &mask).unwrap();
+        for i in 0..3 {
+            let pos = k.at(i, i);
+            k.val[pos] = [3.1, 0.1, 0.2, 0.1, 2.8, -0.3, 0.2, -0.3, 4.2];
+        }
+        let old = plan.factor(&k).unwrap();
+        let initial = bits(&FixedFactor::new(&k, &xy, &mask).unwrap());
+        assert_eq!(bits(&old), initial);
+        let mut next = k.zeroed_like();
+        assert!(plan.factor(&next).is_none());
+        for (dst, src) in next.val.iter_mut().zip(&k.val) {
+            *dst = src.map(|v| 1.7 * v);
+        }
+        let revised = plan.factor(&next).unwrap();
+        assert_eq!(
+            bits(&revised),
+            bits(&FixedFactor::new(&next, &xy, &mask).unwrap())
+        );
+        assert_ne!(bits(&revised), initial);
+        assert_eq!(bits(&old), initial);
+        let different = Blocks::new(3, &[&[0, 1], &[1, 2]]);
+        assert_eq!(different.val.len(), k.val.len());
+        assert!(plan.factor(&different).is_none());
+        next.val.pop();
+        assert!(plan.factor(&next).is_none());
+        assert_eq!(bits(&plan.factor(&k).unwrap()), initial);
+    }
 
     #[test]
     fn retained_factor_replays_original_cholesky_order_for_multiple_loads() {

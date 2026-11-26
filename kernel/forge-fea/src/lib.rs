@@ -2,7 +2,7 @@
 mod restraints;
 mod tied;
 use forge_math::Vec3;
-use forge_thermo::sparse::{Blocks, FixedFactor};
+use forge_thermo::sparse::{Blocks, FixedFactor, FixedPlan};
 use std::sync::{Arc, OnceLock};
 
 /// VTK quadratic tetrahedron edge order.
@@ -228,11 +228,20 @@ struct ValidatedModel<'mesh> {
     force_weights: OnceLock<Arc<Weights>>,
 }
 
+fn lame(young: f64, nu: f64) -> Result<(f64, f64), String> {
+    if !(young.is_finite() && young > 0. && nu > -1. && nu < 0.5) {
+        return Err("invalid material, domain, boundary or node reference".into());
+    }
+    let mu = young / (2. * (1. + nu));
+    let lambda = 2. * mu * nu / (1. - 2. * nu);
+    Ok((lambda, mu))
+}
+
 impl<'mesh> ValidatedModel<'mesh> {
     fn new(mesh: &'mesh Mesh, young: f64, nu: f64, mask: Vec<u8>, tied_z: &[usize]) -> Result<Self, String> {
+        let (lambda, mu) = lame(young, nu)?;
         let n = mesh.points.len();
-        if !(young.is_finite() && young > 0. && nu > -1. && nu < 0.5)
-            || mesh.cells.is_empty()
+        if mesh.cells.is_empty()
             || mesh.loaded.is_empty()
             || mask.len() != n
             || mask.iter().all(|&m| m == 7)
@@ -254,8 +263,6 @@ impl<'mesh> ValidatedModel<'mesh> {
             tied[node] = true;
         }
         restraints::check(mesh, &mask, tied_z)?;
-        let mu = young / (2. * (1. + nu));
-        let lambda = 2. * mu * nu / (1. - 2. * nu);
         Ok(Self {
             mesh,
             mask,
@@ -376,54 +383,15 @@ impl<'mesh> PreparedModel<'mesh> {
             mu,
             ..
         } = &domain;
-        let n = mesh.points.len();
-        let groups: Vec<_> = mesh.cells.iter().map(|t| t.as_slice()).collect();
-        let mut k = Blocks::new(n, &groups);
-        let small = (5. - 5_f64.sqrt()) / 20.;
-        let corners = rules(0., 1.);
-        let quadrature = rules(small, 1. - 3. * small);
-        let mut volume = 0.;
-        for (id, cell) in mesh.cells.iter().enumerate() {
-            let x = offsets(&cell.map(|a| mesh.points[a]));
-            volume += certified_volume(&x, &corners).ok_or_else(|| {
-                format!("cell {id}: curved Jacobian positivity check failed; refine the mesh")
-            })?;
-            let slots = cell.map(|a| cell.map(|b| k.at(a, b)));
-            // Keep element, quadrature and local pair updates in their original
-            // order. This also preserves rounding when two pairs share a slot.
-            for reference in &quadrature {
-                let (g, j) = physical_gradients(&x, reference);
-                let weight = j / 24.;
-                let xyz = g.map(|v| [v.x, v.y, v.z]);
-                for (a, slot_row) in slots.iter().enumerate() {
-                    let lambda_a = xyz[a].map(|v| *lambda * v);
-                    let mu_a = xyz[a].map(|v| *mu * v);
-                    for (b, &slot) in slot_row.iter().enumerate() {
-                        let gb = xyz[b];
-                        let block = &mut k.val[slot];
-                        let diagonal = *mu * g[a].dot(g[b]);
-                        for (i, row) in block.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-                            for (h, entry) in row.iter_mut().enumerate() {
-                                let v = lambda_a[i] * gb[h]
-                                    + mu_a[h] * gb[i]
-                                    + if i == h { diagonal } else { 0. };
-                                *entry += v * weight;
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        let mut k = stiffness_blocks(mesh);
+        let volume = assemble_stiffness(mesh, &mut k, *lambda, *mu, None)?;
         let xy = mesh.points.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>();
-        if !volume.is_finite() {
-            return Err("mesh volume is out of range".into());
-        }
         let factor = if tied.iter().any(|&on| on) {
             tied::TiedFactor::new(&k, &xy, mask, tied).map(Factor::Tied)
         } else {
             FixedFactor::new(&k, &xy, mask).map(Factor::Fixed)
         }
-        .ok_or("stiffness is not positive definite; check restraints and mesh")?;
+        .ok_or(BAD_FACTOR)?;
         Ok(Self {
             domain,
             k,
@@ -561,6 +529,160 @@ impl<'mesh> PreparedModel<'mesh> {
             axial_mpa,
             free_residual_n,
         })
+    }
+}
+
+const BAD_FACTOR: &str = "stiffness is not positive definite; check restraints and mesh";
+
+fn stiffness_blocks(mesh: &Mesh) -> Blocks {
+    let groups: Vec<_> = mesh.cells.iter().map(|t| t.as_slice()).collect();
+    Blocks::new(mesh.points.len(), &groups)
+}
+
+fn assemble_stiffness(
+    mesh: &Mesh,
+    k: &mut Blocks,
+    lambda: f64,
+    mu: f64,
+    certified: Option<f64>,
+) -> Result<f64, String> {
+    let small = (5. - 5_f64.sqrt()) / 20.;
+    let corners = certified.is_none().then(|| rules(0., 1.));
+    let quadrature = rules(small, 1. - 3. * small);
+    let mut volume = certified.unwrap_or(0.);
+    for (id, cell) in mesh.cells.iter().enumerate() {
+        let x = offsets(&cell.map(|a| mesh.points[a]));
+        if let Some(corners) = &corners {
+            volume += certified_volume(&x, corners).ok_or_else(|| {
+                format!("cell {id}: curved Jacobian positivity check failed; refine the mesh")
+            })?;
+        }
+        let slots = cell.map(|a| cell.map(|b| k.at(a, b)));
+        // Keep element, quadrature and local pair updates in their original
+        // order. This also preserves rounding when two pairs share a slot.
+        for reference in &quadrature {
+            let (g, j) = physical_gradients(&x, reference);
+            let weight = j / 24.;
+            let xyz = g.map(|v| [v.x, v.y, v.z]);
+            for (a, slot_row) in slots.iter().enumerate() {
+                let lambda_a = xyz[a].map(|v| lambda * v);
+                let mu_a = xyz[a].map(|v| mu * v);
+                for (b, &slot) in slot_row.iter().enumerate() {
+                    let gb = xyz[b];
+                    let block = &mut k.val[slot];
+                    let diagonal = mu * g[a].dot(g[b]);
+                    for (i, row) in block.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                        for (h, entry) in row.iter_mut().enumerate() {
+                            let v =
+                                lambda_a[i] * gb[h] + mu_a[h] * gb[i] + if i == h { diagonal } else { 0. };
+                            *entry += v * weight;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !volume.is_finite() {
+        return Err("mesh volume is out of range".into());
+    }
+    Ok(volume)
+}
+
+/// Opt-in retention of the symbolic factorization for isotropic material edits.
+/// The mesh, load facets and restraints stay fixed. Each edit assembles and
+/// factors fresh numeric values before replacing the current prepared operator.
+pub struct MaterialModel<'mesh> {
+    prepared: PreparedModel<'mesh>,
+    plan: FixedPlan,
+}
+
+impl<'mesh> MaterialModel<'mesh> {
+    /// Restrain all three translations at the nodes in `mesh.fixed`.
+    pub fn new(mesh: &'mesh Mesh, young: f64, nu: f64) -> Result<Self, String> {
+        Self::prepare(ValidatedModel::new(mesh, young, nu, fixed_mask(mesh)?, &[])?)
+    }
+
+    /// Set free coordinate bits per node and optionally tie a group of free Z coordinates.
+    pub fn with_restraints(
+        mesh: &'mesh Mesh,
+        young: f64,
+        nu: f64,
+        free: &[u8],
+        tied_z: &[usize],
+    ) -> Result<Self, String> {
+        Self::prepare(ValidatedModel::new(mesh, young, nu, free.to_vec(), tied_z)?)
+    }
+
+    fn check_coefficients(lambda: f64, mu: f64) -> Result<(), String> {
+        if !lambda.is_finite() || !mu.is_finite() || mu <= 0. {
+            return Err("material coefficients are out of range".into());
+        }
+        Ok(())
+    }
+
+    fn prepare(domain: ValidatedModel<'mesh>) -> Result<Self, String> {
+        Self::check_coefficients(domain.lambda, domain.mu)?;
+        let mut k = stiffness_blocks(domain.mesh);
+        let volume = assemble_stiffness(domain.mesh, &mut k, domain.lambda, domain.mu, None)?;
+        let xy = domain.mesh.points.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>();
+        let free = tied::effective_mask(&domain.mask, &domain.tied);
+        let plan = FixedPlan::new(&k, &xy, &free).ok_or(BAD_FACTOR)?;
+        let factor = Self::numeric_factor(&plan, &k, &domain.tied)?;
+        Ok(Self {
+            prepared: PreparedModel {
+                domain,
+                k,
+                factor,
+                volume,
+            },
+            plan,
+        })
+    }
+
+    fn numeric_factor(plan: &FixedPlan, k: &Blocks, tied: &[bool]) -> Result<Factor, String> {
+        // Constrained coefficients still contribute to recovered reactions.
+        // The sparse factor may never visit them, including on a fully fixed mesh.
+        if k.val.iter().flatten().any(|coefficient| !coefficient.is_finite()) {
+            return Err("material stiffness is out of range".into());
+        }
+        let fixed = plan.factor(k).ok_or(BAD_FACTOR)?;
+        if tied.iter().any(|&on| on) {
+            tied::TiedFactor::with_fixed(k, fixed, tied)
+                .map(Factor::Tied)
+                .ok_or_else(|| BAD_FACTOR.into())
+        } else {
+            Ok(Factor::Fixed(fixed))
+        }
+    }
+
+    /// Apply an isotropic material edit. On failure, the previous model remains usable.
+    pub fn set_material(&mut self, young: f64, nu: f64) -> Result<(), String> {
+        let (lambda, mu) = lame(young, nu)?;
+        Self::check_coefficients(lambda, mu)?;
+        let domain = &self.prepared.domain;
+        if (lambda.to_bits(), mu.to_bits()) == (domain.lambda.to_bits(), domain.mu.to_bits()) {
+            return Ok(());
+        }
+        let mut k = self.prepared.k.zeroed_like();
+        // The borrowed mesh cannot change, so the volume and positivity
+        // certificate from preparation still apply to these coordinates.
+        assemble_stiffness(domain.mesh, &mut k, lambda, mu, Some(self.prepared.volume))?;
+        let factor = Self::numeric_factor(&self.plan, &k, &domain.tied)?;
+        self.prepared.domain.lambda = lambda;
+        self.prepared.domain.mu = mu;
+        self.prepared.k = k;
+        self.prepared.factor = factor;
+        Ok(())
+    }
+
+    /// Apply a total force distributed over the prepared planar boundary.
+    pub fn solve_force(&self, force: Vec3) -> Result<ResultField, String> {
+        self.prepared.solve_force(force)
+    }
+
+    /// Apply positive inward pressure over the prepared outward-wound boundary.
+    pub fn solve_pressure(&self, pressure: f64) -> Result<ResultField, String> {
+        self.prepared.solve_pressure(pressure)
     }
 }
 
@@ -762,6 +884,66 @@ mod tests {
                 field_bits(field),
                 field_bits(solve_pressure(&mesh, 200_000., 0.29, &free, pressure, &[1, 2]).unwrap())
             );
+        }
+    }
+
+    #[test]
+    fn material_edits_match_fresh_fixed_and_tied_operators_and_are_atomic() {
+        let mut points = unit_tet();
+        points[9] += Vec3::Z * 0.03;
+        let mesh = Mesh {
+            points: points.to_vec(),
+            cells: vec![std::array::from_fn(|i| i)],
+            fixed: vec![0, 4, 6],
+            loaded: vec![[1, 2, 3, 5, 9, 8]],
+        };
+        let mut free = [7; 10];
+        for &id in &mesh.fixed {
+            free[id] = 0;
+        }
+        let tied = [1, 2];
+        let force = Vec3::new(-17., 12., 30.);
+        let mut fixed = MaterialModel::new(&mesh, 200_000., 0.29).unwrap();
+        let mut coupled = MaterialModel::with_restraints(&mesh, 200_000., 0.29, &free, &tied).unwrap();
+        for (young, nu) in [
+            (200_000., 0.29),
+            (70_000., -0.15),
+            (210_000., 0.4),
+            (200_000., 0.29),
+        ] {
+            fixed.set_material(young, nu).unwrap();
+            coupled.set_material(young, nu).unwrap();
+            assert_eq!(
+                field_bits(fixed.solve_force(force).unwrap()),
+                field_bits(solve(&mesh, young, nu, force).unwrap())
+            );
+            for pressure in [5., 1.7] {
+                let current = coupled.solve_pressure(pressure).unwrap();
+                assert_eq!(current.u[1].z.to_bits(), current.u[2].z.to_bits());
+                assert_eq!(
+                    field_bits(current),
+                    field_bits(solve_pressure(&mesh, young, nu, &free, pressure, &tied).unwrap())
+                );
+            }
+        }
+        let expected_force = field_bits(fixed.solve_force(force).unwrap());
+        let expected_pressure = field_bits(coupled.solve_pressure(5.).unwrap());
+        for (e, nu) in [(70_000., 0.5), (f64::MAX, 0.49)] {
+            assert!(fixed.set_material(e, nu).is_err());
+            assert!(coupled.set_material(e, nu).is_err());
+            assert_eq!(field_bits(fixed.solve_force(force).unwrap()), expected_force);
+            assert_eq!(field_bits(coupled.solve_pressure(5.).unwrap()), expected_pressure);
+        }
+        let mut fully_fixed = MaterialModel::with_restraints(&mesh, 200_000., 0.29, &[0; 10], &[]).unwrap();
+        for (young, nu, diagnostic) in [
+            (f64::MAX, 0.49, "material coefficients are out of range"),
+            (f64::from_bits(1), 0.29, "material coefficients are out of range"),
+            (1e308, 0., "material stiffness is out of range"),
+        ] {
+            assert_eq!(fully_fixed.set_material(young, nu).unwrap_err(), diagnostic);
+            let field = fully_fixed.solve_force(force).unwrap();
+            assert!(field.u.iter().all(|&u| u == Vec3::ZERO));
+            assert!((field.reaction + force).length() < 1e-8);
         }
     }
 

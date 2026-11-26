@@ -41,6 +41,19 @@ impl Blocks {
         self.start.len() - 1
     }
 
+    /// A zero-valued matrix with the same indexed block layout.
+    pub fn zeroed_like(&self) -> Self {
+        Self {
+            start: self.start.clone(),
+            col: self.col.clone(),
+            val: vec![[0.; 9]; self.col.len()],
+        }
+    }
+
+    pub(crate) fn graph(&self) -> (&[usize], &[u32]) {
+        (&self.start, &self.col)
+    }
+
     /// The block of nodes (u, v).
     pub fn at(&self, u: usize, v: usize) -> usize {
         let r = self.start[u]..self.start[u + 1];
@@ -372,6 +385,16 @@ impl Chol {
     /// The coordinates `mask` moves, in `order`'s order of the nodes: the pattern, the
     /// elimination tree and the supernodes, kept while the mask is.
     pub(crate) fn pattern(&mut self, mask: &[u8], order: &[u32], m: &Blocks) {
+        self.build_pattern(mask, order, m, true);
+    }
+
+    pub(crate) fn symbolic(mask: &[u8], order: &[u32], m: &Blocks) -> Self {
+        let mut plan = Self::default();
+        plan.build_pattern(mask, order, m, false);
+        plan
+    }
+
+    fn build_pattern(&mut self, mask: &[u8], order: &[u32], m: &Blocks, workspace: bool) {
         if self.mask == mask && !self.ap.is_empty() {
             return;
         }
@@ -507,8 +530,10 @@ impl Chol {
             self.sup[s].panel = panel;
             panel += r * k;
         }
-        self.panel = vec![0.0; panel];
-        self.map = vec![0; n];
+        if workspace {
+            self.panel = vec![0.0; panel];
+            self.map = vec![0; n];
+        }
         self.split(kids);
     }
 
@@ -585,6 +610,30 @@ impl Chol {
     /// positive definite. The subtrees of `tasks` on their own threads, the rest after: each
     /// supernode's arithmetic the same whichever thread does it.
     pub(crate) fn factor(&mut self, a: &[[f64; 9]], b: Option<&[[f64; 9]]>, shift: f64) -> bool {
+        let mut panel = std::mem::take(&mut self.panel);
+        let mut map = std::mem::take(&mut self.map);
+        let ok = self.factor_into(a, b, shift, &mut panel, &mut map);
+        self.panel = panel;
+        self.map = map;
+        ok
+    }
+
+    pub(crate) fn numeric_panel(&self, a: &[[f64; 9]]) -> Option<Vec<f64>> {
+        let len = self.sup.last().map_or(0, |s| s.panel + s.size());
+        let mut panel = vec![0.; len];
+        let mut map = vec![0; self.at.len()];
+        self.factor_into(a, None, 0., &mut panel, &mut map)
+            .then_some(panel)
+    }
+
+    fn factor_into(
+        &self,
+        a: &[[f64; 9]],
+        b: Option<&[[f64; 9]]>,
+        shift: f64,
+        panel: &mut [f64],
+        map: &mut [u32],
+    ) -> bool {
         let n = self.at.len();
         let cx = Fronts {
             sup: &self.sup,
@@ -598,7 +647,7 @@ impl Chol {
             shift,
         };
         let mut update: Vec<Vec<f64>> = vec![vec![]; self.sup.len()];
-        let mut rest: &mut [f64] = &mut self.panel;
+        let mut rest: &mut [f64] = panel;
         let mut at = 0;
         let mut jobs = vec![];
         for &(lo, hi) in &self.tasks {
@@ -643,13 +692,8 @@ impl Chol {
         for &s in &self.top {
             let s = s as usize;
             let (from, len) = (self.sup[s].panel, self.sup[s].size());
-            let p = &mut self.panel[from..from + len];
-            match cx.front(
-                s,
-                p,
-                &mut |c| std::mem::take(&mut update[c as usize]),
-                &mut self.map,
-            ) {
+            let p = &mut panel[from..from + len];
+            match cx.front(s, p, &mut |c| std::mem::take(&mut update[c as usize]), map) {
                 Some(u) => update[s] = u,
                 None => return false,
             }
@@ -659,21 +703,27 @@ impl Chol {
 
     /// Keep only the permutation and triangular panels needed to solve new
     /// right-hand sides. Newton's refactorable matrix retains its symbolic data.
-    pub(crate) fn into_solve_only(self) -> Self {
-        Self {
-            at: self.at,
-            rows: self.rows,
-            sup: self.sup,
-            panel: self.panel,
-            ..Self::default()
-        }
+    pub(crate) fn into_solve_only(self) -> (Self, Vec<f64>) {
+        (
+            Self {
+                at: self.at,
+                rows: self.rows,
+                sup: self.sup,
+                ..Self::default()
+            },
+            self.panel,
+        )
     }
 
     /// Solves the factored system in place (`x` by the coordinates' order).
     pub(crate) fn solve(&self, x: &mut [f64]) {
+        self.solve_panel(&self.panel, x)
+    }
+
+    pub(crate) fn solve_panel(&self, panel: &[f64], x: &mut [f64]) {
         for s in &self.sup {
             let rs = &self.rows[s.rows.0..s.rows.1];
-            let p = &self.panel[s.panel..s.panel + rs.len() * s.k];
+            let p = &panel[s.panel..s.panel + rs.len() * s.k];
             let k = s.k;
             for c in 0..k {
                 let v = (x[s.f + c] - dot(&p[c * k..c * k + c], &x[s.f..s.f + c])) / p[c * k + c];
@@ -685,7 +735,7 @@ impl Chol {
         }
         for s in self.sup.iter().rev() {
             let rs = &self.rows[s.rows.0..s.rows.1];
-            let p = &self.panel[s.panel..s.panel + rs.len() * s.k];
+            let p = &panel[s.panel..s.panel + rs.len() * s.k];
             let k = s.k;
             for (q, &i) in rs.iter().enumerate().skip(k) {
                 let xi = x[i as usize];

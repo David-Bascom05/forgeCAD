@@ -14,15 +14,14 @@ impl TiedFactor {
         if tied.len() != free.len() || xy.len() != free.len() {
             return None;
         }
-        let mut masks = free.to_vec();
-        for (mask, &on) in masks.iter_mut().zip(tied) {
-            if on {
-                *mask &= !4;
-            }
-        }
-        let fixed = FixedFactor::new(k, xy, &masks)?;
+        let fixed = FixedFactor::new(k, xy, &effective_mask(free, tied))?;
+        Self::with_fixed(k, fixed, tied)
+    }
+
+    /// Recompute the numeric Schur data for a new stiffness matrix.
+    pub(super) fn with_fixed(k: &Blocks, fixed: FixedFactor, tied: &[bool]) -> Option<Self> {
         // c is a unit Z displacement at all tied nodes. g = K c.
-        let mut g = vec![[0.; 3]; free.len()];
+        let mut g = vec![[0.; 3]; tied.len()];
         let mut stiffness = 0.;
         for (i, row) in g.iter_mut().enumerate() {
             for (slot, j) in k.row(i) {
@@ -75,6 +74,13 @@ impl TiedFactor {
         }
         Some(u)
     }
+}
+
+pub(super) fn effective_mask(free: &[u8], tied: &[bool]) -> Vec<u8> {
+    free.iter()
+        .zip(tied)
+        .map(|(&mask, &on)| if on { mask & !4 } else { mask })
+        .collect()
 }
 
 #[cfg(test)]
