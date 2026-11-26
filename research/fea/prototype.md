@@ -346,3 +346,38 @@ On authored studies, the command above ran four loads per process after one warm
 | VM25 cylinder, tied pressure | 1,296 | 2,405 | 205.61 ms | 3.30 ms | 4.26 ms |
 
 The cold path also checks that every returned field is finite. In a separate paired run alternating the old and new cold kernels, the 162-element p95 was 14.08 ms before and 16.97 ms after. The 384-element p95 was 109.65 ms before and 107.47 ms after. The paired run and independent run place the 162-element cold case on either side of the target. The new path retains the factor through recovery and initializes shared load weights. The archived CLI and isolated kernel benchmark also differ in the transitive forge-num `real` feature. Their numerical outputs matched. The paired timings do not isolate feature-codegen differences, individual bookkeeping costs or the finite-field checks. The authored-study table uses the release CLI throughout. Load-only replay meets the measured targets on these studies. A fresh factorization at bracket scale remains over budget. The 12 native and WASI study reports and VTK fields (four studies at three load levels) matched the archived cold outputs byte for byte.
+
+A second native run split cold bracket preparation into phases with 20 alternating production and instrumented runs per study on one pinned CPU. Median numerical Cholesky factorization took **127.85 ms for force and 134.49 ms for pressure**. Integrating the Tet10 stiffness contributions took 33.71 and 34.74 ms, and constructing the symbolic factor pattern took 13.46 and 14.14 ms. Numerical factorization accounted for about 72% of preparation. The instrumented build reproduced the production VTK fields and reports for all four loads. Production preparation p95 in these runs was 187.64 and 220.81 ms. Other processes averaged 0.019 cores and the cgroup recorded zero throttled periods.
+
+A separate matched test ran the production force study 20 times per CPU allocation with the default thread setting. With one CPU, median preparation was 180.79 ms and p95 was 282.59 ms. With four CPUs, median was 214.60 ms and p95 was 300.52 ms. An untimed trace counted four thread creations during the four-CPU preparation. Reports and fields agreed byte for byte. These results cover this mesh and host. The timings do not attribute the difference to a specific thread or memory cost.
+
+### Revising grounded placements
+
+When an assembly has independent grounded roots, a pose change can update just the affected root and its flattened occurrences. The solver composes the new root with the original local frames, using the same operations as a fresh solve on every edit. This avoids accumulating rotation error across successive revisions. Changes to the part inventory, child assembly or joint topology go through the full placement planner. The FE editor retains the placed solver and definition meshes within the open assembly. Each dependency, including an authored file name that resolves through a link, is checked before publishing a revision.
+
+The benchmark generator below creates 50,000 placed sheets in a temporary project. Each measured edit moves the first group by 55 mm or returns it to its original position. The native example compares each solved occurrence with a fresh solve component by component after the timer stops. The WASI run repeats those checks and compares the two full-inventory fingerprints with native execution.
+
+For 500 definitions, Linux and WASI produced `56902f888dccb09f1740d691e9a4b2fb` before the edit and `b5bb6ff1bea7d78a94bce6cfb93fda56` after it. Exactly 200 of the 50,000 occurrence frames changed. A separate frozen pre-change native executable verified occurrence names, definition and body bindings, reference flags, and all 12 scalar frame components on alternating edits, repeated unchanged inputs and a simultaneous child-source change.
+
+The paired native release comparison used an alternating order for two timing blocks per fixture. Each execution exercised fresh, unchanged and edited inputs. The table gives p95 wall times for real edits. The math includes anchor checks. The document includes parsing, loading, checking placement reuse and constructing the output.
+
+| Fixture | Occurrences moved | Math before | Math after | Edits under 16 ms after | Document before | Document after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 50,000 placements, 500 definitions | 200 | 105.981 ms | 0.942 ms | 63/64 | 336.14 ms | 270.46 ms |
+| 50,000 placements, two definitions | 500 | 8.086 ms | 0.164 ms | 96/96 | 61.19 ms | 60.52 ms |
+| Jointed rack, full placement solve | 860 | 7.814 ms | 7.303 ms | 93/96 | 54.77 ms | 56.42 ms |
+
+At 500 definitions, the mathematical median fell from 78.959 to 0.685 ms. All 64 baseline edits exceeded 16 ms, and the longest revised edit took 20.157 ms. A cold placement solve still took 81.72 ms at p95. The rack exercised the full fallback and had a 182.71 ms outlier. The six timing blocks had 0.01–0.04 cores of other CPU use, with three throttled periods in total.
+
+An unchanged call now checks the retained part and subassembly identities, scoped file bindings and root frame bits. This raised the 500-definition unchanged mathematical p95 from 0.148 ms to 0.851 ms. A simultaneous child or import edit needs those checks to prevent a stale placement from surviving under an unchanged file name.
+
+An overlap regression uses two pairs of linked parametric components whose footprints overlap by 49 mm². Heights of 2 mm and 5 mm give 98 mm³ and 245 mm³. Previously the second pair inherited the first volume from a process-wide cache. The fixture checks both volumes in the same assembly. Linked components without a verified solid identity now use an exact intersection when the local checker needs the volume. [Regression fixture](../../interface/forge-lang/tests/assemblies.rs)
+
+```sh
+cargo build --release -p forge-lang --example assembly_placement
+cargo build --release --target wasm32-wasip1 -p forge-lang --example assembly_placement
+python3 research/fea/assembly_mesh_scale.py --definitions 500 --runs 32 \
+    --placement-benchmark target/release/examples/assembly_placement --compare-wasi
+```
+
+In single-threaded Chromium on the shared Linux SwiftShader host, the 500-definition, 50,000-occurrence fixture opened to a pickable overview in 30.831 s. Moving a group in the overview took 23.752 s and reused all 500 meshes. Widening one part took 35.974 s and rebuilt its one mesh. Framing a named occurrence took 2.250 s. A second placement edit followed the framed occurrence to its new position and produced a pickable image in 4.400 s, visiting 15 occurrences. An exposed element on the moved sheet and a frontmost element on a different, overlapping sheet were both identified from independent native decks. Linear memory was 180.5 MiB after open and 244.6 MiB after editing. These are individual editor measurements, including preparation, indexing and presentation on a shared machine. The overview projected 1,028,254 elements on the first group move.
