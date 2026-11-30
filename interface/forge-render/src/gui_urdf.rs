@@ -68,7 +68,15 @@ impl Gui {
             }
             h = (h ^ v.to_bits()).wrapping_mul(0x100_0000_01B3);
         }
-        let sel = format!("{:?}{}{}", p.sel, p.show_axes, p.show_com);
+        let sel = format!(
+            "{:?}{}{}{:?}",
+            p.sel,
+            p.show_axes,
+            p.show_com,
+            p.reach
+                .as_ref()
+                .map(|r| (r.target, r.result.as_ref().map(|o| o.reachable)))
+        );
         for b in sel.bytes() {
             h = (h ^ b as u64).wrapping_mul(0x100_0000_01B3);
         }
@@ -89,11 +97,28 @@ impl Gui {
     ) {
         let Some(p) = &self.shell.urdf else { return };
         let Some(view) = &p.view else { return };
-        if !p.open || (!p.show_axes && !p.show_com) {
+        if !p.open || (!p.show_axes && !p.show_com && p.reach.is_none()) {
             return;
         }
         let frames = view.place(&p.q);
         let mut through = vec![];
+        // Move Tool's target: a ring, green where reached, red where not, and a line to the tool
+        if let Some(rc) = &p.reach
+            && rc.target.iter().all(|v| v.is_finite())
+        {
+            let t = [rc.target[0] as f32, rc.target[1] as f32, rc.target[2] as f32];
+            let ok = rc.result.as_ref().is_none_or(|o| o.reachable);
+            let c = if ok {
+                [0.20, 0.75, 0.35, 1.0]
+            } else {
+                [0.90, 0.25, 0.22, 1.0]
+            };
+            crate::origin::disc(t, px * 9.0, [0.05, 0.06, 0.08, 1.0], cam, size, &mut through);
+            crate::origin::disc(t, px * 6.0, c, cam, size, &mut through);
+            if let Some(f) = frames.get(&rc.link) {
+                crate::origin::polyline(&[f3(f.origin), t], px * 1.5, c, cam, size, &mut through);
+            }
+        }
         if p.show_axes {
             let accent = self.shell.theme.accent;
             let acc = [
@@ -387,6 +412,17 @@ impl Gui {
                     }
                 }
                 UrdfAct::Export => p.said = urdf_write(&p.file),
+                UrdfAct::ExportSim(fmt) => match sim_write(&p.file, fmt) {
+                    Ok(said) => {
+                        p.said = said;
+                        p.export_refused = None;
+                    }
+                    Err((kind, text, fixes)) => {
+                        p.said = format!("not exported: {kind}: {text}");
+                        p.export_refused = Some((fmt.word().to_uppercase(), kind, text, fixes));
+                    }
+                },
+                UrdfAct::Solve => urdf_solve(&mut p),
             }
         }
         if reload {
@@ -413,6 +449,7 @@ impl Gui {
     }
 
     fn urdf_step(&mut self) -> bool {
+        self.urdf_reach_drag();
         if self.shell.urdf.as_ref().is_some_and(|p| !p.out.is_empty()) {
             self.urdf_acts();
         }
@@ -491,6 +528,173 @@ impl Gui {
         }
         moved > 0
     }
+}
+
+impl Gui {
+    /// Move Tool's drag: a press in the view takes the target, and moving moves it in the
+    /// view's plane at the target's depth; each step solves from where the joints are.
+    fn urdf_reach_drag(&mut self) {
+        let Some(p) = &mut self.shell.urdf else { return };
+        if !p.open {
+            return;
+        }
+        let Some(r) = &mut p.reach else { return };
+        let Some(v) = &mut self.view else { return };
+        if !v.nav.held() {
+            r.from = None;
+            return;
+        }
+        if r.from.is_none() {
+            if !r.target.iter().all(|x| x.is_finite()) || !v.nav.grab() {
+                return;
+            }
+            r.from = Some(r.target);
+        }
+        let (Some(from), Some((a, b))) = (r.from, v.nav.grabbed()) else {
+            return;
+        };
+        let cam = v.nav.camera;
+        let (fwd, right, up) = cam.axes();
+        let eye = cam.eye();
+        let to_t = [
+            from[0] as f32 - eye[0],
+            from[1] as f32 - eye[1],
+            from[2] as f32 - eye[2],
+        ];
+        let depth = crate::camera::dot(to_t, fwd).max(cam.near());
+        let per_px = 2.0 * depth * (cam.fovy * 0.5).tan() / v.size.1.max(1) as f32;
+        let (dx, dy) = ((b.0 - a.0) * per_px, -(b.1 - a.1) * per_px);
+        let next = [0, 1, 2].map(|k| from[k] + (right[k] * dx + up[k] * dy) as f64);
+        if next != r.target {
+            r.target = next;
+            urdf_solve(p);
+        }
+    }
+}
+
+/// Solves Move Tool's target from the joints' values now: the chain's joints set to the answer
+/// (the nearest the solver found, when unreachable), and what it said for the sheet. A link not
+/// chosen yet is the deepest; a target not set is where that link is.
+pub fn urdf_solve(p: &mut crate::shell::urdf::UrdfPanel) {
+    use forge_urdf::ik;
+    let Some(view) = p.view.clone() else { return };
+    let mut at: std::collections::BTreeMap<String, f64> = view
+        .joints
+        .iter()
+        .filter_map(|j| Some((j.name.clone(), *j.position.first()?)))
+        .collect();
+    at.extend(p.q.clone());
+    let Some(r) = &mut p.reach else { return };
+    if r.link.is_empty() || !view.links.iter().any(|l| l.name == r.link) {
+        // the link furthest from the root along its joints
+        let depth = |name: &str| {
+            let mut n = 0;
+            let mut cur = name.to_string();
+            while let Some(j) = view.joints.iter().find(|j| j.child == cur) {
+                n += 1;
+                cur = j.parent.clone();
+            }
+            n
+        };
+        r.link = view
+            .links
+            .iter()
+            .filter(|l| l.name != view.root)
+            .max_by_key(|l| depth(&l.name))
+            .map_or_else(String::new, |l| l.name.clone());
+        r.target = [f64::NAN; 3];
+    }
+    let frames = view.place(&at);
+    let Some(now) = frames.get(&r.link) else { return };
+    if !r.target.iter().all(|x| x.is_finite()) {
+        r.target = [now.origin.x, now.origin.y, now.origin.z];
+        r.result = None;
+    }
+    let (chain, path) = match ik::chain_of(&view, &r.link, [0.0; 3], &at) {
+        Ok(c) => c,
+        Err(why) => {
+            r.result = Some(crate::shell::urdf::ReachOut {
+                reason: Some(("NoChain".into(), why)),
+                ..Default::default()
+            });
+            return;
+        }
+    };
+    let start: Vec<f64> = path
+        .iter()
+        .map(|&k| at.get(&view.joints[k].name).copied().unwrap_or(0.0))
+        .collect();
+    let target = ik::Target {
+        pos: forge_math::Point3::new(r.target[0], r.target[1], r.target[2]),
+        rot: r.rpy.map(|a| ik::pose_of(r.target, a.map(f64::to_radians))),
+    };
+    let s = chain.solve(
+        &target,
+        &start,
+        ik::Tolerance {
+            pos_mm: 1e-4,
+            rot_rad: 1e-6,
+        },
+    );
+    for (k, &vk) in path.iter().enumerate() {
+        let j = &chain.joints[k];
+        if j.kind != ik::JointKind::Fixed && j.mimic.is_none() {
+            p.q.insert(view.joints[vk].name.clone(), s.q[k]);
+        }
+    }
+    p.changed = true;
+    let Some(r) = &mut p.reach else { return };
+    r.result = Some(crate::shell::urdf::ReachOut {
+        reachable: s.reachable,
+        reason: s.reason.as_ref().map(|x| (x.kind().to_string(), x.words())),
+        pos_err: s.pos_err,
+        rot_err_deg: s.rot_err.to_degrees(),
+        manipulability: s.manipulability,
+        conditioning: if s.sigma_max > 0.0 {
+            s.sigma_min / s.sigma_max
+        } else {
+            0.0
+        },
+        at_limits: s.at_limits.clone(),
+        redundancy: s.redundancy,
+    });
+}
+
+/// The setup's robot for a simulator, written beside it as `forgecad export F sdf|mjcf` writes
+/// it (into `arm_sdf/` or `arm_mjcf/`): URDF's refusals first. Err: the refusal's kind, words
+/// and fixes, for the sheet.
+pub fn sim_write(file: &str, fmt: forge_urdf::sim::Format) -> Result<String, (String, String, Vec<String>)> {
+    let refused = |e: UrdfError| (e.kind().to_string(), e.text(), e.fixes());
+    let e = match setup_export(file, None, false) {
+        Ok(Ok(e)) => e,
+        Ok(Err(e)) => return Err(refused(e)),
+        Err(e) => return Err(("File".into(), e, vec![])),
+    };
+    let s = forge_urdf::sim::export(&e, fmt).map_err(refused)?;
+    let d = urdf::setup::out_dir(file);
+    let out = PathBuf::from(format!(
+        "{}_{}",
+        d.strip_suffix("_urdf").unwrap_or(&d),
+        fmt.word()
+    ));
+    let mut files = vec![(s.file_name(), s.text.as_bytes())];
+    files.extend(s.meshes.iter().map(|(n, b)| (n.clone(), b.as_slice())));
+    for (n, b) in files {
+        let p = out.join(n);
+        if let Some(d) = p.parent()
+            && let Err(e) = forge_dirs::fs::create_dir_all(d)
+        {
+            return Err(("File".into(), e.to_string(), vec![]));
+        }
+        if let Err(e) = forge_dirs::fs::write(&p, b) {
+            return Err(("File".into(), e.to_string(), vec![]));
+        }
+    }
+    let mut said = format!("wrote {}", out.display());
+    if !s.notes.is_empty() {
+        said.push_str(&format!(" ({})", s.notes.join("; ")));
+    }
+    Ok(said)
 }
 
 /// An edit of the URDF setup on disk: the text before it, for Undo.

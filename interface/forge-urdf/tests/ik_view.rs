@@ -131,3 +131,22 @@ fn out_of_reach_and_a_full_pose() {
         .is_err()
     );
 }
+
+#[test]
+fn the_chain_is_the_views_kinematics_anywhere() {
+    let v = view();
+    let mut at = pose(&v);
+    let (chain, path) = ik::chain_of(&v, "tool0", [0.0; 3], &at).unwrap();
+    for (n, &k) in path.iter().enumerate() {
+        if chain.joints[n].kind != ik::JointKind::Fixed {
+            at.insert(v.joints[k].name.clone(), 0.3 + 0.17 * n as f64);
+        }
+    }
+    let q: Vec<f64> = path.iter().map(|&k| at.get(&v.joints[k].name).copied().unwrap_or(0.0)).collect();
+    let want = v.place(&at)["tool0"];
+    let got = chain.tool_at(&q);
+    for (n, &k) in path.iter().enumerate() {
+        eprintln!("{} {:?} {:?} q {}", v.joints[k].name, v.joints[k].kind, chain.joints[n].kind, q[n]);
+    }
+    assert!((got.origin - want.origin).length() < 1e-9, "{:?} vs {:?}", got.origin, want.origin);
+}
