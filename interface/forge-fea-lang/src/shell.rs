@@ -1,6 +1,7 @@
 //! Idealize a native sheet from its gauge, folded geometry and trimmed reference skins.
 mod bend;
 pub mod case;
+mod sizing;
 use super::{Fields, ccx, fields, scalar, string};
 use forge_dirs::fs;
 use forge_geom::{Curve, CurveGeom, Surface};
@@ -113,6 +114,8 @@ struct SkinMesh {
     selected_loop: Option<usize>,
     max_sag: f64,
     edge_nodes: BTreeMap<EdgeId, Vec<u32>>,
+    /// What each size control did, by its one-based place in `mesh_controls`.
+    sized: BTreeMap<usize, crate::mesh_control::Outcome>,
 }
 
 struct Controls {
@@ -120,6 +123,22 @@ struct Controls {
     hole_size: f64,
     chord: f64,
     smoothing: usize,
+    /// Local sizes from `mesh_controls`; empty on folded sheets.
+    field: sizing::SizeField,
+}
+
+/// Split an edge longer than the local size at its middle.
+struct Graded<'a>(f64, &'a sizing::SizeField);
+impl Refine for Graded<'_> {
+    fn edge(&self, _: u32, _: u32, a: Point2, b: Point2) -> bool {
+        a.distance(b) > self.1.at(self.0, Point2::new((a.x + b.x) / 2., (a.y + b.y) / 2.))
+    }
+    fn triangles(&self) -> bool {
+        false
+    }
+    fn triangle(&self, _: [u32; 3], _: [Point2; 3]) -> bool {
+        false
+    }
 }
 
 // Mean-ratio triangle quality, signed so a flipped triangle cannot pass an improvement test.
@@ -130,7 +149,7 @@ pub(crate) fn quality([a, b, c]: [Point2; 3]) -> f64 {
 
 // Keep all CAD boundary nodes fixed. Accept a relaxation only when every incident cell stays
 // within the size bound and the worst quality in the node's star increases.
-fn smooth(mesh: &mut Triangulation, boundary: usize, size: f64, passes: usize) {
+fn smooth(mesh: &mut Triangulation, boundary: usize, size: &dyn Fn(Point2) -> f64, passes: usize) {
     let mut stars = vec![Vec::new(); mesh.points.len()];
     for (cell, tri) in mesh.triangles.iter().enumerate() {
         for &v in tri {
@@ -163,7 +182,10 @@ fn smooth(mesh: &mut Triangulation, boundary: usize, size: f64, passes: usize) {
                         mesh.points[id as usize]
                     }
                 });
-                pts.iter().all(|p| candidate.distance(*p) <= size) && quality(pts) > worst
+                pts.iter().all(|p| {
+                    candidate.distance(*p)
+                        <= size(Point2::new((candidate.x + p.x) / 2., (candidate.y + p.y) / 2.))
+                }) && quality(pts) > worst
             });
             if acceptable {
                 mesh.points[v] = candidate;
@@ -189,7 +211,34 @@ fn skin_mesh(
         hole_size,
         chord,
         smoothing,
+        ref field,
     } = *controls;
+    let mut sized = BTreeMap::new();
+    // CAD edges named by edge sizes: the nearest edge to each anchor, as sampled polylines
+    let mut edge_found = Vec::new();
+    let mut edge_counts: BTreeMap<EdgeId, (f64, f64)> = BTreeMap::new();
+    let edge_sizes = if field.edges.is_empty() {
+        BTreeMap::new()
+    } else {
+        let mut lines = Vec::new();
+        for &lp in &body.face(face).loops {
+            for c in body.lp(lp).coedges() {
+                let e = body.coedge(c).edge;
+                let edge = body.edge(e);
+                let line = (0..=32)
+                    .map(|k| {
+                        let t = edge.range.lo + (edge.range.hi - edge.range.lo) * k as f64 / 32.;
+                        let p = frame.point_to_local(edge.curve.eval(t));
+                        Point2::new(p.x, p.y)
+                    })
+                    .collect::<Vec<_>>();
+                lines.push((e, line));
+            }
+        }
+        let (sizes, found) = sizing::resolve_edges(field, size, &lines);
+        edge_found = found;
+        sizes
+    };
     let mut edge_nodes = BTreeMap::new();
     let mut selected_loop = None;
     let mut max_sag = 0_f64;
@@ -217,7 +266,7 @@ fn skin_mesh(
         } else {
             i > 0
         };
-        let spacing = if selected { hole_size } else { size };
+        let loop_spacing = if selected { hole_size } else { size };
         let start = points.len() as u32;
         let mut ranges = Vec::new();
         for c in body.lp(lp).coedges() {
@@ -225,6 +274,18 @@ fn skin_mesh(
             let edge = body.edge(co.edge);
             let tangent_steps = tangents.and_then(|t| t.get(&co.edge)).copied();
             let span = edge.range.hi - edge.range.lo;
+            // this CAD edge's own size if one names it (finer or coarser than its loop's, never past
+            // size_mm, the bound every element keeps), then the
+            // smallest region size along it
+            let mut spacing = edge_sizes
+                .get(&co.edge)
+                .map_or(loop_spacing, |&s: &f64| s.min(size));
+            if field.has_regions() {
+                for k in 0..=32 {
+                    let p = frame.point_to_local(edge.curve.eval(edge.range.lo + span * k as f64 / 32.));
+                    spacing = spacing.min(field.at(size, Point2::new(p.x, p.y)));
+                }
+            }
             let count = match &edge.curve {
                 Curve::Line(_) => (span / spacing).ceil(),
                 Curve::Circle(circle) => {
@@ -242,6 +303,13 @@ fn skin_mesh(
             }
             .max(1.);
             let count = tangent_steps.map_or(count, |steps| steps as f64);
+            if edge_sizes.contains_key(&co.edge) {
+                let length = match &edge.curve {
+                    Curve::Circle(circle) => span * circle.radius,
+                    _ => span,
+                };
+                edge_counts.insert(co.edge, (count, length / count));
+            }
             if !count.is_finite() || points.len() as f64 + count > 50000. {
                 return Err("shell boundary exceeds the 50000 node budget".into());
             }
@@ -309,18 +377,54 @@ fn skin_mesh(
             }
         }
     }
-    let mut mesh = triangulate_refined(&points, &loops, &interior, Some(&Size(size)))
-        .map_err(|e| format!("shell triangulation: {e:?}"))?;
-    if smoothing > 0 {
-        smooth(&mut mesh, points.len(), size, smoothing);
+    // Edge sizes: what each did, or why it found no edge.
+    for (i, found) in edge_found {
+        let outcome = match found {
+            Ok(e) => {
+                let (n, step) = edge_counts.get(&e).copied().unwrap_or((0., 0.));
+                let asked = field.edges.iter().find(|c| c.0 == i).map_or(0., |c| c.2);
+                let capped = if asked > size {
+                    format!(" (capped at size_mm {})", sizing_short(size))
+                } else {
+                    String::new()
+                };
+                crate::mesh_control::Outcome::Applied(format!(
+                    "CAD edge in {n} segments of {} mm{capped}",
+                    sizing_short(step)
+                ))
+            }
+            Err(why) => crate::mesh_control::Outcome::NotAttached(why),
+        };
+        sized.insert(i, outcome);
     }
+    let mut mesh = if field.has_regions() {
+        // a graded interior: finer seeds inside each region's reach, and edges split to the
+        // local size; with no region the mesh is exactly the one made before sizes existed
+        let lo = Point2::new(xmin, ymin);
+        let hi = Point2::new(xmax, ymax);
+        let seeds = field.seeds(size, &points, &interior, (lo, hi))?;
+        triangulate_refined(&points, &loops, &seeds, Some(&Graded(size, field)))
+    } else {
+        triangulate_refined(&points, &loops, &interior, Some(&Size(size)))
+    }
+    .map_err(|e| format!("shell triangulation: {e:?}"))?;
+    if smoothing > 0 {
+        smooth(&mut mesh, points.len(), &|p| field.at(size, p), smoothing);
+    }
+    sized.extend(field.region_outcomes(&mesh.points, &mesh.triangles));
     Ok(SkinMesh {
         mesh,
         loops,
         selected_loop,
         max_sag,
         edge_nodes,
+        sized,
     })
+}
+
+fn sizing_short(v: f64) -> String {
+    let s = format!("{v:.4}");
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
 pub fn export(path: &Path, output: &Path, selected_case: Option<&str>) -> Result<String, String> {
@@ -801,6 +905,7 @@ fn prepare(
         hole_size,
         chord,
         smoothing: smoothing as usize,
+        field: sizing::SizeField::new(&mesh_controls, frame),
     };
     if let Some(s) = native.filter(|_| !bends.is_empty()) {
         let mut flanges = Vec::new();
@@ -877,11 +982,17 @@ fn prepare(
     if cad_area / size / size > 100000. {
         return Err("shell area exceeds the meshing budget for size_mm".into());
     }
+    if cad_area / size / size + controls.field.extra_elements(size) > 200000. {
+        return Err(
+            "mesh size controls exceed the meshing budget: use a larger size or a smaller region".into(),
+        );
+    }
     let SkinMesh {
         mut mesh,
         loops,
         selected_loop,
         max_sag,
+        sized,
         ..
     } = skin_mesh(&body, face, frame, &controls, selected_sides.as_ref(), None)?;
     for cut in &mut cut_sets {
@@ -933,7 +1044,7 @@ fn prepare(
                 minimum: quality_limit,
             },
         };
-        control_statuses = crate::mesh_control::replay_planar(&mut planar, &mesh_controls);
+        control_statuses = crate::mesh_control::replay_planar(&mut planar, &mesh_controls, &sized);
         if let Some(data) = preview.as_mut() {
             if let Some(state) = data.edge_swap_state.as_mut() {
                 state.invalidate();

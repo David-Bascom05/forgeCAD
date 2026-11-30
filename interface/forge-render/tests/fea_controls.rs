@@ -161,3 +161,76 @@ fn at(size: (f32, f32)) -> bool {
     fs::remove_dir_all(dir).unwrap();
     true
 }
+
+#[test]
+fn sizes_here_and_on_a_cad_edge_are_written_and_mesh_as_saved() {
+    for size in [(1400., 860.), (1600., 1000.), (1024., 700.)] {
+        let Ok(mut h) = Headless::new(size, 1.) else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let dir =
+            forge_dirs::temp_dir().join(format!("forge-fea-sizes-{}-{}", forge_dirs::process_id(), size.0));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("shell_plate.fg"), PART).unwrap();
+        let path = dir.join("study.fg");
+        fs::write(&path, STUDY).unwrap();
+        h.gui.open(path.to_str().unwrap());
+        shows(&mut h, &path, STUDY);
+        let base = forge_fea_lang::preview(&path, STUDY).unwrap();
+
+        // Size here around the worst element, at the default size (a quarter of size_mm)
+        click(&mut h, "fea:worst");
+        click(&mut h, "fea:size-here");
+        assert!(
+            h.until(|g| g.shell.place("fea:control-1").is_some()),
+            "{}",
+            h.gui.shell.status
+        );
+        click(&mut h, "fea:save");
+        let sized = fs::read_to_string(&path).unwrap();
+        assert!(sized.contains("mesh_controls = [(\"size\", ("), "{sized}");
+        shows(&mut h, &path, &sized);
+        let fresh = forge_fea_lang::preview(&path, &sized).unwrap();
+        assert!(fresh.controls[0].applied());
+        assert!(fresh.mesh.triangles.len() > base.mesh.triangles.len());
+
+        // Edge size: refused on an interior edge, offered on a CAD rim edge of the worst element
+        click(&mut h, "fea:worst");
+        click(&mut h, "fea:edit-edge");
+        click(&mut h, "fea:edge-size-mode");
+        let mut offered = false;
+        for edge in 1..=3 {
+            click(&mut h, &format!("fea:edge-{edge}"));
+            for _ in 0..3 {
+                h.step();
+            }
+            if h.gui.shell.place("fea:set-edge-size").is_some() {
+                offered = true;
+                break;
+            }
+        }
+        assert!(offered, "no CAD rim edge on the worst element");
+        click(&mut h, "fea:edge-size");
+        h.text("0.5");
+        h.step();
+        shot(&mut h, "edge-size-offered", size);
+        click(&mut h, "fea:set-edge-size");
+        assert!(
+            h.until(|g| g.shell.place("fea:control-2").is_some()),
+            "{}",
+            h.gui.shell.status
+        );
+        click(&mut h, "fea:save");
+        let both = fs::read_to_string(&path).unwrap();
+        assert_eq!(both.matches("(\"edge_size\", (").count(), 1);
+        shows(&mut h, &path, &both);
+        let fresh = forge_fea_lang::preview(&path, &both).unwrap();
+        assert!(fresh.controls.iter().all(|c| c.applied()), "{:?}", fresh.controls);
+        click(&mut h, "fea:fit");
+        click(&mut h, "fea:control-1");
+        shot(&mut h, "sizes-listed", size);
+        // the sheet keeps no "Saved …" line; the status bar has it
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

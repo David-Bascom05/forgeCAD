@@ -792,7 +792,7 @@ impl Preview {
             loops: &loops,
             geometry: state.geometry,
         };
-        match crate::mesh_control::replay_planar(&mut planar, &controls)
+        match crate::mesh_control::replay_planar(&mut planar, &controls, &Default::default())
             .pop()
             .map(|s| s.outcome)
         {

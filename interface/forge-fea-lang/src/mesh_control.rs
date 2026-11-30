@@ -29,8 +29,22 @@ pub enum Kind {
     Swap,
     Split,
     Collapse,
-    Smooth { radius: f64, passes: usize },
-    Lock { radius: f64 },
+    Smooth {
+        radius: f64,
+        passes: usize,
+    },
+    Lock {
+        radius: f64,
+    },
+    /// A target edge length `size` within `radius`, graded back to the global size outside.
+    Size {
+        radius: f64,
+        size: f64,
+    },
+    /// The boundary spacing along the CAD edge nearest the place.
+    EdgeSize {
+        size: f64,
+    },
 }
 
 impl Kind {
@@ -41,7 +55,27 @@ impl Kind {
             Self::Collapse => "collapse",
             Self::Smooth { .. } => "smooth",
             Self::Lock { .. } => "lock",
+            Self::Size { .. } => "size",
+            Self::EdgeSize { .. } => "edge_size",
         }
+    }
+
+    /// The name a person reads: "Edge size" for `edge_size`.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Swap => "Swap",
+            Self::Split => "Split",
+            Self::Collapse => "Collapse",
+            Self::Smooth { .. } => "Smooth",
+            Self::Lock { .. } => "Lock",
+            Self::Size { .. } => "Size",
+            Self::EdgeSize { .. } => "Edge size",
+        }
+    }
+
+    /// Sizes act when the mesh is made, before every edit in the list.
+    pub fn sizing(self) -> bool {
+        matches!(self, Self::Size { .. } | Self::EdgeSize { .. })
     }
 }
 
@@ -155,6 +189,13 @@ pub fn read(value: Option<&ExprKind>) -> Result<Vec<Control>, String> {
                 ("lock", [_, r]) => Kind::Lock {
                     radius: positive(&r.kind, "the lock radius")?,
                 },
+                ("size", [_, r, h]) => Kind::Size {
+                    radius: positive(&r.kind, "the size radius")?,
+                    size: positive(&h.kind, "the size")?,
+                },
+                ("edge_size", [_, h]) => Kind::EdgeSize {
+                    size: positive(&h.kind, "the edge size")?,
+                },
                 ("swap" | "split" | "collapse", _) => {
                     return Err(at(format!("{op} takes one point: (\"{op}\", (x, y, z))")));
                 }
@@ -162,9 +203,13 @@ pub fn read(value: Option<&ExprKind>) -> Result<Vec<Control>, String> {
                     return Err(at("smooth takes (\"smooth\", (x, y, z), radius, passes)".into()));
                 }
                 ("lock", _) => return Err(at("lock takes (\"lock\", (x, y, z), radius)".into())),
+                ("size", _) => return Err(at("size takes (\"size\", (x, y, z), radius, size)".into())),
+                ("edge_size", _) => {
+                    return Err(at("edge_size takes (\"edge_size\", (x, y, z), size)".into()));
+                }
                 _ => {
                     return Err(at(format!(
-                        "unknown operation {op}: use swap, split, collapse, smooth or lock"
+                        "unknown operation {op}: use swap, split, collapse, smooth, lock, size or edge_size"
                     )));
                 }
             };
@@ -183,6 +228,8 @@ pub fn entry(control: &Control) -> String {
     match control.kind {
         Kind::Smooth { radius, passes } => format!("(\"smooth\", {at}, {}, {passes})", exact(radius)),
         Kind::Lock { radius } => format!("(\"lock\", {at}, {})", exact(radius)),
+        Kind::Size { radius, size } => format!("(\"size\", {at}, {}, {})", exact(radius), exact(size)),
+        Kind::EdgeSize { size } => format!("(\"edge_size\", {at}, {})", exact(size)),
         k => format!("(\"{}\", {at})", k.name()),
     }
 }
@@ -347,7 +394,12 @@ impl Planar<'_> {
 }
 
 /// Apply every control in order and say what became of each. Controls never fail the study.
-pub(crate) fn replay_planar(planar: &mut Planar<'_>, controls: &[Control]) -> Vec<Status> {
+/// Sizes acted when the mesh was made; `sized` holds what the mesher said of each (by index).
+pub(crate) fn replay_planar(
+    planar: &mut Planar<'_>,
+    controls: &[Control],
+    sized: &std::collections::BTreeMap<usize, Outcome>,
+) -> Vec<Status> {
     let mut locks: Vec<(Point2, f64)> = Vec::new();
     let mut out = Vec::with_capacity(controls.len());
     for (i, control) in controls.iter().enumerate() {
@@ -386,6 +438,10 @@ pub(crate) fn replay_planar(planar: &mut Planar<'_>, controls: &[Control]) -> Ve
                 Err(why) => Outcome::NotAttached(why),
             },
             Kind::Smooth { radius, passes } => smooth(planar, &locks, at, radius, passes),
+            Kind::Size { .. } | Kind::EdgeSize { .. } => sized
+                .get(&(i + 1))
+                .cloned()
+                .unwrap_or_else(|| Outcome::NotAttached("sizes apply to planar sheets only".into())),
         };
         out.push(Status {
             index: i + 1,

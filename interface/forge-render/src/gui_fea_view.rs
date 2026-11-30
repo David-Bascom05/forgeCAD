@@ -35,6 +35,7 @@ pub(super) enum EdgeOperation {
     Swap,
     Split,
     Collapse,
+    EdgeSize,
 }
 
 enum Proposal {
@@ -42,6 +43,24 @@ enum Proposal {
     Split(EdgeSplit),
     /// The edge's midpoint, and what the collapse will do there (replayed on a copy).
     Collapse(Point3, String),
+    /// A CAD rim edge's midpoint: an edge size anchors to the CAD edge there.
+    EdgeSize(Point3),
+}
+
+/// The midpoint of a mesh edge that lies on a CAD rim, or why it doesn't.
+fn rim_midpoint(preview: &Preview, element: usize, edge: usize) -> Result<Point3, String> {
+    let t = preview.mesh.triangles[element - 1];
+    let (u, v) = (t[edge - 1], t[edge % 3]);
+    let on_rim = preview.mesh.sets.iter().take(preview.mesh.loops).any(|(_, lp)| {
+        lp.iter()
+            .zip(lp.iter().cycle().skip(1))
+            .any(|(&a, &b)| (a, b) == (u, v) || (a, b) == (v, u))
+    });
+    if !on_rim {
+        return Err("Edge size sets a CAD edge's spacing: pick an edge on the outline or a hole".into());
+    }
+    let (a, b) = (preview.mesh.points[u as usize], preview.mesh.points[v as usize]);
+    Ok(Point3::new((a.x + b.x) / 2., (a.y + b.y) / 2., (a.z + b.z) / 2.))
 }
 
 impl EdgeOperation {
@@ -52,11 +71,12 @@ impl EdgeOperation {
             Self::Collapse => preview
                 .edge_collapse(element, edge)
                 .map(|(control, detail)| Proposal::Collapse(control.at, detail)),
+            Self::EdgeSize => rim_midpoint(preview, element, edge).map(Proposal::EdgeSize),
         }
     }
     fn edit(self) -> forge_fea_lang::ShellEdgeEdit {
         match self {
-            Self::Swap | Self::Collapse => forge_fea_lang::ShellEdgeEdit::Swap,
+            Self::Swap | Self::Collapse | Self::EdgeSize => forge_fea_lang::ShellEdgeEdit::Swap,
             Self::Split => forge_fea_lang::ShellEdgeEdit::Split,
         }
     }
@@ -438,8 +458,12 @@ pub(super) struct Inspector {
     drag_origin: Option<Pos2>,
     /// The mesh control selected in the list (one-based), marked in the view.
     control: Option<usize>,
-    /// The region radius for Smooth here / Lock here, mm.
+    /// The region radius for Size, Smooth and Lock here, mm.
     radius: String,
+    /// The target size for Size here, mm.
+    local_size: String,
+    /// The spacing for Edge size, mm.
+    edge_size: String,
     /// The element number typed into Go to element.
     goto: String,
 }
@@ -639,8 +663,7 @@ pub(super) fn controls_list(
     ui.label(egui::RichText::new("Mesh controls").strong());
     let mut remove = None;
     for s in controls {
-        let kind = s.control.kind.name();
-        let kind = format!("{}{}", kind[..1].to_uppercase(), &kind[1..]);
+        let kind = s.control.kind.label();
         let (state, detail, colour) = match &s.outcome {
             Outcome::Applied(d) => ("applied", d, ui.visuals().text_color()),
             Outcome::NotAttached(d) => ("not reattached", d, ui.visuals().warn_fg_color),
@@ -650,7 +673,10 @@ pub(super) fn controls_list(
                 *selected == Some(s.index),
                 egui::RichText::new(format!("{} · {kind} · {state}", s.index)).color(colour),
             )
-            .on_hover_text(detail.as_str());
+            .on_hover_text(format!(
+                "{detail}\nControls apply in this order: sizes when the mesh is made, then each \
+                 edit on the mesh before it. A lock holds the controls after it."
+            ));
         note(places, &format!("control-{}", s.index), r.rect);
         if r.clicked() {
             *selected = (*selected != Some(s.index)).then_some(s.index);
@@ -854,7 +880,7 @@ pub(super) fn show(
                             }
                             paint.circle_filled(midpoint, 4.5, NEW_EDGE);
                         }
-                        Ok(Proposal::Collapse(at, _)) => {
+                        Ok(Proposal::Collapse(at, _) | Proposal::EdgeSize(at)) => {
                             let projected = state.view.project_relative(*at, p.mesh.points[0]);
                             paint.circle_filled(raster.screen(projected, image_rect), 4.5, NEW_EDGE);
                         }
@@ -1045,6 +1071,7 @@ pub(super) fn show(
                                         (EdgeOperation::Swap, "Swap", "swap-mode"),
                                         (EdgeOperation::Split, "Split", "split-mode"),
                                         (EdgeOperation::Collapse, "Collapse", "collapse-mode"),
+                                        (EdgeOperation::EdgeSize, "Edge size", "edge-size-mode"),
                                     ] {
                                         let r = ui.selectable_value(&mut state.operation, op, label);
                                         note(places, key, r.rect);
@@ -1089,6 +1116,46 @@ pub(super) fn show(
                                             ui.colored_label(NEW_EDGE, format!("Collapse: {detail}"));
                                             ui.label("Rim and locked nodes stay where they are");
                                             Some(("collapse", "Collapse edge"))
+                                        }
+                                        Ok(Proposal::EdgeSize(at)) => {
+                                            ui.label("Spacing along this whole CAD edge (mm)");
+                                            let r = ui.add(
+                                                egui::TextEdit::singleline(&mut state.edge_size)
+                                                    .desired_width(70.)
+                                                    .hint_text(format!("now {:.3}", {
+                                                        let t = p.mesh.triangles[id - 1];
+                                                        p.mesh.points[t[*edge - 1] as usize]
+                                                            .distance(p.mesh.points[t[*edge % 3] as usize])
+                                                    })),
+                                            );
+                                            note(places, "edge-size", r.rect);
+                                            let size = state
+                                                .edge_size
+                                                .trim()
+                                                .parse::<f64>()
+                                                .ok()
+                                                .filter(|v| v.is_finite() && *v > 0.);
+                                            if control(
+                                                ui,
+                                                places,
+                                                "set-edge-size",
+                                                "Set edge size",
+                                                size.is_some(),
+                                            ) {
+                                                act = size.map(|size| {
+                                                    Action::AddControl(
+                                                        forge_fea_lang::mesh_control::Control {
+                                                            kind:
+                                                                forge_fea_lang::mesh_control::Kind::EdgeSize {
+                                                                    size,
+                                                                },
+                                                            at: *at,
+                                                        },
+                                                        session.revision,
+                                                    )
+                                                });
+                                            }
+                                            None
                                         }
                                         Err(why) => {
                                             ui.label(why);
@@ -1145,7 +1212,38 @@ pub(super) fn show(
                                     .filter(|v| v.is_finite() && *v > 0.)
                             };
                             ui.horizontal(|ui| {
+                                ui.label("Size (mm)");
+                                let r = ui.add(
+                                    egui::TextEdit::singleline(&mut state.local_size)
+                                        .desired_width(70.)
+                                        .hint_text(format!("{}", p.size_mm / 4.)),
+                                );
+                                note(places, "region-size", r.rect);
+                            });
+                            let local = if state.local_size.trim().is_empty() {
+                                Some(p.size_mm / 4.)
+                            } else {
+                                state
+                                    .local_size
+                                    .trim()
+                                    .parse::<f64>()
+                                    .ok()
+                                    .filter(|v| v.is_finite() && *v > 0. && *v <= p.size_mm)
+                            };
+                            ui.horizontal(|ui| {
                                 use forge_fea_lang::mesh_control::{Control, Kind};
+                                let sizable = radius.is_some() && local.is_some();
+                                if control(ui, places, "size-here", "Size here", sizable) {
+                                    act = radius.zip(local).map(|(radius, size)| {
+                                        Action::AddControl(
+                                            Control {
+                                                kind: Kind::Size { radius, size },
+                                                at: centroid,
+                                            },
+                                            session.revision,
+                                        )
+                                    });
+                                }
                                 if control(ui, places, "smooth-here", "Smooth here", radius.is_some()) {
                                     act = radius.map(|radius| {
                                         Action::AddControl(
@@ -1212,7 +1310,11 @@ pub(super) fn show(
                         act = Some(Action::Save);
                     }
                 });
-                if !status.is_empty() && p.and_then(|p| p.quality_issue.as_deref()) != Some(status.as_str()) {
+                // a save is said in the status bar; the sheet keeps what needs attention
+                if !status.is_empty()
+                    && !status.starts_with("Saved ")
+                    && p.and_then(|p| p.quality_issue.as_deref()) != Some(status.as_str())
+                {
                     ui.label(&status);
                 }
                 if let Some(e) = session.error.as_deref()

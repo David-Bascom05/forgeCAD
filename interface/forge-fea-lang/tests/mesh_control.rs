@@ -308,3 +308,141 @@ fn the_editor_offers_a_collapse_exactly_where_the_replay_applies_it() {
     }
     assert!(offered > 0 && refused > 0, "{offered} offered, {refused} refused");
 }
+
+#[test]
+fn sizes_grade_the_mesh_follow_the_part_and_say_why_not() {
+    let p = Project::new("sizes");
+    let path = p.study();
+    let base = preview(&path, STUDY).unwrap();
+    let z = base.mesh.points[0].z;
+    let region = Control {
+        kind: Kind::Size { radius: 6., size: 1. },
+        at: Point3::new(30., 16., z),
+    };
+    let left = Control {
+        kind: Kind::EdgeSize { size: 2. },
+        at: Point3::new(0., 16., z),
+    };
+    let text = mesh_control::append(&mesh_control::append(STUDY, &region).unwrap(), &left).unwrap();
+    let sized = preview(&path, &text).unwrap();
+    assert!(sized.controls.iter().all(|s| s.applied()), "{:?}", sized.controls);
+    assert!(sized.mesh.triangles.len() > 3 * base.mesh.triangles.len());
+    assert!(sized.minimum_quality >= 0.18 && sized.quality_issue.is_none());
+    assert!(sized.report.contains("mesh control 2 edge_size at (0, 16"));
+    assert!(
+        sized.report.contains("CAD edge in 16 segments of 2 mm"),
+        "{}",
+        sized.report
+    );
+    // every element within the region meets its size; far away the global size holds
+    let pts = &sized.mesh.points;
+    for t in &sized.mesh.triangles {
+        let c = t.iter().fold((0., 0.), |(x, y), &v| {
+            (x + pts[v as usize].x / 3., y + pts[v as usize].y / 3.)
+        });
+        let (dx, dy) = (c.0 - 30_f64, c.1 - 16_f64);
+        let d = (dx * dx + dy * dy).sqrt();
+        for k in 0..3 {
+            let (a, b) = (pts[t[k] as usize], pts[t[(k + 1) % 3] as usize]);
+            let (ex, ey) = (a.x - b.x, a.y - b.y);
+            let len = (ex * ex + ey * ey).sqrt();
+            assert!(len <= 6. * (1. + 1e-9));
+            if d < 4. {
+                assert!(
+                    len <= 1. + 0.4 * 2. + 1e-9,
+                    "edge {len} mm at {d} mm from the centre"
+                );
+            }
+        }
+    }
+    // the same text gives the same mesh; with no sizes the mesh is the one before sizes existed
+    assert_eq!(preview(&path, &text).unwrap().signature(), sized.signature());
+
+    // an edge size sets its CAD edge's spacing, never past size_mm, and says so (a circle's
+    // count also keeps max_chord_mm, so a straight edge shows it)
+    let coarse = Control {
+        kind: Kind::EdgeSize { size: 12. },
+        at: Point3::new(0., 16., z),
+    };
+    let coarse = preview(&path, &mesh_control::append(STUDY, &coarse).unwrap()).unwrap();
+    assert!(
+        coarse
+            .report
+            .contains("CAD edge in 6 segments of 5.3333 mm (capped at size_mm 6)"),
+        "{}",
+        coarse.report
+    );
+    assert!(coarse.quality_issue.is_none());
+
+    // a larger bore: both still attach, and the mesh stays acceptable
+    p.part(&PLATE.replace("shared bore_r = 4", "shared bore_r = 4.5"));
+    let grown = preview(&path, &text).unwrap();
+    assert!(grown.controls.iter().all(|s| s.applied()), "{:?}", grown.controls);
+    p.part(PLATE);
+
+    // sizes act first; an edit after them in the list acts on the sized mesh
+    let (c, e) = swappable_near(&sized, 20., 10.);
+    let t = sized.mesh.triangles[c - 1];
+    let (a, b) = (
+        sized.mesh.points[t[e - 1] as usize],
+        sized.mesh.points[t[e % 3] as usize],
+    );
+    let swap = Control {
+        kind: Kind::Swap,
+        at: Point3::new((a.x + b.x) / 2., (a.y + b.y) / 2., (a.z + b.z) / 2.),
+    };
+    let edited = preview(&path, &mesh_control::append(&text, &swap).unwrap()).unwrap();
+    assert!(edited.controls[2].applied(), "{:?}", edited.controls[2]);
+
+    // why not: no edge near, two edges equally near (a corner), a region off the sheet
+    for (control, says) in [
+        (
+            Control {
+                kind: Kind::EdgeSize { size: 2. },
+                at: Point3::new(20., 16., z),
+            },
+            "no CAD edge within",
+        ),
+        (
+            Control {
+                kind: Kind::EdgeSize { size: 2. },
+                at: Point3::new(0., 0., z),
+            },
+            "equally near",
+        ),
+        (
+            Control {
+                kind: Kind::Size { radius: 2., size: 1. },
+                at: Point3::new(200., 16., z),
+            },
+            "no element within",
+        ),
+    ] {
+        let view = preview(&path, &mesh_control::append(STUDY, &control).unwrap()).unwrap();
+        match &view.controls[0].outcome {
+            Outcome::NotAttached(why) => assert!(why.contains(says), "{why}"),
+            Outcome::Applied(what) => panic!("{control:?} applied: {what}"),
+        }
+    }
+    // a size past the meshing budget is refused with what to do
+    let tiny = Control {
+        kind: Kind::Size {
+            radius: 30.,
+            size: 0.005,
+        },
+        at: Point3::new(30., 16., z),
+    };
+    let err = preview(&path, &mesh_control::append(STUDY, &tiny).unwrap()).unwrap_err();
+    assert!(err.contains("meshing budget"), "{err}");
+    // read strictly
+    for (bad, says) in [
+        ("mesh_controls = [(\"size\", (1, 2, 3), 4)]", "radius, size"),
+        (
+            "mesh_controls = [(\"edge_size\", (1, 2, 3), 0)]",
+            "must be positive",
+        ),
+    ] {
+        let err = preview(&path, &format!("{STUDY}{bad}\n")).unwrap_err();
+        assert!(err.contains(says), "{bad}: {err}");
+    }
+}
