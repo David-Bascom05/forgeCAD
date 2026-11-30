@@ -80,7 +80,11 @@ impl Ids {
         let base = if bad(&base) { format!("{base}_") } else { base };
         let mut out = base.clone();
         let mut k = 1;
+        // a count makes any name free of `also`'s pattern in a few tries; past that, a plain word
         while self.taken.contains(&out) || bad(&out) {
+            if k > 1000 {
+                return self.claim_avoiding(&["value"], &|_| false);
+            }
             k += 1;
             out = if base.ends_with('_') {
                 format!("{base}{k}")
@@ -126,5 +130,9 @@ mod tests {
         assert_eq!(ids.claim(&["sketch"]), "sketch_");
         assert_eq!(ids.claim(&["§", "Pocket001"]), "pocket001");
         assert_eq!(ids.claim(&["§", "pocket"]), "pocket");
+        // a pattern that holds every count still ends
+        assert_eq!(ids.claim_avoiding(&["l2"], &|s| s.starts_with('l')), "value");
+        let digits = |s: &str| s.ends_with(|c: char| c.is_ascii_digit());
+        assert_eq!(ids.claim_avoiding(&["l2"], &digits), "l2_");
     }
 }

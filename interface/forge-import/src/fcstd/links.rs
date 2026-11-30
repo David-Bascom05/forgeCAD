@@ -288,6 +288,7 @@ fn internal(s: &str) -> bool {
     }
     let (head, tail) = s.split_at(s.find(|c: char| c.is_ascii_digit()).unwrap_or(s.len()));
     !tail.is_empty()
+        && tail.chars().all(|c| c.is_ascii_digit())
         && matches!(
             head,
             "l" | "a" | "c" | "s" | "h" | "e" | "sd" | "sk" | "sw" | "q" | "rc"
