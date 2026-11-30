@@ -580,7 +580,7 @@ impl Shell {
                                     note(
                                         ui,
                                         &format!(
-                                            "{n} statement{} after it use{} {} and wait on its fix.",
+                                            "{n} operation{} wait{} on {}'s fix",
                                             if n == 1 { "" } else { "s" },
                                             if n == 1 { "s" } else { "" },
                                             fx[k].stmt
