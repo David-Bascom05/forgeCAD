@@ -743,9 +743,9 @@ impl Cam {
             if said.insert(s.machine.to_string())
                 && let Some((_, how)) = forge_machine_builder::models::not_downloaded(&s.machine)
             {
+                let called = crate::machines::record(&s.machine).map_or(s.machine.to_string(), |d| d.called().to_string());
                 self.warnings.push(format!(
-                    "`{}`: forgecad's models of it (the maker's meshes, Git LFS) are not downloaded: it is drawn from its bodies' parts and checked against their containing envelopes, which hold each mesh grown by its sag and so may refuse what the meshes would clear; `{how}` gets them",
-                    s.machine
+                    "{called}'s meshes (the maker's, Git LFS) are not downloaded: it is drawn and checked as the envelopes holding them, which may refuse what the meshes would clear (`{how}` gets them)"
                 ));
             }
         }
