@@ -436,6 +436,9 @@ pub struct OpOut {
     /// tool centre's; certified as posted, and again with every body grown by what the register
     /// can move it (`comp_check`).
     pub comp: Option<(forge_post::CompSide, f64)>,
+    /// A stop the user placed before the op (`stop: "message"`, M00; `optional_stop:`, M01):
+    /// optional or not, and the message for the operator.
+    pub stop: Option<(bool, String)>,
 }
 
 /// `Cam::check`'s answer for one op: clear only if it was posted and every check passed.
@@ -549,6 +552,8 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "min_feed",
             "max_feed",
             "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -581,6 +586,8 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "min_feed",
             "max_feed",
             "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -615,6 +622,8 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "min_feed",
             "max_feed",
             "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -664,6 +673,8 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "coolant",
             "comp",
             "wear",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -697,6 +708,8 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "min_feed",
             "max_feed",
             "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -716,6 +729,8 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "tap_rpm",
             "allowance",
             "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -747,6 +762,8 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "min_feed",
             "max_feed",
             "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -779,6 +796,8 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "min_feed",
             "max_feed",
             "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -811,6 +830,8 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "min_feed",
             "max_feed",
             "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -839,6 +860,8 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "min_feed",
             "max_feed",
             "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -871,6 +894,8 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "min_feed",
             "max_feed",
             "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -904,6 +929,8 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "comment",
             "tools",
             "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     // the 3-axis ops (`step` the step-down, `down` its old name until the next train; parallel
@@ -942,6 +969,8 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "grid",
             "fit",
             "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -979,6 +1008,8 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "stepover",
             "fit",
             "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -1015,6 +1046,8 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "max_feed",
             "ramp",
             "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -1056,6 +1089,8 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "ramp",
             "stepover",
             "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -1096,6 +1131,8 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "max_feed",
             "ramp",
             "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -1140,6 +1177,8 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "max_feed",
             "ramp",
             "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -1184,6 +1223,8 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "max_feed",
             "ramp",
             "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -1227,6 +1268,8 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "max_feed",
             "ramp",
             "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -1269,6 +1312,8 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "max_feed",
             "ramp",
             "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -1310,6 +1355,8 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "max_feed",
             "ramp",
             "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -1350,6 +1397,8 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "max_feed",
             "ramp",
             "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     ("box", &["margin", "below", "min", "max"]),
@@ -2956,6 +3005,10 @@ impl Cam {
                         {
                             self.ops[*i].comp = comp_of(&a)?;
                         }
+                        // a stop the user placed before an op (`stop:` M00, `optional_stop:` M01)
+                        if let V::Op(i) = &v {
+                            self.ops[*i].stop = stop_of(&a)?;
+                        }
                         // an op's own coolant, over the program's (`coolant:` on any op)
                         if let (V::Op(i), Some(c)) = (&v, a.get("coolant")) {
                             let m = self.setups[self.ops[*i].setup].machine.clone();
@@ -3071,6 +3124,27 @@ fn setup_records(
 /// z-level's default floor over a bare support: one posting step above it (0.0001 in, the
 /// coarsest common post's step: a metric post's 0.001 mm rounds it up, an inch post's is it).
 const ZLEVEL_SUPPORT_STEP: f64 = 0.00254;
+
+/// A stop the user placed before an op: `stop: "message"` (a program stop, M00) or
+/// `optional_stop: "message"` (M01, only with the control's optional-stop switch on); the
+/// message is the operator's, written as a comment before it. Not both.
+fn stop_of(a: &BTreeMap<String, V>) -> Result<Option<(bool, String)>, String> {
+    let word = |k: &str| -> Result<Option<String>, String> {
+        match a.get(k) {
+            None => Ok(None),
+            Some(V::Str(m)) if !m.trim().is_empty() => Ok(Some(m.trim().to_string())),
+            Some(_) => Err(format!(
+                "`{k}:` is the message for the operator: `{k}: \"turn the part over\"`"
+            )),
+        }
+    };
+    match (word("stop")?, word("optional_stop")?) {
+        (Some(_), Some(_)) => Err("`stop:` or `optional_stop:`, not both".into()),
+        (Some(m), None) => Ok(Some((false, m))),
+        (None, Some(m)) => Ok(Some((true, m))),
+        (None, None) => Ok(None),
+    }
+}
 
 /// A contour's cutter radius compensation: `comp: "computer"` (the default: the tool centre's
 /// path, no G41/G42), `"wear"` (the same path under G41/G42 with the tool's number as D, so the
@@ -6310,6 +6384,7 @@ impl Cam {
             probe: None,
             coolant: None,
             comp: None,
+            stop: None,
         };
         let built = match normal {
             // inspect: one point along its own normal
@@ -6421,6 +6496,7 @@ impl Cam {
             probe: None,
             coolant: None,
             comp: None,
+            stop: None,
         };
         let mut voids: Vec<(Option<Region>, f64)> = vec![];
         let paths: Result<Vec<OpPath>, String> = match kind {
@@ -11022,6 +11098,21 @@ impl Cam {
                     54 + s.wcs
                 )));
                 recs.push(Rec::Stop);
+                current_tool = None;
+                last = None;
+            }
+            // a stop the user placed before the op: spindle and coolant off and Z home, as at a
+            // setup's end, the message, then M00 (or M01); the tool is called afresh after it
+            if let Some((optional, msg)) = &op.stop {
+                if current_tool.is_some() {
+                    recs.push(Rec::SpindleStop);
+                    recs.push(Rec::Coolant(forge_post::Coolant::Off));
+                }
+                if post != "grbl" {
+                    recs.push(Rec::Home);
+                }
+                recs.push(Rec::Comment(msg.clone()));
+                recs.push(if *optional { Rec::OptionalStop } else { Rec::Stop });
                 current_tool = None;
                 last = None;
             }

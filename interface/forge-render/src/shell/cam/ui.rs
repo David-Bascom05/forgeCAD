@@ -1502,6 +1502,16 @@ fn op_dialog(
                     Kind::Count => arg_field(ui, t, f.label, &mut val, &hint, "", &key, places),
                     Kind::Num(unit) => arg_field_tip(ui, t, f.label, &mut val, &hint, &tip, unit, &key, places),
                     Kind::Text => arg_field(ui, t, f.label, &mut val, &hint, "", &key, places),
+                    Kind::Words => {
+                        // shown as the words, written as a quoted string (no quote inside it)
+                        let mut words = super::doc::unquote(&val);
+                        let was = words.clone();
+                        arg_field(ui, t, f.label, &mut words, &hint, "", &key, places);
+                        if words != was {
+                            let w = words.replace('"', "'");
+                            val = if w.trim().is_empty() { String::new() } else { format!("\"{w}\"") };
+                        }
+                    }
                     Kind::Choice(words) => {
                         let mut items: Vec<(String, String)> = vec![];
                         if !f.required {

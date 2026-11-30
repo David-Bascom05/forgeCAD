@@ -215,7 +215,7 @@ pub struct Cite {
 }
 
 /// The template keys a dialect may set; with `cite_required`, each one it sets is cited.
-pub const KEYS: [&str; 54] = [
+pub const KEYS: [&str; 55] = [
     "program_open",
     "program_close",
     "comment",
@@ -231,6 +231,7 @@ pub const KEYS: [&str; 54] = [
     "arc",
     "retract_home",
     "program_stop",
+    "optional_stop",
     "coolant_flood",
     "coolant_mist",
     "coolant_through",
@@ -626,6 +627,9 @@ pub enum Rec {
     /// A program stop (the dialect's `program_stop`, M00): the control stops, spindle and
     /// coolant off, until the operator presses cycle start (between setups: to refixture).
     Stop,
+    /// An optional stop (the dialect's `optional_stop`, M01): the control stops only with its
+    /// optional-stop switch on (an op's `optional_stop: "message"`). Never a setup's stop.
+    OptionalStop,
     /// A probe (skip) move toward `to` at feed `f`: the control stops where the probe triggers
     /// and alarms if it reaches `to` untriggered (LinuxCNC G38.2, Grbl G38.2). The dialect's
     /// `probe_move` writes it, all three axis words; afterwards the position is unknown to the
@@ -705,6 +709,7 @@ pub enum QRec {
     Dwell(Q),
     Home,
     Stop,
+    OptionalStop,
     Probe([Q; 3], Q),
     ProbeOn(bool),
     ProbeProtected([Q; 3], Q),
@@ -742,6 +747,7 @@ pub enum Motion {
     Wcs(u32),
     /// A program stop: the control waits for the operator (M00).
     Stop,
+    OptionalStop,
     /// A probe (skip) move toward the point at the feed: it stops where the probe triggers.
     Probe([Q; 3], Q),
     /// The probe switched on or off (a macro whose small Z move is not published).
@@ -1126,6 +1132,7 @@ pub fn quantize(p: &Program, d: &Dialect) -> Result<QProgram, PostError> {
             Rec::Dwell(s) => QRec::Dwell(quant(*s * 1000.0, 0)?),
             Rec::Home => QRec::Home,
             Rec::Stop => QRec::Stop,
+            Rec::OptionalStop => QRec::OptionalStop,
         });
     }
     Ok(QProgram {
@@ -1232,6 +1239,7 @@ pub fn motions_with(p: &QProgram, params: (f64, f64)) -> Vec<Motion> {
             QRec::Comment(_) => {}
             QRec::Wcs(n) => out.push(Motion::Wcs(*n)),
             QRec::Stop => out.push(Motion::Stop),
+            QRec::OptionalStop => out.push(Motion::OptionalStop),
             QRec::Comp(c) => out.push(Motion::Comp(*c)),
             QRec::ToolChange { t, .. } => out.push(Motion::Tool(*t)),
             QRec::Spindle { rpm, cw } => out.push(Motion::Spindle(*rpm, *cw)),
@@ -1731,6 +1739,16 @@ pub fn print(p: &QProgram, d: &Dialect) -> Result<String, PostError> {
                     &[("ms", ms.to_string()), ("s", digits(*ms, 3, Point::Never))],
                 ));
             }
+            QRec::OptionalStop => {
+                let st = d.s("optional_stop");
+                if st.is_empty() {
+                    return Err(PostError::Unsupported {
+                        what: format!("an optional stop on {} (it states none)", d.name),
+                        fix: "a program stop instead (`stop:`), or no stop".into(),
+                    });
+                }
+                w.emit(st);
+            }
             QRec::Stop => {
                 let st = d.s("program_stop");
                 if st.is_empty() {
@@ -1949,6 +1967,12 @@ pub fn read(text_: &str, d: &Dialect) -> Result<Vec<Motion>, ReadError> {
         .trim()
         .strip_prefix('M')
         .and_then(|m| m.parse().ok());
+    // the optional stop's M number (M01 is 1), when the dialect states one
+    let opt_m: Option<u32> = d
+        .s("optional_stop")
+        .trim()
+        .strip_prefix('M')
+        .and_then(|m| m.parse().ok());
     // the work offsets as G words (G54 ..): their numbers, when the dialect writes them so
     let wcs_g: Option<(u32, u32)> = (d.s("wcs") == "G{n}").then(|| {
         (
@@ -2085,6 +2109,7 @@ pub fn read(text_: &str, d: &Dialect) -> Result<Vec<Motion>, ReadError> {
                 88 => out.push(Motion::Coolant(Coolant::Through)),
                 9 | 89 => out.push(Motion::Coolant(Coolant::Off)),
                 m if stop_m == Some(*m) => out.push(Motion::Stop),
+                m if opt_m == Some(*m) => out.push(Motion::OptionalStop),
                 0 | 2 | 30 => {}
                 m => {
                     return Err(ReadError {

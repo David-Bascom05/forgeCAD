@@ -1606,6 +1606,8 @@ A contour takes `comp: "wear"` (or `"inverse_wear"`) with `wear: W` (default 0.1
 each loop, the tool centre's path posted, certified again with every body grown by the wear;
 it needs a lead line longer than the wear and a post that cites compensation (fanuc, linuxcnc).
 
+Any milling op takes `stop: "message"` (M00 before it) or `optional_stop: "message"` (M01).
+
 Any op takes its own `coolant:` (`"flood"`, `"mist"`, `"through"`, `"off"`), over the program's;
 a turning op also its own `feed:` (mm/rev), `vc:` (m/min) and fixed `rpm:`.
 

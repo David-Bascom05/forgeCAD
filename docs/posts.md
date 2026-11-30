@@ -64,6 +64,8 @@ program it was printed from, and an unfilled hole comes out verbatim.
 - **Coolant:** `coolant_flood`, `coolant_mist`, `coolant_through`, `coolant_through_off`,
   `coolant_off`.
 - **Dwell:** `dwell`.
+- **Stops:** `program_stop` (M00: between setups, and an op's `stop:`), `optional_stop` (M01:
+  an op's `optional_stop:`, only with the control's optional-stop switch on).
 - **Canned cycles:** `cycle_drill`, `cycle_dwell`, `cycle_peck`, `cycle_chipbreak`, `cycle_tap`,
   `cycle_ream`, `cycle_next`, `cycle_cancel`.
 - **Cutter compensation:** `comp_left`, `comp_right`, `comp_off`, `comp_corner`, `comp_entry`,

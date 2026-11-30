@@ -178,3 +178,7 @@ import ForgeCam
 #print axioms ForgeCam.Comp.shifted_sub_grown
 #print axioms ForgeCam.Comp.resized_shifted_sub_grown
 #print axioms ForgeCam.Comp.clear_of_grown
+#print axioms ForgeCam.Stops.motions_append
+#print axioms ForgeCam.Stops.motions_insert_stop
+#print axioms ForgeCam.Stops.optional_never_separates
+#print axioms ForgeCam.Stops.program_stop_separates

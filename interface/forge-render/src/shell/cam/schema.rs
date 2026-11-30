@@ -48,6 +48,8 @@ pub enum Kind {
     Count,
     /// A number in this unit (a feed per revolution, a surface speed, a spindle speed).
     Num(&'static str),
+    /// Words for a person (a stop's message): written quoted, shown without the quotes.
+    Words,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -100,6 +102,9 @@ use Kind::{Choice, Count, Deg, Hole, Len, Sketch, Text, Z};
 use Tab::{Geometry, Heights, Linking, Passes};
 
 const TOOL: Field = req("tool", "Tool", Tab::Tool, Kind::Tool);
+/// A stop before a milling op, with the operator's message (M00), or an optional one (M01).
+const STOP: Field = f("stop", "Stop (M00)", Tab::Linking, Kind::Words, "none; the message");
+const OSTOP: Field = f("optional_stop", "Optional stop (M01)", Tab::Linking, Kind::Words, "none; the message");
 /// A milling op's own coolant (over the program's).
 const COOL: Field = f("coolant", "Coolant", Tab::Tool, Kind::Choice(&["flood", "mist", "through", "off"]), "the program's");
 
@@ -116,6 +121,8 @@ pub const OPS: &[OpSpec] = &[
             f("step", "Max stepdown", Passes, Len, "half the tool's diameter"),
             f("leave_axial", "Axial stock to leave", Passes, Len, "0 (floors)"),
             COOL,
+            STOP,
+            OSTOP,
         ],
     },
     OpSpec {
@@ -134,6 +141,8 @@ pub const OPS: &[OpSpec] = &[
             f("leave_axial", "Axial stock to leave", Passes, Len, "0 (floors)"),
             f("ramp", "Helical ramp angle", Linking, Deg, "plunge"),
             COOL,
+            STOP,
+            OSTOP,
         ],
     },
     OpSpec {
@@ -241,6 +250,8 @@ pub const OPS: &[OpSpec] = &[
             ),
             f("overlap", "Overlap", Linking, Len, "0"),
             COOL,
+            STOP,
+            OSTOP,
         ],
     },
     OpSpec {
@@ -266,6 +277,8 @@ pub const OPS: &[OpSpec] = &[
             f("leave_axial", "Axial stock to leave", Passes, Len, "0 (floors)"),
             f("ramp", "Helical ramp angle", Linking, Deg, "plunge"),
             COOL,
+            STOP,
+            OSTOP,
         ],
     },
     OpSpec {
@@ -280,6 +293,8 @@ pub const OPS: &[OpSpec] = &[
             req("size", "Chamfer size", Passes, Len),
             f("tip_offset", "Tip offset", Passes, Len, "0.2"),
             COOL,
+            STOP,
+            OSTOP,
         ],
     },
     OpSpec {
@@ -297,6 +312,8 @@ pub const OPS: &[OpSpec] = &[
             f("offset", "Sideways offset", Passes, Len, "0 (+ left, − right)"),
             f("axial_offset", "Axial offset", Passes, Len, "0"),
             COOL,
+            STOP,
+            OSTOP,
         ],
     },
     OpSpec {
@@ -309,6 +326,8 @@ pub const OPS: &[OpSpec] = &[
             req("#1", "Hole feature", Geometry, Hole),
             f("plan", "Plan", Passes, Choice(&["auto", "drill"]), "auto"),
             COOL,
+            STOP,
+            OSTOP,
         ],
     },
     OpSpec {
@@ -333,6 +352,8 @@ pub const OPS: &[OpSpec] = &[
             f("starts", "Starts", Passes, Count, "1"),
             f("lead", "Lead in", Linking, Choice(&["line", "arc"]), "line"),
             COOL,
+            STOP,
+            OSTOP,
         ],
     },
     OpSpec {
@@ -351,6 +372,8 @@ pub const OPS: &[OpSpec] = &[
             f("leave_axial", "Axial stock to leave", Passes, Len, "0 (floor)"),
             f("ramp", "Helical ramp angle", Linking, Deg, "3 (at most 30)"),
             COOL,
+            STOP,
+            OSTOP,
         ],
     },
     // opt-in: last of its group (a small button); nothing picks it in Clear's place
@@ -377,6 +400,8 @@ pub const OPS: &[OpSpec] = &[
             f("leave", "Radial stock to leave", Passes, Len, "0 (walls)"),
             f("step_length", "Step length", Linking, Len, "the engine's"),
             COOL,
+            STOP,
+            OSTOP,
         ],
     },
     // 3D (forge-cam-3d's surfacing, docs/cam.md): rough by levels, then finish
@@ -396,6 +421,8 @@ pub const OPS: &[OpSpec] = &[
             f("leave", "Stock to leave", Passes, Len, "the language's default"),
             f("grid", "Grid", Passes, Len, "the language's default"),
             COOL,
+            STOP,
+            OSTOP,
         ],
     },
     OpSpec {
@@ -418,6 +445,8 @@ pub const OPS: &[OpSpec] = &[
             ),
             f("leave", "Stock to leave", Passes, Len, "the language's default"),
             COOL,
+            STOP,
+            OSTOP,
         ],
     },
     OpSpec {
@@ -434,6 +463,8 @@ pub const OPS: &[OpSpec] = &[
             f("step", "Stepdown", Passes, Len, "the language's default"),
             f("grid", "Grid", Passes, Len, "the language's default"),
             COOL,
+            STOP,
+            OSTOP,
         ],
     },
     OpSpec {
@@ -461,6 +492,8 @@ pub const OPS: &[OpSpec] = &[
                 "the language's default",
             ),
             COOL,
+            STOP,
+            OSTOP,
         ],
     },
     OpSpec {
@@ -491,6 +524,8 @@ pub const OPS: &[OpSpec] = &[
             f("to", "Bottom height", Heights, Len, "the language's default"),
             f("grid", "Grid", Passes, Len, "the language's default"),
             COOL,
+            STOP,
+            OSTOP,
         ],
     },
     OpSpec {
@@ -517,6 +552,8 @@ pub const OPS: &[OpSpec] = &[
             f("angle", "Row angle", Passes, Deg, "the language's default"),
             f("grid", "Grid", Passes, Len, "the language's default"),
             COOL,
+            STOP,
+            OSTOP,
         ],
     },
 ];

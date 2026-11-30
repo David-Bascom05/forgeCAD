@@ -1360,3 +1360,32 @@ fn a_contours_compensation_is_chosen_in_its_sheet() {
     let p = w.run.as_ref().unwrap().program("prog").expect("posted");
     assert!(p.text.as_deref().is_some_and(|t| t.contains("G41 D1")), "{:?}", p.error);
 }
+
+/// An op's Linking tab: a stop before it with the operator's message (`stop: "…"` written,
+/// quoted); the program posts the message and M00 before the op.
+#[test]
+fn a_stop_is_placed_in_an_ops_sheet() {
+    let Some((mut h, _)) = open("stop") else { return };
+    assert!(h.click("cam:row:top"));
+    h.step();
+    h.gui.shell.cam.as_mut().unwrap().command(forge_render::shell::cam::Cmd::Edit("top".into()));
+    for _ in 0..4 {
+        h.step();
+    }
+    let tabs = forge_render::shell::cam::schema::tabs(forge_render::shell::cam::schema::spec("clear").unwrap());
+    let k = tabs.iter().position(|t| *t == forge_render::shell::cam::schema::Tab::Linking).unwrap();
+    tap(&mut h, &format!("cam:op:tab:{k}"));
+    tap(&mut h, "cam:op:arg:stop");
+    h.text("Clear the chips");
+    h.step();
+    shot(&mut h, "cam-op-stop");
+    tap(&mut h, "cam:op:ok");
+    h.step();
+    assert!(text(&h).contains("stop: \"Clear the chips\""), "{}", text(&h));
+    settle(&mut h);
+    let w = h.gui.shell.cam.as_ref().unwrap();
+    assert_eq!(w.status("top"), "built");
+    let p = w.run.as_ref().unwrap().program("prog").expect("posted");
+    let t = p.text.as_deref().unwrap_or_default();
+    assert!(t.contains("(Clear the chips)") && t.contains("M00"), "{:?}", p.error);
+}
