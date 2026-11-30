@@ -436,7 +436,10 @@ fn hello_doc(addr: &str, token: &str, client: &str, doc: &str) -> (forge_ws::Rea
 
 /// A: a heavy document's checks take seconds; another document's edits are not held up by them
 /// (one actor per document), and the heavy document's own next edit still commits (its head is
-/// not evaluated again per op; abandoned checks are counted per document).
+/// not evaluated again per op: applying the op and its inverse read the head's params from its
+/// last check, so the op costs one evaluation, of its result; abandoned checks are counted per
+/// document). Both are checked by order, not by a ratio of times: a runner busy with other
+/// suites stretches every time, not the order of these commits.
 #[test]
 fn a_heavy_document_slows_only_itself() {
     let root = project("heavy");
@@ -471,15 +474,17 @@ fn a_heavy_document_slows_only_itself() {
     .unwrap();
     assert!(matches!(next(&mut rb), Down::Ack { .. }));
     let other = t1.elapsed();
+    // the other document's op committed while the heavy one was still being checked
+    let first = h.stats.lock().unwrap().committed;
     match next(&mut ra) {
         Down::Ack { .. } => {}
         d => panic!("the heavy op: {d:?}"),
     }
     let heavy_took = t0.elapsed();
     eprintln!("heavy op committed in {heavy_took:?}; the other document's op in {other:?}");
-    assert!(
-        other < heavy_took / 2,
-        "the other document waited: {other:?} of {heavy_took:?}"
+    assert_eq!(
+        first, 1,
+        "the other document waited for the heavy one: {other:?} of {heavy_took:?}"
     );
     // the heavy document's own trivial op: committed (one evaluation of the new text)
     wa.send(

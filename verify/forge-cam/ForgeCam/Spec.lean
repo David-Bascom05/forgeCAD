@@ -43,6 +43,55 @@ def G3 (T : Set E3) (S : ℝ → Set E3) (g : ℝ → E3 → E3) : Prop :=
 def stockAfter (S₀ : Set E3) (T : Set E3) (g : ℝ → E3 → E3) : Set E3 :=
   S₀ \ interior (swept T g)
 
+/-- The ε-core of a body: its points deeper than ε inside it. -/
+def core (X : Set E3) (ε : ℝ) : Set E3 := {x ∈ X | ε < infDist x Xᶜ}
+
+/-- **G1in, no gouge deeper than ε_in**, the statement that still says something on a finish.
+`G1` reads `δ − ε_in ≤ dist x y` with the unsigned distance, so at δ ≤ ε_in (leave 0, a finish) it
+holds for every path. G1in says where the cutter overlaps the part, it does so only within ε_in of
+its own surface: the cutter's ε_in-core never meets P. A cutter plunged deeper than ε_in into the
+part fails it. -/
+def G1in (T P : Set E3) (g : ℝ → E3 → E3) (εin : ℝ) : Prop :=
+  ∀ s ∈ I01, Disjoint (core (g s '' T) εin) P
+
+/-- **G1in from the face checks.** Take the placed cutter X and a closed part P whose frontier lies
+in the checked faces F. Suppose X's ε-core is connected and reaches outside P, and every face point
+is at signed distance at least −ε from X: no face point lies more than ε deep in X (the runtime
+check at limit −tol). Then the core misses P. No connectivity of X itself is needed, only of its
+core. The runtime half: a rising-side cutter (tool.rs) wider than 2ε has a connected core, and
+forge-cam refuses a cutter no wider than the tolerance (`bad_limit`, ops.rs). -/
+theorem core_disjoint_of_frontier {X P F : Set E3} {ε : ℝ} (hP : IsClosed P)
+    (hF : frontier P ⊆ F) (hcore : IsPreconnected (core X ε)) (hout : ∃ x ∈ core X ε, x ∉ P)
+    (hcl : ∀ f ∈ F, -ε ≤ sd X f) : Disjoint (core X ε) P := by
+  -- no core point is on P's frontier (it would be more than ε deep in X)
+  have hfr : ∀ f ∈ frontier P, f ∉ core X ε := by
+    intro f hf hfc
+    have h1 := hcl f (hF hf)
+    have : sd X f = -infDist f Xᶜ := by simp [sd, hfc.1]
+    have h2 := hfc.2
+    linarith
+  -- so the core, connected and reaching outside P, lies outside P
+  have hsplit : core X ε ⊆ interior P ∪ Pᶜ := by
+    intro z hz
+    by_cases hzP : z ∈ P
+    · left
+      by_contra hzi
+      have hzf : z ∈ frontier P := by rw [frontier, hP.closure_eq]; exact ⟨hzP, hzi⟩
+      exact hfr z hzf hz
+    · right; exact hzP
+  obtain ⟨y, hy, hyP⟩ := hout
+  have hin : core X ε ⊆ Pᶜ := hcore.subset_right_of_subset_union isOpen_interior
+    hP.isOpen_compl (disjoint_compl_right.mono_left interior_subset) hsplit ⟨y, hy, hyP⟩
+  exact Set.disjoint_left.mpr fun x hx hxP => hin hx hxP
+
+/-- G1in for a piece from the checks at each instant. -/
+theorem G1in_of_frontier {T P F : Set E3} {g : ℝ → E3 → E3} {εin : ℝ} (hP : IsClosed P)
+    (hF : frontier P ⊆ F)
+    (hcore : ∀ s ∈ I01, IsPreconnected (core (g s '' T) εin))
+    (hout : ∀ s ∈ I01, ∃ x ∈ core (g s '' T) εin, x ∉ P)
+    (hcl : ∀ s ∈ I01, ∀ f ∈ F, -εin ≤ sd (g s '' T) f) : G1in T P g εin :=
+  fun s hs => core_disjoint_of_frontier hP hF (hcore s hs) (hout s hs) (hcl s hs)
+
 /-- G1 in its swept-set form: the swept cutter misses the open (δ − ε)-thickening of P. -/
 theorem G1_iff_swept {T P : Set E3} {g : ℝ → E3 → E3} {δ εin : ℝ} :
     G1 T P g δ εin ↔ ∀ x ∈ swept T g, ∀ y ∈ P, δ - εin ≤ dist x y := by
