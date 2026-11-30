@@ -137,3 +137,9 @@ All of it keeps every answer, and the order of every answer, as it was.
   boards. Moving it to the background job system is a visible change, being coordinated with the
   electronics UX rework.
 - No first drawn frame was timed: this container has no GPU adapter.
+- An electronics open-time line for the speed gate: `benchparts open FILE` is in place (an
+  example opened as the app opens it), and its exact callgrind counts were taken by hand (main
+  → branch: fan-controller 11.65·10⁹ → 2.94·10⁹, compact-density 20.76·10⁹ → 0.65·10⁹,
+  controller schematic 0.1247·10⁹ → 0.1247·10⁹). gate.sh does not list them yet:
+  pre-verify's gate requires main and the branch to give the same set of lines, so a line that
+  main cannot count is refused. Adding it needs a decision on that rule first.

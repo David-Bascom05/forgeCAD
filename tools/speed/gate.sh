@@ -102,7 +102,7 @@ case $counter in
         # is never read, but a count must not depend on what an earlier run left there)
         # (GATE_JOBS: each worker its own, tm0..tm9, a name of the same length)
         (cd / && env -i PATH=/usr/bin:/bin HOME=/tmp LD_PRELOAD="$bin/fixedrandom.so" \
-          FORGE_BENCH_PARTS="$bin/parts" FORGE_BENCH_ELECTRONICS="$bin/elec" TMPDIR="$bin/${tmpname:-tmp}" FORGECAD_CACHE=off taskset -c "${GATE_CPU:-0}" setarch -R \
+          FORGE_BENCH_PARTS="$bin/parts" TMPDIR="$bin/${tmpname:-tmp}" FORGECAD_CACHE=off taskset -c "${GATE_CPU:-0}" setarch -R \
           valgrind --fair-sched=yes --tool=callgrind --cache-sim=no --callgrind-out-file=/dev/null $only "$@")
       else
         valgrind --tool=callgrind --cache-sim=no --callgrind-out-file=/dev/null $vgonly "$@"
@@ -166,8 +166,6 @@ if [ "$counter" = callgrind ] && [ "$exact" = 1 ]; then
     # instructions than one finding it there, so the first part counted differed from the rest)
     mkdir -p "$1/parts" "$1/tmp/forge-benchparts"
     cp interface/forge-lang/parts/bench/*.fg "$1/parts/"
-    mkdir -p "$1/elec"
-    cp examples/electronics/fan-controller/*.fg "$1/elec/"
     cc -O2 -fno-builtin -ffreestanding -shared -fPIC -o "$1/fixedrandom.so" "$dir/fixedrandom.c"
   }
   gatedir=$(mktemp -d /tmp/forge-gate.XXXXXX)
@@ -270,13 +268,6 @@ done
 # regenerating it, less those of building it alone. And the language with them, whole: `app` the cold build as the app makes it (no checks), `edit`
 # that build and the rebuild after one dimension changed, `cli` the cold build with the CLI's
 # checks: what the .fg front end costs on top of the kernel, held from growing
-# electronics opened as the app opens them (benchparts open): the six-fan board (pours filled,
-# DRC), the compact density study's board, and the controller's schematic
-# (an exact count is given $bin/elec by its own environment; any other reads the checkout's)
-export FORGE_BENCH_ELECTRONICS="$PWD/examples/electronics/fan-controller"
-for e in fan-board:fan-controller.fg density:compact-density.fg fan-schematic:controller.fg; do
-  line "${e%%:*} open" "$bin/benchparts" open "${e#*:}"
-done
 for p in gearbox volute crank valve heatsink quadarm conrod jack frame manifold bracket insert clamp hub guard; do
   if [ "$counter" = callgrind ]; then
     line "$p app" "$bin/benchparts" resolve $p
