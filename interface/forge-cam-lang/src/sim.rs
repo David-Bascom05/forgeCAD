@@ -146,6 +146,30 @@ pub struct MachineRun {
     pub seat: Option<f64>,
     /// The workholding's extent in the document's part frame (lowest corner, highest).
     pub holding: Option<([f64; 3], [f64; 3])>,
+    /// What holds the work: its record's name (its pieces' names begin with it) and its kind in
+    /// words ("vise"; "workholding" where the library does not say).
+    pub holder: Option<(String, String)>,
+}
+
+impl MachineRun {
+    /// A body of the run as a person calls it: a machine body by its record's label ("right
+    /// trunnion support"), a piece of the workholding as its kind's ("the vise's base"), the
+    /// stock, a tool's piece.
+    pub fn called(&self, raw: &str) -> String {
+        if let Some(b) = self.def.bodies.iter().find(|b| b.name == raw) {
+            return b.called().to_string();
+        }
+        if raw == "stock (as given)" {
+            return "the stock".into();
+        }
+        if let Some((name, kind)) = &self.holder
+            && let Some(piece) = raw.strip_prefix(&format!("{name} "))
+        {
+            let piece = piece.split(" (").next().unwrap_or(piece);
+            return format!("the {kind}'s {piece}");
+        }
+        format!("the tool's {raw}")
+    }
 }
 
 impl MachineRun {
@@ -410,6 +434,13 @@ impl Cam {
         // the table plane where the device gives one: an old record's boxes give none (their
         // lowest is the bed's slab, not the base on the table), so nothing is said of it
         let seat = s.fixture.as_ref().and_then(|f| f.table_z).map(|z| z + shift[2]);
+        let holder = s.fixture.as_ref().map(|f| {
+            let kind = self
+                .wh
+                .get(&f.name)
+                .map_or("workholding".to_string(), |r| r.kind.name().to_string());
+            (f.name.clone(), kind)
+        });
 
         Ok(MachineRun {
             program: prog.name.clone(),
@@ -426,6 +457,7 @@ impl Cam {
             work,
             seat,
             holding,
+            holder,
             def,
         })
     }
@@ -527,8 +559,17 @@ pub struct MachineNote {
     /// (WorkholdingOffTable, or the warning above the table): the fix, as `with_at` applies it.
     pub fix_at: Option<[f64; 3]>,
     /// The machine's bodies a contact refused the program on (MachineCollision), and what met
-    /// them: (machine body, what), each pair once.
+    /// them, in words: ("right trunnion support", "the vise's base"), each pair once.
     pub contacts: Vec<(String, String)>,
+    /// What a person calls the machine ("Haas UMC-750"), and its bodies (name, label).
+    pub machine_label: String,
+    pub labels: Vec<(String, String)>,
+    /// What holds the work, in words ("vise", "workholding"), and its label (the record's
+    /// `label` word, else its name).
+    pub device: String,
+    pub device_label: String,
+    /// How far `fix_at` moves the work offset in z, mm (up: positive).
+    pub seat_by: f64,
 }
 
 /// `src` with setup `setup`'s work offset set to `at` (its `at: (..)` replaced, or added after
@@ -566,23 +607,42 @@ pub fn with_at(src: &str, setup: &str, at: [f64; 3]) -> Option<String> {
 }
 
 impl MachineNote {
+    /// What a person calls body `b` of the machine.
+    pub fn called<'a>(&'a self, b: &'a str) -> &'a str {
+        self.labels
+            .iter()
+            .find(|(n, _)| n == b)
+            .map_or(b, |(_, l)| l.as_str())
+    }
+
     /// For a person: what certified this setup on its machine, and what that does not cover.
     pub fn words(&self) -> String {
+        let held = if self.device_label.is_empty() {
+            String::new()
+        } else {
+            format!(", the work held in the {}", self.device_label)
+        };
         if self.gaps.is_empty() {
-            return format!("checked against `{}`'s {}", self.machine, self.against);
+            return format!("checked against {}'s {}{held}", self.machine_label, self.against);
         }
         let g: Vec<String> = self
             .gaps
             .iter()
-            .map(|(b, mm)| format!("{b} (up to {} mm outside)", mm_up(*mm)))
+            .map(|(b, mm)| format!("{} (up to {} mm outside)", self.called(b), mm_up(*mm)))
             .collect();
         format!(
-            "checked against `{}`'s {}; known uncontained machine regions (the maker's model reaches outside the checked bodies there, unchecked): {}",
-            self.machine,
+            "checked against {}'s {}{held}; known uncontained machine regions (the maker's model reaches outside the checked bodies there, unchecked): {}",
+            self.machine_label,
             self.against,
             g.join(", ")
         )
     }
+}
+
+/// A length for a sentence: to 0.1 mm, no trailing zero.
+fn mm1(x: f64) -> String {
+    let s = format!("{:.1}", (x * 10.0).round() / 10.0);
+    s.trim_end_matches(".0").to_string()
 }
 
 /// A length for a note: whole mm from 10 up, else one decimal.
@@ -663,6 +723,17 @@ impl Cam {
             };
             let name = self.setups[si].name.clone();
             let mut refusals = Vec::new();
+            // what holds the work, as a person calls it: the library's kind and label
+            let fixture = self.setups[si].fixture.as_ref().map(|f| f.name.clone());
+            let device = match fixture.as_deref().and_then(|f| self.wh.get(f).ok()) {
+                Some(r) => (
+                    r.kind.name().to_string(),
+                    r.words.get("label").cloned().unwrap_or_else(|| r.name.clone()),
+                ),
+                None => ("workholding".to_string(), fixture.clone().unwrap_or_default()),
+            };
+            let machine = run.def.called().to_string();
+            let what_words = |what: &str| -> String { run.called(what) };
             // what it was checked against, and what of the maker's model it does not hold
             let index = forge_machine_builder::models::shipped_index(&run.def.name).unwrap_or_default();
             let mut gaps: Vec<(String, f64, Vec<[f64; 6]>)> = Vec::new();
@@ -682,8 +753,18 @@ impl Cam {
                 gaps: gaps.iter().map(|(b, mm, _)| (b.clone(), *mm)).collect(),
                 fix_at: None,
                 contacts: vec![],
+                machine_label: run.def.called().to_string(),
+                labels: run
+                    .def
+                    .bodies
+                    .iter()
+                    .map(|b| (b.name.clone(), b.called().to_string()))
+                    .collect(),
+                device: device.0.clone(),
+                device_label: device.1.clone(),
+                seat_by: 0.0,
             });
-            for w in gap_warnings(&run, &name, &gaps) {
+            for w in gap_warnings(&run, &name, &gaps, &what_words) {
                 self.warnings.push(w);
             }
             if let Some(g) = run.contacts.cut_short {
@@ -698,30 +779,35 @@ impl Cam {
             if let Some(g) = run.seat
                 && g.abs() > SEAT_TOL
             {
-                let fix = format!(
-                    "fix: `at: ({}, {}, {})` seats it on the table",
-                    mm(at[0]),
-                    mm(at[1]),
-                    mm(at[2] - g)
+                let fix_at = [at[0], at[1], ((at[2] - g) * 1000.0).round() / 1000.0];
+                let syntax = format!(
+                    "on {machine} (`{}`); in the document: `at: ({}, {}, {})`",
+                    run.def.name,
+                    mm(fix_at[0]),
+                    mm(fix_at[1]),
+                    mm(fix_at[2])
                 );
                 if let Some(n) = self.machines.last_mut() {
                     // to the 0.001 mm the fix is written with
-                    n.fix_at = Some([at[0], at[1], ((at[2] - g) * 1000.0).round() / 1000.0]);
+                    n.fix_at = Some(fix_at);
+                    n.seat_by = -g;
                 }
                 if g < 0.0 {
                     refusals.push((
                         "WorkholdingOffTable",
                         format!(
-                            "WorkholdingOffTable: setup `{name}`: the workholding's base is {} mm into the table of `{}`, where the work offset (`at:`) puts it; {fix}",
-                            mm(-g),
-                            run.def.name
+                            "WorkholdingOffTable: {name}: the {}'s base is {} mm into the table. Seat it on the table: raise the work offset {} mm ({syntax})",
+                            device.0,
+                            mm1(-g),
+                            mm1(-g)
                         ),
                     ));
                 } else {
                     self.warnings.push(format!(
-                        "setup `{name}`: the workholding's base is {} mm above the table of `{}`, where the work offset (`at:`) puts it: the part held in the air; {fix}",
-                        mm(g),
-                        run.def.name
+                        "{name}: the {}'s base is {} mm above the table: the part is held in the air. Seat it on the table: lower the work offset {} mm ({syntax})",
+                        device.0,
+                        mm1(g),
+                        mm1(g)
                     ));
                 }
             }
@@ -730,59 +816,60 @@ impl Cam {
                 let word = match c.verdict {
                     Verdict::Hit { .. } => "hits".to_string(),
                     Verdict::Near { gap_lo, .. } if gap_lo < 0.0 => {
-                        format!("is not proven clear of (it may reach {} mm into)", mm(-gap_lo))
+                        format!("may reach {} mm into", mm1(-gap_lo))
                     }
-                    Verdict::Near { gap_lo, .. } => format!(
-                        "comes within the clearance of ({} mm, at least {} mm away)",
-                        mm(run.def.clearance),
-                        mm(gap_lo)
-                    ),
+                    Verdict::Near { .. } => format!("comes within {} mm of", mm1(run.def.clearance)),
                     Verdict::Clear => continue,
                 };
                 if !seen.insert((c.a.clone(), c.b.clone())) {
                     continue;
                 }
+                let called = |n: &str| {
+                    run.def
+                        .bodies
+                        .iter()
+                        .find(|b| b.name == n)
+                        .map_or(n.to_string(), |b| b.called().to_string())
+                };
                 let (mine_a, mine_b) = (own.contains(&c.a), own.contains(&c.b));
                 if unpublished && mine_a && mine_b {
                     self.warnings.push(format!(
-                        "setup `{name}`: line {}: the machine's {} {word} its {} on `{}`, whose crash zones are not published: a possible contact, not checked",
-                        c.line, c.b, c.a, run.def.name
+                        "{name}: the machine's {} {word} its {}, a possible contact the maker does not publish limits for: not checked (line {} of program `{}` on {machine}, `{}`)",
+                        called(&c.b),
+                        called(&c.a),
+                        c.line,
+                        run.program,
+                        run.def.name
                     ));
                     continue;
                 }
                 // the machine's body named, and what of the job meets it
                 let (body, what) = if mine_a { (&c.a, &c.b) } else { (&c.b, &c.a) };
-                let at_s = match c.verdict {
-                    Verdict::Hit { s, .. } => s,
-                    Verdict::Near { s0, .. } => s0,
-                    Verdict::Clear => 0.0,
-                };
-                let g = &run.tl.segments[c.segment];
                 let is_work = what.as_str() == "stock (as given)" || run.work.iter().any(|w| &w.name == what);
+                let (body_h, what_h) = (called(body), what_words(what));
                 if let Some(n) = self.machines.last_mut() {
-                    n.contacts.push((body.clone(), what.clone()));
+                    n.contacts.push((body_h.clone(), what_h.clone()));
                 }
-                let tip = g.tool.filter(|_| !is_work).and_then(|t| run.tip(&g.at(at_s), t));
-                let place = tip.map_or(String::new(), |p| {
-                    format!(
-                        " (the tool's tip at ({}, {}, {}) in the part's frame)",
-                        mm(p[0]),
-                        mm(p[1]),
-                        mm(p[2])
+                let (fix, syntax) = if is_work && device.0 == "vise" {
+                    (
+                        "Move the work along the table, or turn the vise across",
+                        "`at:` elsewhere, or `across:`",
                     )
-                });
+                } else if is_work {
+                    ("Move the work along the table", "`at:` elsewhere")
+                } else {
+                    (
+                        "Use a longer tool or holder, or another op",
+                        "`stickout:`, `holder:`",
+                    )
+                };
                 refusals.push((
                     "MachineCollision",
                     format!(
-                        "MachineCollision: setup `{name}`: line {} of program `{}`: the {what} {word} the machine's {body} on `{}`{place}; fix: {}",
+                        "MachineCollision: {name}: {what_h} {word} the machine's {body_h}. {fix} (line {} of program `{}` on {machine} (`{}`): `{what}` against `{body}`; in the document: {syntax})",
                         c.line,
                         run.program,
-                        run.def.name,
-                        if is_work {
-                            format!("move the work clear of the {body}: another place on the table (`at:`), or the workholding turned (`across:`)")
-                        } else {
-                            format!("keep the tool clear of the {body}: another tool (`stickout:`, `holder:`) or op, or the work placed elsewhere (`at:`)")
-                        }
+                        run.def.name
                     ),
                 ));
             }
@@ -809,7 +896,12 @@ impl Cam {
 /// do not hold (`gaps`: body, how far, boxes in the base frame at home): each region a body on
 /// its body's link, checked against what is not the machine's; a contact is a warning (near a
 /// known gap, not checked), never a refusal or a pass of it.
-fn gap_warnings(run: &MachineRun, setup: &str, gaps: &[(String, f64, Vec<[f64; 6]>)]) -> Vec<String> {
+fn gap_warnings(
+    run: &MachineRun,
+    setup: &str,
+    gaps: &[(String, f64, Vec<[f64; 6]>)],
+    what_words: &dyn Fn(&str) -> String,
+) -> Vec<String> {
     use forge_machine::collide::{self, CBody, Role, Verdict};
     use forge_machine::def::Prim;
     let mut work = run.work.clone();
@@ -894,13 +986,25 @@ fn gap_warnings(run: &MachineRun, setup: &str, gaps: &[(String, f64, Vec<[f64; 6
             .iter()
             .find(|(n, _)| n == g)
             .map_or(g.as_str(), |(_, b)| b.as_str());
+        let called = run
+            .def
+            .bodies
+            .iter()
+            .find(|x| x.name == body)
+            .map_or(body, |x| x.called());
         out.push(format!(
-            "setup `{setup}`: line {} of program `{}`: the {what} comes near where `{}`'s real {body} reaches outside its checked body (a known uncontained region, not checked): look at it in the simulation",
-            c.line, run.program, run.def.name
+            "{setup}: {} comes near where the real {called} of the {} reaches outside its checked body, a known region the check does not hold. Look at it in the simulation (line {} of program `{}`: `{what}` near `{body}`'s outside)",
+            what_words(what),
+            run.def.called(),
+            c.line,
+            run.program
         ));
     }
     if rep.cut_short.is_some() {
-        out.push(format!("setup `{setup}`: the check near the known uncontained regions of `{}` spent its budget: not finished", run.def.name));
+        out.push(format!(
+            "{setup}: the check near the known uncontained regions of the {} spent its budget: not finished",
+            run.def.called()
+        ));
     }
     out
 }

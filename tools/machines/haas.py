@@ -334,7 +334,7 @@ def vmc(r, kind_note, changer_note=""):
     ax, ay = MODEL.get(r.name, {}).get("spindle_xy", (tx / 2, ty / 2))
     centred = CENTRED if "spindle_xy" not in MODEL.get(r.name, {}) else (
         f"measured on {MODEL_SRC.get(r.name)} at home: ({ax:g}, {ay:g})")
-    table(r, "machine", name=r.name, kind="vmc3", control="haas", real=True, length_joint="Z",
+    table(r, "machine", name=r.name, label=machine_label(r.name), kind="vmc3", control="haas", real=True, length_joint="Z",
           coolants=["flood"], clearance=1.0,
           source=r.url + " (restating haascnc.com; see the cites)", taken=TAKEN,
           note=("forgecad's Haas record from public spec data; every value cited, estimates and unknowns "
@@ -444,7 +444,7 @@ def umc(r):
     bt = [float(x) for x in re.findall(r"-?\d+", r.f("B Axis Travel"))]
     blo, bhi = min(bt), max(bt)
     ax, ay = tx / 2, ty / 2
-    table(r, "machine", name=r.name, kind="table-table", control="haas", real=True, length_joint="Z",
+    table(r, "machine", name=r.name, label=machine_label(r.name), kind="table-table", control="haas", real=True, length_joint="Z",
           coolants=["flood"], clearance=1.0, source=r.url + " (restating haascnc.com; see the cites)", taken=TAKEN,
           note=("forgecad's Haas record from public spec data; every value cited, estimates and unknowns marked. "
                 "Base frame = platter top centre at home (every joint 0), B and C at 0; +x right, +y toward the "
@@ -703,7 +703,7 @@ def frame_bodies(r, kind):
 
 
 def lathe_common(r, kind, control_note):
-    table(r, "machine", name=r.name, kind=kind, control="fanuc-lathe", real=True,
+    table(r, "machine", name=r.name, label=machine_label(r.name), kind=kind, control="fanuc-lathe", real=True,
           length_joint=None, coolants=["flood"] if r.has("Coolant Capacity") else [], clearance=1.0,
           source=r.url + " (restating haascnc.com; see the cites)", taken=TAKEN,
           note=("forgecad's Haas record from public spec data; every value cited, estimates and unknowns marked. "
@@ -953,8 +953,25 @@ VMC_NOTES = {
 }
 
 
+# What a person calls each body (`label`): the names Haas's manuals use, in words.
+BODY_LABELS = {"table": "table", "head": "spindle head", "saddle": "saddle", "base": "base", "column": "column",
+               "enclosure": "enclosure", "waycovers": "way covers", "cradle": "trunnion cradle", "platter": "platter",
+               "support-l": "left trunnion support", "support-r": "right trunnion support", "chuck": "chuck",
+               "subchuck": "sub-spindle chuck", "turret": "turret"}
+
+
+def machine_label(name):
+    """Haas's own name for a record: haas-umc-750 is "Haas UMC-750", haas-vf-5-40 "Haas VF-5/40"."""
+    model = name.removeprefix("haas-")
+    words = {"mini-mill": "Mini Mill", "super-mini-mill": "Super Mini Mill"}
+    if model in words:
+        return "Haas " + words[model]
+    model = re.sub(r"^(vf-\d+)-(40|50)$", r"\1/\2", model)
+    return "Haas " + model.upper()
+
+
 def prim_toml(r, bname, link, prims, ignore, part):
-    out = [f"[[machine.body]]", f"name = {tv(bname)}", f"link = {tv(link)}",
+    out = [f"[[machine.body]]", f"name = {tv(bname)}", f"label = {tv(BODY_LABELS[bname])}", f"link = {tv(link)}",
            f"part = {tv(f'parts/haas/{r.name}/{bname}.fg')}"]
     display = "__display__" in ignore
     ignore = [i for i in ignore if i != "__display__"]

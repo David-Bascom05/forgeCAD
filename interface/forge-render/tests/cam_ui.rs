@@ -1269,7 +1269,7 @@ fn a_real_machine_plan_says_what_it_was_checked_against() {
     );
     assert_eq!(
         forge_render::gui_camsim_panel::machine_chip(n),
-        format!("Checked against haas-vf-2's measured bodies \u{b7} {gaps} known gaps")
+        format!("Checked against Haas VF-2's measured bodies \u{b7} {gaps} known gaps")
     );
     assert!(h.placed("cam:certification").is_some());
     sim_ready(&mut h);
@@ -1318,7 +1318,11 @@ fn a_machine_collision_is_shown_with_its_bodies_and_the_setup_to_edit() {
         let run = h.gui.shell.cam.as_ref().unwrap().run.as_ref().unwrap();
         assert_eq!(run.certification, "refused");
         let n = &run.cam.as_ref().unwrap().machines[0];
-        assert!(n.contacts.iter().any(|(b, w)| b == "support-r" && w.contains("drive")), "{:?}", n.contacts);
+        assert!(
+            n.contacts.iter().any(|(b, w)| b == "right trunnion support" && w == "the vise's drive"),
+            "{:?}",
+            n.contacts
+        );
     }
     sim_ready(&mut h);
     {
@@ -1329,7 +1333,7 @@ fn a_machine_collision_is_shown_with_its_bodies_and_the_setup_to_edit() {
             .iter()
             .find(|m| m.rule == "machine_collision")
             .expect("a machine collision marker");
-        assert!(m.text.contains("support-r"), "{}", m.text);
+        assert!(m.text.contains("the machine's right trunnion support"), "{}", m.text);
     }
     assert!(h.click("tool:Checks"));
     shot(&mut h, "cam-real-machine-collision");
@@ -1344,6 +1348,13 @@ fn a_machine_collision_is_shown_with_its_bodies_and_the_setup_to_edit() {
         let st = h.gui.shell.camsim.as_ref().unwrap();
         let k = st.issue.expect("the contact picked");
         assert_eq!(st.sim.markers[k].rule, "machine_collision");
+        // one issue per contact, as certification counts them (a static contact meets on every
+        // move: one issue, its moves counted, its span marked)
+        let issues: Vec<_> = st.sim.markers.iter().filter(|m| m.rule == "machine_collision").collect();
+        let refused = st.sim.cam.error_codes.iter().filter(|(_, c)| c == "MachineCollision").count();
+        assert_eq!(issues.len(), refused, "{:?}", issues.iter().map(|m| &m.row).collect::<Vec<_>>());
+        assert!(issues.iter().all(|m| m.until.is_some() && m.row.contains(" moves")), "{:?}", issues.iter().map(|m| &m.row).collect::<Vec<_>>());
+        assert!(issues.iter().any(|m| m.row.contains("right trunnion support") && m.row.contains("the vise's drive")));
     }
     shot(&mut h, "cam-real-machine-collision-on-the-machine");
     tap(&mut h, "camsim:fix:edit:0");

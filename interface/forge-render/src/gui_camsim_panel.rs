@@ -977,6 +977,11 @@ fn timeline(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::Theme, w: f
     for m in &st.sim.markers {
         let x = x_of(m.t);
         let c = marker_colour(m);
+        // an issue over a span (a contact on many moves): its span marked along the band's top
+        if let Some(u) = m.until {
+            let r = egui::Rect::from_min_max(pos2(x, band.top() - 3.0), pos2(x_of(u).max(x + 1.0), band.top() - 1.0));
+            painter.rect_filled(r, 0.0, c);
+        }
         let tri = vec![
             pos2(x, band.top() - 1.0),
             pos2(x - 4.5, rect.top() + 2.0),
@@ -1121,14 +1126,15 @@ fn verdict(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::Theme) {
         let (c, s) = if n == 0 {
             (
                 t.success,
-                format!("Posted code on {}: no collision or limit", mv.run.def.name),
+                format!("Posted code on {}: no collision or limit", mv.run.def.called()),
             )
         } else {
             (
                 t.error,
                 format!(
-                    "Posted code on {}: {n} issues (collisions, limits)",
-                    mv.run.def.name
+                    "Posted code on {}: {n} issue{} (collisions, limits)",
+                    mv.run.def.called(),
+                    if n == 1 { "" } else { "s" }
                 ),
             )
         };
@@ -1167,7 +1173,10 @@ fn problem(e: &str) -> (Option<String>, String) {
         }
         _ => (None, e),
     };
-    let what = match rest.rfind(" (") {
+    // the details in parentheses at the end (a machine check's "(line 13 of program …)", which
+    // may hold parentheses of its own), else the last parenthesis
+    let cut = rest.find(" (line ").or_else(|| rest.rfind(" ("));
+    let what = match cut {
         Some(k) if rest.ends_with(')') && k > 0 => &rest[..k],
         _ => rest,
     };
@@ -1826,6 +1835,13 @@ fn singular(title: &str) -> String {
 /// rule's code are its hover): a setup not placed on the machine, a part whose material is only
 /// a group. Else the warning as it is.
 pub fn note_words(raw: &str) -> String {
+    // a machine check's note: its sentence; the details (line, program, the document's
+    // syntax) are the hover's
+    if let Some(k) = raw.find(" (line ")
+        && raw.ends_with(')')
+    {
+        return format!("{}.", &raw[..k]);
+    }
     if let Some(i) = raw.find("setup `")
         && raw.contains("is not placed")
     {
@@ -2112,8 +2128,16 @@ fn machine_lines(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::Theme)
                 let s = format!("{x:.3}");
                 s.trim_end_matches('0').trim_end_matches('.').to_string()
             };
-            let label = format!("Seat the workholding on the table (at: {}, {}, {})", f(at[0]), f(at[1]), f(at[2]));
-            let r = ui.button(label);
+            let by = n.seat_by.abs();
+            let way = if n.seat_by > 0.0 { "raises" } else { "lowers" };
+            let label = format!(
+                "Seat the {} on the table ({way} the work offset {} mm)",
+                n.device,
+                f((by * 10.0).round() / 10.0)
+            );
+            let r = ui
+                .button(label)
+                .on_hover_text(format!("Sets {}'s at: ({}, {}, {})", n.setup, f(at[0]), f(at[1]), f(at[2])));
             st.places.push((format!("camsim:fix:seat:{k}"), r.rect));
             if r.clicked() {
                 st.request = Some(SimRequest::Seat(n.setup.clone(), at));
@@ -2125,7 +2149,7 @@ fn machine_lines(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::Theme)
 /// A machine note's short words, for the verdict and the Setups chip: "Checked against haas-vf-2's
 /// measured bodies · 4 known gaps".
 pub fn machine_chip(n: &forge_cam_lang::sim::MachineNote) -> String {
-    let base = format!("Checked against {}'s {}", n.machine, n.against);
+    let base = format!("Checked against {}'s {}", n.machine_label, n.against);
     match n.gaps.len() {
         0 => base,
         1 => format!("{base} \u{b7} 1 known gap"),

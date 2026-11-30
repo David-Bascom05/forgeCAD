@@ -138,6 +138,9 @@ pub fn machine(m: &MachineDef) -> Result<String, String> {
     let mut o = Out { s: String::new() };
     o.line("[[machine]]");
     o.text("name", &m.name)?;
+    if !m.label.is_empty() {
+        o.text("label", &m.label)?;
+    }
     o.text("kind", m.kind.name())?;
     o.text("control", &m.control)?;
     if let Some(l) = &m.length_joint {
@@ -278,6 +281,9 @@ pub fn machine(m: &MachineDef) -> Result<String, String> {
         o.line("");
         o.line("[[machine.body]]");
         o.text("name", &b.name)?;
+        if !b.label.is_empty() {
+            o.text("label", &b.label)?;
+        }
         o.text("link", &b.link)?;
         if let Some(p) = &b.part {
             o.text("part", p)?;

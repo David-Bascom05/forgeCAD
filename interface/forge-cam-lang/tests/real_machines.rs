@@ -70,6 +70,12 @@ fn certifies_against(file: &str, machine: &str) {
         (n.machine.as_str(), n.against.as_str()),
         (machine, "measured bodies")
     );
+    assert!(n.machine_label.starts_with("Haas "), "{}", n.machine_label);
+    assert!(
+        n.device_label.starts_with("Haas ") && n.device_label.contains("CrossOver vise"),
+        "{}",
+        n.device_label
+    );
     let ledger: Vec<String> = forge_machine_builder::models::shipped_index(machine)
         .unwrap()
         .iter()
@@ -139,10 +145,16 @@ fn corpus_guard_the_crash_plan_is_refused_and_its_correction_certifies() {
     for part in ["drive", "base"] {
         let e = refusals
             .iter()
-            .find(|e| e.contains(&format!(" {part}")))
+            .find(|e| e.contains(&format!("the vise's {part} may reach")))
             .unwrap_or_else(|| panic!("the vise's {part}: {refusals:?}"));
-        assert!(e.contains("support-r") && e.contains("haas-umc-750"), "{e}");
-        assert!(e.contains("fix:") && e.contains("across:"), "{e}");
+        // in words, then the details (line, program, the document's syntax) in parentheses
+        assert!(e.contains("into the machine's right trunnion support. Move the work along the table, or turn the vise across"), "{e}");
+        assert!(
+            e.contains("Haas UMC-750 (`haas-umc-750`)")
+                && e.contains("`across:`")
+                && e.contains("`support-r`"),
+            "{e}"
+        );
     }
     let p = &cam.programs[0];
     assert_eq!(p.code.as_deref(), Some("MachineCollision"));
@@ -180,7 +192,12 @@ fn a_vise_into_the_table_is_refused_with_the_offset_that_seats_it() {
         .map(|(i, _)| *i)
         .expect("refused: into the table");
     let e = &cam.errors[i];
-    assert!(e.contains("5 mm into the table"), "{e}");
+    assert!(
+        e.contains(
+            "the vise's base is 5 mm into the table. Seat it on the table: raise the work offset 5 mm"
+        ),
+        "{e}"
+    );
     assert!(e.contains(AT), "{e}");
 }
 
@@ -195,5 +212,8 @@ fn a_vise_above_the_table_is_a_warning_with_the_offset_that_seats_it() {
         .iter()
         .find(|w| w.contains("above the table"))
         .expect("a warning");
-    assert!(w.contains("10 mm above") && w.contains(AT), "{w}");
+    assert!(
+        w.contains("10 mm above the table") && w.contains("lower the work offset 10 mm") && w.contains(AT),
+        "{w}"
+    );
 }

@@ -573,7 +573,18 @@ impl Shell {
                 }
                 if let Some(run) = &w.run {
                     for e in &run.errors {
-                        note(ui, e, width, t.error);
+                        // a machine check's sentence, its details (line, program, the
+                        // document's syntax) on hover (UX-LEAD)
+                        match e.find(" (line ") {
+                            Some(k) if e.ends_with(')') => {
+                                let words = format!("{}.", &e[..k]);
+                                let g = ui.painter().layout(words, sans(12.0), t.error, width - 28.0);
+                                let (r, resp) = ui.allocate_exact_size(vec2(width, g.size().y + 4.0), Sense::hover());
+                                ui.painter().galley(r.min + vec2(14.0, 2.0), g, t.error);
+                                resp.on_hover_text(e.as_str());
+                            }
+                            _ => note(ui, e, width, t.error),
+                        }
                     }
                 }
                 // why a program can't be released: one sentence, the next step; the code and the
