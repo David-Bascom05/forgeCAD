@@ -69,6 +69,8 @@ fn usage() -> ExitCode {
          forgecad tool log add|list|observe|worn|chipped|broken|regrind|predict|run|calibrate ..   (physical tools: wear and life)\n       \
          forgecad tool|holder|collet|collet_nut|pull_stud|insert|turn_holder list | new ID --from ID [FIELD=VALUE..] [--project] | check ID|FILE   (your own tooling)\n       \
          forgecad vendor list | show ID | export ID [-o F] | import F | new ID [--from ID] | check F [--json]   (sheet-metal vendor profiles)\n       \
+         forgecad files used|uses ROOT PATH | move|copy ROOT FROM TO [--retarget F].. | rm|mkdir ROOT PATH [--force] [--dry-run] [--json]   (references kept true)\n       \
+         forgecad files pack ROOT DOC [-o OUT.zip|DIR] [--flatten] [--drawings] [--prefix P] [--suffix S] [--json]   (Pack and Go)\n       \
          forgecad workholding list [KIND] | new ID --from X [field=value ..] [--user] | check [ID ..] | show ID | schema [--json]   (vises, clamps, plates, chucks, collets)\n       \
          forgecad demo <out.stl> [chord-mm] | preview <out.json>\nthe language: AGENTS.md, forgecad help forge"
     );
@@ -361,6 +363,29 @@ fn main() -> ExitCode {
                 }
                 Err(e) => {
                     eprintln!("error: {e}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+        Some("files") => {
+            let json = args.iter().any(|a| a == "--json");
+            let rest: Vec<String> = args[2..].iter().filter(|a| *a != "--json").cloned().collect();
+            let here = std::env::current_dir().unwrap_or_else(|_| ".".into());
+            match forge_lang::files::tool(&rest, &here) {
+                Ok((j, text)) => {
+                    if json {
+                        println!("{j}");
+                    } else {
+                        print!("{text}");
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err((j, text)) => {
+                    if json {
+                        println!("{j}");
+                    } else {
+                        eprintln!("error: {}", text.trim_end());
+                    }
                     ExitCode::from(1)
                 }
             }

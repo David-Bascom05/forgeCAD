@@ -999,3 +999,77 @@ fn pcb_and_schematic_handoff_share_fitted_attributes_and_active_signal_contracts
     assert_eq!(s(&paths[0], "status"), "mismatch");
     assert_eq!(arr(&paths[0], "compatible_receiver_functions"), &["ADC".into()]);
 }
+
+#[test]
+fn files_moves_with_references_and_refuses_outside_the_root() {
+    let d = scratch("files");
+    std::fs::create_dir_all(d.join("parts")).unwrap();
+    std::fs::write(
+        d.join("parts/pin.fg"),
+        "sketch s(on: xy) {\n  c = circle((0, 0), 4)\n}\npin = extrude(s.c, 20)\n",
+    )
+    .unwrap();
+    std::fs::write(d.join("top.fg"), "a = part(\"parts/pin.fg\", ground: true)\n").unwrap();
+    let mut srv = Server::start("mcp", &d);
+    let (err, j, _) = srv.tool(
+        "files",
+        vec![("cmd", "used".into()), ("path", "parts/pin.fg".into())],
+    );
+    assert!(!err, "{j}");
+    assert_eq!(arr(&j, "uses").len(), 1);
+    // planned only
+    let (err, j, _) = srv.tool(
+        "files",
+        vec![
+            ("cmd", "move".into()),
+            ("path", "parts/pin.fg".into()),
+            ("to", "lib/pin.fg".into()),
+            ("dry_run", Json::Bool(true)),
+        ],
+    );
+    assert!(!err && j.get("applied") == Some(&Json::Bool(false)), "{j}");
+    assert!(d.join("parts/pin.fg").exists());
+    let (err, j, _) = srv.tool(
+        "files",
+        vec![
+            ("cmd", "move".into()),
+            ("path", "parts/pin.fg".into()),
+            ("to", "lib/pin.fg".into()),
+        ],
+    );
+    assert!(!err, "{j}");
+    assert!(
+        std::fs::read_to_string(d.join("top.fg"))
+            .unwrap()
+            .contains("\"lib/pin.fg\"")
+    );
+    // out of the root: typed, nothing done
+    let (err, j, _) = srv.tool(
+        "files",
+        vec![
+            ("cmd", "move".into()),
+            ("path", "top.fg".into()),
+            ("to", "../top.fg".into()),
+        ],
+    );
+    assert!(err && s(&j, "error") == "Outside", "{j}");
+    let (err, j, _) = srv.tool(
+        "files",
+        vec![
+            ("cmd", "pack".into()),
+            ("path", "top.fg".into()),
+            ("out", "../p.zip".into()),
+        ],
+    );
+    assert!(err, "{j}");
+    let (err, j, _) = srv.tool(
+        "files",
+        vec![
+            ("cmd", "pack".into()),
+            ("path", "top.fg".into()),
+            ("out", "top-pack.zip".into()),
+        ],
+    );
+    assert!(!err && arr(&j, "files").len() == 2, "{j}");
+    assert!(d.join("top-pack.zip").exists());
+}

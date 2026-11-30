@@ -74,6 +74,13 @@ export F urdf effort [J] N velocity [J] V [travel MM] [cut J].. [-o DIR|F.zip]
                             a `robot` document (`src = source("arm.fg")` + overrides) builds and
                             exports the same way (`forgecad import X.urdf` makes an unlinked one);
                             research/export/urdf-editor.md
+files used|uses ROOT PATH  where-used: each use with its kind, call and line
+files move|copy ROOT FROM TO | rm|mkdir ROOT PATH [--dry-run]
+                            a file or folder moved (copied: Save As, --retarget F) with every
+                            reference to it and from it rewritten, all or nothing; rm warns of
+                            its users (--force)
+files pack ROOT DOC [-o OUT.zip|DIR] [--flatten] [--drawings] [--prefix P] [--suffix S]
+                            Pack and Go: the document and every file it reads
 help forge
 ```
 SEL: `faces|edges|verts`, then filters: plane cyl cone .. | line circle | convex concave |
