@@ -539,8 +539,8 @@ fn line_of(src: &str, at: u32) -> usize {
 /// The browser's rows with the decals' among them, each where its statement is (they make
 /// nothing the kernel builds, so they are not among the run's features).
 fn with_decals(mut feats: Vec<FeatRow>, run: &Run, src: &str) -> Vec<FeatRow> {
-    let mut own = run.feats.len().min(feats.len());
-    for d in &run.decals {
+    let first = run.feats.len().min(feats.len());
+    for (own, d) in (first..).zip(&run.decals) {
         let line = line_of(src, d.span.lo);
         let at = feats[..own].iter().position(|f| f.line > line).unwrap_or(own);
         let gone = run.body.is_some() && d.faces.is_empty();
@@ -556,7 +556,6 @@ fn with_decals(mut feats: Vec<FeatRow>, run: &Run, src: &str) -> Vec<FeatRow> {
                 frame: None,
             },
         );
-        own += 1;
     }
     feats
 }

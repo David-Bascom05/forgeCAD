@@ -118,7 +118,7 @@ pub fn dragged(start: &DecalOut, grip: Grip, from: Point3, to: Point3) -> DecalO
         Grip::Turn => {
             let (x, y) = axes(start);
             let q = to - c;
-            let a = q.dot(x).atan2(q.dot(y));
+            let a = forge_math::dmath::atan2(q.dot(x), q.dot(y));
             // the knob stands above the centre: straight up is no turn
             d.rotate = start.rotate - a;
         }
