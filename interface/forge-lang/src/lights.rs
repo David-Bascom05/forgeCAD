@@ -302,7 +302,7 @@ pub fn lights(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
         .iter()
         .map(|k| (**k).clone())
         .collect();
-    ev.lights = Some(DocLights {
+    ev.lights = Some(Box::new(DocLights {
         id: id.clone(),
         span,
         style,
@@ -313,7 +313,7 @@ pub fn lights(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
         strength,
         exposure,
         reads,
-    });
+    }));
     Ok(Value::Str(id.into()))
 }
 
