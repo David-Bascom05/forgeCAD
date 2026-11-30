@@ -1707,7 +1707,8 @@ impl Gui {
             {
                 let c = self.shell.theme.accent;
                 let c = [c.r(), c.g(), c.b()].map(|x| x as f32 / 255.0);
-                gui_camsim::part_lines(st, &v.nav.camera, v.size, &setup, lines, [c[0], c[1], c[2], 1.0], &mut world, &mut behind);
+                let eye = gui_camsim::eye_of(&v.nav.camera, v.size);
+                gui_camsim::part_lines(st, &eye, &setup, lines, [c[0], c[1], c[2], 1.0], &mut world, &mut behind);
             }
             let marks = {
                 let quiet = self

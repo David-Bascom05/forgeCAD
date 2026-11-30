@@ -314,8 +314,7 @@ impl Gui {
 /// a setup's frame (turned over or posed as its part is), in the chosen colour.
 pub fn part_lines(
     st: &CamSimUi,
-    cam: &crate::camera::Camera,
-    size: (u32, u32),
+    eye: &Eye,
     setup: &str,
     lines: &[Vec<[f64; 3]>],
     c: [f32; 4],
@@ -324,14 +323,6 @@ pub fn part_lines(
 ) {
     let Some(s) = st.sim.setups.iter().find(|s| s.name == setup) else {
         return;
-    };
-    let (forward, _, _) = cam.axes();
-    let px = cam.dist * (cam.fovy * 0.5).tan() * 2.0 / size.1.max(1) as f32;
-    let eye = Eye {
-        at: cam.eye(),
-        forward,
-        parallel: cam.parallel,
-        mm_px: if cam.parallel { px } else { px / cam.dist.max(1e-6) },
     };
     let map = |p: [f64; 3]| -> [f32; 3] {
         let q = match (s.turned, s.pose) {
@@ -356,9 +347,21 @@ pub fn part_lines(
     for l in lines {
         for w in l.windows(2) {
             let (a, b) = (map(w[0]), map(w[1]));
-            draw::ribbon(&eye, a, b, 4.0, c, world);
-            draw::ribbon(&eye, a, b, 4.0, dim, behind);
+            draw::ribbon(eye, a, b, 4.0, c, world);
+            draw::ribbon(eye, a, b, 4.0, dim, behind);
         }
+    }
+}
+
+/// The camera as the simulation's drawing sees it: where the eye is, and a pixel's size.
+pub fn eye_of(cam: &crate::camera::Camera, size: (u32, u32)) -> Eye {
+    let (forward, _, _) = cam.axes();
+    let px = cam.dist * (cam.fovy * 0.5).tan() * 2.0 / size.1.max(1) as f32;
+    Eye {
+        at: cam.eye(),
+        forward,
+        parallel: cam.parallel,
+        mm_px: if cam.parallel { px } else { px / cam.dist.max(1e-6) },
     }
 }
 
