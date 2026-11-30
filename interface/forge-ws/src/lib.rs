@@ -52,6 +52,37 @@ impl Request {
             (a == k).then_some(b)
         })
     }
+
+    /// A query parameter, percent-decoded (`+` is a space); None if it is not there or does
+    /// not decode to UTF-8.
+    pub fn query_text(&self, k: &str) -> Option<String> {
+        percent_decode(self.query(k)?)
+    }
+}
+
+/// `%XX` escapes and `+` (a space) decoded; None for a bad escape or bytes that are not UTF-8.
+pub fn percent_decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'%' => {
+                let h = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
+                out.push(u8::from_str_radix(h, 16).ok()?);
+                i += 3;
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// A refusal of an upgrade: the HTTP status and a short reason (sent as the body).
@@ -750,5 +781,21 @@ mod tests {
             e.to_string().contains("403") && e.to_string().contains("another origin"),
             "{e}"
         );
+    }
+}
+
+#[cfg(test)]
+mod decode_tests {
+    use super::percent_decode;
+
+    #[test]
+    fn percent_escapes_decode_and_bad_ones_are_refused() {
+        assert_eq!(percent_decode("acme%2Fbolt%20M6.fg").as_deref(), Some("acme/bolt M6.fg"));
+        assert_eq!(percent_decode("a+b").as_deref(), Some("a b"));
+        assert_eq!(percent_decode("caf%C3%A9").as_deref(), Some("café"));
+        assert_eq!(percent_decode("plain").as_deref(), Some("plain"));
+        assert_eq!(percent_decode("%2"), None, "cut short");
+        assert_eq!(percent_decode("%zz"), None, "not hex");
+        assert_eq!(percent_decode("%FF"), None, "not UTF-8");
     }
 }

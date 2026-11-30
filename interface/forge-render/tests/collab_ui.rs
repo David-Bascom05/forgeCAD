@@ -225,6 +225,7 @@ fn people_offline_refusals_and_release_in_the_app() {
     until(&mut h, &mut bo, "offline", |g| {
         collab(g).is_some_and(|c| c.offline)
     });
+    assert!(collab(&h.gui).unwrap().people.is_empty(), "no stale bubbles offline");
     h.gui
         .shell
         .fg
@@ -263,6 +264,9 @@ fn people_offline_refusals_and_release_in_the_app() {
         collab(g).is_some_and(|c| c.list_open)
     });
     h.step();
+    for _ in 0..30 {
+        h.step(); // the window's fade-in done
+    }
     shot(&h, "app-refused");
     assert!(h.click(&format!("collab:refused:dismiss:{}", row.id)));
     until(&mut h, &mut bo, "the row dismissed", |g| {
@@ -279,6 +283,9 @@ fn people_offline_refusals_and_release_in_the_app() {
     assert!(h.click("collab:release:reason"));
     h.text("first article");
     h.step();
+    for _ in 0..30 {
+        h.step(); // the window's fade-in done
+    }
     shot(&h, "app-release");
     assert!(h.click("collab:release:ok"));
     until(&mut h, &mut bo, "the release", |g| {

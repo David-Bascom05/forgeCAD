@@ -66,6 +66,7 @@ pub fn stage(path: &str) -> Result<AsmStage, String> {
             file: f.clone(),
             drawn: part.is_some(),
             tooling: tool.is_some(),
+            restricted: false,
         })
         .collect();
     let tree = AsmTree::build(&rows, dir.as_deref());

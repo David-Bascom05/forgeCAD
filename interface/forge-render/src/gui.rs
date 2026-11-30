@@ -2549,8 +2549,9 @@ impl Gui {
         if let Some(p) = &mut self.shell.fg {
             if s.sync.is_some() {
                 let c = p.collab.get_or_insert_with(Default::default);
-                c.people = s.people.clone();
                 c.offline = s.offline();
+                // offline, who is in the part is not known: no bubbles rather than stale ones
+                c.people = if c.offline { vec![] } else { s.people.clone() };
                 c.waiting = s.waiting();
                 c.released = s.released.clone();
                 c.refused = s
@@ -2694,6 +2695,9 @@ impl Gui {
                             file: o.file.clone(),
                             drawn: o.placement.is_some(),
                             tooling: o.tooling.is_some(),
+                            restricted: s.restricted.iter().any(|l| {
+                                o.file == *l || o.file == format!("?{l}") || o.file.ends_with(&format!("/{l}"))
+                            }),
                         })
                         .collect(),
                     dir,
@@ -2982,7 +2986,15 @@ impl Gui {
                     }
                 }
                 // after the rest, which are this document's
-                crate::shell::fg::FgAct::OpenFile(path) => self.shell.open_paths.push(path),
+                crate::shell::fg::FgAct::OpenFile(path) => {
+                    // a hosted part shared as geometry only is not opened (nor its source shown)
+                    if self.fg.as_ref().is_some_and(|s| s.is_restricted(&path)) {
+                        self.shell.status = crate::shell::fgasm::restricted_why(&path);
+                        self.sync_note_at = Some(crate::plat::Instant::now());
+                    } else {
+                        self.shell.open_paths.push(path)
+                    }
+                }
                 crate::shell::fg::FgAct::Tool(op) => {
                     if self.fg_apply(op).is_ok()
                         && let Some(p) = &mut self.shell.fg

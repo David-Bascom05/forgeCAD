@@ -199,6 +199,92 @@ fn split_url(url: &str) -> Result<(String, String), String> {
     Ok((host.to_string(), path))
 }
 
+/// A part this client may not read, as the server sends it for an assembly that places it
+/// (research/hosted/DESIGN.md §17.10, hidden parts): built geometry and named anchors, never the
+/// source.
+pub struct FetchedPart {
+    pub part: forge_lang::asm::ProvidedPart,
+    /// The account may open the part itself (it was sent for a reason other than a restriction).
+    pub can_open: bool,
+}
+
+/// The largest answer [`http_get`] takes (a part's STEP).
+const MAX_HTTP: usize = 64 << 20;
+
+/// `GET path` on the remote's server, with the user's token: (status, body). The server's API
+/// answers once and closes (forge-ws `respond`).
+pub fn http_get(remote: &Remote, path: &str) -> Result<(u16, String), String> {
+    use std::io::{Read, Write};
+    let (host, _) = split_url(&remote.url)?;
+    let address = host
+        .to_socket_addrs()
+        .map_err(|e| format!("{host}: {e}"))?
+        .next()
+        .ok_or_else(|| format!("{host}: no address"))?;
+    let mut s = TcpStream::connect_timeout(&address, HANDSHAKE_TIMEOUT).map_err(|e| format!("{host}: {e}"))?;
+    let _ = s.set_read_timeout(Some(Duration::from_secs(120)));
+    let _ = s.set_write_timeout(Some(HANDSHAKE_TIMEOUT));
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n",
+        remote.token
+    );
+    s.write_all(req.as_bytes()).map_err(|e| format!("{host}: {e}"))?;
+    let mut got = vec![];
+    s.take(MAX_HTTP as u64 + 1)
+        .read_to_end(&mut got)
+        .map_err(|e| format!("{host}: {e}"))?;
+    if got.len() > MAX_HTTP {
+        return Err(format!("{host}: the answer is over {} MiB", MAX_HTTP >> 20));
+    }
+    let text = String::from_utf8(got).map_err(|_| format!("{host}: the answer is not text"))?;
+    let (head, body) = text.split_once("\r\n\r\n").ok_or_else(|| format!("{host}: no answer"))?;
+    let status = head
+        .split(' ')
+        .nth(1)
+        .and_then(|c| c.parse().ok())
+        .ok_or_else(|| format!("{host}: not an HTTP answer"))?;
+    Ok((status, body.to_string()))
+}
+
+/// `%XX` for everything but unreserved characters (a query value).
+fn encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// The part `part` (its document path on the server) as the assembly `doc` places it, built by
+/// the server: for a part the user cannot read, so the assembly builds and mates to it.
+pub fn fetch_part(remote: &Remote, doc: &str, part: &str) -> Result<FetchedPart, String> {
+    let (status, body) = http_get(remote, &format!("/api/part?doc={}&part={}", encode(doc), encode(part)))?;
+    let j = forge_sync::wire::read(&body).map_err(|_| format!("{part}: the server's answer is not JSON"))?;
+    if status != 200 {
+        let why = j.get("error").and_then(|v| v.str()).unwrap_or("refused");
+        return Err(format!("{part}: {why}"));
+    }
+    let step = j.get("step").and_then(|v| v.str()).ok_or("no geometry in the answer")?;
+    let refs = j
+        .get("anchors")
+        .and_then(forge_sync::provided::refs_from)
+        .ok_or("no anchors in the answer")?;
+    let hash = j
+        .get("hash")
+        .and_then(|v| v.str())
+        .and_then(|h| u64::from_str_radix(h, 16).ok())
+        .unwrap_or(0);
+    let part_built = forge_lang::asm::provided_from_step(step.as_bytes(), refs, hash)?;
+    Ok(FetchedPart {
+        part: part_built,
+        can_open: matches!(j.get("can_open"), Some(forge_sync::wire::Json::Bool(true))),
+    })
+}
+
 /// A fresh client id (a connection's ops are deduplicated by it across reconnects).
 pub fn client_id() -> String {
     use std::hash::{BuildHasher, Hasher};

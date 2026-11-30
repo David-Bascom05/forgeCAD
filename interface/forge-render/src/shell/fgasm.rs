@@ -16,6 +16,20 @@ use forge_lang::error::{Literal, Op};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+/// What a restricted part's row says after its name.
+pub const RESTRICTED_WORDS: &str = "geometry only";
+
+/// Why a restricted part does not open (the status bar's words).
+pub fn restricted_why(file: &str) -> String {
+    let name = std::path::Path::new(file)
+        .file_name()
+        .map_or(file.to_string(), |n| n.to_string_lossy().into_owned());
+    format!(
+        "{name} is shared with you as geometry only: you can see it, place it and mate to it, \
+         but not open or edit it"
+    )
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct OccRow {
     pub path: String,
@@ -24,6 +38,9 @@ pub struct OccRow {
     pub drawn: bool,
     /// Its part has a thermoform: its mould is tooling, drawn only when its row's eye says.
     pub tooling: bool,
+    /// A hosted part this user may not open: shown in full as the server built it, never
+    /// opened or edited (research/hosted/DESIGN.md §17.10).
+    pub restricted: bool,
 }
 
 /// A problem on a row: Inventor's yellow and red.
@@ -774,13 +791,20 @@ impl AsmTree {
             Some((n, None)) => format!("{} · v{n}", type_label(&i.file)),
             None => type_label(&i.file),
         };
+        // a hosted part shared with this user as built geometry only: a lock, and the words
+        let restricted = cx.index.get(i.path.as_str()).is_some_and(|&k| cx.occ[k].restricted);
+        let label = if restricted {
+            format!("{label} · {RESTRICTED_WORDS}")
+        } else {
+            label
+        };
         let n = self.push(
             parent,
             i.path.clone(),
             id.into(),
             label,
             NodeKind::Occ,
-            "part",
+            if restricted { "lock" } else { "part" },
             owner,
         );
         self.nodes[n].ground = i.ground;
@@ -3473,6 +3497,7 @@ mod tests {
             file: f.into(),
             drawn: true,
             tooling: false,
+            restricted: false,
         }
     }
 
@@ -3741,6 +3766,7 @@ mod tests {
                 file: o.1.clone(),
                 drawn: true,
                 tooling: false,
+                restricted: false,
             })
             .collect();
         let mut p = AsmPanel::default();

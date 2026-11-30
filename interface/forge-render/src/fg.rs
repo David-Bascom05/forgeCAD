@@ -1974,6 +1974,15 @@ pub struct Session {
     pub refused: Vec<forge_sync::RefusedEdit>,
     /// The last release of this part: (revision, signed tag, who released it).
     pub released: Option<(String, String, String)>,
+    /// A served assembly's parts this user may not open (as the assembly writes them): the
+    /// server sent each as built geometry; shown in full, never opened or edited.
+    pub restricted: Vec<String>,
+    /// Part files asked of the server already, and the answers still to come.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    parts_asked: std::collections::HashSet<String>,
+    part_rx: Vec<Receiver<crate::sync_link::Fetched>>,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    part_waker: Arc<dyn Fn() + Send + Sync>,
     /// A SERVED part's file on disk: kept at the server's text, watched for hand edits.
     #[cfg(not(target_arch = "wasm32"))]
     sync_file: Option<crate::sync_link::SyncFile>,
@@ -2005,6 +2014,7 @@ impl Session {
         gpu: Option<Gpu>,
         waker: Arc<dyn Fn() + Send + Sync>,
     ) -> Session {
+        let part_waker = waker.clone();
         let (jobs, rx) = channel();
         let (gpus, gpu_rx) = channel();
         let deps = Reads::default();
@@ -2088,6 +2098,10 @@ impl Session {
             sync_builds: vec![],
             sync_note: None,
             people: vec![],
+            restricted: vec![],
+            parts_asked: Default::default(),
+            part_rx: vec![],
+            part_waker,
             refused: vec![],
             released: None,
             sync_changed: false,
@@ -2171,6 +2185,52 @@ impl Session {
         if let Some(l) = &self.sync {
             l.presence(feature);
         }
+    }
+
+    /// A served assembly's parts that this clone lacks: asked of the server (once each), and
+    /// the part rebuilt when one comes (research/hosted/DESIGN.md §17.10, hidden parts).
+    fn sync_parts(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(path) = &self.path
+            && let Some(rx) =
+                crate::sync_link::fetch_missing(path, &self.src, &mut self.parts_asked, self.part_waker.clone())
+        {
+            self.part_rx.push(rx);
+        }
+        let mut got = vec![];
+        self.part_rx.retain(|rx| loop {
+            match rx.try_recv() {
+                Ok(f) => got.push(f),
+                Err(std::sync::mpsc::TryRecvError::Empty) => break true,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => break false,
+            }
+        });
+        if got.is_empty() {
+            return;
+        }
+        for (lit, r) in got {
+            match r {
+                Ok(can_open) => {
+                    if !can_open && !self.restricted.contains(&lit) {
+                        self.restricted.push(lit);
+                    }
+                }
+                Err(why) => {
+                    self.sync_note = Some(format!("Can't show {lit}: {why}"));
+                    self.sync_said = self.sync_note.clone();
+                }
+            }
+        }
+        self.rebuild();
+    }
+
+    /// True if `file` (a path the app would open) is a part this user may not open: shared as
+    /// built geometry only.
+    pub fn is_restricted(&self, file: &str) -> bool {
+        let dir = self.path.as_deref().and_then(|p| std::path::Path::new(p).parent());
+        self.restricted.iter().any(|lit| {
+            dir.is_some_and(|d| d.join(lit) == std::path::Path::new(file)) || lit == file
+        })
     }
 
     /// Takes a refused edit off the refusal list (None: all of them).
@@ -2269,6 +2329,11 @@ impl Session {
         if self.sync_wait.is_some() {
             return self.sync_wait_poll();
         }
+        if self.sync.is_none() {
+            return;
+        }
+        // a served assembly's parts not in this clone: built geometry from the server
+        self.sync_parts();
         let Some(l) = &self.sync else { return };
         for e in l.poll() {
             match e {
