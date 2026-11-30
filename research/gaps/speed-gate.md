@@ -63,3 +63,54 @@ other items between units, and LLVM inlines differently there. Forcing the inlin
 A follow-up that would recover conrod's share outright: the split body feature's
 `HashSet<Name>` sets (only `contains` is asked of them) with an identity hasher over `Name`,
 which is a hash already; bit-identical, not in this PR.
+
+
+## PR B (assemblies and drawings), on PR A
+
+Measured against main 9cfeed78. PR A merged with that main counts exactly as PR A did before, so
+B's own share is B less A, line by line.
+
+Clawed back first (each a real cost B had added):
+- a new public `forge_model::pattern::posed` changed how the kernel's regen code was laid out
+  (upto +0.06% to +0.14%): the cut's tool is moved by `forge_ops::direct::move_faces` instead,
+  forge-model is as A left it, and upto is back to A's counts exactly;
+- `bom`, `explode` and `cut` in the assembly name list scanned on every part's call: they are
+  `asm::OWN`, asked only after a miss in an assembly document; a part's `cut` takes the path it took;
+- the new assembly fields carried inline in every part's evaluation and run (`Doc`, `AsmOut`):
+  boxed (`DocMore`, `AsmMore`).
+- the name `step` (it captured a part's bare param name): gone; a step is a tuple.
+
+What is left is codegen only. On the gate's own binaries (A merged with main, and B, both built
+from /tmp/forge-gate-src), callgrind at the gate's settings, per line:
+
+- **heatsink app** +19615: allocations identical. Six callees' counts differ, all inlining or
+  outlining: Seg::cmp, drop_glue, a HashMap insert, Args::opt +2, `any` +2, `builtin` -2. Of the
+  rise, +16732 is the self cost of `forge_lang::build::origin_upto`, a function B does not touch
+  (build.rs is unchanged): code inlined into it.
+- **hub app** +4002, **quadarm app** +5931, **gearbox app** +40833: the same pattern. Allocations
+  are identical; the only count changes are drop_glue, Seg::cmp, the sketch cache's HashMap insert
+  inlined, and one or two `Args::opt`/`any`/`only_with` calls.
+- Every kernel regen line (`nary1`, `seq`) of the bench parts is unchanged (-9 instructions).
+
+Bits are identical. Strict total +0.0089% (A alone: +0.0063%). Lines over the band, with B less A:
+
+| line | main | A | B | B vs main | B less A |
+|---|---|---|---|---|---|
+| bracket app | 9678120 | 9681859 | 9682875 | +0.0491% | +1016 |
+| bracket edit | 18502202 | 18509321 | 18511388 | +0.0496% | +2067 |
+| clamp app | 11610291 | 11615376 | 11616714 | +0.0553% | +1338 |
+| clamp edit | 22434567 | 22444592 | 22447330 | +0.0569% | +2738 |
+| conrod app | 59139751 | 59182813 | 59185553 | +0.0774% | +2740 |
+| conrod edit | 118154960 | 118241082 | 118246557 | +0.0775% | +5475 |
+| gearbox app | 193418217 | 193480113 | 193520878 | +0.0531% | +40765 |
+| gearbox edit | 382096592 | 382216998 | 382298730 | +0.0529% | +81732 |
+| heatsink app | 92085258 | 92102914 | 92122459 | +0.0404% | +19545 |
+| heatsink edit | 180243736 | 180278321 | 180317422 | +0.0409% | +39101 |
+| hub app | 22863482 | 22868029 | 22871953 | +0.0371% | +3924 |
+| hub edit | 42273238 | 42282069 | 42289859 | +0.0393% | +7790 |
+| insert app | 26522635 | 26531378 | 26532573 | +0.0375% | +1195 |
+| insert edit | 47022486 | 47039294 | 47041710 | +0.0409% | +2416 |
+| quadarm app | 41487073 | 41497687 | 41503522 | +0.0396% | +5835 |
+| quadarm edit | 81996101 | 82016831 | 82028668 | +0.0397% | +11837 |
+| upto nary1 | 30030341 | 30048552 | 30048552 | +0.0606% | +0 |
+| upto seq | 40023425 | 40041637 | 40041637 | +0.0455% | +0 |
