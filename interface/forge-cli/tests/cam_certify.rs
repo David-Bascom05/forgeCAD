@@ -47,23 +47,31 @@ fn a_certified_document_exits_0_with_its_machine_run() {
 }
 
 #[test]
-fn a_document_certified_in_part_exits_3_and_strict_refuses_it() {
-    // the flange unplaced: G5 checks the spans only
-    let d = scratch("unplaced", &["flange_cam.fg", "flange.fg"]);
-    let doc = d.join("flange_cam.fg");
-    let t = std::fs::read_to_string(&doc)
-        .unwrap()
-        .replace(", at: (0, 0, -250)", "");
-    std::fs::write(&doc, t).unwrap();
-    let (code, out) = certify(&doc, &[]);
+fn a_document_certified_in_part_exits_3() {
+    let (code, out) = certify(&unplaced("unplaced"), &[]);
     assert_eq!(code, 3, "{out}");
     assert!(out.contains("except G5"), "{out}");
-    let (code, out) = certify(&doc, &["--strict", "--json"]);
+}
+
+#[test]
+fn strict_refuses_a_document_certified_in_part() {
+    let (code, out) = certify(&unplaced("strict"), &["--strict", "--json"]);
     assert_eq!(code, 1, "{out}");
     assert!(
         out.contains("\"ok\":false") && out.contains("\"strict\":true"),
         "{out}"
     );
+}
+
+/// The flange unplaced: G5 checks the spans only.
+fn unplaced(tag: &str) -> std::path::PathBuf {
+    let d = scratch(tag, &["flange_cam.fg", "flange.fg"]);
+    let doc = d.join("flange_cam.fg");
+    let t = std::fs::read_to_string(&doc)
+        .unwrap()
+        .replace(", at: (0, 0, -250)", "");
+    std::fs::write(&doc, t).unwrap();
+    doc
 }
 
 #[test]
