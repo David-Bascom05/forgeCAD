@@ -515,3 +515,63 @@ pub fn run_hash(run: &forge_lang::Run) -> Option<u64> {
     }
     run.body.as_ref().map(hash_body)
 }
+
+/// A part provided as built geometry (research/hosted/DESIGN.md §17.10, hidden parts): its
+/// anchors as JSON, exactly (every number bit for bit), the same on the server and every client.
+pub mod provided {
+    use forge_agent::json::Json;
+    use forge_asm::{RefKind, Reference};
+    use forge_math::{Frame, Point3, Vec3};
+
+    fn v(x: f64, y: f64, z: f64) -> Json {
+        Json::Arr(vec![x.into(), y.into(), z.into()])
+    }
+
+    pub fn refs_json(refs: &[(String, Reference)]) -> Json {
+        Json::Arr(
+            refs.iter()
+                .map(|(n, r)| {
+                    let (o, x, y, z) = (
+                        r.frame.origin,
+                        r.frame.x().get(),
+                        r.frame.y().get(),
+                        r.frame.z().get(),
+                    );
+                    Json::obj(vec![
+                        ("name", n.as_str().into()),
+                        ("kind", r.kind.name().into()),
+                        ("o", v(o.x, o.y, o.z)),
+                        ("x", v(x.x, x.y, x.z)),
+                        ("y", v(y.x, y.y, y.z)),
+                        ("z", v(z.x, z.y, z.z)),
+                    ])
+                })
+                .collect(),
+        )
+    }
+
+    pub fn refs_from(j: &Json) -> Option<Vec<(String, Reference)>> {
+        let Json::Arr(items) = j else { return None };
+        let three = |j: &Json| -> Option<[f64; 3]> {
+            let Json::Arr(a) = j else { return None };
+            Some([a.first()?.num()?, a.get(1)?.num()?, a.get(2)?.num()?])
+        };
+        items
+            .iter()
+            .map(|r| {
+                let name = r.get("name")?.str()?.to_string();
+                let kind = match r.get("kind")?.str()? {
+                    "point" => RefKind::Point,
+                    "axis" => RefKind::Axis,
+                    "plane" => RefKind::Plane,
+                    "frame" => RefKind::Frame,
+                    _ => return None,
+                };
+                let [ox, oy, oz] = three(r.get("o")?)?;
+                let vec = |k: &str| three(r.get(k)?).map(|[a, b, c]| Vec3::new(a, b, c));
+                let frame = Frame::from_axes(Point3::new(ox, oy, oz), vec("x")?, vec("y")?, vec("z")?)?;
+                Some((name, Reference { kind, frame }))
+            })
+            .collect()
+    }
+}

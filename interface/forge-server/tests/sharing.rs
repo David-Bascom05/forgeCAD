@@ -306,3 +306,125 @@ fn sharing_is_enforced_at_the_door_on_every_edit_and_in_the_file_list() {
     h.stop();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A hidden part in a visible assembly: the viewer gets its built geometry and anchors (never its
+/// source), builds the assembly with them, and cannot open the part; a part the assembly does not
+/// place, or an assembly they cannot see, is refused.
+#[test]
+fn a_hidden_part_is_served_as_geometry_only() {
+    let root = std::env::temp_dir().join(format!("forge-hidden-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("acme/purchased")).unwrap();
+    let ex = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/robot");
+    for f in ["base.fg", "link.fg"] {
+        std::fs::copy(ex.join(f), root.join("acme").join(f)).unwrap();
+    }
+    std::fs::copy(ex.join("finger.fg"), root.join("acme/purchased/finger.fg")).unwrap();
+    let arm = std::fs::read_to_string(ex.join("arm2.fg"))
+        .unwrap()
+        .replace("\"finger.fg\"", "\"purchased/finger.fg\"");
+    std::fs::write(root.join("acme/arm2.fg"), &arm).unwrap();
+    let acc = Accounts::new(Box::new(
+        FileDb::open(root.join(".forgecad/server/accounts.json")).unwrap(),
+    ));
+    acc.bootstrap("owner", PW).unwrap();
+    let mut c = Config::new(root.clone(), vec![]);
+    c.accounts = Some(Arc::new(acc));
+    c.sharing = Some(Arc::new(
+        Sharing::open(Box::new(FileShareDb::new(root.join(".forgecad/server")))).unwrap(),
+    ));
+    let h = start_on(TcpListener::bind("127.0.0.1:0").unwrap(), c).unwrap();
+    let addr = h.addr.to_string();
+    let own = sign_in(&addr, "owner", PW);
+    http(
+        &addr,
+        "POST",
+        "/api/accounts",
+        &own,
+        Some(r#"{"name":"ada","password":"a long walk by the harbour"}"#),
+    );
+    http(
+        &addr,
+        "POST",
+        "/api/sharing/grants",
+        &own,
+        Some(r#"{"scope":"acme","name":"ada","role":"viewer"}"#),
+    );
+    http(
+        &addr,
+        "POST",
+        "/api/sharing/restrict",
+        &own,
+        Some(r#"{"scope":"acme/purchased"}"#),
+    );
+    let ada = sign_in(&addr, "ada", "a long walk by the harbour");
+    // she sees the assembly, not the finger
+    assert!(matches!(
+        join(&addr, &ada, "acme/arm2.fg").2,
+        Down::Welcome { .. }
+    ));
+    assert!(matches!(
+        join(&addr, &ada, "acme/purchased/finger.fg").2,
+        Down::Closing { retry: false, .. }
+    ));
+    // its geometry and anchors, through the assembly
+    let (code, j) = http(
+        &addr,
+        "GET",
+        "/api/part?doc=acme%2Farm2.fg&part=acme%2Fpurchased%2Ffinger.fg",
+        &ada,
+        None,
+    );
+    assert_eq!(code, 200, "{}", forge_sync::wire::write(&j));
+    assert_eq!(
+        j.get("can_open").and_then(forge_server::util::boolean),
+        Some(false)
+    );
+    let step = j.get("step").and_then(Json::str).unwrap();
+    let source = std::fs::read_to_string(root.join("acme/purchased/finger.fg")).unwrap();
+    let first_line = source.lines().find(|l| l.contains('=')).unwrap();
+    assert!(!step.contains(first_line.trim()), "no source in what is served");
+    let refs = forge_sync::provided::refs_from(j.get("anchors").unwrap()).unwrap();
+    assert!(refs.iter().any(|(n, _)| n == "glide"));
+    // her client: the project without the finger's file builds the assembly with the geometry
+    let mine = std::env::temp_dir().join(format!("forge-hidden-client-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&mine);
+    std::fs::create_dir_all(mine.join("purchased")).unwrap();
+    for f in ["base.fg", "link.fg", "arm2.fg"] {
+        std::fs::copy(root.join("acme").join(f), mine.join(f)).unwrap();
+    }
+    let mine = mine.canonicalize().unwrap();
+    let p = forge_lang::asm::provided_from_step(step.as_bytes(), refs, 1).unwrap();
+    forge_lang::asm::provide_part(mine.join("purchased/finger.fg"), Some(p));
+    let opts = forge_lang::Options {
+        dir: Some(mine.clone()),
+        ..Default::default()
+    };
+    let (run, _) = forge_lang::run(&arm, opts, Default::default());
+    forge_lang::asm::provide_part(mine.join("purchased/finger.fg"), None);
+    assert!(run.errors.is_empty(), "{:?}", run.errors);
+    let occ = &run.asm.as_ref().unwrap().occurrences;
+    assert_eq!(occ.len(), 4);
+    assert!(occ.iter().any(|(n, _, _)| n == "finger"), "{occ:?}");
+    // refused: a part this assembly does not place; an assembly she cannot see
+    std::fs::write(root.join("acme/purchased/other.fg"), PART).unwrap();
+    let (code, _) = http(
+        &addr,
+        "GET",
+        "/api/part?doc=acme%2Farm2.fg&part=acme%2Fpurchased%2Fother.fg",
+        &ada,
+        None,
+    );
+    assert_eq!(code, 403);
+    let (code, _) = http(
+        &addr,
+        "GET",
+        "/api/part?doc=acme%2Fpurchased%2Fother.fg&part=acme%2Fpurchased%2Ffinger.fg",
+        &ada,
+        None,
+    );
+    assert_eq!(code, 403);
+    h.stop();
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&mine);
+}

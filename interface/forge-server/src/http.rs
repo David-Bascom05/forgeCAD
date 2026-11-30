@@ -99,6 +99,44 @@ fn documents(root: &std::path::Path) -> Vec<String> {
     out
 }
 
+/// `to` as written from the folder `from` (`../` where it climbs), `/`-separated.
+fn relative(from: &std::path::Path, to: &std::path::Path) -> String {
+    let (a, b): (Vec<_>, Vec<_>) = (from.components().collect(), to.components().collect());
+    let common = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let mut parts: Vec<String> = vec!["..".into(); a.len() - common];
+    parts.extend(
+        b[common..]
+            .iter()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned()),
+    );
+    parts.join("/")
+}
+
+/// A part built and exported once per (its text, this kernel): STEP text, anchors JSON, hash.
+#[allow(clippy::type_complexity)]
+fn built_part(
+    text: &str,
+    dir: Option<std::path::PathBuf>,
+) -> Result<(std::sync::Arc<String>, Json, u64), String> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<u64, (std::sync::Arc<String>, Json)>>,
+    > = std::sync::OnceLock::new();
+    let hash = forge_sync::text_hash(&format!("{}\n{text}", forge_sync::KERNEL));
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some((s, r)) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&hash) {
+        return Ok((s.clone(), r.clone(), hash));
+    }
+    let (step, refs) = forge_lang::asm::part_as_step(text, dir)?;
+    forge_sync::release_sketches();
+    let (s, r) = (std::sync::Arc::new(step), forge_sync::provided::refs_json(&refs));
+    let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if c.len() > 256 {
+        c.clear();
+    }
+    c.insert(hash, (s.clone(), r.clone()));
+    Ok((s, r, hash))
+}
+
 /// Every account (id, name), for naming grants and members (the caller is checked already).
 fn all_accounts(api: &Api, p: &Principal) -> Result<Vec<crate::accounts::Account>, Reply> {
     api.accounts
@@ -671,6 +709,39 @@ fn handle(r: &mut std::io::BufReader<TcpStream>, q: &forge_ws::Request, api: &Ap
             Ok(ok(Json::obj(vec![
                 ("chain_ok", chain.into()),
                 ("records", Json::Arr(log)),
+            ])))
+        }
+        ("GET", ["part"]) => {
+            // a part shared with this account only through an assembly it can see: the server
+            // builds it and sends its geometry (STEP) and named anchors, never its source
+            let p = who()?;
+            let dec = |k: &str| {
+                q.query(k)
+                    .map(|x| x.replace("%2F", "/").replace("%2f", "/"))
+                    .unwrap_or_default()
+            };
+            let (asm, part) = (dec("doc"), dec("part"));
+            let sh = api.sharing;
+            let sees = |d: &str| sh.is_none_or(|sh| sh.role(&p, d).is_some());
+            if !sees(&asm) {
+                return Err(err(403, "you do not have access to this assembly"));
+            }
+            let asm_path = crate::fsx::canonical_doc(api.root, &asm).map_err(|why| err(404, why))?;
+            let part_path = crate::fsx::canonical_doc(api.root, &part).map_err(|why| err(404, why))?;
+            let asm_text = std::fs::read_to_string(&asm_path).map_err(|_| err(404, "no such assembly"))?;
+            // only a part this assembly places (its path as the assembly writes it)
+            let rel = relative(asm_path.parent().unwrap_or(api.root), &part_path);
+            if !asm_text.contains(&format!("\"{rel}\"")) {
+                return Err(err(403, "this assembly does not place that part"));
+            }
+            let text = std::fs::read_to_string(&part_path).map_err(|_| err(404, "no such part"))?;
+            let (step, refs, hash) = built_part(&text, part_path.parent().map(|d| d.to_path_buf()))
+                .map_err(|why| err(422, &format!("the part does not build: {why}")))?;
+            Ok(ok(Json::obj(vec![
+                ("hash", format!("{hash:016x}").into()),
+                ("step", step.as_str().into()),
+                ("anchors", refs),
+                ("can_open", sees(&part).into()),
             ])))
         }
         _ => Err(err(404, "no such API call")),

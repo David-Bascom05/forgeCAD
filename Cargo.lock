@@ -1047,6 +1047,7 @@ name = "forge-sync"
 version = "0.1.0"
 dependencies = [
  "forge-agent",
+ "forge-asm",
  "forge-keep",
  "forge-lang",
  "forge-math",
