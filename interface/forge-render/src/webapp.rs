@@ -1145,6 +1145,29 @@ fn state_json(g: &Gui, canvas: Json) -> String {
         ),
         ("cam", cam_json(g)),
         ("robot", robot_json(g)),
+        // weldments: the editor open (its member or statement), a tool dialog's kind, the cut
+        // list's sections row by row and its plates, the Parameters window up
+        (
+            "weld",
+            g.shell.fg.as_ref().map_or(Json::Null, |p| {
+                Json::obj(vec![
+                    (
+                        "edit",
+                        p.weld_edit
+                            .as_ref()
+                            .map_or(Json::Null, |w| w.member_id().unwrap_or(w.frame.clone()).into()),
+                    ),
+                    ("tool", p.tool.as_ref().map_or(Json::Null, |t| t.kind.into())),
+                    (
+                        "sections",
+                        Json::Arr(p.cutlist.lines.iter().map(|l| l.section.clone().into()).collect()),
+                    ),
+                    ("plates", num(p.cutlist.plates.len() as f64)),
+                    ("cutlist", p.cutlist_open.into()),
+                    ("params", p.params_open.into()),
+                ])
+            }),
+        ),
         // a pick of the view in flight (the host draws on until it is answered)
         ("pick_busy", g.pick_busy().into()),
         // Inspect > Wall: waiting for its button, working (how far), and its reading
@@ -1187,6 +1210,10 @@ fn state_json(g: &Gui, canvas: Json) -> String {
                             || n.starts_with("side:")
                             || n.starts_with("agent:")
                             || n.starts_with("status:")
+                            || n.starts_with("weld:")
+                            || n.starts_with("fg:row:")
+                            || n.starts_with("fg:param:")
+                            || n.starts_with("fg:tool:")
                     })
                     .map(|(n, r)| {
                         Json::obj(vec![

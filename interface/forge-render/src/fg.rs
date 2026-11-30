@@ -617,7 +617,31 @@ pub fn rows(run: &Run, src: &str) -> (Vec<FeatRow>, Vec<ParamRow>, Vec<Issue>) {
                 .unwrap_or("")
                 .to_string(),
             links: p.links.iter().cloned().collect(),
-            used_by: uses.get(&p.key).cloned().unwrap_or_default(),
+            used_by: uses.get(&p.key).cloned().unwrap_or_else(|| {
+                // what isn't a number (a section's designation) drives no dimension: the
+                // statements that read it
+                let mut by: Vec<String> = Vec::new();
+                if !p.key.owner.is_empty() || !matches!(p.value, Value::Str(_)) {
+                    return by;
+                }
+                let word = |t: &str| {
+                    t.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                        .any(|w| w == p.key.name)
+                };
+                for f in &run.feats {
+                    let s = crate::shell::fg::statement_of(&f.id).to_string();
+                    if by.contains(&s) {
+                        continue;
+                    }
+                    let reads = f.reads.iter().any(|k| **k == p.key)
+                        || crate::shell::sheet::call_args(src, &s)
+                            .is_some_and(|(_, args)| args.iter().any(|a| word(&a.1)));
+                    if reads {
+                        by.push(s);
+                    }
+                }
+                by
+            }),
             structural: run.observed.contains(&p.key),
             line: line_of(src, p.span.lo),
         })

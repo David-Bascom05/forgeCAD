@@ -1522,6 +1522,8 @@ other byte stays. `fg edit F.fg '{"op":"SetParam","param":"base.t","value":{"val
 
 ```
 SetParam {param, value}             the param's right side becomes the literal (all it drives)
+SetParamText {param, text}          the param's right side becomes text, one expression: what isn't
+                                    a number (`"SHS 50x50x3"`, a section's designation)
 AddLocalParam {feature, name, value}   param FEATURE.name = value, above the feature
 MakeShared {param}                  param F.x = v  becomes  shared x = v
 SplitInstance {id, param}           param ID.x = <param's right side>: that instance's own

@@ -42,6 +42,7 @@ per_doc!(
         fg_previewed: Option<String>,
         fg_marks_was: (Vec<u32>, Vec<crate::render::FaceColour>),
         fg_then: Option<&'static str>,
+        view_click_last: Option<(f64, String)>,
     ],
     app [
         ctx, egui, shell, device, queue, adapter, waker, captured, over_view, pointer_px,
