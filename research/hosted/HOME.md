@@ -341,15 +341,12 @@ The UX lead's rules hold throughout:
   - Server is hidden from non-admins;
   - saving says what changed and where.
 
-## 10. Open questions (for the master and owner)
+## 10. Decisions (the master, 2026-11-30; the owner said to do what's best and may overrule)
 
-- **Q1.** The web app has browser-storage projects today. Should they show on the web as
-  "This browser"? (Recommended. Dropping them would strand existing web users' files.) Or should
-  the web be servers only, as briefed?
-- **Q2.** Should the console become the app's wasm build served by the server (`--web DIR`, one
-  implementation), with the CLI as the headless fallback? The alternative is keeping a JS console,
-  which is a second implementation.
-- **Q3.** Passkeys on desktop: is opening the system browser to add one acceptable? Native WebAuthn
-  needs platform APIs and new crates, which we don't add without asking.
-- **Q4.** Release policy defaults to anyone with editor (as today); admins-only is the opt-in.
-  Confirm?
+- **Q1.** Yes: the web shows the browser-storage (OPFS) projects as "This browser", so no one's
+  files are stranded.
+- **Q2.** Yes: the console is the app's wasm build, one implementation. `--web DIR` is off by
+  default.
+- **Q3.** Yes: Add passkey on desktop opens the system browser. No new crates.
+- **Q4.** Yes: release is allowed to anyone with editor by default ("allowed by default no
+  nonsense"). Admins-only is a per-project opt-in in `.forgecad/project.toml`.
