@@ -88,6 +88,15 @@ A param's right side may be any expression of earlier params: shared ones, the s
 and another feature's by its full name (`param bore.r = hub.r - 1`): an explicit link, shown as a
 relation. List and tuple params hold data (`shared sae6 = [(1, 7.6), (2.6, 6.3)]`).
 
+**Measured values** follow the part: on a selection of the part as it stands where they are
+written, `A.distance(B)` and `A.angle(B)` (faces, edges or vertices, one each: parallel planes
+exactly, else the closest of dense samples; an angle needs two flat faces or straight edges),
+`.radius` (a round face or edge), `.area` (faces, summed, exact) and `.length` (edges, summed):
+`shared gap = base.end.distance(lid.start)`. A param defined so is **measured** (`fg run
+--json`'s `measured`): it changes when the geometry does, and `SetParam` on it is
+`MeasuredParam` (edit what it measures). What cannot be measured is `Measure`; checking without
+the kernel gives an unknown value.
+
 **Configurations** (a part family in one file): `configs(default: ROW, ROW: {K: v, ..}, ..)` is
 the part's one table, each row a keyed map of the same keys; it evaluates to the chosen row, so
 `shared L = size.L` reads its L:
@@ -1573,6 +1582,10 @@ other byte stays. `fg edit F.fg '{"op":"SetParam","param":"base.t","value":{"val
 
 ```
 SetParam {param, value}             the param's right side becomes the literal (all it drives)
+                                    (a measured param: MeasuredParam)
+SetParamText {param, text}          the param's right side becomes the expression text (`w / 2 +
+                                    1in`): one expression, reading only names bound above it
+                                    (else StillRead); a new param is AddFeature `shared n = ..`
 AddLocalParam {feature, name, value}   param FEATURE.name = value, above the feature
 MakeShared {param}                  param F.x = v  becomes  shared x = v
 SplitInstance {id, param}           param ID.x = <param's right side>: that instance's own

@@ -110,6 +110,7 @@ pub fn json(run: &Run, src: &str) -> Json {
                 ("param", p.key.to_string().into()),
                 ("shared", p.key.is_shared().into()),
                 ("structural", run.observed.contains(&p.key).into()),
+                ("measured", run.measured.contains(&p.key).into()),
                 ("line", line(p.span.lo).into()),
                 ("value", param_value(p)),
                 (

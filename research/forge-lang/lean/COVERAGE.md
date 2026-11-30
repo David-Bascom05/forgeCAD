@@ -121,6 +121,10 @@ extension so far:
   call taken before is taken (`Extension.corners_args`). A cornered path was the kernel's
   `Kink` before, so only refused documents change; a tangent path takes the old code path
   (`sweep_corners` empty). GAP: what the cornered sweep computes is not modelled.
+* Measured members and methods on face, edge and vertex selections: `.area`, `.length`,
+  `.radius`, `.distance(B)`, `.angle(B)` (gaps/params). Before, `UnknownMember`; the member table
+  is extended after its own entries (`Extension.measured_members`, `method_extend`), so no
+  accepted document changes.
 * `tangent: true` on `loft`, and a face of the part among its profiles (gaps/part-modelling):
   the keyword was `UnknownArg` (`Extension.tangent_was_refused`; every call taken before is
   taken, `Extension.tangent_args`); a face was `WrongType` in `profile_of`, so the loft's profile
@@ -235,6 +239,7 @@ ops); the text-level theorems (`Print`, `Suppress.suppress_text_closure`) are th
 | Kind | Item | Names | Rust site | Lean |
 |---|---|---|---|---|
 | op | `SetParam` | | `edit.rs` `apply`; text: `syntax::reparse_number` | `Edits.setParam_roundtrip`, `Edits.setParam_ids`, `Edits.sole_driver`, `Print.setLit_text`, `LL1.Lex.num_literal`, `LL1.ReparseModel.reparse_number_correct`, `LL1.Reparse.reparse_parse`; observed literal: a re-run (`Loops.count_prefix`, `Loops.keyed_insert`) |
+| op | `SetParamText` | | `edit.rs` `apply` (a param's right side spliced with one parsed expression; precheck: it reads only names bound above its statement, never itself, `StillRead`; gaps/params) | a definition replaced, its name kept: `ScopedMore.replace_complete` (nothing reads it) and `EditClosure.edit_closure` (it is read: everything outside the closure of its name unchanged). GAP: that the edited document evaluates (the edit tool re-runs it; a new error refuses the edit) |
 | op | `AddLocalParam` | | `edit.rs` (`param F.name = v`) | a name nothing reads: adding its binding is `Complete.add_complete` (a literal binding adds no fragment: the same model; `Scoped.addParam_occ` for a component's). A name `F` already reads (a local param over a shared one of that name): `F` now reads `v`, a ReplaceFeature of `F` keeping its name, so `EditClosure.edit_closure` (everything outside the closure of `F`'s name unchanged). GAP: the local scope itself (one feature's params) is not in the core; that the edited document evaluates |
 | op | `MakeShared` | | `edit.rs` | `Shared.makeShared_complete`, `Shared.makeShared_sound`, `Shared.makeShared_nums` |
 | op | `SplitInstance` | | `edit.rs` | `Split.split_doc`, `Sites.split_independent`, `Sites.split_edit_one`; counterexample `Counter.ValueEdit.split_edit_one` |
@@ -272,6 +277,7 @@ scope).
 | Kind | Item | Names | Why | Lean |
 |---|---|---|---|---|
 | not-names | `interface/forge-cam-lang/src/lib.rs::GEN3D` | | the 3D generator op kinds `Cam::prefetch` makes ahead (a subset of the `cam` family's op names, which name them), not names in scope | not a namespace |
+| not-names | `interface/forge-lang/src/measured.rs::WORDS` | | member and method names on face, edge and vertex selections that measure the part (`F.area`, `A.distance(B)`), read by `edit::names_a_measure`; never names in scope | members (`Extension.measured_members`) |
 | not-names | `interface/forge-lang/src/pcb/layers.rs::DOT` | | keyword arguments of `layer_dot` | argument labels |
 | not-names | `interface/forge-lang/src/pcb/layers.rs::LINE` | | keyword arguments of `layer_line` | argument labels |
 | not-names | `interface/forge-lang/src/pcb/layers.rs::REGION` | | keyword arguments of `layer_region` | argument labels |

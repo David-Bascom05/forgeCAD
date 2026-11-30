@@ -411,6 +411,10 @@ pub struct Eval<'s> {
     nest: usize,
     /// Params read since the last feature was made.
     pub reads: values::Keys,
+    /// Whether the param being defined measured the part (`F.area`, `A.distance(B)`).
+    pub measured_now: bool,
+    /// Params whose definitions measure the part: `SetParam` would cut them off it.
+    pub measured: BTreeSet<ParamKey>,
     /// Measure the part's volume after every feature.
     pub volumes: bool,
     /// Run the slow checks (a thermoform's wall simulation, what changed nothing, a sketch's
@@ -570,6 +574,8 @@ impl<'s> Eval<'s> {
             lib: None,
             lib_call: None,
             props: Default::default(),
+            measured_now: false,
+            measured: BTreeSet::new(),
             comps: vec![],
             comp_path: String::new(),
             total: Default::default(),
@@ -1233,7 +1239,11 @@ impl<'s> Eval<'s> {
                         first: p.span,
                     });
                 }
+                self.measured_now = false;
                 let (v, links) = self.param_value(value, &[])?;
+                if std::mem::take(&mut self.measured_now) {
+                    self.measured.insert(ParamKey::shared(name));
+                }
                 self.shared.push(ParamInfo {
                     key: ParamKey::shared(name),
                     span: s.span,
@@ -1263,7 +1273,11 @@ impl<'s> Eval<'s> {
                         first: p.span,
                     });
                 }
+                self.measured_now = false;
                 let (v, links) = self.param_value(value, owner)?;
+                if std::mem::take(&mut self.measured_now) {
+                    self.measured.insert(key.clone());
+                }
                 self.locals.push(ParamInfo {
                     key,
                     span: s.span,
@@ -2032,6 +2046,13 @@ impl<'s> Eval<'s> {
                 .collect::<Vec<_>>()
                 .join(" ");
             return crate::asm::part_call_on(&a, text, span);
+        }
+        // `F.distance(G)`, `F.angle(G)`: measured off the part as it stands (faces, edges, vertices)
+        if let ExprKind::Attr(o, m) = &f.kind
+            && let Some(m) = ["distance", "angle"].into_iter().find(|x| x == m)
+            && let v @ (Value::Faces(_) | Value::Edges(_) | Value::Verts(_)) = self.expr(o)?
+        {
+            return crate::measured::between(self, m, v, o.span, args, span);
         }
         // `S.region(at: (x, y))`: the face of a sketch's arrangement round a point
         if let ExprKind::Attr(o, m) = &f.kind

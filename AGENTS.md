@@ -86,7 +86,7 @@ Ops, as a reply's `fixes` give them; send a fix back unchanged:
 {"op":"SetArg","id":"bolt","arg":"depth","text":"thru"}
 {"op":"Rename","from":"round","to":"blend"}
 ```
-Also AddLocalParam, MakeShared, SplitInstance, DeleteFeature, ReplaceFeature, MoveFeature,
+Also SetParamText (`{"op":"SetParamText","param":"h","text":"w / 4 + 2"}`), AddLocalParam, MakeShared, SplitInstance, DeleteFeature, ReplaceFeature, MoveFeature,
 LiftLiteral, SetProperty; `{"op":"Undo"}` and `{"op":"Redo"}` step through the file's edits. A
 refusal is a typed error and nothing is written; a round too big comes back with a SetParam fix to
 the largest that builds. Errors and lints

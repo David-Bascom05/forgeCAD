@@ -24,6 +24,33 @@ fn param_stmt<'a>(prog: &'a [Stmt], key: &ParamKey) -> Option<&'a Stmt> {
     })
 }
 
+/// A param's definition written as text: one expression, nothing after it.
+fn param_expr(text: &str) -> R<Expr> {
+    let stmts = syntax::parse(&format!("shared x_ = {}", text.trim()))?;
+    match &stmts[..] {
+        [s] => match &s.kind {
+            StmtKind::Shared { value, .. } => Ok(value.clone()),
+            _ => unreachable!("parsed as a shared param"),
+        },
+        _ => Err(Error::Syntax(crate::error::SyntaxError::Expected {
+            what: "one expression",
+            expected: syntax::TermSet::default(),
+            span: Span::default(),
+        })),
+    }
+}
+
+/// Whether `e` reads a member or calls a method that measures the part.
+fn names_a_measure(e: &Expr) -> bool {
+    let mut found = false;
+    syntax::walk_expr(e, &mut |x| {
+        if let ExprKind::Attr(_, m) = &x.kind {
+            found |= crate::measured::WORDS.contains(&m.as_str());
+        }
+    });
+    found
+}
+
 fn rhs(s: &Stmt) -> &Expr {
     match &s.kind {
         StmtKind::Shared { value, .. } | StmtKind::Param { value, .. } => value,
@@ -341,6 +368,30 @@ fn precheck(prog: &[Stmt], op: &Op, dim_of: &dyn Fn(&ParamKey) -> Option<Dim>) -
             .ok_or(Error::UnknownParam { param: p.clone() })
     };
     match op {
+        Op::SetParamText { param, text } => {
+            known(param)?;
+            let e = param_expr(text)?;
+            // it reads only what is bound above its statement, and never itself
+            let k = prog
+                .iter()
+                .position(|s| std::ptr::eq(s, param_stmt(prog, param).expect("known")))
+                .expect("in the program");
+            let mut reads = BTreeSet::new();
+            syntax::walk_expr(&e, &mut |x| {
+                if let ExprKind::Name(n) = &x.kind {
+                    reads.insert(n.clone());
+                }
+            });
+            let later = bound(&prog[k..]);
+            match reads.iter().find(|n| later.contains(*n)) {
+                Some(n) => Err(Error::StillRead {
+                    name: n.clone(),
+                    reader: param.to_string(),
+                    span: Span::default(),
+                }),
+                None => Ok(()),
+            }
+        }
         Op::SetParam { param, value } => {
             // a used file's param is edited in that file, never in this one
             if param_stmt(prog, param).is_none()
@@ -577,6 +628,25 @@ pub(crate) fn apply_with(src: &str, op: &Op, dim_of: &dyn Fn(&ParamKey) -> Optio
     if let Op::Suppress { id } = op {
         return crate::edit_ops::apply_suppress(src, &prog, id);
     }
+    // a measured param (`shared gap = a.distance(b)`) follows the part: a value set would cut it
+    // off it. Its text names a measure; the evaluation (no kernel) says it measured
+    if let Op::SetParam { param, .. } = op
+        && let Some(s) = param_stmt(&prog, param)
+        && names_a_measure(rhs(s))
+        && crate::run(
+            src,
+            crate::Options {
+                build: false,
+                ..crate::Options::default()
+            },
+            Default::default(),
+        )
+        .0
+        .measured
+        .contains(param)
+    {
+        return Err(Error::MeasuredParam { param: param.clone() });
+    }
 
     // a feature of a component its placements read from outside (`l1.plate` where l1 places
     // lid): taking it away is refused, every reader named (R2)
@@ -795,6 +865,11 @@ fn apply_in(src: &str, prog: &[Stmt], op: &Op, end: Option<u32>) -> R<String> {
             let s = param_stmt(&prog, param).ok_or(Error::UnknownParam { param: param.clone() })?;
             let r = rhs(s).span;
             Ok(splice(src, r.lo, r.hi, &value.text()))
+        }
+        Op::SetParamText { param, text } => {
+            let s = param_stmt(&prog, param).ok_or(Error::UnknownParam { param: param.clone() })?;
+            let r = rhs(s).span;
+            Ok(splice(src, r.lo, r.hi, text.trim()))
         }
         Op::AddLocalParam { feature, name, value } => {
             let key = ParamKey {
@@ -1023,6 +1098,14 @@ fn ast_in(prog: &mut Vec<Stmt>, op: &Op) -> R<()> {
         Op::Rename { from, to } => crate::edit_ops::ast_rename(prog, from, to),
         Op::SetProperty { .. } | Op::Suppress { .. } | Op::Unsuppress { .. } | Op::Respell { .. } => {
             unreachable!("parsed from its text above")
+        }
+        Op::SetParamText { param, text } => {
+            let k = find_param(prog, param).ok_or(Error::UnknownParam { param: param.clone() })?;
+            let e = param_expr(text)?;
+            match &mut prog[k].kind {
+                StmtKind::Shared { value: v, .. } | StmtKind::Param { value: v, .. } => *v = e,
+                _ => unreachable!("a param statement"),
+            }
         }
         Op::SetParam { param, value } => {
             let k = find_param(prog, param).ok_or(Error::UnknownParam { param: param.clone() })?;

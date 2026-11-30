@@ -36,6 +36,7 @@ pub mod harness;
 pub mod holes;
 pub mod kept;
 pub mod kin;
+pub mod measured;
 pub mod media;
 pub mod meshfile;
 pub mod par;
@@ -287,6 +288,9 @@ pub struct Run {
     pub body: Option<forge_topo::Body>,
     /// Params whose values evaluation observed: editing one re-runs, any other re-reads.
     pub observed: std::collections::BTreeSet<error::ParamKey>,
+    /// Params whose definitions measure the part (`measured.rs`): driven by its geometry, so
+    /// `SetParam` on one is refused.
+    pub measured: std::collections::BTreeSet<error::ParamKey>,
     /// The part's sheets as they ended, for the report and the flat pattern.
     pub sheets: Vec<sheet::SheetOut>,
     /// The part's thermoforms as built (`thermo.rs`).
@@ -585,6 +589,7 @@ fn run_once(src: &str, opts: Options, mut cache: Cache) -> (Run, Cache) {
                     remade: 0,
                     body: None,
                     observed: Default::default(),
+                    measured: Default::default(),
                     sheets: vec![],
                     thermos: vec![],
                     welds: Default::default(),
@@ -788,6 +793,7 @@ fn run_once(src: &str, opts: Options, mut cache: Cache) -> (Run, Cache) {
         remade: ev.b.remade,
         body,
         observed: std::mem::take(&mut ev.observed),
+        measured: std::mem::take(&mut ev.measured),
         sheets: sheet::outputs(&ev),
         thermos: std::mem::take(&mut ev.thermos),
         welds: std::mem::take(&mut ev.welds),

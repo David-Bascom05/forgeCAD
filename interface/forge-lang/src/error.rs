@@ -181,6 +181,9 @@ pub enum Scope {
 pub enum Op {
     /// The param's whole right-hand side becomes this literal.
     SetParam { param: ParamKey, value: Literal },
+    /// A param's definition set to an expression (`w / 2 + 1in`): checked to parse and to
+    /// read only what its place can.
+    SetParamText { param: ParamKey, text: String },
     /// `param FEATURE.name = value`, put in above the feature's statement.
     AddLocalParam {
         feature: Vec<Seg>,
@@ -229,6 +232,11 @@ impl Op {
                 ("op", "SetParam".into()),
                 ("param", param.to_string().into()),
                 ("value", lit(value)),
+            ]),
+            Op::SetParamText { param, text } => Json::obj(vec![
+                ("op", "SetParamText".into()),
+                ("param", param.to_string().into()),
+                ("text", text.as_str().into()),
             ]),
             Op::AddLocalParam { feature, name, value } => Json::obj(vec![
                 ("op", "AddLocalParam".into()),
@@ -315,6 +323,10 @@ impl Op {
             "SetParam" => Op::SetParam {
                 param: ParamKey::parse(&s("param")?)?,
                 value: lit("value")?,
+            },
+            "SetParamText" => Op::SetParamText {
+                param: ParamKey::parse(&s("param")?)?,
+                text: s("text")?,
             },
             "AddLocalParam" => Op::AddLocalParam {
                 feature: parse_path(&s("feature")?)?,
@@ -788,6 +800,15 @@ pub enum Error {
         name: String,
         rows: Vec<String>,
     },
+    /// `SetParam` on a param that measures the part: its value follows the geometry.
+    MeasuredParam {
+        param: ParamKey,
+    },
+    /// A measured value (`A.distance(B)`, `F.area`, ..) that cannot be read off the part.
+    Measure {
+        span: Span,
+        what: &'static str,
+    },
     /// A face taken as a loft's profile that cannot be one: not flat, bounded by curves other
     /// than lines and arcs, or (tangent) with neighbours that lean off square to it.
     FaceProfile {
@@ -995,6 +1016,7 @@ impl Error {
             | NoFace { span, .. }
             | NotPlanar { span, .. }
             | FaceProfile { span, .. }
+            | Measure { span, .. }
             | Configs { span, .. }
             | UnknownConfig { span, .. }
             | EmptySelection { span }
@@ -1021,7 +1043,8 @@ impl Error {
             | NameTaken { .. }
             | EditDim { .. }
             | StaleEdit
-            | NotFinite { .. } => None,
+            | NotFinite { .. }
+            | MeasuredParam { .. } => None,
             Sheet(e) => e.span(),
             Thermo(e) => e.span(),
             Weld(e) => e.span(),
@@ -1085,6 +1108,8 @@ impl Error {
             NoFace { .. } => "NoFace",
             NotPlanar { .. } => "NotPlanar",
             FaceProfile { .. } => "FaceProfile",
+            Measure { .. } => "Measure",
+            MeasuredParam { .. } => "MeasuredParam",
             Configs { .. } => "Configs",
             UnknownConfig { .. } => "UnknownConfig",
             EmptySelection { .. } => "EmptySelection",
@@ -1360,6 +1385,10 @@ impl Error {
             NoFace { id, role, .. } => format!("{id}.{role:?}: no such face on the part here"),
             NotPlanar { id, role, .. } => format!("{id}.{role:?} is not planar"),
             FaceProfile { why, .. } => format!("the face can't be a loft's profile: {why}"),
+            Measure { what, .. } => format!("can't measure it: {what}"),
+            MeasuredParam { param } => format!(
+                "{param} measures the part, so its value follows the geometry: edit what it measures, or replace its definition by hand"
+            ),
             Configs { why, .. } => format!("configurations: {why}"),
             UnknownConfig { name, rows, .. } => {
                 format!("no configuration {name:?}: the table has {}", rows.join(", "))

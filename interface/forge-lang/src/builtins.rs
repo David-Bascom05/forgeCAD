@@ -3242,6 +3242,8 @@ pub fn member(ev: &mut Eval, v: Value, name: &str, span: Span) -> R<Value> {
                 world: None,
             }))),
             "center" => face_center(ev, fs, span),
+            "area" => crate::measured::area(ev, &fs.names, span),
+            "radius" => crate::measured::radius(ev, v.clone(), span),
             "normal" => Ok(Value::Dir(plane_of(ev, v.clone(), span, "normal")?.z().get())),
             "edges" => {
                 if !ev.b.building || (fs.names.is_empty() && !ev.errors.is_empty()) {
@@ -3262,6 +3264,8 @@ pub fn member(ev: &mut Eval, v: Value, name: &str, span: Span) -> R<Value> {
             _ => Err(unknown(&v)),
         },
         Value::Edges(es) if matches!(name, "center" | "start" | "end") => edge_point(ev, es, name, span),
+        Value::Edges(es) if name == "length" => crate::measured::length(ev, es, span),
+        Value::Edges(_) if name == "radius" => crate::measured::radius(ev, v.clone(), span),
         Value::Tuple(t) if t.len() == 2 => match name {
             "x" => Ok(t[0].clone()),
             "y" => Ok(t[1].clone()),

@@ -225,6 +225,18 @@ theorem corners_was_refused (gs : List Name) (hg : "corners" ∈ gs) :
   have hm := hok _ hg
   simp [sweepArgs] at hm
 
+/-! ## Measured members and methods on selections
+
+`F.area`, `E.length`, `X.radius`, `A.distance(B)`, `A.angle(B)` on a face, edge or vertex
+selection: the selection's member table had none of these (`UnknownMember`), so the table is
+extended after its own entries (`method_extend`) and every member it answered answers as before. -/
+
+def measureWords : List Name := ["distance", "angle", "radius", "area", "length"]
+
+theorem measured_members {V : Type} (tab : List (Name × V)) (more : List (Name × V)) :
+    Extends (methodLookup tab) (methodLookup (tab ++ more)) :=
+  method_extend tab more
+
 /-! ## `configs`: a part family's table
 
 A new built-in in the `wired` family, as `scale` is: no binding of the name in any document the
