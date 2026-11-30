@@ -170,6 +170,7 @@ dependencies = [
  "forge-lang",
  "forge-library",
  "forge-machine",
+ "forge-machine-builder",
  "forge-machine-lang",
  "forge-material",
  "forge-math",

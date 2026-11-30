@@ -1,0 +1,49 @@
+# A clamp bar: a 120 x 32 bar with two adjusting slots in its top (round-ended grooves 8 wide,
+# their centrelines in the sketch `lines`), a marking groove the engraving traces (`mark`), and
+# two bolt holes through its ends; machined on the Haas Mini Mill in Haas's 4 in vise
+# (clamp_bar_cam.fg).
+# frame: origin at the bar's lower left corner, top at z = t.
+
+shared L = 120
+shared W = 32
+shared t = 12
+shared w = 8
+shared depth = 5
+shared sx0 = 30
+shared sx1 = 52
+shared sx2 = 68
+shared sx3 = 90
+shared hx = 12
+shared hole_d = 8.5
+shared groove_w = 0.6
+shared groove_d = 0.3
+shared mx0 = 56
+shared mx1 = 64
+shared my = 26
+
+sketch plan(on: xy) {
+  outline = rect(corner: (0, 0), size: (L, W))
+}
+bar = extrude(plan, t)
+sketch grooves(on: bar.end) {
+  a = slot((sx0, W / 2), (sx1, W / 2), w / 2)
+  b = slot((sx2, W / 2), (sx3, W / 2), w / 2)
+}
+slot_a = cut(grooves.a, depth)
+slot_b = cut(grooves.b, depth)
+sketch lines(on: bar.end) {
+  la = line((sx0, W / 2), (sx1, W / 2))
+  lb = line((sx2, W / 2), (sx3, W / 2))
+}
+sketch g(on: bar.end) {
+  s = rect(center: ((mx0 + mx1) / 2, my), size: (mx1 - mx0 + groove_w, groove_w))
+}
+groove = cut(g.s, groove_d)
+sketch mark(on: bar.end) {
+  c = line((mx0, my), (mx1, my))
+}
+sketch hs(on: bar.end) {
+  h0 = pt(hx, W / 2)
+  h1 = pt(L - hx, W / 2)
+}
+bolts = hole(at: [hs.h0, hs.h1], d: hole_d, depth: thru)

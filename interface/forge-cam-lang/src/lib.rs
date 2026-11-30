@@ -2731,6 +2731,10 @@ fn run_shared(src: &str, dir: &Path, lib: std::sync::Arc<Library>) -> Cam {
             ));
         }
     }
+    {
+        let _sp = prof::span(|| "machine\t-\t-".to_string());
+        cam.machine_checks();
+    }
     if cam.ops.iter().any(|o| o.status != "built") || cam.programs.iter().any(|p| p.error.is_some()) {
         cam.ok = false;
     }

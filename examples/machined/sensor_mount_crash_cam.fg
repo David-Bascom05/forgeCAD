@@ -1,0 +1,31 @@
+machining
+# sensor_mount.fg, cut 3-axis (B0 C0) on the Haas UMC-750 (Haas's own model of the machine), in
+# Haas's 6 in vise (`haas-vise-05-0404`) turned along Y, toward the trunnions, set 80 mm off the
+# platter's centre toward the right-hand support: the same ops as sensor_mount_cam.fg.
+# REFUSED, as it should be: the vise is 427 mm long, and turned along Y and off centre its screw
+# end runs into the right-hand trunnion support of Haas's model. `forgecad cam` exits 1 with a
+# MachineCollision: "the drive (fixed) is not proven clear of (it may reach 58.118 mm into) the
+# machine's support-r on `haas-umc-750`; fix: move the work clear of the support-r: another
+# place on the table (`at:`), or the workholding turned (`across:`)". The corrected plan,
+# sensor_mount_cam.fg, turns the vise across the trunnions and centres it, and certifies.
+# Real models: the machine's bodies are checked as Haas's measured parts (built into forgecad)
+# and the vise as Haas Tooling's model compiled (kernel/forge-workholding/data/check), so
+# `forgecad cam` certifies the same in any clone. The meshes the app draws them with are Git LFS,
+# left out of normal clones (.lfsconfig): `forgecad machine model fetch haas-umc-750`, or
+# git lfs pull --include="kernel/forge-machine/data/models/haas/haas-umc-750/**,kernel/forge-workholding/data/models/haas-tooling/**".
+# Not fetched, nothing checked changes, and it is said, not hidden: the reply warns that the
+# machine's models are not downloaded and how to get them, and the simulation draws its bodies'
+# parts with a "not downloaded" status.
+shared tol = 0.01
+
+f    = part("sensor_mount.fg", material: "6061-T6")
+m    = machine("haas-umc-750")
+t1   = tool("flat-10", t: 1, stickout: 32, holder: "bt40-er32")
+t2   = tool("flat-6", t: 2, stickout: 26, holder: "bt40-er32")
+op1  = setup(f, machine: m, stock: box(margin: (3, 3, 2), below: 6), origin: "top-center", tol: tol, at: (-381, -174, -465.885), fixture: vise("haas-vise-05-0404", across: "y", clamp: 3))
+skim = facing(op1, tool: t1, to: 22, step: 1)
+rough = pocket(op1, tool: t1, from: 22, to: 14, stepover: 4, step: 2)
+cable = pocket(op1, f.cable_h, tool: t2, stepover: 1.5, step: 2)
+prof = contour(op1, tool: t1, side: "outside", from: 22, to: -0.5, step: 4)
+holes = drill(op1, f.mounts, plan: "auto")
+prog = program(op1, post: "haas", number: 2104)

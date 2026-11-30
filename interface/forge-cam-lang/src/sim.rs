@@ -2,7 +2,7 @@
 //! camsim): each setup's part, stock, frame and workholding, and each tool's shape. Nothing here
 //! decides anything: the verdicts stay the certified checks' (`OpOut::checks`, `Cam::leftover`).
 
-use crate::{Cam, OpPath};
+use crate::{Cam, OpPath, mm, split_code};
 use forge_cam::ops::{Stock, ToolUse};
 use std::path::PathBuf;
 
@@ -191,6 +191,11 @@ impl Cam {
     /// the setup's machine name): Err says why it can't (no program posted, no such machine, a
     /// letter the control lacks, ...).
     pub fn machine_run(&self, si: usize) -> Result<MachineRun, String> {
+        self.machine_run_pairs(si, false)
+    }
+
+    /// `machine_run`; `machine_only`: its check on the pairs with a machine body only.
+    fn machine_run_pairs(&self, si: usize, machine_only: bool) -> Result<MachineRun, String> {
         use forge_machine::{collide, gcode, sim};
         let s = self.setups.get(si).ok_or("no such setup")?;
         let prog = self
@@ -375,7 +380,20 @@ impl Cam {
         // the machine's bodies by their real geometry (forge_machine::mesh, compiled once per
         // part), the envelopes where a part has none
         let (trees, _) = forge_machine_lang::real_trees(&def, None);
-        let contacts = collide::check_with(&setup, &tl, &checked, &trees);
+        let contacts = if machine_only {
+            // certification's machine check: the pairs with a machine body (the tool against
+            // the stock and the workholding is the exact checker's, G2 and G3)
+            let m = collide::Role::Machine;
+            let keep = |a: &collide::CBody, b: &collide::CBody| a.role == m || b.role == m;
+            let pairs = collide::Pairs {
+                keep: &keep,
+                first_only: true,
+                max_spans: Some(MACHINE_SPANS),
+            };
+            collide::check_pairs(&setup, &tl, &checked, &trees, &pairs)
+        } else {
+            collide::check_with(&setup, &tl, &checked, &trees)
+        };
         let holding = s.fixture.as_ref().map(|f| {
             f.boxes().iter().fold(
                 ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]),
@@ -489,4 +507,185 @@ fn holding_bodies(f: &forge_cam::fixture::Fixture) -> Vec<HoldingBody> {
             boxes: b.prims.iter().map(|q| q.grown(b.keepout).bounds()).collect(),
         })
         .collect()
+}
+
+/// How far a workholding device's base may sit off the table (the part mount's datum) before a
+/// placed setup is refused, mm (the simulation's marker uses the same: forge-render camsim).
+pub const SEAT_TOL: f64 = 0.01;
+
+/// The spans certification's machine check may spend on a setup (forge_machine::collide's
+/// work unit; a few seconds' worth): past it, the moves left are not checked and the reply says
+/// so (a warning, `machine_collision` unfinished), never a pass of them.
+pub const MACHINE_SPANS: usize = 4_000_000;
+
+impl Cam {
+    /// machine_collision (G5, a placed setup on a machine forge-machine defines): each setup's
+    /// posted program played on its machine (`machine_run`), the machine's bodies by their real
+    /// parts (forge_machine_lang::real_trees) against the tool, its holder, the workholding and
+    /// the stock as given; and the workholding seated on the table where the work offset (`at:`)
+    /// puts it. A contact or a device off the table refuses the program, with where and a fix. A
+    /// machine's own bodies meeting where its crash zones are not published is a warning (the
+    /// simulation's possible contact, not checked). An unplaced setup is not played here (its
+    /// positions are unknown: `except G5`).
+    pub(crate) fn machine_checks(&mut self) {
+        use forge_machine::collide::Verdict;
+        // a machine forgecad ships a maker's model of, not downloaded (a clone's Git LFS
+        // pointers): drawing only, so nothing checked changes; said, with how to get it
+        let mut said = std::collections::BTreeSet::new();
+        for s in &self.setups {
+            if said.insert(s.machine.to_string())
+                && let Some((_, how)) = forge_machine_builder::models::not_downloaded(&s.machine)
+            {
+                self.warnings.push(format!(
+                    "`{}`: forgecad's models of it (the maker's, Git LFS) are not downloaded: it is drawn from its bodies' parts, which are what every check uses either way; `{how}` gets them",
+                    s.machine
+                ));
+            }
+        }
+        for si in 0..self.setups.len() {
+            let Some(at) = self.setups[si].at else { continue };
+            let Some(pi) = self
+                .programs
+                .iter()
+                .position(|p| p.setups.contains(&si) && p.text.is_some())
+            else {
+                continue;
+            };
+            let Some(def) = crate::machines::record(&self.setups[si].machine) else {
+                continue;
+            };
+            // GRBL changes tools by hand, the operator setting Z for each: no length register, so
+            // where the head stands over the work is not in the program (forge-machine plays its
+            // Z as the gauge point's)
+            if self.programs[pi].post == "grbl" {
+                self.warnings.push(format!(
+                    "setup `{}`: machine_collision unchecked: a `grbl` program sets each tool's length by hand, so the head's place over the work is not known from it",
+                    self.setups[si].name
+                ));
+                continue;
+            }
+            let own: Vec<String> = def.bodies.iter().map(|b| b.name.clone()).collect();
+            let unpublished = def.zones_unpublished();
+            let run = match self.machine_run_pairs(si, true) {
+                Ok(r) => r,
+                Err(e) => {
+                    self.warnings.push(format!(
+                        "setup `{}`: its program was not played on `{}` (machine_collision unchecked): {e}",
+                        self.setups[si].name, self.setups[si].machine
+                    ));
+                    continue;
+                }
+            };
+            let name = self.setups[si].name.clone();
+            let mut refusals = Vec::new();
+            if let Some(g) = run.contacts.cut_short {
+                let line = run.tl.segments.get(g).map_or(0, |x| x.line);
+                self.warnings.push(format!(
+                    "setup `{name}`: machine_collision unfinished: its check on `{}` spent its budget ({MACHINE_SPANS} spans) and stopped at line {line} of program `{}`; the moves from there on are not checked against the machine",
+                    run.def.name, run.program
+                ));
+            }
+            // the workholding into the table: its base inside the real table is a contact; above
+            // it, the part is held in the air where the offset says (no contact: a warning)
+            if let Some(g) = run.seat
+                && g.abs() > SEAT_TOL
+            {
+                let fix = format!(
+                    "fix: `at: ({}, {}, {})` seats it on the table",
+                    mm(at[0]),
+                    mm(at[1]),
+                    mm(at[2] - g)
+                );
+                if g < 0.0 {
+                    refusals.push((
+                        "WorkholdingOffTable",
+                        format!(
+                            "WorkholdingOffTable: setup `{name}`: the workholding's base is {} mm into the table of `{}`, where the work offset (`at:`) puts it; {fix}",
+                            mm(-g),
+                            run.def.name
+                        ),
+                    ));
+                } else {
+                    self.warnings.push(format!(
+                        "setup `{name}`: the workholding's base is {} mm above the table of `{}`, where the work offset (`at:`) puts it: the part held in the air; {fix}",
+                        mm(g),
+                        run.def.name
+                    ));
+                }
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            for c in &run.contacts.contacts {
+                let word = match c.verdict {
+                    Verdict::Hit { .. } => "hits".to_string(),
+                    Verdict::Near { gap_lo, .. } if gap_lo < 0.0 => {
+                        format!("is not proven clear of (it may reach {} mm into)", mm(-gap_lo))
+                    }
+                    Verdict::Near { gap_lo, .. } => format!(
+                        "comes within the clearance of ({} mm, at least {} mm away)",
+                        mm(run.def.clearance),
+                        mm(gap_lo)
+                    ),
+                    Verdict::Clear => continue,
+                };
+                if !seen.insert((c.a.clone(), c.b.clone())) {
+                    continue;
+                }
+                let (mine_a, mine_b) = (own.contains(&c.a), own.contains(&c.b));
+                if unpublished && mine_a && mine_b {
+                    self.warnings.push(format!(
+                        "setup `{name}`: line {}: the machine's {} {word} its {} on `{}`, whose crash zones are not published: a possible contact, not checked",
+                        c.line, c.b, c.a, run.def.name
+                    ));
+                    continue;
+                }
+                // the machine's body named, and what of the job meets it
+                let (body, what) = if mine_a { (&c.a, &c.b) } else { (&c.b, &c.a) };
+                let at_s = match c.verdict {
+                    Verdict::Hit { s, .. } => s,
+                    Verdict::Near { s0, .. } => s0,
+                    Verdict::Clear => 0.0,
+                };
+                let g = &run.tl.segments[c.segment];
+                let is_work = what.as_str() == "stock (as given)" || run.work.iter().any(|w| &w.name == what);
+                let tip = g.tool.filter(|_| !is_work).and_then(|t| run.tip(&g.at(at_s), t));
+                let place = tip.map_or(String::new(), |p| {
+                    format!(
+                        " (the tool's tip at ({}, {}, {}) in the part's frame)",
+                        mm(p[0]),
+                        mm(p[1]),
+                        mm(p[2])
+                    )
+                });
+                refusals.push((
+                    "MachineCollision",
+                    format!(
+                        "MachineCollision: setup `{name}`: line {} of program `{}`: the {what} {word} the machine's {body} on `{}`{place}; fix: {}",
+                        c.line,
+                        run.program,
+                        run.def.name,
+                        if is_work {
+                            format!("move the work clear of the {body}: another place on the table (`at:`), or the workholding turned (`across:`)")
+                        } else {
+                            format!("keep the tool clear of the {body}: another tool (`stickout:`, `holder:`) or op, or the work placed elsewhere (`at:`)")
+                        }
+                    ),
+                ));
+            }
+            if refusals.is_empty() {
+                continue;
+            }
+            // not released (certified "no"; export refuses it), its text kept so the simulation
+            // plays it and shows the contact
+            let p = &mut self.programs[pi];
+            let (code, first) = refusals[0].clone();
+            p.code = Some(code.into());
+            p.error = Some(split_code(&first).1);
+            self.ok = false;
+            for (code, e) in refusals {
+                let (_, words) = split_code(&e);
+                self.error_codes.push((self.errors.len(), code.into()));
+                self.errors.push(words);
+            }
+        }
+    }
 }

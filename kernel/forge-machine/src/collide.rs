@@ -102,6 +102,9 @@ pub struct Report {
     /// Skip moves whose following moves were checked for every place the probe can stop
     /// (`check_after_skip`) and kept every pair clear: their lines.
     pub skips_proven: Vec<usize>,
+    /// `check_pairs` with a span budget that ran out: the segment it stopped before (the moves
+    /// from it on were not checked). None: every move checked.
+    pub cut_short: Option<usize>,
 }
 
 /// One pair through segment si: through its own path, or, when it follows a skip move with
@@ -842,11 +845,44 @@ pub fn check(s: &Setup, tl: &Timeline, work: &[CBody]) -> Report {
 
 /// `check` with the machine bodies' real geometry where `trees` gives it (mesh.rs).
 pub fn check_with(s: &Setup, tl: &Timeline, work: &[CBody], trees: &Trees) -> Report {
+    check_pairs(s, tl, work, trees, &Pairs::default())
+}
+
+/// Which pairs `check_pairs` checks, and how far.
+pub struct Pairs<'a> {
+    /// The pairs to check (each as `may_pair` gives it, in the same order): all by default.
+    pub keep: &'a dyn Fn(&CBody, &CBody) -> bool,
+    /// A pair is not checked again after its first contact (its first is reported).
+    pub first_only: bool,
+    /// The spans the check may spend: once over, it stops before the next move
+    /// (`Report::cut_short`). None: no bound.
+    pub max_spans: Option<usize>,
+}
+
+impl Default for Pairs<'_> {
+    fn default() -> Self {
+        Pairs {
+            keep: &|_, _| true,
+            first_only: false,
+            max_spans: None,
+        }
+    }
+}
+
+/// `check_with` on the pairs `p` keeps, as far as its budget goes: e.g. a CAM job's machine
+/// check, which leaves the tool against the stock and the fixture to its exact checker, checks
+/// the pairs with a machine body, and reports each pair's first contact.
+pub fn check_pairs(s: &Setup, tl: &Timeline, work: &[CBody], trees: &Trees, p: &Pairs) -> Report {
     let def = s.def;
     let machine = machine_bodies_with(def, trees);
     let mut rep = Report::default();
     let mut tool_cache: Vec<(u32, Vec<CBody>)> = Vec::new();
+    let mut met: Vec<(String, String)> = Vec::new();
     for (si, seg) in tl.segments.iter().enumerate() {
+        if p.max_spans.is_some_and(|m| rep.spans > m) {
+            rep.cut_short = Some(si);
+            break;
+        }
         let tools: Vec<CBody> = match seg.tool {
             Some(t) => {
                 if !tool_cache.iter().any(|(n, _)| *n == t) {
@@ -860,7 +896,10 @@ pub fn check_with(s: &Setup, tl: &Timeline, work: &[CBody], trees: &Trees) -> Re
         for i in 0..all.len() {
             for j in i + 1..all.len() {
                 let (a, b) = (all[i], all[j]);
-                if !may_pair(a, b, seg.kind) {
+                if !may_pair(a, b, seg.kind)
+                    || !(p.keep)(a, b)
+                    || (p.first_only && met.iter().any(|(x, y)| *x == a.name && *y == b.name))
+                {
                     continue;
                 }
                 rep.pairs_checked += 1;
@@ -884,6 +923,9 @@ pub fn check_with(s: &Setup, tl: &Timeline, work: &[CBody], trees: &Trees) -> Re
                         b: b.name.clone(),
                         verdict: v,
                     });
+                    if p.first_only {
+                        met.push((a.name.clone(), b.name.clone()));
+                    }
                 }
             }
         }
