@@ -4,11 +4,11 @@ pub mod ccx;
 mod edge_swap;
 mod edit;
 pub mod mesh_control;
-/// How a model of this many free unknowns solves, in words: see `forge_fea::general::solve_method`.
-pub use forge_fea::general::solve_method;
 pub use edge_swap::{
     EdgeSplit, EdgeSwap, EdgeSwapState, ShellEdgeEdit, append_edge_split, append_edge_swap, apply_edge_edit,
 };
+/// How a model of this many free unknowns solves, in words: see `forge_fea::general::solve_method`.
+pub use forge_fea::general::solve_method;
 pub mod imported_plate;
 mod imported_solid;
 pub mod shell;
