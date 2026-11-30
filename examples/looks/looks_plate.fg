@@ -1,0 +1,21 @@
+# Looks on faces (help forge, "Looks"): the top painted red, the boss brass, the plate's sides a
+# checker texture boxed round them, and a decal over the red look.
+shared L = 60
+shared W = 30
+shared t = 6
+param top.r = 8
+param boss.h = 10
+sketch plan(on: xy) {
+  outline = rect(corner: (0, 0), size: (L, W))
+}
+base = extrude(plan, t)
+sketch top(on: base.end) {
+  c = circle((L / 2, W / 2), r)
+}
+boss = extrude(top.c, h)
+red = look(on: base.end, colour: "#B02020", rough: 0.4)
+brass = look("Brass", on: faces(of: boss))
+sides = look(on: faces(of: base, normal: X) + faces(of: base, normal: -X), texture: "checker.png", map: "box", scale: 8)
+param logo.x = 12
+param logo.w = 16
+logo = decal("logo.png", on: base.end, at: (x, W / 2), width: w)

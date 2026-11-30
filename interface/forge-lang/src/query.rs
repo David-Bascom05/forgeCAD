@@ -325,6 +325,9 @@ pub fn ask(src: &str, dir: Option<PathBuf>, root: Option<PathBuf>, text: &str) -
             Err(e) => Answer::err(qe("Query", e)),
         };
     }
+    if w.first().is_some_and(|x| x == "campath") {
+        return crate::campath::ask(src, dir, root, &w[1..]);
+    }
     let req = match parse(text) {
         Ok(r) => r,
         Err(e) => return Answer::err(qe("Query", e)),

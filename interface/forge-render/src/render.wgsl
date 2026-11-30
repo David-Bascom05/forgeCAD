@@ -292,7 +292,9 @@ fn surface_fs(in: Shaded) -> @location(0) vec4f {
 // A decal (decal.rs): its faces' very triangles again, at the depth the surface drew them, shaded
 // as the surface with the image's colour laid into the base colour. Each record: origin (w the
 // map: 0 planar, 1 cylinder), x (w radius), y (w the centre's angle), z (w its height), size and
-// the turn's cos, sin, then opacity, mirror, layer.
+// the turn's cos, sin, then opacity, mirror, layer. A look (look.rs) adds its paint (linear
+// colour, w 1 when it paints) and material (metal, roughness, coat, each -1 kept; w its flags:
+// 1 repeats, 2 has an image, 4 a look). Map 2 is a sphere's, 3 box (triplanar).
 struct Decal {
     o: vec4f,
     x: vec4f,
@@ -300,6 +302,8 @@ struct Decal {
     z: vec4f,
     size: vec4f,
     look: vec4f,
+    paint: vec4f,
+    mat: vec4f,
 }
 struct Decals {
     d: array<Decal, 16>,
@@ -332,7 +336,13 @@ fn decal_uv(d: Decal, p: vec3f) -> vec2f {
     let q = p - d.o.xyz;
     var s = dot(q, d.x.xyz);
     var t = dot(q, d.y.xyz);
-    if d.o.w > 0.5 {
+    if d.o.w > 1.5 && d.o.w < 2.5 {
+        // a sphere's longitude and latitude, times its radius
+        let h = dot(q, d.z.xyz);
+        let lon = atan2(t, s);
+        t = atan2(h, length(vec2f(s, t))) * d.x.w;
+        s = lon * d.x.w;
+    } else if d.o.w > 0.5 && d.o.w < 1.5 {
         var a = atan2(t, s) - d.y.w;
         a = a - 6.2831853 * round(a / 6.2831853);
         s = a * d.x.w;
@@ -350,21 +360,90 @@ fn decal_uv(d: Decal, p: vec3f) -> vec2f {
     return vec2f(u, v);
 }
 
+// a repeating image at uv, filtered by the unwrapped uv's footprint (no seam at the repeat)
+fn tiled(uv: vec2f, layer: i32) -> vec4f {
+    return textureSampleGrad(decal_image, decal_smooth, fract(uv), layer, dpdx(uv), dpdy(uv));
+}
+
+// a record's image where p (normal n) is: a decal's clipped, a look's repeated, a box map's
+// three planes blended by the normal. Every sample is taken (their derivatives need every pixel of
+// the quad); the record's map picks.
+fn record_image(d: Decal, p: vec3f, n: vec3f) -> vec4f {
+    let layer = i32(d.look.z);
+    let uv = decal_uv(d, p);
+    let once = textureSample(decal_image, decal_smooth, uv, layer);
+    let tile = tiled(uv, layer);
+    let sc = max(d.size.x, 1e-6);
+    let bx = tiled(p.yz / sc, layer);
+    let by = tiled(p.xz / sc, layer);
+    let bz = tiled(p.xy / sc, layer);
+    let flags = u32(round(d.mat.w));
+    if d.o.w > 2.5 {
+        var wt = pow(abs(n), vec3f(4.0));
+        wt = wt / max(wt.x + wt.y + wt.z, 1e-6);
+        return bx * wt.x + by * wt.y + bz * wt.z;
+    }
+    if (flags & 1u) != 0u {
+        return tile;
+    }
+    return once;
+}
+
+// a look's colour and material on a tint: its paint for the base (times its image), its metal,
+// roughness and coat where it gives them. A tint with no roughness and a look giving none keeps
+// the old metalness-only w.
+fn painted(d: Decal, tint: vec4f, c: vec4f) -> vec4f {
+    let flags = u32(round(d.mat.w));
+    var base = tint.rgb;
+    if d.paint.w > 0.5 {
+        base = d.paint.rgb;
+    }
+    if (flags & 2u) != 0u {
+        base = base * c.rgb;
+    }
+    let cur = look_of(tint.a);
+    let metal = select(cur.metal, d.mat.x, d.mat.x >= 0.0);
+    let coat = select(cur.coat, d.mat.z, d.mat.z >= 0.0);
+    let rough = select(cur.rough, d.mat.y, d.mat.y >= 0.0);
+    if rough < 0.0 && coat < 0.5 {
+        return vec4f(base, metal);
+    }
+    let r = select(rough, 0.5, rough < 0.0);
+    let w = 2.0 + round(metal) + 2.0 * round(coat) + 4.0 * round(clamp(r, 0.0, 1.0) * 1000.0);
+    return vec4f(base, w);
+}
+
 @fragment
 fn decal_fs(in: DecalShaded) -> @location(0) vec4f {
-    let d = decals.d[in.decal];
-    let uv = decal_uv(d, in.local);
+    let d = decals.d[in.decal & 255u];
+    let under = in.decal >> 8u;
+    let u = decals.d[max(under, 1u) - 1u];
     // sampled before any branch: the derivatives need every pixel of the quad
-    let c = textureSample(decal_image, decal_smooth, uv, i32(d.look.z));
+    let c = record_image(d, in.local, in.local_n);
+    let cu = record_image(u, in.local, in.local_n);
+    let uv = decal_uv(d, in.local);
+    let flags = u32(round(d.mat.w));
+    if cut_away(in.p) {
+        discard;
+    }
+    // a look: its whole faces, painted
+    if (flags & 4u) != 0u {
+        return shade(Shaded(in.clip, in.p, in.n, painted(d, in.tint, c)));
+    }
+    // a decal over a look: the look's paint beneath its ink
+    var tint = in.tint;
+    if under > 0u {
+        tint = painted(u, in.tint, cu);
+    }
     var a = c.a * d.look.x;
     let off = uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0;
     // a planar decal lies only on what faces its way
     let away = d.o.w < 0.5 && dot(in.local_n, d.z.xyz) <= 0.0;
-    if off || away || a < 0.5 / 255.0 || cut_away(in.p) {
+    if off || away || a < 0.5 / 255.0 {
         discard;
     }
     // ink is no metal: the image's share of the base is a dielectric's
-    var w = in.tint.a;
+    var w = tint.a;
     if w < 2.0 {
         w = w * (1.0 - a);
     } else if a > 0.5 {
@@ -373,7 +452,7 @@ fn decal_fs(in: DecalShaded) -> @location(0) vec4f {
             w = w - 1.0;
         }
     }
-    let base = mix(in.tint.rgb, c.rgb, a);
+    let base = mix(tint.rgb, c.rgb, a);
     return shade(Shaded(in.clip, in.p, in.n, vec4f(base, w)));
 }
 

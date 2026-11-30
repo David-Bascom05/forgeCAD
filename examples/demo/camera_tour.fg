@@ -1,0 +1,18 @@
+# A camera path for recordings (help forge, "Camera paths"): forgecad record camera_tour.fg --path tour
+shared L = 60
+shared W = 30
+shared t = 6
+param top.r = 8
+param boss.h = 10
+sketch plan(on: xy) {
+  outline = rect(corner: (0, 0), size: (L, W))
+}
+base = extrude(plan, t)
+sketch top(on: base.end) {
+  c = circle((L / 2, W / 2), r)
+}
+boss = extrude(top.c, h)
+tour = camera_path(seconds: 6, keys: [{t: 0, view: "iso"},
+                                      {t: 3, view: "front", dist: 4 * L},
+                                      {t: 6, view: "iso", turns: 1}])
+orbit = camera_path(turntable: 1, seconds: 12)

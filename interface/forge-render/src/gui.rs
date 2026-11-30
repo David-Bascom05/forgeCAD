@@ -684,6 +684,10 @@ impl Gui {
         let t = self.shell.theme;
         r.back_colour = viewcube::rgb(t.view);
         r.look = self.shell.settings.look();
+        // the document's own lights, where it has them (`lights(..)`), over the app's style
+        if let Some(d) = self.shell.fg.as_ref().and_then(|f| f.lights.as_ref()) {
+            r.look.lighting = crate::look::doc_lighting(d);
+        }
         // the cube in the scheme's light or dark, as the view behind it is
         let [x, y, z] = if r.look.backdrop == crate::look::Backdrop::Solid {
             r.back_colour
@@ -2851,6 +2855,15 @@ impl Gui {
             let (rows, walls): (Vec<_>, Vec<_>) = b.thermos.into_iter().unzip();
             if let Some(p) = &mut self.shell.fg {
                 p.thermos = rows;
+                if let Some(c) = b.campaths {
+                    p.campaths = c;
+                }
+                if let Some(l) = b.looks {
+                    p.looks = l;
+                }
+                if let Some(l) = b.lights {
+                    p.lights = l;
+                }
             }
             // the last forming's meshes and maps let go off the window's thread: freeing them
             // here held up a frame (a fifth of a second on the cup)
@@ -3489,6 +3502,23 @@ impl Gui {
         };
         if kind == "sketch" {
             self.fg_edit_sketch(id);
+            return;
+        }
+        // a camera path is played and recorded in Capture: its settings, the path chosen
+        // a document's lights are set in Render Studio's Lighting, its looks in its Looks
+        if kind == "lights" || kind == "look" {
+            if kind == "look" {
+                self.shell.studio.look_sel = Some(id.to_string());
+            }
+            self.shell.out.push(crate::shell::Action::EnterEnv(
+                crate::shell::env::EnvId::RenderStudio,
+            ));
+            return;
+        }
+        if kind == "camera_path" {
+            let c = &mut self.shell.capture;
+            (c.settings_open, c.strip, c.preview_t, c.preview_seek) = (true, true, 0.0, true);
+            c.path = Some(id.to_string());
             return;
         }
         if crate::shell::sheet::is_sheet_kind(&kind) {
