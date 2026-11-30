@@ -2033,9 +2033,9 @@ fn post_window(ctx: &egui::Context, t: &Theme, v: Rect, w: &mut CamWs, places: &
             let mut post = s.arg("post").unwrap_or("").to_string();
             // a lathe's program posts with the lathe dialects (forge-turn's)
             let dialects: Vec<(String, String)> = if s.func == "lathe_program" {
-                ["fanuc-lathe", "haas-lathe", "linuxcnc-lathe"]
+                forge_turn::post::DIALECTS
                     .iter()
-                    .map(|n| (format!("\"{n}\""), (*n).to_string()))
+                    .map(|(n, _)| (format!("\"{n}\""), (*n).to_string()))
                     .collect()
             } else {
                 forge_post::DIALECTS
@@ -3381,6 +3381,33 @@ fn program_row(
             super::doc::Edit::Unset { id: p.name.clone(), arg: "coolant".into() }
         } else {
             super::doc::Edit::Set { id: p.name.clone(), arg: "coolant".into(), text: format!("\"{pick}\"") }
+        });
+    }
+    // units: millimetres (the default, no argument) or inches (`units: "inch"`)
+    let inch = p.arg_str("units").as_deref() == Some("inch");
+    let mut pick_inch = inch;
+    row(ui, t, "Units", width, 30.0, |ui| {
+        let r = egui::ComboBox::from_id_salt(format!("cam-programs-{}-units", p.name))
+            .width(ui.available_width() - 6.0)
+            .selected_text(if pick_inch { "Inches" } else { "Millimetres" })
+            .show_ui(ui, |ui| {
+                for (k, (v, words)) in [(false, "Millimetres"), (true, "Inches")].into_iter().enumerate() {
+                    let r = ui.selectable_value(&mut pick_inch, v, words);
+                    places.push((format!("cam:programs:{}:units:{k}", p.name), r.rect));
+                }
+            });
+        r.response.clone().on_hover_text(if pick_inch {
+            "Forge text: units: \"inch\" (G20: lengths in inches, feeds in in/min)"
+        } else {
+            "Forge text: not written (millimetres, G21)"
+        });
+        places.push((format!("cam:programs:{}:units", p.name), r.response.rect));
+    });
+    if pick_inch != inch {
+        edits.push(if pick_inch {
+            super::doc::Edit::Set { id: p.name.clone(), arg: "units".into(), text: "\"inch\"".into() }
+        } else {
+            super::doc::Edit::Unset { id: p.name.clone(), arg: "units".into() }
         });
     }
     // the checks, a row each

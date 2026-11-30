@@ -1586,6 +1586,28 @@ forgecad vendor list | show ID | export ID [-o F] | import F | new ID [--from ID
                 check F [--json]      sheet-metal vendor profiles (Vendor profiles)
 ```
 
+## Machining
+
+A `machining` first statement selects the CAM language: `part(..)`, `machine(..)`, `tool(..)`,
+`setup(..)`, the ops (facing, clear, contour, pocket, drill, the 3D finishes ..) and
+`program(..)`; a `lathe_setup` makes it a turning document (`turn_face`, `turn_rough` ..,
+`lathe_program(..)`). Every op is posted, the text read back, and the path the text means is
+certified. Full reference: docs/cam.md, docs/cam-turning.md.
+
+```
+p = program(op1, post: "fanuc", number: 1000, units: "inch")   # lengths in inches, feeds in/min
+p = lathe_program(op1, post: "fanuc-lathe", units: "inch")     # feeds in/rev, surface speed ft/min
+```
+`units:` is `"mm"` (the default) or `"inch"`: the dialect's cited inch code (G20) and its inch
+decimals; a dialect with no cited inch code refuses it, with the fix. Read back to mm exactly and
+certified as the mm program; an inch step coarser than the setup's `tol:` is a warning.
+
+```
+forgecad cam F.fg [--json] [-o F.nc]       post and certify; exit 0 full, 3 partial, 1 refused
+forgecad cam F.fg post [PROGRAM] [-o F]    the NC text (refused unless certified)
+forgecad cam F.fg sheet -o F.html          the setup sheet
+```
+
 ## Schematics and symbol libraries
 
 A `schematic` or `symbol_library` first statement selects the electronics language. Both use

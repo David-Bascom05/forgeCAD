@@ -17,7 +17,7 @@
 //! face  = turn_face(op1, tool: t1, to: 0, step: 1)
 //! rough = turn_rough(op1, tool: t1, leave: 0.3, step: 2, to: -56)
 //! fin   = turn_finish(op1, tool: t2, to: -55)
-//! prog  = lathe_program(op1, post: "fanuc-lathe", number: 1)
+//! prog  = lathe_program(op1, post: "fanuc-lathe", number: 1)   # units: "inch" posts in inches
 //! ```
 //!
 //! Also `bore_rough(op, tool:, leave:, step:, to:, from: D)` (D the drilled hole's diameter; then
@@ -579,7 +579,12 @@ impl TurnCam {
                 let si = self.setup_of(a)?;
                 let post_name = text(a, "post", None)?;
                 let number = num(a, "number", Some(1.0))? as u32;
-                self.program(name, si, &post_name, number);
+                let inch = match text(a, "units", Some("mm"))?.as_str() {
+                    "mm" => false,
+                    "inch" => true,
+                    _ => return Err("units: \"mm\" or \"inch\"".into()),
+                };
+                self.program(name, si, &post_name, number, inch);
                 Ok(V::Num(0.0))
             }
             x => Err(format!("`{x}` is not a turning built-in")),
@@ -587,7 +592,9 @@ impl TurnCam {
     }
 
     /// Posts the setup's ops, reads the text back, certifies the path it means.
-    fn program(&mut self, name: &str, si: usize, post_name: &str, number: u32) {
+    /// In inches (`units: "inch"`): lengths and the lead in inches, feeds in inch/rev, the
+    /// surface speed in ft/min, read back to mm exactly before it is certified.
+    fn program(&mut self, name: &str, si: usize, post_name: &str, number: u32, inch: bool) {
         let mut out = ProgramOut {
             name: name.into(),
             post: post_name.into(),
@@ -599,6 +606,7 @@ impl TurnCam {
         let job: Vec<OpPath> = idx.iter().map(|&i| self.paths[i].2.clone()).collect();
         let s = &self.setups[si].1;
         let r = post::Dialect::get(post_name)
+            .and_then(|d| if inch { d.inch() } else { Ok(d) })
             .map_err(|e| format!("{e:?}"))
             .and_then(|d| {
                 if let Some(m) = &s.machine
@@ -607,6 +615,16 @@ impl TurnCam {
                     self.warnings.push(format!(
                         "the machine `{}` speaks `{}`, the program is posted as `{post_name}`",
                         m.name, m.control
+                    ));
+                }
+                // an inch step coarser than the tolerance: a coordinate exact in mm may post up
+                // to half a step past it, which the certifier then refuses (rightly); say why
+                let (un, ud) = d.mm_per_unit(d.decimals);
+                let step = un / ud;
+                if d.inch && step > s.tol {
+                    self.warnings.push(format!(
+                        "in inches `{post_name}` writes {} decimals, a step of {step} mm, coarser than the setup's tol: {} mm: a finish may post past the tolerance and be refused (tol: {} or more, or units: \"mm\")",
+                        d.decimals, s.tol, (2.0 * step * 1000.0).ceil() / 1000.0
                     ));
                 }
                 let q = post::quantize(&job, number, name, &d).map_err(|e| format!("{e:?}"))?;

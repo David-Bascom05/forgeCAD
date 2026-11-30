@@ -872,6 +872,7 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "decimals",
             "feed_decimals",
             "coolant",
+            "units",
             // read by CAM-UI's export (cam/ui-3 export.rs)
             "file",
             "ext",
@@ -1416,12 +1417,15 @@ fn edit_distance(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
-/// A program's own post options (`program(.., decimals:, feed_decimals:, coolant:)`).
+/// A program's own post options (`program(.., decimals:, feed_decimals:, coolant:, units:)`).
 #[derive(Clone, Copy, Debug, Default)]
 struct PostOpts {
     decimals: Option<u32>,
     feed_decimals: Option<u32>,
     coolant: Option<forge_post::Coolant>,
+    /// `units: "inch"`: lengths in inches and feeds in inch/min, at the dialect's inch decimals,
+    /// under its cited inch code (refused where it has none).
+    inch: bool,
 }
 
 /// A leftover's boxes, why, radius and lowest tip (as `Leftover` holds them).
@@ -1574,8 +1578,19 @@ impl PartIn {
 /// whole-number limit (< 2^53) times 10^k is an integer, compared with q in u128 (10^22 · 2^53
 /// < 2^127), so F exactly at the limit passes; any other limit scaled in outward-rounded
 /// arithmetic (its lower end), so a pass is never a rounding.
-fn feed_over(q: i64, k: u32, max_feed: f64) -> bool {
+fn feed_over(q: i64, k: u32, inch: bool, max_feed: f64) -> bool {
     let k = k.min(22);
+    if inch {
+        // q · 10^-k inch/min = q · 254 / 10^(k+1) mm/min: over when q · 254 > max · 10^(k+1)
+        if max_feed >= 0.0 && max_feed.fract() == 0.0 && max_feed < 9007199254740992.0 && k < 22 {
+            return q > 0 && (q as u128) * 254 > (max_feed as u128) * 10u128.pow(k + 1);
+        }
+        // otherwise enclosed: over if it may be (q · 254 against max · 10^(k+1), each an interval)
+        let iv = forge_cam_geom::ival::Ival::pt;
+        let fq = iv(q as f64).mul(iv(254.0)).hi;
+        let fmax = iv(max_feed).mul(iv(10f64.ipow(k as i32 + 1))).lo;
+        return fq > fmax || fmax.is_nan();
+    }
     if max_feed >= 0.0 && max_feed.fract() == 0.0 && max_feed < 9007199254740992.0 {
         return q > 0 && (q as u128) > (max_feed as u128) * 10u128.pow(k);
     }
@@ -3538,10 +3553,17 @@ impl Cam {
                     }
                     Some(_) => return Err("coolant: \"flood\", \"mist\", \"through\" or \"off\"".into()),
                 };
+                let inch = match a.get("units") {
+                    None => false,
+                    Some(V::Str(u)) if u == "mm" => false,
+                    Some(V::Str(u)) if u == "inch" => true,
+                    Some(_) => return Err("units: \"mm\" or \"inch\"".into()),
+                };
                 let opts = PostOpts {
                     decimals: digits("decimals", 6.0)?,
                     feed_decimals: digits("feed_decimals", 4.0)?,
                     coolant,
+                    inch,
                 };
                 // `split: "setup"`: one program per setup, `NAME/SETUP`, numbered on from `number`
                 match a.get("split") {
@@ -10040,7 +10062,13 @@ impl Cam {
     /// `feed_decimals`, so F = q / 10^k exactly) at most its feed limit. Decided exactly: q and
     /// the limits are compared as integers and f64 values scaled in outward-rounded arithmetic
     /// (a limit's scaled lower end), so a pass is never a rounding. The first violation.
-    fn runtime_limits(&self, oi: usize, ms: &[forge_post::Motion], feed_decimals: u32) -> Option<CheckOut> {
+    fn runtime_limits(
+        &self,
+        oi: usize,
+        ms: &[forge_post::Motion],
+        feed_decimals: u32,
+        inch: bool,
+    ) -> Option<CheckOut> {
         let s = &self.setups[self.ops[oi].setup];
         let m = self.lib.machine(&s.machine).ok()?;
         let fail = |value: f64, limit: f64, what: String, i: usize| CheckOut {
@@ -10057,8 +10085,8 @@ impl Cam {
         };
         // 10^k exactly (k ≤ 22, so the power is an exact f64), then the limit times it
         let k = feed_decimals.min(22) as i32;
-        let fs = 10f64.ipow(k);
-        let over = |q: i64| feed_over(q, k as u32, m.max_feed);
+        let fs = if inch { 10f64.ipow(k) / 25.4 } else { 10f64.ipow(k) };
+        let over = |q: i64| feed_over(q, k as u32, inch, m.max_feed);
         for (i, mo) in ms.iter().enumerate() {
             match *mo {
                 // |q| < 2^53: the integer is the f64
@@ -10492,6 +10520,23 @@ impl Cam {
                 return po;
             }
         };
+        // inches: the dialect's cited inch code and its inch number formats (refused, with the
+        // fix, where no source gives the code); the text is quantised in inches exactly and read
+        // back to mm exactly (mm_per_unit) before it is certified
+        if opts.inch {
+            d = match d.with(&forge_post::PostOptions {
+                inch: true,
+                ..Default::default()
+            }) {
+                Ok(d) => d,
+                Err(e) => {
+                    let (c, w) = post_words(&e, post);
+                    po.code = Some(c.into());
+                    po.error = Some(w);
+                    return po;
+                }
+            };
+        }
         // the program's own number formats: the text is quantised, read back and certified at
         // them, as at the dialect's
         if let Some(k) = opts.decimals {
@@ -10499,6 +10544,22 @@ impl Cam {
         }
         if let Some(k) = opts.feed_decimals {
             d.feed_decimals = k;
+        }
+        // an inch step coarser than a setup's tolerance: a coordinate exact in mm (a floor, a
+        // wall) may post up to half a step past it, which the certifier then refuses; say why
+        if d.inch {
+            let step = 254.0 / (10.0 * 10f64.ipow(d.decimals as i32));
+            for &si in setups {
+                let tol = self.setups[si].tol;
+                if step > tol {
+                    self.warnings.push(format!(
+                        "program `{name}`: in inches `{post}` writes {} decimals, a step of {step} mm, coarser than setup `{}`'s tol: {tol} mm: a cut may post past the tolerance and be refused (tol: {} or more, or units: \"mm\")",
+                        d.decimals,
+                        self.setups[si].name,
+                        (2.0 * step * 1000.0).ceil() / 1000.0
+                    ));
+                }
+            }
         }
         let mut recs = vec![];
         // a control with no cited probe move but cited probing macros (Renishaw Inspection
@@ -10802,8 +10863,23 @@ impl Cam {
         }
         // certify what the text means: each op's records, quantised, as motion, back in the
         // part's frame
-        let scale = 10f64.ipow(d.decimals as i32);
-        let fscale = 10f64.ipow(d.feed_decimals as i32);
+        // one text unit in mm, exactly num / den: 10^-k mm, or 25.4 · 10^-k mm in inches (a
+        // length or feed q is then q · num / den mm, one rounding; for mm the division by 10^k
+        // it always was, bit for bit)
+        let (un, ud) = q.mm_per_unit();
+        let (fun, fud) = forge_post::QProgram {
+            number: 0,
+            title: String::new(),
+            recs: vec![],
+            decimals: d.feed_decimals,
+            feed_decimals: d.feed_decimals,
+            inch: q.inch,
+        }
+        .mm_per_unit();
+        let (un, ud, fun, fud) = (un as f64, ud as f64, fun as f64, fud as f64);
+        let scale = |x: i64| x as f64 * un / ud;
+        let fscale = |x: i64| x as f64 * fun / fud;
+        let to_units = |x: f64| x * ud / un;
         // each path read back and certified on its own (a function of the program's records
         // and the op, reading `self` only), on up to the threads there are; taken into the ops
         // after, in the paths' order, as before (the memos' state carried to the threads)
@@ -10838,9 +10914,9 @@ impl Cam {
                             phase: Phase::Hop,
                             ..
                         } => Some([
-                            (to[0] - o[0]) * scale,
-                            (to[1] - o[1]) * scale,
-                            (to[2] - o[2]) * scale,
+                            to_units(to[0] - o[0]),
+                            to_units(to[1] - o[1]),
+                            to_units(to[2] - o[2]),
                         ]),
                         _ => None,
                     })
@@ -10850,14 +10926,8 @@ impl Cam {
                     Err(k) => (vec![false; ms.len()], Some(k)),
                 };
                 // G5's runtime half: what the text commands the spindle and the feed, as read back
-                let runtime = self.runtime_limits(oi, &ms, d.feed_decimals);
-                let back = |p: [i64; 3]| {
-                    [
-                        p[0] as f64 / scale + o[0],
-                        p[1] as f64 / scale + o[1],
-                        p[2] as f64 / scale + o[2],
-                    ]
-                };
+                let runtime = self.runtime_limits(oi, &ms, d.feed_decimals, q.inch);
+                let back = |p: [i64; 3]| [scale(p[0]) + o[0], scale(p[1]) + o[1], scale(p[2]) + o[2]];
                 let path = &self.ops[oi].paths[pi];
                 // the planned probe moves' overtravel and window, in order (the text carries only
                 // the end of the search)
@@ -10889,25 +10959,21 @@ impl Cam {
                                     + (to[1] - at[1]).ipow(2)
                                     + (to[2] - at[2]).ipow(2))
                                 .sqrt();
-                                let fa = *f as f64 / fscale;
+                                let fa = fscale(*f);
                                 lc += l;
                                 time += if fa > 0.0 { l / fa * 60.0 } else { 0.0 };
                                 probe_from = None;
                                 at = to;
                                 continue;
                             }
-                            (
-                                to,
-                                if hop_at[mk] { Phase::Hop } else { Phase::Cut },
-                                *f as f64 / fscale,
-                            )
+                            (to, if hop_at[mk] { Phase::Hop } else { Phase::Cut }, fscale(*f))
                         }
                         forge_post::Motion::Arc { to, c, cw, f, full } => {
                             let t = back(*to);
                             if start.is_none() {
                                 start = Some(t);
                             }
-                            let cc = [c[0] as f64 / scale + o[0], c[1] as f64 / scale + o[1]];
+                            let cc = [scale(c[0]) + o[0], scale(c[1]) + o[1]];
                             let r = ((at[0] - cc[0]).ipow(2) + (at[1] - cc[1]).ipow(2)).sqrt();
                             // its length: the turn it sweeps (as the control reads it: a whole turn
                             // when `full`), with the height it climbs; its time at its feed
@@ -10926,13 +10992,13 @@ impl Cam {
                             }
                             let l = ((r * sweep).ipow(2) + (t[2] - at[2]).ipow(2)).sqrt();
                             lc += l;
-                            let fa = *f as f64 / fscale;
+                            let fa = fscale(*f);
                             time += if fa > 0.0 { l / fa * 60.0 } else { 0.0 };
                             moves.push(PMove::Arc {
                                 to: t,
-                                c: [c[0] as f64 / scale + o[0], c[1] as f64 / scale + o[1]],
+                                c: [scale(c[0]) + o[0], scale(c[1]) + o[1]],
                                 cw: *cw,
-                                f: *f as f64 / fscale,
+                                f: fscale(*f),
                             });
                             at = t;
                             column = None;
@@ -10942,16 +11008,14 @@ impl Cam {
                         // next protected move names every axis), a protected move is a feed move, a
                         // single-surface measure is a probe move that returns to its start
                         forge_post::Motion::ProbeOn(_) => continue,
-                        forge_post::Motion::ProbeProtected(p, f) => {
-                            (back(*p), Phase::Link, *f as f64 / fscale)
-                        }
+                        forge_post::Motion::ProbeProtected(p, f) => (back(*p), Phase::Link, fscale(*f)),
                         forge_post::Motion::ProbeSurface { axis, at: sv, q, .. } => {
                             let k = *axis as usize;
-                            let surf = *sv as f64 / scale + o[k];
+                            let surf = scale(*sv) + o[k];
                             let sgn = if surf >= at[k] { 1.0 } else { -1.0 };
                             let mut to = at;
                             to[k] = if k == 2 { surf } else { surf - sgn * ball_r };
-                            let over = *q as f64 / scale;
+                            let over = scale(*q);
                             let (_, entry) = planned_probes.next().unwrap_or((0.0, 0.0));
                             let l = (to[k] - at[k]).abs() + over;
                             lc += 2.0 * l;
@@ -10982,7 +11046,7 @@ impl Cam {
                                 at
                             };
                             // the search's time is at most its whole length at its feed
-                            let fa = *f as f64 / fscale;
+                            let fa = fscale(*f);
                             lc += l;
                             time += if fa > 0.0 { l / fa * 60.0 } else { 0.0 };
                             moves.push(PMove::Probe {
@@ -11869,14 +11933,20 @@ mod feed_tests {
     /// outward-rounded bound.
     #[test]
     fn a_feed_at_the_limit_passes_and_one_step_over_fails() {
-        assert!(!feed_over(100_000, 1, 10_000.0));
-        assert!(feed_over(100_001, 1, 10_000.0));
-        assert!(!feed_over(10_000, 0, 10_000.0));
-        assert!(feed_over(10_001, 0, 10_000.0));
-        assert!(!feed_over(5_000_000, 3, 5_000.0));
-        assert!(feed_over(37_264, 1, 3726.3));
-        assert!(!feed_over(37_262, 1, 3726.3));
-        assert!(feed_over(1, 1, f64::NAN));
+        assert!(!feed_over(100_000, 1, false, 10_000.0));
+        assert!(feed_over(100_001, 1, false, 10_000.0));
+        assert!(!feed_over(10_000, 0, false, 10_000.0));
+        assert!(feed_over(10_001, 0, false, 10_000.0));
+        assert!(!feed_over(5_000_000, 3, false, 5_000.0));
+        assert!(feed_over(37_264, 1, false, 3726.3));
+        assert!(!feed_over(37_262, 1, false, 3726.3));
+        assert!(feed_over(1, 1, false, f64::NAN));
+        // inches: 393.7 in/min is 9999.98 mm/min, 393.8 is 10002.52
+        assert!(!feed_over(3937, 1, true, 10_000.0));
+        assert!(feed_over(3938, 1, true, 10_000.0));
+        assert!(!feed_over(3937, 1, true, 9999.99));
+        assert!(feed_over(3937, 1, true, 9999.979));
+        assert!(feed_over(1, 1, true, f64::NAN));
     }
 }
 

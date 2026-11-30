@@ -469,7 +469,7 @@ fn every_dialog_field_is_an_argument_the_language_takes() {
     // the setup and program statements the dialogs write
     for (f, keys) in [
         ("setup", &["machine", "stock", "origin", "wcs", "tol", "clearance", "clear", "retract", "at", "fixture", "from"][..]),
-        ("program", &["post", "number", "ops", "file", "ext", "out", "comment", "tools"][..]),
+        ("program", &["post", "number", "ops", "file", "ext", "out", "comment", "tools", "coolant", "decimals", "feed_decimals", "units"][..]),
         ("cylinder", &["d", "margin", "below"][..]),
         ("tube", &["d", "id", "margin", "below"][..]),
     ] {
@@ -1216,4 +1216,30 @@ fn an_adaptive_op_shows_what_clear_would_take() {
     assert!(words.ends_with(&format!("{pct:.0}% {} time", if est < own.1 { "less" } else { "more" })), "{words}");
     assert!(words.starts_with('\u{2265}'), "{words}");
     shot(&mut h, "cam-adaptive-vs-clear");
+}
+
+/// NC Programs: Units chooses inches (`units: "inch"` written), the program posts G20 and
+/// certifies as before; Millimetres takes the argument out again.
+#[test]
+fn units_choose_inches_and_back() {
+    let Some((mut h, _)) = open("units") else { return };
+    tap(&mut h, "tool:NC Programs");
+    h.step();
+    tap(&mut h, "cam:dock:programs");
+    h.step();
+    tap(&mut h, "cam:programs:prog:units");
+    shot(&mut h, "cam-units-open");
+    tap(&mut h, "cam:programs:prog:units:1");
+    h.step();
+    assert!(text(&h).contains("units: \"inch\""), "{}", text(&h));
+    settle(&mut h);
+    let w = h.gui.shell.cam.as_ref().unwrap();
+    assert_eq!(w.run.as_ref().unwrap().certification, "full");
+    let p = w.run.as_ref().unwrap().program("prog").expect("posted");
+    assert!(p.text.as_deref().is_some_and(|t| t.contains("G20") && !t.contains("G21")), "{:?}", p.error);
+    shot(&mut h, "cam-units-inch");
+    tap(&mut h, "cam:programs:prog:units");
+    tap(&mut h, "cam:programs:prog:units:0");
+    h.step();
+    assert!(!text(&h).contains("units:"), "{}", text(&h));
 }

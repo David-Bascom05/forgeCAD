@@ -246,3 +246,122 @@ fn a_named_stock_turns_at_cited_cutting_data() {
     let cam = forge_turn_lang::run(&bad, &d);
     assert!(!cam.ok && cam.errors.iter().any(|e| e.contains("unobtainium")));
 }
+
+/// Every number of a word `letter` in the text (comments out).
+fn words(text: &str, letter: char) -> Vec<f64> {
+    text.lines()
+        .flat_map(|l| {
+            l.split('(')
+                .next()
+                .unwrap_or("")
+                .split_whitespace()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .filter_map(|w| w.strip_prefix(letter).and_then(|r| r.parse::<f64>().ok()))
+        .collect()
+}
+
+#[test]
+fn an_inch_lathe_program_is_the_mm_one_in_inches_and_certifies_the_same() {
+    // every shipped turning document, on every lathe dialect: G20 for G21, X and Z within half
+    // an inch step of the mm numbers, the lead in inches, the surface speed in ft/min; read back
+    // to mm and certified, with the mm program's verdicts
+    let d = dir();
+    for name in ["shaft_turn.fg", "collar_turn.fg", "hub_turn.fg", "nut_turn.fg"] {
+        // at a tolerance the inch step (0.0001 in = 0.00254 mm) can meet: at the default 0.002
+        // mm a finish exact in mm may post past it in inches, refused (the next test)
+        let src = std::fs::read_to_string(d.join(name))
+            .unwrap()
+            .replace("lathe_setup(f,", "lathe_setup(f, tol: 0.006,");
+        for (post, _) in forge_turn::post::DIALECTS {
+            let src = src.replace("post: \"fanuc-lathe\"", &format!("post: \"{post}\""));
+            let mm = forge_turn_lang::run(&src, &d);
+            let inch_src = src.replace(
+                &format!("post: \"{post}\""),
+                &format!("post: \"{post}\", units: \"inch\""),
+            );
+            assert_ne!(inch_src, src, "{name}: no lathe_program to post");
+            let inch = forge_turn_lang::run(&inch_src, &d);
+            assert_eq!(
+                mm.certification(),
+                inch.certification(),
+                "{name} {post}: {:?} {:?}",
+                inch.errors,
+                inch.ops.iter().map(|o| (&o.name, &o.refusal)).collect::<Vec<_>>()
+            );
+            for (a, b) in mm.ops.iter().zip(&inch.ops) {
+                assert_eq!(a.status, b.status, "{name} {post} {}", a.name);
+            }
+            let (Some(tm), Some(ti)) = (mm.program_text(), inch.program_text()) else {
+                assert!(
+                    mm.program_text().is_none() && inch.program_text().is_none(),
+                    "{name} {post}"
+                );
+                continue;
+            };
+            assert!(tm.contains("G21") && !tm.contains("G20"), "{name} {post}");
+            assert!(ti.contains("G20") && !ti.contains("G21"), "{name} {post}");
+            for c in ['X', 'Z'] {
+                let (a, b) = (words(tm, c), words(ti, c));
+                assert_eq!(a.len(), b.len(), "{name} {post} {c}");
+                for (x, y) in a.iter().zip(&b) {
+                    // the mm text's own rounding (half of 0.001 mm) and the inch text's (half of
+                    // 0.0001 in); a diameter's X is twice the radius, rounded once
+                    assert!(
+                        (x / 25.4 - y).abs() <= 0.5e-4 + 0.5e-3 / 25.4 + 1e-9,
+                        "{name} {post} {c}: {x} mm, {y} in"
+                    );
+                }
+            }
+            let (sa, sb) = (words(tm, 'S'), words(ti, 'S'));
+            assert_eq!(sa.len(), sb.len());
+            for (x, y) in sa.iter().zip(&sb) {
+                // a surface speed (m/min to ft/min) or a spindle speed (rpm either way)
+                assert!(
+                    (x - y).abs() < 0.5 || (x / 0.3048 - y).abs() <= 0.5 + 0.5 / 0.3048,
+                    "{name} {post} S: {x}, {y}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_lathe_program_takes_mm_or_inch() {
+    let d = dir();
+    let src = std::fs::read_to_string(d.join("shaft_turn.fg"))
+        .unwrap()
+        .replace("post: \"fanuc-lathe\"", "post: \"fanuc-lathe\", units: \"cubit\"");
+    let cam = forge_turn_lang::run(&src, &d);
+    assert!(!cam.ok);
+    assert!(
+        cam.errors.iter().any(|e| e.contains("units: \"mm\" or \"inch\"")),
+        "{:?}",
+        cam.errors
+    );
+}
+
+#[test]
+fn an_inch_step_coarser_than_the_tolerance_is_said_and_a_finish_past_it_refused() {
+    // the shaft at the default tol (0.002 mm): its finish, exact in mm, posts in inches up to
+    // half a step (0.00127 mm) further along Z at the shoulder, past the tolerance: refused, as
+    // it must be, with a warning that names the step and the fixes
+    let d = dir();
+    let src = std::fs::read_to_string(d.join("shaft_turn.fg"))
+        .unwrap()
+        .replace("post: \"fanuc-lathe\"", "post: \"fanuc-lathe\", units: \"inch\"");
+    let cam = forge_turn_lang::run(&src, &d);
+    assert_eq!(cam.certification(), "refused");
+    assert_eq!(
+        cam.ops.iter().find(|o| o.name == "fin").unwrap().status,
+        "refused"
+    );
+    assert!(
+        cam.warnings
+            .iter()
+            .any(|w| w.contains("0.00254") && w.contains("units: \"mm\"")),
+        "{:?}",
+        cam.warnings
+    );
+}
