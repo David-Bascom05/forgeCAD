@@ -82,10 +82,16 @@ impl DecalOut {
             Map::Planar => (q.dot(f.x().get()), q.dot(f.y().get())),
             Map::Cylinder { radius } => {
                 let (x, y, z) = (q.dot(f.x().get()), q.dot(f.y().get()), q.dot(f.z().get()));
-                (wrap_angle(y.atan2(x) - self.at[0]) * radius, z - self.at[1])
+                (
+                    wrap_angle(forge_math::dmath::atan2(y, x) - self.at[0]) * radius,
+                    z - self.at[1],
+                )
             }
         };
-        let (c, sn) = (self.rotate.cos(), self.rotate.sin());
+        let (c, sn) = (
+            forge_math::dmath::cos(self.rotate),
+            forge_math::dmath::sin(self.rotate),
+        );
         let (s, t) = (c * s + sn * t, -sn * s + c * t);
         let u = s / self.size[0] + 0.5;
         let v = 0.5 - t / self.size[1];
@@ -132,8 +138,8 @@ impl DecalOut {
             Map::Cylinder { radius } => {
                 let (a, h) = (self.at[0], self.at[1]);
                 f.origin
-                    + f.x().get() * (radius * a.cos())
-                    + f.y().get() * (radius * a.sin())
+                    + f.x().get() * (radius * forge_math::dmath::cos(a))
+                    + f.y().get() * (radius * forge_math::dmath::sin(a))
                     + f.z().get() * h
             }
         }
@@ -412,7 +418,7 @@ pub fn decal(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
             out.frame = f;
             let angle_height = |p: Point3| {
                 let l = f.point_to_local(p);
-                [l.y.atan2(l.x), l.z]
+                [forge_math::dmath::atan2(l.y, l.x), l.z]
             };
             out.at = match at {
                 Some(Value::Tuple(t)) if t.len() == 2 => {

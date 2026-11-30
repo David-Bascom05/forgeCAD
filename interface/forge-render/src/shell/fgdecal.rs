@@ -59,7 +59,7 @@ pub fn grip_plane(d: &DecalOut) -> (Point3, Vec3) {
         Map::Cylinder { .. } => {
             let f = &d.frame;
             let a = d.at[0];
-            (c, f.x().get() * a.cos() + f.y().get() * a.sin())
+            (c, f.x().get() * forge_math::dmath::cos(a) + f.y().get() * forge_math::dmath::sin(a))
         }
     }
 }
@@ -71,10 +71,10 @@ pub fn axes(d: &DecalOut) -> (Vec3, Vec3) {
         Map::Planar => (f.x().get(), f.y().get()),
         Map::Cylinder { .. } => {
             let a = d.at[0];
-            (f.y().get() * a.cos() - f.x().get() * a.sin(), f.z().get())
+            (f.y().get() * forge_math::dmath::cos(a) - f.x().get() * forge_math::dmath::sin(a), f.z().get())
         }
     };
-    let (c, s) = (d.rotate.cos(), d.rotate.sin());
+    let (c, s) = (forge_math::dmath::cos(d.rotate), forge_math::dmath::sin(d.rotate));
     (x * c + y * s, y * c - x * s)
 }
 
@@ -91,7 +91,7 @@ pub fn dragged(start: &DecalOut, grip: Grip, from: Point3, to: Point3) -> DecalO
                 Map::Cylinder { radius } => {
                     let (n_at, _) = (start.at, ());
                     let f = &start.frame;
-                    let tangent = f.y().get() * n_at[0].cos() - f.x().get() * n_at[0].sin();
+                    let tangent = f.y().get() * forge_math::dmath::cos(n_at[0]) - f.x().get() * forge_math::dmath::sin(n_at[0]);
                     d.at = [
                         n_at[0] + by.dot(tangent) / radius.max(1e-9),
                         n_at[1] + by.dot(f.z().get()),
