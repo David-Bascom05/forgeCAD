@@ -388,6 +388,10 @@ fn choices_for(fg: &super::fg::FgPanel, kind: K) -> Vec<String> {
     };
     for sk in &fg.sketches {
         match kind {
+            // curves that cross: no whole profile, but each face they bound (by a point in it)
+            K::Profile | K::Profiles if !sk.faces.is_empty() => {
+                out.extend(sk.faces.iter().map(|f| f.0.clone()));
+            }
             K::Profile | K::Profiles => {
                 out.push(sk.id.clone());
                 out.extend(sk.closed.iter().cloned());

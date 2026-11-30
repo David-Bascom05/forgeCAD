@@ -26,6 +26,9 @@ pub struct SketchRefs {
     /// Where each named entity and loop segment (by its text) lies in the world, as a polyline
     /// (a point: one place): what a UI draws of the sketch on the part and picks it by.
     pub shapes: Vec<(String, Vec<[f64; 3]>)>,
+    /// When its curves cross (so `profiles` refuses it): each face they bound, as the
+    /// `S.region(at: (x, y))` that names it and its outline in the world.
+    pub faces: Vec<(String, Vec<[f64; 3]>)>,
 }
 
 /// An entity of a solved sketch as a polyline in the world: a point's one place, a line's ends,
@@ -182,6 +185,9 @@ fn sketch_refs(id: &str, v: &Value) -> Option<SketchRefs> {
             continue;
         }
         let Value::Ent(e) = val else { continue };
+        if e.kind == EntKind::Region {
+            continue;
+        }
         let text = format!("{id}.{name}");
         if e.loop_segs.is_empty() {
             r.shapes.push((text.clone(), polyline(&sk, e.id)));
@@ -202,6 +208,34 @@ fn sketch_refs(id: &str, v: &Value) -> Option<SketchRefs> {
                 }
                 r.closed.push(text);
             }
+            EntKind::Region => {}
+        }
+    }
+    // crossing curves: the faces their arrangement bounds, each named by a point inside it
+    if sk.solved
+        && matches!(
+            forge_sketch::profiles(&sk.s),
+            Err(forge_sketch::ExtractError::SelfIntersection { .. }
+                | forge_sketch::ExtractError::Branch { .. })
+        )
+        && let Ok(fs) = forge_sketch::arrange::faces(&sk.s, &|_| true)
+    {
+        let round = |v: f64| (v * 100.0).round() / 100.0;
+        for (poly, at) in fs {
+            let (x, y) = (round(at.x), round(at.y));
+            let text = format!(
+                "{id}.region(at: ({}, {}))",
+                forge_agent::short(x),
+                forge_agent::short(y)
+            );
+            let world = poly
+                .iter()
+                .map(|p| {
+                    let q = sk.world(*p);
+                    [q.x, q.y, q.z]
+                })
+                .collect();
+            r.faces.push((text, world));
         }
     }
     Some(r)

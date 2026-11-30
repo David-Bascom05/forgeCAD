@@ -174,6 +174,17 @@ outside the part builds). A loop that crosses or touches itself, or two loops cr
 overlapping, is `SketchProfile` naming the two entities; a knife edge (a line leaving tangent
 along the arc it came on) is not a crossing.
 
+Curves that cross still bound regions: `S.region(at: (x, y))` is the face of the sketch's
+arrangement round that point (lines, arcs and circles cut exactly where they meet, an end landing
+on a curve cuts it there, dangling lines left out, islands inside it its holes), and it is a
+profile anywhere one is taken: `extrude(S.region(at: (10, 10)), 5)`, `cut(..)`, `revolve(..)`, or
+several in a list. The point is found afresh each run; one in no closed region is `SketchRegion`
+at the `at:` (an edit that moves the curves past it says so). A curve cut into pieces names its
+walls by its own name: `E.side(S.c)` is every piece of `c`'s wall. Construction takes no part. A
+spline or ellipse takes part whole (one that crosses another curve away from its ends is
+`SketchRegion`, as are two curves lying along each other). The app's profile pick writes this
+form for a click inside crossing curves.
+
 Text in a sketch:
 
 ```

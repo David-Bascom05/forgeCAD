@@ -208,3 +208,100 @@ fn trim_cuts_a_rectangles_side_and_ctrl_z_takes_it_back_whole() {
     steps(&mut h, 3);
     assert_eq!(rows(&h), before, "one undo, the whole trim");
 }
+
+/// A plate, and on it a rectangle and a circle that cross: no profile as a whole.
+const CROSSING: &str = "sketch plan(on: xy) {
+  outline = rect(corner: (-30, -30), size: (60, 60))
+}
+base = extrude(plan, 20)
+sketch top(on: base.end) {
+  o = rect(corner: (-20, -10), size: (30, 20))
+  c = circle((10, 0), 8)
+}
+";
+
+#[test]
+fn a_click_inside_crossing_curves_picks_that_region_for_an_extrude() {
+    let dir = std::env::temp_dir().join(format!("fg-sketch-gaps-{}-region", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("p.fg");
+    std::fs::write(&file, CROSSING).unwrap();
+    let _ = std::fs::remove_file(forge_lang::undo::log_path(&file));
+    let mut h = match Headless::new((1400.0, 860.0), 1.0) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("skipped: {e}");
+            return;
+        }
+    };
+    h.step();
+    h.gui.open(file.to_str().unwrap());
+    assert!(h.until(ready), "never ready: {}", h.gui.shell.status);
+    // the sketch's faces are offered: the rectangle less the bite, the bite, the rest of the disc
+    let faces = h
+        .gui
+        .shell
+        .fg
+        .as_ref()
+        .unwrap()
+        .sketches
+        .iter()
+        .find(|s| s.id == "top")
+        .unwrap()
+        .faces
+        .len();
+    assert_eq!(faces, 3);
+    assert!(h.click("tool:Extrude"));
+    assert!(h.until(|g| g.shell.fg.as_ref().is_some_and(|p| p.tool.is_some())));
+    steps(&mut h, 3);
+    // the dialog offers the faces, not the crossing loops (which no profile can take)
+    let chips: Vec<String> = h
+        .gui
+        .shell
+        .places
+        .iter()
+        .filter(|p| p.0.starts_with("fg:choice:Profile:"))
+        .map(|p| p.0.clone())
+        .collect();
+    assert!(chips.iter().any(|c| c.contains("top.region(at: (")), "{chips:?}");
+    assert!(
+        !chips.iter().any(|c| c.ends_with("top.c") || c.ends_with("top.o")),
+        "{chips:?}"
+    );
+    // inside the circle, outside the rectangle
+    let at = screen(&h, 15.0, 0.0);
+    h.move_to(at.x, at.y);
+    steps(&mut h, 4);
+    assert!(
+        h.gui.shell.status.contains("top.region(at: ("),
+        "{}",
+        h.gui.shell.status
+    );
+    shot(&mut h, "sketch-region-hover");
+    h.button(true);
+    h.step();
+    h.button(false);
+    steps(&mut h, 6);
+    let t = h.gui.shell.fg.as_ref().unwrap().tool.as_ref().unwrap();
+    let picks = t
+        .slots
+        .iter()
+        .find(|s| s.label == "Profile")
+        .unwrap()
+        .picks
+        .clone();
+    assert_eq!(picks.len(), 1, "{picks:?}");
+    assert!(picks[0].starts_with("top.region(at: ("), "{picks:?}");
+    assert!(h.until(ready));
+    steps(&mut h, 3);
+    assert!(h.click("fg:tool:ok"));
+    h.step();
+    assert!(h.until(ready), "{}", h.gui.shell.status);
+    let src = h.gui.fg.as_ref().unwrap().src.clone();
+    assert!(
+        src.contains(&format!("extrude1 = extrude({}, ", picks[0])),
+        "{src}"
+    );
+    let run = forge_lang::run(&src, Default::default(), Default::default()).0;
+    assert!(run.ok(), "{:?}\n{src}", run.errors);
+}

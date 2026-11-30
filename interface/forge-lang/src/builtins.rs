@@ -1770,6 +1770,11 @@ pub(crate) fn profile_of(
             let segs = s.borrow().ents.iter().map(|e| e.0).collect();
             Ok((s, p, segs))
         }
+        Value::Ent(e) if e.kind == EntKind::Region => {
+            let at = e.sk.borrow().regions_at[e.id.0 as usize];
+            let (p, ids) = e.sk.borrow().region(at, span)?;
+            Ok((e.sk.clone(), p, ids))
+        }
         Value::Ent(e) => {
             let ids: Vec<EntityId> = if e.loop_segs.is_empty() {
                 vec![e.id]
@@ -1793,6 +1798,35 @@ type Regions = (Rc<RefCell<Sk>>, Vec<forge_ops::Profile>, Vec<EntityId>);
 
 /// The regions a list of loops of one sketch (a sketch text) bound, only they.
 pub(crate) fn profiles_of(xs: &[Value], span: Span) -> R<Regions> {
+    // regions by their points (`[S.region(at: a), S.region(at: b)]`): each its own face
+    if !xs.is_empty()
+        && xs
+            .iter()
+            .all(|x| matches!(x, Value::Ent(e) if e.kind == EntKind::Region))
+    {
+        let (mut sk, mut ps, mut ids): (Option<Rc<RefCell<Sk>>>, Vec<forge_ops::Profile>, Vec<EntityId>) =
+            (None, vec![], vec![]);
+        for x in xs {
+            let Value::Ent(e) = x else {
+                unreachable!("all regions")
+            };
+            if let Some(s) = &sk
+                && !Rc::ptr_eq(s, &e.sk)
+            {
+                return Err(Error::OtherSketch {
+                    span,
+                    sketch: e.sk.borrow().id.clone(),
+                    here: s.borrow().id.clone(),
+                });
+            }
+            sk = Some(e.sk.clone());
+            let at = e.sk.borrow().regions_at[e.id.0 as usize];
+            let (p, more) = e.sk.borrow().region(at, span)?;
+            ps.push(p);
+            ids.extend(more.into_iter().filter(|m| !ids.contains(m)).collect::<Vec<_>>());
+        }
+        return Ok((sk.expect("a region"), ps, ids));
+    }
     let mut sk: Option<Rc<RefCell<Sk>>> = None;
     let mut ids = Vec::new();
     for x in xs.iter() {
@@ -3388,18 +3422,30 @@ pub fn side(ev: &mut Eval, f: &Feat, e: &Ent, span: Span) -> R<Value> {
         e.loop_segs.to_vec()
     };
     let root = Name::feature(f.hid);
-    let segs: Vec<u64> = ids.iter().map(|&i| sk.borrow().seg_id(i)).collect();
+    let mut segs: Vec<u64> = ids.iter().map(|&i| sk.borrow().seg_id(i)).collect();
+    // a curve cut into pieces (a region of crossing curves, `S.region(at:)`): each piece's face
+    const PIECE: u64 = 0xffff << 48;
+    if let Some(Feature::Extrude { profile, .. } | Feature::Revolve { profile, .. }) =
+        crate::holes::kernel_feature(ev, f.idx)
+    {
+        let pieces: Vec<u64> = profile
+            .loops
+            .iter()
+            .flat_map(|l| l.segments.iter().map(|g| g.1))
+            .filter(|&g| g & forge_sketch::arrange::CUT != 0 && segs.contains(&(g & !PIECE)))
+            .collect();
+        segs.extend(pieces);
+    }
     let regions = region_roots(ev, f);
     let names: Vec<Name> = match crate::shapes::side_names(ev, f, &segs) {
         Some(n) => n,
-        None => ids
+        None => segs
             .iter()
-            .flat_map(|&i| {
-                let seg = sk.borrow().seg_id(i);
+            .flat_map(|&seg| {
                 // a several-region extrude's wall is named under its region's root
                 let root = regions
                     .as_ref()
-                    .and_then(|rs| rs.iter().find(|r| r.1.contains(&seg)))
+                    .and_then(|rs| rs.iter().find(|r| r.1.contains(&(seg & !PIECE))))
                     .map_or(root, |r| r.0);
                 // a revolve's faces are named per part of the turn as well
                 if f.kind == "revolve" {

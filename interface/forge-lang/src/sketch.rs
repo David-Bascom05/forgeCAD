@@ -33,6 +33,8 @@ pub struct Sk {
     /// The numbers that placed and sized entities, by role ("x", "y" of a point or a circle's
     /// written centre, "r"), with where they came from: what fixes that move or resize set.
     pub nums: Vec<(EntityId, &'static str, crate::values::Num)>,
+    /// The points `S.region(at:)` named faces by, in order: a region value is its index here.
+    pub regions_at: Vec<Point2>,
     /// The solve `finish` came to (its regions worked out once, for this run and the next).
     done: Done,
 }
@@ -103,6 +105,7 @@ impl Sk {
             params: Default::default(),
             free: false,
             nums: vec![],
+            regions_at: vec![],
             done: Done::default(),
         }
     }
@@ -663,6 +666,34 @@ impl Sk {
             }
         }
         Ok(p)
+    }
+
+    /// The face of the sketch's arrangement round a point (`S.region(at:)`): crossing curves cut
+    /// where they meet, its segments named as `profile` names them (a piece of a cut curve by
+    /// the curve and its piece). With it, the entities that bound it.
+    pub fn region(&self, at: Point2, span: Span) -> R<(Profile, Vec<EntityId>)> {
+        const PIECE: u64 = 0xffff << 48;
+        let solved = match &self.done.0 {
+            Some(d) if d.out.same_bits(&self.s) => &d.out,
+            _ => &self.s,
+        };
+        let mut p = forge_sketch::region_at(solved, &|_| true, at).map_err(|error| Error::SketchRegion {
+            span,
+            sketch: self.id.clone(),
+            error,
+        })?;
+        let seg_id = self.seg_ids();
+        let mut ids = vec![];
+        for l in &mut p.loops {
+            for g in &mut l.segments {
+                let (piece, e) = (g.1 & PIECE, EntityId(g.1 & !PIECE));
+                if !ids.contains(&e) {
+                    ids.push(e);
+                }
+                g.1 = piece | seg_id(e);
+            }
+        }
+        Ok((p, ids))
     }
 
     /// Every region of the sketch, its segments named as `profile` names them.

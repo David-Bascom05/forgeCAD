@@ -479,6 +479,8 @@ pub enum EntKind {
     Arc,
     Spline,
     Loop,
+    /// A face of the sketch's arrangement, by a point in it (`S.region(at:)`).
+    Region,
 }
 
 /// What an expect line measures.
@@ -738,6 +740,12 @@ pub enum Error {
         sketch: String,
         error: forge_sketch::ExtractError,
     },
+    /// `S.region(at:)` found no region there, or the curves round it can't be cut.
+    SketchRegion {
+        span: Span,
+        sketch: String,
+        error: forge_sketch::RegionError,
+    },
     /// The kernel refused the feature.
     Build {
         span: Span,
@@ -963,6 +971,7 @@ impl Error {
             | SketchNotSolved { span, .. }
             | SketchKernel { span, .. }
             | SketchProfile { span, .. }
+            | SketchRegion { span, .. }
             | Build { span, .. }
             | TaperCloses { span, .. }
             | NoFace { span, .. }
@@ -1049,6 +1058,7 @@ impl Error {
             SketchNotSolved { .. } => "SketchNotSolved",
             SketchKernel { .. } => "SketchKernel",
             SketchProfile { .. } => "SketchProfile",
+            SketchRegion { .. } => "SketchRegion",
             Build { .. } => "Build",
             TaperCloses { .. } => "TaperCloses",
             NoFace { .. } => "NoFace",
@@ -1309,6 +1319,7 @@ impl Error {
             }
             SketchKernel { sketch, error, .. } => format!("sketch {sketch}: {}", words(error)),
             SketchProfile { sketch, error, .. } => format!("sketch {sketch}: {}", words(error)),
+            SketchRegion { sketch, error, .. } => format!("sketch {sketch}: {}", region_words(error)),
             Build { id, error, fit, .. } => {
                 let mut t = format!("{id}: the kernel refused it: {}", regen_text(error));
                 if let Some(Intermittent { from, to, why }) = fit.as_ref().and_then(|f| f.intermittent.as_ref()) {
@@ -1646,6 +1657,24 @@ fn extent_text(e: &forge_model::ExtentError) -> String {
         X::AlongSketch => "its direction lies in the sketch's plane".into(),
         X::BadSize => "its distance or angle must be above zero, and at most a whole turn".into(),
         X::Unsupported(w) => format!("{w} is not supported"),
+    }
+}
+
+/// What `S.region(at:)` couldn't do, in words with its place.
+fn region_words(e: &forge_sketch::RegionError) -> String {
+    use forge_sketch::RegionError as E;
+    match e {
+        E::Outside { at } => format!(
+            "({}, {}) lies in no closed region; put `at:` inside the curves that bound the one you mean",
+            forge_agent::short(at.x),
+            forge_agent::short(at.y)
+        ),
+        E::CrossesSpline { .. } => {
+            "a spline or ellipse crosses another curve: a region can't be cut from it yet; trim it to meet at its ends"
+                .into()
+        }
+        E::Overlap { .. } => "two curves lie along each other: delete or trim one".into(),
+        o => words(o),
     }
 }
 

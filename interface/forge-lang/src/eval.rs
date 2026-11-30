@@ -2021,6 +2021,28 @@ impl<'s> Eval<'s> {
                 .join(" ");
             return crate::asm::part_call_on(&a, text, span);
         }
+        // `S.region(at: (x, y))`: the face of a sketch's arrangement round a point
+        if let ExprKind::Attr(o, m) = &f.kind
+            && m == "region"
+            && let Value::Sketch(sk) = self.expr(o)?
+        {
+            let a = crate::builtins::Args::bind(self, "region", &["at"], args, span)?;
+            let p = crate::builtins::p2_of(self, a.req("at")?, a.span("at"))?;
+            let at = crate::builtins::pos2(self, p);
+            let k = {
+                let mut s = sk.borrow_mut();
+                s.regions_at.push(at);
+                s.regions_at.len() - 1
+            };
+            // found now, so a point outside every region is said where it's written
+            sk.borrow().region(at, a.span("at"))?;
+            return Ok(Value::Ent(Ent {
+                sk,
+                id: EntityId(k as u64),
+                kind: EntKind::Region,
+                loop_segs: Rc::new(vec![]),
+            }));
+        }
         // `E.side(entity)`: the face one entity of E's profile made
         if let ExprKind::Attr(o, m) = &f.kind
             && m == "side"
