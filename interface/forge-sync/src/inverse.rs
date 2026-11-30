@@ -18,9 +18,26 @@ pub fn inverse(before: &str, op: &Op, after: &str) -> Option<Op> {
 
 fn candidate(before: &str, op: &Op, after: &str) -> Option<Op> {
     Some(match op {
-        Op::SetParam { param, .. } => Op::SetParam {
-            param: param.clone(),
-            value: literal(before, param)?,
+        Op::SetParam { param, .. } => match literal(before, param) {
+            Some(value) => Op::SetParam {
+                param: param.clone(),
+                value,
+            },
+            // it was an equation: written back as it was
+            None => Op::SetParamText {
+                param: param.clone(),
+                text: rhs_text(before, param)?,
+            },
+        },
+        Op::SetParamText { param, .. } => match literal(before, param) {
+            Some(value) => Op::SetParam {
+                param: param.clone(),
+                value,
+            },
+            None => Op::SetParamText {
+                param: param.clone(),
+                text: rhs_text(before, param)?,
+            },
         },
         Op::Rename { from, to } => Op::Rename {
             from: to.clone(),
@@ -84,6 +101,20 @@ fn candidate(before: &str, op: &Op, after: &str) -> Option<Op> {
 }
 
 /// The literal a param is set to in `src`.
+/// A param's right side as `src` writes it.
+fn rhs_text(src: &str, key: &ParamKey) -> Option<String> {
+    let prog = syntax::parse(src).ok()?;
+    prog.iter().find_map(|s| match &s.kind {
+        syntax::StmtKind::Shared { name, value } if key.owner.is_empty() && *name == key.name => src
+            .get(value.span.lo as usize..value.span.hi as usize)
+            .map(str::to_string),
+        syntax::StmtKind::Param { owner, name, value } if *owner == key.owner && *name == key.name => src
+            .get(value.span.lo as usize..value.span.hi as usize)
+            .map(str::to_string),
+        _ => None,
+    })
+}
+
 fn literal(src: &str, key: &ParamKey) -> Option<forge_lang::error::Literal> {
     forge_lang::edit::handles(src)
         .into_iter()
