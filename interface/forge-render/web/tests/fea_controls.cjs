@@ -12,7 +12,8 @@ const t = require("./lib.cjs");
 const SIZES = [[1400, 860], [1600, 1000], [1024, 700]];
 const signature = (study) => execFileSync(t.bins.forgecad, ["fea", study, "--mesh-signature"], { encoding: "utf8" }).trim();
 const place = (s, key) => s.places?.find((p) => p.name === `fea:${key}`)?.rect;
-const ready = (s) => s.fea?.path === "/project/study.fg" && s.fea.viewport_ready && !s.fea.pending && !s.fea.error;
+// a solid view says nothing of its viewport; a shell view must have drawn
+const ready = (s) => s.fea?.path === "/project/study.fg" && (s.fea.viewport_ready ?? true) && !s.fea.pending && !s.fea.error;
 const state = (p, msg, test) => t.until(p, (s) => ready(s) && test(s), msg, 120000);
 async function click(p, key) {
   const s = await state(p, `${key} control`, (s) => place(s, key)?.[2] > 0);
@@ -149,6 +150,23 @@ async function shot(p, name, [w, h]) {
       await click(p, "fit");
       await shot(p, "sizes-listed", size);
       console.log(`ok - ${size.join("x")}: size here and edge size written, applied and meshed natively the same`);
+
+      // a solid: pick a face on the part, then Size this face
+      await p.close();
+      const general = path.join(examples, "general_solid");
+      fs.copyFileSync(path.join(general, "blind_pocket.fg"), path.join(dir, "blind_pocket.fg"));
+      fs.writeFileSync(study, fs.readFileSync(path.join(general, "blind_pocket_study.fg"), "utf8"));
+      p = await open();
+      await t.until(p, (s) => s.ready, "application ready", 120000);
+      await state(p, "solid meshed", (s) => place(s, "sample"));
+      assert.equal(await live(), signature(study));
+      await press(p, "sample", "a face picked", (s) => place(s, "size-face"));
+      await shot(p, "face-size-offered", size);
+      await click(p, "size-face");
+      await state(p, "face size listed", (s) => s.fea.controls?.length === 1 && s.fea.controls[0].kind === "face_size" && s.fea.controls[0].applied);
+      await save();
+      assert.match(fs.readFileSync(study, "utf8"), /\("face_size", \(/);
+      console.log(`ok - ${size.join("x")}: a solid face size written, applied and meshed natively the same`);
       await p.close();
       server.proc.kill();
       server = null;

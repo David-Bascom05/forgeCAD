@@ -32,8 +32,15 @@ Sizes act when the mesh is made, before every edit in the list; the edits then a
 mesh in order. With no size control the mesh is exactly the one made before sizes existed.
 
 Two edges equally near an anchor make the anchor ambiguous, and the control is reported as such.
-A solid (Tet10) study takes `split` controls only. Each anchors to the nearest cell's corner
-centroid. Folded sheets refuse controls for now.
+A solid (Tet10) study takes `split` and `face_size` controls:
+
+| Operation | Anchor | Does | Refused when |
+| --- | --- | --- | --- |
+| `split` | the cell whose corner centroid is nearest, within a quarter of its longest corner edge | splits it at the centroid | the cell will not split (a boundary cell, an inverted child) |
+| `face_size` | the CAD face nearest the place, within half `size_mm` | meshes that face's edges at `size`, never past `size_mm` (said when capped); the study meshes with the general (unstructured) mesher, which sizes any face | no CAD face in reach, or two equally near (an edge or corner); a revolved quarter sizes its refine face only |
+
+The refine face's `local_mm` and the face sizes share one per-face size map, so a study without
+face sizes meshes exactly as before. Folded sheets refuse controls for now.
 
 **Report.** `forgecad fea STUDY` prints one line per control:
 
@@ -49,6 +56,7 @@ mesh control 1 split at (30, 16, -1): not reattached, no edge midpoint within to
 - Edit mesh edge offers Swap, Split and Collapse. Each is weighed on a copy of the mesh, exactly
   as the replay will run it, and offered only where it applies; otherwise the reason is shown.
 - Edge size, on a CAD rim edge, sets that CAD edge's spacing; the field shows its current one.
+- On a solid, pick a face on the part, then Size this face (half `size_mm` unless typed).
 - The Mesh controls list shows every control with its status. Selecting one marks its anchor in
   the view and gives Remove. Undo, redo and save work as for any study edit.
 
@@ -61,5 +69,8 @@ mesh control 1 split at (30, 16, -1): not reattached, no edge midpoint within to
   - that the editor's offer agrees with the replay on every edge;
   - that sizes grade the mesh within their bound, keep the quality limit, follow a bore change,
     refuse with their reason, cap an edge size at `size_mm` and stay within the meshing budget.
+- `interface/forge-fea-lang/tests/solid_face_size.rs` checks a face size on the blind pocket's
+  floor (more cells, the quality limit, exact replay), the cap, both refusals, a swept study
+  switching to the general mesher and a revolved quarter's refusal.
 - `interface/forge-render/tests/fea_controls.rs` and `web/tests/fea_controls.cjs` drive the
   editor and compare its mesh with a fresh native preparation of the saved text.
