@@ -25,7 +25,7 @@ impl Gui {
             .parent()
             .filter(|d| !d.as_os_str().is_empty())
             .map_or_else(|| ".".to_string(), |d| d.display().to_string());
-        self.import_bytes(path, data, dir, false);
+        self.import_bytes(path, data, dir, cfg!(target_arch = "wasm32"));
     }
 
     /// A file's bytes for File > Import (a page's picker hands them over): its dialog, its part

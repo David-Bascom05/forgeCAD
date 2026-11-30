@@ -160,43 +160,126 @@ fn doc(objs: &[Obj]) -> String {
     )
 }
 
-/// Two bodies: Bracket (a padded plate with a pocketed hole: translates) and Cover (a pad, then
-/// a pocket up to a face: refused at the pocket).
+fn with(mut o: Obj, more: &[(&'static str, String)]) -> Obj {
+    o.2.extend(more.iter().cloned());
+    o
+}
+
+/// FreeCAD's expressions on an object's properties: (path, expression).
+fn ee(exprs: &[(&str, &str)]) -> (&'static str, String) {
+    let xs: String = exprs
+        .iter()
+        .map(|(p, e)| format!("<Expression path=\"{p}\" expression=\"{e}\"/>"))
+        .collect();
+    (
+        "ExpressionEngine",
+        format!(
+            "<ExpressionEngine count=\"{}\">{xs}</ExpressionEngine>",
+            exprs.len()
+        ),
+    )
+}
+
+/// A sketch attached to a face of a feature.
+fn attached(to: &str, face: &str) -> (&'static str, String) {
+    (
+        "Support",
+        format!("<LinkSubList count=\"1\"><Link obj=\"{to}\" sub=\"{face}\"/></LinkSubList>"),
+    )
+}
+
+/// A spreadsheet of (address, content, alias) cells.
+fn sheet(name: &str, shown: &str, cells: &[(&str, &str, &str)]) -> Obj {
+    let cs: String = cells
+        .iter()
+        .map(|(a, c, al)| format!("<Cell address=\"{a}\" content=\"{c}\" alias=\"{al}\"/>"))
+        .collect();
+    (
+        name.into(),
+        "Spreadsheet::Sheet",
+        vec![
+            label(shown),
+            (
+                "cells",
+                format!("<Cells Count=\"{}\" xlink=\"1\">{cs}</Cells>", cells.len()),
+            ),
+        ],
+    )
+}
+
+/// Two bodies. Bracket (as forge-import's `linked_plate`): a plate 8 thick from a spreadsheet's
+/// `t`, a slot pocketed `t / 2` from its top face, a boss of diameter `t - 2` (a named constraint)
+/// padded `B2 / 2` (B2 = B1 * 2): every number related, labels on everything; it translates.
+/// Cover: a pad, then a pocket up to a face, which no Forge statement makes: refused there.
 fn bracket() -> Vec<u8> {
+    let slot = geo(&[
+        line((-10.0, -4.0), (10.0, -4.0)),
+        line((10.0, -4.0), (10.0, 4.0)),
+        line((10.0, 4.0), (-10.0, 4.0)),
+        line((-10.0, 4.0), (-10.0, -4.0)),
+    ]);
+    let boss_d = "<ConstraintList count=\"1\"><Constrain Name=\"boss_d\" Type=\"18\" Value=\"6\" First=\"0\" FirstPos=\"0\" Second=\"-2000\" SecondPos=\"0\" Third=\"-2000\" ThirdPos=\"0\" IsDriving=\"1\"/></ConstraintList>";
     let d = doc(&[
+        sheet(
+            "Spreadsheet",
+            "Dims",
+            &[("A1", "'thickness", ""), ("B1", "8", "t"), ("B2", "=B1 * 2", "")],
+        ),
         body(
             "Body",
             "Bracket",
-            "Pocket",
-            &["Sketch", "Pad", "Sketch001", "Pocket"],
+            "Pad001",
+            &["Sketch", "Pad", "Sketch001", "Pocket", "Sketch002", "Pad001"],
         ),
-        sketch("Sketch", 0.0, rect(60.0, 40.0)),
-        feature("Pad", "Plate", "PartDesign::Pad", "", "Sketch", 8.0, 0),
-        sketch("Sketch001", 8.0, geo(&[circle((15.0, 5.0), 4.0)])),
-        feature(
-            "Pocket",
-            "Bolt hole",
-            "PartDesign::Pocket",
-            "Pad",
-            "Sketch001",
-            3.0,
-            0,
+        with(sketch("Sketch", 0.0, rect(60.0, 40.0)), &[label("Plate outline")]),
+        with(
+            feature("Pad", "BaseFlange", "PartDesign::Pad", "", "Sketch", 8.0, 0),
+            &[ee(&[("Length", "Spreadsheet.t")])],
+        ),
+        with(
+            sketch("Sketch001", 8.0, slot),
+            &[label("Slot"), attached("Pad", "Face6")],
+        ),
+        with(
+            feature(
+                "Pocket",
+                "Slot cut",
+                "PartDesign::Pocket",
+                "Pad",
+                "Sketch001",
+                4.0,
+                0,
+            ),
+            &[ee(&[("Length", "&lt;&lt;Dims&gt;&gt;.t / 2")])],
+        ),
+        with(
+            sketch("Sketch002", 8.0, geo(&[circle((20.0, 10.0), 3.0)])),
+            &[
+                label("Boss"),
+                attached("Pad", "Face6"),
+                ("Constraints", boss_d.into()),
+                ee(&[("Constraints.boss_d", "Spreadsheet.t - 2")]),
+            ],
+        ),
+        with(
+            feature("Pad001", "Boss", "PartDesign::Pad", "Pocket", "Sketch002", 8.0, 0),
+            &[ee(&[("Length", "Spreadsheet.B2 / 2")])],
         ),
         body(
             "Body001",
             "Cover",
             "Pocket001",
-            &["Sketch002", "Pad001", "Sketch003", "Pocket001"],
+            &["Sketch003", "Pad002", "Sketch004", "Pocket001"],
         ),
-        sketch("Sketch002", 0.0, rect(30.0, 20.0)),
-        feature("Pad001", "Lid", "PartDesign::Pad", "", "Sketch002", 4.0, 0),
-        sketch("Sketch003", 4.0, geo(&[circle((0.0, 0.0), 3.0)])),
+        sketch("Sketch003", 0.0, rect(30.0, 20.0)),
+        feature("Pad002", "Lid", "PartDesign::Pad", "", "Sketch003", 4.0, 0),
+        sketch("Sketch004", 4.0, geo(&[circle((0.0, 0.0), 3.0)])),
         feature(
             "Pocket001",
             "Vent",
             "PartDesign::Pocket",
-            "Pad001",
-            "Sketch003",
+            "Pad002",
+            "Sketch004",
             2.0,
             3,
         ),
@@ -252,21 +335,21 @@ fn the_apps_import_writes_the_bytes_the_cli_writes() {
     let b = &r.rows[0];
     assert_eq!(b.title, "Bracket (Body)");
     assert_eq!(b.outcome, Outcome::Translated, "{b:?}");
-    assert_eq!(b.detail, "2 of 2 features translated");
+    assert_eq!(b.detail, "3 of 3 features translated · 7 linked params");
     let c = &r.rows[1];
     assert_eq!(c.title, "Cover (Body001)");
     assert_ne!(c.outcome, Outcome::Translated, "{c:?}");
     let why = c.problem.as_deref().expect("why");
-    assert!(
-        why.starts_with("Not translated: ") && why.contains("type 3"),
-        "{why}"
+    // the FreeCAD feature at fault, named, and why in words
+    assert_eq!(
+        why,
+        "Not translated: Pocket001 \"Vent\": a pad or pocket of type 3"
     );
-    // the FreeCAD feature at fault, where the reader names it
-    if let Some(at) = &cli.bodies[1].at {
-        assert!(why.contains(at.as_str()), "{why}");
-    }
     assert!(r.summary.starts_with("Imported "), "{}", r.summary);
-    assert!(r.summary.contains("of 4 features translated"), "{}", r.summary);
+    assert_eq!(
+        r.summary,
+        "Imported 1 of 2 bodies · 4 of 5 features translated · 7 linked params"
+    );
     // the CLI's --json lines, as the agent's tool answers
     assert_eq!(r.json.len(), 2);
     assert_eq!(r.json[0], cli.json(0));
@@ -388,6 +471,15 @@ fn shot(h: &mut Headless, name: &str) {
     }
 }
 
+fn param(g: &Gui, key: &str) -> forge_render::shell::fg::ParamRow {
+    g.shell
+        .fg
+        .as_ref()
+        .and_then(|f| f.params.iter().find(|p| p.key.to_string() == key))
+        .unwrap_or_else(|| panic!("no param {key}"))
+        .clone()
+}
+
 fn stage(g: &Gui) -> Option<&Stage> {
     g.shell.import.as_ref().map(|d| &d.stage)
 }
@@ -445,7 +537,7 @@ fn flow(size: (f32, f32), shots: bool) {
         assert!(d.open_after);
         assert_eq!(d.bodies.len(), 2);
         assert!(d.bodies.iter().all(|b| b.on), "every body ticked");
-        assert_eq!(d.bodies[0].info.features, 2);
+        assert_eq!(d.bodies[0].info.features, 3);
     }
     for p in [
         "import:body:Body",
@@ -528,6 +620,68 @@ fn flow(size: (f32, f32), shots: bool) {
     assert!(h.click("import:done"));
     h.step();
     assert!(h.gui.shell.import.is_none());
+    // the browser: each imported feature's row shows its FreeCAD Label (its Name on hover)
+    for id in ["base_flange", "slot_cut", "boss"] {
+        assert!(
+            h.gui.shell.place(&format!("fg:freecad:{id}")).is_some(),
+            "no FreeCAD row for {id}"
+        );
+    }
+    if shots {
+        shot(&mut h, &format!("native-{tag}-5-browser-labels"));
+    }
+    // the Parameters panel: the linked dimensions as shared params and what reads them
+    h.gui.shell.fg_command(forge_render::shell::FgCmd::Parameters);
+    h.step();
+    h.step();
+    for key in [
+        "t_",
+        "dims_b2",
+        "slot_cut.d",
+        "base_flange.d",
+        "boss.d",
+        "boss_2.boss_d",
+    ] {
+        assert!(
+            h.gui.shell.place(&format!("fg:paramname:{key}")).is_some(),
+            "no {key} in Parameters"
+        );
+    }
+    assert_eq!(param(&h.gui, "slot_cut.d").text, "t_ / 2");
+    assert_eq!(param(&h.gui, "dims_b2").text, "t_ * 2");
+    assert!(param(&h.gui, "t_").driving());
+    if shots {
+        shot(&mut h, &format!("native-{tag}-6-parameters"));
+    }
+    // t_ edited in place: every reader rebuilt with it
+    assert!(h.click("fg:param:t_"));
+    h.step();
+    h.step();
+    h.text("10");
+    h.key(egui::Key::Enter);
+    h.step();
+    h.step();
+    assert!(
+        h.until(|g| g.fg.as_ref().is_some_and(|s| s.done == s.seq)
+            && g.shell.fg.as_ref().is_some_and(|f| f
+                .params
+                .iter()
+                .any(|p| p.key.to_string() == "slot_cut.d" && p.value.map(|v| v.0) == Some(5.0)))),
+        "slot_cut.d never followed t_: {}",
+        h.gui.shell.status
+    );
+    assert_eq!(param(&h.gui, "dims_b2").value.unwrap().0, 20.0);
+    assert_eq!(param(&h.gui, "boss.d").value.unwrap().0, 10.0);
+    assert_eq!(param(&h.gui, "boss_2.boss_d").value.unwrap().0, 8.0);
+    assert!(
+        h.gui
+            .shell
+            .fg
+            .as_ref()
+            .unwrap()
+            .source
+            .contains("shared t_ = 10\n")
+    );
     drop(h);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -544,7 +698,18 @@ fn import_through_its_dialog_at_the_review_sizes() {
 
 #[test]
 fn the_report_names_what_was_refused_and_esc_closes_it() {
-    let mut h = match Headless::new((1400.0, 860.0), 1.0) {
+    refused((1400.0, 860.0));
+    if std::env::var("FORGE_UI_SHOTS").is_ok() {
+        refused((1600.0, 1000.0));
+        refused((1024.0, 700.0));
+    }
+}
+
+/// Both bodies imported (as a page imports, to its project): Cover's refusal in the report, the
+/// FreeCAD feature at fault named; Enter imports, Esc closes.
+fn refused(size: (f32, f32)) {
+    let tag = format!("{}x{}", size.0, size.1);
+    let mut h = match Headless::new(size, 1.0) {
         Ok(h) => h,
         Err(e) => {
             eprintln!("skipped: {e}");
@@ -552,7 +717,7 @@ fn the_report_names_what_was_refused_and_esc_closes_it() {
         }
     };
     h.step();
-    let dir = scratch("refused");
+    let dir = scratch(&format!("refused-{tag}"));
     h.gui
         .import_bytes("Bracket.FCStd", bracket(), dir.display().to_string(), true);
     h.step();
@@ -574,11 +739,14 @@ fn the_report_names_what_was_refused_and_esc_closes_it() {
     };
     assert_eq!(r.rows.len(), 2);
     let why = r.rows[1].problem.clone().unwrap();
-    assert!(why.contains("a pad or pocket of type 3"), "{why}");
+    assert_eq!(
+        why,
+        "Not translated: Pocket001 \"Vent\": a pad or pocket of type 3"
+    );
     // nothing opened
     assert!(h.gui.fg.is_none());
     assert!(h.gui.shell.place("import:row:1").is_some());
-    shot(&mut h, "native-1400x860-5-report-refused");
+    shot(&mut h, &format!("native-{tag}-7-report-refused"));
     for _ in 0..3 {
         h.step();
     }
@@ -632,5 +800,29 @@ fn a_step_model_imports_through_the_same_dialog_and_opens() {
         h.gui.shell.status
     );
     assert_eq!(h.gui.shell.name, "RACK-322_latch_base.fg");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn file_open_of_a_freecad_file_puts_up_its_import_dialog() {
+    let mut h = match Headless::new((1400.0, 860.0), 1.0) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("skipped: {e}");
+            return;
+        }
+    };
+    h.step();
+    let dir = scratch("open");
+    let src = dir.join("Bracket.FCStd");
+    std::fs::write(&src, bracket()).unwrap();
+    // what File > Open (and a file dropped on the window) hands the app
+    h.gui.open(src.to_str().unwrap());
+    h.step();
+    let d = h.gui.shell.import.as_ref().expect("the Import dialog");
+    assert_eq!((d.file.as_str(), d.bodies.len()), ("Bracket.FCStd", 2));
+    assert_eq!(d.dir, dir.display().to_string());
+    // nothing opened as a document
+    assert!(h.gui.fg.is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }

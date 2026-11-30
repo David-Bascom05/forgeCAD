@@ -496,3 +496,74 @@ fn report(
     });
     closed
 }
+
+/// What an imported part file says of its ids' sources: the importer's comment above each
+/// feature's statements, `# FreeCAD base_flange = Pad "BaseFlange", plate_outline = Sketch
+/// "Plate outline"` (`id = Name "Label"`, or `id = Name` where the Label is the Name). Each id
+/// and its FreeCAD Name and Label.
+pub fn freecad_names(src: &str) -> std::collections::HashMap<String, (String, String)> {
+    let mut out = std::collections::HashMap::new();
+    let is_id = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    for line in src.lines() {
+        let Some(mut rest) = line.strip_prefix("# FreeCAD ") else {
+            continue;
+        };
+        // the body's head (`# FreeCAD body Body: Pad, Pocket`) names no ids
+        if rest.starts_with("body ") {
+            continue;
+        }
+        while let Some((id, after)) = rest.split_once(" = ") {
+            if !is_id(id) {
+                break;
+            }
+            let end = after.find([' ', ',']).unwrap_or(after.len());
+            let name = &after[..end];
+            if !is_id(name) {
+                break;
+            }
+            let mut tail = &after[end..];
+            let mut label = name.to_string();
+            if let Some(q) = tail.strip_prefix(" \"") {
+                // the closing quote: the one the next entry, or the line's end, follows
+                let close = q
+                    .char_indices()
+                    .filter(|(_, c)| *c == '"')
+                    .map(|(k, _)| k)
+                    .find(|&k| {
+                        let next = &q[k + 1..];
+                        next.is_empty()
+                            || next
+                                .strip_prefix(", ")
+                                .and_then(|n| n.split_once(" = "))
+                                .is_some_and(|(i, _)| is_id(i))
+                    });
+                let Some(k) = close else { break };
+                label = q[..k].to_string();
+                tail = &q[k + 1..];
+            }
+            out.insert(id.to_string(), (name.to_string(), label));
+            match tail.strip_prefix(", ") {
+                Some(t) => rest = t,
+                None => break,
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_importers_comments_name_each_ids_freecad_object() {
+        let src = "# FreeCAD body Body: Pad, Pocket\n\
+                   # FreeCAD base_flange = Pad \"BaseFlange\", plate_outline = Sketch \"Plate outline\"\n\
+                   base_flange = extrude(plate_outline, d)\n\
+                   # FreeCAD pad001 = Pad001, odd = Pocket \"a \"quoted\", label\"\n";
+        let n = super::freecad_names(src);
+        assert_eq!(n["base_flange"], ("Pad".into(), "BaseFlange".into()));
+        assert_eq!(n["plate_outline"], ("Sketch".into(), "Plate outline".into()));
+        assert_eq!(n["pad001"], ("Pad001".into(), "Pad001".into()));
+        assert_eq!(n["odd"], ("Pocket".into(), "a \"quoted\", label".into()));
+        assert_eq!(n.len(), 4);
+    }
+}

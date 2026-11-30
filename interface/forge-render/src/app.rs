@@ -470,9 +470,14 @@ fn import_dialog() -> Option<String> {
 /// The system's file dialog.
 fn open_dialog() -> Option<String> {
     let f = rfd::FileDialog::new()
-        .add_filter("Parts and drawings", &["fg", "dwg", "DWG"])
+        .add_filter(
+            "Parts and drawings",
+            &["fg", "dwg", "DWG", "FCStd", "fcstd", "FCSTD"],
+        )
         .add_filter("Forge parts", &["fg"])
         .add_filter("DWG drawings", &["dwg", "DWG"])
+        // imported (File > Import's dialog), not opened
+        .add_filter("FreeCAD documents (.FCStd)", &["FCStd", "fcstd", "FCSTD"])
         .pick_file()?;
     Some(f.to_string_lossy().into_owned())
 }

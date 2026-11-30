@@ -84,7 +84,7 @@ function openDialog() {
   const list = files().filter((p) => /\.(fg|dwg)$/i.test(p)).sort();
   d.innerHTML = `<form method="dialog"><h3 style="margin:0 0 8px">Open</h3>
     <div id="forge-open-list"></div>
-    <p><label>From this computer: <input type="file" id="forge-open-file" multiple accept=".fg,.dwg,.ttf,.otf,.step,.stp,.zip"></label></p>
+    <p><label>From this computer: <input type="file" id="forge-open-file" multiple accept=".fg,.dwg,.ttf,.otf,.step,.stp,.zip,.FCStd,.fcstd"></label></p>
     <p><label>A folder: <input type="file" id="forge-open-dir" webkitdirectory></label></p>
     <p><button value="export" id="forge-export">Export the project (.zip)</button> <button value="cancel">Cancel</button></p></form>`;
   const ul = d.querySelector("#forge-open-list");
@@ -104,6 +104,12 @@ function openDialog() {
     const got = [];
     for (const f of input.files) {
       const bytes = new Uint8Array(await f.arrayBuffer());
+      // a FreeCAD document is imported (File > Import's dialog), not kept as it is
+      if (!folder && /\.fcstd$/i.test(f.name)) {
+        d.close();
+        fc.app_import(f.name, bytes);
+        return;
+      }
       if (/\.zip$/i.test(f.name)) got.push(...(await unzip(bytes)));
       else got.push({ path: folder ? f.webkitRelativePath : f.name, bytes });
     }

@@ -477,6 +477,11 @@ impl Gui {
 
     /// Opens a part in a tab of its own, or brings up the tab it's in.
     pub fn open(&mut self, path: &str) {
+        // a FreeCAD document is imported, not opened: its Import dialog (as File > Import)
+        if crate::import::kind_of(path) == Some(crate::import::Kind::FreeCad) {
+            self.import_file(path);
+            return;
+        }
         self.open_document(path, true);
     }
 
