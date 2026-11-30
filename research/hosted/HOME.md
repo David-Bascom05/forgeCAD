@@ -229,8 +229,13 @@ File › Import inside an open document (inserting into it) stays as it is.
     1 GB an import);
   - a typed refusal per file;
   - it needs editor on the destination folder, through the sharing checks (§7).
-- **Writes** go through the gaps worker's `forge_lang::files`: a plan that writes new files
-  (refusing `Exists`), applied all-or-nothing per file. On a server, the server applies it over
+- **Writes** go through the gaps worker's `forge_lang::files`:
+  - `plan_write(t, files: Vec<(path, bytes)>)` refuses `Exists` per file, checks names as
+    `DiskTree` does (`Outside`, `Link`, `BadName`), and makes missing parents first;
+  - two paths that clash after normalising (case, or the same path twice) are refused as `Exists`,
+    naming both, so a zip with duplicates fails cleanly;
+  - it is in their first landing;
+  - each source file is one plan, applied all-or-nothing. On a server, the server applies it over
   its tree after the chunks are in. `POST /api/files/upload?path=&offset=` holds the chunks in a
   staging area under `.forgecad/server/staging/`, cleared on cancel or after an hour.
 - **Tests:**
