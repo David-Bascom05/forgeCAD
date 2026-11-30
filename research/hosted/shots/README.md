@@ -37,3 +37,20 @@ throwaway folder (the token and reset code shown are from that run and are gone 
 - `console-audit.png`: the audit log, newest first, with the hash chain verified.
 - `console-release-key.png`: the allowed-signers line and how to check a tag with it.
 - `console-member.png`: bo (a member) sees only My account, Permissions and Release key.
+
+## The desktop app's phase-2 UI (P4)
+
+1280×800 at 2×, dark, quantized to 128 colours. Taken headless by the app's own GUI tests
+against a real forge-server (`FORGE_SHOTS=DIR cargo test --test collab_ui --test restricted_ui
+--test signin_ui` in interface/forge-render). P4-CHECKLIST.md maps each to its feature.
+
+- `app-presence.png`: the strip over the view's bottom-left: Synced, bo's bubble, Release…;
+  bo's bubble on the `boss` row (bo has it open).
+- `app-offline.png`: the connection cut: "Offline: 1 edit waiting to send", no bubbles.
+- `app-refused.png`: back online, the edit bo's change made impossible: Not shared (1), its
+  window with what (Set boss.d = 10) and why (no param boss.d), Dismiss / Dismiss all.
+- `app-release.png`: Release this part: what the server does, the reason, Release / Cancel.
+- `app-released.png`: after the release (the status line names the revision and who).
+- `app-restricted.png`: an assembly with a part shared as geometry only: built in full, its
+  row with a lock and "Finger · geometry only".
+- `app-signin.png`: Sign in to acme, after a wrong password (the server's words in red).
