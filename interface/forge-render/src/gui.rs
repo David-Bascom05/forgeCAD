@@ -36,8 +36,6 @@ pub mod gui_docs;
 mod gui_env;
 #[path = "gui_explode.rs"]
 mod gui_explode;
-#[path = "gui_record.rs"]
-pub mod gui_record;
 #[path = "gui_fgmarks.rs"]
 mod gui_fgmarks;
 #[path = "gui_inspect.rs"]
@@ -48,6 +46,8 @@ pub mod gui_machine;
 pub mod gui_markup;
 #[path = "gui_overlay.rs"]
 mod gui_overlay;
+#[path = "gui_record.rs"]
+pub mod gui_record;
 #[path = "gui_robot.rs"]
 pub mod gui_robot;
 #[path = "gui_sheet.rs"]
@@ -263,6 +263,9 @@ pub struct Gui {
     pub fg_walls: Vec<crate::thermo_view::Gfx>,
     /// What Forge names each face and edge of the part: what a pick becomes.
     pub fg_anchors: Option<Arc<crate::fg::AnchorView>>,
+    /// The last click on the part in the view with no tool waiting: when, and what Forge names
+    /// it. A second on the same within half a second is a double click.
+    pub view_click_last: Option<(f64, String)>,
     /// An assembly's occurrences and their placements' poses as solved.
     pub fg_asm: Option<AsmPlaced>,
     /// A part's anchors being found, for the instance chosen.
@@ -411,6 +414,7 @@ impl Gui {
             fg_sheets: Vec::new(),
             fg_walls: Vec::new(),
             fg_anchors: None,
+            view_click_last: None,
             fg_asm: None,
             fg_asm_anchors: None,
             fg_asm_located: None,
@@ -1099,7 +1103,11 @@ impl Gui {
                     // Turn on history (a Create there failed with its words never shown)
                     let kept = self.vers_kept();
                     if !kept && matches!(c, VersionsCmd::Create | VersionsCmd::Release) {
-                        let what = if matches!(c, VersionsCmd::Create) { "Create Version" } else { "Release" };
+                        let what = if matches!(c, VersionsCmd::Create) {
+                            "Create Version"
+                        } else {
+                            "Release"
+                        };
                         self.shell.status =
                             format!("{what}: this folder keeps no history. Turn it on in Versions first");
                     }
@@ -1111,7 +1119,9 @@ impl Gui {
                     match c {
                         VersionsCmd::Show => {}
                         VersionsCmd::Create if kept => v.dialog = Some((String::new(), String::new())),
-                        VersionsCmd::Release if kept => v.release = Some((String::new(), String::new(), false)),
+                        VersionsCmd::Release if kept => {
+                            v.release = Some((String::new(), String::new(), false))
+                        }
                         VersionsCmd::Create | VersionsCmd::Release => {}
                         VersionsCmd::UpdateAll => v.out.push(VersionsAct::Update(None)),
                         // the newest version against the working copy
@@ -3402,6 +3412,20 @@ impl Gui {
             p.occ_edit = Some(e);
             return;
         }
+        // a weldment's members statement or one member: its own editor (section, corners, cut,
+        // end treatments)
+        if let Some(w) = crate::shell::weld_ui::WeldEdit::open(&p.feats, id) {
+            if p.tool.is_some() {
+                self.shell.status = "Finish or cancel the dialog that's open first".into();
+                return;
+            }
+            self.shell.status = format!(
+                "Edit Structural Members {}",
+                w.member_id().unwrap_or(w.frame.clone())
+            );
+            p.weld_edit = Some(w);
+            return;
+        }
         let Some(kind) = p.feats.iter().find(|f| f.id == id).map(|f| f.kind.clone()) else {
             return;
         };
@@ -3504,6 +3528,13 @@ impl Gui {
         {
             s.1 = f;
         }
+        // the weldment item a new click is on (a member, an end cap..), by the face it hit or
+        // the face nearest it of the edge it hit: a double click on one opens its editor
+        let weld_hit = if self.view.as_ref().is_some_and(|v| v.nav.clicks != v.clicks) {
+            self.weld_item_clicked()
+        } else {
+            None
+        };
         let Some(v) = &mut self.view else { return };
         if v.nav.clicks == v.clicks {
             return;
@@ -3668,6 +3699,18 @@ impl Gui {
                 Err(e) => format!("Picked: {}", e.text()),
             };
             p.picked = Some(text);
+            // a double click on a weldment's member, end cap, corner plate or end trim opens its
+            // editor, as a double click on its row in the browser does
+            let now = self.ctx.input(|i| i.time);
+            let double = matches!((&self.view_click_last, &weld_hit), (Some((t0, n0)), Some(n)) if now - t0 < 0.5 && n0 == n);
+            self.view_click_last = if double {
+                None
+            } else {
+                weld_hit.clone().map(|n| (now, n))
+            };
+            if double && let Some(id) = weld_hit {
+                self.fg_edit_feature(&id);
+            }
             return;
         };
         let Some(slot) = tool.slots.get(tool.active) else {
@@ -3710,6 +3753,27 @@ impl Gui {
         v.nav.selected.clear();
         v.clicked.clear();
         v.dirty = true;
+    }
+
+    /// The weldment item (`fr[2]`, `foot`) the last click in the view was on: the feature whose
+    /// faces hold the face it hit, or of an edge's faces the one nearest the click.
+    fn weld_item_clicked(&self) -> Option<String> {
+        let v = self.view.as_ref()?;
+        let &(pl, e) = v.nav.selected.last()?;
+        let Some(Entity::Face(f)) = self.face_at(pl, e, v.nav.last_click_at, |_| true) else {
+            return None;
+        };
+        let a = self.fg_anchors.as_deref()?;
+        let feats = &self.shell.fg.as_ref()?.feats;
+        let mut on: Vec<&String> = a
+            .role_faces
+            .iter()
+            .filter(|(k, faces)| k.ends_with(".faces") && faces.contains(&f))
+            .map(|(k, _)| k)
+            .collect();
+        on.sort();
+        on.into_iter()
+            .find_map(|k| crate::shell::weld_ui::weld_item(feats, k))
     }
 
     /// A Forge sketch block opened in the Sketch tab: its rows on its own plane, the part kept in
@@ -3770,9 +3834,7 @@ impl Gui {
             self.shell.status = format!("{} is read-only here: {why}", o.id);
             return;
         }
-        let got = o
-            .write_back(&m.rows, m.kept())
-            .map_err(|e| e.text());
+        let got = o.write_back(&m.rows, m.kept()).map_err(|e| e.text());
         let got = got.and_then(|ops| {
             if ops.is_empty() {
                 return Ok(());

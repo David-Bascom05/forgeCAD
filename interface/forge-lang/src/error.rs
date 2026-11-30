@@ -181,6 +181,9 @@ pub enum Scope {
 pub enum Op {
     /// The param's whole right-hand side becomes this literal.
     SetParam { param: ParamKey, value: Literal },
+    /// The param's whole right-hand side becomes this expression, as written: what isn't one
+    /// number (a section's designation `"SHS 50x50x3"`, a list). SetParam's for a number.
+    SetParamText { param: ParamKey, text: String },
     /// `param FEATURE.name = value`, put in above the feature's statement.
     AddLocalParam {
         feature: Vec<Seg>,
@@ -229,6 +232,11 @@ impl Op {
                 ("op", "SetParam".into()),
                 ("param", param.to_string().into()),
                 ("value", lit(value)),
+            ]),
+            Op::SetParamText { param, text } => Json::obj(vec![
+                ("op", "SetParamText".into()),
+                ("param", param.to_string().into()),
+                ("text", text.as_str().into()),
             ]),
             Op::AddLocalParam { feature, name, value } => Json::obj(vec![
                 ("op", "AddLocalParam".into()),
@@ -315,6 +323,10 @@ impl Op {
             "SetParam" => Op::SetParam {
                 param: ParamKey::parse(&s("param")?)?,
                 value: lit("value")?,
+            },
+            "SetParamText" => Op::SetParamText {
+                param: ParamKey::parse(&s("param")?)?,
+                text: s("text")?,
             },
             "AddLocalParam" => Op::AddLocalParam {
                 feature: parse_path(&s("feature")?)?,

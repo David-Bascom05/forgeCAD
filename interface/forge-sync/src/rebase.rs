@@ -47,7 +47,10 @@ pub fn rebase<'a>(op: &Op, client: &str, since: impl IntoIterator<Item = &'a Ent
 }
 
 pub(crate) fn introduced_keys(op: &Op) -> Vec<ParamKey> {
-    let local = |owner: &[Seg], name: &str| ParamKey { owner: owner.to_vec(), name: name.into() };
+    let local = |owner: &[Seg], name: &str| ParamKey {
+        owner: owner.to_vec(),
+        name: name.into(),
+    };
     match op {
         Op::Rename { to, .. } => vec![ParamKey::shared(to)],
         Op::MakeShared { param } => vec![ParamKey::shared(&param.name)],
@@ -59,7 +62,10 @@ pub(crate) fn introduced_keys(op: &Op) -> Vec<ParamKey> {
         }],
         Op::AddFeature { text, .. } => forge_lang::syntax::parse(text)
             .map(|p| {
-                let mut keys: Vec<_> = forge_lang::edit::bound(&p).iter().map(|n| ParamKey::shared(n)).collect();
+                let mut keys: Vec<_> = forge_lang::edit::bound(&p)
+                    .iter()
+                    .map(|n| ParamKey::shared(n))
+                    .collect();
                 keys.extend(p.iter().filter_map(|stmt| match &stmt.kind {
                     forge_lang::syntax::StmtKind::Param { owner, name, .. } => Some(local(owner, name)),
                     _ => None,
@@ -78,7 +84,9 @@ fn addresses(op: &Op, key: &ParamKey) -> bool {
         return rename_in(op, &key.name, "").as_ref() != Ok(op);
     }
     match op {
-        Op::SetParam { param, .. } | Op::MakeShared { param } => param == key,
+        Op::SetParam { param, .. } | Op::SetParamText { param, .. } | Op::MakeShared { param } => {
+            param == key
+        }
         Op::SplitInstance { param, id } => param == key || (id == &key.owner && param.name == key.name),
         Op::AddLocalParam { feature, name, .. } => feature == &key.owner && name == &key.name,
         _ => false,
@@ -152,6 +160,10 @@ pub fn rename_in(op: &Op, from: &str, to: &str) -> Result<Op, Refusal> {
             feature: path(feature),
             name: name.clone(),
             value: *value,
+        },
+        Op::SetParamText { param, text: t } => Op::SetParamText {
+            param: key(param),
+            text: text(t),
         },
         Op::MakeShared { param } => Op::MakeShared { param: key(param) },
         Op::SplitInstance { id: p, param } => Op::SplitInstance {
