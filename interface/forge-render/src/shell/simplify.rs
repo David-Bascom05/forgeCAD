@@ -1,6 +1,5 @@
-//! Simplify, as Inventor users know the command (Assemble or 3D Model › Simplification ›
-//! Simplify): a property panel over the browser in three sections, Input, Features to remove and
-//! Output; a live preview in the view (what goes tinted, what you keep in green, envelopes as
+//! Simplify, as Inventor users know the command (Assemble › Simplify, 3D Model › Convert): a property
+//! panel over the browser in three sections, Input, Features to remove and Output; a live preview in the view (what goes tinted, what you keep in green, envelopes as
 //! boxes); OK writes a derived document linked to its source. A derived document's browser shows
 //! that link: its source, Update from source when the source changed, its rules to edit.
 //!

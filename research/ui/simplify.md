@@ -18,8 +18,8 @@ detach) shared by `forgecad simplify`, the MCP `simplify` tool and the app.
 
 | Inventor | forgeCAD |
 |---|---|
-| Assemble tab › Simplification panel › Simplify (assemblies) | Assemble tab › **Simplification** group › **Simplify** |
-| Part: 3D Model tab › Simplification panel (Define Envelopes; hidden by default) | 3D Model tab › **Simplification** group › **Simplify** (our engine simplifies a single part as well) |
+| Assemble tab › Simplification panel › Simplify (assemblies) | Assemble tab › **Simplify** group › **Simplify** |
+| Part: 3D Model tab › Simplification panel (Define Envelopes; hidden by default) | 3D Model tab › **Convert** group › **Simplify**, beside Convert to Sheet Metal and Thermoform (our engine simplifies a single part as well) |
 | A property panel docked over the browser side | the docked Properties panel (STANDARD §1), shared widgets (§12) |
 
 ## 1. Input
@@ -77,7 +77,7 @@ The panel shows rows 1–3 as "not yet available" with the reason, never as work
 
 ## In the app
 
-- Ribbon: 3D Model › Simplification › Simplify and Assemble › Simplification › Simplify
+- Ribbon: 3D Model › Convert › Simplify and Assemble › Simplify. A group of its own on the 3D Model tab could not fold at 480 px (`tests/narrow_reach.rs`), and "Simplification" as a group name was wider than its one button.
   (`shell/ribbon.rs`); the panel is `shell/simplify.rs`, its host `gui_simplify.rs`.
 - The preview runs `forge_lang::simplify::doc::preview` in a background job (`plat::spawn`);
   the panel shows the spinner where the counts appear and keeps the last result on screen.

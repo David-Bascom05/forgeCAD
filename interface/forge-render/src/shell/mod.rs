@@ -270,7 +270,7 @@ pub enum FgCmd {
     Relationships,
     /// The Weldments tab's Cut List panel, up or down.
     CutList,
-    /// Simplify's panel (Assemble or 3D Model › Simplification), up or down.
+    /// Simplify's panel (Assemble › Simplify, 3D Model › Convert), up or down.
     Simplify,
 }
 

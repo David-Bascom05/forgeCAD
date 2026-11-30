@@ -157,7 +157,7 @@ fn asm_groups(s: &Shell) -> Option<Vec<Group>> {
             ),
         
             g(
-                "Simplification",
+                "Simplify",
                 vec![go(
                     "Simplify",
                     "simplify",
@@ -430,16 +430,6 @@ fn groups(s: &Shell) -> Vec<Group> {
                     fg_new("Copy", "copybody", "copybody"),
                 ],
             ),
-            g(
-                "Simplification",
-                vec![Tool {
-                    name: "Simplify",
-                    icon: "simplify",
-                    action: fg_open.then_some(Action::Fg(FgCmd::Simplify)),
-                    on: s.simplify.panel.is_some(),
-                }],
-                vec![],
-            ),
         ]
         .into_iter()
         // a Forge part has sheet metal: its own tab, as Inventor's Convert to Sheet Metal gives
@@ -460,6 +450,15 @@ fn groups(s: &Shell) -> Vec<Group> {
                         action,
                         on,
                     },
+                    // Inventor's Simplification panel, here with the other commands that make
+                    // a part of another kind from this one (its own group could not fold at
+                    // 480 px: tests/narrow_reach.rs)
+                    go(
+                        "Simplify",
+                        "simplify",
+                        Action::Fg(FgCmd::Simplify),
+                        s.simplify.panel.is_some(),
+                    ),
                 ],
                 vec![],
             )

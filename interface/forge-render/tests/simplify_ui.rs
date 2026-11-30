@@ -113,7 +113,7 @@ fn simplify_previews_keeps_a_click_writes_the_clis_document_and_updates_from_its
         return;
     };
     shot(&mut h, "simplify-0-before");
-    // the 3D Model tab's Simplification › Simplify
+    // the 3D Model tab's Convert › Simplify
     assert!(h.click("tool:Simplify"), "no Simplify on the ribbon");
     wait(&mut h, "a first preview", ready);
     // holes ≤ 2 mm: the 2 mm one goes, the 6 mm one stays
@@ -306,6 +306,10 @@ fn a_refusal_is_shown_in_words_and_ok_waits() {
     assert_eq!(e.shown, 0);
     assert!(h.gui.shell.place("simplify:fix").is_some());
     shot(&mut h, "simplify-6-refused");
+    // OK is off while the preview fails
+    assert!(h.click("simplify:ok"));
+    h.step();
+    assert!(h.gui.shell.simplify.panel.as_ref().is_some_and(|p| !p.writing));
     // the fix: picks cleared, the preview good again
     assert!(h.click("simplify:fix"));
     h.step();
@@ -321,10 +325,6 @@ fn a_refusal_is_shown_in_words_and_ok_waits() {
             .remove_faces
             .is_empty()
     );
-    // OK is off while the preview fails
-    assert!(h.click("simplify:ok"));
-    h.step();
-    assert!(h.gui.shell.simplify.panel.as_ref().is_some_and(|p| !p.writing));
     // Esc closes the panel
     h.key(egui::Key::Escape);
     h.step();
@@ -362,7 +362,7 @@ fn an_assemblys_components_are_included_excluded_or_boxed_as_the_cli_does() {
     let Some(mut h) = open((1500.0, 1000.0), &asm) else {
         return;
     };
-    // Assemble › Simplification › Simplify
+    // Assemble › Simplify
     assert!(h.click("tab:Assemble"));
     h.step();
     assert!(h.click("tool:Simplify"), "no Simplify on the Assemble tab");
