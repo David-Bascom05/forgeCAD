@@ -529,8 +529,9 @@ fn in_a_sketch_faces_do_not_answer_the_pointer_and_orbiting_stays_put_until_look
     );
 }
 
-/// Frames by the clock till a view change is over.
+/// Frames by the clock till a view change is over (one asked for starts a frame or two on).
 fn settle(h: &mut Headless) {
+    step_some(h);
     for _ in 0..200 {
         h.step();
         std::thread::sleep(std::time::Duration::from_millis(5));
