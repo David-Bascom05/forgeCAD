@@ -92,37 +92,17 @@ pub fn instance_name(id: u64, key: [u64; 2], name: Name) -> Name {
     name.salted(Name::feature(id).with_str("instance").with(key[0]).with(key[1]))
 }
 
-/// A rigid motion (local coordinates of the frame to world), or a reflection in a frame's xy;
-/// a similarity (`Similar(f, k)`: scaled by k about the world origin, then `f`); a stretch by
-/// factors along the world axes about a point (`Stretch(c, k)`), exact on what it keeps round.
+/// A rigid motion (local coordinates of the frame to world), or a reflection in a frame's xy.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Motion {
     Rigid(Frame),
     Mirror(Frame),
-    Similar(Frame, f64),
-    Stretch(Point3, Vec3),
-}
-
-/// A stretch's factors applied to a vector.
-fn by(k: Vec3, v: Vec3) -> Vec3 {
-    Vec3::new(k.x * v.x, k.y * v.y, k.z * v.z)
-}
-
-/// The factor a stretch scales the plane of `f`'s x and y by, if it keeps that plane's shapes
-/// round (equal and square images of x and y).
-fn round_in(k: Vec3, f: &Frame) -> Option<f64> {
-    let (u, v) = (by(k, f.x().get()), by(k, f.y().get()));
-    let (lu, lv) = (u.length(), v.length());
-    let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * a.abs().max(b.abs()).max(1.0);
-    (close(lu, lv) && u.dot(v).abs() <= 1e-12 * lu * lv).then_some(lu)
 }
 
 impl Motion {
     pub(crate) fn point(&self, p: Point3) -> Point3 {
         match self {
             Motion::Rigid(f) => f.point_to_world(p),
-            Motion::Similar(f, k) => f.point_to_world(Point3::ORIGIN + (p - Point3::ORIGIN) * *k),
-            Motion::Stretch(c, k) => *c + by(*k, p - *c),
             Motion::Mirror(m) => {
                 let l = m.point_to_local(p);
                 m.point_to_world(Point3::new(l.x, l.y, -l.z))
@@ -133,8 +113,6 @@ impl Motion {
     fn vec(&self, v: Vec3) -> Vec3 {
         match self {
             Motion::Rigid(f) => f.vec_to_world(v),
-            Motion::Similar(f, k) => f.vec_to_world(v * *k),
-            Motion::Stretch(_, k) => by(*k, v),
             Motion::Mirror(m) => {
                 let l = m.vec_to_local(v);
                 m.vec_to_world(Vec3::new(l.x, l.y, -l.z))
@@ -148,15 +126,6 @@ impl Motion {
     pub(crate) fn frame(&self, f: &Frame, keep_z: bool) -> Frame {
         match self {
             Motion::Rigid(r) => r.compose(f),
-            Motion::Similar(r, _) => r.compose(f).with_origin(self.point(f.origin)),
-            // a plane's frame: its normal as normals go (by the inverse factors), x as drawn
-            Motion::Stretch(_, k) => {
-                let z = f.z().get();
-                let n = Vec3::new(z.x / k.x, z.y / k.y, z.z / k.z);
-                n.normalize()
-                    .and_then(|n| Frame::from_zx(self.point(f.origin), n, by(*k, f.x().get())))
-                    .expect("a stretch by positive factors keeps a frame")
-            }
             Motion::Mirror(_) => {
                 let o = self.point(f.origin);
                 let (x, z) = (self.vec(f.x().get()), self.vec(f.z().get()));
@@ -204,8 +173,6 @@ pub fn copy_sources(
             Motion::Rigid(f) => f.point_to_local(p),
             // a reflection undoes itself
             Motion::Mirror(_) => m.point(p),
-            Motion::Similar(f, k) => Point3::ORIGIN + (f.point_to_local(p) - Point3::ORIGIN) / k,
-            Motion::Stretch(c, k) => c + Vec3::new((p - c).x / k.x, (p - c).y / k.y, (p - c).z / k.z),
         })
         .collect())
 }
@@ -215,19 +182,20 @@ pub fn copy_sources(
 pub fn placements(features: History<'_>, i: usize, layout: &Layout) -> Result<Vec<[Point3; 4]>, RegenError> {
     Ok(instances(features, i, layout)?
         .iter()
-        .map(|(_, m)| columns(m))
+        .map(|(_, m)| columns(|p| m.point(p)))
         .collect())
 }
 
 /// A body move's steps as the affine map they make (as `placements` gives it).
 pub fn body_motion(steps: &[crate::Step]) -> [Point3; 4] {
-    columns(&crate::bodies::motion(steps))
+    let m = crate::bodies::motion(steps);
+    columns(|p| m.point(p))
 }
 
-fn columns(m: &Motion) -> [Point3; 4] {
+fn columns(point: impl Fn(Point3) -> Point3) -> [Point3; 4] {
     let o = Point3::ORIGIN;
-    let at = m.point(o);
-    let col = |v: Vec3| Point3::ORIGIN + (m.point(o + v) - at);
+    let at = point(o);
+    let col = |v: Vec3| Point3::ORIGIN + (point(o + v) - at);
     [col(Vec3::X), col(Vec3::Y), col(Vec3::Z), at]
 }
 
@@ -311,89 +279,9 @@ fn fixed(layout: &Layout) -> Result<Vec<([u64; 2], Motion)>, PatternError> {
     }
 }
 
-/// The factor a scale makes a curve's own lengths (its plane's, for a planar curve), if it
-/// keeps the curve's kind; a rigid motion or a reflection 1.
-fn curve_scale(m: &Motion, c: &Curve) -> Option<f64> {
-    match (m, c) {
-        (Motion::Rigid(_) | Motion::Mirror(_), _) => Some(1.0),
-        (Motion::Similar(_, k), _) => Some(*k),
-        (Motion::Stretch(_, k), Curve::Line(l)) => Some(by(*k, l.dir.get()).length()),
-        (Motion::Stretch(_, k), Curve::Circle(c)) => round_in(*k, &c.frame),
-        (Motion::Stretch(_, k), Curve::Ellipse(c)) => round_in(*k, &c.frame),
-        (Motion::Stretch(_, k), Curve::Parabola(c)) => round_in(*k, &c.frame),
-        (Motion::Stretch(_, k), Curve::Hyperbola(c)) => round_in(*k, &c.frame),
-        // mapped through: their parameters are not lengths
-        (Motion::Stretch(..), Curve::Intersection(_) | Curve::Procedural(_)) => Some(1.0),
-    }
-}
-
-/// An edge's range on the moved curve: a line's and a parabola's parameter are lengths.
-fn range_of(m: &Motion, c: &Curve, r: forge_math::Interval) -> forge_math::Interval {
-    match c {
-        Curve::Line(_) | Curve::Parabola(_) => match curve_scale(m, c) {
-            Some(s) if s != 1.0 => r * s,
-            _ => r,
-        },
-        _ => r,
-    }
-}
-
-/// A curve scaled (`Similar`, `Stretch`): each kind kept, its sizes by the factor in its plane.
-fn scaled_curve(m: &Motion, c: &Curve) -> Result<Curve, PatternError> {
-    let s = curve_scale(m, c).ok_or(PatternError::Unsupported(
-        "a stretch that would not keep a circle, ellipse or conic round in its plane",
-    ))?;
-    // a planar curve's frame: origin moved, its axes the images of its own (square, as checked)
-    let plane = |f: &Frame| -> Frame {
-        let (x, y) = (m.vec(f.x().get()), m.vec(f.y().get()));
-        x.cross(y)
-            .normalize()
-            .and_then(|z| Frame::from_zx(m.point(f.origin), z, x))
-            .expect("a frame kept square")
-    };
-    Ok(match c {
-        Curve::Line(l) => Curve::Line(Line {
-            origin: m.point(l.origin),
-            dir: m.vec(l.dir.get()).normalize().expect("a scaled unit vector"),
-        }),
-        Curve::Circle(c) => Curve::Circle(forge_geom::Circle {
-            frame: plane(&c.frame),
-            radius: c.radius * s,
-        }),
-        Curve::Ellipse(c) => Curve::Ellipse(forge_geom::Ellipse::new(
-            plane(&c.frame),
-            c.major * s,
-            c.minor * s,
-        )),
-        Curve::Parabola(c) => Curve::Parabola(forge_geom::Parabola::new(plane(&c.frame), c.focal * s)),
-        Curve::Hyperbola(c) => Curve::Hyperbola(forge_geom::Hyperbola {
-            frame: plane(&c.frame),
-            a: c.a * s,
-            b: c.b * s,
-        }),
-        Curve::Intersection(c) => Curve::Intersection(std::sync::Arc::new(IntCurve::new(
-            surface(m, &c.a)?,
-            surface(m, &c.b)?,
-            c.pts.iter().map(|&p| m.point(p)).collect(),
-            c.tans.iter().map(|&v| m.vec(v)).collect(),
-            c.closed,
-            c.sag * s,
-        ))),
-        Curve::Procedural(_) => {
-            let Some(sc) = forge_geom::spline::spline_of(c) else {
-                return Err(PatternError::Unsupported("scaling a curve built by construction"));
-            };
-            forge_geom::spline::SplineCurve::curve(std::sync::Arc::new(sc.c.mapped(|p| m.point(p))), sc.dom)
-        }
-    })
-}
-
 fn curve(m: &Motion, c: &Curve) -> Result<Curve, PatternError> {
     if let Motion::Rigid(f) = m {
         return Ok(c.transformed(f));
-    }
-    if matches!(m, Motion::Similar(..) | Motion::Stretch(..)) {
-        return scaled_curve(m, c);
     }
     Ok(match c {
         Curve::Line(l) => Curve::Line(Line {
@@ -433,86 +321,9 @@ fn curve(m: &Motion, c: &Curve) -> Result<Curve, PatternError> {
     })
 }
 
-/// A surface scaled: each kind kept where the scale keeps it round (a stretch: a cylinder,
-/// cone or torus about an axis it stretches along or scales evenly across).
-fn scaled_surface(m: &Motion, s: &Surface) -> Result<Surface, PatternError> {
-    let refuse = |what| PatternError::Unsupported(what);
-    // the factor across the surface's axis (its frame's xy) and along it, if round across and
-    // square to it
-    let about = |f: &Frame| -> Option<(f64, f64)> {
-        match m {
-            Motion::Similar(_, k) => Some((*k, *k)),
-            Motion::Stretch(_, k) => {
-                let across = round_in(*k, f)?;
-                let w = by(*k, f.z().get());
-                let (u, v) = (by(*k, f.x().get()), by(*k, f.y().get()));
-                let sq = |a: Vec3| a.dot(w).abs() <= 1e-12 * a.length() * w.length();
-                (sq(u) && sq(v)).then_some((across, w.length()))
-            }
-            _ => Some((1.0, 1.0)),
-        }
-    };
-    let axial = |f: &Frame| -> Frame {
-        let (x, z) = (m.vec(f.x().get()), m.vec(f.z().get()));
-        z.normalize()
-            .and_then(|z| Frame::from_zx(m.point(f.origin), z, x))
-            .expect("a frame kept square")
-    };
-    Ok(match s {
-        Surface::Plane(p) => Surface::Plane(forge_geom::Plane {
-            frame: m.frame(&p.frame, true),
-        }),
-        Surface::Cylinder(c) => {
-            let (across, _) =
-                about(&c.frame).ok_or(refuse("a stretch that would not keep a cylinder round"))?;
-            let mut c = *c;
-            c.frame = axial(&c.frame);
-            c.radius *= across;
-            Surface::Cylinder(c)
-        }
-        Surface::Cone(c) => {
-            let (across, along) =
-                about(&c.frame).ok_or(refuse("a stretch that would not keep a cone round"))?;
-            let a = dmath::atan2(c.tan_a() * across, along);
-            Surface::Cone(
-                forge_geom::Cone::new(axial(&c.frame), c.radius * across, a)
-                    .ok_or(refuse("a stretch that would flatten a cone"))?,
-            )
-        }
-        Surface::Sphere(c) => {
-            let k = match m {
-                Motion::Similar(_, k) => *k,
-                _ => return Err(refuse("a stretch of a sphere (an ellipsoid)")),
-            };
-            let mut c = *c;
-            c.frame = m.frame(&c.frame, true);
-            c.radius *= k;
-            Surface::Sphere(c)
-        }
-        Surface::Torus(c) => {
-            let (across, along) =
-                about(&c.frame).ok_or(refuse("a stretch that would not keep a torus round"))?;
-            if (across - along).abs() > 1e-12 * across.max(along) {
-                return Err(refuse(
-                    "a stretch of a torus along its axis (its tube no longer round)",
-                ));
-            }
-            let mut c = *c;
-            c.frame = axial(&c.frame);
-            c.major *= across;
-            c.minor *= across;
-            Surface::Torus(c)
-        }
-        Surface::Procedural(_) => return Err(refuse("scaling a surface built by construction")),
-    })
-}
-
 fn surface(m: &Motion, s: &Surface) -> Result<Surface, PatternError> {
     if let Motion::Rigid(f) = m {
         return Ok(s.transformed(f));
-    }
-    if matches!(m, Motion::Similar(..) | Motion::Stretch(..)) {
-        return scaled_surface(m, s);
     }
     // every natural normal is the reflection of the old one, so faces keep their sense
     Ok(match s {
@@ -554,9 +365,310 @@ fn surface(m: &Motion, s: &Surface) -> Result<Surface, PatternError> {
     })
 }
 
+/// A scale of whole bodies (`scale(..)`), apart from `Motion` so a pattern's and a body move's
+/// rigid motions run as they did: a similarity (scaled about the world origin by `k`, then a
+/// frame), or a stretch by factors along the world axes about a point, exact on what it keeps
+/// round.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Scale {
+    Similar(Sim),
+    Stretch(Point3, Vec3),
+}
+
+/// A similarity, kept as small as a rigid motion's frame (so `Motion` is no larger): scaled by
+/// `k` about the world origin, then the frame (`origin`, `x`, `y`; z their cross product).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Sim {
+    origin: Point3,
+    x: forge_math::UnitVec3,
+    y: forge_math::UnitVec3,
+    pub(crate) k: f64,
+}
+
+impl Sim {
+    pub(crate) fn new(f: Frame, k: f64) -> Sim {
+        Sim {
+            origin: f.origin,
+            x: f.x(),
+            y: f.y(),
+            k,
+        }
+    }
+    fn frame(&self) -> Frame {
+        Frame::from_axes(self.origin, self.x.get(), self.y.get(), self.x.cross(self.y))
+            .expect("a frame's own axes")
+    }
+}
+
+/// A stretch's factors applied to a vector.
+fn by(k: Vec3, v: Vec3) -> Vec3 {
+    Vec3::new(k.x * v.x, k.y * v.y, k.z * v.z)
+}
+
+/// The factor a stretch scales the plane of `f`'s x and y by, if it keeps that plane's shapes
+/// round (equal and square images of x and y).
+fn round_in(k: Vec3, f: &Frame) -> Option<f64> {
+    let (u, v) = (by(k, f.x().get()), by(k, f.y().get()));
+    let (lu, lv) = (u.length(), v.length());
+    let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * a.abs().max(b.abs()).max(1.0);
+    (close(lu, lv) && u.dot(v).abs() <= 1e-12 * lu * lv).then_some(lu)
+}
+
+impl Scale {
+    pub(crate) fn point(&self, p: Point3) -> Point3 {
+        match self {
+            Scale::Similar(s) => s
+                .frame()
+                .point_to_world(Point3::ORIGIN + (p - Point3::ORIGIN) * s.k),
+            Scale::Stretch(c, k) => *c + by(*k, p - *c),
+        }
+    }
+    fn vec(&self, v: Vec3) -> Vec3 {
+        match self {
+            Scale::Similar(s) => s.frame().vec_to_world(v * s.k),
+            Scale::Stretch(_, k) => by(*k, v),
+        }
+    }
+    /// A frame moved: a plane's frame, its normal as normals go (by the inverse factors).
+    fn frame(&self, f: &Frame) -> Frame {
+        match self {
+            Scale::Similar(s) => s.frame().compose(f).with_origin(self.point(f.origin)),
+            Scale::Stretch(_, k) => {
+                let z = f.z().get();
+                let n = Vec3::new(z.x / k.x, z.y / k.y, z.z / k.z);
+                n.normalize()
+                    .and_then(|n| Frame::from_zx(self.point(f.origin), n, by(*k, f.x().get())))
+                    .expect("a stretch by positive factors keeps a frame")
+            }
+        }
+    }
+    pub(crate) fn bbox(&self, b: &Box3) -> Box3 {
+        Box3::from_points(corners(b).map(|p| self.point(p)))
+    }
+}
+
+/// A body move's steps as one map: rigid (or a reflection), or with a scale among them.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Moving {
+    Motion(Motion),
+    Scale(Scale),
+}
+
+impl Moving {
+    pub(crate) fn point(&self, p: Point3) -> Point3 {
+        match self {
+            Moving::Motion(m) => m.point(p),
+            Moving::Scale(s) => s.point(p),
+        }
+    }
+    pub(crate) fn bbox(&self, b: &Box3) -> Box3 {
+        match self {
+            Moving::Motion(m) => m.bbox(b),
+            Moving::Scale(s) => s.bbox(b),
+        }
+    }
+    /// A copy of `b` moved: `moved` with the map's own kind.
+    pub(crate) fn body(&self, b: &Body, rename: impl Fn(Name) -> Name) -> Result<Body, PatternError> {
+        match self {
+            Moving::Motion(m) => moved(b, m, rename),
+            Moving::Scale(s) => moved(b, s, rename),
+        }
+    }
+}
+
+/// What `moved` asks of a map.
+pub(crate) trait Xform {
+    fn point(&self, p: Point3) -> Point3;
+    fn mirrors(&self) -> bool;
+    fn curve(&self, c: &Curve) -> Result<Curve, PatternError>;
+    fn surface(&self, s: &Surface) -> Result<Surface, PatternError>;
+    /// An edge's range on the moved curve.
+    fn range(&self, _c: &Curve, r: forge_math::Interval) -> forge_math::Interval {
+        r
+    }
+}
+
+impl Xform for Motion {
+    fn point(&self, p: Point3) -> Point3 {
+        Motion::point(self, p)
+    }
+    fn mirrors(&self) -> bool {
+        Motion::mirrors(self)
+    }
+    fn curve(&self, c: &Curve) -> Result<Curve, PatternError> {
+        curve(self, c)
+    }
+    fn surface(&self, s: &Surface) -> Result<Surface, PatternError> {
+        surface(self, s)
+    }
+}
+
+impl Xform for Scale {
+    fn point(&self, p: Point3) -> Point3 {
+        Scale::point(self, p)
+    }
+    fn mirrors(&self) -> bool {
+        false
+    }
+    fn curve(&self, c: &Curve) -> Result<Curve, PatternError> {
+        scaled_curve(self, c)
+    }
+    fn surface(&self, s: &Surface) -> Result<Surface, PatternError> {
+        scaled_surface(self, s)
+    }
+    /// A line's and a parabola's parameter are lengths.
+    fn range(&self, c: &Curve, r: forge_math::Interval) -> forge_math::Interval {
+        match c {
+            Curve::Line(_) | Curve::Parabola(_) => match curve_scale(self, c) {
+                Some(s) if s != 1.0 => r * s,
+                _ => r,
+            },
+            _ => r,
+        }
+    }
+}
+
+/// The factor a scale makes a curve's own lengths (its plane's, for a planar curve), if it
+/// keeps the curve's kind; a rigid motion or a reflection 1.
+fn curve_scale(m: &Scale, c: &Curve) -> Option<f64> {
+    match (m, c) {
+        (Scale::Similar(s), _) => Some(s.k),
+        (Scale::Stretch(_, k), Curve::Line(l)) => Some(by(*k, l.dir.get()).length()),
+        (Scale::Stretch(_, k), Curve::Circle(c)) => round_in(*k, &c.frame),
+        (Scale::Stretch(_, k), Curve::Ellipse(c)) => round_in(*k, &c.frame),
+        (Scale::Stretch(_, k), Curve::Parabola(c)) => round_in(*k, &c.frame),
+        (Scale::Stretch(_, k), Curve::Hyperbola(c)) => round_in(*k, &c.frame),
+        // mapped through: their parameters are not lengths
+        (Scale::Stretch(..), Curve::Intersection(_) | Curve::Procedural(_)) => Some(1.0),
+    }
+}
+
+/// A curve scaled (`Similar`, `Stretch`): each kind kept, its sizes by the factor in its plane.
+fn scaled_curve(m: &Scale, c: &Curve) -> Result<Curve, PatternError> {
+    let s = curve_scale(m, c).ok_or(PatternError::Unsupported(
+        "a stretch that would not keep a circle, ellipse or conic round in its plane",
+    ))?;
+    // a planar curve's frame: origin moved, its axes the images of its own (square, as checked)
+    let plane = |f: &Frame| -> Frame {
+        let (x, y) = (m.vec(f.x().get()), m.vec(f.y().get()));
+        x.cross(y)
+            .normalize()
+            .and_then(|z| Frame::from_zx(m.point(f.origin), z, x))
+            .expect("a frame kept square")
+    };
+    Ok(match c {
+        Curve::Line(l) => Curve::Line(Line {
+            origin: m.point(l.origin),
+            dir: m.vec(l.dir.get()).normalize().expect("a scaled unit vector"),
+        }),
+        Curve::Circle(c) => Curve::Circle(forge_geom::Circle {
+            frame: plane(&c.frame),
+            radius: c.radius * s,
+        }),
+        Curve::Ellipse(c) => Curve::Ellipse(forge_geom::Ellipse::new(
+            plane(&c.frame),
+            c.major * s,
+            c.minor * s,
+        )),
+        Curve::Parabola(c) => Curve::Parabola(forge_geom::Parabola::new(plane(&c.frame), c.focal * s)),
+        Curve::Hyperbola(c) => Curve::Hyperbola(forge_geom::Hyperbola {
+            frame: plane(&c.frame),
+            a: c.a * s,
+            b: c.b * s,
+        }),
+        Curve::Intersection(c) => Curve::Intersection(std::sync::Arc::new(IntCurve::new(
+            scaled_surface(m, &c.a)?,
+            scaled_surface(m, &c.b)?,
+            c.pts.iter().map(|&p| m.point(p)).collect(),
+            c.tans.iter().map(|&v| m.vec(v)).collect(),
+            c.closed,
+            c.sag * s,
+        ))),
+        Curve::Procedural(_) => {
+            let Some(sc) = forge_geom::spline::spline_of(c) else {
+                return Err(PatternError::Unsupported("scaling a curve built by construction"));
+            };
+            forge_geom::spline::SplineCurve::curve(std::sync::Arc::new(sc.c.mapped(|p| m.point(p))), sc.dom)
+        }
+    })
+}
+
+/// A surface scaled: each kind kept where the scale keeps it round (a stretch: a cylinder,
+/// cone or torus about an axis it stretches along or scales evenly across).
+fn scaled_surface(m: &Scale, s: &Surface) -> Result<Surface, PatternError> {
+    let refuse = |what| PatternError::Unsupported(what);
+    // the factor across the surface's axis (its frame's xy) and along it, if round across and
+    // square to it
+    let about = |f: &Frame| -> Option<(f64, f64)> {
+        match m {
+            Scale::Similar(s) => Some((s.k, s.k)),
+            Scale::Stretch(_, k) => {
+                let across = round_in(*k, f)?;
+                let w = by(*k, f.z().get());
+                let (u, v) = (by(*k, f.x().get()), by(*k, f.y().get()));
+                let sq = |a: Vec3| a.dot(w).abs() <= 1e-12 * a.length() * w.length();
+                (sq(u) && sq(v)).then_some((across, w.length()))
+            }
+        }
+    };
+    let axial = |f: &Frame| -> Frame {
+        let (x, z) = (m.vec(f.x().get()), m.vec(f.z().get()));
+        z.normalize()
+            .and_then(|z| Frame::from_zx(m.point(f.origin), z, x))
+            .expect("a frame kept square")
+    };
+    Ok(match s {
+        Surface::Plane(p) => Surface::Plane(forge_geom::Plane {
+            frame: m.frame(&p.frame),
+        }),
+        Surface::Cylinder(c) => {
+            let (across, _) =
+                about(&c.frame).ok_or(refuse("a stretch that would not keep a cylinder round"))?;
+            let mut c = *c;
+            c.frame = axial(&c.frame);
+            c.radius *= across;
+            Surface::Cylinder(c)
+        }
+        Surface::Cone(c) => {
+            let (across, along) =
+                about(&c.frame).ok_or(refuse("a stretch that would not keep a cone round"))?;
+            let a = dmath::atan2(c.tan_a() * across, along);
+            Surface::Cone(
+                forge_geom::Cone::new(axial(&c.frame), c.radius * across, a)
+                    .ok_or(refuse("a stretch that would flatten a cone"))?,
+            )
+        }
+        Surface::Sphere(c) => {
+            let k = match m {
+                Scale::Similar(s) => s.k,
+                _ => return Err(refuse("a stretch of a sphere (an ellipsoid)")),
+            };
+            let mut c = *c;
+            c.frame = m.frame(&c.frame);
+            c.radius *= k;
+            Surface::Sphere(c)
+        }
+        Surface::Torus(c) => {
+            let (across, along) =
+                about(&c.frame).ok_or(refuse("a stretch that would not keep a torus round"))?;
+            if (across - along).abs() > 1e-12 * across.max(along) {
+                return Err(refuse(
+                    "a stretch of a torus along its axis (its tube no longer round)",
+                ));
+            }
+            let mut c = *c;
+            c.frame = axial(&c.frame);
+            c.major *= across;
+            c.minor *= across;
+            Surface::Torus(c)
+        }
+        Surface::Procedural(_) => return Err(refuse("scaling a surface built by construction")),
+    })
+}
+
 /// A copy of `b` moved by `m`, every name passed through `rename`. A reflection turns the
 /// solid inside out, so its loops are walked the other way.
-pub(crate) fn moved(b: &Body, m: &Motion, rename: impl Fn(Name) -> Name) -> Result<Body, PatternError> {
+pub(crate) fn moved<M: Xform>(b: &Body, m: &M, rename: impl Fn(Name) -> Name) -> Result<Body, PatternError> {
     let mut out = Body::new();
     out.joins = b.joins.renamed(&rename);
     let mut vmap: Vec<Option<VertexId>> = vec![None; b.vertices.len()];
@@ -567,7 +679,7 @@ pub(crate) fn moved(b: &Body, m: &Motion, rename: impl Fn(Name) -> Name) -> Resu
         let shell = *smap[face.shell.index()].get_or_insert_with(|| out.add_shell());
         let nf = out.add_face(
             shell,
-            surface(m, &face.surface)?,
+            m.surface(&face.surface)?,
             face.same_sense,
             rename(face.name),
         );
@@ -586,8 +698,8 @@ pub(crate) fn moved(b: &Body, m: &Motion, rename: impl Fn(Name) -> Name) -> Resu
                             })
                         };
                         let (s, t) = (vert(edge.start), vert(edge.end));
-                        let range = range_of(m, &edge.curve, edge.range);
-                        let e = out.add_edge(curve(m, &edge.curve)?, range, s, t, rename(edge.name));
+                        let range = m.range(&edge.curve, edge.range);
+                        let e = out.add_edge(m.curve(&edge.curve)?, range, s, t, rename(edge.name));
                         emap[co.edge.index()] = Some(e);
                         e
                     }
@@ -612,14 +724,6 @@ fn mirror2(p: Point2) -> Point2 {
 
 /// A tool's analytic solid moved by `m`.
 pub(crate) fn moved_shape(s: &Shape, m: &Motion) -> Shape {
-    // a scale (never a pattern's): no analytic test kept, the B-rep decides everywhere
-    if matches!(m, Motion::Similar(..) | Motion::Stretch(..)) {
-        let big = 1e12;
-        return Shape::Brep(Box3::from_points([
-            Point3::new(-big, -big, -big),
-            Point3::new(big, big, big),
-        ]));
-    }
     match (s, m) {
         (Shape::Csg { first, rest }, _) => Shape::Csg {
             first: Box::new(moved_shape(first, m)),
@@ -715,7 +819,6 @@ pub(crate) fn moved_shape(s: &Shape, m: &Motion) -> Shape {
             }
             s
         }
-        (_, Motion::Similar(..) | Motion::Stretch(..)) => unreachable!("a scale is taken above"),
     }
 }
 

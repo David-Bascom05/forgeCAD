@@ -250,14 +250,14 @@ pub fn configs(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
             _ => vec![],
         })
         .collect();
-    ev.props.configs = Some(Table {
+    ev.props.configs = Some(Box::new(Table {
         rows: rows.iter().map(|r| r.0.clone()).collect(),
         chosen,
         values,
         suppressed,
         instances,
         span,
-    });
+    }));
     Ok(rows.swap_remove(k).2)
 }
 

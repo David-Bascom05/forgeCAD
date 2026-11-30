@@ -3,7 +3,7 @@
 //! lib.rs's single-body regens untouched.
 
 use crate::extent::Target;
-use crate::pattern::{Motion, PatternError, corners, moved};
+use crate::pattern::{Motion, Moving, PatternError, corners};
 use crate::{
     Combine, Edit, Feature, History, RegenError, SHORT_RUN, Tool, cut_root, modifies, modify, op_of,
     part_shape, starts, tools,
@@ -205,14 +205,15 @@ pub(crate) fn one(mut solids: Vec<Solid>) -> Result<Body, RegenError> {
     }
 }
 
-/// The motion the steps make, applied in order: rigid, or a similarity when a uniform scale is
+/// The map the steps make, applied in order: rigid, or a similarity when a uniform scale is
 /// among them, or the one stretch.
-pub(crate) fn motion(steps: &[Step]) -> Motion {
+pub(crate) fn motion(steps: &[Step]) -> Moving {
+    use crate::pattern::Scale;
     // a stretch is the feature's one step (`scale(.., by: (kx, ky, kz))`)
     if let [Step::Scale { about, by }] = steps
         && !(by.x == by.y && by.y == by.z)
     {
-        return Motion::Stretch(*about, *by);
+        return Moving::Scale(Scale::Stretch(*about, *by));
     }
     if steps.iter().any(|s| matches!(s, Step::Scale { .. })) {
         // a similarity p -> R (k p) + t, kept as (the frame of R and t, k)
@@ -223,9 +224,9 @@ pub(crate) fn motion(steps: &[Step]) -> Motion {
                     let t = (about - Point3::ORIGIN) * (1.0 - by.x);
                     (Frame::WORLD.with_origin(Point3::ORIGIN + t), by.x)
                 }
-                ref other => match motion(std::slice::from_ref(other)) {
+                ref other => match rigid(std::slice::from_ref(other)) {
                     Motion::Rigid(g) => (g, 1.0),
-                    _ => unreachable!("one rigid step"),
+                    Motion::Mirror(_) => unreachable!("one rigid step"),
                 },
             };
             // g after f: R_g (k_g (R_f (k p) + t_f)) + t_g
@@ -233,8 +234,13 @@ pub(crate) fn motion(steps: &[Step]) -> Motion {
             f = g.compose(&f).with_origin(t);
             k *= kg;
         }
-        return Motion::Similar(f, k);
+        return Moving::Scale(Scale::Similar(crate::pattern::Sim::new(f, k)));
     }
+    Moving::Motion(rigid(steps))
+}
+
+/// The rigid motion steps with no scale make, applied in order.
+fn rigid(steps: &[Step]) -> Motion {
     let mut m = Frame::WORLD;
     for s in steps {
         let f = match *s {
@@ -947,11 +953,13 @@ fn body_feature(
                 let [k] = on[..] else {
                     return Err(bad(BodyError::NotOne));
                 };
-                let body = moved(&solids[k].body.compact(), &m, |n| salted(n, "copy", me)).map_err(pe)?;
+                let body = m
+                    .body(&solids[k].body.compact(), |n| salted(n, "copy", me))
+                    .map_err(pe)?;
                 solids.push(Solid { id: i, body });
             } else {
                 for k in on {
-                    solids[k].body = moved(&solids[k].body.compact(), &m, |n| n).map_err(pe)?;
+                    solids[k].body = m.body(&solids[k].body.compact(), |n| n).map_err(pe)?;
                 }
             }
         }

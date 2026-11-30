@@ -418,7 +418,7 @@ pub struct FgPanel {
     pub feats: Vec<FeatRow>,
     pub params: Vec<ParamRow>,
     /// The part family's table: its rows, the one built (the Parameters dialog's picker).
-    pub configs: Option<forge_lang::configs::Table>,
+    pub configs: Option<Box<forge_lang::configs::Table>>,
     pub issues: Vec<Issue>,
     /// The part's measures and the rebuild's times, in a line.
     pub summary: String,

@@ -196,7 +196,7 @@ pub struct Built {
     pub feats: Vec<FeatRow>,
     pub params: Vec<ParamRow>,
     /// The part family's table, if it has one.
-    pub configs: Option<forge_lang::configs::Table>,
+    pub configs: Option<Box<forge_lang::configs::Table>>,
     pub issues: Vec<Issue>,
     pub measure: Option<Measure>,
     pub timings: Timings,
