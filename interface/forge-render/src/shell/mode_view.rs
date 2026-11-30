@@ -101,8 +101,14 @@ mod tests {
         assert_eq!(ax(m.switch(Some(EnvId::RenderStudio), || axis(2))), Some(None));
         // Finish: the design's, as it was
         assert_eq!(ax(m.switch(None, ModeView::default)), Some(axis(0).axis));
-        assert_eq!(m.kept(Some(EnvId::Thermoform)).map(|v| v.axis), Some(axis(2).axis));
-        assert_eq!(ax(m.switch(Some(EnvId::Thermoform), ModeView::default)), Some(axis(2).axis));
+        assert_eq!(
+            m.kept(Some(EnvId::Thermoform)).map(|v| v.axis),
+            Some(axis(2).axis)
+        );
+        assert_eq!(
+            ax(m.switch(Some(EnvId::Thermoform), ModeView::default)),
+            Some(axis(2).axis)
+        );
         // a design with none keeps none
         assert!(m.kept(None).is_none());
     }
