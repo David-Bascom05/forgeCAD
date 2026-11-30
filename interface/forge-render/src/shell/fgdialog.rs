@@ -959,7 +959,9 @@ pub fn offer_lists(t: &mut FgTool, dir: Option<&std::path::Path>) {
     t.offer("font", beside(&["ttf", "otf"]));
     t.offer(
         "file",
-        beside(&["step", "stp", "brep", "igs", "iges", "x_t", "x_b", "xmt_txt", "xmt_bin"]),
+        beside(&[
+            "step", "stp", "brep", "igs", "iges", "x_t", "x_b", "xmt_txt", "xmt_bin",
+        ]),
     );
     t.offer("screw", screws.clone());
     t.offer("spec", screws);

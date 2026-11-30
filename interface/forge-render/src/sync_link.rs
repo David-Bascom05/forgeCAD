@@ -351,14 +351,21 @@ mod tests {
         // no mark yet: nothing taken up, though a kept client is there
         let mut first = SyncFile::open(&file, text).unwrap();
         first.keep_pending("{\"client\":\"one\"}".into());
-        assert!(first.kept_client().is_none(), "no mark: not where the ops were made");
+        assert!(
+            first.kept_client().is_none(),
+            "no mark: not where the ops were made"
+        );
         first.verify(text, text).unwrap();
         assert_eq!(first.kept_client().as_deref(), Some("{\"client\":\"one\"}"));
         // a second instance, while the first holds the document
         let mut second = SyncFile::open(&file, text).unwrap();
         assert!(second.kept_client().is_none(), "the first instance's");
         second.keep_pending("{\"client\":\"two\"}".into());
-        assert_eq!(first.kept_client().as_deref(), Some("{\"client\":\"one\"}"), "not written over");
+        assert_eq!(
+            first.kept_client().as_deref(),
+            Some("{\"client\":\"one\"}"),
+            "not written over"
+        );
         drop((first, second));
         // the first gone: the next open takes it up
         let again = SyncFile::open(&file, text).unwrap();

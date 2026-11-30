@@ -42,7 +42,8 @@ pub fn app_sync_config(url: String, token: String) -> Result<(), JsValue> {
         .map_or(host, |x| x.0)
         .trim_start_matches('[')
         .trim_end_matches(']');
-    let loopback = bare.eq_ignore_ascii_case("localhost") || bare.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    let loopback = bare.eq_ignore_ascii_case("localhost")
+        || bare.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
     if !loopback {
         return Err(JsValue::from_str(
             "?sync= must be this machine (phase 1 has no TLS: a token sent elsewhere would cross the network in clear)",

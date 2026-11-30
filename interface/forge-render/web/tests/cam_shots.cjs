@@ -5,6 +5,7 @@ const path = require("node:path"), http = require("node:http"), fs = require("no
 const t = require("./lib.cjs");
 const root = process.argv[2];
 const TURN = "/project/examples/machined/shaft_turn.fg";
+const SHOP = "/project/examples/machined/flange_shop_cam.fg";
 const MOULD = "/project/examples/machined/mold_core_cam.fg";
 const SHOTS = [
   ["cam-32-quality.png", ["quality"], (s) => s.cam.dialogs.includes("quality")],
@@ -34,6 +35,10 @@ const SHOTS = [
   ["cam-1-opened.png", [], (s) => true],
   // NC Programs with the program in inches (`units: "inch"`): Units reads Inches, generated again
   ["cam-50-units-inch.png", ["put prog units \"inch\"", "programs"], (s) => s.cam.dialogs.includes("programs") && s.cam.generated && !s.cam.generating],
+  // NC Programs' Release Check: the verdict, the certification and each machine run (`forgecad cam F certify`)
+  ["cam-51-release-check.png", ["programs", "release"], (s) => s.cam.dialogs.includes("programs") && s.cam.release !== null],
+  // Post Process with the project's own post (cam/posts/shop-fanuc.toml, packed with the examples)
+  ["cam-52-project-post.png", ["select prog", "post"], (s) => s.cam.dialogs.includes("post"), SHOP],
   // a mould's 3D ops listed (zlevel, parallel, waterline, pencil, rest), the parallel's sheet
   ["cam-49-mould-3d.png", ["select fin", "edit fin"], (s) => s.cam.dialogs.includes("op") && s.cam.ops?.length >= 5, MOULD],
   // opt-in roughing: a small 2D button; its Passes tab (engagement, one/two way, direction)
