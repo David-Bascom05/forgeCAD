@@ -183,9 +183,13 @@ Nothing refused it: the writer only raised the file's stated `UNCERTAINTY_MEASUR
 The bounds, now part of `forge_step::export` for every caller (CLI, app, release, assemblies via
 forge-asm):
 
-- **`ExportError::FitMissed { face, error, limit }`** refuses the file when a face's fit, an edge's
-  fit, the pcurves, or the curve-to-surface gap a reader would measure misses by more than
-  `fit_limit(tol)`, which is 100 × `tol` and never under 1e-3 mm. The face is named.
+- **`ExportError::FitMissed { face, error, limit }`** refuses the file when a face's fit misses
+  its surface by more than `fit_limit(tol)`, which is 100 × `tol` and never under 1e-3 mm. The
+  face is named. Only faces' fits are judged, because they are distances from the surface itself.
+  Edges' and pcurves' figures, and the reader's curve-to-surface gap, still only raise the
+  file's stated uncertainty. A first version judged them too and refused a valid revolved closed
+  spline (`kernel_build_failures::a_closed_spline_turned_has_its_volume`: a gap figure of 24 mm
+  on a file that reads back to the exact volume).
   - Measured over all 387 `.fg` files under examples/, stdparts and verify/: 236 export, with
     every sheet part at `SHEET_TOL`. The worst miss on a valid part is 1.7 × `tol`
     (iso7045_m4x40), 60 times under the limit. None is refused.

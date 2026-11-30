@@ -380,6 +380,10 @@ no-output (in-memory filesystem's file times: its count of changes, no clock rea
 no-output (in-memory filesystem's file times: its count of changes, no clock read; read only for cache staleness and eviction)  @ forge-dirs/src/fs.rs|clock|use std::time::{Duration, SystemTime, UNIX_EPOCH};
 no-output (the browser host's change callback: tells the page what to keep, returns nothing to a caller)  @ forge-dirs/src/fs.rs|static|static HOOK: Mutex<Option<Hook>> = Mutex::new(None);
 no-output (the browser's in-memory filesystem: the files themselves, read and written by path as std::fs is natively)  @ forge-dirs/src/fs.rs|static|static TREE: Mutex<Tree> = Mutex::new(Tree {
+no-output (write_atomic's temporary file name beside an export: a name, never contents; the file is renamed over its target)  @ forge-dirs/src/fs.rs|atomic|static N: AtomicU64 = AtomicU64::new(0);
+no-output (write_atomic's temporary file name beside an export: a name, never contents; the file is renamed over its target)  @ forge-dirs/src/fs.rs|atomic|use std::sync::atomic::{AtomicU64, Ordering};
+no-output (write_atomic's temporary file name beside an export: a name, never contents; the file is renamed over its target)  @ forge-dirs/src/fs.rs|clock|let stamp = std::time::SystemTime::now()
+no-output (write_atomic's temporary file name beside an export: a name, never contents; the file is renamed over its target)  @ forge-dirs/src/fs.rs|static|static N: AtomicU64 = AtomicU64::new(0);
 no-output (unique scratch and temp file names: names, never contents)  @ forge-dirs/src/lib.rs|clock|let t = std::time::SystemTime::now()
 keyed (declared: the user's library folder, from HOME/XDG_CONFIG_HOME/APPDATA; every vendor and material library file a run uses is in Run::libraries with its hash, watched or not, feat/declared-libraries; kept results record them as deps; a session kept to its root reads none)  @ forge-dirs/src/lib.rs|env|std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from)
 no-output (unique scratch and temp file names: names, never contents)  @ forge-dirs/src/lib.rs|lazy|static TAG: std::sync::OnceLock<u32> = std::sync::OnceLock::new();

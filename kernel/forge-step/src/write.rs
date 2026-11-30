@@ -71,8 +71,9 @@ pub enum ExportError {
         face: Option<FaceId>,
     },
     NoSolid,
-    /// A procedural face's (or, `face` None, an edge's or the pcurves') B-spline misses the
-    /// surface by `error` mm, past `limit` (`fit_limit`): the file would not hold the part.
+    /// A procedural face's B-spline misses its surface by `error` mm, past `limit`
+    /// (`fit_limit`): the file would not hold the part. (Only faces' fits: they are distances
+    /// from the surface itself. Edges' and pcurves' only raise the file's stated uncertainty.)
     FitMissed {
         face: Option<forge_topo::Name>,
         error: f64,
@@ -863,13 +864,6 @@ pub fn export(body: &Body, opt: &Options) -> Result<Export, ExportError> {
     if let Some(e) = big(&w) {
         return Err(e);
     }
-    if edge_fits.error.max(pcurve_error) > limit {
-        return Err(ExportError::FitMissed {
-            face: None,
-            error: edge_fits.error.max(pcurve_error),
-            limit,
-        });
-    }
     let schema = match opt.schema {
         Schema::Ap214 => "AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }",
         Schema::Ap242 => "AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 1 1 4 }",
@@ -898,13 +892,6 @@ pub fn export(body: &Body, opt: &Options) -> Result<Export, ExportError> {
     } else {
         0.0
     };
-    if gap > limit {
-        return Err(ExportError::FitMissed {
-            face: None,
-            error: gap,
-            limit,
-        });
-    }
     if gap > stated {
         uncertainty = 1.01 * gap;
         let (mut a, mut b) = (String::from("LENGTH_MEASURE("), String::from("LENGTH_MEASURE("));
