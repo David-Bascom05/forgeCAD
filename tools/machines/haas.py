@@ -28,6 +28,14 @@ MODEL_SRC = {
     "haas-vf-2": MODEL_REPO + "haas-vf-2 (Haas solid model VF-2_STEP__1_2023.step)",
     "haas-umc-750": MODEL_REPO + "haas-umc-750 (Haas solid model rpl_modular_umc-750_09-2026 1.STEP)",
 }
+# Machines converted by tools/machines/import_haas.py's automatic mode: Haas's model file, and the
+# measures it took of the placed model (research/cam/machines/haas/model-measures.json): the table
+# box, the saddle, base and enclosure boxes (display-only bodies here), and the spindle at home
+# where the model stands at home.
+AUTO_MODELS = {"haas-vf-1", "haas-tm-1", "haas-dm-1", "haas-vf-3", "haas-vf-4", "haas-mini-mill", "haas-tm-2",
+               "haas-dm-2", "haas-dt-2", "haas-vf-2yt", "haas-vf-5-40"}
+MEASURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../research/cam/machines/haas/model-measures.json")
+MEASURED = json.load(open(MEASURES)) if os.path.exists(MEASURES) else {}
 # measured: the spindle axis (x, y) at home where the model stands at home (the VF-2's does: its nose
 # face is 609.6 mm over the table, the published 610), the nose (radius, height over the nose face),
 # the head housing above it, and a table-table's tilt axis height, cradle and supports
@@ -44,6 +52,15 @@ MODEL = {
                                    "r+": [([-270, 370, -320], [270, 400, 130]), ([-270, 560, -320], [270, 675, 310])]},
                          column=([-47, 539, 500], [803, 1319, 2212])),
 }
+for _n in sorted(AUTO_MODELS):
+    _m = MEASURED.get(_n)
+    MODEL_SRC[_n] = MODEL_REPO + f"{_n} (Haas solid model {(_m or {}).get('file', '')})"
+    if _m:
+        MODEL.setdefault(_n, {})
+        if _m.get("at_home") and _m.get("spindle_xy"):
+            MODEL[_n]["spindle_xy"] = tuple(_m["spindle_xy"])
+        if "table" in _m.get("bodies", {}):
+            MODEL[_n]["table"] = tuple(_m["bodies"]["table"])
 # Records whose own bodies can meet within published travel (tests/collide.rs pins those contacts):
 # they cite `zones` unknown (train 4b, d6d9c62d).
 ZONES_UNPUBLISHED = {"haas-umc-750", "haas-st-10", "haas-st-20", "haas-st-30", "haas-st-10y", "haas-st-20y",
@@ -293,6 +310,13 @@ def shrink_box(lo, hi, d=1.0):
     return [a + d for a in lo], [b - d for b in hi]
 
 
+def seat_box(lo, hi, d=1.0):
+    """shrink_box, the top kept: a table's top is the part mount's datum exactly (drawn = checked,
+    forge-machine-lang tests/datum.rs), its other faces inside the envelope by `d`."""
+    lo, h = shrink_box(lo, hi, d)
+    return lo, h[:2] + [hi[2]]
+
+
 # ---------------------------------------------------------------------------------------------
 # kinds
 
@@ -373,7 +397,7 @@ def vmc(r, kind_note, changer_note=""):
         lo, hi = [float(x) for x in mdl["table"][0]], [float(x) for x in mdl["table"][1]]
     slot = (0, 0, tl, 16, 14)
     body(r, "table", "X", [("box", lo, hi)],
-         fg_box(f"{r.name} table: {tl:g} x {tw:g} published, thickness estimated; one T-slot", *shrink_box(lo, hi), cut=slot),
+         fg_box(f"{r.name} table: {tl:g} x {tw:g} published, thickness estimated; one T-slot", *seat_box(lo, hi), cut=slot),
          status="published", source=r.url, value=f"Table Size: {r.f('Table Size')}",
          basis="")
     if "table" in mdl:
@@ -547,6 +571,29 @@ def umc(r):
              fg_head(f"{r.name} head (unpublished sizes, conservative)", ax, ay, nmax + 1, nr - 1, nh - 1,
                      [hb_lo[0] + 1, hb_lo[1] + 1, hb_lo[2]], [hb_hi[0] - 1, hb_hi[1] - 1, hb_hi[2] - 1]),
              status="unknown", basis="no head dimensions published; the VMC head stand-in (errs large)")
+
+
+def model_bodies(r):
+    """Display-only bodies for the parts of Haas's model a record has no body for (saddle, base and
+    castings, enclosure), boxes measured on the placed model; a stand-in box until measured."""
+    if r.name not in AUTO_MODELS:
+        return
+    have = {b[0] for b in r.bodies}
+    m = MEASURED.get(r.name, {}).get("bodies", {})
+    for bname, link, what in (("saddle", "Y", "the saddle"), ("base", "base", "the base and column castings"),
+                              ("enclosure", "base", "the enclosure, doors and panels")):
+        if bname in have:
+            continue
+        if bname in m:
+            lo, hi = [float(x) for x in m[bname][0]], [float(x) for x in m[bname][1]]
+            body(r, bname, link, [("box", lo, hi)],
+                 fg_box(f"{r.name} {bname} (display only: Haas's model drawn in its place)", *shrink_box(lo, hi)),
+                 check=False, status="published", source=MODEL_SRC[r.name], taken=MODEL_TAKEN,
+                 value=f"{what}: {lo} .. {hi} mm, the box of Haas's model placed in the record's frame")
+        else:
+            lo, hi = [-10.0, -10.0, -10.0], [10.0, 10.0, 10.0]
+            body(r, bname, link, [("box", lo, hi)], fg_box(f"{r.name} {bname} (stand-in until measured)", *shrink_box(lo, hi)),
+                 check=False, status="unknown", basis="awaiting the measures of Haas's model (tools/machines/import_haas.py)")
 
 
 def frame_bodies(r, kind):
@@ -937,6 +984,7 @@ def main():
         if kind == "vmc":
             vmc(r, VMC_NOTES.get(name, ""))
             frame_bodies(r, "vmc")
+            model_bodies(r)
         elif kind == "umc":
             umc(r)
             frame_bodies(r, "umc")

@@ -197,6 +197,8 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<Vec<Piece>, String> {
             // entity, each kept (ordered by entity, stably, as a map would have them)
             let mut meshed: Vec<(u32, Option<Piece>)> = Vec::new();
             let mut failed = 0;
+            // drawn with the read's own budget (a machine table's 1100 faces outrun a part's)
+            let _budget = forge_geom::budget::scoped(lim.max_evals);
             for s in &imp.solids {
                 let q = forge_mesh::Quality {
                     chord: 5e-4 * s.body.faces_box().diagonal(),
