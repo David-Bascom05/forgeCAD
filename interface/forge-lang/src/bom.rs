@@ -15,7 +15,15 @@ pub const WORDS: &[&str] = &["item", "qty", "file", "material", "mass"];
 pub const LEVELS: &[&str] = &["top", "flat"];
 
 /// The columns a BOM has when its document names none.
-pub const DEFAULT: &[&str] = &["item", "qty", "part_number", "description", "material", "mass", "file"];
+pub const DEFAULT: &[&str] = &[
+    "item",
+    "qty",
+    "part_number",
+    "description",
+    "material",
+    "mass",
+    "file",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Column {
@@ -125,7 +133,11 @@ impl Spec {
     /// The statement that asks for it, as the app writes it.
     pub fn text(&self) -> String {
         let cols: Vec<String> = self.columns.iter().map(|c| format!("\"{}\"", c.word())).collect();
-        format!("bom(columns: [{}], level: \"{}\")", cols.join(", "), self.level.word())
+        format!(
+            "bom(columns: [{}], level: \"{}\")",
+            cols.join(", "),
+            self.level.word()
+        )
     }
 }
 
@@ -348,7 +360,11 @@ pub fn xlsx(t: &Table, sheet: &str) -> Vec<u8> {
         .filter(|c| !matches!(c, '[' | ']' | ':' | '*' | '?' | '/' | '\\'))
         .take(31)
         .collect();
-    let name = if name.trim().is_empty() { "BOM".to_string() } else { name };
+    let name = if name.trim().is_empty() {
+        "BOM".to_string()
+    } else {
+        name
+    };
     let book = format!(
         "{HEAD}<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" \
 xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">\
@@ -376,10 +392,16 @@ xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">
         rows.push_str(&format!("<row r=\"{r}\">"));
         for (k, c) in cells.iter().enumerate() {
             let at = format!("{}{r}", col(k));
-            let s = if style > 0 { format!(" s=\"{style}\"") } else { String::new() };
+            let s = if style > 0 {
+                format!(" s=\"{style}\"")
+            } else {
+                String::new()
+            };
             match c {
                 Cell::Empty => {}
-                Cell::Num(v) => rows.push_str(&format!("<c r=\"{at}\"{s}><v>{}</v></c>", crate::units::trim(*v))),
+                Cell::Num(v) => {
+                    rows.push_str(&format!("<c r=\"{at}\"{s}><v>{}</v></c>", crate::units::trim(*v)))
+                }
                 Cell::Text(t) => rows.push_str(&format!(
                     "<c r=\"{at}\"{s} t=\"inlineStr\"><is><t xml:space=\"preserve\">{}</t></is></c>",
                     xml(t)
@@ -416,7 +438,11 @@ mod tests {
         Table {
             headings: vec!["Item".into(), "Qty".into(), "Description".into()],
             rows: vec![
-                vec![Cell::Num(1.0), Cell::Num(4.0), Cell::Text("bolt, M5 \"long\"".into())],
+                vec![
+                    Cell::Num(1.0),
+                    Cell::Num(4.0),
+                    Cell::Text("bolt, M5 \"long\"".into()),
+                ],
                 vec![Cell::Num(2.0), Cell::Num(1.0), Cell::Empty],
             ],
         }
@@ -447,17 +473,29 @@ mod tests {
         let names: Vec<&str> = files.iter().map(|f| f.0.as_str()).collect();
         assert!(names.contains(&"[Content_Types].xml"));
         assert!(names.contains(&"xl/worksheets/sheet1.xml"));
-        let sheet = &files.iter().find(|f| f.0 == "xl/worksheets/sheet1.xml").unwrap().1;
+        let sheet = &files
+            .iter()
+            .find(|f| f.0 == "xl/worksheets/sheet1.xml")
+            .unwrap()
+            .1;
         let sheet = std::str::from_utf8(sheet).unwrap();
         assert!(sheet.contains("<c r=\"B2\"><v>4</v></c>"), "{sheet}");
         assert!(sheet.contains("bolt, M5 &quot;long&quot;"), "{sheet}");
         let book = &files.iter().find(|f| f.0 == "xl/workbook.xml").unwrap().1;
-        assert!(std::str::from_utf8(book).unwrap().contains("name=\"Bracket &lt;A&gt;\""));
+        assert!(
+            std::str::from_utf8(book)
+                .unwrap()
+                .contains("name=\"Bracket &lt;A&gt;\"")
+        );
     }
 
     #[test]
     fn a_column_word_round_trips() {
-        for w in Column::words().iter().map(String::as_str).chain(["custom.finish"]) {
+        for w in Column::words()
+            .iter()
+            .map(String::as_str)
+            .chain(["custom.finish"])
+        {
             assert_eq!(Column::of(w).unwrap().word(), w);
         }
         assert_eq!(Column::of("colour"), None);

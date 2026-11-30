@@ -85,7 +85,9 @@ fn asm(h: &mut Headless) -> &mut forge_render::shell::fgasm::AsmPanel {
 #[test]
 fn a_saved_view_is_played_and_a_step_added_to_it() {
     let top = format!("{TOP}service = explode((peg, Z, 40))\n");
-    let Some(mut h) = open(&project("saved", &top)) else { return };
+    let Some(mut h) = open(&project("saved", &top)) else {
+        return;
+    };
     assert_eq!(asm(&mut h).explode_views.len(), 1);
     click(&mut h, "asm:explode:view:service");
     assert_eq!(asm(&mut h).explode_view.as_deref(), Some("service"));
@@ -95,7 +97,9 @@ fn a_saved_view_is_played_and_a_step_added_to_it() {
         h.step();
     }
     let v = h.gui.view.as_ref().unwrap();
-    let offs: Vec<[f32; 3]> = (0..v.scene.placements.len()).map(|k| v.scene.offset_of(k)).collect();
+    let offs: Vec<[f32; 3]> = (0..v.scene.placements.len())
+        .map(|k| v.scene.offset_of(k))
+        .collect();
     assert!(offs.contains(&[0.0, 0.0, 40.0]), "{offs:?}");
     assert!(offs.contains(&[0.0, 0.0, 0.0]), "{offs:?}");
     // Add Step: off until an occurrence is chosen and a distance typed
@@ -131,7 +135,9 @@ fn a_saved_view_is_played_and_a_step_added_to_it() {
 
 #[test]
 fn a_first_step_makes_a_view() {
-    let Some(mut h) = open(&project("first", TOP)) else { return };
+    let Some(mut h) = open(&project("first", TOP)) else {
+        return;
+    };
     assert!(asm(&mut h).explode_views.is_empty());
     asm(&mut h).selected = Some("peg".into());
     asm(&mut h).explode_by = "30".into();

@@ -55,7 +55,11 @@ fn volume(b: &forge_topo::Body) -> f64 {
 fn the_tool_comes_out_of_what_it_goes_through_only() {
     let d = project("through");
     let r = run_in(&d, TOP);
-    assert!(r.ok(), "{:?}", r.errors.iter().map(|e| e.text()).collect::<Vec<_>>());
+    assert!(
+        r.ok(),
+        "{:?}",
+        r.errors.iter().map(|e| e.text()).collect::<Vec<_>>()
+    );
     let a = r.asm.as_ref().unwrap();
     assert_eq!(a.more.cuts, [("notch".to_string(), vec!["a".to_string()])]);
     let body = |occ: &str| {
@@ -63,7 +67,11 @@ fn the_tool_comes_out_of_what_it_goes_through_only() {
         a.parts[a.occ_part[k].unwrap()].clone()
     };
     // 40 x 40 x 5 less the bar's 10 x 10 through it; b untouched
-    assert!((volume(&body("a")) - (8000.0 - 500.0)).abs() < 1e-6, "{}", volume(&body("a")));
+    assert!(
+        (volume(&body("a")) - (8000.0 - 500.0)).abs() < 1e-6,
+        "{}",
+        volume(&body("a"))
+    );
     assert!((volume(&body("b")) - 8000.0).abs() < 1e-6);
     // the BOM keeps the plate, twice; the cutter is a reference, out of it
     assert_eq!(a.bom, [("plate.fg".to_string(), 2)]);
@@ -79,7 +87,11 @@ fn a_part_files_own_cut_is_still_the_feature() {
     let d = project("feature");
     let src = "sketch s(on: xy) {\n  r = rect(corner: (0, 0), size: (10, 10))\n}\nb = extrude(s, 5)\nsketch t(on: b.end) {\n  c = circle((5, 5), 2)\n}\nh = cut(t.c, 5)\n";
     let r = run_in(&d, src);
-    assert!(r.ok(), "{:?}", r.errors.iter().map(|e| e.text()).collect::<Vec<_>>());
+    assert!(
+        r.ok(),
+        "{:?}",
+        r.errors.iter().map(|e| e.text()).collect::<Vec<_>>()
+    );
     assert!(r.asm.is_none());
 }
 
@@ -90,6 +102,9 @@ fn a_cut_through_its_own_tool_or_a_non_occurrence_is_refused() {
         let r = run_in(&d, &TOP.replace("notch = cut(cutter, through: [a])", s));
         r.errors.first().map(|e| e.kind())
     };
-    assert_eq!(first("notch = cut(cutter, through: [a, cutter])"), Some("BadValue"));
+    assert_eq!(
+        first("notch = cut(cutter, through: [a, cutter])"),
+        Some("BadValue")
+    );
     assert_eq!(first("notch = cut(cutter, through: [\"a\"])"), Some("WrongType"));
 }

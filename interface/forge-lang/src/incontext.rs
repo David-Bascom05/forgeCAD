@@ -15,7 +15,13 @@ use std::rc::Rc;
 
 /// The plane, from its cached frame.
 pub fn in_context(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
-    let a = Args::bind(ev, "in_context", &["assembly", "reference", "at", "normal", "x"], args, span)?;
+    let a = Args::bind(
+        ev,
+        "in_context",
+        &["assembly", "reference", "at", "normal", "x"],
+        args,
+        span,
+    )?;
     for k in ["assembly", "reference"] {
         if !matches!(a.req(k)?, Value::Str(_)) {
             return Err(Error::BadValue {
@@ -84,7 +90,9 @@ pub fn frame_of(part: &Path, asm: &Path, reference: &str) -> Result<Frame, Strin
         .as_ref()
         .ok_or_else(|| format!("{} is not an assembly", asm.display()))?;
     let same = |file: &str| {
-        let p = dir.as_deref().map_or_else(|| Path::new(file).to_path_buf(), |d| d.join(file));
+        let p = dir
+            .as_deref()
+            .map_or_else(|| Path::new(file).to_path_buf(), |d| d.join(file));
         forge_dirs::fs::canonicalize(&p).ok() == forge_dirs::fs::canonicalize(part).ok()
     };
     let me = out
@@ -96,11 +104,17 @@ pub fn frame_of(part: &Path, asm: &Path, reference: &str) -> Result<Frame, Strin
     let them = out
         .occurrences
         .iter()
-        .filter(|o| reference.strip_prefix(o.0.as_str()).is_some_and(|r| r.starts_with('.')))
+        .filter(|o| {
+            reference
+                .strip_prefix(o.0.as_str())
+                .is_some_and(|r| r.starts_with('.'))
+        })
         .max_by_key(|o| o.0.len())
         .ok_or_else(|| format!("no occurrence of {} starts {reference}", asm.display()))?;
     let rest = &reference[them.0.len() + 1..];
-    let file = dir.as_deref().map_or_else(|| Path::new(&them.1).to_path_buf(), |d| d.join(&them.1));
+    let file = dir
+        .as_deref()
+        .map_or_else(|| Path::new(&them.1).to_path_buf(), |d| d.join(&them.1));
     let their = forge_dirs::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
     let local = crate::asm::part_ref_frame(&their, file.parent().map(Path::to_path_buf), rest)?;
     Ok(me.2.inverse().compose(&them.2.compose(&local)))
@@ -121,8 +135,12 @@ pub fn update_ops(src: &str, part: &Path) -> (Vec<Op>, Vec<(String, String)>) {
     let mut ops = vec![];
     let mut failed = vec![];
     for s in &prog {
-        let StmtKind::Assign { name, value } = &s.kind else { continue };
-        let ExprKind::Call(f, args) = &value.kind else { continue };
+        let StmtKind::Assign { name, value } = &s.kind else {
+            continue;
+        };
+        let ExprKind::Call(f, args) = &value.kind else {
+            continue;
+        };
         if !matches!(&f.kind, ExprKind::Name(n) if n == "in_context") {
             continue;
         }
@@ -136,7 +154,10 @@ pub fn update_ops(src: &str, part: &Path) -> (Vec<Op>, Vec<(String, String)>) {
                 })
         };
         let (Some(asm), Some(reference)) = (text("assembly", 0), text("reference", 1)) else {
-            failed.push((name.clone(), "its assembly and reference are not written as text".into()));
+            failed.push((
+                name.clone(),
+                "its assembly and reference are not written as text".into(),
+            ));
             continue;
         };
         match frame_of(part, &dir.join(&asm), &reference) {

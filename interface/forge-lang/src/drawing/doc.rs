@@ -1447,14 +1447,21 @@ impl Reader<'_> {
             "title_block" => {
                 let (v, sp) = a.need("cells", Some(0))?;
                 let want = "[(x, y, width, height, label, text), ..]";
-                let Val::List(rows) = &v else { return Err(a.wrong("cells", want, &v, sp)) };
+                let Val::List(rows) = &v else {
+                    return Err(a.wrong("cells", want, &v, sp));
+                };
                 let mut cells = vec![];
                 for r in rows {
                     let ok = match r {
                         Val::List(c) if c.len() == 6 => match (&c[0], &c[1], &c[2], &c[3], &c[4], &c[5]) {
-                            (Val::Num(x), Val::Num(y), Val::Num(w), Val::Num(h), Val::Str(l), Val::Str(t))
-                                if *w > 0.0 && *h > 0.0 && *x >= 0.0 && *y >= 0.0 =>
-                            {
+                            (
+                                Val::Num(x),
+                                Val::Num(y),
+                                Val::Num(w),
+                                Val::Num(h),
+                                Val::Str(l),
+                                Val::Str(t),
+                            ) if *w > 0.0 && *h > 0.0 && *x >= 0.0 && *y >= 0.0 => {
                                 Some((*x, *y, *w, *h, l.clone(), t.clone()))
                             }
                             _ => None,
@@ -1488,10 +1495,15 @@ impl Reader<'_> {
                 };
                 let mut rows = vec![];
                 if let Some((v, sp)) = a.get("rows", None) {
-                    let bad = |a: &Args, v: &Val| a.wrong("rows", "[(rev, date, description, by), ..]", v, sp);
-                    let Val::List(rs) = &v else { return Err(bad(&a, &v)) };
+                    let bad =
+                        |a: &Args, v: &Val| a.wrong("rows", "[(rev, date, description, by), ..]", v, sp);
+                    let Val::List(rs) = &v else {
+                        return Err(bad(&a, &v));
+                    };
                     for r in rs {
-                        let Val::List(cells) = r else { return Err(bad(&a, r)) };
+                        let Val::List(cells) = r else {
+                            return Err(bad(&a, r));
+                        };
                         let texts: Vec<String> = cells
                             .iter()
                             .filter_map(|c| match c {
@@ -1502,7 +1514,12 @@ impl Reader<'_> {
                         if texts.len() != 4 || cells.len() != 4 {
                             return Err(bad(&a, r));
                         }
-                        rows.push([texts[0].clone(), texts[1].clone(), texts[2].clone(), texts[3].clone()]);
+                        rows.push([
+                            texts[0].clone(),
+                            texts[1].clone(),
+                            texts[2].clone(),
+                            texts[3].clone(),
+                        ]);
                     }
                 }
                 if history && !rows.is_empty() {

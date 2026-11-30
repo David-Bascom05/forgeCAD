@@ -91,6 +91,24 @@ fn a_cut_is_chosen_and_written() {
         h.gui.shell.status
     );
     settle(&mut h);
-    assert!(h.gui.fg.as_ref().unwrap().src.contains("cut1 = cut(cutter, through: [a])"));
-    assert!(h.gui.shell.fg.as_ref().unwrap().asm.as_ref().unwrap().cut_form.is_none());
+    assert!(
+        h.gui
+            .fg
+            .as_ref()
+            .unwrap()
+            .src
+            .contains("cut1 = cut(cutter, through: [a])")
+    );
+    assert!(
+        h.gui
+            .shell
+            .fg
+            .as_ref()
+            .unwrap()
+            .asm
+            .as_ref()
+            .unwrap()
+            .cut_form
+            .is_none()
+    );
 }

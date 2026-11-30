@@ -50,7 +50,11 @@ fn project(tag: &str) -> PathBuf {
 fn a_view_is_read_with_its_steps_and_written_back() {
     let d = project("read");
     let r = run_in(&d, TOP);
-    assert!(r.ok(), "{:?}", r.errors.iter().map(|e| e.text()).collect::<Vec<_>>());
+    assert!(
+        r.ok(),
+        "{:?}",
+        r.errors.iter().map(|e| e.text()).collect::<Vec<_>>()
+    );
     let v = &r.asm.as_ref().unwrap().more.explodes;
     assert_eq!(v.len(), 1);
     assert_eq!(v[0].name, "service");
@@ -73,7 +77,10 @@ fn a_view_is_read_with_its_steps_and_written_back() {
 fn a_malformed_view_is_refused() {
     let d = project("bad");
     let kind = |s: &str| {
-        let r = run_in(&d, &TOP.replace("service = explode((peg, Z, 40), ([peg, peg2], -X, 15))", s));
+        let r = run_in(
+            &d,
+            &TOP.replace("service = explode((peg, Z, 40), ([peg, peg2], -X, 15))", s),
+        );
         r.errors.first().map(|e| e.kind())
     };
     assert_eq!(kind("v = explode()"), Some("MissingArg"));
@@ -94,7 +101,12 @@ fn a_drawing_draws_a_saved_view_by_name() {
     };
     let peg = |dr: &regen::Drawing| {
         let v = dr.view("v").unwrap();
-        let k = dr.models[v.model].model.paths.iter().position(|p| p == "peg").unwrap();
+        let k = dr.models[v.model]
+            .model
+            .paths
+            .iter()
+            .position(|p| p == "peg")
+            .unwrap();
         v.insts.iter().find(|i| i.2 == k).unwrap().1.origin
     };
     let home = drawing("0");
@@ -102,10 +114,17 @@ fn a_drawing_draws_a_saved_view_by_name() {
     let apart = drawing("\"service\"");
     assert!(apart.ok(), "{:?}", apart.errors);
     let (a, b) = (peg(&home), peg(&apart));
-    assert!((b.z - a.z - 40.0).abs() < 1e-6 && (b.x - a.x + 15.0).abs() < 1e-6, "{a:?} {b:?}");
+    assert!(
+        (b.z - a.z - 40.0).abs() < 1e-6 && (b.x - a.x + 15.0).abs() < 1e-6,
+        "{a:?} {b:?}"
+    );
     // a name the assembly lacks: a warning naming the ones it has, drawn by the automatic plan
     let none = drawing("\"servise\"");
     assert!(none.ok());
     let w = none.errors.iter().find(|e| e.warning).expect("a warning");
-    assert!(format!("{:?}", w.problem).contains("it has service"), "{:?}", w.problem);
+    assert!(
+        format!("{:?}", w.problem).contains("it has service"),
+        "{:?}",
+        w.problem
+    );
 }

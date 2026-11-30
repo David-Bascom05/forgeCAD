@@ -163,11 +163,23 @@ fn own_block(page: &mut Page, cells: &[Cell], corner: Point2) {
         let hi = lo + c.size;
         rect(page, Pen::Thin, lo, hi);
         if !c.label.is_empty() {
-            text(page, Point2::new(lo.x + 1.0, hi.y - 2.8), 1.8, Align::Left, &c.label);
+            text(
+                page,
+                Point2::new(lo.x + 1.0, hi.y - 2.8),
+                1.8,
+                Align::Left,
+                &c.label,
+            );
         }
         if !c.text.is_empty() {
             let th = (c.size.y * 0.35).clamp(2.0, 5.0);
-            text(page, Point2::new(lo.x + 1.5, lo.y + 1.5), th, Align::Left, &c.text);
+            text(
+                page,
+                Point2::new(lo.x + 1.5, lo.y + 1.5),
+                th,
+                Align::Left,
+                &c.text,
+            );
         }
     }
     let h = cells.iter().map(|c| c.at.y + c.size.y).fold(0.0, f64::max);

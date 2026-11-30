@@ -58,8 +58,12 @@ fn placement<'a>(prog: &'a [Stmt], id: &str) -> R<(&'a Stmt, &'a Expr)> {
         .iter()
         .find(|s| matches!(&s.kind, StmtKind::Assign { name, .. } if name == id))
         .ok_or_else(none)?;
-    let StmtKind::Assign { value, .. } = &s.kind else { return Err(none()) };
-    let ExprKind::Call(head, args) = &value.kind else { return Err(none()) };
+    let StmtKind::Assign { value, .. } = &s.kind else {
+        return Err(none());
+    };
+    let ExprKind::Call(head, args) = &value.kind else {
+        return Err(none());
+    };
     if !matches!(&head.kind, ExprKind::Name(n) if n == "part" || n == "subassembly") {
         return Err(none());
     }
@@ -105,12 +109,10 @@ pub fn references(prog: &[Stmt], id: &str) -> BTreeMap<String, Vec<Span>> {
             && n == id
         {
             segs.reverse();
-            out.entry(segs.join("."))
-                .or_default()
-                .push(Span {
-                    lo: at.span.hi + 1,
-                    hi: e.span.hi,
-                });
+            out.entry(segs.join(".")).or_default().push(Span {
+                lo: at.span.hi + 1,
+                hi: e.span.hi,
+            });
         }
     });
     out
@@ -123,7 +125,10 @@ pub fn apply(src: &str, id: &str, file: &str, remap: &[(String, String)]) -> R<S
     let mut edits: Vec<(u32, u32, String)> = vec![(f.span.lo, f.span.hi, format!("{file:?}"))];
     let refs = references(&prog, id);
     for (old, new) in remap {
-        if !new.split('.').all(|w| !w.is_empty() && w.chars().all(|c| c.is_alphanumeric() || c == '_')) {
+        if !new
+            .split('.')
+            .all(|w| !w.is_empty() && w.chars().all(|c| c.is_alphanumeric() || c == '_'))
+        {
             return Err(Error::NotARead {
                 span: Span::default(),
                 text: new.clone(),
@@ -218,10 +223,20 @@ pub fn plan(src: &str, dir: Option<&Path>, id: &str, to: &str) -> R<Plan> {
     for r in &broke {
         let (feat, role) = r.split_once('.').unwrap_or((r.as_str(), ""));
         let same: Vec<&String> = match old_kinds.get(feat) {
-            Some(k) => new_kinds.iter().filter(|(_, nk)| *nk == k).map(|(n, _)| n).collect(),
+            Some(k) => new_kinds
+                .iter()
+                .filter(|(_, nk)| *nk == k)
+                .map(|(n, _)| n)
+                .collect(),
             None => vec![],
         };
-        let with = |n: &String| if role.is_empty() { n.clone() } else { format!("{n}.{role}") };
+        let with = |n: &String| {
+            if role.is_empty() {
+                n.clone()
+            } else {
+                format!("{n}.{role}")
+            }
+        };
         if same.len() == 1 && same[0] != feat {
             remapped.push((r.clone(), with(same[0])));
         } else {
@@ -252,7 +267,13 @@ pub fn plan(src: &str, dir: Option<&Path>, id: &str, to: &str) -> R<Plan> {
                     candidates: new_kinds
                         .keys()
                         .filter(|n| *n != feat)
-                        .map(|n| if role.is_empty() { n.clone() } else { format!("{n}.{role}") })
+                        .map(|n| {
+                            if role.is_empty() {
+                                n.clone()
+                            } else {
+                                format!("{n}.{role}")
+                            }
+                        })
                         .collect(),
                 });
             } else {

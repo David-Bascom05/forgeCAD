@@ -104,7 +104,9 @@ fn shot(h: &mut Headless, name: &str) {
 
 #[test]
 fn the_level_and_columns_are_chosen_then_saved_to_the_document() {
-    let Some(mut h) = open(&project("save", TOP)) else { return };
+    let Some(mut h) = open(&project("save", TOP)) else {
+        return;
+    };
     // flat by default: the plate and the pins (one at the top, two in each pair)
     assert_eq!(asm(&h).bom_lines[0].len(), 2);
     assert!(h.gui.shell.place("asm:bom:pin").is_some());
@@ -141,7 +143,9 @@ fn the_level_and_columns_are_chosen_then_saved_to_the_document() {
 #[test]
 fn a_named_bom_is_edited_in_place() {
     let top = format!("{TOP}bill = bom(columns: [\"item\", \"qty\", \"file\"])\n");
-    let Some(mut h) = open(&project("edit", &top)) else { return };
+    let Some(mut h) = open(&project("edit", &top)) else {
+        return;
+    };
     click(&mut h, "asm:bom:col:part_number");
     click(&mut h, "asm:bom:save");
     let ops = h.gui.fg.as_ref().unwrap().ops.clone();
@@ -170,13 +174,18 @@ fn a_named_bom_is_edited_in_place() {
 
 #[test]
 fn export_hands_the_host_a_csv_or_a_workbook() {
-    let Some(mut h) = open(&project("export", TOP)) else { return };
+    let Some(mut h) = open(&project("export", TOP)) else {
+        return;
+    };
     click(&mut h, "asm:bom:csv");
     let o = h.gui.shell.offer.take().expect("a file offered");
     assert_eq!(o.name, "top-bom.csv");
     assert_eq!(o.ext, "csv");
     let text = String::from_utf8(o.bytes).unwrap();
-    assert!(text.starts_with("Item,Qty,Part Number,Description,Material,Mass (kg),File\r\n"), "{text}");
+    assert!(
+        text.starts_with("Item,Qty,Part Number,Description,Material,Mass (kg),File\r\n"),
+        "{text}"
+    );
     assert!(text.contains("PN-5"), "{text}");
     click(&mut h, "asm:bom:xlsx");
     let o = h.gui.shell.offer.take().expect("a workbook offered");

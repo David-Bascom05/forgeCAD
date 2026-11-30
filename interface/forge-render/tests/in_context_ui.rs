@@ -52,13 +52,29 @@ fn a_plane_is_taken_from_the_assembly_and_brought_up_to_date() {
     h.gui.shell.fg_command(forge_render::shell::FgCmd::InContext);
     h.step();
     h.step();
-    let ui = h.gui.shell.fg.as_ref().unwrap().in_context.clone().expect("the dialog");
+    let ui = h
+        .gui
+        .shell
+        .fg
+        .as_ref()
+        .unwrap()
+        .in_context
+        .clone()
+        .expect("the dialog");
     assert_eq!(ui.assemblies, ["top.fg"]);
     assert_eq!(ui.asm.as_deref(), Some("top.fg"));
     // Add: off until a reference is typed
     click(&mut h, "fg:incontext:add");
     assert!(h.gui.fg.as_ref().unwrap().ops.is_empty());
-    h.gui.shell.fg.as_mut().unwrap().in_context.as_mut().unwrap().reference = "base.plate.end".into();
+    h.gui
+        .shell
+        .fg
+        .as_mut()
+        .unwrap()
+        .in_context
+        .as_mut()
+        .unwrap()
+        .reference = "base.plate.end".into();
     h.step();
     click(&mut h, "fg:incontext:add");
     let ops = h.gui.fg.as_ref().unwrap().ops.clone();

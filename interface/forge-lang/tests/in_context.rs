@@ -61,21 +61,36 @@ fn a_reference_in_the_assembly_is_brought_into_the_parts_space() {
 fn the_part_builds_on_its_own_from_the_cached_frame_and_is_brought_up_to_date() {
     let d = project("cached");
     let st = incontext::statement("ctx", &d.join("pin.fg"), "top.fg", "base.plate.end").unwrap();
-    assert!(st.starts_with("ctx = in_context(\"top.fg\", \"base.plate.end\", at: ("), "{st}");
+    assert!(
+        st.starts_with("ctx = in_context(\"top.fg\", \"base.plate.end\", at: ("),
+        "{st}"
+    );
     // a lug sketched on the plate's top, in the pin's file
-    let src = format!("{PIN}{st}\nsketch lugp(on: ctx) {{\n  r = rect(corner: (-3, -3), size: (6, 6))\n}}\nlug = extrude(lugp, 2)\n");
+    let src = format!(
+        "{PIN}{st}\nsketch lugp(on: ctx) {{\n  r = rect(corner: (-3, -3), size: (6, 6))\n}}\nlug = extrude(lugp, 2)\n"
+    );
     std::fs::write(d.join("pin.fg"), &src).unwrap();
     let r = run_in(&d, &src);
-    assert!(r.ok(), "{:?}", r.errors.iter().map(|e| e.text()).collect::<Vec<_>>());
+    assert!(
+        r.ok(),
+        "{:?}",
+        r.errors.iter().map(|e| e.text()).collect::<Vec<_>>()
+    );
     // up to date: Update in Context writes the same numbers
     let (ops, failed) = incontext::update_ops(&src, &d.join("pin.fg"));
     assert!(failed.is_empty(), "{failed:?}");
-    let same = ops.iter().try_fold(src.clone(), |s, op| forge_lang::edit::apply(&s, op)).unwrap();
+    let same = ops
+        .iter()
+        .try_fold(src.clone(), |s, op| forge_lang::edit::apply(&s, op))
+        .unwrap();
     assert_eq!(same, src);
     // the peg moved up 10 in the assembly: the plate's top is 10 further below it
     std::fs::write(d.join("top.fg"), TOP.replace("(10, 0, 40)", "(10, 0, 50)")).unwrap();
     let (ops, _) = incontext::update_ops(&src, &d.join("pin.fg"));
-    let moved = ops.iter().try_fold(src.clone(), |s, op| forge_lang::edit::apply(&s, op)).unwrap();
+    let moved = ops
+        .iter()
+        .try_fold(src.clone(), |s, op| forge_lang::edit::apply(&s, op))
+        .unwrap();
     assert!(moved.contains("at: (-10, 0, -45)"), "{moved}");
     assert!(run_in(&d, &moved).ok());
 }
@@ -83,7 +98,10 @@ fn the_part_builds_on_its_own_from_the_cached_frame_and_is_brought_up_to_date() 
 #[test]
 fn a_plane_with_no_frame_yet_says_so() {
     let d = project("none");
-    let r = run_in(&d, &format!("{PIN}ctx = in_context(\"top.fg\", \"base.plate.end\")\n"));
+    let r = run_in(
+        &d,
+        &format!("{PIN}ctx = in_context(\"top.fg\", \"base.plate.end\")\n"),
+    );
     let e = r.errors.first().map(|e| e.text()).unwrap_or_default();
     assert!(e.contains("Update in Context"), "{e}");
 }

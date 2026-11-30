@@ -42,7 +42,11 @@ fn open(tag: &str, part: &str, text: &str) -> Option<(Headless, PathBuf)> {
     std::fs::write(&file, drawing(part)).unwrap();
     h.gui.open(file.to_str().unwrap());
     assert!(
-        h.until(|g| g.shell.drawing.as_ref().is_some_and(|d| d.made.is_some() && !d.busy)),
+        h.until(|g| g
+            .shell
+            .drawing
+            .as_ref()
+            .is_some_and(|d| d.made.is_some() && !d.busy)),
         "the sheet never made: {}",
         h.gui.shell.status
     );
@@ -54,7 +58,9 @@ fn open(tag: &str, part: &str, text: &str) -> Option<(Headless, PathBuf)> {
 
 #[test]
 fn a_sheet_metal_models_flat_pattern_is_placed_by_a_click() {
-    let Some((mut h, file)) = open("on", "channel.fg", CHANNEL) else { return };
+    let Some((mut h, file)) = open("on", "channel.fg", CHANNEL) else {
+        return;
+    };
     let env = h.gui.shell.drawing.as_ref().unwrap();
     assert_eq!(env.sheet_model().as_deref(), Some("m"));
     assert!(h.click("tool:Flat Pattern"), "no Flat Pattern tool");
@@ -71,7 +77,11 @@ fn a_sheet_metal_models_flat_pattern_is_placed_by_a_click() {
         h.step();
     }
     assert!(
-        h.until(|g| g.shell.drawing.as_ref().is_some_and(|d| d.made.is_some() && !d.busy)),
+        h.until(|g| g
+            .shell
+            .drawing
+            .as_ref()
+            .is_some_and(|d| d.made.is_some() && !d.busy)),
         "{}",
         h.gui.shell.status
     );
@@ -90,7 +100,9 @@ fn a_sheet_metal_models_flat_pattern_is_placed_by_a_click() {
 
 #[test]
 fn a_part_that_isnt_sheet_metal_has_the_tool_off() {
-    let Some((mut h, _)) = open("off", "plate.fg", PLATE) else { return };
+    let Some((mut h, _)) = open("off", "plate.fg", PLATE) else {
+        return;
+    };
     assert!(h.gui.shell.drawing.as_ref().unwrap().sheet_model().is_none());
     // drawn, but off: a click picks no tool
     let _ = h.click("tool:Flat Pattern");
@@ -109,7 +121,11 @@ fn view_middle(h: &Headless, view: &str) -> (f32, f32) {
 
 fn settled(h: &mut Headless) {
     assert!(
-        h.until(|g| g.shell.drawing.as_ref().is_some_and(|d| d.made.is_some() && !d.busy)),
+        h.until(|g| g
+            .shell
+            .drawing
+            .as_ref()
+            .is_some_and(|d| d.made.is_some() && !d.busy)),
         "{}",
         h.gui.shell.status
     );
@@ -120,7 +136,9 @@ fn settled(h: &mut Headless) {
 
 #[test]
 fn the_tables_are_placed_from_the_ribbon() {
-    let Some((mut h, file)) = open("tables", "channel.fg", CHANNEL) else { return };
+    let Some((mut h, file)) = open("tables", "channel.fg", CHANNEL) else {
+        return;
+    };
     // Annotate > Table: Hole Table on the front view (the channel has none: an empty table)
     h.gui.shell.tab = 1;
     h.step();
@@ -143,7 +161,13 @@ fn the_tables_are_placed_from_the_ribbon() {
         h.step();
     }
     assert!(
-        h.gui.shell.drawing.as_ref().unwrap().message.contains("not a flat pattern view"),
+        h.gui
+            .shell
+            .drawing
+            .as_ref()
+            .unwrap()
+            .message
+            .contains("not a flat pattern view"),
         "{}",
         h.gui.shell.drawing.as_ref().unwrap().message
     );
@@ -155,12 +179,17 @@ fn the_tables_are_placed_from_the_ribbon() {
     h.click_at(1100.0, 300.0);
     settled(&mut h);
     let text = std::fs::read_to_string(&file).unwrap();
-    assert!(text.contains("revs1 = rev_table(from: \"history\", sheet: s1, at: ("), "{text}");
+    assert!(
+        text.contains("revs1 = rev_table(from: \"history\", sheet: s1, at: ("),
+        "{text}"
+    );
 }
 
 #[test]
 fn export_pdf_and_print_hand_the_host_the_sheets() {
-    let Some((mut h, _)) = open("pdf", "plate.fg", PLATE) else { return };
+    let Some((mut h, _)) = open("pdf", "plate.fg", PLATE) else {
+        return;
+    };
     h.gui.shell.tab = 3;
     h.step();
     h.step();
@@ -178,11 +207,16 @@ fn export_pdf_and_print_hand_the_host_the_sheets() {
 
 #[test]
 fn the_title_block_is_made_the_drawings_own() {
-    let Some((mut h, file)) = open("title", "plate.fg", PLATE) else { return };
+    let Some((mut h, file)) = open("title", "plate.fg", PLATE) else {
+        return;
+    };
     assert!(h.click("tool:Title Block"), "no Title Block tool");
     settled(&mut h);
     let text = std::fs::read_to_string(&file).unwrap();
-    assert!(text.contains("tb1 = title_block([(0, 24, 135, 12, \"TITLE\""), "{text}");
+    assert!(
+        text.contains("tb1 = title_block([(0, 24, 135, 12, \"TITLE\""),
+        "{text}"
+    );
     assert!(text.contains("title_block: \"tb1\""), "{text}");
     let env = h.gui.shell.drawing.as_ref().unwrap();
     let d = env.made.as_ref().unwrap();
@@ -197,5 +231,13 @@ fn the_title_block_is_made_the_drawings_own() {
     // a second click: it has one, said so
     assert!(h.click("tool:Title Block"));
     h.step();
-    assert!(h.gui.shell.drawing.as_ref().unwrap().message.contains("has a title block of its own"));
+    assert!(
+        h.gui
+            .shell
+            .drawing
+            .as_ref()
+            .unwrap()
+            .message
+            .contains("has a title block of its own")
+    );
 }
