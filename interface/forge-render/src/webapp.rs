@@ -1196,6 +1196,14 @@ fn cam_words(g: &mut Gui, words: &str) -> Result<(), String> {
             }
         }
         "allow-uncertified" => w.allow_uncertified = rest != "off",
+        // the document's whole text replaced (an edit, undoable), generated again
+        "text" => {
+            w.command(Cmd::Text(rest.replace("\\n", "\n")));
+            w.command(Cmd::Generate);
+        }
+        // the K-th refusal's fix made; its field shown
+        "fix" => w.command(Cmd::Fix(rest.parse().map_err(|_| "fix K")?)),
+        "show-fix" => w.command(Cmd::ShowFix(rest.parse().map_err(|_| "show-fix K")?)),
         "close" => {
             w.op_dlg = None;
             w.setup_dlg = None;
@@ -1228,6 +1236,26 @@ fn cam_json(g: &Gui) -> Json {
         ("dirty", w.dirty().into()),
         ("text", w.text.clone().into()),
         ("said", w.said.clone().map_or(Json::Null, Json::from)),
+        // the run's refusals the panel reads, each with its fix (shell::cam::fixes)
+        (
+            "fixes",
+            Json::Arr(
+                w.run
+                    .as_ref()
+                    .map(crate::shell::cam::fixes::of_run)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|f| {
+                        Json::obj(vec![
+                            ("code", f.code.clone().into()),
+                            ("stmt", f.stmt.clone().into()),
+                            ("field", f.field.clone().into()),
+                            ("label", f.label.clone().into()),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
         // the status bar's words in Manufacture (what was refused first)
         ("status_line", crate::shell::cam::status_line(w).into()),
         ("release_block", crate::shell::cam::release_block(w).map_or(Json::Null, Json::from)),

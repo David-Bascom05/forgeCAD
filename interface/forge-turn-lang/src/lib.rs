@@ -1110,7 +1110,24 @@ fn run_with(src: &str, dir: &Path, exact: bool, lib: std::sync::Arc<forge_toolin
         })();
         if let Err(e) = r {
             cam.ok = false;
-            cam.errors.push(e);
+            // the statement by its line, name and built-in, as a milling document's errors are
+            // (the app reads which field a refusal is about from it)
+            let who = match &st.kind {
+                StmtKind::Assign { name, value } => match &value.kind {
+                    ExprKind::Call(f, _) => match &f.kind {
+                        ExprKind::Name(fname) => format!(", `{name}` ({fname})"),
+                        _ => format!(", `{name}`"),
+                    },
+                    _ => format!(", `{name}`"),
+                },
+                _ => String::new(),
+            };
+            let line = src[..(st.span.lo as usize).min(src.len())]
+                .bytes()
+                .filter(|b| *b == b'\n')
+                .count()
+                + 1;
+            cam.errors.push(format!("line {line}{who}: {e}"));
         }
     }
     if cam.programs.is_empty() && cam.ok {
