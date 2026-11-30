@@ -151,6 +151,17 @@ impl Model {
             .collect()
     }
 
+    /// Whether a grant that reaches `path` names someone besides `account`: another account, or
+    /// a team (Home's "shared" badge).
+    pub fn shared_beyond(&self, account: u64, path: &str) -> bool {
+        let fence = self.fence(path);
+        self.grants.iter().any(|g| {
+            contains(&g.scope, path)
+                && fence.is_none_or(|f| contains(f, &g.scope))
+                && g.who != Who::Account(account)
+        })
+    }
+
     /// The effective role of `p` on `path`: the highest that reaches it (a site owner or admin is
     /// an admin everywhere), None: it does not see `path` at all.
     pub fn role(&self, p: &Principal, path: &str) -> Option<Role> {

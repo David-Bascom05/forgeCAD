@@ -35,6 +35,13 @@
 //!                                                → as /api/signin
 //!   GET  /api/why?path=P                         → {path, restricted_at, people, cut?} (cut: the
 //!                                                grants a restriction stops, for an admin of P)
+//!   GET  /api/files                              → {files: [{path, role}]} (every .fg the account sees)
+//!   GET  /api/files?dir=D                        → {dir, entries: [..], truncated} (D's children the
+//!                                                account sees: see [`list_dir`])
+//!   PUT  /api/thumbs?path=P&hash=H               a PNG body (image/png, at most [`MAX_THUMB`]), an
+//!                                                editor of P → {hash}
+//!   GET  /api/thumbs?path=P[&doc=ASM]            the PNG (ETag: its hash), to whoever sees P (or
+//!                                                sees ASM, which places P: geometry only)
 //! Passkeys need an `--origin` (https, or http://localhost in development): the RP id is its host.
 
 use crate::accounts::{AuthError, Passkey, Principal, SESSION_SECS, SiteRole};
@@ -45,6 +52,14 @@ use std::io::Read;
 use std::net::TcpStream;
 
 pub const MAX_BODY: usize = 64 << 10;
+/// A thumbnail's largest PNG (research/hosted/HOME.md §3.3).
+pub const MAX_THUMB: usize = 256 << 10;
+/// The most entries one folder's listing returns (`truncated` says when there were more).
+pub const MAX_LIST: usize = 5000;
+/// The most files and folders one listing looks at to tell whether a folder holds anything the
+/// caller sees (past it, a folder not yet shown to hold one is left out: `truncated`).
+pub const MAX_WALK: usize = 200_000;
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 pub const COOKIE: &str = "__Host-forgecad_session";
 
 /// What the API needs from the server.
@@ -58,6 +73,8 @@ pub struct Api<'a> {
     pub sharing: Option<&'a crate::sharing::Sharing>,
     /// The served folder (the file list).
     pub root: &'a std::path::Path,
+    /// Who has which document open, and who last changed it (the listing's `here` and `by`).
+    pub live: Option<&'a crate::live::Live>,
 }
 
 /// An audit record, if sharing is on (a failure to write one is logged, never silent).
@@ -137,6 +154,255 @@ pub fn version() -> String {
     format!("{} ({})", env!("CARGO_PKG_VERSION"), short.join(", "))
 }
 
+/// `p`'s role on `path` (any path: a file or a folder), None: it does not see it. With sharing
+/// off, every signed-in account edits everything (phase 1's rule).
+fn role_of(api: &Api, p: &Principal, path: &str) -> Option<crate::sharing::Role> {
+    match api.sharing {
+        Some(sh) => sh.role(p, path),
+        None => Some(crate::sharing::Role::Editor),
+    }
+}
+
+/// `part`, if the assembly `asm` places it (its path as the assembly writes it): the part's file.
+fn places(api: &Api, asm: &str, part: &str) -> Result<std::path::PathBuf, Reply> {
+    let asm_path = crate::fsx::canonical_doc(api.root, asm).map_err(|why| err(404, why))?;
+    let part_path = crate::fsx::canonical_doc(api.root, part).map_err(|why| err(404, why))?;
+    let asm_text = std::fs::read_to_string(&asm_path).map_err(|_| err(404, "no such assembly"))?;
+    let rel = relative(asm_path.parent().unwrap_or(api.root), &part_path);
+    if !asm_text.contains(&format!("\"{rel}\"")) {
+        return Err(err(403, "this assembly does not place that part"));
+    }
+    Ok(part_path)
+}
+
+/// Where `path`'s thumbnail is kept: one file per path under the server's own folder, named by
+/// the path's SHA-256 (never by the path itself: nothing in it can climb out), holding the hash
+/// line and then the PNG, written whole by a rename.
+fn thumb_file(root: &std::path::Path, path: &str) -> std::path::PathBuf {
+    root.join(".forgecad/server/thumbs").join(format!(
+        "{}.thumb",
+        crate::util::hex(&crate::util::sha256(path.as_bytes()))
+    ))
+}
+
+/// `path`'s stored thumbnail: (its hash, the PNG).
+fn read_thumb(root: &std::path::Path, path: &str) -> Option<(String, Vec<u8>)> {
+    let b = std::fs::read(thumb_file(root, path)).ok()?;
+    let nl = b.iter().position(|&c| c == b'\n')?;
+    Some((String::from_utf8(b[..nl].to_vec()).ok()?, b[nl + 1..].to_vec()))
+}
+
+/// Only the hash of `path`'s stored thumbnail (the listing reads no PNG).
+fn thumb_hash(root: &std::path::Path, path: &str) -> Option<String> {
+    use std::io::Read as _;
+    let mut f = std::fs::File::open(thumb_file(root, path)).ok()?;
+    let mut head = [0u8; 160];
+    let n = f.read(&mut head).ok()?;
+    let nl = head[..n].iter().position(|&c| c == b'\n')?;
+    String::from_utf8(head[..nl].to_vec()).ok()
+}
+
+/// A document kind's stable id (the app's key for its icon; `word` is what a person reads).
+pub fn kind_id(k: forge_lang::doc_kind::DocKind) -> &'static str {
+    use forge_lang::doc_kind::DocKind as K;
+    match k {
+        K::Part => "part",
+        K::SheetMetal => "sheet_metal",
+        K::Assembly => "assembly",
+        K::Drawing => "drawing",
+        K::Schematic => "schematic",
+        K::SymbolLibrary => "symbol_library",
+        K::Pcb => "pcb",
+        K::FootprintLibrary => "footprint_library",
+        K::Robot => "robot",
+        K::Machining => "machining",
+        K::Dwg => "dwg",
+        K::Dxf => "dxf",
+        K::Step => "step",
+        K::Mesh => "mesh",
+        K::Other => "file",
+    }
+}
+
+/// A folder entry the listing may show: a plain file or folder (no link, no second name for a
+/// file elsewhere), with a name a path can address (no dot names: `.forgecad`, `.git`).
+fn listable(name: &str, meta: &std::fs::Metadata) -> bool {
+    if !crate::fsx::name_ok(name) || meta.file_type().is_symlink() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.is_file() && meta.nlink() != 1 {
+            return false;
+        }
+    }
+    meta.is_file() || meta.is_dir()
+}
+
+fn join_rel(dir: &str, name: &str) -> String {
+    if dir.is_empty() {
+        name.to_string()
+    } else {
+        format!("{dir}/{name}")
+    }
+}
+
+/// The children of folder `dir` (`""`: the top) that `p` sees, for Home (research/hosted/HOME.md
+/// §3.2, §3.5): a file with a role on it, a folder with a role on it or on some path under it
+/// (research/hosted/lean/Grants.lean, `listing_sound`). Folders first, then by name; at most
+/// [`MAX_LIST`]. Each entry:
+///
+/// `{name, path, is_dir, kind, kind_word, role, size, modified, by?, restricted_at, shared, here,
+/// thumb}`: `kind` a stable id ("folder", "part", "assembly", .. [`kind_id`]), `kind_word` what a
+/// person reads; `role` the caller's (null on a folder seen only for what is inside); `size` bytes
+/// (null on a folder); `modified` unix seconds; `by` who last changed it (when the server saw it);
+/// `restricted_at` the innermost restricted folder on its path; `shared` whether a grant that
+/// reaches it names another account or a team; `here` the people with it (or, a folder, a
+/// document under it the caller sees) open now; `thumb` the stored thumbnail's hash.
+fn list_dir(api: &Api, p: &Principal, dir: &str) -> Result<Json, Reply> {
+    let model = api.sharing.map(|sh| sh.model());
+    let everything = model.is_none() || p.role >= SiteRole::Admin;
+    let role = |path: &str| match &model {
+        Some(m) => m.role(p, path),
+        None => Some(crate::sharing::Role::Editor),
+    };
+    let mut walked = 0usize;
+    let mut walk_cut = false;
+    // a folder is shown if the caller sees it or any path under it (fail closed past MAX_WALK)
+    let mut folder_seen = |abs: &std::path::Path, rel: &str| -> bool {
+        if everything || role(rel).is_some() {
+            return true;
+        }
+        let mut stack = vec![(abs.to_path_buf(), rel.to_string())];
+        while let Some((d, r)) = stack.pop() {
+            let Ok(rd) = std::fs::read_dir(&d) else { continue };
+            for e in rd.flatten() {
+                walked += 1;
+                if walked > MAX_WALK {
+                    walk_cut = true;
+                    return false;
+                }
+                let name = e.file_name().to_string_lossy().into_owned();
+                let Ok(meta) = std::fs::symlink_metadata(e.path()) else {
+                    continue;
+                };
+                if !listable(&name, &meta) {
+                    continue;
+                }
+                let child = join_rel(&r, &name);
+                if role(&child).is_some() {
+                    return true;
+                }
+                if meta.is_dir() {
+                    stack.push((e.path(), child));
+                }
+            }
+        }
+        false
+    };
+    // the folder itself: shown to the caller, else never said to exist
+    let abs = crate::fsx::canonical_dir(api.root, dir).map_err(|_| err(404, "no such folder"))?;
+    if !dir.is_empty() && !folder_seen(&abs, dir) {
+        return Err(err(404, "no such folder"));
+    }
+    let rd = std::fs::read_dir(&abs).map_err(|_| err(404, "no such folder"))?;
+    let mut kids: Vec<(String, std::fs::Metadata)> = vec![];
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if let Ok(meta) = std::fs::symlink_metadata(e.path())
+            && listable(&name, &meta)
+        {
+            kids.push((name, meta));
+        }
+    }
+    kids.sort_by(|a, b| b.1.is_dir().cmp(&a.1.is_dir()).then_with(|| a.0.cmp(&b.0)));
+    let mut entries = vec![];
+    let mut truncated = false;
+    for (name, meta) in kids {
+        let path = join_rel(dir, &name);
+        let is_dir = meta.is_dir();
+        let r = role(&path);
+        let shown = if is_dir {
+            folder_seen(&abs.join(&name), &path)
+        } else {
+            r.is_some()
+        };
+        if !shown {
+            continue;
+        }
+        if entries.len() >= MAX_LIST {
+            truncated = true;
+            break;
+        }
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(Json::Null, |d| (d.as_secs() as f64).into());
+        let (kind, word, size) = if is_dir {
+            ("folder", "Folder", Json::Null)
+        } else {
+            use std::io::Read as _;
+            let mut head = Vec::with_capacity(4096);
+            if let Ok(f) = std::fs::File::open(abs.join(&name)) {
+                let _ = f.take(4096).read_to_end(&mut head);
+            }
+            let k = forge_lang::doc_kind::doc_kind_of(&path, &head);
+            (kind_id(k), k.word(), (meta.len() as f64).into())
+        };
+        let here = api.live.map_or(0, |l| {
+            if is_dir {
+                l.here_under(&path, |d| role(d).is_some())
+            } else {
+                l.here(&path)
+            }
+        });
+        let mut f = vec![
+            ("name", Json::from(name.as_str())),
+            ("path", path.as_str().into()),
+            ("is_dir", is_dir.into()),
+            ("kind", kind.into()),
+            ("kind_word", word.into()),
+            ("role", r.map_or(Json::Null, |r| r.word().into())),
+            ("size", size),
+            ("modified", modified),
+            (
+                "restricted_at",
+                model
+                    .as_ref()
+                    .and_then(|m| m.fence(&path))
+                    .map_or(Json::Null, Json::from),
+            ),
+            (
+                "shared",
+                model
+                    .as_ref()
+                    .is_some_and(|m| m.shared_beyond(p.account, &path))
+                    .into(),
+            ),
+            ("here", (here as f64).into()),
+            (
+                "thumb",
+                if is_dir {
+                    Json::Null
+                } else {
+                    thumb_hash(api.root, &path).map_or(Json::Null, Json::from)
+                },
+            ),
+        ];
+        if let Some(by) = api.live.and_then(|l| l.by(&path)) {
+            f.insert(8, ("by", by.into()));
+        }
+        entries.push(Json::obj(f));
+    }
+    Ok(Json::obj(vec![
+        ("dir", dir.into()),
+        ("entries", Json::Arr(entries)),
+        ("truncated", (truncated || walk_cut).into()),
+    ]))
+}
+
 /// A part built and exported once per (its text, this kernel): STEP text, anchors JSON, hash.
 #[allow(clippy::type_complexity)]
 fn built_part(
@@ -185,6 +451,15 @@ struct Reply {
     code: u16,
     body: Json,
     cookie: Option<String>,
+    /// Not JSON, sent instead of `body`.
+    raw: Option<Box<Raw>>,
+}
+
+/// A reply that is not JSON (a thumbnail).
+struct Raw {
+    content_type: &'static str,
+    bytes: Vec<u8>,
+    headers: Vec<(&'static str, String)>,
 }
 
 fn ok(body: Json) -> Reply {
@@ -192,6 +467,7 @@ fn ok(body: Json) -> Reply {
         code: 200,
         body,
         cookie: None,
+        raw: None,
     }
 }
 
@@ -200,6 +476,7 @@ fn err(code: u16, why: &str) -> Reply {
         code,
         body: Json::obj(vec![("error", why.into())]),
         cookie: None,
+        raw: None,
     }
 }
 
@@ -273,6 +550,11 @@ pub fn serve(mut r: std::io::BufReader<TcpStream>, mut w: TcpStream, q: forge_ws
     if let Some(c) = reply.cookie {
         headers.push(("Set-Cookie", c));
     }
+    if let Some(raw) = reply.raw {
+        headers.extend(raw.headers);
+        let _ = forge_ws::respond(&mut w, reply.code, raw.content_type, &headers, &raw.bytes);
+        return;
+    }
     let body = forge_sync::wire::write(&reply.body);
     let _ = forge_ws::respond(&mut w, reply.code, "application/json", &headers, body.as_bytes());
 }
@@ -281,10 +563,12 @@ fn handle(r: &mut std::io::BufReader<TcpStream>, q: &forge_ws::Request, api: &Ap
     if q.version != "HTTP/1.1" {
         return err(400, "HTTP/1.1 only");
     }
+    // a thumbnail's upload is a PNG, not JSON (and larger)
+    let png = q.method == "PUT" && q.path == "/api/thumbs";
     // the body, bounded
     let len: usize = match q.header("content-length").map(str::parse) {
         None => 0,
-        Some(Ok(n)) if n <= MAX_BODY => n,
+        Some(Ok(n)) if n <= if png { MAX_THUMB } else { MAX_BODY } => n,
         Some(Ok(_)) => return err(413, "the body is too large"),
         Some(Err(_)) => return err(400, "a bad Content-Length"),
     };
@@ -295,7 +579,7 @@ fn handle(r: &mut std::io::BufReader<TcpStream>, q: &forge_ws::Request, api: &Ap
     if r.read_exact(&mut buf).is_err() {
         return err(400, "the body was cut short");
     }
-    let body = if len == 0 {
+    let body = if len == 0 || png {
         Json::Obj(vec![])
     } else {
         if !q.header("content-type").is_some_and(|c| {
@@ -651,6 +935,69 @@ fn handle(r: &mut std::io::BufReader<TcpStream>, q: &forge_ws::Request, api: &Ap
                 .map_err(auth_err)?;
             Ok(signed_in(token, &p, q.header("origin").is_some()))
         }
+        ("GET", ["files"]) if q.query("dir").is_some() => {
+            let p = who()?;
+            let dir = q.query_text("dir").ok_or_else(|| err(400, "dir is not a path"))?;
+            list_dir(api, &p, dir.trim_matches('/')).map(ok)
+        }
+        ("PUT", ["thumbs"]) => {
+            let p = who()?;
+            let path = q.query_text("path").unwrap_or_default();
+            let hash = q.query_text("hash").unwrap_or_default();
+            if hash.is_empty()
+                || hash.len() > 128
+                || !hash
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+            {
+                return Err(err(400, "hash is 1-128 letters, digits, _ and -"));
+            }
+            // never says whether a file it does not show exists
+            let role = role_of(api, &p, &path).ok_or_else(|| err(404, "no such file"))?;
+            crate::fsx::canonical_file(api.root, &path).map_err(|_| err(404, "no such file"))?;
+            if role < crate::sharing::Role::Editor {
+                return Err(err(403, "only an editor stores a thumbnail"));
+            }
+            if !q.header("content-type").is_some_and(|c| {
+                c.split(';')
+                    .next()
+                    .is_some_and(|t| t.trim().eq_ignore_ascii_case("image/png"))
+            }) {
+                return Err(err(415, "a thumbnail is a PNG (Content-Type: image/png)"));
+            }
+            if !buf.starts_with(PNG) {
+                return Err(err(400, "that is not a PNG"));
+            }
+            let mut file = Vec::with_capacity(hash.len() + 1 + buf.len());
+            file.extend_from_slice(hash.as_bytes());
+            file.push(b'\n');
+            file.extend_from_slice(&buf);
+            let at = thumb_file(api.root, &path);
+            if let Some(d) = at.parent() {
+                std::fs::create_dir_all(d).map_err(|e| err(500, &format!("thumbnails: {e}")))?;
+            }
+            crate::fsx::put(&at, &file).map_err(|e| err(500, &format!("thumbnails: {e}")))?;
+            Ok(ok(Json::obj(vec![("hash", hash.into())])))
+        }
+        ("GET", ["thumbs"]) => {
+            let p = who()?;
+            let path = q.query_text("path").unwrap_or_default();
+            let sees = role_of(api, &p, &path).is_some()
+                || q.query_text("doc")
+                    .is_some_and(|asm| role_of(api, &p, &asm).is_some() && places(api, &asm, &path).is_ok());
+            if !sees || crate::fsx::canonical_file(api.root, &path).is_err() {
+                return Err(err(404, "no thumbnail"));
+            }
+            let (hash, png) = read_thumb(api.root, &path).ok_or_else(|| err(404, "no thumbnail"))?;
+            Ok(Reply {
+                raw: Some(Box::new(Raw {
+                    content_type: "image/png",
+                    bytes: png,
+                    headers: vec![("ETag", format!("\"{hash}\""))],
+                })),
+                ..ok(Json::Null)
+            })
+        }
         ("GET", ["files"]) => {
             let p = who()?;
             let files: Vec<Json> = documents(api.root)
@@ -824,14 +1171,7 @@ fn handle(r: &mut std::io::BufReader<TcpStream>, q: &forge_ws::Request, api: &Ap
             if !sees(&asm) {
                 return Err(err(403, "you do not have access to this assembly"));
             }
-            let asm_path = crate::fsx::canonical_doc(api.root, &asm).map_err(|why| err(404, why))?;
-            let part_path = crate::fsx::canonical_doc(api.root, &part).map_err(|why| err(404, why))?;
-            let asm_text = std::fs::read_to_string(&asm_path).map_err(|_| err(404, "no such assembly"))?;
-            // only a part this assembly places (its path as the assembly writes it)
-            let rel = relative(asm_path.parent().unwrap_or(api.root), &part_path);
-            if !asm_text.contains(&format!("\"{rel}\"")) {
-                return Err(err(403, "this assembly does not place that part"));
-            }
+            let part_path = places(api, &asm, &part)?;
             let text = std::fs::read_to_string(&part_path).map_err(|_| err(404, "no such part"))?;
             let (step, refs, hash) = built_part(&text, part_path.parent().map(|d| d.to_path_buf()))
                 .map_err(|why| err(422, &format!("the part does not build: {why}")))?;

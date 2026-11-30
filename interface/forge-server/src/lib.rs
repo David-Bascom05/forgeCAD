@@ -39,6 +39,7 @@ pub mod store;
 pub mod accounts;
 pub mod console;
 pub mod http;
+pub mod live;
 #[cfg(not(target_os = "wasi"))]
 pub mod pg;
 /// WASI has no Postgres driver: `--db` says so (the wasm suite only builds and unit-tests here).
@@ -621,6 +622,8 @@ struct Shared {
     /// Abandoned validations still running: per document name, and in all.
     abandoned: Mutex<HashMap<String, Arc<AtomicUsize>>>,
     abandoned_all: Arc<AtomicUsize>,
+    /// Who has each document open, and who last changed it (Home's listing).
+    live: Arc<live::Live>,
 }
 
 impl Shared {
@@ -683,7 +686,9 @@ pub fn start_on(l: TcpListener, c: Config) -> Result<Handle, String> {
         builds: Arc::new(AtomicUsize::new(0)),
         abandoned: Mutex::new(HashMap::new()),
         abandoned_all: Arc::new(AtomicUsize::new(0)),
+        live: Arc::new(live::Live::default()),
     });
+    let presence = shared.live.clone();
     let shared_builds = shared.builds.clone();
     let (tx, rx) = sync_channel::<Ev>(INBOX);
     let stop = Arc::new(AtomicBool::new(false));
@@ -755,11 +760,11 @@ pub fn start_on(l: TcpListener, c: Config) -> Result<Handle, String> {
                     per_ip: per_ip.clone(),
                     ip: counted,
                 };
-                let (c, tx, d) = (c.clone(), tx.clone(), deadlines.clone());
+                let (c, tx, d, presence) = (c.clone(), tx.clone(), deadlines.clone(), presence.clone());
                 let conn = next;
                 let _ = std::thread::Builder::new()
                     .name(format!("forge-server conn {conn}"))
-                    .spawn(move || connection(s, conn, &c, &tx, &d, slot));
+                    .spawn(move || connection(s, conn, &c, &tx, &d, slot, &presence));
             }
         })
         .map_err(|e| e.to_string())?;
@@ -814,6 +819,7 @@ fn connection(
     tx: &SyncSender<Ev>,
     deadlines: &Deadlines,
     mut slot: Slot,
+    live: &live::Live,
 ) {
     let _ = s.set_read_timeout(Some(c.handshake));
     let _ = s.set_write_timeout(Some(WRITE));
@@ -881,6 +887,7 @@ fn connection(
                     addr: client_addr(c, peer, &req),
                     sharing: c.sharing.as_deref(),
                     root: &c.root,
+                    live: Some(live),
                 },
             ),
             None => {
@@ -1032,6 +1039,8 @@ fn connection(
     }
     // ops are keyed by (account, client id): one account can never reach another's
     let key = format!("{author}/{client}");
+    // here for Home's listing until this connection ends, however it ends
+    let _here = live.join(&doc, &author);
     if tx
         .send(Ev::Join {
             conn,
@@ -1504,6 +1513,7 @@ fn open_actor(
                 room,
                 store,
                 outs: HashMap::new(),
+                authors: HashMap::new(),
                 self_tx,
                 closing: closing2,
                 resyncs: HashMap::new(),
@@ -1603,6 +1613,8 @@ struct Actor {
     room: Room,
     store: Option<Box<dyn Store + Send>>,
     outs: HashMap<Conn, Outbox>,
+    /// Each connection's account (who last changed the document, for Home's listing).
+    authors: HashMap<Conn, String>,
     self_tx: SyncSender<DocEv>,
     /// Set by the hub when it is to save and end (see [`DocHandle::closing`]).
     closing: Arc<AtomicBool>,
@@ -1699,6 +1711,7 @@ impl Actor {
                 out,
             } => {
                 self.outs.insert(conn, out);
+                self.authors.insert(conn, author.clone());
                 let o = self.room.join(conn, &client, &author, seq);
                 self.send(o);
                 // who is here, to everyone (presence bubbles)
@@ -1707,6 +1720,7 @@ impl Actor {
             }
             DocEv::Leave { conn } => {
                 self.outs.remove(&conn);
+                self.authors.remove(&conn);
                 self.resyncs.remove(&conn);
                 self.room.leave(conn);
                 let p = self.room.presence();
@@ -1751,6 +1765,9 @@ impl Actor {
                     if refused {
                         s.refused += 1;
                     } else {
+                        if let Some(a) = self.authors.get(&conn) {
+                            self.s.live.changed(&self.doc, a);
+                        }
                         s.committed += 1;
                         if s.commit_ms.len() >= STATS_KEPT {
                             s.commit_ms.remove(0);
