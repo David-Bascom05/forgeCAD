@@ -429,6 +429,8 @@ pub struct OpOut {
     pub finish: Option<Finish>,
     /// A probing op's points and what it measures (None for a cutting op).
     pub probe: Option<probing::ProbeOut>,
+    /// The op's own coolant (`coolant:` on the op): over the program's and the path's own.
+    pub coolant: Option<forge_post::Coolant>,
 }
 
 /// `Cam::check`'s answer for one op: clear only if it was posted and every check passed.
@@ -460,6 +462,9 @@ pub struct ProgramOut {
     pub round_trip: bool,
     /// In inches (`units: "inch"`): lengths in 10^-decimals inch, feeds in inch/min.
     pub inch: bool,
+    /// Posted with the user's own post (a project's `cam/posts/NAME.toml`): its file, relative
+    /// to the document, and its source (the machine run and the timing read the program with it).
+    pub post_file: Option<(String, String)>,
 }
 
 /// Each built-in's arguments: keywords, and `#0`, `#1`.. for positionals. `named_of` refuses any
@@ -522,6 +527,7 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "step",
             "leave_axial",
             "vc",
+            "coolant",
             "rpm",
             "chip",
             "fz",
@@ -553,6 +559,7 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "leave_axial",
             "ramp",
             "vc",
+            "coolant",
             "rpm",
             "chip",
             "fz",
@@ -586,6 +593,7 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "sweep",
             "passes",
             "vc",
+            "coolant",
             "rpm",
             "chip",
             "fz",
@@ -632,6 +640,7 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "tab_height",
             "tab_shape",
             "vc",
+            "coolant",
             "rpm",
             "chip",
             "fz",
@@ -664,6 +673,7 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "leave_axial",
             "ramp",
             "vc",
+            "coolant",
             "rpm",
             "chip",
             "fz",
@@ -689,6 +699,7 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "#1",
             "plan",
             "vc",
+            "coolant",
             "rpm",
             "f",
             "feed",
@@ -712,6 +723,7 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "offset",
             "axial_offset",
             "vc",
+            "coolant",
             "rpm",
             "chip",
             "fz",
@@ -743,6 +755,7 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "offset",
             "axial_offset",
             "vc",
+            "coolant",
             "rpm",
             "chip",
             "fz",
@@ -774,6 +787,7 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "starts",
             "lead",
             "vc",
+            "coolant",
             "rpm",
             "chip",
             "fz",
@@ -801,6 +815,7 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "size",
             "tip_offset",
             "vc",
+            "coolant",
             "rpm",
             "chip",
             "fz",
@@ -832,6 +847,7 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "leave",
             "leave_axial",
             "vc",
+            "coolant",
             "rpm",
             "chip",
             "fz",
@@ -899,6 +915,7 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "sample",
             "step",
             "vc",
+            "coolant",
             "rpm",
             "chip",
             "fz",
@@ -935,6 +952,7 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "down",
             "grid",
             "vc",
+            "coolant",
             "rpm",
             "chip",
             "fz",
@@ -972,6 +990,7 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "stepover",
             "grid",
             "vc",
+            "coolant",
             "rpm",
             "chip",
             "fz",
@@ -1011,6 +1030,7 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "kink",
             "min_len",
             "vc",
+            "coolant",
             "rpm",
             "chip",
             "fz",
@@ -1051,6 +1071,7 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "stepover",
             "walls",
             "vc",
+            "coolant",
             "rpm",
             "chip",
             "fz",
@@ -1094,6 +1115,7 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "margin",
             "angle",
             "vc",
+            "coolant",
             "rpm",
             "chip",
             "fz",
@@ -1137,6 +1159,7 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "overlap",
             "angle",
             "vc",
+            "coolant",
             "rpm",
             "chip",
             "fz",
@@ -1179,6 +1202,7 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "r1",
             "direction",
             "vc",
+            "coolant",
             "rpm",
             "chip",
             "fz",
@@ -1220,6 +1244,7 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "r0",
             "r1",
             "vc",
+            "coolant",
             "rpm",
             "chip",
             "fz",
@@ -1260,6 +1285,7 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "step",
             "down",
             "vc",
+            "coolant",
             "rpm",
             "chip",
             "fz",
@@ -1299,6 +1325,7 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "stepover",
             "angle",
             "vc",
+            "coolant",
             "rpm",
             "chip",
             "fz",
@@ -1505,6 +1532,9 @@ pub struct Cam {
     /// of (`frames_wanted`): such a part is loaded with its anchors and those sketches asked,
     /// so the ops' sketch frames come from that run. Empty for most documents.
     frames: BTreeMap<String, Vec<String>>,
+    /// The project's own posts (`cam/posts/*.toml` beside the document), by file stem: the file
+    /// (relative) and its text, read as data when a program names one (`forge_post::Dialect::user`).
+    posts: BTreeMap<String, (String, String)>,
     /// Set on the prefetch pass only (`prefetch`): the 3D ops' generator calls recorded, not
     /// made; every op stops before its generation.
     prefetch: Option<Vec<Prefetch>>,
@@ -2507,6 +2537,36 @@ fn get_str(m: &BTreeMap<String, V>, k: &str, default: Option<&str>) -> Result<St
     }
 }
 
+/// The project's own posts: each `cam/posts/NAME.toml` beside the document, its text by NAME
+/// (only files of at most `forge_post::USER_MAX` bytes are read; a bigger one is kept as an
+/// empty text, refused when a program names it). Nothing is read unless the folder is there.
+fn user_posts(dir: &Path) -> BTreeMap<String, (String, String)> {
+    let mut out = BTreeMap::new();
+    let pdir = dir.join("cam").join("posts");
+    let Ok(rd) = std::fs::read_dir(&pdir) else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.extension().and_then(|x| x.to_str()) != Some("toml") {
+            continue;
+        }
+        let Some(stem) = p.file_stem().and_then(|x| x.to_str()) else {
+            continue;
+        };
+        let small = e
+            .metadata()
+            .is_ok_and(|m| m.len() as usize <= forge_post::USER_MAX);
+        let text = if small {
+            std::fs::read_to_string(&p).unwrap_or_default()
+        } else {
+            "#".repeat(forge_post::USER_MAX + 1)
+        };
+        out.insert(stem.to_string(), (format!("cam/posts/{stem}.toml"), text));
+    }
+    out
+}
+
 /// The workholding library a document sees: the built-in set (read once, shared), with the
 /// project's `cam/workholding/*.toml` beside the document on top when there are any. A project
 /// file that does not read leaves the built-in set, and says why (the second value), so a
@@ -2632,6 +2692,7 @@ fn run_shared(src: &str, dir: &Path, lib: std::sync::Arc<Library>) -> Cam {
         jaws: vec![],
         wh: wh_lib,
         frames: BTreeMap::new(),
+        posts: user_posts(dir),
         prefetch: None,
     };
     if let Some(w) = wh_why {
@@ -2793,6 +2854,7 @@ impl Cam {
             wh: self.wh.clone(),
             jaws: vec![],
             frames: self.frames.clone(),
+            posts: self.posts.clone(),
             prefetch: Some(Vec::new()),
         };
         prof::muted(|| pre.exec(prog, src, dir));
@@ -2861,6 +2923,11 @@ impl Cam {
                             let _sp = prof::span(|| format!("stmt\t{fname}\t{name}"));
                             self.call(name, fname, &a, dir)?
                         };
+                        // an op's own coolant, over the program's (`coolant:` on any op)
+                        if let (V::Op(i), Some(c)) = (&v, a.get("coolant")) {
+                            let m = self.setups[self.ops[*i].setup].machine.clone();
+                            self.ops[*i].coolant = Some(coolant_of(c, &self.lib, &[m.as_str()])?);
+                        }
                         if let Some(t0) = t0 {
                             eprintln!("{name}: {:?}", t0.elapsed());
                         }
@@ -2910,6 +2977,31 @@ impl Cam {
 /// z-level's default floor over a bare support: one posting step above it (0.0001 in, the
 /// coarsest common post's step: a metric post's 0.001 mm rounds it up, an inch post's is it).
 const ZLEVEL_SUPPORT_STEP: f64 = 0.00254;
+
+/// A `coolant:` word, checked against each named machine's coolants ("off" always taken).
+fn coolant_of(v: &V, lib: &Library, machines: &[&str]) -> Result<forge_post::Coolant, String> {
+    let words = "coolant: \"flood\", \"mist\", \"through\" or \"off\"";
+    let V::Str(c) = v else { return Err(words.into()) };
+    let k = match c.as_str() {
+        "flood" => forge_post::Coolant::Flood,
+        "mist" => forge_post::Coolant::Mist,
+        "through" => forge_post::Coolant::Through,
+        "off" => forge_post::Coolant::Off,
+        _ => return Err(words.into()),
+    };
+    for m in machines {
+        if let Ok(mr) = lib.machine(m)
+            && c != "off"
+            && !mr.coolants.iter().any(|x| x == c)
+        {
+            return Err(format!(
+                "coolant: the machine `{m}` has no {c} coolant (it has: {})",
+                mr.coolants.join(", ")
+            ));
+        }
+    }
+    Ok(k)
+}
 
 fn line_of(src: &str, at: usize) -> usize {
     src[..at.min(src.len())].bytes().filter(|b| *b == b'\n').count() + 1
@@ -3530,30 +3622,10 @@ impl Cam {
                 };
                 let coolant = match a.get("coolant") {
                     None => None,
-                    Some(V::Str(c)) => {
-                        let k = match c.as_str() {
-                            "flood" => forge_post::Coolant::Flood,
-                            "mist" => forge_post::Coolant::Mist,
-                            "through" => forge_post::Coolant::Through,
-                            "off" => forge_post::Coolant::Off,
-                            _ => return Err("coolant: \"flood\", \"mist\", \"through\" or \"off\"".into()),
-                        };
-                        // the machine must have it
-                        for &si in &su {
-                            let m = &self.setups[si].machine;
-                            if let Ok(mr) = self.lib.machine(m)
-                                && c != "off"
-                                && !mr.coolants.iter().any(|x| x == c)
-                            {
-                                return Err(format!(
-                                    "coolant: the machine `{m}` has no {c} coolant (it has: {})",
-                                    mr.coolants.join(", ")
-                                ));
-                            }
-                        }
-                        Some(k)
+                    Some(v) => {
+                        let ms: Vec<&str> = su.iter().map(|&si| self.setups[si].machine.as_str()).collect();
+                        Some(coolant_of(v, &self.lib, &ms)?)
                     }
-                    Some(_) => return Err("coolant: \"flood\", \"mist\", \"through\" or \"off\"".into()),
                 };
                 let inch = match a.get("units") {
                     None => false,
@@ -6062,6 +6134,7 @@ impl Cam {
             deepest: f64::INFINITY,
             finish: None,
             probe: None,
+            coolant: None,
         };
         let built = match normal {
             // inspect: one point along its own normal
@@ -6171,6 +6244,7 @@ impl Cam {
             finish: None,
             posted: vec![],
             probe: None,
+            coolant: None,
         };
         let mut voids: Vec<(Option<Region>, f64)> = vec![];
         let paths: Result<Vec<OpPath>, String> = match kind {
@@ -10513,8 +10587,34 @@ impl Cam {
             code: None,
             round_trip: false,
             inch: opts.inch,
+            post_file: None,
         };
-        let mut d = match forge_post::Dialect::get(post) {
+        // a built-in post by name, else the project's own `cam/posts/NAME.toml` (data only,
+        // sandboxed: forge_post::Dialect::user), its name its file's
+        let got = match forge_post::Dialect::get(post) {
+            Err(forge_post::PostError::UnknownDialect { name, mut known }) => match self.posts.get(post) {
+                Some((file, src)) => match forge_post::Dialect::user(src) {
+                    Ok(d) if d.name == post => {
+                        po.post_file = Some((file.clone(), src.clone()));
+                        Ok(d)
+                    }
+                    Ok(d) => Err(forge_post::PostError::Dialect(format!(
+                        "{file} names itself `{}`: a post's name is its file's (`{post}`)",
+                        d.name
+                    ))),
+                    Err(forge_post::PostError::Dialect(why)) => {
+                        Err(forge_post::PostError::Dialect(format!("{file}: {why}")))
+                    }
+                    Err(e) => Err(e),
+                },
+                None => {
+                    known.extend(self.posts.keys().cloned());
+                    Err(forge_post::PostError::UnknownDialect { name, known })
+                }
+            },
+            r => r,
+        };
+        let mut d = match got {
             Ok(d) => d,
             Err(e) => {
                 let (c, w) = post_words(&e, post);
@@ -10523,6 +10623,11 @@ impl Cam {
                 return po;
             }
         };
+        if let Some((f, _)) = &po.post_file {
+            self.warnings.push(format!(
+                "program `{name}` is posted with your own post {f}: its codes are yours, cited by no source; the text is read back and certified as with any post"
+            ));
+        }
         // inches: the dialect's cited inch code and its inch number formats (refused, with the
         // fix, where no source gives the code); the text is quantised in inches exactly and read
         // back to mm exactly (mm_per_unit) before it is certified
@@ -10638,7 +10743,8 @@ impl Cam {
                     recs.push(Rec::Coolant(forge_post::Coolant::Off));
                 } else {
                     recs.push(Rec::Spindle { rpm, cw: true });
-                    recs.push(Rec::Coolant(opts.coolant.unwrap_or(p.coolant)));
+                    // the op's own, else the program's, else the path's
+                    recs.push(Rec::Coolant(op.coolant.or(opts.coolant).unwrap_or(p.coolant)));
                 }
                 recs.push(Rec::Rapid(w(p.start)));
                 let mut cur = p.start;
@@ -10858,9 +10964,15 @@ impl Cam {
             }
             Err(e) => {
                 po.code = Some("RoundTrip".into());
-                po.error = Some(format!(
-                    "The posted text does not read back as the path it was made from ({e}): a fault in the `{post}` post, not in the document; please report it."
-                ));
+                po.error = Some(match &po.post_file {
+                    // the user's own post: its templates write a text that reads back otherwise
+                    Some((f, _)) => format!(
+                        "The posted text does not read back as the path it was made from ({e}): your post {f} writes codes that mean something else; `forgecad post check {f}` shows where."
+                    ),
+                    None => format!(
+                        "The posted text does not read back as the path it was made from ({e}): a fault in the `{post}` post, not in the document; please report it."
+                    ),
+                });
                 return po;
             }
         }
@@ -11595,6 +11707,13 @@ impl Cam {
                     ("post", Json::Str(p.post.clone())),
                     ("lines", n(p.lines as f64)),
                     ("round_trip", p.round_trip.into()),
+                    ("units", Json::Str(if p.inch { "inch" } else { "mm" }.into())),
+                    (
+                        "post_file",
+                        p.post_file
+                            .as_ref()
+                            .map_or(Json::Null, |(f, _)| Json::Str(f.clone())),
+                    ),
                     (
                         "certified",
                         Json::Str(

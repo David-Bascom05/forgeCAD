@@ -131,7 +131,59 @@ pub struct Dialect {
     /// Lengths and feeds in inches (`PostOptions::inch`): `decimals` and `feed_decimals` are then
     /// the inch ones, and the program's integer units 10^-decimals inch.
     pub inch: bool,
+    /// A user's own post (`Dialect::user`, a project's `cam/posts/NAME.toml`): its codes are the
+    /// user's, cited by no source; the program says so in its reply.
+    pub user: bool,
     t: Table,
+}
+
+/// The most a user's post file may hold, in bytes.
+pub const USER_MAX: usize = 64 * 1024;
+
+/// Every `{name}` in a template.
+fn placeholders(s: &str) -> Vec<&str> {
+    let mut out = vec![];
+    let mut rest = s;
+    while let Some(i) = rest.find('{') {
+        let Some(j) = rest[i..].find('}') else { break };
+        out.push(&rest[i + 1..i + j]);
+        rest = &rest[i + j + 1..];
+    }
+    out
+}
+
+/// The strings of a value (a template or a list of them).
+fn strings(v: &toml::Val) -> Vec<&str> {
+    match v {
+        toml::Val::Str(s) => vec![s.as_str()],
+        toml::Val::Arr(a) => a.iter().flat_map(strings).collect(),
+        _ => vec![],
+    }
+}
+
+/// The keys the built-in dialects set, and the placeholders their templates use: what a user's
+/// post may say (nothing else is read, so nothing else may be written).
+fn builtin_words() -> (
+    std::collections::BTreeSet<String>,
+    std::collections::BTreeSet<String>,
+) {
+    let mut keys: std::collections::BTreeSet<String> = KEYS.iter().map(|k| k.to_string()).collect();
+    let mut holes = std::collections::BTreeSet::new();
+    for (_, src) in DIALECTS {
+        let Ok(root) = toml::parse(src) else { continue };
+        let Some(toml::Val::Table(t)) = root.get("dialect") else {
+            continue;
+        };
+        for (k, v) in t {
+            keys.insert(k.clone());
+            for s in strings(v) {
+                for h in placeholders(s) {
+                    holes.insert(h.to_string());
+                }
+            }
+        }
+    }
+    (keys, holes)
 }
 
 /// What a post may change of its dialect (`Dialect::with`). None keeps the dialect's own.
@@ -243,6 +295,51 @@ impl Dialect {
         })
     }
 
+    /// A user's own post: a `[dialect]` table in the built-ins' format (docs/posts.md), read as
+    /// data only. Sandboxed: at most `USER_MAX` bytes; only the keys the built-in dialects set
+    /// and only the placeholders their templates use (anything else would be ignored, or printed
+    /// as it stands, so it is refused); its name is no built-in's or refused control's. No code
+    /// runs and nothing else is read. Its programs are posted, read back and certified as any.
+    pub fn user(src: &str) -> Result<Dialect, PostError> {
+        if src.len() > USER_MAX {
+            return Err(PostError::Dialect(format!(
+                "the file is {} bytes, more than a post's {USER_MAX}",
+                src.len()
+            )));
+        }
+        let mut d = Dialect::parse(src)?;
+        if DIALECTS.iter().any(|(n, _)| *n == d.name) || UNAVAILABLE.iter().any(|(n, _)| *n == d.name) {
+            return Err(PostError::Dialect(format!(
+                "name = \"{}\" is a built-in post's: give your own post a name of its own",
+                d.name
+            )));
+        }
+        let (keys, holes) = builtin_words();
+        for (k, v) in &d.t {
+            if !keys.contains(k) {
+                return Err(PostError::Dialect(format!(
+                    "`{k}` is not a post key (docs/posts.md lists them)"
+                )));
+            }
+            for s in strings(v) {
+                for h in placeholders(s) {
+                    if !holes.contains(h) {
+                        return Err(PostError::Dialect(format!(
+                            "`{k}` uses {{{h}}}, which no post fills (docs/posts.md lists them)"
+                        )));
+                    }
+                }
+            }
+        }
+        d.user = true;
+        Ok(d)
+    }
+
+    /// The source text of a built-in dialect (a user's post starts from a copy of one).
+    pub fn builtin_src(name: &str) -> Option<&'static str> {
+        DIALECTS.iter().find(|(n, _)| *n == name).map(|(_, s)| *s)
+    }
+
     pub fn parse(src: &str) -> Result<Dialect, PostError> {
         let root =
             toml::parse(src).map_err(|e| PostError::Dialect(format!("line {}: {}", e.line, e.what)))?;
@@ -297,6 +394,7 @@ impl Dialect {
             cites,
             assumes_modes: Vec::new(),
             inch: false,
+            user: false,
             extension: text(&t, "extension").unwrap_or("nc").to_string(),
             feed_decimals: decimals_of("feed_decimals", num(&t, "feed_decimals").unwrap_or(1.0))
                 .map_err(PostError::Dialect)?,
@@ -2302,6 +2400,124 @@ fn raw_tool(text_: &str, ln: usize) -> u32 {
             .unwrap_or(0);
     }
     0
+}
+
+/// A program using every record a post writes: a face pass, arcs (a full circle, a helix), a
+/// peck and a dwell cycle, a tap with `with_tap`, coolant and a dwell (tests and `post check`).
+pub fn sample_program(with_tap: bool) -> Program {
+    let mut recs = vec![
+        Rec::Comment("op1 (face)".into()),
+        Rec::Wcs(0),
+        Rec::ToolChange {
+            t: 1,
+            h: 1,
+            name: "flat-6".into(),
+        },
+        Rec::Spindle {
+            rpm: 9549.3,
+            cw: true,
+        },
+        Rec::Coolant(Coolant::Flood),
+        Rec::Rapid([-43.0, -43.0, 25.0]),
+        Rec::Rapid([-43.0, -43.0, 2.0]),
+        Rec::Line([-43.0, -43.0, -1.0], 300.0),
+        Rec::Line([43.0, -43.0, -1.0], 1200.0),
+        Rec::Arc {
+            to: [46.0, -40.0, -1.0],
+            c: [43.0, -40.0],
+            cw: false,
+            f: 1200.0,
+        },
+        Rec::Line([46.0, 40.0, -1.0], 1200.0),
+        // a full circle, then a helix down
+        Rec::Arc {
+            to: [46.0, 40.0, -1.0],
+            c: [40.0, 40.0],
+            cw: true,
+            f: 1000.0,
+        },
+        Rec::Arc {
+            to: [34.0, 40.0, -2.5],
+            c: [40.0, 40.0],
+            cw: true,
+            f: 1000.0,
+        },
+        Rec::Line([0.1 + 0.2, 1.0 / 3.0, -2.5], 1000.0),
+        Rec::Rapid([0.3, 0.3333333333333333, 25.0]),
+        Rec::Rapid([30.0, 0.0, 25.0]),
+        Rec::Cycle {
+            kind: CycleKind::Peck,
+            holes: vec![[30.0, 0.0], [0.0, 30.0], [-30.0, 0.0]],
+            z: -14.0,
+            r: 2.0,
+            clear: 25.0,
+            q: 4.0,
+            dwell: 0.0,
+            f: 150.0,
+        },
+        Rec::Rapid([0.0, -30.0, 25.0]),
+        Rec::Cycle {
+            kind: CycleKind::Dwell,
+            holes: vec![[0.0, -30.0]],
+            z: -3.0,
+            r: 2.0,
+            clear: 25.0,
+            q: 0.0,
+            dwell: 0.25,
+            f: 120.0,
+        },
+    ];
+    if with_tap {
+        recs.push(Rec::Cycle {
+            kind: CycleKind::Tap,
+            holes: vec![[0.0, -30.0]],
+            z: -10.0,
+            r: 2.0,
+            clear: 25.0,
+            q: 0.0,
+            dwell: 0.0,
+            f: 1000.0,
+        });
+    }
+    recs.extend([Rec::Dwell(0.5), Rec::Coolant(Coolant::Off), Rec::SpindleStop]);
+    Program {
+        number: 1001,
+        title: "flange (op 1)".into(),
+        recs,
+    }
+}
+
+/// The test program without what the dialect refuses by design (a dwell whose units no open
+/// source gives, a coolant whose code is machine-configured): those refusals are tested apart.
+pub fn sample_for(d: &Dialect, tap: bool) -> Program {
+    let mut p = sample_program(tap);
+    if d.s("dwell").is_empty() {
+        p.recs.retain(|r| {
+            !matches!(
+                r,
+                Rec::Dwell(_)
+                    | Rec::Cycle {
+                        kind: CycleKind::Dwell,
+                        ..
+                    }
+            )
+        });
+    }
+    if d.s("coolant_flood").is_empty() {
+        p.recs.retain(|r| !matches!(r, Rec::Coolant(_)));
+    }
+    p
+}
+
+/// A user's post checked (`forgecad post check`): the sample program, ended by the machine-home
+/// retract where the post has one, posted, printed and read back to the same motion.
+pub fn check_user(d: &Dialect) -> Result<String, String> {
+    let mut p = sample_for(d, false);
+    if !d.lines("retract_home").is_empty() {
+        p.recs.push(Rec::Home);
+    }
+    let q = quantize(&p, d).map_err(|e| format!("{e:?}"))?;
+    round_trip(&q, d).map(|(t, _)| t)
 }
 
 /// The round trip (G6): the motion our text means is exactly the program's.

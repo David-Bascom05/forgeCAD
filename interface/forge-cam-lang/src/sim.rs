@@ -203,7 +203,11 @@ impl Cam {
         let def = crate::machines::record(&s.machine)
             .cloned()
             .ok_or_else(|| format!("machine `{}` is not one forge-machine defines", s.machine))?;
-        let control = gcode::Control::for_dialect(&def, &prog.post, 1)?;
+        let control = match &prog.post_file {
+            // the user's own post: the control reads the program with it
+            Some((_, src)) => gcode::Control::for_machine(&def, src, 1)?,
+            None => gcode::Control::for_dialect(&def, &prog.post, 1)?,
+        };
         // an inch program is read by the control in inches (its inch decimals)
         let control = if prog.inch { control.in_inches()? } else { control };
         // the tools, as stacked cylinders from the tip; their gauge length is the assembly's top

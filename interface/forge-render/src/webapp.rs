@@ -1125,7 +1125,8 @@ fn state_json(g: &Gui, canvas: Json) -> String {
 
 /// A workspace command as words, for the tests to drive it without a pointer: `select ID`,
 /// `edit ID`, `new-op FUNC`, `new-setup`, `tab K` (the open dialog's), `set ARG TEXT` (the op
-/// dialog's), `post`, `tools`, `checks`, `generate`, `close` (every window).
+/// dialog's), `put ID ARG TEXT` and `unset ID ARG` (a statement's keyword), `post`, `tools`,
+/// `checks`, `generate`, `close` (every window).
 fn cam_words(g: &mut Gui, words: &str) -> Result<(), String> {
     use crate::shell::cam::Cmd;
     let w = g.shell.cam.as_mut().ok_or("no machining document open")?;
@@ -1164,6 +1165,12 @@ fn cam_words(g: &mut Gui, words: &str) -> Result<(), String> {
             w.tools_form = Some(crate::shell::cam::toollib::ToolForm::derived(&w.lib, x));
         }
         "tools-new" => w.tools_form = Some(crate::shell::cam::toollib::ToolForm::blank(&w.lib, forge_tooling::Kind::Flat)),
+        "put" => {
+            // a statement's keyword written (a test posts a program in inches: `put prog units "inch"`)
+            let (id, r) = rest.split_once(' ').ok_or("put ID ARG TEXT")?;
+            let (arg, text) = r.split_once(' ').ok_or("put ID ARG TEXT")?;
+            w.edit(&crate::shell::cam::doc::Edit::Set { id: id.into(), arg: arg.into(), text: text.into() });
+        }
         "unset" => {
             // a statement's keyword taken out (a test makes a setup unplaced: `unset op1 at`)
             let (id, arg) = rest.split_once(' ').ok_or("unset ID ARG")?;

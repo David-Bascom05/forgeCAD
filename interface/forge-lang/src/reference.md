@@ -1602,10 +1602,17 @@ p = lathe_program(op1, post: "fanuc-lathe", units: "inch")     # feeds in/rev, s
 decimals; a dialect with no cited inch code refuses it, with the fix. Read back to mm exactly and
 certified as the mm program; an inch step coarser than the setup's `tol:` is a warning.
 
+`post: "NAME"` that is no built-in post reads the project's own post, `cam/posts/NAME.toml` beside
+the document: a built-in's table (`forgecad post show fanuc`) renamed and changed, read as data
+only (its keys and placeholders those of the built-ins, at most 64 KiB, no code), posted, read
+back and certified as any post; the reply names its file (docs/posts.md).
+
 ```
 forgecad cam F.fg [--json] [-o F.nc]       post and certify; exit 0 full, 3 partial, 1 refused
 forgecad cam F.fg post [PROGRAM] [-o F]    the NC text (refused unless certified)
 forgecad cam F.fg sheet -o F.html          the setup sheet
+forgecad post list | show NAME            the milling posts; a built-in's table
+forgecad post check cam/posts/NAME.toml    a project's own post, checked (docs/posts.md)
 forgecad cam F.fg certify [--strict]       release gate (forgecad.certify/1): every op, program and
                                            machine run; exit 0 clean, 3 in part, 1 a violation
 ```

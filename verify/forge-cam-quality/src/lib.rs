@@ -542,6 +542,8 @@ pub struct ProgView<'a> {
     pub error: Option<&'a str>,
     /// Posted in inches: the control reads it in inches.
     pub inch: bool,
+    /// The user's own post's source, when the program was posted with one.
+    pub post_src: Option<&'a str>,
 }
 
 impl<'a> CamView<'a> {
@@ -582,6 +584,7 @@ impl<'a> CamView<'a> {
                     text: p.text.as_deref(),
                     error: p.error.as_deref(),
                     inch: p.inch,
+                    post_src: p.post_file.as_ref().map(|(_, s)| s.as_str()),
                 })
                 .collect(),
             tools: cam.tool_uses(),
@@ -1059,8 +1062,11 @@ fn timeline(cam: &CamView, cfg: &Config, mlib: &forge_machine::library::Library,
         pq.machine = mname.clone();
         let res = (|| -> Result<sim::Timeline, String> {
             let def = mlib.get(&mname).map_err(|e| e.to_string())?;
-            let dsrc = forge_machine::gcode::Control::dialect_src(p.post)
-                .ok_or_else(|| format!("no dialect `{}`", p.post))?;
+            let dsrc = match p.post_src {
+                Some(s) => s,
+                None => forge_machine::gcode::Control::dialect_src(p.post)
+                    .ok_or_else(|| format!("no dialect `{}`", p.post))?,
+            };
             let control =
                 forge_machine::gcode::Control::for_machine(def, dsrc, 1).map_err(|e| e.to_string())?;
             let control = if p.inch { control.in_inches()? } else { control };

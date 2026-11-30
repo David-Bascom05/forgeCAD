@@ -10,6 +10,7 @@
 3  examples/machined/block_m6_cam.fg            leftover (G4) not computed
 0  examples/machined/bracket_cam.fg
 0  examples/machined/flange_cam.fg
+0  examples/machined/flange_shop_cam.fg        the shop's own post (cam/posts/shop-fanuc.toml)
 1  examples/machined/manifold_cam.fg            open fault on main: rough's 2.5D height on a non-straight wall, the thread mill's pitch, two holders into the stock (research/cam/gaps-plan.md)
 3  examples/machined/mold_core_cam.fg           leftover (G4) not computed
 3  examples/machined/mold_core_finish_cam.fg    leftover (G4) not computed

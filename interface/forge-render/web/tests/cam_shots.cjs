@@ -32,6 +32,8 @@ const SHOTS = [
   ["cam-11-new-pocket.png", ["select bore", "new-op pocket", "tab 1"], (s) => s.cam.dialogs.includes("op")],
   ["cam-35-nc-programs-web.png", ["programs"], (s) => s.cam.dialogs.includes("programs"), TURN],
   ["cam-1-opened.png", [], (s) => true],
+  // NC Programs with the program in inches (`units: "inch"`): Units reads Inches, generated again
+  ["cam-50-units-inch.png", ["put prog units \"inch\"", "programs"], (s) => s.cam.dialogs.includes("programs") && s.cam.generated && !s.cam.generating],
   // a mould's 3D ops listed (zlevel, parallel, waterline, pencil, rest), the parallel's sheet
   ["cam-49-mould-3d.png", ["select fin", "edit fin"], (s) => s.cam.dialogs.includes("op") && s.cam.ops?.length >= 5, MOULD],
   // opt-in roughing: a small 2D button; its Passes tab (engagement, one/two way, direction)

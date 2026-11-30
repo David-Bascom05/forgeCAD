@@ -1,5 +1,7 @@
 import ForgeCam
 -- Each theorem's axioms: standard ones only (propext, Classical.choice, Quot.sound).
+-- (UserPost.released_reads_back and certified_is_read depend on no axiom at all: not listed,
+-- since the check counts "depends on axioms" lines.)
 #print axioms ForgeCam.sd_hyp_mono
 #print axioms ForgeCam.sd_hyp_eq_sdRZ
 #print axioms ForgeCam.clear_of_frontier
@@ -167,3 +169,7 @@ import ForgeCam
 #print axioms ForgeCam.Units.inch_feed_nonpos_ok
 #print axioms ForgeCam.Units.inch_feed_ok_of_enclosure
 #print axioms ForgeCam.Units.css_within
+#print axioms ForgeCam.UserPost.refused_unless_reads_back
+#print axioms ForgeCam.UserPost.fill_known
+#print axioms ForgeCam.UserPost.fill_unknown_verbatim
+#print axioms ForgeCam.UserPost.unfilled_of_unknown

@@ -1,86 +1,7 @@
 use super::*;
 
 fn prog(with_tap: bool) -> Program {
-    let mut recs = vec![
-        Rec::Comment("op1 (face)".into()),
-        Rec::Wcs(0),
-        Rec::ToolChange {
-            t: 1,
-            h: 1,
-            name: "flat-6".into(),
-        },
-        Rec::Spindle {
-            rpm: 9549.3,
-            cw: true,
-        },
-        Rec::Coolant(Coolant::Flood),
-        Rec::Rapid([-43.0, -43.0, 25.0]),
-        Rec::Rapid([-43.0, -43.0, 2.0]),
-        Rec::Line([-43.0, -43.0, -1.0], 300.0),
-        Rec::Line([43.0, -43.0, -1.0], 1200.0),
-        Rec::Arc {
-            to: [46.0, -40.0, -1.0],
-            c: [43.0, -40.0],
-            cw: false,
-            f: 1200.0,
-        },
-        Rec::Line([46.0, 40.0, -1.0], 1200.0),
-        // a full circle, then a helix down
-        Rec::Arc {
-            to: [46.0, 40.0, -1.0],
-            c: [40.0, 40.0],
-            cw: true,
-            f: 1000.0,
-        },
-        Rec::Arc {
-            to: [34.0, 40.0, -2.5],
-            c: [40.0, 40.0],
-            cw: true,
-            f: 1000.0,
-        },
-        Rec::Line([0.1 + 0.2, 1.0 / 3.0, -2.5], 1000.0),
-        Rec::Rapid([0.3, 0.3333333333333333, 25.0]),
-        Rec::Rapid([30.0, 0.0, 25.0]),
-        Rec::Cycle {
-            kind: CycleKind::Peck,
-            holes: vec![[30.0, 0.0], [0.0, 30.0], [-30.0, 0.0]],
-            z: -14.0,
-            r: 2.0,
-            clear: 25.0,
-            q: 4.0,
-            dwell: 0.0,
-            f: 150.0,
-        },
-        Rec::Rapid([0.0, -30.0, 25.0]),
-        Rec::Cycle {
-            kind: CycleKind::Dwell,
-            holes: vec![[0.0, -30.0]],
-            z: -3.0,
-            r: 2.0,
-            clear: 25.0,
-            q: 0.0,
-            dwell: 0.25,
-            f: 120.0,
-        },
-    ];
-    if with_tap {
-        recs.push(Rec::Cycle {
-            kind: CycleKind::Tap,
-            holes: vec![[0.0, -30.0]],
-            z: -10.0,
-            r: 2.0,
-            clear: 25.0,
-            q: 0.0,
-            dwell: 0.0,
-            f: 1000.0,
-        });
-    }
-    recs.extend([Rec::Dwell(0.5), Rec::Coolant(Coolant::Off), Rec::SpindleStop]);
-    Program {
-        number: 1001,
-        title: "flange (op 1)".into(),
-        recs,
-    }
+    sample_program(with_tap)
 }
 
 #[test]
@@ -101,26 +22,8 @@ fn quantisation_is_exact() {
     assert!(quant(f64::NAN, 3).is_err());
 }
 
-/// The test program without what the dialect refuses by design (a dwell whose units no open
-/// source gives, a coolant whose code is machine-configured): those refusals are tested apart.
 fn prog_for(d: &Dialect, tap: bool) -> Program {
-    let mut p = prog(tap);
-    if d.s("dwell").is_empty() {
-        p.recs.retain(|r| {
-            !matches!(
-                r,
-                Rec::Dwell(_)
-                    | Rec::Cycle {
-                        kind: CycleKind::Dwell,
-                        ..
-                    }
-            )
-        });
-    }
-    if d.s("coolant_flood").is_empty() {
-        p.recs.retain(|r| !matches!(r, Rec::Coolant(_)));
-    }
-    p
+    sample_for(d, tap)
 }
 
 #[test]
@@ -1025,5 +928,75 @@ fn haas_writes_the_inspection_plus_macros_and_reads_them_back() {
     match print(&qf, &f) {
         Err(PostError::Unsupported { what, .. }) => assert!(what.contains("probe_on"), "{what}"),
         other => panic!("{other:?}"),
+    }
+}
+
+/// A built-in's table under a name of the user's own.
+fn shop(src: &str, name: &str) -> String {
+    let line = src
+        .lines()
+        .find(|l| l.trim_start().starts_with("name ="))
+        .unwrap();
+    src.replacen(line, &format!("name = \"{name}\""), 1)
+}
+
+#[test]
+fn a_users_post_is_read_as_data_and_round_trips() {
+    for (n, src) in DIALECTS {
+        let d = Dialect::user(&shop(src, &format!("shop-{n}"))).unwrap_or_else(|e| panic!("{n}: {e:?}"));
+        assert!(d.user && !Dialect::get(n).unwrap().user);
+        let txt = check_user(&d).unwrap_or_else(|e| panic!("{n}: {e}"));
+        // the same text as the built-in it copies (its name is in no template)
+        let b = Dialect::get(n).unwrap();
+        assert_eq!(txt, check_user(&b).unwrap(), "{n}");
+    }
+}
+
+#[test]
+fn a_users_post_is_sandboxed() {
+    let src = DIALECTS[0].1;
+    // a built-in's name
+    assert!(matches!(Dialect::user(src), Err(PostError::Dialect(w)) if w.contains("built-in")));
+    assert!(
+        matches!(Dialect::user(&shop(src, "brother")), Err(PostError::Dialect(w)) if w.contains("built-in"))
+    );
+    let mine = shop(src, "shop");
+    // a key no post reads
+    let k = mine.replacen("[dialect]\n", "[dialect]\nrun = \"rm -rf /\"\n", 1);
+    assert!(matches!(Dialect::user(&k), Err(PostError::Dialect(w)) if w.contains("`run` is not a post key")));
+    // a placeholder no post fills
+    let h = mine.replacen(
+        "tool_change = [\"T{t} M06\"]",
+        "tool_change = [\"T{t} M06 {env}\"]",
+        1,
+    );
+    assert_ne!(h, mine);
+    assert!(matches!(Dialect::user(&h), Err(PostError::Dialect(w)) if w.contains("{env}")));
+    // too big
+    let big = format!("{mine}\n#{}\n", "x".repeat(USER_MAX));
+    assert!(matches!(Dialect::user(&big), Err(PostError::Dialect(w)) if w.contains("bytes")));
+    // a post whose text does not read back as its program is refused by its check: its
+    // spindle stop written as the flood coolant's code
+    let m = mine.replacen("spindle_stop = \"M05\"", "spindle_stop = \"M08\"", 1);
+    assert_ne!(m, mine);
+    let d = Dialect::user(&m).unwrap();
+    assert!(check_user(&d).is_err(), "{:?}", check_user(&d));
+}
+
+#[test]
+fn docs_posts_md_names_every_key_and_placeholder() {
+    let doc = include_str!("../../../docs/posts.md");
+    let (keys, holes) = builtin_words();
+    for k in keys.iter().filter(|k| k.as_str() != "cite") {
+        assert!(
+            doc.contains(&format!("`{k}`")),
+            "docs/posts.md does not name the key `{k}`"
+        );
+    }
+    for h in holes {
+        assert!(
+            doc.contains(&format!("`{{{h}}}`")),
+            "docs/posts.md does not name the placeholder {{{h}}}"
+        );
     }
 }
