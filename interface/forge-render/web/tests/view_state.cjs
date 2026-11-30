@@ -26,7 +26,13 @@ const server = http.createServer((q, r) => {
   fs.createReadStream(f).pipe(r);
 });
 
-const click = (p, name) => p.evaluate((n) => window.forgecad.fc.app_click(n, 0, false), name);
+// a click where the last frame drew it: an idle page draws none of its own, so two are asked
+// for first (reading pixels draws one) (a tab moved by an environment's ribbon is clicked where it is now)
+async function click(p, name) {
+  await t.pixels(p);
+  await t.pixels(p);
+  await p.evaluate((n) => window.forgecad.fc.app_click(n, 0, false), name);
+}
 // the picture, kept when FORGE_WEB_SHOTS asks (research/ui-audit/view-state/)
 async function picture(p, name) {
   if (!process.env.FORGE_WEB_SHOTS) return;
