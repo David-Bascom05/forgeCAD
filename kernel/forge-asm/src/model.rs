@@ -601,6 +601,9 @@ pub struct Assembly {
     /// raw id). Of a conflicting set the last is left out, and of implied rows the later is the
     /// redundant one; ids without a place come after, by id. Poses do not depend on it.
     pub rank: BTreeMap<u64, u64>,
+    /// Subassembly instances the parent solves (`flex.rs`): their joints left free move with the
+    /// parent's, not placed rigid as a whole.
+    pub flexible: Vec<InstanceId>,
 }
 
 /// Why a part could not give an anchor it declares; decided when the part was built.

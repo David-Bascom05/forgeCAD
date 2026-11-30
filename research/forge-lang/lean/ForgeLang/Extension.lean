@@ -204,6 +204,27 @@ theorem walls_was_refused (gs : List Name) (hg : "walls" ∈ gs) :
   have hm := hok _ hg
   simp [shellArgs] at hm
 
+/-! ## `flexible:` on `part` and `subassembly`
+
+A subassembly its parent solves (gaps/assemblies 4f): the keyword list `part` and `subassembly`
+share gains `flexible`. Every call taken before is still taken, and one giving `flexible` was
+refused, so no document accepted before means anything new; with `flexible: false` (or none) a
+subassembly is placed rigid as before. -/
+
+def placeArgs : List Name :=
+  ["file", "body", "at", "ground", "reference", "suppressed", "with", "version", "config"]
+
+theorem flexible_args (f : Name) (gs : List Name) (ok : Families.checkArgs f placeArgs gs = .ok ()) :
+    Families.checkArgs f (placeArgs ++ ["flexible"]) gs = .ok () :=
+  Families.checkArgs_extend f ["flexible"] ok
+
+theorem flexible_was_refused (f : Name) (gs : List Name) (hg : "flexible" ∈ gs) :
+    Families.checkArgs f placeArgs gs ≠ .ok () := by
+  intro hok
+  rw [Families.checkArgs_ok_iff] at hok
+  have hm := hok _ hg
+  simp [placeArgs] at hm
+
 /-! ## `corners:` on `sweep`
 
 How a sweep's walls meet at its path's corners (gaps/part-modelling): `sweep`'s keyword list

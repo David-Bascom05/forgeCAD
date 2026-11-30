@@ -1461,6 +1461,14 @@ expect clearance(arm, post) >= 2 at crank.turn = 90deg
   `subassembly(FILE, at:, ..)`. `at:` is a pose: `pose(at: (x, y, z), z: DIR, x: DIR, rz: ANGLE)`,
   a point, or a plane. Written poses are where the solve starts, not design numbers: no
   literals-in-params lint. A reference instance is checked but not counted in the BOM.
+- **Flexible subassemblies:** `door = subassembly("door.fg", flexible: true)` is solved in this
+  document, not placed rigid: what its own joints leave free (a door's hinge) moves with this
+  document's joints. `hold = fastened(door.leaf.a, guide.a)` turns the hinge to meet the guide,
+  where a rigid door's would be a conflict. Its occurrences keep their names (`door.leaf`), and
+  with nothing here moving it every part is where the rigid placement puts it. Each starts where
+  the rigid one is and moves only as far as this document asks. `flexible:` on a part is
+  `BadValue`; a subassembly with nothing grounded in it stays rigid, with the warning
+  `FlexibleRigid` saying why.
 - **Bill of materials:** `bill = bom(columns: ["item", "qty", "part_number", "description",
   "material", "mass", "file"], level: "flat")` says what the BOM's table holds. Columns are
   `item qty file material mass`, any iProperty key (`vendor`, `stock_number`, ..) and

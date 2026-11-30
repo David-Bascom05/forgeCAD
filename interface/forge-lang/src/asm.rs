@@ -184,6 +184,8 @@ pub struct InstDef {
     pub reference: bool,
     pub suppressed: bool,
     pub sub: bool,
+    /// `subassembly(.., flexible: true)`: solved in this document, not placed rigid.
+    pub flexible: bool,
     pub span: Span,
 }
 
@@ -950,6 +952,7 @@ fn asm_call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
                     "with",
                     "version",
                     "config",
+                    "flexible",
                 ],
                 args,
                 span,
@@ -1111,6 +1114,7 @@ fn asm_call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
             };
             let (ground, reference, suppressed) =
                 (a.flag("ground")?, a.flag("reference")?, a.flag("suppressed")?);
+            let flexible = a.flag("flexible")?;
             let auto = source == Source::Inline && a.opt("ground").is_none();
             let id = ev.take_id(name, span)?;
             // the configuration's state suppresses this occurrence
@@ -1124,6 +1128,14 @@ fn asm_call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
             let is_sub = eval
                 .as_ref()
                 .is_some_and(|e| ev.comps.iter().any(|c| &c.eval_key == e && c.sub));
+            // only a subassembly has joints of its own to free
+            if flexible && name != "subassembly" && !is_sub {
+                return Err(Error::BadValue {
+                    span: a.span("flexible"),
+                    what: "flexible: a part's (only a subassembly can be flexible)",
+                    value: 1.0,
+                });
+            }
             doc(ev).insts.push(InstDef {
                 id: id.clone(),
                 file,
@@ -1135,6 +1147,7 @@ fn asm_call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
                 reference,
                 suppressed,
                 sub: name == "subassembly" || is_sub,
+                flexible,
                 span,
             });
             if auto {
@@ -1654,6 +1667,7 @@ fn std_part(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
         reference,
         suppressed,
         sub: false,
+        flexible: false,
         span,
     });
     Ok(asm(AsmVal::Inst(id)))
@@ -1918,6 +1932,11 @@ pub enum Issue {
     CyclicAssembly {
         file: String,
     },
+    /// `subassembly(.., flexible: true)` placed rigid all the same, and why.
+    FlexibleRigid {
+        id: String,
+        why: String,
+    },
     PartChanged {
         file: String,
     },
@@ -2089,7 +2108,8 @@ impl Issue {
             Issue::Redundant { .. }
             | Issue::Interference { .. }
             | Issue::ShallowEngagement { .. }
-            | Issue::PartChanged { .. } => Level::Warning,
+            | Issue::PartChanged { .. }
+            | Issue::FlexibleRigid { .. } => Level::Warning,
             Issue::IntendedContact { .. } => Level::Info,
             Issue::Inside { issue, .. } => issue.level(),
             Issue::Harness(p) => p.level(),
@@ -2115,6 +2135,7 @@ impl Issue {
             Issue::DuplicateItem { .. } => "DuplicateItem",
             Issue::SelfLink { .. } => "SelfLink",
             Issue::CyclicAssembly { .. } => "CyclicAssembly",
+            Issue::FlexibleRigid { .. } => "FlexibleRigid",
             Issue::PartChanged { .. } => "PartChanged",
             Issue::Interference { .. } => "Interference",
             Issue::IntendedContact { .. } => "IntendedContact",
@@ -2330,6 +2351,7 @@ fn issue_text(i: &Issue) -> String {
         Issue::DuplicateItem { id } => format!("{id} is made twice"),
         Issue::SelfLink { item } => format!("{item} joins a reference to itself"),
         Issue::CyclicAssembly { file } => format!("{file} contains itself"),
+        Issue::FlexibleRigid { id, why } => format!("{id} is placed rigid: {why}"),
         Issue::PartChanged { file } => format!("{file} is not the version pinned"),
         Issue::Interference {
             a,
@@ -2475,6 +2497,7 @@ fn issue_data(i: &Issue) -> Vec<(&'static str, Json)> {
         Issue::DuplicateItem { id } => vec![("id", s(id))],
         Issue::SelfLink { item } => vec![("item", s(item))],
         Issue::CyclicAssembly { file } | Issue::PartChanged { file } => vec![("file", s(file))],
+        Issue::FlexibleRigid { id, why } => vec![("id", s(id)), ("why", s(why))],
         Issue::Interference {
             a,
             b,
@@ -3592,6 +3615,8 @@ pub struct InstOut {
     /// Grounded in its own document.
     pub ground: bool,
     pub suppressed: bool,
+    /// A subassembly its document solves (`flexible: true`).
+    pub flexible: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -3702,6 +3727,9 @@ fn build_doc(
                 pin: None,
             })
         };
+        if i.flexible {
+            out.flexible.push(fa::InstanceId(hid(&i.id)));
+        }
         out.instances.push(fa::Instance {
             id: fa::InstanceId(hid(&i.id)),
             of,
@@ -3883,6 +3911,7 @@ fn structure(
             sub: i.sub,
             ground: i.ground,
             suppressed: i.suppressed,
+            flexible: i.flexible,
         });
         // a cycle is refused elsewhere; a bound keeps this from following one
         if i.sub
@@ -4481,6 +4510,7 @@ pub fn finish(
             && old.fits == new.fits
             && old.fit_rules == new.fit_rules
             && old.rank == new.rank
+            && old.flexible == new.flexible
             && old.joints.len() == new.joints.len()
             && old.joints.iter().zip(&new.joints).all(|(a, b)| {
                 a.id == b.id
@@ -5807,6 +5837,16 @@ fn push_diag(ev: &mut Eval, names: &Names, dg: &fa::Diagnostic, d: &Doc) {
             let (n, span) = link(*constraint, *joint);
             (span, Issue::SelfLink { item: n })
         }
+        fa::Diagnostic::FlexibleRigid { id, why } => {
+            let (n, span) = names.inst.get(&id.0).cloned().unwrap_or((String::new(), first));
+            (
+                span,
+                Issue::FlexibleRigid {
+                    id: n,
+                    why: why.to_string(),
+                },
+            )
+        }
         fa::Diagnostic::CyclicAssembly { doc } => (
             first,
             Issue::CyclicAssembly {
@@ -6999,6 +7039,7 @@ fn body_end(ev: &mut Eval, e: &Expr) -> R<Option<RefDef>> {
             reference: false,
             suppressed: false,
             sub: false,
+            flexible: false,
             span,
         });
         doc(ev).auto_ground.insert(owner.clone());
@@ -7079,6 +7120,7 @@ fn in_file(ev: &mut Eval, mut d: Doc) -> Doc {
             reference: false,
             suppressed: false,
             sub: false,
+            flexible: false,
             span: Span { lo: 0, hi: 0 },
         });
     }
