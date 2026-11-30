@@ -306,7 +306,9 @@ impl Op {
                     Json::Arr(
                         remap
                             .iter()
-                            .map(|(a, b)| Json::obj(vec![("from", a.as_str().into()), ("to", b.as_str().into())]))
+                            .map(|(a, b)| {
+                                Json::obj(vec![("from", a.as_str().into()), ("to", b.as_str().into())])
+                            })
                             .collect(),
                     ),
                 ),

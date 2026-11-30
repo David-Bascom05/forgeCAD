@@ -1113,7 +1113,10 @@ impl Session {
         let mut xlsx = false;
         let (run, _) = self.built(&a.file)?;
         let Some(out) = run.asm.as_ref() else {
-            return Err(format!("{} is a part: a bill of materials is an assembly's", a.file));
+            return Err(format!(
+                "{} is a part: a bill of materials is an assembly's",
+                a.file
+            ));
         };
         let mut spec = out.more.bom_spec.clone();
         for w in &a.words[1..] {
@@ -1154,7 +1157,12 @@ impl Session {
         ]);
         Ok(Reply {
             ok: true,
-            text: format!("{} lines, {} columns, {}", t.rows.len(), t.headings.len(), spec.level.word()),
+            text: format!(
+                "{} lines, {} columns, {}",
+                t.rows.len(),
+                t.headings.len(),
+                spec.level.word()
+            ),
             json,
             png: Some(bytes),
         })

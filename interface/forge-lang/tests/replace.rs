@@ -21,7 +21,10 @@ fn run_in(d: &Path, src: &str) -> Run {
 }
 
 fn errors(r: &Run) -> Vec<String> {
-    r.errors.iter().map(|e| format!("{} {}", e.kind(), e.text())).collect()
+    r.errors
+        .iter()
+        .map(|e| format!("{} {}", e.kind(), e.text()))
+        .collect()
 }
 
 const PLATE: &str = "sketch s(on: xy) {
@@ -61,7 +64,12 @@ j = fastened(peg.pin.start.center, base.plate.end.center, flip: true)
 
 fn project(tag: &str) -> PathBuf {
     let d = dir(tag);
-    for (f, t) in [("plate.fg", PLATE), ("pin.fg", PIN), ("stem.fg", STEM), ("two.fg", TWO)] {
+    for (f, t) in [
+        ("plate.fg", PLATE),
+        ("pin.fg", PIN),
+        ("stem.fg", STEM),
+        ("two.fg", TWO),
+    ] {
         std::fs::write(d.join(f), t).unwrap();
     }
     d
@@ -82,12 +90,21 @@ fn a_feature_of_the_same_kind_takes_the_reference_and_the_op_applies_and_undoes(
     assert!(run_in(&d, TOP).ok());
     let plan = replace::plan(TOP, Some(&d), "peg", "stem.fg").unwrap();
     assert_eq!(plan.from, "pin.fg");
-    assert_eq!(plan.remapped, [("pin.start.center".to_string(), "stem.start.center".to_string())]);
+    assert_eq!(
+        plan.remapped,
+        [("pin.start.center".to_string(), "stem.start.center".to_string())]
+    );
     assert!(plan.unmapped.is_empty(), "{:?}", plan.unmapped);
     let op = plan.op(&[]);
     let after = forge_lang::edit::apply(TOP, &op).unwrap();
-    assert!(after.contains("peg = part(\"stem.fg\", at: pose(at: (0, 0, 40)))"), "{after}");
-    assert!(after.contains("fastened(peg.stem.start.center, base.plate.end.center"), "{after}");
+    assert!(
+        after.contains("peg = part(\"stem.fg\", at: pose(at: (0, 0, 40)))"),
+        "{after}"
+    );
+    assert!(
+        after.contains("fastened(peg.stem.start.center, base.plate.end.center"),
+        "{after}"
+    );
     let r = run_in(&d, &after);
     assert!(r.ok(), "{:?}", errors(&r));
     // its JSON round-trips, and the reverse op writes the document back

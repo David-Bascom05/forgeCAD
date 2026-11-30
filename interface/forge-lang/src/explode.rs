@@ -650,6 +650,9 @@ mod tests {
         assert_eq!(all[2], [10.0, 0.0, 0.0]);
         assert_eq!(all[3], [10.0, 0.0, 40.0]);
         assert_eq!(all[4], [0.0; 3]);
-        assert_eq!(manual_trail(&v, "lid"), [[0.0; 3], [0.0, 0.0, 40.0], [10.0, 0.0, 40.0]]);
+        assert_eq!(
+            manual_trail(&v, "lid"),
+            [[0.0; 3], [0.0, 0.0, 40.0], [10.0, 0.0, 40.0]]
+        );
     }
 }

@@ -37,5 +37,8 @@ fn an_assemblys_bom_is_written_as_csv_and_xlsx() {
     let x = std::fs::read(d.join("b.xlsx")).unwrap();
     assert_eq!(&x[..2], b"PK");
     let (ok, text) = forgecad(&d, &["export", "pin.fg", "bom"]);
-    assert!(!ok && text.contains("a bill of materials is an assembly's"), "{text}");
+    assert!(
+        !ok && text.contains("a bill of materials is an assembly's"),
+        "{text}"
+    );
 }

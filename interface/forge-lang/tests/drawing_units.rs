@@ -27,7 +27,9 @@ fn dir(name: &str) -> PathBuf {
 
 /// The rim's and the two side edges' references in the top view.
 fn edges(d: &Drawing) -> (String, String, String) {
-    let Json::Arr(rs) = regen::refs(d, "top").unwrap() else { panic!() };
+    let Json::Arr(rs) = regen::refs(d, "top").unwrap() else {
+        panic!()
+    };
     let get = |r: &Json, k: &str, i: usize| match r.get(k).unwrap() {
         Json::Arr(a) => a[i].num().unwrap(),
         _ => panic!(),
@@ -62,7 +64,9 @@ fn drawing(tag: &str, sheet: &str, dims: &str) -> Drawing {
     let (circle, left, right) = edges(&d);
     let src = format!(
         "{base}{}",
-        dims.replace("{c}", &circle).replace("{l}", &left).replace("{r}", &right)
+        dims.replace("{c}", &circle)
+            .replace("{l}", &left)
+            .replace("{r}", &right)
     );
     regen::make(&src, &dir)
 }
@@ -79,7 +83,10 @@ fn an_inch_sheet_writes_asme_inches() {
     assert!(t.iter().any(|x| x.contains("\u{2300}.315")), "{t:?}");
     assert!(!t.iter().any(|x| x.contains("0.315")), "{t:?}");
     // the measured value stays in mm (what a fix or a query compares)
-    assert_eq!(d.items.iter().find(|i| i.id == "width").and_then(|i| i.value), Some(60.0));
+    assert_eq!(
+        d.items.iter().find(|i| i.id == "width").and_then(|i| i.value),
+        Some(60.0)
+    );
     let dxf = d.page_dxf(0).unwrap();
     assert!(dxf.contains("$INSUNITS\n 70\n1\n"), "inch DXF");
     assert!(dxf.contains("$MEASUREMENT\n 70\n0\n"));
@@ -91,7 +98,10 @@ fn a_dimension_says_its_own_units_places_and_dual() {
     let d = drawing("units_own", "", dims);
     assert!(d.ok(), "{:?}", d.errors);
     let t = texts(&d);
-    assert!(t.iter().any(|x| x.contains("2.36") && !x.contains("2.362")), "{t:?}");
+    assert!(
+        t.iter().any(|x| x.contains("2.36") && !x.contains("2.362")),
+        "{t:?}"
+    );
     assert!(t.iter().any(|x| x.contains("\u{2300}8 [.315]")), "{t:?}");
     // a millimetre sheet's DXF is as it was
     let dxf = d.page_dxf(0).unwrap();
@@ -114,7 +124,11 @@ fn a_unit_it_has_no_word_for_is_refused() {
         &dir,
     );
     assert!(!d.ok());
-    assert!(format!("{:?}", d.errors[0].problem).contains("\\\"mm\\\" or \\\"in\\\""), "{:?}", d.errors);
+    assert!(
+        format!("{:?}", d.errors[0].problem).contains("\\\"mm\\\" or \\\"in\\\""),
+        "{:?}",
+        d.errors
+    );
 }
 
 #[test]

@@ -40,7 +40,13 @@ j = fastened(peg.pin.start.center, base.plate.end.center, flip: true)
 fn project(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("fg-replace-{}-{tag}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
-    for (f, t) in [("plate.fg", PLATE), ("pin.fg", PIN), ("stem.fg", STEM), ("two.fg", TWO), ("top.fg", TOP)] {
+    for (f, t) in [
+        ("plate.fg", PLATE),
+        ("pin.fg", PIN),
+        ("stem.fg", STEM),
+        ("two.fg", TWO),
+        ("top.fg", TOP),
+    ] {
         std::fs::write(d.join(f), t).unwrap();
     }
     let f = d.join("top.fg");
@@ -104,16 +110,33 @@ fn shot(h: &mut Headless, name: &str) {
 }
 
 fn ui(h: &Headless) -> &ReplaceUi {
-    h.gui.shell.fg.as_ref().unwrap().asm.as_ref().unwrap().replacing.as_ref().unwrap()
+    h.gui
+        .shell
+        .fg
+        .as_ref()
+        .unwrap()
+        .asm
+        .as_ref()
+        .unwrap()
+        .replacing
+        .as_ref()
+        .unwrap()
 }
 
 #[test]
 fn a_part_of_the_same_kind_is_remapped_and_replaced_in_one_op() {
-    let Some(mut h) = open(&project("remap")) else { return };
+    let Some(mut h) = open(&project("remap")) else {
+        return;
+    };
     // the folder's other parts: not the assembly, not the one it is now
     assert_eq!(ui(&h).files, ["plate.fg", "stem.fg", "two.fg"]);
     click(&mut h, "asm:replace:file:stem.fg");
-    assert!(h.gui.shell.place("asm:replace:remapped:pin.start.center").is_some());
+    assert!(
+        h.gui
+            .shell
+            .place("asm:replace:remapped:pin.start.center")
+            .is_some()
+    );
     shot(&mut h, "asm-replace-remapped");
     click(&mut h, "asm:replace:ok");
     let ops = h.gui.fg.as_ref().unwrap().ops.clone();
@@ -130,12 +153,25 @@ fn a_part_of_the_same_kind_is_remapped_and_replaced_in_one_op() {
     settle(&mut h);
     let src = &h.gui.fg.as_ref().unwrap().src;
     assert!(src.contains("peg = part(\"stem.fg\""), "{src}");
-    assert!(h.gui.shell.fg.as_ref().unwrap().asm.as_ref().unwrap().replacing.is_none());
+    assert!(
+        h.gui
+            .shell
+            .fg
+            .as_ref()
+            .unwrap()
+            .asm
+            .as_ref()
+            .unwrap()
+            .replacing
+            .is_none()
+    );
 }
 
 #[test]
 fn a_reference_with_no_match_is_picked_before_replace() {
-    let Some(mut h) = open(&project("pick")) else { return };
+    let Some(mut h) = open(&project("pick")) else {
+        return;
+    };
     click(&mut h, "asm:replace:file:two.fg");
     assert_eq!(ui(&h).missing(), ["pin.start.center"]);
     assert!(ui(&h).op().is_none());

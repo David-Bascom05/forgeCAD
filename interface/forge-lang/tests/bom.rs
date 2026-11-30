@@ -60,7 +60,10 @@ s2 = subassembly(\"pair.fg\", at: (0, 200, 0), ground: true)
 ";
 
 fn texts(t: &bom::Table) -> Vec<Vec<String>> {
-    t.rows.iter().map(|r| r.iter().map(Cell::text).collect()).collect()
+    t.rows
+        .iter()
+        .map(|r| r.iter().map(Cell::text).collect())
+        .collect()
 }
 
 #[test]
@@ -73,7 +76,15 @@ fn the_default_is_flat_with_every_part_multiplied_out() {
     let t = bom::table(a, &a.more.bom_spec);
     assert_eq!(
         t.headings,
-        ["Item", "Qty", "Part Number", "Description", "Material", "Mass (kg)", "File"]
+        [
+            "Item",
+            "Qty",
+            "Part Number",
+            "Description",
+            "Material",
+            "Mass (kg)",
+            "File"
+        ]
     );
     let rows = texts(&t);
     // pins: one at the top, two in each pair
@@ -94,7 +105,9 @@ fn the_default_is_flat_with_every_part_multiplied_out() {
 #[test]
 fn top_level_counts_a_subassembly_as_one_line() {
     let d = project("top");
-    let src = format!("{TOP}bill = bom(columns: [\"item\", \"qty\", \"file\", \"vendor\", \"custom.Finish\"], level: \"top\")\n");
+    let src = format!(
+        "{TOP}bill = bom(columns: [\"item\", \"qty\", \"file\", \"vendor\", \"custom.Finish\"], level: \"top\")\n"
+    );
     let r = run_in(&d, &src);
     assert!(r.ok(), "{:?}", errors(&r));
     let a = r.asm.as_ref().unwrap();
@@ -135,7 +148,10 @@ fn a_bad_column_level_or_second_bom_is_refused_with_the_words() {
     };
     let (k, t) = first("bill = bom(columns: [\"colour\"])\n");
     assert_eq!(k, "Bom");
-    assert!(t.contains("no column \"colour\"") && t.contains("part_number"), "{t}");
+    assert!(
+        t.contains("no column \"colour\"") && t.contains("part_number"),
+        "{t}"
+    );
     let (k, t) = first("bill = bom(level: \"deep\")\n");
     assert_eq!(k, "Bom");
     assert!(t.contains("\"top\" or \"flat\""), "{t}");

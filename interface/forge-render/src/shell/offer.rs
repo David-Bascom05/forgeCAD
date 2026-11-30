@@ -48,7 +48,14 @@ pub fn print(o: &Offer) -> String {
     }
     let run = if cfg!(windows) {
         std::process::Command::new("powershell")
-            .args(["-NoProfile", "-Command", "Start-Process", "-Verb", "Print", "-FilePath"])
+            .args([
+                "-NoProfile",
+                "-Command",
+                "Start-Process",
+                "-Verb",
+                "Print",
+                "-FilePath",
+            ])
             .arg(&file)
             .spawn()
     } else {
