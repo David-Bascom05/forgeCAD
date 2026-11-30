@@ -28,6 +28,18 @@ fn forgecad(dir: &Path, args: &[&str]) -> (bool, String) {
     )
 }
 
+/// No directory of the exporting machine in a STEP file's text: not the project's, not the
+/// temporary folder's, not any absolute path.
+fn no_paths(step: &str, project: &Path) {
+    let p = project.display().to_string();
+    let tmp = forge_dirs::temp_dir().display().to_string();
+    let quoted: Vec<&str> = step.split('\'').skip(1).step_by(2).collect();
+    for s in quoted {
+        assert!(!s.contains(&p) && !s.contains(&tmp), "a path in the STEP: {s}");
+        assert!(!s.contains('/') && !s.contains('\\'), "a path in the STEP: {s}");
+    }
+}
+
 /// A block `w` by `d` by `h` from the origin, or a round bar.
 fn block(w: f64, d: f64, h: f64) -> String {
     format!(
@@ -141,6 +153,11 @@ fn a_step_assembly_imports_as_the_assembly_it_was() {
     let out = scratch("roundtrip-in");
     std::fs::write(out.join("top.step"), &files[0].text).unwrap();
     let step = &files[0].text;
+    // product names are the documents' names, never this machine's paths (nor any header field)
+    no_paths(step, &d);
+    for n in ["'top'", "'post'", "'plate'", "'washer'"] {
+        assert!(step.contains(n), "{n} named");
+    }
     assert_eq!(
         step.matches("NEXT_ASSEMBLY_USAGE_OCCURRENCE(").count(),
         1 + 4 + 10 + 10 + 4 + 3
@@ -203,6 +220,27 @@ fn a_step_assembly_imports_as_the_assembly_it_was() {
     std::fs::write(cut.join("whole.fg"), "body = import(\"top.step\")\n").unwrap();
     let (ok, said) = forgecad(&cut, &["build", "whole.fg"]);
     assert!(!ok && said.contains("placements could not all be read"), "{said}");
+
+    // a part's STEP, from the command line, names no path either
+    let (ok, said) = forgecad(
+        &d,
+        &["export", d.join("plate.fg").to_str().unwrap(), "-o", "plate.step"],
+    );
+    assert!(ok, "{said}");
+    no_paths(&std::fs::read_to_string(d.join("plate.step")).unwrap(), &d);
+    let opt = forge_step::Options {
+        name: d.join("plate.fg").display().to_string(),
+        ..forge_step::Options::default()
+    };
+    let body = forge_lang::run(
+        &block(10.0, 10.0, 10.0),
+        forge_lang::Options::default(),
+        Default::default(),
+    )
+    .0
+    .body
+    .unwrap();
+    no_paths(&forge_step::export(&body, &opt).unwrap().text, &d);
 
     for x in [d, out, cut] {
         let _ = std::fs::remove_dir_all(x);
