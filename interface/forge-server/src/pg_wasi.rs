@@ -18,3 +18,7 @@ pub fn connect(_url: &str) -> Result<Arc<Pg>, String> {
 pub fn accounts(_url: &str) -> Result<crate::accounts::Accounts, String> {
     Err(UNAVAILABLE.into())
 }
+
+pub fn share_db(pg: Arc<Pg>) -> Box<dyn crate::sharing::ShareDb> {
+    match pg._never {}
+}

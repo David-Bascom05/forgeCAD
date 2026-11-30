@@ -111,6 +111,11 @@ pub fn connect(url: &str) -> Result<Arc<Pg>, String> {
     }))
 }
 
+/// Sharing kept in Postgres, beside the accounts.
+pub fn share_db(pg: Arc<Pg>) -> Box<dyn crate::sharing::ShareDb> {
+    Box::new(PgShareDb(pg))
+}
+
 /// Accounts kept in Postgres.
 pub fn accounts(url: &str) -> Result<crate::accounts::Accounts, String> {
     Ok(crate::accounts::Accounts::new(Box::new(PgDb(connect(url)?))))

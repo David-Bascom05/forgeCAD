@@ -258,7 +258,7 @@ fn main() -> ExitCode {
     // with accounts, sharing: who may see and edit what (in the same store as the accounts)
     if c.accounts.is_some() {
         let db: Box<dyn forge_server::sharing::ShareDb> = match &c.pg {
-            Some(pg) => Box::new(forge_server::pg::PgShareDb(pg.clone())),
+            Some(pg) => forge_server::pg::share_db(pg.clone()),
             None => Box::new(forge_server::sharing::FileShareDb::new(
                 c.root.join(".forgecad/server"),
             )),
