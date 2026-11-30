@@ -770,7 +770,7 @@ fn an_unreadable_message_says_stop_and_commits_nothing() {
         Down::Refused {
             id: 1,
             refusal: forge_sync::Refusal::Invalid { why },
-        } => assert!(why.contains("at most 256"), "{why}"),
+        } => assert!(why.contains("holds at most 256"), "{why}"),
         d => panic!("{d:?}"),
     }
     let (_r, _w, now) = joined(&addr, BO, "c3");

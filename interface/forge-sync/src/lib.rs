@@ -328,7 +328,8 @@ pub fn check_edit(edit: &Edit) -> Result<(), Refusal> {
     if bytes > MAX_UP {
         return Err(Refusal::Invalid {
             why: format!(
-                "an edit of {} KiB (at most {} KiB in one edit)",
+                "this edit is {} KiB, and one shared edit holds at most {} KiB. Make it in \
+                 smaller steps.",
                 bytes >> 10,
                 MAX_UP >> 10
             ),

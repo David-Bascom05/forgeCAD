@@ -235,7 +235,9 @@ fn undo_stops_at_a_group_with_no_inverse() {
     h.pump(0);
     for _ in 0..2 {
         match h.clients[0].undo() {
-            Some(Err(Refusal::Invalid { why })) => assert!(why.contains("can't be undone"), "{why}"),
+            Some(Err(Refusal::Invalid { why })) => {
+                assert!(why.starts_with("Can't undo your last edit"), "{why}")
+            }
             r => panic!("{r:?}"),
         }
         h.pump(0);

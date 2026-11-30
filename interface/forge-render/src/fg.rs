@@ -2456,7 +2456,7 @@ impl Session {
         match forge_sync::check_edit(edit) {
             Ok(()) => false,
             Err(r) => {
-                self.sync_note = Some(format!("Not made: this edit is too big to share: {}", r.text()));
+                self.sync_note = Some(format!("Not made: {}", r.text()));
                 true
             }
         }
@@ -2562,7 +2562,12 @@ impl Session {
                     true
                 }
                 Some(Err(why)) => {
-                    self.sync_note = Some(format!("Undo: {why}"));
+                    // (a barrier's reason says "Can't undo" itself)
+                    self.sync_note = Some(if why.starts_with("Can't undo") {
+                        why
+                    } else {
+                        format!("Undo: {why}")
+                    });
                     false
                 }
             };

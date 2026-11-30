@@ -292,8 +292,8 @@ impl Client {
         let (seq, inv) = self.undo.last()?.clone();
         let Some(inv) = inv else {
             return Some(Err(Refusal::Invalid {
-                why: "your last edit can't be undone in a served project (it has no exact inverse); \
-                      undo stops there"
+                why: "Can't undo your last edit: in a shared project it has no exact inverse, so \
+                      undo stops here."
                     .into(),
             }));
         };

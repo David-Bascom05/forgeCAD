@@ -97,7 +97,8 @@ impl Edit {
         if self.ops().len() > crate::MAX_GROUP {
             return Err(Refusal::Invalid {
                 why: format!(
-                    "an edit of {} operations (at most {} in one edit)",
+                    "this edit has {} operations, and one shared edit holds at most {}. Make it in \
+                     smaller steps.",
                     self.ops().len(),
                     crate::MAX_GROUP
                 ),
