@@ -827,52 +827,6 @@ fn turns_to(
     Ok((angle / dmath::TAU, (at, z)))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::suite;
-    use forge_bool::{Index, Member, Where};
-    use forge_math::rng::Rng;
-
-    /// The analytic coil and sweep agree with their B-reps wherever they answer, and answer
-    /// most points.
-    #[test]
-    fn coil_and_sweep_shapes_agree_with_their_tools() {
-        let mut r = Rng::new(91);
-        for name in ["sweep", "coil"] {
-            let part = suite::part(name).expect("a suite part");
-            let (mut answered, mut near) = (0, 0);
-            for i in 0..part.features.len() {
-                if op(&part.features[i]).is_none() {
-                    continue;
-                }
-                let (body, _, sh) =
-                    tool_of(crate::History::new(&part.features, None), i, true).expect("builds");
-                let index = Index::new(&body);
-                let b = index.bbox.grow(1.0);
-                for _ in 0..3000 {
-                    let p = Point3::new(
-                        r.range(b.x.lo, b.x.hi),
-                        r.range(b.y.lo, b.y.hi),
-                        r.range(b.z.lo, b.z.hi),
-                    );
-                    let want = match sh.member(p, 1e-4) {
-                        Member::Near => {
-                            near += 1;
-                            continue;
-                        }
-                        Member::In => Where::Inside,
-                        Member::Out => Where::Outside,
-                    };
-                    answered += 1;
-                    assert_eq!(index.classify(p), want, "{name} feature {i} at {p:?}");
-                }
-            }
-            assert!(answered > 20 * near, "{name}: {answered} answered, {near} near");
-        }
-    }
-}
-
 /// A sweep along a tangent-continuous path: its body (if `build`) and its analytic solid.
 fn smooth(
     i: usize,
@@ -1007,7 +961,7 @@ fn cornered(
             let last = pieces.len() - 1;
             let t = pieces[last].direction(1.0);
             match pieces[last] {
-                PathSeg::Line { ref mut b, .. } => *b = *b + t * l,
+                PathSeg::Line { ref mut b, .. } => *b += t * l,
                 _ => {
                     let p = pieces[last].end();
                     pieces.push(PathSeg::Line { a: p, b: p + t * l });
@@ -1059,7 +1013,8 @@ fn cornered(
     match ball {
         None => {
             // mitred runs meet only in their shared faces: else the path ran into itself
-            if !((volume(&out) - total).abs() <= 1e-6 * total) {
+            let gap = (volume(&out) - total).abs();
+            if gap.is_nan() || gap > 1e-6 * total {
                 return Err(err(forge_ops::SweepError::SelfIntersecting));
             }
         }
@@ -1077,4 +1032,50 @@ fn cornered(
         }
     }
     Ok((out, shape))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::suite;
+    use forge_bool::{Index, Member, Where};
+    use forge_math::rng::Rng;
+
+    /// The analytic coil and sweep agree with their B-reps wherever they answer, and answer
+    /// most points.
+    #[test]
+    fn coil_and_sweep_shapes_agree_with_their_tools() {
+        let mut r = Rng::new(91);
+        for name in ["sweep", "coil"] {
+            let part = suite::part(name).expect("a suite part");
+            let (mut answered, mut near) = (0, 0);
+            for i in 0..part.features.len() {
+                if op(&part.features[i]).is_none() {
+                    continue;
+                }
+                let (body, _, sh) =
+                    tool_of(crate::History::new(&part.features, None), i, true).expect("builds");
+                let index = Index::new(&body);
+                let b = index.bbox.grow(1.0);
+                for _ in 0..3000 {
+                    let p = Point3::new(
+                        r.range(b.x.lo, b.x.hi),
+                        r.range(b.y.lo, b.y.hi),
+                        r.range(b.z.lo, b.z.hi),
+                    );
+                    let want = match sh.member(p, 1e-4) {
+                        Member::Near => {
+                            near += 1;
+                            continue;
+                        }
+                        Member::In => Where::Inside,
+                        Member::Out => Where::Outside,
+                    };
+                    answered += 1;
+                    assert_eq!(index.classify(p), want, "{name} feature {i} at {p:?}");
+                }
+            }
+            assert!(answered > 20 * near, "{name}: {answered} answered, {near} near");
+        }
+    }
 }
