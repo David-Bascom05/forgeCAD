@@ -18,6 +18,13 @@ on:
       - "interface/forge-lang/tests/round_node.rs"
       - ".github/workflows/node-mutation.yml"
   workflow_dispatch:
+
+# A new push to a pull request cancels that pull request's runs still queued or running for its
+# older commits; pushes to main are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   mutation:
     runs-on: ubuntu-latest
