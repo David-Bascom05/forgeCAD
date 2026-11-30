@@ -34,7 +34,6 @@ pub const NAMES: &[&str] = &[
     "movebody",
     "scale",
     "configs",
-    "in_context",
     "slide",
     "spin",
     "place",
@@ -44,6 +43,7 @@ pub const NAMES: &[&str] = &[
     "entity",
     "vary",
     "verts",
+    "in_context",
 ];
 
 /// A wired value.
