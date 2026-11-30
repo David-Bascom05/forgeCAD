@@ -95,7 +95,8 @@ impl ReleaseKey {
     }
 }
 
-#[cfg(test)]
+// files and processes (ssh-keygen): not in WASI
+#[cfg(all(test, not(target_os = "wasi")))]
 mod tests {
     use super::*;
 
