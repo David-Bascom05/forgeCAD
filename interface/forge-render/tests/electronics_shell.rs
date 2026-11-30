@@ -13,8 +13,10 @@ fn examples() -> PathBuf {
 fn shot(h: &mut Headless, name: &str) {
     if let Some(out) = std::env::var_os("FORGE_UI_SHOTS") {
         std::fs::create_dir_all(&out).unwrap();
-        // a menu or popup fades in: shoot once it is whole
-        h.settle();
+        // a menu or popup fades in: shoot once it is whole (the picture only; no test waits on this)
+        for _ in 0..8 {
+            h.step();
+        }
         std::fs::write(
             Path::new(&out).join(format!("native-{name}.png")),
             h.png().unwrap(),
