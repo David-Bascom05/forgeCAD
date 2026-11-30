@@ -574,7 +574,13 @@ pub(super) fn browser(s: &mut Shell, ui: &mut Ui, r: Rect) -> bool {
         let word = light_word(st.light, &st.hdri);
         let id = doc_id.clone().unwrap_or_else(|| {
             (1..)
-                .map(|k| if k == 1 { "scene".to_string() } else { format!("scene{k}") })
+                .map(|k| {
+                    if k == 1 {
+                        "scene".to_string()
+                    } else {
+                        format!("scene{k}")
+                    }
+                })
                 .find(|n| !f.feats.iter().any(|r| r.id == *n))
                 .expect("a free name")
         });

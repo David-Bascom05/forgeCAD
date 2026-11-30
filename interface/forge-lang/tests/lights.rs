@@ -74,8 +74,8 @@ fn each_refusal_is_on_the_statement() {
         ("s = lights(key: 3)\n", "WrongType"),
         ("s = lights(strength: 20)\n", "BadValue"),
         ("s = lights(exposure: 9)\n", "BadValue"),
-        ("s = lights(turn: 5)\n", "WrongDim"),
         ("s = lights(studio: 3)\n", "WrongType"),
+        ("s = lights(turn: 5mm)\n", "WrongDim"),
     ];
     for (src, want) in cases {
         let r = run(src);
@@ -103,11 +103,17 @@ fn lights_change_nothing_of_the_part() {
 
 #[test]
 fn the_build_lists_them_and_their_params() {
-    let src = format!("{PLATE}param scene.k = 0.6\nscene = lights(key: {{strength: k}})\n");
+    let src = format!("{PLATE}param scene.k = ratio(0.6)\nscene = lights(key: {{strength: k}})\n");
     let r = forge_lang::run(&src, Default::default(), Default::default()).0;
     assert!(r.ok(), "{:?}", r.errors);
     let j = forge_lang::report::json(&r, &src).to_string();
-    assert!(j.contains("\"lights\":{\"id\":\"scene\",\"style\":\"studio\""), "{j}");
+    assert!(
+        j.contains("\"lights\":{\"id\":\"scene\",\"style\":\"studio\""),
+        "{j}"
+    );
     let uses = forge_lang::report::uses(&r);
-    assert!(uses.values().any(|v| v.contains(&"scene".to_string())), "{uses:?}");
+    assert!(
+        uses.values().any(|v| v.contains(&"scene".to_string())),
+        "{uses:?}"
+    );
 }

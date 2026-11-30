@@ -56,12 +56,17 @@ pub struct LightSet {
 
 impl LightSet {
     fn json(&self) -> Json {
-        let v3 = |v: Option<[f64; 3]>| v.map_or(Json::Null, |p| Json::Arr(p.iter().map(|x| Json::from(*x)).collect()));
+        let v3 = |v: Option<[f64; 3]>| {
+            v.map_or(Json::Null, |p| {
+                Json::Arr(p.iter().map(|x| Json::from(*x)).collect())
+            })
+        };
         Json::obj(vec![
             ("dir", v3(self.dir)),
             (
                 "frame",
-                self.eye.map_or(Json::Null, |e| if e { "eye" } else { "world" }.into()),
+                self.eye
+                    .map_or(Json::Null, |e| if e { "eye" } else { "world" }.into()),
             ),
             ("colour", v3(self.colour)),
             ("strength", self.strength.map_or(Json::Null, Json::from)),
@@ -95,7 +100,10 @@ impl DocLights {
             ("key", self.key.json()),
             ("fill", self.fill.json()),
             ("studio", self.studio.as_deref().map_or(Json::Null, Json::from)),
-            ("turn_deg", self.turn.map_or(Json::Null, |r| Json::from(r.to_degrees()))),
+            (
+                "turn_deg",
+                self.turn.map_or(Json::Null, |r| Json::from(r.to_degrees())),
+            ),
             ("strength", opt(self.strength)),
             ("exposure", opt(self.exposure)),
         ])
@@ -108,7 +116,11 @@ pub fn colour_of(s: &str) -> Option<[f64; 3]> {
     if h.len() != 6 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    let c = |k: usize| u8::from_str_radix(&h[k..k + 2], 16).ok().map(|v| v as f64 / 255.0);
+    let c = |k: usize| {
+        u8::from_str_radix(&h[k..k + 2], 16)
+            .ok()
+            .map(|v| v as f64 / 255.0)
+    };
     Some([c(0)?, c(2)?, c(4)?])
 }
 
@@ -269,7 +281,13 @@ pub fn lights(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
     let exposure = match a.opt("exposure") {
         None => None,
         Some(v) => {
-            let e = num_of(v, &[Dim::Count, Dim::Ratio], a.span("exposure"), "the studio's exposure")?.v;
+            let e = num_of(
+                v,
+                &[Dim::Count, Dim::Ratio],
+                a.span("exposure"),
+                "the studio's exposure",
+            )?
+            .v;
             if !(-4.0..=4.0).contains(&e) {
                 return Err(Error::BadValue {
                     span: a.span("exposure"),
@@ -341,7 +359,10 @@ mod tests {
 
     #[test]
     fn the_app_writes_its_statement() {
-        assert_eq!(statement("scene", "studio", None), "scene = lights(style: \"studio\")");
+        assert_eq!(
+            statement("scene", "studio", None),
+            "scene = lights(style: \"studio\")"
+        );
         assert_eq!(
             statement("scene", "warm_light", Some(("softbox", 30.0, 1.5, -0.25))),
             "scene = lights(style: \"warm_light\", studio: \"softbox\", turn: 30deg, strength: 1.5, exposure: -0.25)"

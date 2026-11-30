@@ -110,27 +110,44 @@ Every item below was checked against the code at that sha. Line references are t
     view is given back; an unknown path is refused; the preview's camera; the browser row; Add
     Key Here; New Path; the UX shots
 
-### 2. Lights (`-lights`) — size M
+### 2. Lights (`-lights`, now part of the rendering PR) — size M. Built.
 
-- **In the document:**
+- **In the document** (help forge, "Lights"):
 
   ```
-  lights("studio")
-  key = light(kind: "directional", dir: (-1, -1, -2), colour: "#fff4e8", strength: 3)
+  scene = lights(style: "warm_light", key: {dir: (1, -1, 2), frame: "world", strength: 0.7},
+                 studio: "softbox", turn: 30deg, strength: 1.5, exposure: 0.5)
   ```
 
-  `lights(..)` is one statement per part that names a set. It is like `properties(..)`.
-- **The sets** are `default` (today's look, bit for bit), `studio` (key, fill and rim, plus a
-  softbox), `outdoor` and `product`.
-- **`light(..)`** adds directional, point or spot lights, eight at most. A light can be tied to
-  the eye or to the world.
-- **The raster renderer** gets a small light array in its own uniform block, read in `shade()`.
-  When the document says nothing, the uniform is today's bytes and the default path runs.
-- **The tracer** gets lights as area or delta samples next to the environment. The Studio's own
-  HDRI choice still overrides the background.
-- **The app** has a Lights panel in Render Studio and in View › Lighting that writes the
-  statements.
-- **Tests:** the default set matches today's pixels, each set renders, native = wasm.
+  It is one named statement per document. `style:` is one of the viewport's eight lighting
+  styles; `studio` is the default and the studio set. `key:`/`fill:` change that style's lights
+  (dir, frame, colour, strength). `studio:`/`turn:`/`strength:`/`exposure:` are Render Studio's
+  lighting: the softbox, an HDRI by key or name, or a `.hdr` file. With none, the app's settings
+  light the part, as before.
+- **Not an N-light shader.** The viewport's lighting model (key, fill, room, highlights, and the
+  environment's sun) already covers a studio set, so the document's lights resolve to that same
+  `Lighting` value (`look::doc_lighting`). The shader, the uniform layout and the bind groups are
+  unchanged. That means:
+  - no frame-time change for any part
+  - no conflict with the decal and edge-render work
+  - goldens unchanged
+  An arbitrary light list would need a uniform array and a tracer light-sampling path. It is
+  "not now" until someone asks for more than key and fill.
+- **The app:**
+  - The view takes the document's lights each frame (`theme_view`).
+  - Render Studio takes `studio:` and its values once per change.
+  - Its Lighting fold shows which lights are in force, has a Viewport style row, and offers Save
+    Lights to Document / Update Document Lights (`AddFeature` / `ReplaceFeature`).
+  - The browser lists the statement (the sun icon). A double click enters Render Studio.
+- **Tests:**
+  - forge-lang `tests/lights.rs`: reading, defaults, every refusal on its statement, bits
+    unchanged, JSON, params' uses, no lint
+  - forge-render `tests/doc_lights.rs`: the style list equals the CSV's, overrides, the Studio's
+    words both ways, the view's look with and without, a different picture, the browser row, the
+    Studio taking the document's lighting
+- **Not in this area:** Render Studio's path-traced turntable following a camera path. Capture's
+  recording, which is the view's own renderer, follows paths. The Studio's turntable still
+  writes PNG frames turning about z.
 
 ### 3. Per-face looks (`-looks`) — size L, after the decal PR
 

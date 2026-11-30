@@ -66,7 +66,7 @@ fn settled(g: &Gui) -> bool {
 }
 
 fn open(src: &str, name: &str) -> Option<Headless> {
-    let mut h = match Headless::new((1000.0, 700.0), 1.0) {
+    let mut h = match Headless::new((1400.0, 860.0), 1.0) {
         Ok(h) => h,
         Err(e) => {
             eprintln!("skipped: {e}");
@@ -95,7 +95,9 @@ fn the_view_takes_the_documents_lights() {
     // none: the app's own, exactly as before
     assert_eq!(seen(&plain).lighting, app.lighting);
     let lit_src = format!("{PART}scene = lights(style: \"dark_sky\")\n");
-    let Some(mut lit) = open(&lit_src, "lit") else { return };
+    let Some(mut lit) = open(&lit_src, "lit") else {
+        return;
+    };
     assert_eq!(seen(&lit).lighting, *look::lighting("dark_sky"));
     let (a, b) = (plain.png().unwrap(), lit.png().unwrap());
     assert_ne!(a, b, "lit otherwise");
@@ -106,7 +108,10 @@ fn the_view_takes_the_documents_lights() {
     }
     // the browser lists them; a double click opens Render Studio, where they are set
     let rows = &lit.gui.shell.fg.as_ref().unwrap().feats;
-    assert!(rows.iter().any(|r| r.id == "scene" && r.kind == "lights"), "a browser row");
+    assert!(
+        rows.iter().any(|r| r.id == "scene" && r.kind == "lights"),
+        "a browser row"
+    );
     lit.gui.fg_edit_feature("scene");
     for _ in 0..8 {
         lit.step();
@@ -119,6 +124,8 @@ fn the_view_takes_the_documents_lights() {
     );
     assert_eq!(lit.gui.shell.studio.doc_style, "dark_sky");
     if let Ok(out) = std::env::var("FORGE_UI_SHOTS") {
+        lit.step();
+        assert!(lit.click("studio:fold:light"), "the Lighting fold");
         for _ in 0..20 {
             lit.step();
             std::thread::sleep(std::time::Duration::from_millis(20));
@@ -132,10 +139,9 @@ fn the_studio_takes_the_documents_studio_lighting() {
     let src = format!("{PART}scene = lights(studio: \"softbox\", turn: 45deg, strength: 2, exposure: -1)\n");
     let Some(mut h) = open(&src, "studio") else { return };
     h.gui.shell.studio.light = 1;
-    h.gui
-        .shell
-        .out
-        .push(forge_render::shell::Action::EnterEnv(forge_render::shell::env::EnvId::RenderStudio));
+    h.gui.shell.out.push(forge_render::shell::Action::EnterEnv(
+        forge_render::shell::env::EnvId::RenderStudio,
+    ));
     for _ in 0..8 {
         h.step();
     }
