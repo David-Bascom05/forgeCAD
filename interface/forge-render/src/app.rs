@@ -367,7 +367,9 @@ impl App {
                     l.gui.shell.status = format!("Export {name}: choose where");
                     std::thread::spawn(move || {
                         let kind = if ext == "pdf" { "PDF" } else { "Zip archive" };
-                        let mut d = rfd::FileDialog::new().add_filter(kind, &[&ext]).set_file_name(&name);
+                        let mut d = rfd::FileDialog::new()
+                            .add_filter(kind, &[&ext])
+                            .set_file_name(&name);
                         if let Some(dir) = dir.as_deref().and_then(|p| std::path::Path::new(p).parent()) {
                             d = d.set_directory(dir);
                         }

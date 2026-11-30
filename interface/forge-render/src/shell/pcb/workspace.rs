@@ -401,7 +401,12 @@ impl Editor {
                 );
                 if let Some(p) = board.layout.placements.get(&self.selected) {
                     sheet.section(ui, &p.reference);
-                    sheet.text(ui, "footprint", &p.footprint, None);
+                    // the footprint's name, its library's alias after it (not glued as a key)
+                    let shown = match p.footprint.rsplit_once('.') {
+                        Some((lib, name)) => format!("{name} · library {lib}"),
+                        None => p.footprint.clone(),
+                    };
+                    sheet.text(ui, "footprint", &shown, None);
                     sheet.text(ui, "side", p.pose.side.name(), None);
                     sheet.text(
                         ui,
@@ -410,13 +415,19 @@ impl Editor {
                         None,
                     );
                     sheet.text(ui, "rotation", &format!("{}°", p.pose.angle), None);
-                    for (id, pad) in board
+                    // each pad's net, by the pad's number ("Pad 1", not its key "part1.1")
+                    for pad in board
                         .layout
                         .pads
-                        .iter()
-                        .filter(|(_, p)| p.placement == self.selected)
+                        .values()
+                        .filter(|p| p.placement == self.selected)
                     {
-                        sheet.text(ui, id, &board.nets[&pad.net].name, None);
+                        sheet.text(
+                            ui,
+                            &format!("pad_{}", pad.number),
+                            &board.nets[&pad.net].name,
+                            None,
+                        );
                     }
                 } else if !self.selected.is_empty() {
                     sheet.section(ui, &self.selected);
@@ -508,7 +519,8 @@ impl Shell {
         self.places.push(("pcb:view".into(), view));
         for (name, dx) in [("pcb:view:left", -60.), ("pcb:view:right", 60.)] {
             let at = view.center() + vec2(dx, 40.);
-            self.places.push((name.into(), Rect::from_center_size(at, vec2(4., 4.))));
+            self.places
+                .push((name.into(), Rect::from_center_size(at, vec2(4., 4.))));
         }
         e.canvas(ui, view, &t, &mut self.places);
         let mut strip = pane(
@@ -563,17 +575,19 @@ impl Shell {
                     }
                 }
             });
-            ScrollArea::vertical().id_salt("pcb-properties").show(&mut u, |ui| {
-                // a narrow window has no browser column: its layers and footprints are here
-                if narrow {
-                    let open = egui::CollapsingHeader::new("Layers and footprints")
-                        .id_salt("pcb-narrow-browser")
-                        .show(ui, |ui| e.browser_ui(ui, &t, &mut self.places));
-                    self.places
-                        .push(("pcb:narrow-browser".into(), open.header_response.rect));
-                }
-                e.inspector(ui, &t, &mut self.places)
-            });
+            ScrollArea::vertical()
+                .id_salt("pcb-properties")
+                .show(&mut u, |ui| {
+                    // a narrow window has no browser column: its layers and footprints are here
+                    if narrow {
+                        let open = egui::CollapsingHeader::new("Layers and footprints")
+                            .id_salt("pcb-narrow-browser")
+                            .show(ui, |ui| e.browser_ui(ui, &t, &mut self.places));
+                        self.places
+                            .push(("pcb:narrow-browser".into(), open.header_response.rect));
+                    }
+                    e.inspector(ui, &t, &mut self.places)
+                });
         }
         // too narrow for the column: the board fills the window, the column a chip away
         if narrow && right == 0. {
@@ -591,11 +605,12 @@ impl Shell {
         } else if e.mode == Command::Route {
             format!("Route track · {} points · Enter to finish", e.draft.len())
         } else {
+            let n = |k: usize, w: &str| shell::fg::plural(k, w);
             format!(
-                "{} nets   ·   {} footprints   ·   {} DRC findings",
-                e.rev.board.nets.len(),
-                e.rev.board.layout.placements.len(),
-                e.rev.checks.len()
+                "{} · {} · {}",
+                n(e.rev.board.nets.len(), "net"),
+                n(e.rev.board.layout.placements.len(), "footprint"),
+                n(e.rev.checks.len(), "design-rule finding")
             )
         };
         self.state_status(&ctx, status);

@@ -472,7 +472,12 @@ impl Editor {
 
     /// The design-rule findings for the status bar's Issues chip: errors, then the rest.
     pub fn issue_counts(&self) -> (usize, usize) {
-        let errors = self.rev.checks.iter().filter(|c| c.2.starts_with("error")).count();
+        let errors = self
+            .rev
+            .checks
+            .iter()
+            .filter(|c| c.2.starts_with("error"))
+            .count();
         (errors, self.rev.checks.len() - errors)
     }
     /// The board's text as it stands, edits and all.
@@ -481,7 +486,10 @@ impl Editor {
     }
     /// The placed footprints and the tracks, counted.
     pub fn counts(&self) -> (usize, usize) {
-        (self.rev.board.layout.placements.len(), self.rev.board.tracks.len())
+        (
+            self.rev.board.layout.placements.len(),
+            self.rev.board.tracks.len(),
+        )
     }
     /// The properties column shows the design-rule findings.
     pub fn checks_shown(&self) -> bool {
@@ -515,7 +523,11 @@ impl Editor {
             n(self.rev.board.layers.iter().map(|l| l.thickness_nm).sum())
         );
         for (i, p) in pts.iter().enumerate() {
-            out.push_str(&format!("shared x{i} = {}mm\nshared y{i} = {}mm\n", n(p[0]), n(p[1])));
+            out.push_str(&format!(
+                "shared x{i} = {}mm\nshared y{i} = {}mm\n",
+                n(p[0]),
+                n(p[1])
+            ));
         }
         out.push_str("\nsketch outline(on: xy) {\n");
         for i in 0..pts.len() {

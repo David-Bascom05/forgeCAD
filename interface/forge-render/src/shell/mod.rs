@@ -1718,8 +1718,19 @@ impl Shell {
             } else {
                 Color32::WHITE
             };
-            icons::draw(&p, pos2(r.left() + 3.0, r.center().y - 7.0), 14.0, "warning", 1.5, ink);
-            p.galley(pos2(r.left() + 20.0, r.center().y - g.size().y * 0.5), g, Color32::WHITE);
+            icons::draw(
+                &p,
+                pos2(r.left() + 3.0, r.center().y - 7.0),
+                14.0,
+                "warning",
+                1.5,
+                ink,
+            );
+            p.galley(
+                pos2(r.left() + 20.0, r.center().y - g.size().y * 0.5),
+                g,
+                Color32::WHITE,
+            );
             self.places.push(("eda:issues".into(), r));
             if resp.clicked() {
                 if let Some(e) = &mut self.pcb {
