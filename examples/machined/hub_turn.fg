@@ -2,7 +2,9 @@ machining
 # hub.fg on the generic lathe from a Dia 66 bar, one setup: face, drill through, rough and finish
 # the outside, groove the thread relief, the O-ring groove and the neck, finish the back chamfer
 # left hand, thread M36 x 1.5; bore rough and finish, the inside relief groove, M30 x 1.5 inside;
-# part off. Placed (Z0 at machine Z 100, every station's offsets 0): G5 in full.
+# part off. Placed (Z0 at machine Z 100, every station's offsets 0): G5 in full. Between ops the
+# turret indexes at X70 Z3 (2 mm outside the bar, 2 mm before its front), reached one axis at a
+# time: out along Z, then across; the next tool across, then in along Z.
 shared bar = 66
 
 f     = part("hub.fg")
@@ -34,4 +36,4 @@ bfin  = turn_finish(op1, tool: t6, to: -40, skip: (-25, -22))
 irel  = turn_groove(op1, tool: t7, from: -25, to: -22, r: 15.5, bore: 28.376)
 ithr  = turn_thread(op1, tool: t8, d: 30, pitch: 1.5, from: 2, to: -22, passes: 8)
 cut   = part_off(op1, tool: t10, at: -80)
-prog  = lathe_program(op1, post: "fanuc-lathe", number: 4)
+prog  = lathe_program(op1, post: "fanuc-lathe", number: 4, index: (70, 3))

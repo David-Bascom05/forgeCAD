@@ -40,6 +40,8 @@ mod gui_explode;
 pub mod gui_record;
 #[path = "gui_fgmarks.rs"]
 mod gui_fgmarks;
+#[path = "gui_import.rs"]
+mod gui_import;
 #[path = "gui_inspect.rs"]
 pub mod gui_inspect;
 #[path = "gui_machine.rs"]
@@ -106,6 +108,8 @@ pub struct View {
     clicks: u32,
     /// What of the origin was drawn last: its picture changes with this.
     origin_was: Vec<(crate::origin::Item, bool)>,
+    /// The view before a sketch squared it on, to go back to when the sketch closes.
+    sketch_return: Option<Camera>,
 }
 
 /// A frame's times, in milliseconds.
@@ -241,6 +245,8 @@ pub struct Gui {
     window_out: Option<WindowAsk>,
     /// A message with marks, sent once the frame showing them is drawn.
     markup_job: Option<(String, Vec<String>, Vec<crate::agent::Picture>)>,
+    /// File > Import's job, out (`gui_import.rs`).
+    import_job: Option<Receiver<Result<crate::import::Report, String>>>,
     /// A message with marks taken, waiting on its names; an assembly's occurrences' own names,
     /// by the text they were found for, and the thread finding them.
     markup_wait: Option<Box<gui_markup::Waiting>>,
@@ -258,6 +264,8 @@ pub struct Gui {
     /// The Forge part's last meshes, folded and (a sheet's) flat, and its sheets' DXF.
     fg_folded: Option<crate::mesh::PartMesh>,
     fg_flat: Option<crate::mesh::PartMesh>,
+    /// The Forge part's decals, set on whichever view draws it (`decal.rs`).
+    pub fg_decals: crate::decal::Decals,
     /// The Forge sketch block being edited in the Sketch tab, and the way back into the file.
     fg_sketch: Option<crate::shell::fgsketch::Opened>,
     pub fg_sheets: Vec<crate::fg::SheetInfo>,
@@ -401,6 +409,7 @@ impl Gui {
             mark_held: None,
             window_out: None,
             markup_job: None,
+            import_job: None,
             markup_wait: None,
             markup_occ: None,
             markup_occ_rx: None,
@@ -411,6 +420,7 @@ impl Gui {
             fg_restage: None,
             fg_folded: None,
             fg_flat: None,
+            fg_decals: Default::default(),
             fg_sketch: None,
             fg_sheets: Vec::new(),
             fg_walls: Vec::new(),
@@ -477,6 +487,11 @@ impl Gui {
 
     /// Opens a part in a tab of its own, or brings up the tab it's in.
     pub fn open(&mut self, path: &str) {
+        // a FreeCAD document is imported, not opened: its Import dialog (as File > Import)
+        if crate::import::kind_of(path) == Some(crate::import::Kind::FreeCad) {
+            self.import_file(path);
+            return;
+        }
         self.open_document(path, true);
     }
 
@@ -621,6 +636,7 @@ impl Gui {
             clicked: Vec::new(),
             clicks: 0,
             origin_was: Vec::new(),
+            sketch_return: None,
         });
         self.shell.view_tex = Some(tex);
         self.shell.name = l.name;
@@ -997,7 +1013,6 @@ impl Gui {
             }
             _ => v.nav.key(code, &v.scene),
         };
-        self.shell.view.section = v.nav.section.is_some();
         v.dirty |= changed;
         None
     }
@@ -1446,7 +1461,6 @@ impl Gui {
             }
             Action::Section => {
                 v.nav.key(winit::keyboard::KeyCode::KeyS, &v.scene);
-                self.shell.view.section = v.nav.section.is_some();
             }
             Action::Tool(t) => v.nav.tool = t,
             _ => {}
@@ -1476,9 +1490,13 @@ impl Gui {
         self.take_agent();
         self.take_speech();
         self.take_extras(false);
+        self.import_frame();
         times.events = now_ms() - t0;
         let mut animating = self.camsim_tick();
         if let Some(v) = &mut self.view {
+            if self.shell.sketch.is_none() {
+                sketch_closed(v, self.shell.view.parallel);
+            }
             let was = v.nav.camera;
             if v.nav.tick(now_ms()) {
                 v.dirty = true;
@@ -1503,6 +1521,7 @@ impl Gui {
             self.shell.camera = Some((v.nav.camera, v.size));
         }
         self.sync_tab();
+        self.mode_view_frame();
         let shell = &mut self.shell;
         let mut output = self.ctx.run_ui(raw, |ui| shell.ui(ui));
         if let Some(a) = &mut self.audit_shapes {
@@ -1532,6 +1551,7 @@ impl Gui {
         self.env_frame();
         self.bendsim_frame();
         self.machine_frame();
+        self.mode_view_frame();
         self.fg_hole_guess();
         self.fg_preview();
         if self.explode_tick() {
@@ -1545,6 +1565,7 @@ impl Gui {
 
         self.ask_extras();
         self.fg_dim_sync();
+        self.fg_decal_sync();
         // a sketch for a tool to take, given up (Esc): no tool after the next one
         if self.fg_then.is_some() && !self.shell.sketch_pick && self.shell.sketch.is_none() {
             self.fg_then = None;
@@ -1609,6 +1630,10 @@ impl Gui {
                 v.dirty = true;
             }
             v.nav.scale = self.pixels_per_point;
+            if v.renderer.line_scale != self.pixels_per_point {
+                v.renderer.line_scale = self.pixels_per_point;
+                v.dirty = true;
+            }
         }
         if let Some(mut v) = self.view.take() {
             let was = (v.renderer.back_colour, v.renderer.look.clone());
@@ -1636,9 +1661,7 @@ impl Gui {
             self.view = Some(v);
         }
         let t1 = now_ms();
-        if self.view.as_ref().is_some_and(|v| v.dirty) {
-            self.inspect_section();
-        }
+        self.inspect_section();
         let (extra, extra_behind) = if self.view.as_ref().is_some_and(|v| v.dirty) {
             self.overlay_world()
         } else {
@@ -1805,6 +1828,17 @@ impl Gui {
             }
             let (key, map) = gui_overlay::map_of(&self.fg_walls, self.shell.fg.as_ref());
             v.renderer.set_map(key, map);
+            // the part's decals (the same again costs a compare): none on its flat pattern, an
+            // assembly's view or the bend simulation's bodies
+            let no_decals = crate::decal::Decals::default();
+            let flat = self.shell.fg.as_ref().is_some_and(|p| p.flat);
+            let decals = if flat || self.fg_asm.is_some() || self.bend.showing() {
+                &no_decals
+            } else {
+                &self.fg_decals
+            };
+            let part = v.scene.placements.first().map_or(0, |p| p.part);
+            v.renderer.set_decals(part, decals);
             v.renderer
                 .frame(&v.target.view, &mut v.scene, &v.nav.camera, overlay);
             v.renderer.ao = ao;
@@ -1928,11 +1962,27 @@ fn raw_view(t: &Offscreen) -> wgpu::TextureView {
     })
 }
 
-/// Square on to a plane, as if drawing on a sheet.
+/// Square on to a plane, as if drawing on a sheet, by a parallel lens: what lies on the plane, or
+/// parallel to it, shows its true shape at one scale across the whole frame (a hole is a circle,
+/// its bore unseen, wherever it sits). The view it came from is kept, to go back to when the
+/// sketch closes (`sketch_closed`).
 fn look_at(v: &mut View, plane: forge_math::Frame) {
     let z: forge_math::Vec3 = plane.z().into();
-    let to = crate::nav::sheet_view(v.nav.camera, [z.x as f32, z.y as f32, z.z as f32], &v.nav.orient);
+    let from = v.nav.heading_to();
+    v.sketch_return.get_or_insert(from);
+    let mut to = crate::nav::sheet_view(from, [z.x as f32, z.y as f32, z.z as f32], &v.nav.orient);
+    to.set_parallel(true, v.scene.bounds().1);
     v.nav.go_to(to);
+    v.dirty = true;
+}
+
+/// No sketch open any more: back to the view from before it, by the projection now chosen.
+fn sketch_closed(v: &mut View, parallel: bool) {
+    let Some(mut back) = v.sketch_return.take() else {
+        return;
+    };
+    back.set_parallel(parallel, v.scene.bounds().1);
+    v.nav.go_to(back);
     v.dirty = true;
 }
 
@@ -2027,8 +2077,17 @@ pub struct Headless {
 #[cfg(not(target_arch = "wasm32"))]
 impl Headless {
     pub fn new(size: (f32, f32), scale: f32) -> Result<Headless, String> {
+        // One headless GPU set-up at a time in a process: the instance, adapter and device
+        // together. Tests make one each, at once. On lavapipe (CI's software Vulkan),
+        // forge-render's test binaries died of SIGSEGV within 2 s of start, before any test
+        // reported: fg_gaps (#79's gpu job), asm_tools (#80), fg (#87). Only the instance was
+        // made one at a time then (`render::native_instance`), while adapters and devices were
+        // made at once. It costs a test the few ms of its own set-up.
+        static SETUP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let held = SETUP.lock().unwrap_or_else(|e| e.into_inner());
         let instance = render::native_instance();
         let (device, queue, adapter) = render::block_on(render::open_device(&instance, None))?;
+        drop(held);
         let px = ((size.0 * scale).round() as u32, (size.1 * scale).round() as u32);
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("window"),
@@ -2549,6 +2608,7 @@ impl Gui {
         let mut asm_moved = false;
         let Some(s) = &mut self.fg else { return };
         let mut changed = false;
+        let mut decals_new = false;
         let flat_shown = self.shell.fg.as_ref().is_some_and(|p| p.flat);
         let mut inspect = None;
         let mut posed = None;
@@ -2847,6 +2907,11 @@ impl Gui {
                     v.dirty = true;
                 }
             }
+            if let Some(d) = b.decals {
+                // set on the view, which draws again: the mesh may be the one shown
+                decals_new |= d.key != self.fg_decals.key;
+                self.fg_decals = d;
+            }
             if let Some(m) = b.mesh {
                 self.fg_folded = Some(m);
                 self.fg_flat = b.flat;
@@ -2864,6 +2929,8 @@ impl Gui {
         }
         if changed {
             self.fg_show();
+        } else if decals_new {
+            self.fg_decals_apply();
         }
         self.fg_text();
         // the view takes its size from the layout
@@ -3893,6 +3960,26 @@ impl Gui {
         }
     }
 
+    /// The Forge part's decals on the view that draws it: none on its flat pattern, or on an
+    /// assembly's view (its parts' decals are their own documents').
+    pub(crate) fn fg_decals_apply(&mut self) {
+        let flat = self.shell.fg.as_ref().is_some_and(|p| p.flat);
+        let none = crate::decal::Decals::default();
+        let d = if flat || self.fg_asm.is_some() {
+            &none
+        } else {
+            &self.fg_decals
+        };
+        if let Some(l) = &mut self.fg_view {
+            l.renderer.set_decals(0, d);
+        }
+        if let Some(v) = &mut self.view {
+            let part = v.scene.placements.first().map_or(0, |p| p.part);
+            v.renderer.set_decals(part, d);
+            v.dirty = true;
+        }
+    }
+
     /// The Forge part's folded mesh, or its sheet's flat one when that's asked for.
     fn fg_show(&mut self) {
         let flat = self.shell.fg.as_ref().is_some_and(|p| p.flat);
@@ -3917,6 +4004,7 @@ impl Gui {
             v.scene.set_part_box(part, crate::explode::mesh_box(m));
             v.dirty = true;
         }
+        self.fg_decals_apply();
     }
 
     /// Writes the Forge part's text to its file.

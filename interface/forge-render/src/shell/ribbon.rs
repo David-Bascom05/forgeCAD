@@ -382,7 +382,7 @@ fn groups(s: &Shell) -> Vec<Group> {
                     new("Rib", "rib", "rib"),
                     fg_new("Emboss", "emboss", "emboss"),
                     fg_new("Import", "import", "import"),
-                    off("Decal", "decal"),
+                    fg_new("Decal", "decal", "decal"),
                 ],
             ),
             g(
@@ -609,7 +609,6 @@ fn groups(s: &Shell) -> Vec<Group> {
 /// Why a tool Inventor has is greyed here, said in its tooltip.
 fn why_off(name: &str) -> Option<&'static str> {
     Some(match name {
-        "Decal" => "not yet: the kernel has no image projection onto faces",
         "Smooth (G2)" => {
             "not yet: the sketch solver has no curvature tie at a joint (Tangent holds G1 meanwhile)"
         }
@@ -687,6 +686,19 @@ impl Shell {
                     .map(move |x| (g.name, x.name, x.action.is_some() && !self.needs_document(x)))
             })
             .collect()
+    }
+
+    /// Whether the tool called `name` on ribbon tab `tab` is drawn on (pressed), the tab shown
+    /// or not: what its button says, for tests that hold it to what the view does.
+    pub fn tool_on(&mut self, tab: usize, name: &str) -> Option<bool> {
+        let was = std::mem::replace(&mut self.tab, tab);
+        let on = groups(self)
+            .iter()
+            .flat_map(|g| g.big.iter().chain(&g.small).chain(&g.icons))
+            .find(|x| x.name == name)
+            .map(|x| x.on);
+        self.tab = was;
+        on
     }
 
     pub(super) fn ribbon(&mut self, ui: &mut Ui, w: f32) {

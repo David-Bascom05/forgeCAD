@@ -28,6 +28,7 @@ wcs_first = 54
 wcs_count = 6
 arc = "ijk"
 retract_home = ["G91 G28 Z0.", "G90"]
+program_stop = "M00"     # M00: stop until cycle start (between setups, to refixture)
 coolant_flood = "M08"
 coolant_mist = "M07"
 coolant_off = "M09"

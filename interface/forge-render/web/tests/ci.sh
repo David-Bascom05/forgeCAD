@@ -34,7 +34,9 @@ node web/tests/wall.cjs "$out"
 node web/tests/simplify.cjs "$out"
 node web/tests/deeplink.cjs "$out"
 node web/tests/import.cjs "$out"
+node web/tests/import_fcstd.cjs "$out"
 node web/tests/clipboard.cjs "$out"
+node web/tests/decal.cjs "$out"
 # hosted collaboration: two tabs on one part served by forge-server
 node web/tests/served.cjs "$out"
 if [ -n "$PARITY_EXAMPLES" ]; then
