@@ -212,10 +212,15 @@ fn two_app_sessions_edit_one_served_part() {
     // builds of the server's text report their hashes: let both settle their builds
     // and the server checks one against its own build of that seq
     let t0 = Instant::now();
-    while h.stats.lock().unwrap().hash_checks < 1 {
+    // both sessions' builds report a hash, and one is checked: wait for all of it, not the first
+    while {
+        let st = h.stats.lock().unwrap();
+        st.hash_checks < 1 || st.hashes < 2
+    } {
         assert!(
             t0.elapsed() < Duration::from_secs(30),
-            "no reported hash was checked"
+            "no reported hash was checked: {:?}",
+            h.stats.lock().unwrap()
         );
         a.poll();
         b.poll();
@@ -314,7 +319,11 @@ fn two_app_sessions_edit_one_served_part() {
     let kept = std::fs::read_to_string(&pending).unwrap();
     // kept with the server it is for (forge-remote's wrapper), the client inside
     let j = forge_sync::wire::read(&kept).expect("json");
-    assert!(j.get("server").and_then(|v| v.str()).is_some_and(|s| s.starts_with("ws://")));
+    assert!(
+        j.get("server")
+            .and_then(|v| v.str())
+            .is_some_and(|s| s.starts_with("ws://"))
+    );
     let inner = j.get("client").and_then(|v| v.str()).expect("the client");
     let back = forge_sync::Client::restore("parts/part.fg", TOKEN, inner).expect("a saved client");
     assert_eq!(back.pending().len(), 1, "kept: the op");
