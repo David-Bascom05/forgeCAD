@@ -106,6 +106,8 @@ pub struct View {
     clicks: u32,
     /// What of the origin was drawn last: its picture changes with this.
     origin_was: Vec<(crate::origin::Item, bool)>,
+    /// The view before a sketch squared it on, to go back to when the sketch closes.
+    sketch_return: Option<Camera>,
 }
 
 /// A frame's times, in milliseconds.
@@ -626,6 +628,7 @@ impl Gui {
             clicked: Vec::new(),
             clicks: 0,
             origin_was: Vec::new(),
+            sketch_return: None,
         });
         self.shell.view_tex = Some(tex);
         self.shell.name = l.name;
@@ -1002,7 +1005,6 @@ impl Gui {
             }
             _ => v.nav.key(code, &v.scene),
         };
-        self.shell.view.section = v.nav.section.is_some();
         v.dirty |= changed;
         None
     }
@@ -1453,7 +1455,6 @@ impl Gui {
             }
             Action::Section => {
                 v.nav.key(winit::keyboard::KeyCode::KeyS, &v.scene);
-                self.shell.view.section = v.nav.section.is_some();
             }
             Action::Tool(t) => v.nav.tool = t,
             _ => {}
@@ -1486,6 +1487,9 @@ impl Gui {
         times.events = now_ms() - t0;
         let mut animating = self.camsim_tick();
         if let Some(v) = &mut self.view {
+            if self.shell.sketch.is_none() {
+                sketch_closed(v, self.shell.view.parallel);
+            }
             let was = v.nav.camera;
             if v.nav.tick(now_ms()) {
                 v.dirty = true;
@@ -1510,6 +1514,7 @@ impl Gui {
             self.shell.camera = Some((v.nav.camera, v.size));
         }
         self.sync_tab();
+        self.mode_view_frame();
         let shell = &mut self.shell;
         let mut output = self.ctx.run_ui(raw, |ui| shell.ui(ui));
         if let Some(a) = &mut self.audit_shapes {
@@ -1535,6 +1540,7 @@ impl Gui {
         self.env_frame();
         self.bendsim_frame();
         self.machine_frame();
+        self.mode_view_frame();
         self.fg_hole_guess();
         self.fg_preview();
         if self.explode_tick() {
@@ -1639,9 +1645,7 @@ impl Gui {
             self.view = Some(v);
         }
         let t1 = now_ms();
-        if self.view.as_ref().is_some_and(|v| v.dirty) {
-            self.inspect_section();
-        }
+        self.inspect_section();
         let (extra, extra_behind) = if self.view.as_ref().is_some_and(|v| v.dirty) {
             self.overlay_world()
         } else {
@@ -1931,11 +1935,27 @@ fn raw_view(t: &Offscreen) -> wgpu::TextureView {
     })
 }
 
-/// Square on to a plane, as if drawing on a sheet.
+/// Square on to a plane, as if drawing on a sheet, by a parallel lens: what lies on the plane, or
+/// parallel to it, shows its true shape at one scale across the whole frame (a hole is a circle,
+/// its bore unseen, wherever it sits). The view it came from is kept, to go back to when the
+/// sketch closes (`sketch_closed`).
 fn look_at(v: &mut View, plane: forge_math::Frame) {
     let z: forge_math::Vec3 = plane.z().into();
-    let to = crate::nav::sheet_view(v.nav.camera, [z.x as f32, z.y as f32, z.z as f32], &v.nav.orient);
+    let from = v.nav.heading_to();
+    v.sketch_return.get_or_insert(from);
+    let mut to = crate::nav::sheet_view(from, [z.x as f32, z.y as f32, z.z as f32], &v.nav.orient);
+    to.set_parallel(true, v.scene.bounds().1);
     v.nav.go_to(to);
+    v.dirty = true;
+}
+
+/// No sketch open any more: back to the view from before it, by the projection now chosen.
+fn sketch_closed(v: &mut View, parallel: bool) {
+    let Some(mut back) = v.sketch_return.take() else {
+        return;
+    };
+    back.set_parallel(parallel, v.scene.bounds().1);
+    v.nav.go_to(back);
     v.dirty = true;
 }
 

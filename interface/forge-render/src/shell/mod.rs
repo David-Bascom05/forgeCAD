@@ -52,6 +52,7 @@ pub mod machine_workholding;
 pub mod markup;
 pub mod materials;
 mod measure_ui;
+pub mod mode_view;
 pub mod occedit;
 pub mod panel;
 pub mod pcb;
@@ -446,6 +447,9 @@ pub struct Shell {
     style_set: Option<bool>,
     /// Measure, the section views, iProperties (`inspect.rs`).
     pub inspect: inspect::Inspect,
+    /// The view's state each mode (the design, an environment) set, put away while another is
+    /// shown (`mode_view.rs`).
+    pub mode_views: mode_view::ModeViews,
     /// A drawing is open: the Drawing environment instead of the model's.
     pub drawing: Option<drawing::DrawingEnv>,
     /// File > New Drawing's dialog.
@@ -536,6 +540,7 @@ impl Default for Shell {
             view_owned: false,
             style_set: None,
             inspect: Default::default(),
+            mode_views: Default::default(),
             drawing: None,
             new_drawing: None,
             dwgdoc: None,
