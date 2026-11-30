@@ -41,6 +41,7 @@ pub mod dragbench;
 pub mod fg;
 pub mod gui;
 pub mod gui_camsim_panel;
+pub mod import;
 pub mod inputcut;
 pub mod live;
 pub mod load;
