@@ -42,7 +42,9 @@ fn block_volume() -> f64 {
 fn a_uniform_scale_scales_volume_by_its_cube() {
     let r = ok(&format!("{BLOCK}big = scale(of: base, by: 2)\n"));
     close(volume(&r), block_volume() * 8.0);
-    let r = ok(&format!("{BLOCK}small = scale(of: base, by: 0.5, about: (5, 10, 15))\n"));
+    let r = ok(&format!(
+        "{BLOCK}small = scale(of: base, by: 0.5, about: (5, 10, 15))\n"
+    ));
     close(volume(&r), block_volume() / 8.0);
 }
 
