@@ -52,9 +52,10 @@ const DECAL = `logo = decal("logo.png", on: base.end, width: w)\n`;
       console.log(`ok - ${size}: the logo drawn (${f.colours} colours, ${t.shot(`web-decal-drawn-${size}.png`, f)})`);
 
       // its row selected: its grips on the model
-      await t.until(p, (s) => s.places.some((q) => q.name === "fg:row:logo"), "the decal's browser row");
       await p.evaluate(() => window.forgecad.fc.app_click("fg:row:logo", 0, false));
       for (let k = 0; k < 3; k++) await t.pixels(p);
+      const picked = await t.loaded(p);
+      assert.ok(picked.selected > 0 || /logo/.test(picked.status ?? ""), `the row selected: ${picked.status}`);
       const sel = await t.pixels(p);
       console.log(`ok - ${size}: selected (${t.shot(`web-decal-selected-${size}.png`, sel)})`);
 
