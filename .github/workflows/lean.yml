@@ -76,6 +76,12 @@ jobs:
           lake env lean CheckAxioms.lean
           lake env lean Axioms.lean | tee axioms.txt
           ! grep -E "sorryAx|ofReduceBool" axioms.txt
+      - name: hosted rebase (research/hosted/lean, on the ForgeLang core model)
+        if: ${{ github.event_name != 'push' }}
+        working-directory: research/forge-lang/lean
+        run: |
+          ! grep -nE "\bsorry\b|native_decide|^\s*axiom\b" ../../hosted/lean/*.lean
+          for f in ../../hosted/lean/*.lean; do lake env lean "$f"; done
       - name: parser and lexer against the Lean oracle
         if: ${{ github.event_name != 'push' }}
         # Any change to the .fg language must carry its proof: the Rust lexer and parser are
