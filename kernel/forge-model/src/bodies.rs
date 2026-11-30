@@ -93,6 +93,9 @@ pub enum Step {
     },
     /// World to this frame.
     Frame(Frame),
+    /// Scaled about `about` by the factors along the world's x, y and z (all one: a uniform
+    /// scale, which composes with the other steps; unequal: a stretch, alone in its steps).
+    Scale { about: Point3, by: Vec3 },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -199,8 +202,36 @@ pub(crate) fn one(mut solids: Vec<Solid>) -> Result<Body, RegenError> {
     }
 }
 
-/// The rigid motion the steps make, applied in order.
+/// The motion the steps make, applied in order: rigid, or a similarity when a uniform scale is
+/// among them, or the one stretch.
 pub(crate) fn motion(steps: &[Step]) -> Motion {
+    // a stretch is the feature's one step (`scale(.., by: (kx, ky, kz))`)
+    if let [Step::Scale { about, by }] = steps
+        && !(by.x == by.y && by.y == by.z)
+    {
+        return Motion::Stretch(*about, *by);
+    }
+    if steps.iter().any(|s| matches!(s, Step::Scale { .. })) {
+        // a similarity p -> R (k p) + t, kept as (the frame of R and t, k)
+        let (mut f, mut k) = (Frame::WORLD, 1.0);
+        for s in steps {
+            let (g, kg) = match *s {
+                Step::Scale { about, by } => {
+                    let t = (about - Point3::ORIGIN) * (1.0 - by.x);
+                    (Frame::WORLD.with_origin(Point3::ORIGIN + t), by.x)
+                }
+                ref other => match motion(std::slice::from_ref(other)) {
+                    Motion::Rigid(g) => (g, 1.0),
+                    _ => unreachable!("one rigid step"),
+                },
+            };
+            // g after f: R_g (k_g (R_f (k p) + t_f)) + t_g
+            let t = g.point_to_world(Point3::ORIGIN + (f.origin - Point3::ORIGIN) * kg);
+            f = g.compose(&f).with_origin(t);
+            k *= kg;
+        }
+        return Motion::Similar(f, k);
+    }
     let mut m = Frame::WORLD;
     for s in steps {
         let f = match *s {
@@ -213,6 +244,7 @@ pub(crate) fn motion(steps: &[Step]) -> Motion {
                 None => Frame::WORLD,
             },
             Step::Frame(f) => f,
+            Step::Scale { .. } => unreachable!("scales are taken above"),
         };
         m = f.compose(&m);
     }

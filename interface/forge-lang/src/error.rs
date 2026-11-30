@@ -1636,6 +1636,10 @@ pub(crate) fn regen_text(e: &forge_model::RegenError) -> String {
             ..
         } => format!("{what} is not supported"),
         G::Extent { error, .. } => extent_text(error),
+        G::Pattern {
+            error: forge_model::PatternError::Unsupported(what),
+            ..
+        } => format!("{what} is not supported"),
         _ => words(e),
     }
 }
