@@ -1691,7 +1691,7 @@ fn a_linked_dimension_drives_every_feature_that_reads_it() {
     }
     assert!(b.warnings.is_empty(), "{:?}", b.warnings);
     // FreeCAD's part: the plate, less the slot half its depth, plus the boss on its top
-    let vol = |t: f64| 2400.0 * t - 160.0 * t / 2.0 + PI * ((t - 2.0) / 2.0).powi(2) * t;
+    let vol = |t: f64| 2400.0 * t - 160.0 * t / 2.0 + PI * ((t - 2.0) / 2.0).ipow(2) * t;
     near(built(&fg).volume, vol(8.0), "volume", &fg);
     // one edit: the plate, the slot's depth and the boss's sketch, length and diameter all follow
     near(volume_with(&fg, "t_", "12"), vol(12.0), "volume at t = 12", &fg);

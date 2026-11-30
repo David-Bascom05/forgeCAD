@@ -753,7 +753,10 @@ impl<'d, 'a, 'i> Tr<'d, 'a, 'i> {
             let named = crate::names::ident(&c.name);
             let pname = match &named {
                 Some(n) => self.ids.claim_avoiding(&[n], &internal),
-                None => self.ids.claim(&[&format!("rc{}", c.first)]),
+                None => {
+                    let k = if c.ty == DIAMETER { "dc" } else { "rc" };
+                    self.ids.claim(&[&format!("{k}{}", c.first)])
+                }
             };
             let t = match self.link_src(&src, D::Len, c.value) {
                 Ok(Some((w, from))) => {
