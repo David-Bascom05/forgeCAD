@@ -951,10 +951,12 @@ pub(super) fn show(
                 ui.heading("Assembly mesh");
                 if let Some(s) = s {
                     ui.label("Assigned geometry only. Seam and static-case checks run on deck export.");
+                    let plural =
+                        |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
                     ui.label(format!(
-                        "{} occurrences · {} mesh definitions",
-                        s.occurrences.len(),
-                        s.definitions.len()
+                        "{} · {}",
+                        plural(s.occurrences.len(), "occurrence", "occurrences"),
+                        plural(s.definitions.len(), "mesh definition", "mesh definitions")
                     ));
                     if s.unassigned + s.reference + s.suppressed > 0 {
                         ui.label(format!(
@@ -1013,19 +1015,30 @@ pub(super) fn show(
                     super::gui_fea_view::caption(ui, "Click to inspect · Drag to pan");
                     ui.separator();
                     ui.label("Occurrence path");
-                    let r = ui.add(egui::TextEdit::singleline(&mut i.query).desired_width(195.));
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut i.query)
+                            .desired_width(195.)
+                            .hint_text(s.occurrences.first().map_or("", |o| o.name.as_str())),
+                    );
                     note(places, "occurrence", r.rect);
-                    if control(
-                        ui,
-                        places,
-                        "frame",
-                        "Frame occurrence",
-                        !i.query.trim().is_empty() && i.index.placed.len() == s.occurrences.len(),
-                    ) {
+                    let indexed = i.index.placed.len() == s.occurrences.len();
+                    let typed = !i.query.trim().is_empty();
+                    if control(ui, places, "frame", "Frame occurrence", typed && indexed) {
                         match s.occurrences.iter().find(|o| o.name == i.query.trim()) {
                             Some(o) => i.frame(s, o, size),
                             None => i.query_error = Some(format!("Unknown occurrence {}", i.query)),
                         }
+                    }
+                    if !indexed {
+                        super::gui_fea_view::caption(
+                            ui,
+                            "Frame is available once every occurrence is placed",
+                        );
+                    } else if !typed {
+                        super::gui_fea_view::caption(
+                            ui,
+                            "Type an occurrence path, as in the hint, to frame it",
+                        );
                     }
                     if let Some(e) = &i.query_error {
                         ui.colored_label(ui.visuals().error_fg_color, e);

@@ -18,14 +18,17 @@ fn click(h: &mut Headless, name: &str) {
     h.step();
 }
 
-fn shot(h: &mut Headless, name: &str) {
+fn shot(h: &mut Headless, name: &str, size: (f32, f32)) {
     for _ in 0..8 {
         h.step();
     }
     if let Ok(dir) = std::env::var("FORGE_UI_SHOTS") {
         fs::create_dir_all(&dir).unwrap();
         fs::write(
-            Path::new(&dir).join(format!("native-fea-controls-{name}.png")),
+            Path::new(&dir).join(format!(
+                "native-fea-controls-{name}-{}x{}.png",
+                size.0 as u32, size.1 as u32
+            )),
             h.png().unwrap(),
         )
         .unwrap();
@@ -45,11 +48,24 @@ fn shows(h: &mut Headless, path: &Path, text: &str) {
 
 #[test]
 fn smooth_lock_and_collapse_are_written_listed_marked_and_removed() {
-    let Ok(mut h) = Headless::new((1400., 860.), 1.) else {
+    // the three review sizes of docs/ux/STANDARD.md
+    for size in [(1400., 860.), (1600., 1000.), (1024., 700.)] {
+        if !at(size) {
+            return;
+        }
+    }
+}
+
+fn at(size: (f32, f32)) -> bool {
+    let Ok(mut h) = Headless::new(size, 1.) else {
         eprintln!("no GPU adapter: skipped");
-        return;
+        return false;
     };
-    let dir = forge_dirs::temp_dir().join(format!("forge-fea-controls-{}", forge_dirs::process_id()));
+    let dir = forge_dirs::temp_dir().join(format!(
+        "forge-fea-controls-{}-{}",
+        forge_dirs::process_id(),
+        size.0
+    ));
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("shell_plate.fg"), PART).unwrap();
     let path = dir.join("study.fg");
@@ -73,7 +89,7 @@ fn smooth_lock_and_collapse_are_written_listed_marked_and_removed() {
     // select it: its place is marked in the view, with its account and Remove
     click(&mut h, "fea:control-1");
     assert!(h.until(|g| g.shell.place("fea:control-mark").is_some()));
-    shot(&mut h, "smooth-selected");
+    shot(&mut h, "smooth-selected", size);
 
     // Collapse: offered only on an edge where the replay will apply it; the worst element sits
     // on the bore's rim, so none of its edges is offered
@@ -102,7 +118,7 @@ fn smooth_lock_and_collapse_are_written_listed_marked_and_removed() {
         h.until(|g| g.shell.place("fea:collapse").is_some()),
         "collapse not offered on S3 {id} edge {edge}"
     );
-    shot(&mut h, "collapse-offered");
+    shot(&mut h, "collapse-offered", size);
     click(&mut h, "fea:collapse");
     assert!(
         h.until(|g| g.shell.place("fea:control-2").is_some()),
@@ -126,7 +142,7 @@ fn smooth_lock_and_collapse_are_written_listed_marked_and_removed() {
         replayed.controls
     );
     click(&mut h, "fea:control-3");
-    shot(&mut h, "three-listed");
+    shot(&mut h, "three-listed", size);
 
     // remove the first: the other two stay, renumbered, and the text says so
     click(&mut h, "fea:control-1");
@@ -143,4 +159,5 @@ fn smooth_lock_and_collapse_are_written_listed_marked_and_removed() {
     click(&mut h, "fea:undo");
     assert!(h.until(|g| g.shell.place("fea:control-3").is_some()));
     fs::remove_dir_all(dir).unwrap();
+    true
 }

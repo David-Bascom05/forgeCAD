@@ -66,7 +66,6 @@ pub fn tip(key: &str) -> &'static str {
         "in" => "Zoom in",
         "out" => "Zoom out",
         "worst" => "Select the element of lowest quality and frame it",
-        "apply" => "Remesh with the size in the sheet",
         "isolate" => "Show only the selected Tet10, or the full mesh again",
         "split" => "Split the selected Tet10 at its centroid, keeping the boundary",
         "undo" => "Undo the last mesh edit",
@@ -85,7 +84,6 @@ pub fn why_off(name: &str) -> Option<&'static str> {
         "Redo" => "No mesh edit to redo",
         "Save" => "The study has no unsaved edits",
         "Zoom In" | "Zoom Out" => "At the zoom limit",
-        "Apply Mesh Size" => "Type a size in the sheet first",
         _ => return None,
     })
 }
@@ -146,10 +144,7 @@ pub(in crate::shell) fn groups(s: &Shell) -> Vec<Group> {
     match tools.kind {
         Kind::Shell => out.push(g(
             "Mesh",
-            vec![
-                cmd("Locate Worst Element", "warning", "worst"),
-                cmd("Apply Mesh Size", "check", "apply"),
-            ],
+            vec![cmd("Locate Worst Element", "warning", "worst")],
             vec![],
         )),
         Kind::Solid => out.push(g(

@@ -211,7 +211,8 @@ pub(in super::super) fn show(
                     }
                 });
                 ui.label("Occurrence path");
-                let r = ui.text_edit_singleline(&mut i.query);
+                let hint = doc.instances().first().map_or(String::new(), |o| o.name.clone());
+                let r = ui.add(egui::TextEdit::singleline(&mut i.query).hint_text(hint));
                 note(places, "occurrence", r.rect);
                 if control(
                     ui,
@@ -226,6 +227,13 @@ pub(in super::super) fn show(
                 }
                 if i.query_error {
                     ui.label("Occurrence path was not found");
+                } else if !ready {
+                    crate::gui::gui_fea_view::caption(ui, "Frame is available once the assembly is meshed");
+                } else if i.query.trim().is_empty() {
+                    crate::gui::gui_fea_view::caption(
+                        ui,
+                        "Type an occurrence path, as in the hint, to frame it",
+                    );
                 }
                 if control(ui, places, "fit", "Fit assembly", i.frame.is_some()) {
                     i.frame = None;
