@@ -40,6 +40,9 @@ pub fn param_label(kind: &str, name: &str) -> &'static str {
         "size" if kind == "cornerplate" => "Leg",
         "size" => "Height",
         "wrap" => "Wrap Radius",
+        "width" if kind == "decal" => "Width",
+        "rotate" => "Rotate",
+        "opacity" => "Opacity",
         "pitch" => "Pitch",
         "turns" => "Revolutions",
         "height" => "Height",
@@ -83,6 +86,7 @@ fn word_label(w: &str) -> &'static str {
         "spec" => "Thread",
         "length" => "Length",
         "file" => "File",
+        "image" => "Image",
         "section" => "Section",
         "align" => "Align",
         "corner_at" => "Corner There",
@@ -114,6 +118,7 @@ pub fn title(kind: &str) -> &'static str {
         "sketchpattern" => "Sketch Driven Pattern",
         "emboss" => "Emboss",
         "import" => "Import",
+        "decal" => "Decal",
         "split" => "Split",
         "thicken" => "Thicken/Offset",
         "direct" => "Direct Edit",
@@ -162,6 +167,7 @@ pub fn tool_icon(kind: &str) -> &'static str {
         "sketchpattern" => "sketchpattern",
         "emboss" => "emboss",
         "import" => "file",
+        "decal" => "decal",
         "direct" | "moveface" => "move",
         "deleteface" => "delete",
         "replaceface" => "replaceface",
@@ -834,6 +840,14 @@ impl Shell {
         if let Some((name, k)) = chose {
             tool.choose(name, k);
         }
+        // a decal is appearance: say what it leaves alone
+        if kind == "decal" {
+            ui.label(
+                egui::RichText::new("Appearance only: STEP and STL exports are unchanged")
+                    .font(sans(12.0))
+                    .color(t.ink2),
+            );
+        }
 
         if let Some(e) = &tool.error {
             ui.label(egui::RichText::new(e.text()).font(sans(12.0)).color(t.error));
@@ -957,9 +971,12 @@ pub fn offer_lists(t: &mut FgTool, dir: Option<&std::path::Path>) {
     let screws = hole_sizes();
     // every list, whether or not the form has its word yet: a choice may bring it in
     t.offer("font", beside(&["ttf", "otf"]));
+    t.offer("image", beside(forge_lang::decal::IMAGE_KINDS));
     t.offer(
         "file",
-        beside(&["step", "stp", "brep", "igs", "iges", "x_t", "x_b", "xmt_txt", "xmt_bin"]),
+        beside(&[
+            "step", "stp", "brep", "igs", "iges", "x_t", "x_b", "xmt_txt", "xmt_bin",
+        ]),
     );
     t.offer("screw", screws.clone());
     t.offer("spec", screws);

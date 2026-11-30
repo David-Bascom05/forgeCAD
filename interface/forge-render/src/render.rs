@@ -468,6 +468,9 @@ pub struct Renderer {
     face_mark_exact: wgpu::RenderPipeline,
     face_colour: wgpu::RenderPipeline,
     face_ghost: wgpu::RenderPipeline,
+    /// The decals' faces shaded again with their images (`decal.rs`), and what they draw.
+    decal: wgpu::RenderPipeline,
+    decals: crate::decal::Gpu,
     face_colours: wgpu::Buffer,
     face_ghosts: wgpu::Buffer,
     /// Marked edges over everything, after shading: a dark band, then the colour.
@@ -1177,6 +1180,34 @@ impl Renderer {
             msaa,
             &opaque,
         );
+        // a decal's faces again, at the very depth the surface drew them: shaded as the surface
+        let decals = crate::decal::Gpu::new(&device);
+        let decal_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("decal"),
+            bind_group_layouts: &[Some(&bind_layout), Some(&sun_layout), None, Some(&decals.layout)],
+            immediate_size: 0,
+        });
+        let decal_buffers = [
+            Some(wgpu::VertexBufferLayout {
+                array_stride: VERTEX as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm16x2],
+            }),
+            Some(wgpu::VertexBufferLayout {
+                array_stride: 8,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &wgpu::vertex_attr_array![2 => Uint32, 3 => Uint32],
+            }),
+        ];
+        let decal = pipeline_in(
+            &decal_layout,
+            ("decal_vs", "decal_fs"),
+            &decal_buffers,
+            back_culled,
+            &depth_state(false, wgpu::CompareFunction::Equal),
+            msaa,
+            &opaque,
+        );
         let surface_cut = lit(
             ("surface_vs", "surface_cut_fs"),
             &surface_buffers,
@@ -1695,6 +1726,8 @@ impl Renderer {
             face_mark_exact,
             face_colour,
             face_ghost,
+            decal,
+            decals,
             face_colours,
             face_ghosts,
             edge_top,
@@ -2079,6 +2112,70 @@ impl Renderer {
     }
 
     /// The part drawn from its faces at the moment, if one is.
+    /// The decals of `part` (`decal.rs`), drawn on every placement of it until others are set;
+    /// the same again does nothing.
+    pub fn set_decals(&mut self, part: u32, decals: &crate::decal::Decals) {
+        self.decals.set(&self.device, &self.queue, part, decals);
+    }
+
+    /// The (placement, decal) pairs a frame draws, written for it: none without decals.
+    fn decal_instances(&self, scene: &Scene) -> Vec<[u32; 2]> {
+        let mut out = vec![];
+        if self.decals.binds().is_none() {
+            return out;
+        }
+        let live = self.live_part();
+        for (k, (part, _)) in self.decals.draws.iter().enumerate() {
+            if Some(*part) == live {
+                continue;
+            }
+            for (i, pl) in scene.placements.iter().enumerate() {
+                if pl.part == *part && scene.lod_on_screen(i as u32).is_some() {
+                    out.push([i as u32, k as u32]);
+                }
+            }
+        }
+        out.truncate(crate::decal::INSTANCES);
+        out
+    }
+
+    /// Each decal's faces, of each placement `pairs` names, shaded with its image.
+    fn draw_decals(&self, pass: &mut wgpu::RenderPass<'_>, scene: &Scene, pairs: &[[u32; 2]]) {
+        let Some(binds) = self.decals.binds() else {
+            return;
+        };
+        if pairs.is_empty() {
+            return;
+        }
+        pass.set_pipeline(&self.decal);
+        pass.set_bind_group(3, binds, &[]);
+        pass.set_vertex_buffer(0, self.vertices.slice(..));
+        pass.set_vertex_buffer(1, self.decals.instances.slice(..));
+        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+        for (k, [placement, decal]) in pairs.iter().enumerate() {
+            let Some((part, faces)) = self.decals.draws.get(*decal as usize) else {
+                continue;
+            };
+            let Some(lod) = scene.lod_on_screen(*placement) else {
+                continue;
+            };
+            let (Some(index), Some(l)) = (
+                self.index.get(*part as usize).and_then(|x| x.get(lod as usize)),
+                self.lods.get(*part as usize).and_then(|x| x.get(lod as usize)),
+            ) else {
+                continue;
+            };
+            let k = k as u32;
+            for r in index.faces.iter().filter(|r| faces.contains(&r.face)) {
+                pass.draw_indexed(
+                    l.first_index + r.first_tri * 3..l.first_index + (r.first_tri + r.tris) * 3,
+                    l.base_vertex,
+                    k..k + 1,
+                );
+            }
+        }
+    }
+
     fn live_part(&self) -> Option<u32> {
         self.live.as_ref().filter(|l| l.1.shown).map(|l| l.0)
     }
@@ -3110,6 +3207,14 @@ impl Renderer {
         self.upload_moves(scene);
         self.queue
             .write_buffer(&self.instances, 0, scene.visible.as_flattened());
+        let decal_pairs = self.decal_instances(scene);
+        if !decal_pairs.is_empty() {
+            self.queue.write_buffer(
+                &self.decals.instances,
+                0,
+                &crate::decal::instance_bytes(&decal_pairs),
+            );
+        }
 
         let mut bytes = globals_bytes(&view, self.size, self.back_colour, hud.unwrap_or(""));
         let (ground, sphere) = self.write_backdrop(&mut bytes, scene);
@@ -3548,6 +3653,10 @@ impl Renderer {
                     }
                 }
                 pass.set_bind_group(0, &self.binds, &[]);
+            }
+            // decals on shaded faces, before what marks them
+            if surface.is_some_and(|s| std::ptr::eq(s, &self.surface) || std::ptr::eq(s, &self.surface_cut)) {
+                self.draw_decals(&mut pass, scene, &decal_pairs);
             }
             if self.style.occludes() {
                 self.draw_face_list(&mut pass, scene, overlay.face_colours, false);

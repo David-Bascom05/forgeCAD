@@ -319,7 +319,7 @@ pub(super) type Form = (
 );
 
 /// The tools there are a Forge form for, by the ribbon's kind.
-pub const KINDS: [&str; 41] = [
+pub const KINDS: [&str; 42] = [
     "extrude",
     "revolve",
     "hole",
@@ -346,6 +346,7 @@ pub const KINDS: [&str; 41] = [
     "sketchpattern",
     "emboss",
     "import",
+    "decal",
     "split",
     "thicken",
     "direct",
@@ -500,6 +501,7 @@ pub(super) fn choices_of(kind: &str) -> Vec<Choice> {
         "ucs" => vec![c("Method", &[("On Plane", "plane"), ("3 Points", "plane3")])],
         "pattern" | "circular" | "mirror" => vec![c("Pattern", PATTERN_OF)],
         "emboss" => vec![c("Type", &[("Emboss", "emboss"), ("Engrave", "engrave")])],
+        "decal" => vec![c("Map", &[("Planar", "planar"), ("Cylinder", "cylinder")])],
         "import" => vec![c(
             "Output",
             &[("New Solid", "newsolid"), ("Join", "join"), ("Cut", "opcut")],
@@ -826,6 +828,16 @@ pub(super) fn form_of(kind: &str, c: &dyn Fn(&str) -> &'static str) -> Option<Fo
             vec![("wrap to cylinder", false)],
         ),
         "import" => (vec![], vec![], vec![("file", String::new())], vec![]),
+        "decal" => (
+            vec![slot("Faces", K::Faces), maybe("Position", K::Point)],
+            vec![
+                param("width", "20", Dim::Length),
+                param("rotate", "0", Dim::Angle),
+                param("opacity", "1", Dim::Ratio),
+            ],
+            vec![("image", String::new())],
+            vec![("mirror", false)],
+        ),
         "split" => match c("Method") {
             "Split Face" => (
                 vec![slot("Faces", K::Faces), slot("Split Tool", K::Plane)],
@@ -1645,6 +1657,30 @@ impl FgTool {
                     } else {
                         ""
                     },
+                )
+            }
+            "decal" => {
+                let image = self.word("image");
+                if image.is_empty() {
+                    return Err(ToolError::NoForgeForm {
+                        tool: "Decal",
+                        why: "no image: put a .png or .jpg file beside the part and choose it".into(),
+                    });
+                }
+                let at = self
+                    .the("Position")
+                    .picks
+                    .first()
+                    .map_or(String::new(), |p| format!(", at: {p}"));
+                let map = if self.choice("Map") == "Cylinder" {
+                    ", map: \"cylinder\""
+                } else {
+                    ""
+                };
+                let mirror = if self.flag("mirror") { ", mirror: true" } else { "" };
+                format!(
+                    "{n} = decal({image:?}, on: {}{at}{map}, width: width, rotate: rotate, opacity: opacity{mirror})",
+                    self.all("Faces", " + ")?,
                 )
             }
             "import" => {

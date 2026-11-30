@@ -230,6 +230,8 @@ pub struct Built {
     pub preview: bool,
     /// The checks ran (measures, expects, a thermoform's walls); else they follow in another.
     pub checked: bool,
+    /// The part's decals as the view draws them (`decal.rs`); none: the last ones stand.
+    pub decals: Option<crate::decal::Decals>,
 }
 
 impl Built {
@@ -534,6 +536,31 @@ fn line_of(src: &str, at: u32) -> usize {
     src[..(at as usize).min(src.len())].matches('\n').count() + 1
 }
 
+/// The browser's rows with the decals' among them, each where its statement is (they make
+/// nothing the kernel builds, so they are not among the run's features).
+fn with_decals(mut feats: Vec<FeatRow>, run: &Run, src: &str) -> Vec<FeatRow> {
+    let mut own = run.feats.len().min(feats.len());
+    for d in &run.decals {
+        let line = line_of(src, d.span.lo);
+        let at = feats[..own].iter().position(|f| f.line > line).unwrap_or(own);
+        let gone = run.body.is_some() && d.faces.is_empty();
+        feats.insert(
+            at,
+            FeatRow {
+                id: d.id.clone(),
+                kind: "decal".into(),
+                line,
+                status: if gone { Status::NotBuilt } else { Status::Ok },
+                dims: vec![],
+                reads: d.reads.clone(),
+                frame: None,
+            },
+        );
+        own += 1;
+    }
+    feats
+}
+
 /// The run as the panel's rows.
 pub fn rows(run: &Run, src: &str) -> (Vec<FeatRow>, Vec<ParamRow>, Vec<Issue>) {
     let uses = forge_lang::report::uses(run);
@@ -572,6 +599,7 @@ pub fn rows(run: &Run, src: &str) -> (Vec<FeatRow>, Vec<ParamRow>, Vec<Issue>) {
             frame: f.frame,
         })
         .collect();
+    let feats = with_decals(feats, run, src);
     let mut seen = std::collections::HashSet::new();
     let params = run
         .shared
@@ -668,6 +696,22 @@ pub fn rows(run: &Run, src: &str) -> (Vec<FeatRow>, Vec<ParamRow>, Vec<Issue>) {
                     },
                     kind: n.kind().into(),
                     text: n.text(),
+                    line,
+                    col,
+                    fixes: n.fixes.clone(),
+                    feature: Some(n.id.clone()),
+                    asm: None,
+                    stale: false,
+                    detail: None,
+                });
+                continue;
+            }
+            Warning::Decal(n) => {
+                let (line, col, ..) = n.span.lines(src);
+                issues.push(Issue {
+                    severity: Severity::Warning,
+                    kind: n.issue.kind().into(),
+                    text: n.issue.words().into(),
                     line,
                     col,
                     fixes: n.fixes.clone(),
@@ -1195,7 +1239,10 @@ impl Worker {
                     .asm_checked_rows
                     .iter()
                     .filter(|r| !issues.iter().any(|i| i.kind == r.kind && i.text == r.text))
-                    .map(|r| Issue { stale: true, ..r.clone() })
+                    .map(|r| Issue {
+                        stale: true,
+                        ..r.clone()
+                    })
                     .collect();
                 issues.extend(kept);
             }
@@ -1221,6 +1268,7 @@ impl Worker {
                 preview: false,
                 checked: checks || !job.2,
                 cutlist: None,
+                decals: None,
                 asm,
                 build_ms,
                 mesh_ms,
@@ -1322,6 +1370,7 @@ impl Worker {
                 preview: true,
                 checked: false,
                 cutlist: None,
+                decals: None,
             };
             if !self.send(Msg::Built(Box::new(shown))) {
                 return false;
@@ -1469,6 +1518,18 @@ impl Worker {
                 preview: false,
                 checked: checks,
                 cutlist: Some(crate::shell::weld_ui::CutList::of(&run.welds)),
+                decals: Some({
+                    let list = crate::decal::of_run(&run.decals);
+                    crate::decal::Decals {
+                        key: if list.is_empty() {
+                            0
+                        } else {
+                            crate::decal::key_of(&list)
+                        },
+                        list,
+                        outs: run.decals.clone(),
+                    }
+                }),
             };
             if !self.send(Msg::Built(Box::new(built))) {
                 return false;
@@ -2587,9 +2648,11 @@ impl Session {
         // Only the sync server may persist the acknowledged document there.
         #[cfg(target_arch = "wasm32")]
         if self.served() {
-            if !self.sync.as_ref().is_some_and(|link| {
-                link.ready() && link.pending() == 0 && link.snapshot().1 == self.src
-            }) {
+            if !self
+                .sync
+                .as_ref()
+                .is_some_and(|link| link.ready() && link.pending() == 0 && link.snapshot().1 == self.src)
+            {
                 return Err("Waiting for the server to confirm these edits.".into());
             }
             self.saved = self.src.clone();
@@ -2656,9 +2719,21 @@ fn closing_before_the_next_poll_keeps_the_offline_edit() {
         token: "test-token".into(),
     };
     let link = forge_remote::Session::start(&remote, "part.fg", None).unwrap();
-    link.local(Op::Rename { from: "w".into(), to: "width".into() }, "shared width = 40\n".into()).unwrap();
+    link.local(
+        Op::Rename {
+            from: "w".into(),
+            to: "width".into(),
+        },
+        "shared width = 40\n".into(),
+    )
+    .unwrap();
     let pending = link.saved();
-    let mut editor = Session::new(Some(path.to_string_lossy().into_owned()), src.into(), None, Arc::new(|| {}));
+    let mut editor = Session::new(
+        Some(path.to_string_lossy().into_owned()),
+        src.into(),
+        None,
+        Arc::new(|| {}),
+    );
     editor.sync_file = Some(file);
     editor.sync = Some(Box::new(link));
     drop(editor);
@@ -2679,7 +2754,11 @@ mod undrawn_tests {
     fn a_face_left_out_comes_with_its_border_and_place() {
         let body = crate::load::body("crank").expect("the crank bench part");
         let (_, _, none) = whole(&body, None);
-        assert_eq!(none, crate::shell::fg::Undrawn::default(), "a part that meshes leaves nothing out");
+        assert_eq!(
+            none,
+            crate::shell::fg::Undrawn::default(),
+            "a part that meshes leaves nothing out"
+        );
         let bad = body
             .face_ids()
             .find(|&f| matches!(body.face(f).surface, forge_geom::Surface::Plane(_)))
@@ -2695,10 +2774,18 @@ mod undrawn_tests {
         assert!(!f.why.is_empty());
         assert!(!f.edges.is_empty());
         let drawn: Vec<u32> = mesh.lods[0].edges.iter().map(|e| e.edge).collect();
-        assert!(f.edges.iter().all(|e| drawn.contains(e)), "{:?} in {drawn:?}", f.edges);
+        assert!(
+            f.edges.iter().all(|e| drawn.contains(e)),
+            "{:?} in {drawn:?}",
+            f.edges
+        );
         // its place is its own face's box: the middle inside it, and no bigger than the part
         let b = body.face_box(bad);
         assert!(b.x.lo <= f.center[0] && f.center[0] <= b.x.hi, "{:?}", f.center);
-        assert!(f.radius > 0.0 && (f.radius as f32) < mesh.radius * 2.0, "{}", f.radius);
+        assert!(
+            f.radius > 0.0 && (f.radius as f32) < mesh.radius * 2.0,
+            "{}",
+            f.radius
+        );
     }
 }

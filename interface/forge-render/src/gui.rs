@@ -36,8 +36,6 @@ pub mod gui_docs;
 mod gui_env;
 #[path = "gui_explode.rs"]
 mod gui_explode;
-#[path = "gui_record.rs"]
-pub mod gui_record;
 #[path = "gui_fgmarks.rs"]
 mod gui_fgmarks;
 #[path = "gui_inspect.rs"]
@@ -48,6 +46,8 @@ pub mod gui_machine;
 pub mod gui_markup;
 #[path = "gui_overlay.rs"]
 mod gui_overlay;
+#[path = "gui_record.rs"]
+pub mod gui_record;
 #[path = "gui_robot.rs"]
 pub mod gui_robot;
 #[path = "gui_sheet.rs"]
@@ -256,6 +256,8 @@ pub struct Gui {
     /// The Forge part's last meshes, folded and (a sheet's) flat, and its sheets' DXF.
     fg_folded: Option<crate::mesh::PartMesh>,
     fg_flat: Option<crate::mesh::PartMesh>,
+    /// The Forge part's decals, set on whichever view draws it (`decal.rs`).
+    pub(crate) fg_decals: crate::decal::Decals,
     /// The Forge sketch block being edited in the Sketch tab, and the way back into the file.
     fg_sketch: Option<crate::shell::fgsketch::Opened>,
     pub fg_sheets: Vec<crate::fg::SheetInfo>,
@@ -407,6 +409,7 @@ impl Gui {
             fg_restage: None,
             fg_folded: None,
             fg_flat: None,
+            fg_decals: Default::default(),
             fg_sketch: None,
             fg_sheets: Vec::new(),
             fg_walls: Vec::new(),
@@ -1099,7 +1102,11 @@ impl Gui {
                     // Turn on history (a Create there failed with its words never shown)
                     let kept = self.vers_kept();
                     if !kept && matches!(c, VersionsCmd::Create | VersionsCmd::Release) {
-                        let what = if matches!(c, VersionsCmd::Create) { "Create Version" } else { "Release" };
+                        let what = if matches!(c, VersionsCmd::Create) {
+                            "Create Version"
+                        } else {
+                            "Release"
+                        };
                         self.shell.status =
                             format!("{what}: this folder keeps no history. Turn it on in Versions first");
                     }
@@ -1111,7 +1118,9 @@ impl Gui {
                     match c {
                         VersionsCmd::Show => {}
                         VersionsCmd::Create if kept => v.dialog = Some((String::new(), String::new())),
-                        VersionsCmd::Release if kept => v.release = Some((String::new(), String::new(), false)),
+                        VersionsCmd::Release if kept => {
+                            v.release = Some((String::new(), String::new(), false))
+                        }
                         VersionsCmd::Create | VersionsCmd::Release => {}
                         VersionsCmd::UpdateAll => v.out.push(VersionsAct::Update(None)),
                         // the newest version against the working copy
@@ -1536,6 +1545,7 @@ impl Gui {
 
         self.ask_extras();
         self.fg_dim_sync();
+        self.fg_decal_sync();
         // a sketch for a tool to take, given up (Esc): no tool after the next one
         if self.fg_then.is_some() && !self.shell.sketch_pick && self.shell.sketch.is_none() {
             self.fg_then = None;
@@ -1796,6 +1806,17 @@ impl Gui {
             }
             let (key, map) = gui_overlay::map_of(&self.fg_walls, self.shell.fg.as_ref());
             v.renderer.set_map(key, map);
+            // the part's decals (the same again costs a compare): none on its flat pattern, an
+            // assembly's view or the bend simulation's bodies
+            let no_decals = crate::decal::Decals::default();
+            let flat = self.shell.fg.as_ref().is_some_and(|p| p.flat);
+            let decals = if flat || self.fg_asm.is_some() || self.bend.showing() {
+                &no_decals
+            } else {
+                &self.fg_decals
+            };
+            let part = v.scene.placements.first().map_or(0, |p| p.part);
+            v.renderer.set_decals(part, decals);
             v.renderer
                 .frame(&v.target.view, &mut v.scene, &v.nav.camera, overlay);
             v.renderer.ao = ao;
@@ -2819,6 +2840,10 @@ impl Gui {
                     v.dirty = true;
                 }
             }
+            if let Some(d) = b.decals {
+                // set on the view at its next frame
+                self.fg_decals = d;
+            }
             if let Some(m) = b.mesh {
                 self.fg_folded = Some(m);
                 self.fg_flat = b.flat;
@@ -3770,9 +3795,7 @@ impl Gui {
             self.shell.status = format!("{} is read-only here: {why}", o.id);
             return;
         }
-        let got = o
-            .write_back(&m.rows, m.kept())
-            .map_err(|e| e.text());
+        let got = o.write_back(&m.rows, m.kept()).map_err(|e| e.text());
         let got = got.and_then(|ops| {
             if ops.is_empty() {
                 return Ok(());
@@ -3865,6 +3888,26 @@ impl Gui {
         }
     }
 
+    /// The Forge part's decals on the view that draws it: none on its flat pattern, or on an
+    /// assembly's view (its parts' decals are their own documents').
+    pub(crate) fn fg_decals_apply(&mut self) {
+        let flat = self.shell.fg.as_ref().is_some_and(|p| p.flat);
+        let none = crate::decal::Decals::default();
+        let d = if flat || self.fg_asm.is_some() {
+            &none
+        } else {
+            &self.fg_decals
+        };
+        if let Some(l) = &mut self.fg_view {
+            l.renderer.set_decals(0, d);
+        }
+        if let Some(v) = &mut self.view {
+            let part = v.scene.placements.first().map_or(0, |p| p.part);
+            v.renderer.set_decals(part, d);
+            v.dirty = true;
+        }
+    }
+
     /// The Forge part's folded mesh, or its sheet's flat one when that's asked for.
     fn fg_show(&mut self) {
         let flat = self.shell.fg.as_ref().is_some_and(|p| p.flat);
@@ -3889,6 +3932,7 @@ impl Gui {
             v.scene.set_part_box(part, crate::explode::mesh_box(m));
             v.dirty = true;
         }
+        self.fg_decals_apply();
     }
 
     /// Writes the Forge part's text to its file.

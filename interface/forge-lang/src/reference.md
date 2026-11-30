@@ -535,6 +535,32 @@ it round a cylinder about the plane's normal. Members: `T.top` (embossed letter 
 mark = text("FORGE-40W", font: "block.ttf", size: size, depth: depth, on: base.end, at: plate.mark_at, cut: true)
 ```
 
+## Decals
+
+```
+decal(IMAGE, on: FACES, map: "planar"|"cylinder", along: DIR, at: (x, y) | (A, h) | POINT,
+      width: d | height: d, rotate: A, mirror: false, opacity: ratio(1))
+```
+
+An image (`.png`, `.jpg`, `.jpeg`, beside the part, found as fonts are: `File`) laid on faces:
+appearance only. Nothing of it enters the kernel's history, so the part's geometry, mass and every
+export (STEP, STL) are what they are without it; the view, Render Studio and screenshots draw it.
+`on:` one or more faces (an anchor, `faces(..)`, a list); they are kept by name, so it follows them
+through edits. `map:` planar (default; projected along `along:`, else the face's normal) or
+cylinder (default on a cylinder; wrapped round the axis, arc length true). `at:` its centre:
+planar `(x, y)` in the face's plane (a sketch on that face has the same frame) or a POINT;
+cylinder `(angle, height)` from the cylinder's own frame, or a POINT; default the faces' middle.
+One of `width:`/`height:`, the image's aspect the other (default 0.1 mm a pixel). `rotate:`
+counter-clockwise as seen; `mirror:` left to right; `opacity:` times the image's alpha. A later
+decal lies over an earlier. Warnings (the part builds): `DecalFacesGone` (none of its faces left),
+`DecalOffFace` (its centre on none of them), `DecalMap` (cylinder on faces that are not one; fix
+SetArg map "planar"). `fg build --json` lists them (`decals`). research/render/decal.md.
+
+```
+logo = decal("logo.png", on: base.end, at: (44, W / 2), width: 16)
+label = decal("label.png", on: can.side(plan.rim), map: "cylinder", at: (90deg, 32), height: 24)
+```
+
 ## Anchors
 
 Every feature exports anchors by role; they resolve to the kernel's role names

@@ -246,7 +246,11 @@ fn tree_actions_are_typed_ops_and_a_refusal_is_typed() {
         .fg_apply(forge_lang::error::Op::DeleteFeature { id: "base".into() })
         .unwrap_err();
     assert!(refused.starts_with("StillRead"), "{refused}");
-    assert!(!h.gui.shell.status.contains("StillRead"), "{}", h.gui.shell.status);
+    assert!(
+        !h.gui.shell.status.contains("StillRead"),
+        "{}",
+        h.gui.shell.status
+    );
     assert_eq!(h.gui.fg.as_ref().unwrap().src, PLATE);
     h.key(egui::Key::Escape);
     h.step();

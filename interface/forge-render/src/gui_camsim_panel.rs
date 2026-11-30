@@ -7,12 +7,12 @@
 //! The words it uses about the program are the run's: a check's verdict and the program's
 //! certification come from the certified checker; the stock's colours are labelled a preview.
 
-use forge_math::ipow::Powi as _;
 use crate::camsim::draw::{StockColour, look};
 use crate::camsim::timeline::{Kind, clock};
 use crate::camsim::{Marker, Sim};
 use crate::shell::Shell;
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
+use forge_math::ipow::Powi as _;
 
 /// A simulation made off the window's thread from the workspace's document: the text it is for
 /// and the result; and the workspace's focus last taken.
@@ -463,7 +463,11 @@ impl Shell {
         // (outside `v`), from before the column has first drawn it
         let panel_w = if self.cam.is_some() { -8.0 } else { covered_w(st) };
         // a timeline folded away (a view too narrow for it) covers nothing
-        let timeline = if timeline_fits(v, covered_w(st)) && !self.view_hidden { TIMELINE_H + 16.0 } else { 0.0 };
+        let timeline = if timeline_fits(v, covered_w(st)) && !self.view_hidden {
+            TIMELINE_H + 16.0
+        } else {
+            0.0
+        };
         Rect::from_min_max(v.min, pos2(v.right() - panel_w - 8.0, v.bottom() - timeline))
     }
 
