@@ -1,8 +1,9 @@
 //! Embeds the built-in machines' body parts (kernel/forge-machine/parts/**.fg) so a clone of a
 //! built-in machine can carry its real parts to the user's or project's folder; and each shipped
 //! model folder's index (kernel/forge-machine/data/models/<maker>/<machine>/models.toml, plain
-//! text, its ledger of what the checked bodies leave out), so certification reads the same on
-//! every platform whether or not the meshes are there.
+//! text, its ledger of what the checked bodies leave out, each mesh's sag; not its envelopes,
+//! which the records carry), so certification reads the same on every platform whether or not
+//! the meshes are there.
 use std::fmt::Write;
 use std::path::Path;
 
@@ -67,12 +68,14 @@ fn main() {
             }
             println!("cargo:rerun-if-changed={}", f.display());
             let name = m.file_name().unwrap().to_string_lossy().into_owned();
-            writeln!(
-                idx,
-                "    ({name:?}, include_str!({:?})),",
-                f.display().to_string()
-            )
-            .unwrap();
+            // without the envelopes and hulls: the records carry those (tools/machines/haas.py
+            // writes them there), the index here gives each mesh's file, placement, sag, ledger
+            let kept: String = text
+                .lines()
+                .filter(|l| !l.starts_with("envelope = ") && !l.starts_with("hull = "))
+                .map(|l| format!("{l}\n"))
+                .collect();
+            writeln!(idx, "    ({name:?}, {kept:?}),").unwrap();
         }
     }
     idx.push_str("];\n");

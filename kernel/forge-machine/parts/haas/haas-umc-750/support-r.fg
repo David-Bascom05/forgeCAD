@@ -1,33 +1,167 @@
-# haas-umc-750 trunnion support r (measured on Haas's model)
+# haas-umc-750 support-r (envelope: Haas's model grown by its measured sag, 5.1 mm)
 # frame: the machine's base frame at the home pose (forgecad Haas approximation).
-shared x0 = -269
-shared y0 = 401
-shared z0 = -319
-shared lx = 538
-shared ly = 158
-shared lz = 608
+shared x1 = -209
+shared y1 = 321
+shared z1 = -329
+shared lx1 = 373
+shared ly1 = 223
+shared lz1 = 448
+shared x2 = -134
+shared y2 = 546
+shared z2 = -329
+shared lx2 = 223
+shared ly2 = 73
+shared lz2 = 673
+shared x3 = 166
+shared y3 = 321
+shared z3 = -254
+shared lx3 = 73
+shared ly3 = 223
+shared lz3 = 298
+shared x4 = -209
+shared y4 = 546
+shared z4 = -254
+shared lx4 = 73
+shared ly4 = 148
+shared lz4 = 598
+shared x5 = 91
+shared y5 = 546
+shared z5 = -254
+shared lx5 = 73
+shared ly5 = 148
+shared lz5 = 598
+shared x6 = -134
+shared y6 = 621
+shared z6 = -254
+shared lx6 = 223
+shared ly6 = 73
+shared lz6 = 598
+shared x7 = -284
+shared y7 = 321
+shared z7 = -179
+shared lx7 = 73
+shared ly7 = 148
+shared lz7 = 223
+shared x8 = -284
+shared y8 = 546
+shared z8 = -179
+shared lx8 = 73
+shared ly8 = 148
+shared lz8 = 448
+shared x9 = 166
+shared y9 = 546
+shared z9 = -179
+shared lx9 = 73
+shared ly9 = 148
+shared lz9 = 448
+shared x10 = -284
+shared y10 = 471
+shared z10 = -104
+shared lx10 = 73
+shared ly10 = 73
+shared lz10 = 298
+shared x11 = 241
+shared y11 = 546
+shared z11 = -104
+shared lx11 = 73
+shared ly11 = 148
+shared lz11 = 298
+shared x12 = -284
+shared y12 = 396
+shared z12 = 46
+shared lx12 = 73
+shared ly12 = 73
+shared lz12 = 73
+shared x13 = 166
+shared y13 = 396
+shared z13 = 46
+shared lx13 = 73
+shared ly13 = 148
+shared lz13 = 223
+shared x14 = -209
+shared y14 = 396
+shared z14 = 121
+shared lx14 = 373
+shared ly14 = 148
+shared lz14 = 148
+shared x15 = -134
+shared y15 = 396
+shared z15 = 271
+shared lx15 = 298
+shared ly15 = 148
+shared lz15 = 73
 
-sketch plan(on: offset(xy, z0)) {
-  outline = rect(corner: (x0, y0), size: (lx, ly))
+sketch p1(on: offset(xy, z1)) {
+  outline = rect(corner: (x1, y1), size: (lx1, ly1))
 }
-block = extrude(plan, lz)
-shared mx1 = -269
-shared my1 = 371
-shared mz1 = -319
-shared ml1 = 538
-shared mw1 = 28
-shared mh1 = 448
-sketch more1(on: offset(xy, mz1)) {
-  outline = rect(corner: (mx1, my1), size: (ml1, mw1))
+b1 = extrude(p1, lz1)
+
+sketch p2(on: offset(xy, z2)) {
+  outline = rect(corner: (x2, y2), size: (lx2, ly2))
 }
-block1 = extrude(more1, mh1)
-shared mx2 = -269
-shared my2 = 561
-shared mz2 = -319
-shared ml2 = 538
-shared mw2 = 113
-shared mh2 = 628
-sketch more2(on: offset(xy, mz2)) {
-  outline = rect(corner: (mx2, my2), size: (ml2, mw2))
+b2 = extrude(p2, lz2)
+
+sketch p3(on: offset(xy, z3)) {
+  outline = rect(corner: (x3, y3), size: (lx3, ly3))
 }
-block2 = extrude(more2, mh2)
+b3 = extrude(p3, lz3)
+
+sketch p4(on: offset(xy, z4)) {
+  outline = rect(corner: (x4, y4), size: (lx4, ly4))
+}
+b4 = extrude(p4, lz4)
+
+sketch p5(on: offset(xy, z5)) {
+  outline = rect(corner: (x5, y5), size: (lx5, ly5))
+}
+b5 = extrude(p5, lz5)
+
+sketch p6(on: offset(xy, z6)) {
+  outline = rect(corner: (x6, y6), size: (lx6, ly6))
+}
+b6 = extrude(p6, lz6)
+
+sketch p7(on: offset(xy, z7)) {
+  outline = rect(corner: (x7, y7), size: (lx7, ly7))
+}
+b7 = extrude(p7, lz7)
+
+sketch p8(on: offset(xy, z8)) {
+  outline = rect(corner: (x8, y8), size: (lx8, ly8))
+}
+b8 = extrude(p8, lz8)
+
+sketch p9(on: offset(xy, z9)) {
+  outline = rect(corner: (x9, y9), size: (lx9, ly9))
+}
+b9 = extrude(p9, lz9)
+
+sketch p10(on: offset(xy, z10)) {
+  outline = rect(corner: (x10, y10), size: (lx10, ly10))
+}
+b10 = extrude(p10, lz10)
+
+sketch p11(on: offset(xy, z11)) {
+  outline = rect(corner: (x11, y11), size: (lx11, ly11))
+}
+b11 = extrude(p11, lz11)
+
+sketch p12(on: offset(xy, z12)) {
+  outline = rect(corner: (x12, y12), size: (lx12, ly12))
+}
+b12 = extrude(p12, lz12)
+
+sketch p13(on: offset(xy, z13)) {
+  outline = rect(corner: (x13, y13), size: (lx13, ly13))
+}
+b13 = extrude(p13, lz13)
+
+sketch p14(on: offset(xy, z14)) {
+  outline = rect(corner: (x14, y14), size: (lx14, ly14))
+}
+b14 = extrude(p14, lz14)
+
+sketch p15(on: offset(xy, z15)) {
+  outline = rect(corner: (x15, y15), size: (lx15, ly15))
+}
+b15 = extrude(p15, lz15)

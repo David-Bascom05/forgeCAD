@@ -2,6 +2,11 @@
  "haas-dm-1": {
   "file": "DM-1_1_2026.STEP",
   "at_home": true,
+  "moved": [
+   0.0,
+   0.0,
+   0.0
+  ],
   "nose_over_table": 539.5,
   "published_nose": 546,
   "spindle_xy": [
@@ -76,6 +81,11 @@
  "haas-dm-2": {
   "file": "DM-2_2_2025.STEP",
   "at_home": true,
+  "moved": [
+   0.0,
+   0.0,
+   0.0
+  ],
   "nose_over_table": 539.5,
   "published_nose": 546,
   "spindle_xy": [
@@ -150,6 +160,11 @@
  "haas-dt-2": {
   "file": "DT-2_4_2025.STEP",
   "at_home": true,
+  "moved": [
+   0.0,
+   0.0,
+   0.0
+  ],
   "nose_over_table": 543.1,
   "published_nose": 546,
   "spindle_xy": [
@@ -461,6 +476,11 @@
  "haas-vf-1": {
   "file": "VF-1_STEP_11_2021.STEP",
   "at_home": true,
+  "moved": [
+   0.0,
+   0.0,
+   0.0
+  ],
   "nose_over_table": 624.8,
   "published_nose": 610,
   "spindle_xy": [
@@ -614,6 +634,11 @@
  "haas-vf-3": {
   "file": "VF-3_SS_STEP__2_2023.STEP",
   "at_home": true,
+  "moved": [
+   0.0,
+   0.0,
+   0.0
+  ],
   "nose_over_table": 731.3,
   "published_nose": 742,
   "spindle_xy": [

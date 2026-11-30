@@ -660,14 +660,7 @@ pub fn sources(def: &forge_machine::MachineDef, user: bool) -> Vec<BodySources> 
         .map(|b| {
             let drawn = match models.iter().find(|(body, _)| body == &b.name) {
                 Some((_, f)) => Source::Model(f.clone()),
-                None if b.check
-                    && forge_machine_builder::models::shipped_index(&def.name).is_some_and(|ms| {
-                        ms.iter()
-                            .any(|m| m.body.as_deref() == Some(b.name.as_str()) && !m.envelope.is_empty())
-                    }) =>
-                {
-                    Source::Envelope
-                }
+                None if b.check && !b.envelope.is_empty() => Source::Envelope,
                 None => match &b.part {
                     Some(p)
                         if forge_machine_builder::make::builtin_part(p)

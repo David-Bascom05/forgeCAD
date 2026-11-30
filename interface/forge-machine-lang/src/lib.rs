@@ -839,14 +839,18 @@ fn supplied() -> &'static std::sync::Mutex<std::collections::BTreeMap<String, st
 }
 
 /// A host supplies the mesh files of `machine`'s shipped models (a web page, the files it
-/// fetched): `host_meshes` gives them from then on. An empty set withdraws them.
+/// fetched): `host_meshes` gives them from then on. An empty set: the host has none (the
+/// envelopes are checked), even where forgecad's own are downloaded.
 pub fn supply_meshes(machine: &str, meshes: HostMeshes) {
-    let mut s = supplied().lock().unwrap();
-    if meshes.is_empty() {
-        s.remove(machine);
-    } else {
-        s.insert(machine.to_string(), std::sync::Arc::new(meshes));
-    }
+    supplied()
+        .lock()
+        .unwrap()
+        .insert(machine.to_string(), std::sync::Arc::new(meshes));
+}
+
+/// `machine`'s meshes back to the default: forgecad's own where downloaded.
+pub fn forget_meshes(machine: &str) {
+    supplied().lock().unwrap().remove(machine);
 }
 
 /// The mesh files the host has for `machine`: those supplied (`supply_meshes`), else, natively,
@@ -886,11 +890,11 @@ impl Geometry {
     }
 }
 
-/// The collision geometry of each of a machine's checked bodies, and what it is. A body forgecad
-/// ships a maker's model of (its shipped index has an `envelope`): the mesh `meshes` supplies,
-/// each triangle's box grown by its measured `sag` (so the real surface lies in them), with the
-/// envelope as its fill for the inside test; without the mesh, the envelope itself (boxes that
-/// hold the solid). Every other body: its `.fg` part (`real_trees`), else its primitives. Either
+/// The collision geometry of each of a machine's checked bodies, and what it is. A body with a
+/// containing envelope (its record's `envelope`: a maker's mesh grown by its sag): the mesh
+/// `meshes` supplies (its file and `sag` from the shipped index), each triangle's box grown by the
+/// sag (so the real surface lies in them), with the envelope as its fill for the inside test;
+/// without the mesh, the envelope itself (boxes that hold the solid). Every other body: its `.fg` part (`real_trees`), else its primitives. Either
 /// way the record's primitives (the envelope's hull) stay the body's envelope.
 pub fn collision_trees(
     def: &MachineDef,
@@ -904,63 +908,42 @@ pub fn collision_trees(
     let (mut trees, _) = real_trees(def, None);
     let mut how = std::collections::BTreeMap::new();
     for b in def.bodies.iter().filter(|b| b.check) {
-        let model = index
-            .iter()
-            .find(|m| m.body.as_deref() == Some(b.name.as_str()) && !m.envelope.is_empty());
-        let Some(m) = model else {
+        // a body with a containing envelope (the record's: a maker's mesh grown by its sag)
+        let Some(fill) = b.solid.clone() else {
             how.insert(
                 b.name.clone(),
                 if trees.contains_key(&b.name) { Geometry::Part } else { Geometry::Prims },
             );
             continue;
         };
-        // FNV-1a over what makes the tree: the envelope, and the mesh's bytes and sag
-        let fnv = |h: u64, bytes: &[u8]| {
-            bytes
-                .iter()
-                .fold(h, |h, x| (h ^ *x as u64).wrapping_mul(0x100000001b3))
-        };
-        let mut h = fnv(0xcbf29ce484222325, def.name.as_bytes());
-        h = fnv(h, b.name.as_bytes());
-        for x in m.envelope.iter().flatten() {
-            h = fnv(h, &x.to_bits().to_le_bytes());
-        }
-        let key_env = h;
-        let fill = {
-            let hit = cache.lock().unwrap().get(&key_env).cloned();
-            match hit {
-                Some(t) => t,
-                None => {
-                    let boxes = m
-                        .envelope
+        // its mesh, where the host supplies it and the shipped index gives its sag
+        let model = index.iter().find(|m| m.body.as_deref() == Some(b.name.as_str()));
+        let mesh = match model.and_then(|m| Some((m, meshes.get(&m.file)?, m.sag?))) {
+            Some((m, bytes, sag)) => {
+                // FNV-1a over what makes the tree: the body, its envelope, the mesh and its sag
+                let fnv = |h: u64, bytes: &[u8]| {
+                    bytes
                         .iter()
-                        .map(|e| ([e[0], e[1], e[2]], [e[3], e[4], e[5]]))
-                        .collect();
-                    let t = forge_machine::mesh::Tree::solid(boxes).ok().map(Arc::new);
-                    cache.lock().unwrap().insert(key_env, t.clone());
-                    t
+                        .fold(h, |h, x| (h ^ *x as u64).wrapping_mul(0x100000001b3))
+                };
+                let mut h = fnv(0xcbf29ce484222325, def.name.as_bytes());
+                h = fnv(h, b.name.as_bytes());
+                for x in b.envelope.iter().flatten() {
+                    h = fnv(h, &x.to_bits().to_le_bytes());
                 }
-            }
-        };
-        let Some(fill) = fill else {
-            trees.remove(&b.name);
-            how.insert(b.name.clone(), Geometry::Prims);
-            continue;
-        };
-        let mesh = match (meshes.get(&m.file), m.sag) {
-            (Some(bytes), Some(sag)) => {
-                let key = fnv(fnv(key_env, &sag.to_bits().to_le_bytes()), bytes);
-                let hit = cache.lock().unwrap().get(&key).cloned();
-                match hit {
-                    Some(t) => t.map(|t| (t, sag)),
+                h = fnv(fnv(h, &sag.to_bits().to_le_bytes()), bytes);
+                let hit = cache.lock().unwrap().get(&h).cloned();
+                let t = match hit {
+                    Some(t) => t,
                     None => {
                         let t = mesh_tree(m, bytes, sag, fill.clone()).ok().map(Arc::new);
-                        cache.lock().unwrap().insert(key, t.clone());
-                        t.map(|t| (t, sag))
+                        cache.lock().unwrap().insert(h, t.clone());
+                        t
                     }
-                }
+                };
+                t.map(|t| (t, sag))
             }
-            _ => None,
+            None => None,
         };
         match mesh {
             Some((t, sag)) => {

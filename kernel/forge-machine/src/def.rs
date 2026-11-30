@@ -338,6 +338,10 @@ pub struct Body {
     pub part: Option<String>,
     /// Bodies it may touch by construction (neighbours in the chain, ways): not checked pairwise.
     pub ignore: Vec<String>,
+    /// Bodies the machine's construction keeps clear of it through the whole travel (`apart`):
+    /// swept with it by the record's own tests (forge-machine tests/collide.rs, forge-machine-lang
+    /// tests/real_self_collision.rs), not checked again per job.
+    pub apart: Vec<String>,
     /// Its own least gap, mm, in place of the machine's `clearance` for any pair it is in (the
     /// smaller of two bodies' wins); None: the machine's.
     pub clearance: Option<f64>,
@@ -351,6 +355,13 @@ pub struct Body {
     pub check: bool,
     /// What a person calls it (`label`: "right trunnion support"); empty: its name.
     pub label: String,
+    /// Boxes ([x0, y0, z0, x1, y1, z1], base frame at home) whose union holds the real body: a
+    /// maker's model grown by how far its real surface may lie from it (`envelope`, written by
+    /// `forgecad machine model envelope`), inside its primitives. Checked as `solid` where it
+    /// proves more than the primitives; empty: none.
+    pub envelope: std::sync::Arc<Vec<[f64; 6]>>,
+    /// `envelope` as a collision tree (mesh::Tree::solid), made as the record is read.
+    pub solid: Option<std::sync::Arc<crate::mesh::Tree>>,
 }
 
 impl Body {
@@ -1276,6 +1287,7 @@ impl MachineDef {
                 prims: if no_envelope { Vec::new() } else { prims(s, &rec)? },
                 part: text(s, "part").map(str::to_string),
                 ignore: texts(s, "ignore").unwrap_or_default(),
+                apart: texts(s, "apart").unwrap_or_default(),
                 clearance: match num(s, "clearance") {
                     Some(c) if c >= 0.0 && c.is_finite() => Some(c),
                     Some(c) => {
@@ -1309,8 +1321,33 @@ impl MachineDef {
                         });
                     }
                 },
+                envelope: std::sync::Arc::new(match nums(s, "envelope") {
+                    None => Vec::new(),
+                    Some(v)
+                        if v.len() % 6 == 0
+                            && v.chunks(6).all(|c| (0..3).all(|k| c[k].is_finite() && c[k + 3].is_finite() && c[k] <= c[k + 3])) =>
+                    {
+                        v.chunks(6).map(|c| [c[0], c[1], c[2], c[3], c[4], c[5]]).collect()
+                    }
+                    Some(_) => {
+                        return Err(DefError::Bad {
+                            record: rec,
+                            field: "envelope",
+                            why: "takes boxes of 6 numbers, x0 y0 z0 x1 y1 z1, each low corner at or below its high".into(),
+                        });
+                    }
+                }),
+                solid: None,
                 name: bn,
             });
+            let b = bodies.last_mut().expect("just pushed");
+            if !b.envelope.is_empty() {
+                b.solid = crate::mesh::Tree::solid(
+                    b.envelope.iter().map(|e| ([e[0], e[1], e[2]], [e[3], e[4], e[5]])).collect(),
+                )
+                .ok()
+                .map(std::sync::Arc::new);
+            }
         }
         let clearance = match num(t, "clearance") {
             Some(c) if c >= 0.0 && c.is_finite() => c,

@@ -1,22 +1,244 @@
-# haas-vf-3 table: 1219 x 457 published, thickness estimated; one T-slot
+# haas-vf-3 table (envelope: Haas's model grown by its measured sag, 5.4 mm)
 # frame: the machine's base frame at the home pose (forgecad Haas approximation).
-shared x0 = -613.5
-shared y0 = -254.3
-shared z0 = -212.4
-shared lx = 1227
-shared ly = 508.6
-shared lz = 212.4
-shared cx = 0
-shared cy = 0
-shared cw = 1219
-shared cl = 16
-shared cd = 14
+shared x1 = -629
+shared y1 = -269
+shared z1 = -229
+shared lx1 = 1273
+shared ly1 = 73
+shared lz1 = 229
+shared x2 = -404
+shared y2 = -194
+shared z2 = -229
+shared lx2 = 223
+shared ly2 = 148
+shared lz2 = 229
+shared x3 = 196
+shared y3 = -194
+shared z3 = -229
+shared lx3 = 223
+shared ly3 = 148
+shared lz3 = 229
+shared x4 = -404
+shared y4 = 31
+shared z4 = -229
+shared lx4 = 223
+shared ly4 = 298
+shared lz4 = 229
+shared x5 = 196
+shared y5 = 31
+shared z5 = -229
+shared lx5 = 223
+shared ly5 = 298
+shared lz5 = 229
+shared x6 = -629
+shared y6 = 181
+shared z6 = -229
+shared lx6 = 223
+shared ly6 = 148
+shared lz6 = 229
+shared x7 = -179
+shared y7 = 181
+shared z7 = -229
+shared lx7 = 373
+shared ly7 = 148
+shared lz7 = 229
+shared x8 = 421
+shared y8 = 181
+shared z8 = -229
+shared lx8 = 223
+shared ly8 = 148
+shared lz8 = 229
+shared x9 = -629
+shared y9 = -194
+shared z9 = -154
+shared lx9 = 223
+shared ly9 = 73
+shared lz9 = 154
+shared x10 = -179
+shared y10 = -194
+shared z10 = -154
+shared lx10 = 373
+shared ly10 = 73
+shared lz10 = 154
+shared x11 = 421
+shared y11 = -194
+shared z11 = -154
+shared lx11 = 223
+shared ly11 = 73
+shared lz11 = 154
+shared x12 = -629
+shared y12 = -119
+shared z12 = -154
+shared lx12 = 73
+shared ly12 = 298
+shared lz12 = 154
+shared x13 = -104
+shared y13 = -119
+shared z13 = -154
+shared lx13 = 298
+shared ly13 = 298
+shared lz13 = 154
+shared x14 = 496
+shared y14 = -119
+shared z14 = -154
+shared lx14 = 148
+shared ly14 = 298
+shared lz14 = 154
+shared x15 = -554
+shared y15 = -44
+shared z15 = -154
+shared lx15 = 448
+shared ly15 = 73
+shared lz15 = 154
+shared x16 = 196
+shared y16 = -44
+shared z16 = -154
+shared lx16 = 298
+shared ly16 = 73
+shared lz16 = 154
+shared x17 = -554
+shared y17 = -119
+shared z17 = -79
+shared lx17 = 148
+shared ly17 = 73
+shared lz17 = 79
+shared x18 = -179
+shared y18 = -119
+shared z18 = -79
+shared lx18 = 73
+shared ly18 = 73
+shared lz18 = 79
+shared x19 = 421
+shared y19 = -119
+shared z19 = -79
+shared lx19 = 73
+shared ly19 = 73
+shared lz19 = 79
+shared x20 = -554
+shared y20 = 31
+shared z20 = -79
+shared lx20 = 148
+shared ly20 = 148
+shared lz20 = 79
+shared x21 = -179
+shared y21 = 31
+shared z21 = -79
+shared lx21 = 73
+shared ly21 = 148
+shared lz21 = 79
+shared x22 = 421
+shared y22 = 31
+shared z22 = -79
+shared lx22 = 73
+shared ly22 = 148
+shared lz22 = 79
 
-sketch plan(on: offset(xy, z0)) {
-  outline = rect(corner: (x0, y0), size: (lx, ly))
+sketch p1(on: offset(xy, z1)) {
+  outline = rect(corner: (x1, y1), size: (lx1, ly1))
 }
-block = extrude(plan, lz)
-sketch top(on: block.end) {
-  r = rect(center: (cx, cy), size: (cw, cl))
+b1 = extrude(p1, lz1)
+
+sketch p2(on: offset(xy, z2)) {
+  outline = rect(corner: (x2, y2), size: (lx2, ly2))
 }
-tslot = cut(top.r, cd)
+b2 = extrude(p2, lz2)
+
+sketch p3(on: offset(xy, z3)) {
+  outline = rect(corner: (x3, y3), size: (lx3, ly3))
+}
+b3 = extrude(p3, lz3)
+
+sketch p4(on: offset(xy, z4)) {
+  outline = rect(corner: (x4, y4), size: (lx4, ly4))
+}
+b4 = extrude(p4, lz4)
+
+sketch p5(on: offset(xy, z5)) {
+  outline = rect(corner: (x5, y5), size: (lx5, ly5))
+}
+b5 = extrude(p5, lz5)
+
+sketch p6(on: offset(xy, z6)) {
+  outline = rect(corner: (x6, y6), size: (lx6, ly6))
+}
+b6 = extrude(p6, lz6)
+
+sketch p7(on: offset(xy, z7)) {
+  outline = rect(corner: (x7, y7), size: (lx7, ly7))
+}
+b7 = extrude(p7, lz7)
+
+sketch p8(on: offset(xy, z8)) {
+  outline = rect(corner: (x8, y8), size: (lx8, ly8))
+}
+b8 = extrude(p8, lz8)
+
+sketch p9(on: offset(xy, z9)) {
+  outline = rect(corner: (x9, y9), size: (lx9, ly9))
+}
+b9 = extrude(p9, lz9)
+
+sketch p10(on: offset(xy, z10)) {
+  outline = rect(corner: (x10, y10), size: (lx10, ly10))
+}
+b10 = extrude(p10, lz10)
+
+sketch p11(on: offset(xy, z11)) {
+  outline = rect(corner: (x11, y11), size: (lx11, ly11))
+}
+b11 = extrude(p11, lz11)
+
+sketch p12(on: offset(xy, z12)) {
+  outline = rect(corner: (x12, y12), size: (lx12, ly12))
+}
+b12 = extrude(p12, lz12)
+
+sketch p13(on: offset(xy, z13)) {
+  outline = rect(corner: (x13, y13), size: (lx13, ly13))
+}
+b13 = extrude(p13, lz13)
+
+sketch p14(on: offset(xy, z14)) {
+  outline = rect(corner: (x14, y14), size: (lx14, ly14))
+}
+b14 = extrude(p14, lz14)
+
+sketch p15(on: offset(xy, z15)) {
+  outline = rect(corner: (x15, y15), size: (lx15, ly15))
+}
+b15 = extrude(p15, lz15)
+
+sketch p16(on: offset(xy, z16)) {
+  outline = rect(corner: (x16, y16), size: (lx16, ly16))
+}
+b16 = extrude(p16, lz16)
+
+sketch p17(on: offset(xy, z17)) {
+  outline = rect(corner: (x17, y17), size: (lx17, ly17))
+}
+b17 = extrude(p17, lz17)
+
+sketch p18(on: offset(xy, z18)) {
+  outline = rect(corner: (x18, y18), size: (lx18, ly18))
+}
+b18 = extrude(p18, lz18)
+
+sketch p19(on: offset(xy, z19)) {
+  outline = rect(corner: (x19, y19), size: (lx19, ly19))
+}
+b19 = extrude(p19, lz19)
+
+sketch p20(on: offset(xy, z20)) {
+  outline = rect(corner: (x20, y20), size: (lx20, ly20))
+}
+b20 = extrude(p20, lz20)
+
+sketch p21(on: offset(xy, z21)) {
+  outline = rect(corner: (x21, y21), size: (lx21, ly21))
+}
+b21 = extrude(p21, lz21)
+
+sketch p22(on: offset(xy, z22)) {
+  outline = rect(corner: (x22, y22), size: (lx22, ly22))
+}
+b22 = extrude(p22, lz22)

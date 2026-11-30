@@ -1019,6 +1019,7 @@ fn gap_warnings(
             link: run.def.joint_index(&body.link),
             prims: vec![Prim::Box { min: lo, max: hi }],
             ignore: vec![],
+            apart: Vec::new(),
             role: Role::Machine,
             clearance: None,
             passes_stock: false,

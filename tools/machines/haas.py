@@ -537,8 +537,10 @@ def umc(r):
     if "cradle" in mdl:
         cl, ch = [float(x) for x in mdl["cradle"][0]], [float(x) for x in mdl["cradle"][1]]
         more = [("box", [float(x) for x in a], [float(x) for x in b]) for a, b in mdl.get("cradle_more", [])]
+        # Haas's base casting holds the left trunnion support the cradle turns in (the record's
+        # support-l is that support): the cradle's bearing lies 6 mm from it by construction
         body(r, "cradle", "B", [("box", cl, ch)] + more, fg_box(f"{r.name} trunnion cradle (measured on Haas's model)", *shrink_box(cl, ch)) + fg_more([m[1:] for m in more]),
-             ignore=["platter", "support-l", "support-r"], **msrc,
+             ignore=["platter", "support-l", "support-r", "base"], **msrc,
              value=(f"the cradle hung under the platter between its B shaft and drive: {cl} .. {ch} mm and its shaft-end "
                     f"hub {[list(m[1:]) for m in more]} at B = 0, measured on the model"))
     else:
@@ -970,6 +972,90 @@ def machine_label(name):
     return "Haas " + model.upper()
 
 
+MODELS_DIR = os.path.join(ROOT, "kernel/forge-machine/data/models/haas")
+
+
+def shipped_hulls(name):
+    """Each body's `hull` in the machine's shipped models index (`forgecad machine model envelope`:
+    coarse boxes holding Haas's model grown by its measured sag), as [(lo, hi)], its sag, and its
+    `envelope` (the fine boxes, flat); {} without."""
+    path = os.path.join(MODELS_DIR, name, "models.toml")
+    if not os.path.exists(path):
+        return {}
+    out = {}
+    for block in open(path).read().split("[[model]]")[1:]:
+        b = re.search(r'^body = "(.*)"$', block, re.M)
+        h = re.search(r"^hull = \[(.*)\]$", block, re.M)
+        e = re.search(r"^envelope = \[(.*)\]$", block, re.M)
+        sag = re.search(r"^sag = (.*)$", block, re.M)
+        if b and h and e:
+            v = [float(x) for x in h.group(1).split(",")]
+            fine = [float(x) for x in e.group(1).split(",")]
+            out[b.group(1)] = ([(v[i:i + 3], v[i + 3:i + 6]) for i in range(0, len(v), 6)], float(sag.group(1)), fine)
+    return out
+
+
+def fg_hull(title, boxes, top):
+    """A body's containing envelope as a part: each box shrunk 1 mm (inside the record's, apart from
+    its neighbours), a top on the part mount's datum `top` kept there."""
+    s = [f"# {title}", "# frame: the machine's base frame at the home pose (forgecad Haas approximation)."]
+    for i, (lo, hi) in enumerate(boxes, 1):
+        l, h = shrink_box(lo, hi)
+        if top is not None and hi[2] == top:
+            h[2] = top
+        s += [f"shared x{i} = {tv(l[0])}", f"shared y{i} = {tv(l[1])}", f"shared z{i} = {tv(l[2])}",
+              f"shared lx{i} = {tv(h[0] - l[0])}", f"shared ly{i} = {tv(h[1] - l[1])}", f"shared lz{i} = {tv(h[2] - l[2])}"]
+    for i in range(1, len(boxes) + 1):
+        s += ["", f"sketch p{i}(on: offset(xy, z{i})) {{", f"  outline = rect(corner: (x{i}, y{i}), size: (lx{i}, ly{i}))", "}",
+              f"b{i} = extrude(p{i}, lz{i})"]
+    return "\n".join(s) + "\n"
+
+
+def contain(r):
+    """Each collision-checked body with a shipped model: its envelope is the hull of Haas's model
+    grown by the sag measured against Haas's own file, so it holds the real body (the meshes, where
+    a host has them, are checked inside it: forge_machine_lang::collision_trees)."""
+    r.envelopes = {}
+    hulls = shipped_hulls(r.name)
+    if not hulls:
+        return
+    for i, (bname, link, prims, ignore, part) in enumerate(r.bodies):
+        if "__display__" in ignore or bname not in hulls:
+            continue
+        boxes, sag, fine = hulls[bname]
+        r.envelopes[bname] = fine
+        ignore = ignore + [x for x in ADJACENT.get(r.name, {}).get(bname, []) if x not in ignore]
+        top = max(hi[2] for _, hi in boxes)
+        r.bodies[i] = (bname, link, [("box", list(lo), list(hi)) for lo, hi in boxes], ignore,
+                       fg_hull(f"{r.name} {bname} (envelope: Haas's model grown by its measured sag, {sag} mm)",
+                               boxes, top if bname in ("table", "platter") else None))
+        # the part mount's body is cut at its datum (envelope): its top stays there, drawn = checked;
+        # its cite replaced where it stood
+        c = dict(path=f"body.{bname}", status="published", source=MODEL_SRC.get(r.name, MODEL_REPO + r.name),
+                 taken=MODEL_TAKEN,
+                 value=f"{len(boxes)} boxes holding Haas's model of the {BODY_LABELS[bname]} grown by {sag} mm, "
+                       f"the farthest its real surface lies from the model (forgecad machine model sag, envelope)")
+        at = next((j for j, x in enumerate(r.cites) if x["path"] == c["path"]), None)
+        if at is None:
+            r.cites.append(c)
+        else:
+            r.cites[at] = c
+
+
+# Pairs of bodies Haas's construction keeps clear through the whole travel, on their envelopes,
+# whose coarse hulls (the record's primitives) meet: `apart`, swept by the record's own tests
+# (forge-machine tests/collide.rs HULL_CONTACTS, forge-machine-lang tests/real_self_collision.rs),
+# not checked again per job. Not the UMC-750's: its tilting table and head come within the
+# envelopes' margins of its base and supports at the ends of travel (forge-machine-lang
+# tests/real_self_collision.rs REAL_CONTACTS), and it cites its crash zones unknown.
+APART = {"haas-vf-2": {"table": ["base", "column"], "saddle": ["column"]}}
+# Pairs that touch by construction once a body is Haas's model: the UMC-750's base model holds its
+# left trunnion support (beside the platter's edge, as the cradle already ignores the base) and the
+# structure its head rides past (the head 0 to 20 mm from it through travel): `ignore`d, as the
+# record's neighbours are.
+ADJACENT = {"haas-umc-750": {"platter": ["base"], "head": ["base"]}}
+
+
 def prim_toml(r, bname, link, prims, ignore, part):
     out = [f"[[machine.body]]", f"name = {tv(bname)}", f"label = {tv(BODY_LABELS[bname])}", f"link = {tv(link)}",
            f"part = {tv(f'parts/haas/{r.name}/{bname}.fg')}"]
@@ -977,8 +1063,12 @@ def prim_toml(r, bname, link, prims, ignore, part):
     ignore = [i for i in ignore if i != "__display__"]
     if ignore:
         out.append(f"ignore = {tv(ignore)}")
+    if APART.get(r.name, {}).get(bname):
+        out.append(f"apart = {tv(APART[r.name][bname])}")
     if display:  # drawn, never collision-checked (CAM-MACHINE's `check = false`)
         out.append("check = false")
+    if bname in getattr(r, "envelopes", {}):  # the boxes holding Haas's model grown by its sag
+        out.append(f"envelope = {tv(r.envelopes[bname])}")
     for p in prims:
         if p[0] == "box":
             out += ["[[machine.body.box]]", f"min = {tv(p[1])}", f"max = {tv(p[2])}"]
@@ -1020,6 +1110,7 @@ def main():
             millturn(r)
         else:
             millturn(r, sub=True)
+        contain(r)
         text.append("# " + "-" * 93)
         text += r.lines
         os.makedirs(os.path.join(PARTS, name), exist_ok=True)

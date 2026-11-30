@@ -420,8 +420,8 @@ fn cache() -> &'static Mutex<HashMap<Key, Arc<Tris>>> {
     C.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// A body's triangles: a built-in body's containing envelope where forgecad ships a maker's model
-/// of it (its boxes, as the check takes them without the mesh), else its part where it has one
+/// A body's triangles: its containing envelope where it has one (its boxes, as the check takes
+/// them without the mesh), else its part where it has one
 /// that builds (found in `dir`, or among the built-in machines' embedded parts), else its
 /// primitives. Kept per body, part and folder.
 pub fn body_tris(def: &MachineDef, b: &Body, dir: Option<&Path>) -> Arc<Tris> {
@@ -435,27 +435,19 @@ pub fn body_tris(def: &MachineDef, b: &Body, dir: Option<&Path>) -> Arc<Tris> {
     if let Some(t) = cache().lock().expect("no panics while held").get(&key) {
         return t.clone();
     }
-    // a built-in body forgecad ships a maker's model of: its containing envelope, what the check
-    // takes where the mesh is not here (forge_machine_lang::collision_trees)
-    let envelope = dir
-        .is_none()
-        .then(|| forge_machine_builder::models::shipped_index(&def.name))
-        .flatten()
-        .and_then(|ms| {
-            ms.into_iter()
-                .find(|m| m.body.as_deref() == Some(b.name.as_str()) && !m.envelope.is_empty())
-        })
-        .map(|m| {
-            let boxes: Vec<forge_machine::def::Prim> = m
-                .envelope
-                .iter()
-                .map(|e| forge_machine::def::Prim::Box {
-                    min: [e[0], e[1], e[2]],
-                    max: [e[3], e[4], e[5]],
-                })
-                .collect();
-            prims_tris(&boxes)
-        });
+    // a body with a containing envelope (a maker's model grown by its sag): those boxes, what the
+    // check takes where the mesh is not here (forge_machine_lang::collision_trees)
+    let envelope = (!b.envelope.is_empty()).then(|| {
+        let boxes: Vec<forge_machine::def::Prim> = b
+            .envelope
+            .iter()
+            .map(|e| forge_machine::def::Prim::Box {
+                min: [e[0], e[1], e[2]],
+                max: [e[3], e[4], e[5]],
+            })
+            .collect();
+        prims_tris(&boxes)
+    });
     if let Some(t) = envelope {
         let t = Arc::new(t);
         cache()

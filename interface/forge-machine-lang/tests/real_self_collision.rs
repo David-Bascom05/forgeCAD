@@ -1,12 +1,12 @@
 //! The self-collision sweep of forge-machine's tests/collide.rs (every pair of bodies through the
 //! joints that move one against the other: each such joint swept end to end with the others at
-//! every combination of their ends), on the machines' real geometry: each body's real part
-//! (forge_machine_lang::real_trees, collide::check_with) where it has one, its envelope where not.
-//! Run over every machine forgecad ships a maker's model of (the converted Haas machines), so the
-//! machines drawn from real models are swept on the geometry their checks use. The real parts lie
-//! inside their envelopes, so a pair the envelope sweep proves clear is clear here; each pair it
-//! finds meeting is checked on the real parts at the pose where it meets, and what meets there
-//! is exactly REAL_CONTACTS.
+//! every combination of their ends), on the machines' collision geometry
+//! (forge_machine_lang::collision_trees without meshes: each body's envelope boxes, holding
+//! Haas's model grown by its sag, else its real part). Run over every machine forgecad ships a
+//! maker's model of. That geometry lies inside the records' primitives, so a pair their sweep
+//! proves clear is clear here; each pair it finds meeting (tests/collide.rs HULL_CONTACTS) is
+//! checked on it from there along the move, and what meets is exactly REAL_CONTACTS. Where the
+//! meshes are downloaded, they meet nowhere the envelopes do not.
 use forge_machine::MachineDef;
 use forge_machine::collide::{self, Verdict};
 use forge_machine::def::MountKind;
@@ -28,13 +28,19 @@ fn shipped() -> Vec<String> {
     out
 }
 
-/// The pairs that meet inside published travel, on the real geometry (machine, body, body, Hit or
-/// Near): the UMC-750's head reaches its tilted cradle and its platter at the ends of travel on
-/// the envelopes (a Hit, tests/collide.rs VENDOR_CONTACTS; the record cites its crash zones
-/// unknown), and on Haas's measured parts at that pose it is not proven clear (Near).
+/// The pairs that meet inside published travel, on the collision geometry (machine, body, body,
+/// Hit or Near): the UMC-750's head low in Z against its tilted cradle, platter and trunnion
+/// supports, and its tilted platter against its right support, at the ends of travel.
+/// Each envelope holds its mesh grown by its sag (5 to 7 mm) and up to a 5 mm cell, so bodies
+/// within about 16 mm of each other meet on them (a Hit: overlapping envelopes, a witness on
+/// their primitives). The record cites its crash zones unknown: a run there is a possible
+/// contact, not checked.
 const REAL_CONTACTS: &[(&str, &str, &str, &str)] = &[
-    ("haas-umc-750", "platter", "head", "Near"),
-    ("haas-umc-750", "cradle", "head", "Near"),
+    ("haas-umc-750", "platter", "head", "Hit"),
+    ("haas-umc-750", "platter", "support-r", "Hit"),
+    ("haas-umc-750", "cradle", "head", "Hit"),
+    ("haas-umc-750", "support-l", "head", "Hit"),
+    ("haas-umc-750", "support-r", "head", "Hit"),
 ];
 
 fn rapid(q0: Vec<f64>, q1: Vec<f64>) -> sim::Segment {
@@ -94,7 +100,10 @@ fn outside_zones(m: &MachineDef, q0: &[f64], q1: &[f64]) -> Vec<(f64, f64)> {
 /// (machine, body, body, Hit or Near).
 type Found = (String, String, String, String);
 
-fn sweep(m: &MachineDef, first: Option<&str>) -> Vec<(Found, Vec<f64>)> {
+/// Poses a contact of the primitives is checked at on the collision geometry, past the first.
+const POSES: usize = 1;
+
+fn sweep(m: &MachineDef, first: Option<&str>) -> Vec<(Found, Vec<Vec<f64>>)> {
     let mut found = Vec::new();
     let home: Vec<f64> = m.joints.iter().map(|j| j.home).collect();
     let chain = |l: &str| m.chain(l).unwrap_or_default();
@@ -132,8 +141,15 @@ fn sweep(m: &MachineDef, first: Option<&str>) -> Vec<(Found, Vec<f64>)> {
                     }
                 }
             }
+            // the records' primitives (a body's envelope boxes left to the check below)
             let mut d2 = m.clone();
-            d2.bodies = vec![a.clone(), b.clone()];
+            d2.bodies = [a, b]
+                .map(|x| forge_machine::def::Body {
+                    solid: None,
+                    apart: Vec::new(),
+                    ..x.clone()
+                })
+                .to_vec();
             let mount = |k: MountKind| {
                 d2.mounts
                     .iter()
@@ -162,12 +178,16 @@ fn sweep(m: &MachineDef, first: Option<&str>) -> Vec<(Found, Vec<f64>)> {
                 let tl = timeline(seg);
                 let rep = collide::check(&s2, &tl, &[]);
                 if let Some(c) = rep.contacts.first() {
-                    let (v, q) = match &c.verdict {
-                        Verdict::Hit { s, .. } => ("Hit", tl.segments[0].at(*s)),
-                        Verdict::Near { s0, s1, .. } => ("Near", tl.segments[0].at(0.5 * (s0 + s1))),
+                    let (v, s) = match &c.verdict {
+                        Verdict::Hit { s, .. } => ("Hit", *s),
+                        Verdict::Near { s0, s1, .. } => ("Near", 0.5 * (s0 + s1)),
                         Verdict::Clear => continue,
                     };
-                    found.push(((m.name.clone(), a.name.clone(), b.name.clone(), v.to_string()), q));
+                    // the poses from where the primitives meet to the move's end
+                    let poses = (0..=POSES)
+                        .map(|i| tl.segments[0].at(s + (1.0 - s) * i as f64 / POSES as f64))
+                        .collect();
+                    found.push(((m.name.clone(), a.name.clone(), b.name.clone(), v.to_string()), poses));
                     break;
                 }
             }
@@ -179,8 +199,12 @@ fn sweep(m: &MachineDef, first: Option<&str>) -> Vec<(Found, Vec<f64>)> {
 /// Bodies `a` and `b` of `m` at joint values q, checked on `trees` (their real parts): Hit, Near
 /// (not proven clear) or None (clear).
 fn at_pose(m: &MachineDef, trees: &collide::Trees, a: &str, b: &str, q: &[f64]) -> Option<&'static str> {
+    // the pair swept here whatever the record keeps apart (`apart` is the per-job check's)
     let mut d2 = m.clone();
     d2.bodies.retain(|x| x.name == a || x.name == b);
+    for x in &mut d2.bodies {
+        x.apart.clear();
+    }
     let mount = |k: MountKind| {
         d2.mounts
             .iter()
@@ -235,26 +259,36 @@ fn timeline(seg: sim::Segment) -> sim::Timeline {
     }
 }
 
-/// One machine: its envelope sweep's contacts checked on its real parts at their poses, against
-/// REAL_CONTACTS' rows for it.
+/// One machine: its primitives' sweep's contacts checked on its collision geometry along their
+/// moves, against REAL_CONTACTS' rows for it.
 fn sweep_machine(name: &str, first: Option<&str>) {
     let m = forge_machine::library::builtin_named(name).unwrap();
-    let (trees, left) = forge_machine_lang::real_trees(&m, None);
-    assert!(left.is_empty(), "{name}: bodies without real geometry: {left:?}");
-    // every checked body swept on its real part
+    // the collision geometry certification takes without the meshes (the same on every
+    // computer): each body's envelope boxes, else its real part
+    let (trees, how) = forge_machine_lang::collision_trees(&m, &forge_machine_lang::HostMeshes::new());
     for b in m.bodies.iter().filter(|b| b.check) {
-        assert!(trees.contains_key(&b.name), "{name} {}: no real geometry", b.name);
+        assert!(trees.contains_key(&b.name), "{name} {}: no collision geometry ({:?})", b.name, how.get(&b.name));
     }
-    // the real parts lie inside their envelopes (tests/parts.rs), their trees over the parts
-    // (tests/real_collision.rs), so a pair the envelope sweep proves clear through travel is
-    // clear on the real geometry; each pair it finds meeting is checked on the real parts at
-    // the pose where the envelopes meet (sweeping the real parts through a trunnion's whole
-    // travel takes minutes)
+    // the geometry lies inside the primitives (the envelope boxes in their hull: tools/machines/
+    // haas.py; a real part in its envelope: tests/parts.rs), so a pair the primitives' sweep
+    // proves clear through travel is clear on it; each pair they find meeting is checked on it
+    // from where they meet along the move (sweeping it through a trunnion's whole travel takes
+    // minutes)
     let env = sweep(&m, first);
     let mut real = BTreeSet::new();
-    for ((_, a, b, _), q) in &env {
-        if let Some(v) = at_pose(&m, &trees, a, b, q) {
+    let meshes = forge_machine_lang::host_meshes(name);
+    let (on_meshes, _) = forge_machine_lang::collision_trees(&m, &meshes);
+    for ((_, a, b, _), poses) in &env {
+        let v = poses.iter().find_map(|q| at_pose(&m, &trees, a, b, q));
+        if let Some(v) = v {
             real.insert((name.to_string(), a.clone(), b.clone(), v.to_string()));
+        }
+        // where the meshes are downloaded, they find nothing the envelopes do not (they lie
+        // inside them)
+        if !meshes.is_empty() && v.is_none() {
+            for q in poses {
+                assert_eq!(at_pose(&m, &on_meshes, a, b, q), None, "{name}: {a} vs {b} at {q:?} on the meshes");
+            }
         }
     }
     let pinned: BTreeSet<_> = REAL_CONTACTS

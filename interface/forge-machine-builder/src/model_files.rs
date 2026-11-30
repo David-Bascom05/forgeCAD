@@ -477,7 +477,9 @@ pub fn split_read(
 /// whatever the file's units) and written to `to_dir` as `<body>.stl` with the same placement and
 /// `source` as its note, beside a `models.toml`; a body named in `coarse` (display only: an
 /// enclosure) at three times `cell`. Models on the whole machine are left out (a
-/// shipped machine moves with its axes). Returns each written file with its size in bytes.
+/// shipped machine moves with its axes). The decimation's losses are put back: each triangle of
+/// the models with a corner more than two cells from the decimated mesh (a part folded away), as
+/// it was. Returns each written file with its size in bytes.
 pub fn ship(
     from_dir: &Path,
     ms: &[Model],
@@ -521,7 +523,22 @@ pub fn ship(
         } else {
             cell
         };
-        let piece = Piece::join(&all).decimated(c / first.scale);
+        let whole = Piece::join(&all);
+        let mut piece = whole.decimated(c / first.scale);
+        // what the decimation lost (a small part folded away): every triangle of the model with
+        // a corner farther than two cells from the decimated mesh, put back as it was
+        let tris = |p: &Piece| -> Vec<[V3; 3]> { p.tri.iter().map(|t| t.map(|i| p.pos[i as usize])).collect() };
+        let reach = 2.0 * c / first.scale;
+        let grid = Grid::new(tris(&piece), (4.0 * reach).max(1e-6));
+        let lost: Vec<[V3; 3]> = tris(&whole)
+            .into_iter()
+            .filter(|t| t.iter().any(|p| !grid.within(*p, reach)))
+            .collect();
+        for t in &lost {
+            let k = piece.pos.len() as u32;
+            piece.pos.extend_from_slice(t);
+            piece.tri.push([k, k + 1, k + 2]);
+        }
         let name = format!("{}.stl", models::safe(b));
         let bytes = piece.to_stl(&format!("{b}: {source}"));
         forge_dirs::fs::write(to_dir.join(&name), &bytes)
@@ -971,7 +988,7 @@ pub fn sag(
 }
 
 /// The default cell of `envelope` (mm), and of its hull (fine cells a side).
-pub const ENVELOPE_CELL: f64 = 10.0;
+pub const ENVELOPE_CELL: f64 = 5.0;
 pub const HULL_GROUP: usize = 10;
 /// The most boxes a hull takes (a larger one's cell is grown until it has no more).
 pub const MAX_HULL: usize = 32;
@@ -990,7 +1007,7 @@ pub struct Hull {
 /// grown by its `sag`, written into the index as `envelope` (boxes, base frame at home); returns
 /// (body, boxes, volume in litres). Cells of `cell` mm: those within `sag` of the mesh's surface
 /// (every surface point lies within half a cell of a sample, and a sample marks every cell its
-/// ball of sag plus half a cell meets), and those inside it (not reached from outside through
+/// ball of sag plus half a cell meets: a cell reaches at most that and its diagonal past it), and those inside it (not reached from outside through
 /// unmarked cells, or inside by the mesh's parity along a column), merged into boxes. The body
 /// carrying a part mount facing +z is cut at the mount's plane: the mount is its real top (the
 /// datum, a flat face its mesh holds exactly). A body without a sag keeps no envelope. With them,
@@ -1082,21 +1099,36 @@ fn voxel_boxes(
     let n = [0, 1, 2].map(|k| (((hi[k] - o[k]) / cell).ceil() as i64 + pad + 1) as usize);
     let at = |i: usize, j: usize, k: usize| (k * n[1] + j) * n[0] + i;
     let mut full = vec![false; n[0] * n[1] * n[2]];
-    // near the surface: the cells holding a sample, grown by the reach
-    let mut seed = std::collections::HashSet::new();
+    // near the surface: every cell within the sag and half a cell of a sample (each surface
+    // point lies within half a cell of one), by the cell's own distance from the sample
+    let r = sag + 0.5 * cell;
     let mut pts = Vec::new();
     for t in tris {
         pts.clear();
         samples(t, 0.5 * cell, &mut pts);
         for p in &pts {
-            seed.insert([0, 1, 2].map(|k| ((p[k] - o[k]) / cell).floor() as i64));
-        }
-    }
-    for c in &seed {
-        for k in (c[2] - reach).max(0)..=(c[2] + reach).min(n[2] as i64 - 1) {
-            for j in (c[1] - reach).max(0)..=(c[1] + reach).min(n[1] as i64 - 1) {
-                for i in (c[0] - reach).max(0)..=(c[0] + reach).min(n[0] as i64 - 1) {
-                    full[at(i as usize, j as usize, k as usize)] = true;
+            let c = [0, 1, 2].map(|k| ((p[k] - o[k]) / cell).floor() as i64);
+            for k in (c[2] - reach).max(0)..=(c[2] + reach).min(n[2] as i64 - 1) {
+                for j in (c[1] - reach).max(0)..=(c[1] + reach).min(n[1] as i64 - 1) {
+                    for i in (c[0] - reach).max(0)..=(c[0] + reach).min(n[0] as i64 - 1) {
+                        let x = at(i as usize, j as usize, k as usize);
+                        if full[x] {
+                            continue;
+                        }
+                        // the distance from p to the cell's box
+                        let d2: f64 = [i, j, k]
+                            .iter()
+                            .enumerate()
+                            .map(|(q, &ix)| {
+                                let lo = o[q] + ix as f64 * cell;
+                                let e = (lo - p[q]).max(p[q] - (lo + cell)).max(0.0);
+                                e * e
+                            })
+                            .sum();
+                        if d2 <= r * r {
+                            full[x] = true;
+                        }
+                    }
                 }
             }
         }
@@ -1475,7 +1507,7 @@ mod tests {
         for b in &ms[0].envelope {
             assert!(inside(&ms[0].hull, [b[0], b[1], b[2]]) && inside(&ms[0].hull, [b[3], b[4], b[5]]));
         }
-        assert!(r[0].hull < r[0].boxes, "{r:?}");
+        assert!(r[0].hull <= r[0].boxes && r[0].hull_litres >= r[0].litres, "{r:?}");
         let _ = forge_dirs::fs::remove_dir_all(&tmp);
     }
 }
