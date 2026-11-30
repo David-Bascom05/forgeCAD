@@ -17,6 +17,9 @@ pub struct SimSetup {
     /// The part turned over about x for this setup: its frame maps the part's (x, y, z) to
     /// (x, −y, h − z) with this h. None: the part as drawn.
     pub turned: Option<f64>,
+    /// The part posed by a quarter turn for this setup (`setup(.., up:, spin:)`): its frame maps
+    /// the part's point p to `forge_cam::pose::apply(pose, p)`. None: not posed.
+    pub pose: Option<forge_cam::pose::Rot>,
     /// The part's box in this setup's frame.
     pub part_box: ([f64; 3], [f64; 3]),
     pub stock: Stock,
@@ -73,14 +76,16 @@ impl Cam {
                 let p = &self.parts[s.part];
                 let (src_part, turned) = match p.turn_of {
                     Some(k) => (&self.parts[k], Some(self.parts[k].h())),
-                    None => (p, None),
+                    None => (p.pose_of.map_or(p, |(k, _)| &self.parts[k]), None),
                 };
+                let pose = p.pose_of.map(|x| x.1);
                 SimSetup {
                     name: s.name.clone(),
                     part_src: src_part.src.clone(),
                     part_dir: src_part.pdir.clone(),
                     part_file: src_part.file.clone(),
                     turned,
+                    pose,
                     part_box: p.bbox,
                     stock: s.stock,
                     origin: s.origin,

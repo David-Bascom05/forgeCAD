@@ -1289,7 +1289,7 @@ fn program(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::Theme) {
                         .as_deref()
                         .map(|f| format!(", in {f}"))
                         .unwrap_or_default(),
-                    if s.turned.is_some() { ", turned over" } else { "" }
+                    if s.turned.is_some() { ", turned over" } else if s.pose.is_some() { ", posed on its side (the stock shown as its box)" } else { "" }
                 );
                 ui.label(egui::RichText::new(st_desc).size(11.0).color(t.ink2));
                 for &k in &ops {

@@ -162,10 +162,12 @@ name = "forge-cam-lang"
 version = "0.1.0"
 dependencies = [
  "forge-agent",
+ "forge-asm",
  "forge-cam",
  "forge-cam-3d",
  "forge-cam-geom",
  "forge-dirs",
+ "forge-geom",
  "forge-git",
  "forge-lang",
  "forge-library",
@@ -179,6 +181,7 @@ dependencies = [
  "forge-sketch",
  "forge-step",
  "forge-tooling",
+ "forge-topo",
  "forge-turn-lang",
  "forge-workholding",
  "forge-workholding-builder",

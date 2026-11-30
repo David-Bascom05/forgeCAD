@@ -3631,9 +3631,20 @@ impl Gui {
         if let Some(w) = &mut self.shell.cam
             && w.op_dlg.is_some()
         {
-            self.shell.status = match &text {
-                Ok(t) => w.pick(t),
-                Err(e) => e.text(),
+            // an edge of the part joins the op's chain, by its handle (as `query` lists it)
+            let handle = edge.and_then(|k| {
+                let body = self.inspector.data.as_ref()?.bodies.first()?.clone();
+                let e = forge_agent::select::Ent::Edge(forge_topo::EdgeId(k));
+                forge_agent::select::handles(&body)
+                    .get(&forge_agent::select::name(&body, e))
+                    .cloned()
+            });
+            self.shell.status = match (&handle, &text) {
+                (Some(h), _) => w.pick_edge(h),
+                _ => match &text {
+                    Ok(t) => w.pick(t),
+                    Err(e) => e.text(),
+                },
             };
             v.nav.selected.clear();
             v.clicked.clear();

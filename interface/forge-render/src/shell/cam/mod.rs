@@ -222,6 +222,19 @@ impl OpDlg {
     }
 }
 
+/// The edges' handles a chain's text names (`chain(f, "@e1 @e2")`); none for other text.
+pub fn chain_handles(text: &str) -> Vec<String> {
+    let Some(q) = text.find('"') else {
+        return vec![];
+    };
+    let inner = text[q + 1..].split('"').next().unwrap_or("");
+    inner
+        .split_whitespace()
+        .filter(|w| w.starts_with('@'))
+        .map(str::to_string)
+        .collect()
+}
+
 /// The post dialog's state.
 #[derive(Clone, Debug, Default)]
 pub struct PostDlg {
@@ -653,6 +666,44 @@ impl CamWs {
             }
         }
         format!("{}: {v}", field.label)
+    }
+
+    /// An edge picked in the view while an op dialog is up (its handle, `@e1f2`): it joins the
+    /// op's chain of edges, or leaves it when it is there already. Says what was done.
+    pub fn pick_edge(&mut self, handle: &str) -> String {
+        let Some(d) = &mut self.op_dlg else {
+            return String::new();
+        };
+        let Some(spec) = schema::spec(&d.func) else {
+            return String::new();
+        };
+        let Some(field) = spec.fields.iter().find(|f| f.kind == schema::Kind::Chain) else {
+            return format!("Picked edge {handle}: {} takes no chain of edges", spec.label);
+        };
+        let Some(part) = self.parts.first() else {
+            return String::new();
+        };
+        let mut hs = chain_handles(d.get(field.arg));
+        let joined = if let Some(k) = hs.iter().position(|h| h == handle) {
+            hs.remove(k);
+            false
+        } else {
+            hs.push(handle.to_string());
+            true
+        };
+        let v = if hs.is_empty() {
+            String::new()
+        } else {
+            format!("chain({}, \"{}\")", part.name, hs.join(" "))
+        };
+        d.set(field.arg, v);
+        format!(
+            "{}: {handle} {}, {} edge{}",
+            field.label,
+            if joined { "joined" } else { "left" },
+            hs.len(),
+            if hs.len() == 1 { "" } else { "s" }
+        )
     }
 
     /// The setup in focus, else the last.
@@ -1266,6 +1317,8 @@ impl CamWs {
             "retract",
             "at",
             "fixture",
+            "up",
+            "spin",
         ] {
             out.push((k, get(k)));
         }
@@ -1388,7 +1441,8 @@ impl CamWs {
 }
 
 /// A lathe setup's keywords, in the order they are written (docs/cam-turning.md).
-pub const LATHE_KW: [&str; 8] = [
+pub const LATHE_KW: [&str; 9] = [
+    "from",
     "bar",
     "front",
     "chuck",

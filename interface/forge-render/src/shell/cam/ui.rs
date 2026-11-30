@@ -1512,6 +1512,31 @@ fn op_dialog(
                             val = if w.trim().is_empty() { String::new() } else { format!("\"{w}\"") };
                         }
                     }
+                    Kind::Chain => {
+                        // the picked edges' handles; the chain written as `chain(PART, "..")`
+                        let handles = super::chain_handles(&val);
+                        let shown = match handles.len() {
+                            0 => format!("none ({})", f.default),
+                            1 => "1 edge".to_string(),
+                            n => format!("{n} edges"),
+                        };
+                        fact(ui, t, f.label, &shown, DLG_W, if handles.is_empty() { t.ink2 } else { t.ink });
+                        if !handles.is_empty() {
+                            note(ui, &handles.join(" "), DLG_W, t.ink2);
+                            ui.horizontal(|ui| {
+                                ui.add_space(146.0);
+                                if button(ui, t, "Clear Chain", false, "cam:op:chain-clear".into(), places) {
+                                    val = String::new();
+                                }
+                            });
+                        }
+                        note(
+                            ui,
+                            "Pick the part's edges in the view, one loop in one horizontal plane: each edge picked joins the chain, picked again leaves it. The contour follows the chain in place of the section, down to its height by default.",
+                            DLG_W,
+                            t.ink2,
+                        );
+                    }
                     Kind::Choice(words) => {
                         let mut items: Vec<(String, String)> = vec![];
                         if !f.required {
@@ -1552,6 +1577,23 @@ fn op_dialog(
                             }
                             if let Some(h) = o.hex {
                                 fact(ui, t, "Chip thickness (thinned)", &format!("{} mm", num(h)), DLG_W, t.ink);
+                            }
+                            // G8: the vise holds the part against this cut
+                            if let Some(held) = &o.held {
+                                let (word, rest) = held.split_once(": ").unwrap_or((held.as_str(), ""));
+                                let ink = match word {
+                                    "held" => t.ink,
+                                    "not held" => t.error,
+                                    _ => t.ink2,
+                                };
+                                let mut w = word.to_string();
+                                if let Some(c) = w.get(0..1) {
+                                    w = c.to_uppercase() + &w[1..];
+                                }
+                                fact(ui, t, "Part held (G8)", &w, DLG_W, ink);
+                                if !rest.is_empty() {
+                                    note(ui, rest, DLG_W, t.ink2);
+                                }
                             }
                         }
                     }
@@ -1781,6 +1823,35 @@ fn setup_dialog(
                     let mut fr = get(d, "from");
                     arg_choice(ui, t, "Continue from", &mut fr, &froms, "cam:setup:from", places);
                     set(d, "from", fr);
+                    heading(ui, t, "Part orientation", DLG_W);
+                    // which of the part's axes points up the spindle, and a quarter turn about it
+                    let ups: Vec<(String, String)> = [
+                        ("", "+z, as modelled (default)"),
+                        ("\"-z\"", "-z, upside down"),
+                        ("\"+x\"", "+x, on its side"),
+                        ("\"-x\"", "-x, on its side"),
+                        ("\"+y\"", "+y, on its side"),
+                        ("\"-y\"", "-y, on its side"),
+                    ]
+                    .iter()
+                    .map(|(a, b)| (a.to_string(), b.to_string()))
+                    .collect();
+                    let mut up = get(d, "up");
+                    arg_choice(ui, t, "Spindle points along", &mut up, &ups, "cam:setup:up", places);
+                    set(d, "up", up);
+                    let spins: Vec<(String, String)> = [("", "0° (default)"), ("90", "90°"), ("180", "180°"), ("270", "270°")]
+                        .iter()
+                        .map(|(a, b)| (a.to_string(), b.to_string()))
+                        .collect();
+                    let mut spin = get(d, "spin");
+                    arg_choice(ui, t, "Turned about it", &mut spin, &spins, "cam:setup:spin", places);
+                    set(d, "spin", spin);
+                    note(
+                        ui,
+                        "The part's axis named points up the spindle; the part is rotated exactly and checked as in any setup. Continuing from an earlier setup onto a side, the stock is carried as its box.",
+                        DLG_W,
+                        t.ink2,
+                    );
                 }
                 1 => {
                     let mut k = get(d, "stock_kind");
@@ -1802,7 +1873,7 @@ fn setup_dialog(
                                 set(d, key, s);
                             }
                         }
-                        "from" => note(ui, "The stock that setup provably left, turned over about x.", DLG_W, t.ink2),
+                        "from" => note(ui, "The stock that setup provably left, turned over about x, or posed as this setup sets the part (on a side: its box).", DLG_W, t.ink2),
                         "cylinder" | "tube" => {
                             let mut rows = vec![("d", "Diameter", "the part's reach + the radial margin")];
                             if k == "tube" {
@@ -1965,10 +2036,24 @@ fn lathe_dialog(
                     arg_choice(ui, t, "Chuck", &mut c, &chucks, "cam:setup:chuck", places);
                     set(d, "chuck", c);
                     note(ui, "The chuck's face (z), grip length and jaw height: its envelope as it turns is what G2 keeps every tool body clear of.", DLG_W, t.ink2);
+                    // a second operation: the piece an earlier lathe setup parted off, end for end
+                    let mut froms: Vec<(String, String)> = vec![(String::new(), "none (from the bar)".into())];
+                    froms.extend(
+                        w.stmts
+                            .iter()
+                            .filter(|s| s.func == "lathe_setup" && Some(s.name.as_str()) != d.id.as_deref())
+                            .map(|s| (s.name.clone(), format!("{} (the piece it parts off, end for end)", s.name))),
+                    );
+                    let mut fr = get(d, "from");
+                    arg_choice(ui, t, "Continue from", &mut fr, &froms, "cam:setup:from", places);
+                    set(d, "from", fr);
+                    if !get(d, "from").is_empty() {
+                        note(ui, "A second operation: the jaws grip the widest of the piece in their band, which that setup must have turned; its stock is what it left.", DLG_W, t.ink2);
+                    }
                 }
                 1 => {
                     for (key, label, hint, unit) in [
-                        ("bar", "Bar diameter", "required", "mm"),
+                        ("bar", "Bar diameter", "required (optional after another setup)", "mm"),
                         ("front", "Front face at", "the bar's front face, z", "mm z"),
                     ] {
                         let mut x = get(d, key);
