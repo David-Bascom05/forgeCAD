@@ -1,0 +1,28 @@
+# The edge-render check part: a square plate, a raised boss with a centre hole, four small
+# corner holes (research/ui-audit/edge-render). Circles of several sizes on one view.
+shared S = 80
+shared t = 8
+param top.r = 18
+param top.k = 6
+param hb.h = 10
+param centre.d = 12
+param small.d = 5
+
+sketch plan(on: xy) {
+  outline = rect(corner: (0, 0), size: (S, S))
+}
+base = extrude(plan, t)
+sketch top(on: base.end) {
+  c = circle((S / 2, S / 2), r)
+  m = pt(S / 2, S / 2)
+  p1 = pt(k + 4, k + 4)
+  p2 = pt(S - k - 4, k + 4)
+  p3 = pt(k + 4, S - k - 4)
+  p4 = pt(S - k - 4, S - k - 4)
+}
+boss = extrude(top.c, h)
+centre = hole(at: top.m, d: d, depth: thru)
+small1 = hole(at: top.p1, d: d, depth: thru)
+small2 = hole(at: top.p2, d: small.d, depth: thru)
+small3 = hole(at: top.p3, d: small.d, depth: thru)
+small4 = hole(at: top.p4, d: small.d, depth: thru)
