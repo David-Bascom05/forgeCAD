@@ -63,7 +63,17 @@ async function type(p, text, enter) {
 const settle = (ms = 600) => new Promise((r) => setTimeout(r, ms));
 // a ribbon tool on its tab: the tab clicked, then the tool once the ribbon shows it
 async function tool(p, tab, name) {
+  // a tool's name can be on two tabs (3D Model's Draft feature, Inspect's Draft analysis): the
+  // tab is clicked, then its own tools waited for before the click
+  const before = (await p.evaluate(() => window.forgecad.state())).tab;
   await click(p, `tab:${tab}`);
+  const t0 = Date.now();
+  while (Date.now() - t0 < 30000) {
+    await p.evaluate(() => window.forgecad.fc.app_wake());
+    await settle(250);
+    const s = await p.evaluate(() => window.forgecad.state());
+    if (s.tab !== before && has(`tool:${name}`)(s)) break;
+  }
   await click(p, `tool:${name}`);
 }
 const built = (s) => s.path && s.seq > 0 && s.done === s.seq;
