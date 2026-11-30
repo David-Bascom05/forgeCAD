@@ -42,7 +42,7 @@ pub fn of(body: &Body, name: Name) -> Result<Profile, &'static str> {
                 }
                 let s = s.signum();
                 let x = frame.vec_to_local(ci.frame.x().get());
-                let off = x.y.atan2(x.x);
+                let off = dmath::atan2(x.y, x.x);
                 let t = |u: f64| off + s * u;
                 let (lo, hi) = (e.range.lo, e.range.hi);
                 let (from, to) = if co.forward {

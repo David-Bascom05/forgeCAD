@@ -202,7 +202,7 @@ fn offset_all(
     outward: bool,
     open: &[Name],
 ) -> Result<Moved, ShellError> {
-    if thickness <= tol::MIN_LENGTH || per.iter().any(|p| !(p.1 > tol::MIN_LENGTH)) {
+    if thickness <= tol::MIN_LENGTH || per.iter().any(|p| p.1.is_nan() || p.1 <= tol::MIN_LENGTH) {
         return Err(ShellError::TooThin);
     }
     // the thickest wall: how far any vertex can move
