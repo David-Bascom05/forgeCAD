@@ -4,6 +4,7 @@
 
 use super::Gui;
 use crate::shell::env::EnvId;
+use crate::shell::mode_view::ModeView;
 use crate::shell::sheet::SheetCmd;
 
 impl Gui {
@@ -110,5 +111,30 @@ impl Gui {
         if let Err(why) = self.env_named(&name) {
             self.shell.status = format!("--env {name}: {why}");
         }
+    }
+
+    /// Each frame, before the chrome is drawn and after anything that may change the mode: the
+    /// view's state put away for the mode left and given back for the one now shown
+    /// (`shell/mode_view.rs`), and the View tab's Section button read from the view.
+    pub(super) fn mode_view_frame(&mut self) {
+        let now = self.shell.env;
+        let Some(v) = &mut self.view else {
+            self.shell.view.section = false;
+            return;
+        };
+        let (views, i) = (&mut self.shell.mode_views, &mut self.shell.inspect);
+        let back = views.switch(now, || ModeView {
+            axis: v.nav.section.take(),
+            cut: i.cut.take(),
+            section_open: std::mem::take(&mut i.section_open),
+        });
+        if let Some(back) = back {
+            i.pick_plane = None;
+            v.nav.section = back.axis;
+            i.cut = back.cut;
+            i.section_open = back.section_open;
+            v.dirty = true;
+        }
+        self.shell.view.section = v.nav.section.is_some();
     }
 }
