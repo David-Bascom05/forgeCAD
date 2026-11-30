@@ -10,6 +10,18 @@ on:
       - "kernel/forge-bool/src/ssi.rs"
       - "interface/forge-lang/tests/round_node.rs"
       - ".github/workflows/node-mutation.yml"
+      # round_node builds a whole .fg fillet through forge-lang's Cargo closure, and only this workflow runs it with the mend off
+      - "kernel/**"
+      - "interface/forge-lang/**"
+      - "interface/forge-agent/**"
+      - "interface/forge-history/**"
+      - "interface/forge-keep/**"
+      - "interface/forge-units/**"
+      - "verify/forge-refold/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
   pull_request:
     paths:
       - "kernel/forge-geom/src/node.rs"
@@ -17,6 +29,18 @@ on:
       - "kernel/forge-bool/src/ssi.rs"
       - "interface/forge-lang/tests/round_node.rs"
       - ".github/workflows/node-mutation.yml"
+      # round_node builds a whole .fg fillet through forge-lang's Cargo closure, and only this workflow runs it with the mend off
+      - "kernel/**"
+      - "interface/forge-lang/**"
+      - "interface/forge-agent/**"
+      - "interface/forge-history/**"
+      - "interface/forge-keep/**"
+      - "interface/forge-units/**"
+      - "verify/forge-refold/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
   workflow_dispatch:
 
 # A new push to a pull request cancels that pull request's runs still queued or running for its
