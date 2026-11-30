@@ -1,6 +1,7 @@
 //! A part provided as built geometry (research/hosted/DESIGN.md §17.10, hidden parts): an
 //! assembly whose part file this client cannot read builds with the server's STEP body and
 //! anchors in its place, mates to its anchors, and knows it is provided (reference only).
+#![cfg(not(target_os = "wasi"))] // temp folders and the examples beside them: not in WASI
 
 use std::path::PathBuf;
 
