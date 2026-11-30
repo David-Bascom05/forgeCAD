@@ -25,18 +25,24 @@ thread_local! {
     static CONFIG: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
 }
 
-/// The page: this tab is served at `url` with `token` (an empty url: LOCAL again). Refused for
-/// an address that is not this machine's.
+/// The page: this tab is served at `url` with `token` (an empty url: LOCAL again). An empty
+/// token: the browser's session cookie signs the connection in (a page served from the server's
+/// own address, signed in at its console). `wss://` anywhere; `ws://` only to this machine (a
+/// token or cookie sent elsewhere would cross the network in clear).
 #[wasm_bindgen]
 pub fn app_sync_config(url: String, token: String) -> Result<(), JsValue> {
     if url.is_empty() {
         CONFIG.with(|c| *c.borrow_mut() = None);
         return Ok(());
     }
+    if url.starts_with("wss://") && url.len() > "wss://".len() {
+        CONFIG.with(|c| *c.borrow_mut() = Some((url, token)));
+        return Ok(());
+    }
     let host = url
         .strip_prefix("ws://")
         .and_then(|r| r.split('/').next())
-        .ok_or_else(|| JsValue::from_str("?sync= takes ws://HOST:PORT/sync"))?;
+        .ok_or_else(|| JsValue::from_str("?sync= takes wss://HOST/sync (or ws:// to this machine)"))?;
     let bare = host
         .rsplit_once(':')
         .map_or(host, |x| x.0)
@@ -46,7 +52,7 @@ pub fn app_sync_config(url: String, token: String) -> Result<(), JsValue> {
         || bare.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
     if !loopback {
         return Err(JsValue::from_str(
-            "?sync= must be this machine (phase 1 has no TLS: a token sent elsewhere would cross the network in clear)",
+            "?sync=ws:// must be this machine: use wss:// for a server elsewhere (a sign-in sent in clear could be read on the way)",
         ));
     }
     CONFIG.with(|c| *c.borrow_mut() = Some((url, token)));
