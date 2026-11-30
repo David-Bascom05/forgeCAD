@@ -455,9 +455,12 @@ pub fn fillet_with(body: &Body, edges: &[FilletEdge], opts: &FilletOptions, feat
     };
     // every other way refused: a closed round may roll over a rim and back
     match got {
-        Err(FilletError::Overflow { .. } | FilletError::Corner { .. } | FilletError::Mitre { .. })
-            if !opts.cliff && opts.setbacks.is_empty() =>
-        {
+        Err(
+            FilletError::Overflow { .. }
+            | FilletError::Corner { .. }
+            | FilletError::Mitre { .. }
+            | FilletError::Tangency { .. },
+        ) if !opts.cliff && opts.setbacks.is_empty() => {
             fillet_cliff::retry(body, edges, opts, feature).map_or(got, Ok)
         }
         // built, but its counts break the Euler rule (the caller refuses such a round): a closed
@@ -3161,6 +3164,18 @@ impl<'n> Builder<'n> {
         let unsure = self.unsure;
         let free_end = self.free_end;
         let first = self.rolled.first().map(|r| r.edge);
+        // where each rolled edge ends, to name the one a ring that shrank to nothing sits on
+        let ran: Vec<(EdgeId, [Point3; 2])> = self
+            .rolled
+            .iter()
+            .map(|r| {
+                let e = self.body.edge(r.edge);
+                (
+                    r.edge,
+                    [self.body.vertex(e.start).point, self.body.vertex(e.end).point],
+                )
+            })
+            .collect();
         self.collapse(no_width);
         let mut out = self.body.into_compact();
         if !euler_sound(&out)
@@ -3224,6 +3239,27 @@ impl<'n> Builder<'n> {
             })
         {
             return Err(FilletError::Overflow { edge: e });
+        }
+        // nor a ring that is no whole period (forge-topo's check: a degenerate edge): the round
+        // shrinking to nothing where the edge's two faces turn tangent, as where two bores of one
+        // size cross and touch. No size rounds it: refused on the rolled edge nearest the ring.
+        if first.is_some()
+            && let Some(at) = out.edge_ids().find_map(|x| {
+                let y = out.edge(x);
+                (y.start == y.end
+                    && y.curve
+                        .domain()
+                        .period
+                        .is_none_or(|p| (y.range.width() - p).abs() > tol::ANGULAR * 10.0))
+                .then(|| out.vertex(y.start).point)
+            })
+        {
+            let near = |q: &[Point3; 2]| q.iter().map(|p| p.distance(at)).fold(f64::INFINITY, f64::min);
+            let edge = ran
+                .iter()
+                .min_by(|a, b| near(&a.1).total_cmp(&near(&b.1)))
+                .map_or(EdgeId(0), |r| r.0);
+            return Err(FilletError::Tangency { edge });
         }
         if let Some(edge) = free_end
             && !forge_topo::check(&out).is_empty()

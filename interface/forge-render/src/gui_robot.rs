@@ -429,15 +429,22 @@ pub fn robot_write(file: &str) -> String {
     let out = dir.unwrap_or_default().join(format!("{name}_urdf"));
     let mut files = vec![(out.join(format!("{}.urdf", e.name)), e.urdf.into_bytes())];
     files.extend(e.meshes.into_iter().map(|(n, b)| (out.join(n), b)));
+    // each file whole (written beside, renamed over), and all of them or none: a failure takes
+    // back the files this export wrote
+    let mut wrote: Vec<std::path::PathBuf> = vec![];
     for (p, b) in files {
-        if let Some(d) = p.parent()
-            && let Err(e) = forge_dirs::fs::create_dir_all(d)
-        {
-            return e.to_string();
+        let put = match p.parent() {
+            Some(d) => forge_dirs::fs::create_dir_all(d),
+            None => Ok(()),
         }
-        if let Err(e) = forge_dirs::fs::write(&p, b) {
-            return e.to_string();
+        .and_then(|()| forge_dirs::fs::write_atomic(&p, b));
+        if let Err(e) = put {
+            for w in &wrote {
+                let _ = forge_dirs::fs::remove_file(w);
+            }
+            return format!("not exported: {}: {e}", p.display());
         }
+        wrote.push(p);
     }
     format!("wrote {}", out.display())
 }

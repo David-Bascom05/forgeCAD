@@ -982,10 +982,20 @@ impl DrawingEnv {
 
     fn export(&mut self, c: DwgCmd) {
         let Some(d) = &self.made else { return };
+        // a drawing with errors (a model that did not build, or is no valid solid) or a preview
+        // not yet made writes no sheet (research/kernel-audit/export-integrity.md)
+        if !d.ok() || self.previewing {
+            let why = d.errors.iter().find(|e| !e.warning).map_or_else(
+                || "the drawing is a preview: finish or cancel it first".to_string(),
+                |e| format!("{:?}", e.problem),
+            );
+            self.message = format!("Not exported: {why}");
+            return;
+        }
         let stem = self.path.strip_suffix(".fg").unwrap_or(&self.path).to_string();
         let res = if c == DwgCmd::ExportPdf {
             let out = format!("{stem}.pdf");
-            forge_dirs::fs::write(&out, forge_draw::pdf::pdf(&d.pages)).map(|_| out)
+            forge_dirs::fs::write_atomic(&out, forge_draw::pdf::pdf(&d.pages)).map(|_| out)
         } else {
             let ext = if c == DwgCmd::ExportDwg { "dwg" } else { "dxf" };
             let mut last = Ok(String::new());
@@ -1000,7 +1010,11 @@ impl DrawingEnv {
                 } else {
                     forge_draw::dxf::dxf(p).into_bytes()
                 };
-                last = forge_dirs::fs::write(&out, bytes).map(|_| out);
+                // the first page that fails is what is said, not the last that wrote
+                last = forge_dirs::fs::write_atomic(&out, bytes).map(|_| out);
+                if last.is_err() {
+                    break;
+                }
             }
             last
         };

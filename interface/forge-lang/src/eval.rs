@@ -2302,11 +2302,42 @@ impl<'s> Eval<'s> {
         let result = self.b.push(f, hid).map_err(|error| Error::Build {
             span,
             id: id.into(),
+            at: self.refused_at(&error),
             error,
             fit: None,
         });
         self.record_feature(id, kind, span, dims, was_building, result)
             .map(|idx| (idx, hid))
+    }
+
+    /// The edge a fillet's refusal names, as a handle on the part it was refused on: only where
+    /// that is the one solid the part holds, uncompacted, so the kernel's id is the part's.
+    fn refused_at(&self, error: &forge_model::RegenError) -> Option<Box<crate::error::Handles>> {
+        use forge_ops::FilletError as F;
+        let forge_model::RegenError::Fillet {
+            error:
+                F::Tangency { edge }
+                | F::Overflow { edge }
+                | F::NoBlend { edge }
+                | F::Smooth { edge }
+                | F::BadRadius { edge }
+                | F::FreeEnd { edge }
+                | F::Crossed { edge }
+                | F::TooLarge { edge, .. },
+            ..
+        } = error
+        else {
+            return None;
+        };
+        let one = self.b.stages.last().is_some_and(|st| st.solids.len() == 1);
+        let body = self.b.body().filter(|b| one && b.dead == 0)?;
+        if !body.edge_ids().any(|e| e == *edge) {
+            return None;
+        }
+        let name = body.edge(*edge).name;
+        forge_agent::select::handles(body)
+            .remove(&name)
+            .map(|h| Box::new(crate::error::Handles(vec![h])))
     }
 
     /// Adds a feature to the history and builds it by `push`, keeping its record.

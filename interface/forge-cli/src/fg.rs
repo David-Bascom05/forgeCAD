@@ -84,6 +84,24 @@ fn typed(e: &Error, src: &str) -> Reply {
     }
 }
 
+/// An export refused (`forge_lang::export::refusal`): a failed build, naming the feature and with
+/// the build's fixes, or a body that is not a valid solid, with its check problems. No file.
+fn refused(run: &Run, src: &str) -> Option<Reply> {
+    let r = forge_lang::export::refusal(run)?;
+    let mut text = format!("error {}: {}", r.kind(), r.text());
+    for fx in r.fixes() {
+        let mut s = String::new();
+        fx.json().write(&mut s);
+        text.push_str(&format!("\n  fix: {s}"));
+    }
+    Some(Reply {
+        ok: false,
+        text,
+        json: Json::obj(vec![("ok", false.into()), ("error", r.json(src))]),
+        png: None,
+    })
+}
+
 fn obj_push(j: &mut Json, k: &str, v: Json) {
     if let Json::Obj(f) = j {
         f.push((k.into(), v));
@@ -262,7 +280,8 @@ impl Session {
             );
         }
         Reply {
-            ok: run.ok(),
+            // a part that built but is no valid solid is a failed build
+            ok: run.succeeded(),
             text: report::text(run, src),
             json,
             png: None,
@@ -322,7 +341,13 @@ impl Session {
                 COMMANDS.join(" ")
             )),
         };
-        r.unwrap_or_else(fail)
+        let mut r = r.unwrap_or_else(fail);
+        // a refused or failed export, program or sheet carries no file: nothing to write, over
+        // MCP or on the command line (research/kernel-audit/export-integrity.md)
+        if !r.ok && matches!(cmd, "export" | "cam" | "bend") {
+            r.png = None;
+        }
+        r
     }
 
     /// `bend F [sheet]`: a bending document's reply (`forgecad.bending/1`): the press-brake
@@ -970,7 +995,11 @@ impl Session {
         if a.words.first().is_some_and(|w| w == "urdf") {
             return self.export_urdf(a);
         }
-        let (run, _) = self.built(&a.file)?;
+        let (run, src) = self.built(&a.file)?;
+        // a failed build, or a body that is no valid solid, exports nothing (STEP, DXF, DWG)
+        if let Some(r) = refused(&run, &src) {
+            return Ok(r);
+        }
         if let Some(fmt) = a.words.first().filter(|w| *w == "dxf" || *w == "dwg") {
             let dwg = fmt == "dwg";
             let s = match a.words.get(1) {
@@ -1057,6 +1086,9 @@ impl Session {
         use forge_lang::meshfile;
         let o = meshfile::Options::parse(&a.words)?;
         let (mut run, src) = self.built(&a.file)?;
+        if let Some(r) = refused(&run, &src) {
+            return Ok(r);
+        }
         let path = self.path(&a.file)?;
         let dir = path.parent().map(Path::to_path_buf);
         // an assembly's parts' bodies are kept only when asked for

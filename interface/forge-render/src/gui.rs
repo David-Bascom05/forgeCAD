@@ -36,8 +36,6 @@ pub mod gui_docs;
 mod gui_env;
 #[path = "gui_explode.rs"]
 mod gui_explode;
-#[path = "gui_record.rs"]
-pub mod gui_record;
 #[path = "gui_fgmarks.rs"]
 mod gui_fgmarks;
 #[path = "gui_inspect.rs"]
@@ -48,6 +46,8 @@ pub mod gui_machine;
 pub mod gui_markup;
 #[path = "gui_overlay.rs"]
 mod gui_overlay;
+#[path = "gui_record.rs"]
+pub mod gui_record;
 #[path = "gui_robot.rs"]
 pub mod gui_robot;
 #[path = "gui_sheet.rs"]
@@ -1099,7 +1099,11 @@ impl Gui {
                     // Turn on history (a Create there failed with its words never shown)
                     let kept = self.vers_kept();
                     if !kept && matches!(c, VersionsCmd::Create | VersionsCmd::Release) {
-                        let what = if matches!(c, VersionsCmd::Create) { "Create Version" } else { "Release" };
+                        let what = if matches!(c, VersionsCmd::Create) {
+                            "Create Version"
+                        } else {
+                            "Release"
+                        };
                         self.shell.status =
                             format!("{what}: this folder keeps no history. Turn it on in Versions first");
                     }
@@ -1111,7 +1115,9 @@ impl Gui {
                     match c {
                         VersionsCmd::Show => {}
                         VersionsCmd::Create if kept => v.dialog = Some((String::new(), String::new())),
-                        VersionsCmd::Release if kept => v.release = Some((String::new(), String::new(), false)),
+                        VersionsCmd::Release if kept => {
+                            v.release = Some((String::new(), String::new(), false))
+                        }
                         VersionsCmd::Create | VersionsCmd::Release => {}
                         VersionsCmd::UpdateAll => v.out.push(VersionsAct::Update(None)),
                         // the newest version against the working copy
@@ -2433,6 +2439,45 @@ impl Headless {
 }
 
 impl Gui {
+    /// Why the open part's last build may not be exported, or None: a build that failed, or a
+    /// part that is no valid solid (its measure's check problems), writes no file and says no
+    /// "Wrote"/"Exported" (research/kernel-audit/export-integrity.md).
+    pub(crate) fn export_refused(&self) -> Option<String> {
+        refused_of(self.last_built.as_ref())
+    }
+}
+
+/// `Gui::export_refused` of a build's word.
+fn refused_of(b: Option<&LastBuilt>) -> Option<String> {
+    {
+        let b = b?;
+        if !b.ok {
+            let why = b
+                .issues
+                .iter()
+                .find(|i| i.starts_with("Error"))
+                .map_or(String::new(), |i| {
+                    format!(": {}", i.trim_start_matches("Error: "))
+                });
+            return Some(format!("Not exported: the part did not build{why}"));
+        }
+        if let Some(m) = &b.measure
+            && m.problems > 0
+        {
+            let first = m.invalid.first().map_or(String::new(), |p| {
+                format!(": {} on {}: {}", p.kind, p.body, p.reason)
+            });
+            return Some(format!(
+                "Not exported: the part is not a valid solid ({} check problem{}){first}",
+                m.problems,
+                if m.problems == 1 { "" } else { "s" }
+            ));
+        }
+        None
+    }
+}
+
+impl Gui {
     /// Opens a Forge (.fg) part: its worker builds it at once, and keeps its stages warm after.
     fn open_fg(&mut self, path: &str) -> bool {
         let gpu = crate::fg::gpu_of(&self.device, &self.queue, &self.adapter);
@@ -2597,6 +2642,7 @@ impl Gui {
                     .map(|i| format!("{:?}: {}", i.severity, i.text))
                     .collect(),
             });
+            let refused = refused_of(self.last_built.as_ref());
             if let Some(p) = &mut self.shell.fg {
                 p.summary = b.summary(crate::shell::ux::System::of_doc(self.shell.units));
                 // a part that gained a component is an assembly now (and back)
@@ -2610,6 +2656,7 @@ impl Gui {
                 if let Some(c) = b.cutlist {
                     p.cutlist = c;
                 }
+                p.cutlist_refused = refused.clone();
                 if p.selected.as_ref().is_some_and(|k| {
                     !p.feats.iter().any(|f| {
                         f.id == *k || f.id.starts_with(&format!("{k}.")) || f.id.starts_with(&format!("{k}["))
@@ -3770,9 +3817,7 @@ impl Gui {
             self.shell.status = format!("{} is read-only here: {why}", o.id);
             return;
         }
-        let got = o
-            .write_back(&m.rows, m.kept())
-            .map_err(|e| e.text());
+        let got = o.write_back(&m.rows, m.kept()).map_err(|e| e.text());
         let got = got.and_then(|ops| {
             if ops.is_empty() {
                 return Ok(());

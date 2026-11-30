@@ -33,6 +33,56 @@ pub fn is_dir(p: impl AsRef<std::path::Path>) -> bool {
     p.as_ref().is_dir()
 }
 
+/// `bytes` at `p` whole or not at all: an export's write. Natively the bytes go to a new file
+/// beside `p` under a name no other writer uses (made new: never written through a link or over
+/// a file already there), synced, then renamed over `p`; any failure removes it, so `p` is either
+/// as it was or the whole new file, never a part of one. In memory one write is already whole.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub fn write_atomic(p: impl AsRef<std::path::Path>, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let p = p.as_ref();
+    let name = p
+        .file_name()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no file name"))?
+        .to_string_lossy()
+        .into_owned();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    let mut tries = 0;
+    let (tmp, mut f) = loop {
+        tries += 1;
+        let tmp = p.with_file_name(format!(
+            ".{name}.{}-{stamp:x}-{}.part",
+            // std's panics under WASI
+            crate::process_id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
+            Ok(f) => break (tmp, f),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 16 => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    let written = f.write_all(bytes.as_ref()).and_then(|()| f.sync_all());
+    drop(f);
+    written.and_then(|()| std::fs::rename(&tmp, p)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// `bytes` at `p` whole or not at all (in memory one write is already whole).
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub fn write_atomic(p: impl AsRef<std::path::Path>, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
+    mem::write(p, bytes)
+}
+
 /// The in-memory filesystem: absolute paths (a relative one is taken from `/`), `.` and `..`
 /// resolved by their text, no links. Built on every target so its tests run natively.
 pub mod mem {

@@ -288,6 +288,10 @@ fn load(
         let e = &run.errors[0];
         return Err(format!("does not build: {}: {}", e.kind(), e.text()));
     }
+    // a part that built but is no valid solid is drawn from nothing (export::refusal)
+    if let Some(r) = crate::export::refusal(&run) {
+        return Err(r.text());
+    }
     let model = match component {
         Some(c) => component_model(&run, file, c).ok_or_else(|| format!("has no component {c}"))?,
         None => Model::of(&run).ok_or("has no solid")?,

@@ -249,6 +249,9 @@ impl Gui {
 
     /// Writes an export beside the part's file; says what it wrote, or why not.
     fn thermo_export(&self, id: &str, e: Export) -> String {
+        if let Some(why) = self.export_refused() {
+            return why;
+        }
         let Some(g) = self.fg_walls.first() else {
             return "nothing formed to export".into();
         };
@@ -267,12 +270,22 @@ impl Gui {
                     name: format!("{id}-{what}"),
                     ..forge_step::Options::default()
                 };
+                // the body itself a valid solid, or no file
+                let problems = forge_topo::check(body).len();
+                if problems > 0 {
+                    return format!(
+                        "Not written: the {what} is not a valid solid ({problems} check problems)"
+                    );
+                }
                 (
                     format!("{stem}-{id}-{what}.step"),
                     forge_step::export(body, &opts)
                         .map(|x| x.text.into_bytes())
                         .map_err(|e| e.to_string()),
                 )
+            }
+            Export::MouldStl if !forge_topo::check(&g.mould).is_empty() => {
+                return "Not written: the mould is not a valid solid".into();
             }
             Export::MouldStl => (
                 format!("{stem}-{id}-mould.stl"),
@@ -318,7 +331,7 @@ impl Gui {
                 (format!("{stem}-{id}-thickness.csv"), Ok(s.into_bytes()))
             }
         };
-        match bytes.and_then(|b| forge_dirs::fs::write(&file, b).map_err(|e| e.to_string())) {
+        match bytes.and_then(|b| forge_dirs::fs::write_atomic(&file, b).map_err(|e| e.to_string())) {
             Ok(()) => format!("Wrote {file}"),
             Err(why) => format!("Not written: {why}"),
         }

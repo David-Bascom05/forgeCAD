@@ -320,9 +320,14 @@ impl Shell {
             let to = csv_path(&path);
             // through the app's filesystem: in a page, std's has no files (it failed: "operation not
             // supported on this platform"); there the project's, kept where the project is
-            self.status = match forge_dirs::fs::write(&to, list.csv()) {
-                Ok(()) => format!("Cut list written to {}", to.display()),
-                Err(e) => format!("Couldn't write {}: {e}", to.display()),
+            let refused = self.fg.as_ref().and_then(|f| f.cutlist_refused.clone());
+            self.status = match refused {
+                // a failed build's or an invalid solid's cut list is not written
+                Some(why) => why,
+                None => match forge_dirs::fs::write_atomic(&to, list.csv()) {
+                    Ok(()) => format!("Cut list written to {}", to.display()),
+                    Err(e) => format!("Couldn't write {}: {e}", to.display()),
+                },
             };
         }
         if close && let Some(fg) = &mut self.fg {

@@ -222,7 +222,12 @@ impl Gui {
 
     /// The flat pattern as DXF, its lines on the layers chosen. Returns where it went.
     pub fn sheet_write_dxf(&mut self, c: &crate::shell::sheet::DxfChoice) -> Result<String, String> {
+        let refused = self.export_refused();
         let got = (|| -> Result<String, String> {
+            // a failed build's or an invalid solid's sheets make no flat pattern
+            if let Some(why) = refused {
+                return Err(why);
+            }
             let s = self
                 .fg_sheets
                 .iter()
@@ -262,7 +267,7 @@ impl Gui {
                     .and_then(|p| std::path::Path::new(p).parent().map(|d| d.join(path)))
                     .unwrap_or_else(|| path.to_path_buf())
             };
-            forge_dirs::fs::write(&out, text).map_err(|e| format!("{}: {e}", out.display()))?;
+            forge_dirs::fs::write_atomic(&out, text).map_err(|e| format!("{}: {e}", out.display()))?;
             Ok(out.display().to_string())
         })();
         self.shell.status = match &got {

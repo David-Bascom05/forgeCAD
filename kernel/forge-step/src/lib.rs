@@ -15,4 +15,4 @@ pub mod xt;
 pub use fit::{DEFAULT_TOL, Fit, SHEET_TOL};
 pub use part21::Limits;
 pub use read::{ImportError, Imported, Occurrence, Refusal, Solid, import};
-pub use write::{Export, ExportError, Options, Schema, export};
+pub use write::{Export, ExportError, MAX_BYTES, Options, Schema, export, fit_limit};
