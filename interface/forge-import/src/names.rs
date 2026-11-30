@@ -70,11 +70,17 @@ impl Ids {
     /// The first of `tries` that is a name, made free: a reserved one takes a `_` (`fillet_`),
     /// a taken one a count (`pad_2`, `pad_3`). `tries` ends with a word that is always a name.
     pub fn claim(&mut self, tries: &[&str]) -> String {
+        self.claim_avoiding(tries, &|_| false)
+    }
+
+    /// As `claim`, treating names `also` holds as reserved too.
+    pub fn claim_avoiding(&mut self, tries: &[&str], also: &dyn Fn(&str) -> bool) -> String {
+        let bad = |s: &str| reserved(s) || also(s);
         let base = tries.iter().find_map(|t| ident(t)).unwrap_or_else(|| "f".into());
-        let base = if reserved(&base) { format!("{base}_") } else { base };
+        let base = if bad(&base) { format!("{base}_") } else { base };
         let mut out = base.clone();
         let mut k = 1;
-        while self.taken.contains(&out) || reserved(&out) {
+        while self.taken.contains(&out) || bad(&out) {
             k += 1;
             out = if base.ends_with('_') {
                 format!("{base}{k}")

@@ -270,10 +270,10 @@ fn pad_and_pocket_of_a_slot_and_a_hole() {
     // the pad, then the slot and the hole: two regions, a cut each
     assert!(fg.starts_with("# FreeCAD body Body: Pad, Pocket\n"), "{fg}");
     assert!(
-        fg.contains("t0 = extrude(t0_sk, d)") && fg.contains("t1 = cut(t1_sk, d)"),
+        fg.contains("pad = extrude(sketch_, d)") && fg.contains("pocket = cut(sketch001, d)"),
         "{fg}"
     );
-    assert!(fg.contains("t1x1 = cut(t1x1_sk, d)"), "{fg}");
+    assert!(fg.contains("pocket_2 = cut(sketch001_2, d)"), "{fg}");
     let m = built(&fg);
     let (slot, hole) = (4.0 * (160.0 + 16.0 * PI), 4.0 * 9.0 * PI);
     let vol = 24000.0 - slot - hole;
@@ -326,7 +326,7 @@ fn a_fillet_finds_its_edge_where_the_stored_shape_has_it() {
     let fg = only(&file(d));
     // the front top edge, named by the faces it lies between
     assert!(
-        fg.contains("t1 = fillet(edges(between: (t0.end, t0.side(t0_sk.l0))), r)"),
+        fg.contains("fillet_ = fillet(edges(between: (pad.end, pad.side(sketch_.l0))), r)"),
         "{fg}"
     );
     let m = built(&fg);
@@ -422,7 +422,7 @@ fn a_pad_along_a_slant_is_a_ruled_loft_of_the_same_height() {
         ),
     ]);
     let fg = only(&file(d));
-    assert!(fg.contains("t0 = loft([t0_sk, t0_end])"), "{fg}");
+    assert!(fg.contains("pad = loft([sketch_, sketch_end])"), "{fg}");
     let m = built(&fg);
     near(m.volume, 24000.0, "volume", &fg);
     // the walls lean 0.3 in x and 0.2 in y for each 1 up
@@ -461,7 +461,7 @@ fn a_pocket_through_all_along_a_slant_is_through() {
         ),
     ]);
     let fg = only(&file(d));
-    assert!(fg.contains("cut(t1_sk, thru, along: "), "{fg}");
+    assert!(fg.contains("cut(sketch001, thru, along: "), "{fg}");
     assert!(!fg.contains("loft("), "{fg}");
     let m = built(&fg);
     // a slanted square prism through 10: its volume the square's area times the height
@@ -640,7 +640,7 @@ fn a_part_cut_of_a_box_by_a_cylinder_is_bodies_combined() {
         .find(|b| b.status() == "translated")
         .unwrap_or_else(|| panic!("{bodies:?}"));
     let fg = b.fg.clone().unwrap();
-    assert!(fg.contains("combine(p2, tools: p1, op: \"cut\")"), "{fg}");
+    assert!(fg.contains("combine(box, tools: cyl, op: \"cut\")"), "{fg}");
     let m = built(&fg);
     near(m.volume, 1000.0 - PI * 4.0 * 5.0 + 32.0, "volume", &fg);
 }
@@ -691,11 +691,12 @@ fn a_chain_two_shapes_of_a_part_tree_share_is_written_twice_with_ids_of_its_own(
         .unwrap_or_else(|| panic!("{bodies:?}"));
     assert_eq!(b.status(), "translated", "{:?}", b.fail);
     let fg = b.fg.clone().unwrap();
-    // the tool's chain first (Plate t0, Right t1), then the base's: Plate again, a body of its
-    // own, then Left on it, whose t2 the second Plate already holds
-    assert!(fg.contains("t2 = extrude(t2_sk, d, new: true)"), "{fg}");
-    assert!(fg.contains("t2r1 = extrude(t2r1_sk, d)"), "{fg}");
-    assert!(fg.contains("combine(t2, tools: t0, op: \"add\")"), "{fg}");
+    // the tool's chain first (Plate, Right), then the base's: Plate again, a body of its own
+    // under ids of its own, then Left on it
+    assert!(fg.contains("plate = extrude(sk_plate, d, new: true)"), "{fg}");
+    assert!(fg.contains("plate_2 = extrude(sk_plate_2, d, new: true)"), "{fg}");
+    assert!(fg.contains("left = extrude(sk_left, d)"), "{fg}");
+    assert!(fg.contains("combine(plate_2, tools: plate, op: \"add\")"), "{fg}");
     let m = built(&fg);
     near(
         m.volume,
@@ -714,10 +715,7 @@ fn not_a_zip_is_refused() {
 fn part_file_names_stay_in_their_directory_and_apart() {
     let body = |n: &str| forge_import::Body {
         name: n.into(),
-        features: vec![],
-        approx: false,
-        fg: None,
-        fail: None,
+        ..Default::default()
     };
     let bodies = [body("../../x"), body("a/b"), body("Body"), body("Body"), body("")];
     let names = forge_import::fcstd::part_files("../evil.FCStd", &bodies);
@@ -848,7 +846,7 @@ fn a_fillet_on_one_copy_of_a_pattern_names_that_copys_edge() {
         ("FilletShape.brp", EDGE),
     ]);
     let fg = only(&data);
-    assert!(fg.contains("t2[2]."), "{fg}");
+    assert!(fg.contains("linear_pattern[2]."), "{fg}");
     let m = built(&fg);
     near(
         m.volume,
@@ -1018,7 +1016,7 @@ fn a_periodic_spline_is_written_with_its_poles_wrapped() {
     assert!(fg.contains("degree: sd0, knots: sk0)"), "{fg}");
     let ks: Vec<String> = (-1..=9).map(|v| format!("ratio({v})")).collect();
     assert!(
-        fg.contains(&format!("param t0_sk.sk0 = [{}]", ks.join(", "))),
+        fg.contains(&format!("param sketch_.sk0 = [{}]", ks.join(", "))),
         "{fg}"
     );
     // the closed uniform cubic over the poles: each span's point is the poles' blend by the uniform basis
@@ -1085,7 +1083,7 @@ fn a_pad_with_a_spline_side_writes_the_spline_exactly() {
     let fg = bodies[0].fg.clone().expect("a part file");
     assert!(fg.contains("degree: sd2, knots: sk2, weights: sw2)"), "{fg}");
     assert!(
-        fg.contains("param t0_sk.sw2 = [ratio(1), ratio(2), ratio(2), ratio(1)]"),
+        fg.contains("param sketch_.sw2 = [ratio(1), ratio(2), ratio(2), ratio(1)]"),
         "{fg}"
     );
     // the bump over y = 10: the integral of (y - 10) dx along the curve, from x = 40 to 0
@@ -1165,7 +1163,7 @@ fn a_fillet_on_an_edge_the_stored_shape_holds_in_pieces() {
     assert_eq!(b.status(), "translated", "{:?}", b.fail);
     let fg = b.fg.expect("a part file");
     assert!(
-        fg.contains("t1 = fillet(edges(between: (t0.end, t0.side(t0_sk.l0))), r)"),
+        fg.contains("fillet_ = fillet(edges(between: (pad.end, pad.side(sketch_.l0))), r)"),
         "{fg}"
     );
     let m = built(&fg);
@@ -1314,10 +1312,10 @@ fn a_pipe_along_a_helix_is_a_coil() {
     assert_eq!(b.status(), "translated", "{:?}", b.fail);
     let fg = b.fg.expect("a part file");
     assert!(
-        fg.contains("coil(t0_sk, axis: t0_sk.ax, pitch: pitch, height: h)"),
+        fg.contains("coil(sketch_, axis: sketch_.ax, pitch: pitch, height: h)"),
         "{fg}"
     );
-    assert!(fg.contains("param t0.pitch = 5\nparam t0.h = 20\n"), "{fg}");
+    assert!(fg.contains("param pipe.pitch = 5\nparam pipe.h = 20\n"), "{fg}");
     let m = built(&fg);
     near(m.volume, 4.0 * 2.0 * PI * 10.0 * 4.0, "volume", &fg);
 }
@@ -1503,4 +1501,311 @@ fn a_pattern_along_an_edge_and_a_mirror_in_a_face() {
     // the pad, three bosses at x = -20, -10, 0; the mirror in x = 30 puts the original boss at x = 80,
     // a body of its own, apart: only its 500 more
     near(m.volume, 24000.0 + 3.0 * 500.0 + 500.0, "volume", &fg);
+}
+
+fn label(l: &str) -> (&'static str, String) {
+    ("Label", format!("<String value=\"{l}\"/>"))
+}
+
+fn ee(exprs: &[(&str, &str)]) -> (&'static str, String) {
+    let xs: String = exprs
+        .iter()
+        .map(|(p, e)| format!("<Expression path=\"{p}\" expression=\"{e}\"/>"))
+        .collect();
+    (
+        "ExpressionEngine",
+        format!(
+            "<ExpressionEngine count=\"{}\">{xs}</ExpressionEngine>",
+            exprs.len()
+        ),
+    )
+}
+
+/// A spreadsheet of (address, content, alias) cells.
+fn sheet(name: &'static str, cells: &[(&str, &str, &str)]) -> Obj {
+    let cs: String = cells
+        .iter()
+        .map(|(a, c, al)| format!("<Cell address=\"{a}\" content=\"{c}\" alias=\"{al}\"/>"))
+        .collect();
+    (
+        name,
+        "Spreadsheet::Sheet",
+        vec![(
+            "cells",
+            format!("<Cells Count=\"{}\" xlink=\"1\">{cs}</Cells>", cells.len()),
+        )],
+    )
+}
+
+fn attached(to: &str, face: &str) -> (&'static str, String) {
+    (
+        "Support",
+        format!("<LinkSubList count=\"1\"><Link obj=\"{to}\" sub=\"{face}\"/></LinkSubList>"),
+    )
+}
+
+/// A plate (60 x 40, `t` thick, from a spreadsheet), a slot pocketed `t` deep from its top face
+/// (the sketch on that face), and a circle pad of the same: every number the file relates.
+fn linked_plate(t: f64, hole: &str) -> String {
+    let slot = geo(&[
+        line((-10.0, -4.0), (10.0, -4.0), 0),
+        line((10.0, -4.0), (10.0, 4.0), 0),
+        line((10.0, 4.0), (-10.0, 4.0), 0),
+        line((-10.0, 4.0), (-10.0, -4.0), 0),
+    ]);
+    let mut sk = sketch("Sketch", place(0.0), rect());
+    sk.2.push(label("Plate outline"));
+    let mut sk1 = sketch("Sketch001", place(t), slot);
+    sk1.2.extend([label("Slot"), attached("Pad", "Face6")]);
+    let mut sk2 = sketch(
+        "Sketch002",
+        place(t),
+        geo(&[circle((20.0, 10.0), (t - 2.0) / 2.0)]),
+    );
+    sk2.2.extend([
+        label("Boss"),
+        attached("Pad", "Face6"),
+        (
+            "Constraints",
+            format!("<ConstraintList count=\"1\"><Constrain Name=\"boss_d\" Type=\"18\" Value=\"{}\" First=\"0\" FirstPos=\"0\" Second=\"-2000\" SecondPos=\"0\" Third=\"-2000\" ThirdPos=\"0\" IsDriving=\"1\"/></ConstraintList>", t - 2.0),
+        ),
+        ee(&[("Constraints.boss_d", hole)]),
+    ]);
+    let pocket = (
+        "Pocket",
+        "PartDesign::Pocket",
+        vec![
+            ("BaseFeature", "<Link value=\"Pad\"/>".into()),
+            ("Profile", "<LinkSub value=\"Sketch001\"/>".into()),
+            ("Length", format!("<Float value=\"{}\"/>", t / 2.0)),
+            ("Type", "<Integer value=\"0\"/>".into()),
+            ("Shape", "<Part file=\"PocketShape.brp\"/>".into()),
+            label("Slot cut"),
+            ee(&[("Length", "&lt;&lt;Dims&gt;&gt;.t / 2")]),
+        ],
+    );
+    let mut dims = sheet(
+        "Spreadsheet",
+        &[
+            ("A1", "'thickness", ""),
+            ("B1", &format!("{t}"), "t"),
+            ("B2", "=B1 * 2", ""),
+        ],
+    );
+    dims.2.push(label("Dims"));
+    doc(&[
+        dims,
+        body(
+            "Pad001",
+            &["Sketch", "Pad", "Sketch001", "Pocket", "Sketch002", "Pad001"],
+        ),
+        sk,
+        pad(
+            "Pad",
+            "",
+            "Sketch",
+            t,
+            &[label("BaseFlange"), ee(&[("Length", "Spreadsheet.t")])],
+        ),
+        sk1,
+        pocket,
+        sk2,
+        pad(
+            "Pad001",
+            "Pocket",
+            "Sketch002",
+            t,
+            &[label("Boss"), ee(&[("Length", "Spreadsheet.B2 / 2")])],
+        ),
+    ])
+}
+
+fn one_body(data: &[u8]) -> forge_import::Body {
+    let bodies = translate(data).expect("reads");
+    assert_eq!(bodies.len(), 1);
+    assert_eq!(bodies[0].status(), "translated", "{:?}", bodies[0].fail);
+    bodies[0].clone()
+}
+
+#[test]
+fn ids_are_the_labels_and_say_where_they_came_from() {
+    let b = one_body(&file(linked_plate(8.0, "Spreadsheet.t - 2")));
+    let fg = b.fg.clone().unwrap();
+    for want in [
+        "base_flange = extrude(plate_outline, d)",
+        "slot_cut = cut(slot_, d)",
+        "boss = extrude(boss_2, d)",
+        "# FreeCAD base_flange = Pad \"BaseFlange\", plate_outline = Sketch \"Plate outline\"\n",
+        "# FreeCAD slot_cut = Pocket \"Slot cut\", slot_ = Sketch001 \"Slot\"\n",
+    ] {
+        assert!(fg.contains(want), "{want}\n{fg}");
+    }
+    let names: Vec<(&str, &str, &str)> = b
+        .names
+        .iter()
+        .map(|n| (n.forge.as_str(), n.name.as_str(), n.label.as_str()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("base_flange", "Pad", "BaseFlange"),
+            ("plate_outline", "Sketch", "Plate outline"),
+            ("slot_cut", "Pocket", "Slot cut"),
+            ("slot_", "Sketch001", "Slot"),
+            ("boss", "Pad001", "Boss"),
+            ("boss_2", "Sketch002", "Boss"),
+        ]
+    );
+    assert_eq!((b.done, b.features.len(), b.at.clone()), (3, 3, None));
+    // the same file, the same bytes
+    let again = one_body(&file(linked_plate(8.0, "Spreadsheet.t - 2")));
+    assert_eq!(again.fg, b.fg);
+    built(&fg);
+}
+
+/// The part's volume with every shared param `name` set to `v`.
+fn volume_with(fg: &str, name: &str, v: &str) -> f64 {
+    let at = fg.find(&format!("shared {name} = ")).expect("the shared param");
+    let end = at + fg[at..].find('\n').unwrap();
+    let edited = format!("{}shared {name} = {v}{}", &fg[..at], &fg[end..]);
+    built(&edited).volume
+}
+
+#[test]
+fn a_linked_dimension_drives_every_feature_that_reads_it() {
+    let b = one_body(&file(linked_plate(8.0, "Spreadsheet.t - 2")));
+    let fg = b.fg.clone().unwrap();
+    for want in [
+        "shared t_ = 8\n",
+        "param base_flange.d = t_\n",
+        "param slot_.d = base_flange.d\n",
+        "param slot_cut.d = t_ / 2\n",
+        "shared dims_b2 = t_ * 2\n",
+        "param boss.d = dims_b2 / 2\n",
+        "param boss_2.d = base_flange.d\n",
+        "param boss_2.boss_d = t_ - 2\n",
+        "param boss_2.boss_d_r = boss_d / 2\n",
+        "c0 = circle(p[0], boss_d_r)",
+    ] {
+        assert!(fg.contains(want), "{want}\n{fg}");
+    }
+    assert!(b.warnings.is_empty(), "{:?}", b.warnings);
+    // FreeCAD's part: the plate, less the slot half its depth, plus the boss on its top
+    let vol = |t: f64| 2400.0 * t - 160.0 * t / 2.0 + PI * ((t - 2.0) / 2.0).powi(2) * t;
+    near(built(&fg).volume, vol(8.0), "volume", &fg);
+    // one edit: the plate, the slot's depth and the boss's sketch, length and diameter all follow
+    near(volume_with(&fg, "t_", "12"), vol(12.0), "volume at t = 12", &fg);
+    let sources: Vec<&str> = b.links.iter().map(|l| l.source.as_str()).collect();
+    assert!(
+        sources.contains(&"BaseFlange.Length = Spreadsheet.t"),
+        "{sources:?}"
+    );
+    assert!(
+        sources.contains(&"Slot lies on BaseFlange's far face"),
+        "{sources:?}"
+    );
+}
+
+#[test]
+fn an_expression_forge_cannot_say_keeps_its_value_and_says_so() {
+    let b = one_body(&file(linked_plate(8.0, "floor(Spreadsheet.t) - 2")));
+    let fg = b.fg.clone().unwrap();
+    assert!(fg.contains("param boss_2.boss_d = 6\n"), "{fg}");
+    assert_eq!(
+        b.warnings,
+        [
+            "Boss.Constraints.boss_d: `floor(Spreadsheet.t) - 2` kept as its value (the function floor, which Forge has no word for)"
+        ]
+    );
+    built(&fg);
+}
+
+#[test]
+fn equal_numbers_the_file_does_not_relate_stay_apart_as_hints() {
+    let d = doc(&[
+        body("Pocket", &["Sketch", "Pad", "Sketch001", "Pocket"]),
+        sketch("Sketch", place(0.0), rect()),
+        pad("Pad", "", "Sketch", 10.0, &[]),
+        sketch("Sketch001", place(10.0), geo(&[circle((20.0, 10.0), 3.0)])),
+        (
+            "Pocket",
+            "PartDesign::Pocket",
+            vec![
+                ("BaseFeature", "<Link value=\"Pad\"/>".into()),
+                ("Profile", "<LinkSub value=\"Sketch001\"/>".into()),
+                ("Length", "<Float value=\"10\"/>".into()),
+                ("Type", "<Integer value=\"0\"/>".into()),
+                ("Shape", "<Part file=\"PocketShape.brp\"/>".into()),
+            ],
+        ),
+    ]);
+    let b = one_body(&file(d));
+    let fg = b.fg.clone().unwrap();
+    // the sketch is placed, not attached: nothing relates it either
+    assert!(
+        fg.contains("param pad.d = 10\n") && fg.contains("param pocket.d = 10\n"),
+        "{fg}"
+    );
+    assert!(b.links.is_empty(), "{:?}", b.links);
+    assert_eq!(
+        b.hints,
+        ["pad.d, pocket.d are each 10: the same dimension? FreeCAD does not relate them"]
+    );
+}
+
+#[test]
+fn the_bodies_asked_for_are_the_same_bytes_as_all_of_them() {
+    let data = file(linked_plate(8.0, "Spreadsheet.t - 2"));
+    let infos = forge_import::fcstd::bodies(&data).unwrap();
+    assert_eq!(
+        infos,
+        [forge_import::fcstd::BodyInfo {
+            name: "Body".into(),
+            label: "Body".into(),
+            features: 3
+        }]
+    );
+    let all = forge_import::fcstd::import("Plate.FCStd", &data, None).unwrap();
+    let one = forge_import::fcstd::import("dir/Plate.v2.FCStd", &data, Some(&["Body".into()])).unwrap();
+    let none = forge_import::fcstd::import("Plate.FCStd", &data, Some(&[])).unwrap();
+    assert_eq!(all.files, ["Plate.Body.fg"]);
+    assert_eq!(all.writes().collect::<Vec<_>>(), one.writes().collect::<Vec<_>>());
+    assert!(none.bodies.is_empty() && none.writes().next().is_none());
+    let j = all.json(0).to_string();
+    assert!(
+        j.starts_with(
+            "{\"file\":\"Plate\",\"body\":\"Body\",\"status\":\"translated\",\"why\":\"\",\"approx\":false,"
+        ),
+        "{j}"
+    );
+}
+
+/// The whole text of a small linked part: the same here and in the browser's build (the wasm
+/// tests run this too), so native and wasm translate alike.
+#[test]
+fn a_linked_part_is_written_the_same_everywhere() {
+    let b = one_body(&file(linked_plate(7.9, "Spreadsheet.t - 2")));
+    let fg = b.fg.unwrap();
+    let head: Vec<&str> = fg.lines().take(16).collect();
+    assert_eq!(
+        head,
+        [
+            "# FreeCAD body Body: Pad, Pocket, Pad",
+            "sketch ref(on: xy) {",
+            "}",
+            "# Dims.t",
+            "shared t_ = 7.9",
+            "# Dims.B2",
+            "shared dims_b2 = t_ * 2",
+            "# FreeCAD base_flange = Pad \"BaseFlange\", plate_outline = Sketch \"Plate outline\"",
+            "param plate_outline.p = [(-30, -20), (30, -20), (30, 20), (-30, 20)]",
+            "sketch plate_outline(on: ref) {",
+            "  l0 = line(p[0], p[1])",
+            "  l1 = line(p[1], p[2])",
+            "  l2 = line(p[2], p[3])",
+            "  l3 = line(p[3], p[0])",
+            "}",
+            "param base_flange.d = t_",
+        ]
+    );
 }
