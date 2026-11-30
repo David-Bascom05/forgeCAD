@@ -149,8 +149,54 @@ fn cells_clear(
         crate::def::JointType::Rotary => OWN_CELL_DEG,
         _ => OWN_CELL_MM,
     };
-    // the move in pieces about a cell long along each joint, each covering a few cells
+    // each body's shape (its name, primitives, tree, link, what it ignores), hashed once a check
+    let mut shape = |c: &CBody| -> u64 {
+        if let Some(h) = shapes.get(&c.name) {
+            return *h;
+        }
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        format!("{:?} {:?} {:?} {:?} {}", c.name, c.prims, c.link, c.role, c.superset).hash(&mut h);
+        c.tree.as_ref().map_or(0, |t| std::sync::Arc::as_ptr(t) as usize).hash(&mut h);
+        let v = h.finish();
+        shapes.insert(c.name.clone(), v);
+        v
+    };
+    let (sa, sb) = (shape(a), shape(b));
+    // the pair over the whole travel of those joints at once, first: proven, every move inside
+    // the travel is
     let whole = q_span(seg, 0.0, 1.0);
+    let inside = js
+        .iter()
+        .all(|&j| def.joints[j].range.is_some_and(|r| r[0] <= whole[j].lo && whole[j].hi <= r[1]));
+    if inside {
+        let key: Key = (def.name.clone(), sa, sb, clearance.to_bits(), vec![i64::MIN]);
+        let hit = proven.lock().unwrap().get(&key).copied();
+        let ok = match hit {
+            Some(ok) => ok,
+            None => {
+                let mut qb: Vec<Interval> = def.joints.iter().map(|j| Interval::new(j.home, j.home)).collect();
+                for &j in &js {
+                    let r = def.joints[j].range.expect("inside its range");
+                    qb[j] = Interval::new(r[0], r[1]);
+                }
+                *spans += 1;
+                let pose = kin::ipose(def, &qb);
+                let (ta, tb) = (ilink(&pose, a.link), ilink(&pose, b.link));
+                let env = |c: &CBody| CBody {
+                    tree: None,
+                    ..c.clone()
+                };
+                let ok = pair_gap(&env(a), &ta, &env(b), &tb, clearance).0 >= clearance;
+                proven.lock().unwrap().insert(key, ok);
+                ok
+            }
+        };
+        if ok {
+            return true;
+        }
+    }
+    // the move in pieces about a cell long along each joint, each covering a few cells
     let pieces = js
         .iter()
         .map(|&j| ((whole[j].hi - whole[j].lo) / cell(j)).ceil() as usize)
@@ -167,20 +213,7 @@ fn cells_clear(
         }
         boxes.push((lo, hi));
     }
-    // each body's shape (its name, primitives, tree, link, what it ignores), hashed once a check
-    let mut shape = |c: &CBody| -> u64 {
-        if let Some(h) = shapes.get(&c.name) {
-            return *h;
-        }
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        format!("{:?} {:?} {:?} {:?} {}", c.name, c.prims, c.link, c.role, c.superset).hash(&mut h);
-        c.tree.as_ref().map_or(0, |t| std::sync::Arc::as_ptr(t) as usize).hash(&mut h);
-        let v = h.finish();
-        shapes.insert(c.name.clone(), v);
-        v
-    };
-    let (sa, sb) = (shape(a), shape(b));
+
     let mut cell_ok = |idx: &[i64]| -> bool {
         let key: Key = (def.name.clone(), sa, sb, clearance.to_bits(), idx.to_vec());
         if let Some(ok) = proven.lock().unwrap().get(&key).copied() {
@@ -1058,10 +1091,12 @@ pub fn check_pairs(s: &Setup, tl: &Timeline, work: &[CBody], trees: &Trees, p: &
                 }
                 rep.pairs_checked += 1;
                 let real = a.tree.is_some() || b.tree.is_some();
-                // a pair with real geometry: proven clear over joint-space cells, each once (two
+                // a pair with real geometry on a move (not a pose: that is checked as it is):
+                // proven clear over joint-space cells, each once (two
                 // bodies' relative pose depends on the joints between their links only, and a
                 // program revisits the same cells), else move by move
                 if real
+                    && seg.q0 != seg.q1
                     && tl.after_skip.iter().all(|d| d.segment != si)
                     && cells_clear(def, seg, a, b, pair_clearance(def, a, b), &mut rep.spans, &mut shapes)
                 {

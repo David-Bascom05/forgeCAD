@@ -29,19 +29,12 @@ fn shipped() -> Vec<String> {
 }
 
 /// The pairs that meet inside published travel, on the collision geometry (machine, body, body,
-/// Hit or Near): the UMC-750's head low in Z against its tilted cradle, platter and trunnion
-/// supports, and its tilted platter against its right support, at the ends of travel.
-/// Each envelope holds its mesh grown by its sag (5 to 7 mm) and up to a 5 mm cell, so bodies
-/// within about 16 mm of each other meet on them (a Hit: overlapping envelopes, a witness on
-/// their primitives). The record cites its crash zones unknown: a run there is a possible
-/// contact, not checked.
-const REAL_CONTACTS: &[(&str, &str, &str, &str)] = &[
-    ("haas-umc-750", "platter", "head", "Hit"),
-    ("haas-umc-750", "platter", "support-r", "Hit"),
-    ("haas-umc-750", "cradle", "head", "Hit"),
-    ("haas-umc-750", "support-l", "head", "Hit"),
-    ("haas-umc-750", "support-r", "head", "Hit"),
-];
+/// Hit or Near), at the poses checked: where their primitives (each body's envelope's coarse
+/// hull) first meet on a move, and that move's end. None now: the UMC-750's head against its
+/// tilted cradle, platter and supports, which met on the old measured parts, is clear on their
+/// envelopes there (the record still cites its crash zones unknown: a run there is a possible
+/// contact, not checked).
+const REAL_CONTACTS: &[(&str, &str, &str, &str)] = &[];
 
 fn rapid(q0: Vec<f64>, q1: Vec<f64>) -> sim::Segment {
     sim::Segment {
