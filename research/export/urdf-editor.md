@@ -5,27 +5,34 @@ be linked to the assembly or part, but not to the point I can't change or simpli
 Builds on the exporter (research/export/urdf.md, `forge_urdf`; the crate `interface/forge-urdf`, kept out of forge-lang so the language's code generation, which the speed gate counts, is untouched).
 
 ## 0. Names (since the rename from "Robot")
-What was the Robot environment and the `robot` document is now the **URDF** environment and the
-**URDF setup**: a setup document of its assembly, as CAM's `_cam.fg` is its part's.
-- The setup's first statement is `urdf`; `robot`, its first spelling, is read the same forever
-  (`forge_lang::robot::is_robot`) and never written. Lang coverage, COVERAGE.md and the Lean model
-  (`Families.headers`, `LL1.Documents.urdf_doc_accepted`) carry both.
+What was the Robot environment and the `robot` document is the **URDF** environment and the
+**URDF setup**: a setup document of its assembly, as CAM's `_cam.fg` is its part's. The owner's
+call: no Robot naming anywhere, the old spelling gone, the repository's files converted.
+- The setup's first statement is `urdf` (`forge_lang::urdf::is_setup`). `robot` is no longer a
+  header: such a file builds as a part and its first line is refused (`UnknownName`) with what to
+  write instead (`urdf`, the file named ASSEMBLY.urdf.fg). Lang coverage, COVERAGE.md and the Lean
+  model (`Families.headers`, `Families.urdf*`, `LL1.Documents.urdf_doc_accepted`) know `urdf` only.
 - Its file is `<assembly>.urdf.fg` beside the assembly (`arm.fg` → `arm.urdf.fg`); more setups of
-  one assembly are `<assembly>.<name>.urdf.fg` (New URDF Setup names them `setupN`). An older
-  `<assembly>_robot.fg` is still the assembly's setup, listed last, opens and exports byte for byte
-  as before (its robot name stays `arm2_robot`); the environment offers to rename it.
-- The robot name and the folder written: `arm.urdf.fg` → `arm`, `arm_urdf/` (the same folder
+  one assembly are `<assembly>.<name>.urdf.fg` (New URDF Setup names them `setupN`).
+  `forgecad import X.urdf` writes `X.urdf.fg`.
+- The robot name and the folder written: `arm.urdf.fg` → `arm`, `arm_urdf/` (the folder
   `forgecad export arm.fg urdf` writes). `forge_urdf::setup` holds the naming and the one export
   path the CLI (`export F urdf`, `build`) and the app (the view, Export URDF) share.
+- Code: `forge_lang::urdf` (the words, the names), `forge_urdf::doc` (the reader, `Setup`,
+  `SetupError`, the edits), `forge_urdf::setup`, `UrdfView`, `UrdfError::Setup` (kind `Setup`);
+  in forge-render `EnvId::Urdf`, `gui_urdf.rs`, `shell/urdf/`, `UrdfPanel`, `UrdfAct`.
 - In the app: the setups are listed under their assembly in its browser (a URDF icon, "URDF ·
   default" on the default), never as parts; **New URDF Setup** is on the assembly's top row's
   context menu and in the environment's ribbon (Setup group), not in File › New; opening a setup
   enters the URDF environment on its assembly; entering the environment on an assembly with no
-  setup makes one that is written on its first save (a change, Save or Ctrl+S, Export), so no one
-  makes or names the file by hand; with several, the sheet's Setup picker lists them, the default
-  first.
-- The environment's key is `urdf` (`?env=urdf`, `--env urdf`, the agent's `environment` tool);
-  `robot` still enters it, the reply noting that it is deprecated.
+  setup makes one written on its first save (a change, Save or Ctrl+S, Export), so no one makes
+  or names the file by hand; with several, the sheet's Setup picker lists them, the default
+  first. The environment's key is `urdf` (`?env=urdf`, `--env urdf`, the agent's `environment`).
+- Converted, exports compared before and after (main's `forgecad` against this branch's, every
+  example, with and without `placeholder-limits`): all 19 that export are the same bytes, the
+  example's `arm2_robot.fg` → `examples/urdf/arm2.urdf.fg` the same but for its robot name, which
+  follows the file (`arm2_robot` → `arm2`); every refusal the same.
+- The showcase: `examples/urdf/desk_arm/` (§8).
 
 ## 1. Principles
 - **Text is the source of truth.** A robot is a `.fg` document of its own (a URDF setup, first
@@ -42,9 +49,9 @@ What was the Robot environment and the `robot` document is now the **URDF** envi
 - **Unlinked works too.** `source(none)`: a pure URDF, every link and joint written out; an
   imported `.urdf` becomes one of these.
 
-## 2. The robot document
+## 2. The URDF setup
 ```
-robot
+urdf
 shared eff = 20                          # numbers in params, as everywhere
 src = source("arm2.fg")                  # the assembly or part; source(none): unlinked
 
@@ -85,9 +92,9 @@ transmission(src.shoulder, actuator: "m1", reduction: 50)
   Linked | Overridden { was } | Robot }`, plus validation issues; the exporter's current
   analysis is the linked layer, the robot document's statements apply on top in order.
 - `write(&Model) -> Exported`: the XML and meshes, as today.
-`forgecad export robot.fg urdf` and the editor's Export button both go through it. `forgecad
-build robot.fg` reports links, joints, overrides (linked/overridden), conflicts and issues as
-typed JSON, as any document does. `forgecad import x.urdf -o robot.fg` writes an unlinked robot.
+`forgecad export arm.urdf.fg urdf` and the editor's Export button both go through it. `forgecad
+build arm.urdf.fg` reports links, joints, overrides (linked/overridden), conflicts and issues as
+typed JSON, as any document does. `forgecad import x.urdf -o DIR` writes an unlinked setup, DIR/x.urdf.fg.
 
 ## 4. Overrides and what they may do
 | statement      | does                                                    | refused when (typed, with fixes)                  |
@@ -200,3 +207,18 @@ assembly from a menu.
 - Collision default for new robots: a **convex hull per link** (it contains the visual mesh, so
   contact is never under-reported, and simulators take it cheaply); visual stays the mesh.
   Box/cylinder/capsule fits and a decimated mesh are the alternatives offered.
+
+## 8. The showcase: a desk arm
+`examples/urdf/desk_arm/`: a desk-top six-axis arm with a two-finger gripper, built to show the
+URDF path end to end. Each link is a part of its own (`base`, `turret`, `upper_arm`, `forearm`,
+`wrist`, `knuckle`, `flange`, `finger` ×2): a turned pedestal with six counterbored M5 holes, a
+yoke with a motor housing, pocketed tapered arms, a roll drum and fork, a knuckle, a tool flange
+with four M3 holes and the gripper's body and groove, padded fingers. Its finishes are project
+materials (`materials/desk_arm.toml`: 6061-T6 anodised orange and graphite, the alloy's density,
+the appearance "Aluminium, anodised dyed" taking their colour in Render Studio). Six revolute
+joints with limits and two finger slides; no interference and mobility 0 at its pose (both
+expected in the file). `desk_arm.urdf.fg` adds each axis's torque and speed, damping, gearboxes
+and the tool frame between the fingers; its export, 10 links and 9 joints, 7.7 kg, loads in
+urdfdom's `check_urdf` (the tree as built) and in yourdfpy (validated, its meshes loaded, every
+link's inertia positive definite and within the triangle inequality). Pictures:
+research/ui-audit/urdf/after/12–14.

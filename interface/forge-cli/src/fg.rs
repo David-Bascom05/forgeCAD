@@ -299,8 +299,8 @@ impl Session {
                     }
                     return Ok(r);
                 }
-                if cmd == "build" && forge_lang::robot::is_robot(&src) {
-                    return self.build_robot(a);
+                if cmd == "build" && forge_lang::urdf::is_setup(&src) {
+                    return self.build_setup(a);
                 }
                 let run = self.run_src(&path, &src, cmd == "build");
                 Ok(Self::report(&run, &src))
@@ -1187,7 +1187,7 @@ impl Session {
         })
     }
 
-    /// A part, an assembly or a URDF setup (`forge_lang::robot`) as URDF, by the path the app's
+    /// A part, an assembly or a URDF setup (`forge_lang::urdf`) as URDF, by the path the app's
     /// URDF environment takes too (`forge_urdf::setup::export`). The outer error is the
     /// session's (a file it cannot read), the inner the export's typed refusal.
     fn urdf_of(
@@ -1202,7 +1202,7 @@ impl Session {
     }
 
     /// `build` of a URDF setup: the export's report, no file.
-    fn build_robot(&mut self, a: &Args) -> Result<Reply, String> {
+    fn build_setup(&mut self, a: &Args) -> Result<Reply, String> {
         let (path, src) = self.read(&a.file)?;
         let name = forge_urdf::setup::name_of(&a.file, &src);
         // a build reports what is missing without refusing on it

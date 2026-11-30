@@ -3,8 +3,8 @@ import ForgeLang.LL1.Impl
 /-!
 # The machining documents are sentences of the one grammar
 
-A `machining` document (forge-cam-lang, forge-turn-lang) or a URDF setup (`urdf`, or `robot` as first spelled; forge-lang
-`robot.rs`) is read by forge-lang's own parser
+A `machining` document (forge-cam-lang, forge-turn-lang) or a URDF setup (`urdf`; forge-lang
+`urdf.rs`) is read by forge-lang's own parser
 (`syntax::parse`); its first statement is the bare name `machining`, an expression statement
 (`stmt := expr assigntail`, `assigntail := %empty`), and an `assembly` file's optional first line is
 the same. So the machining and assembly documents add no syntax: the LL(1) theorems of `Impl`
@@ -68,9 +68,9 @@ cut   = part_off(op1, tool: t1, at: -55)
 prog  = lathe_program(op1, post: \"fanuc-lathe\", number: 1)
 " = true := by decide +kernel
 
-/-- A robot document (forge-lang `robot.rs`'s own example): bare statement calls, units on
+/-- A URDF setup (forge-lang `urdf.rs`'s own example): bare statement calls, units on
 angles, a source's members read by `.`, a nested pose. -/
-theorem robot_doc_accepted : accepts "robot
+theorem urdf_doc_accepted : accepts "urdf
 shared eff = 20
 src = source(\"arm2.fg\")
 root(src.base)
@@ -85,18 +85,6 @@ joint(src.elbow, limit: (-90deg, 90deg), limit_was: (-135deg, 135deg), effort: e
 cut(src.j3)
 tool0 = frame(on: forearm, at: pose(at: (144, 0, 5)))
 transmission(src.shoulder, actuator: \"m1\", reduction: 50)
-" = true := by decide +kernel
-
-/-- The same document under its canonical header `urdf` (the URDF setup; `robot` is its first
-spelling, read the same): the header is a bare name either way, so it lexes and parses alike. -/
-theorem urdf_doc_accepted : accepts "urdf
-shared eff = 20
-src = source(\"arm2.fg\")
-root(src.base)
-forearm = link(src.fore)
-freeze(src.grip, at: 4)
-joint(src.elbow, limit: (-90deg, 90deg), limit_was: (-135deg, 135deg), effort: eff, velocity: 1.5)
-cut(src.j3)
 " = true := by decide +kernel
 
 /-- A bending document (forge-bend-lang's own example, its comments left out). -/

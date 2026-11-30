@@ -12,7 +12,7 @@
 mod bendsim;
 mod builtin;
 mod render;
-mod robot;
+mod urdf;
 mod workspaces;
 
 use super::ribbon::{Group, Tool};
@@ -26,7 +26,7 @@ pub const BENDSIM_TAB: usize = 21;
 /// The Machine Builder's (Manufacture's is `CAM_TAB`, 11).
 pub const MACHINE_TAB: usize = 12;
 pub const RENDER_TAB: usize = 22;
-/// The URDF environment's (`robot.rs`), in the slot kept for it.
+/// The URDF environment's (`urdf.rs`), in the slot kept for it.
 pub const URDF_TAB: usize = 13;
 
 /// Every environment, known or still to land.
@@ -37,7 +37,7 @@ pub enum EnvId {
     Thermoform,
     FlatPattern,
     BendSim,
-    /// URDF: a URDF setup of an assembly (`robot.rs` here, content `shell/robot/`).
+    /// URDF: a URDF setup of an assembly (`urdf.rs` here, content `shell/urdf/`).
     Urdf,
     RenderStudio,
     Drawing,
@@ -99,8 +99,6 @@ impl EnvId {
         let want = norm(s);
         let alias = match want.as_str() {
             "cam" => Some(EnvId::Manufacture),
-            // the URDF environment's first name (`deprecated`)
-            "robot" | "robotics" => Some(EnvId::Urdf),
             "thermoforming" => Some(EnvId::Thermoform),
             "flat" => Some(EnvId::FlatPattern),
             "bendsimulation" => Some(EnvId::BendSim),
@@ -112,18 +110,6 @@ impl EnvId {
                 .into_iter()
                 .find(|e| norm(e.key()) == want || norm(e.name()) == want)
         })
-    }
-
-    /// A note when `s` names an environment by a name it no longer goes by: `robot` is now
-    /// `urdf` (scripts and links that say `robot` still enter it).
-    pub fn deprecated(s: &str) -> Option<&'static str> {
-        let w: String = s
-            .chars()
-            .filter(|c| !matches!(c, ' ' | '-' | '_'))
-            .flat_map(char::to_lowercase)
-            .collect();
-        matches!(w.as_str(), "robot" | "robotics")
-            .then_some("`robot` is now `urdf` (the URDF environment); `robot` still works but is deprecated")
     }
 
     pub fn icon(self) -> &'static str {
@@ -473,7 +459,7 @@ impl Shell {
             return Some(w);
         }
         if self.env == Some(EnvId::Urdf)
-            && let Some(w) = super::robot::why_off(self, name)
+            && let Some(w) = super::urdf::why_off(self, name)
         {
             return Some(w);
         }
@@ -567,13 +553,10 @@ mod tests {
         assert_eq!(EnvId::parse("CAM"), Some(EnvId::Manufacture));
         assert_eq!(EnvId::parse("bend_sim"), Some(EnvId::BendSim));
         assert_eq!(EnvId::parse("nope"), None);
-        // the URDF environment by its first name too, said to be deprecated
-        assert_eq!(EnvId::parse("robot"), Some(EnvId::Urdf));
-        assert_eq!(EnvId::parse("Robotics"), Some(EnvId::Urdf));
+        // the URDF environment: by its name alone
         assert_eq!(EnvId::Urdf.key(), "urdf");
         assert_eq!(EnvId::Urdf.name(), "URDF");
-        assert!(EnvId::deprecated("robot").is_some());
-        assert!(EnvId::deprecated("urdf").is_none());
+        assert_eq!(EnvId::parse("robot"), None);
     }
 
     #[test]

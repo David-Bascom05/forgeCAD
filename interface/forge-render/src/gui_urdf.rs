@@ -1,14 +1,14 @@
-//! The host's side of the URDF environment (shell/robot/): a URDF setup opens its source
+//! The host's side of the URDF environment (shell/urdf/): a URDF setup opens its source
 //! assembly as the document (all of its views and tools as they are) with the setup's panel
 //! beside it; the setup's export runs on each solve of the source; and each frame the panel's
 //! joint values are put on the parts through the URDF's own forward kinematics
-//! (`RobotView::place`), so what a setup overrides (a freeze, a re-root, a joint's axis) shows,
+//! (`UrdfView::place`), so what a setup overrides (a freeze, a re-root, a joint's axis) shows,
 //! which the assembly's solver knows nothing of. Its export is `forgecad export F urdf`'s own
 //! (`forge_urdf::setup::export`), so the two write the same files.
 
 use super::Gui;
 use crate::origin::WorldVert;
-use crate::shell::robot::{RobotAct, RobotPanel};
+use crate::shell::urdf::{UrdfAct, UrdfPanel};
 use forge_urdf::{self as urdf, Exported, UrdfError};
 use std::path::{Path, PathBuf};
 
@@ -45,7 +45,7 @@ pub fn setup_export(
 
 /// The setup's export, as the panel shows it: the source built with its structure, the
 /// overrides on top, unknown effort and velocity left as placeholders (a view, not a file).
-pub fn robot_export(file: &str) -> Result<Result<Exported, UrdfError>, String> {
+pub fn urdf_export(file: &str) -> Result<Result<Exported, UrdfError>, String> {
     setup_export(file, None, true)
 }
 
@@ -59,8 +59,8 @@ fn v3(v: forge_math::Vec3) -> [f32; 3] {
 
 impl Gui {
     /// What the robot's overlays depend on: its joint values, selection and switches.
-    pub(super) fn robot_key(&self) -> u64 {
-        let Some(p) = &self.shell.robot else { return 0 };
+    pub(super) fn urdf_key(&self) -> u64 {
+        let Some(p) = &self.shell.urdf else { return 0 };
         let mut h: u64 = 0x9E37_79B9_7F4A_7C15;
         for (k, v) in &p.q {
             for b in k.bytes() {
@@ -78,7 +78,7 @@ impl Gui {
     /// Each joint's frame (a triad) and axis (a line, the selected joint's longer and in the
     /// accent), each link's centre of mass (a dot, seen through the parts).
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn robot_overlay(
+    pub(super) fn urdf_overlay(
         &self,
         r: f32,
         cam: &crate::camera::Camera,
@@ -87,7 +87,7 @@ impl Gui {
         out: &mut Vec<WorldVert>,
         behind: &mut Vec<WorldVert>,
     ) {
-        let Some(p) = &self.shell.robot else { return };
+        let Some(p) = &self.shell.urdf else { return };
         let Some(view) = &p.view else { return };
         if !p.open || (!p.show_axes && !p.show_com) {
             return;
@@ -109,7 +109,7 @@ impl Gui {
                 crate::overlay::triad(at, axes, r * 0.05, cam, size, px, &mut through);
                 if let Some(a) = j.axis {
                     let d = jf.vec_to_world(forge_math::Vec3::new(a[0], a[1], a[2]));
-                    let chosen = p.sel == Some(crate::shell::robot::Sel::Joint(j.name.clone()));
+                    let chosen = p.sel == Some(crate::shell::urdf::Sel::Joint(j.name.clone()));
                     let len = if chosen { r * 0.3 } else { r * 0.15 };
                     let (w, c) = if chosen {
                         (px * 4.0, [acc[0], acc[1], acc[2], 1.0])
@@ -117,7 +117,7 @@ impl Gui {
                         (px * 2.5, [0.98, 0.72, 0.22, 1.0])
                     };
                     // an arrow along the axis, from the joint's origin: the way positive turns
-                    // or slides (its name at the tip, `robot_labels`)
+                    // or slides (its name at the tip, `urdf_labels`)
                     let (tip, head) = arrow(at, d, len);
                     crate::origin::polyline(&[at, tip], w, c, cam, size, &mut through);
                     crate::origin::polyline(&[head[0], tip, head[1]], w, c, cam, size, &mut through);
@@ -142,10 +142,10 @@ impl Gui {
     }
 
     /// Where each joint's name goes over the view this frame: at its axis arrow's tip, in points
-    /// from the view's corner (the shell paints them, `Shell::robot_labels`).
-    fn robot_labels(&mut self) {
+    /// from the view's corner (the shell paints them, `Shell::urdf_labels`).
+    fn urdf_labels(&mut self) {
         let ppp = self.pixels_per_point;
-        let (Some(p), Some(v)) = (&mut self.shell.robot, &self.view) else {
+        let (Some(p), Some(v)) = (&mut self.shell.urdf, &self.view) else {
             return;
         };
         p.labels.clear();
@@ -161,7 +161,7 @@ impl Gui {
             };
             let jf = pf.compose(&j.origin);
             let d = jf.vec_to_world(forge_math::Vec3::new(a[0], a[1], a[2]));
-            let chosen = p.sel == Some(crate::shell::robot::Sel::Joint(j.name.clone()));
+            let chosen = p.sel == Some(crate::shell::urdf::Sel::Joint(j.name.clone()));
             let len = if chosen { r * 0.3 } else { r * 0.15 };
             let (tip, _) = arrow(f3(jf.origin), d, len);
             if let Some((x, y)) = v.nav.camera.pixel_of(tip, v.size.0, v.size.1) {
@@ -171,7 +171,7 @@ impl Gui {
     }
 
     /// Opens a URDF setup: its source as the document, its panel beside it, the environment on.
-    pub(super) fn open_robot(&mut self, path: &str) -> bool {
+    pub(super) fn open_urdf(&mut self, path: &str) -> bool {
         let text = match forge_dirs::fs::read_to_string(path) {
             Ok(t) => t,
             Err(e) => {
@@ -180,29 +180,29 @@ impl Gui {
             }
         };
         let dir = Path::new(path).parent().map(Path::to_path_buf);
-        let r = match forge_urdf::robot::read(&text, dir.as_deref()) {
+        let r = match forge_urdf::doc::read(&text, dir.as_deref()) {
             Ok(r) => r,
             Err(es) => {
                 self.shell.status = es.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ");
                 return false;
             }
         };
-        let mut panel = RobotPanel::new(path);
+        let mut panel = UrdfPanel::new(path);
         panel.source = r.source.clone();
         if let Some(sp) = &r.source_path {
             if !self.open_fg(&sp.to_string_lossy()) {
                 return false;
             }
-            panel.setups = crate::shell::robot::setups_of(&sp.to_string_lossy());
+            panel.setups = crate::shell::urdf::setups_of(&sp.to_string_lossy());
         }
-        self.robot_reload(&mut panel);
-        self.shell.robot = Some(panel);
+        self.urdf_reload(&mut panel);
+        self.shell.urdf = Some(panel);
         // into the environment: its tab, browser and sheet; the view framed once the parts are placed
         let _ = self.shell.enter_env(crate::shell::env::EnvId::Urdf);
         true
     }
 
-    fn robot_reload(&mut self, panel: &mut RobotPanel) {
+    fn urdf_reload(&mut self, panel: &mut UrdfPanel) {
         panel.stale = false;
         let t = crate::viewer::now_ms();
         match setup_export(&panel.file, panel.pending.as_deref(), true) {
@@ -213,7 +213,7 @@ impl Gui {
     }
 
     /// A setup not yet written, written (its first save): the file a person never made by hand.
-    fn setup_save(&mut self, p: &mut RobotPanel) -> Result<(), String> {
+    fn setup_save(&mut self, p: &mut UrdfPanel) -> Result<(), String> {
         let Some(t) = p.pending.take() else {
             return Ok(());
         };
@@ -226,13 +226,13 @@ impl Gui {
     }
 
     /// The assembly's setups listed again: the panel's picker and the browser's rows.
-    fn setups_changed(&mut self, p: &mut RobotPanel) {
+    fn setups_changed(&mut self, p: &mut UrdfPanel) {
         if let Some(f) = &mut self.shell.fg {
             if let Some(a) = &mut f.asm {
                 a.urdf_for.clear();
             }
             if !f.path.is_empty() {
-                let mut list = crate::shell::robot::setups_of(&f.path);
+                let mut list = crate::shell::urdf::setups_of(&f.path);
                 if !list.contains(&p.file) {
                     list.push(p.file.clone());
                 }
@@ -246,25 +246,25 @@ impl Gui {
     fn setup_pick(&mut self, file: &str) {
         let same = forge_dirs::fs::read_to_string(file).ok().and_then(|t| {
             let dir = Path::new(file).parent().map(Path::to_path_buf);
-            forge_urdf::robot::read(&t, dir.as_deref()).ok()
+            forge_urdf::doc::read(&t, dir.as_deref()).ok()
         });
         let open = self.shell.fg.as_ref().map(|f| PathBuf::from(&f.path));
         match same {
             Some(r) if r.source_path.is_some() && r.source_path == open => {
-                let mut panel = RobotPanel::new(file);
+                let mut panel = UrdfPanel::new(file);
                 panel.source = r.source.clone();
                 panel.setups = self
                     .shell
-                    .robot
+                    .urdf
                     .as_ref()
                     .map(|p| p.setups.clone())
                     .unwrap_or_default();
-                self.robot_reload(&mut panel);
-                self.shell.robot = Some(panel);
+                self.urdf_reload(&mut panel);
+                self.shell.urdf = Some(panel);
                 let _ = self.shell.enter_env(crate::shell::env::EnvId::Urdf);
             }
             _ => {
-                let _ = self.open_robot(file);
+                let _ = self.open_urdf(file);
             }
         }
     }
@@ -283,14 +283,14 @@ impl Gui {
                 "New URDF Setup: save the assembly first: its setup is a file beside it".into();
             return;
         };
-        match crate::shell::robot::new_setup(&path) {
+        match crate::shell::urdf::new_setup(&path) {
             Ok(mut panel) => {
-                self.robot_reload(&mut panel);
+                self.urdf_reload(&mut panel);
                 panel.said = format!(
                     "new setup {}: written on its first change or Save",
                     base(&panel.file)
                 );
-                self.shell.robot = Some(panel);
+                self.shell.urdf = Some(panel);
                 if self.shell.env == Some(crate::shell::env::EnvId::Urdf) {
                     let _ = self.shell.enter_env(crate::shell::env::EnvId::Urdf);
                 } else {
@@ -302,50 +302,42 @@ impl Gui {
     }
 
     /// The source solved again: the robot's export again (next frame), the parts placed again.
-    pub(super) fn robot_solved(robot: &mut Option<RobotPanel>) {
-        if let Some(p) = robot {
+    pub(super) fn urdf_solved(urdf: &mut Option<UrdfPanel>) {
+        if let Some(p) = urdf {
             p.stale = true;
             p.changed = true;
         }
     }
 
-    /// The panel's asks: edits of the robot document (each undoable), a limit written in the
+    /// The panel's asks: edits of the URDF setup (each undoable), a limit written in the
     /// source assembly, the URDF written out.
-    fn robot_acts(&mut self) {
-        let Some(mut p) = self.shell.robot.take() else {
+    fn urdf_acts(&mut self) {
+        let Some(mut p) = self.shell.urdf.take() else {
             return;
         };
         let acts = std::mem::take(&mut p.out);
         let mut reload = false;
         for a in acts {
             // every act but a pick, a new setup and Undo saves: a setup not yet written is first
-            if !matches!(a, RobotAct::Pick(_) | RobotAct::NewSetup | RobotAct::Undo)
+            if !matches!(a, UrdfAct::Pick(_) | UrdfAct::NewSetup | UrdfAct::Undo)
                 && let Err(why) = self.setup_save(&mut p)
             {
                 p.said = why;
                 continue;
             }
             match a {
-                RobotAct::Save => p.said = format!("saved {}", base(&p.file)),
-                RobotAct::Rename => match setup_rename(&mut p) {
-                    Ok(said) => {
-                        p.said = said;
-                        self.setups_changed(&mut p);
-                        reload = true;
-                    }
-                    Err(why) => p.said = why,
-                },
-                RobotAct::Pick(f) => {
-                    self.shell.robot = Some(p);
+                UrdfAct::Save => p.said = format!("saved {}", base(&p.file)),
+                UrdfAct::Pick(f) => {
+                    self.shell.urdf = Some(p);
                     self.setup_pick(&f);
                     return;
                 }
-                RobotAct::NewSetup => {
-                    self.shell.robot = Some(p);
+                UrdfAct::NewSetup => {
+                    self.shell.urdf = Some(p);
                     self.urdf_new_setup();
                     return;
                 }
-                RobotAct::Edit(e) => match robot_edit(&p.file, &e) {
+                UrdfAct::Edit(e) => match urdf_edit(&p.file, &e) {
                     Ok(before) => {
                         p.undo.push(before);
                         p.said = "edited".into();
@@ -353,7 +345,7 @@ impl Gui {
                     }
                     Err(why) => p.said = why,
                 },
-                RobotAct::Undo => {
+                UrdfAct::Undo => {
                     if let Some(before) = p.undo.pop() {
                         match forge_dirs::fs::write(&p.file, before) {
                             Ok(()) => {
@@ -364,7 +356,7 @@ impl Gui {
                         }
                     }
                 }
-                RobotAct::Assembly {
+                UrdfAct::Assembly {
                     joint,
                     arg,
                     text,
@@ -383,7 +375,7 @@ impl Gui {
                         None => Err("the source is not open".into()),
                     };
                     match done.and_then(|()| self.save_source()) {
-                        Ok(()) => match robot_edit(&p.file, &then) {
+                        Ok(()) => match urdf_edit(&p.file, &then) {
                             Ok(before) => {
                                 p.undo.push(before);
                                 p.said = format!("{joint}'s limits written in the assembly");
@@ -394,13 +386,13 @@ impl Gui {
                         Err(why) => p.said = why,
                     }
                 }
-                RobotAct::Export => p.said = robot_write(&p.file),
+                UrdfAct::Export => p.said = urdf_write(&p.file),
             }
         }
         if reload {
-            self.robot_reload(&mut p);
+            self.urdf_reload(&mut p);
         }
-        self.shell.robot = Some(p);
+        self.shell.urdf = Some(p);
     }
 
     /// The source assembly saved, so the robot's export (which reads the file) sees the edit.
@@ -412,27 +404,27 @@ impl Gui {
     }
 
     /// Each frame: the parts where the panel's joint values put them. True when the view moved.
-    pub(super) fn robot_tick(&mut self) -> bool {
-        let moved = self.robot_step();
+    pub(super) fn urdf_tick(&mut self) -> bool {
+        let moved = self.urdf_step();
         // the joints' names where the arrows are now: after this tick's framing and placing (an
         // idle page draws no frame after this one to put them right)
-        self.robot_labels();
+        self.urdf_labels();
         moved
     }
 
-    fn robot_step(&mut self) -> bool {
-        if self.shell.robot.as_ref().is_some_and(|p| !p.out.is_empty()) {
-            self.robot_acts();
+    fn urdf_step(&mut self) -> bool {
+        if self.shell.urdf.as_ref().is_some_and(|p| !p.out.is_empty()) {
+            self.urdf_acts();
         }
-        if self.shell.robot.as_ref().is_some_and(|p| p.stale)
-            && let Some(mut p) = self.shell.robot.take()
+        if self.shell.urdf.as_ref().is_some_and(|p| p.stale)
+            && let Some(mut p) = self.shell.urdf.take()
         {
             p.stale = false;
-            self.robot_reload(&mut p);
-            self.shell.robot = Some(p);
+            self.urdf_reload(&mut p);
+            self.shell.urdf = Some(p);
         }
         let want = self.view_px();
-        let Some(p) = &mut self.shell.robot else {
+        let Some(p) = &mut self.shell.urdf else {
             return false;
         };
         // framed on entering (docs/ux/STANDARD.md §2): the robot at its drive pose, in the view
@@ -502,9 +494,9 @@ impl Gui {
 }
 
 /// An edit of the URDF setup on disk: the text before it, for Undo.
-pub fn robot_edit(file: &str, e: &forge_urdf::robot::Edit) -> Result<String, String> {
+pub fn urdf_edit(file: &str, e: &forge_urdf::doc::Edit) -> Result<String, String> {
     let before = forge_dirs::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
-    let after = forge_urdf::robot::edit(&before, e)?;
+    let after = forge_urdf::doc::edit(&before, e)?;
     forge_dirs::fs::write(file, &after).map_err(|e| format!("{file}: {e}"))?;
     Ok(before)
 }
@@ -512,7 +504,7 @@ pub fn robot_edit(file: &str, e: &forge_urdf::robot::Edit) -> Result<String, Str
 /// The setup's URDF written beside it, as `forgecad export F urdf` writes it: the same export
 /// (`setup_export`) into the same folder (`forge_urdf::setup::out_dir`), the same files byte for
 /// byte. Unknown effort and velocity refuse here as there (not written as placeholders).
-pub fn robot_write(file: &str) -> String {
+pub fn urdf_write(file: &str) -> String {
     let e = match setup_export(file, None, false) {
         Ok(Ok(e)) => e,
         Ok(Err(e)) => return format!("not exported: {}: {}", e.kind(), e.text()),
@@ -537,22 +529,6 @@ fn base(file: &str) -> String {
     Path::new(file)
         .file_name()
         .map_or_else(|| file.to_string(), |n| n.to_string_lossy().into_owned())
-}
-
-/// A setup of the first convention's name renamed to the name now (`arm2_robot.fg` →
-/// `arm2.urdf.fg`), beside it; refused where that name is taken.
-fn setup_rename(p: &mut RobotPanel) -> Result<String, String> {
-    let from = Path::new(&p.file);
-    let new = forge_lang::robot::renamed(&base(&p.file)).ok_or("already named as setups are")?;
-    let to = from.with_file_name(&new);
-    if forge_dirs::fs::exists(&to) {
-        return Err(format!("{new} is there already: not renamed"));
-    }
-    forge_dirs::fs::rename(from, &to).map_err(|e| format!("{}: {e}", from.display()))?;
-    let old = base(&p.file);
-    p.file = to.to_string_lossy().into_owned();
-    p.undo.clear();
-    Ok(format!("renamed {old} to {new}"))
 }
 
 /// An axis arrow from `at` along unit `d`, `len` long: its tip, and its head's two barbs.

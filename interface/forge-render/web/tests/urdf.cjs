@@ -3,7 +3,7 @@
 //   node web/tests/urdf.cjs OUT   (OUT: web/build.sh's output)
 // New URDF Setup from the assembly's browser (its top row's menu) enters the environment with
 // nothing written; a joint limit set there writes `arm2.urdf.fg` (`urdf` first); reopened, the
-// setup is the same and the environment is entered on it; and an old `arm2_robot.fg` opens and
+// setup is the same and the environment is entered on it; the example's `arm2.urdf.fg` opens and
 // exports the same files `forgecad export F urdf` writes, its text untouched.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -63,11 +63,13 @@ const built = (s) => s.urdf && s.urdf.open && s.urdf.built && s.env === "urdf";
 (async () => {
   const app = path.resolve(process.argv[2] ?? "web/out");
   const dir = t.tmpdir("urdf");
-  fs.cpSync(path.join(t.repo, "examples/robot"), path.join(dir, "robot"), { recursive: true });
-  const robot = path.join(dir, "robot");
-  const old = path.join(robot, "arm2_robot.fg");
-  const oldText = fs.readFileSync(old, "utf8");
-  const setup = path.join(robot, "arm2.urdf.fg");
+  fs.cpSync(path.join(t.repo, "examples/urdf"), path.join(dir, "urdf"), { recursive: true });
+  const ex = path.join(dir, "urdf");
+  const example = path.join(ex, "arm2.urdf.fg");
+  const exampleText = fs.readFileSync(example, "utf8");
+  // a copy of the assembly with no setup yet, for New URDF Setup
+  for (const f of ["arm2.fg", "base.fg", "link.fg", "finger.fg"]) fs.copyFileSync(path.join(ex, f), path.join(dir, f));
+  const setup = path.join(dir, "arm2.urdf.fg");
   const { url, proc } = await t.serve(dir, app);
   const b = await t.browser();
   let failed = 0;
@@ -83,11 +85,8 @@ const built = (s) => s.urdf && s.urdf.open && s.urdf.built && s.env === "urdf";
   };
   try {
     await run("New URDF Setup from the assembly, a limit, saved, reopened", async () => {
-      const p = await t.page(b, `${url}?open=robot/arm2.fg&offscreen=1600x1000`);
+      const p = await t.page(b, `${url}?open=arm2.fg&offscreen=1600x1000`);
       await t.until(p, (s) => s.built?.checked && s.done === s.seq && /arm2\.fg$/.test(s.path ?? ""), "the assembly built");
-      // the old setup is listed under the assembly already
-      await t.until(p, (s) => s.places.some((x) => x.name.startsWith("asm:row:u:") && x.name.endsWith("arm2_robot.fg")), "its setup's row");
-      await picture(p, "web-10-assembly-browser-with-setup.png");
       await click(p, "asm:row:a:", 1);
       await click(p, "asm:menu:urdf-new");
       let s = await t.until(p, (s) => built(s) && /arm2\.urdf\.fg$/.test(s.urdf.file), "in the URDF environment");
@@ -95,9 +94,9 @@ const built = (s) => s.urdf && s.urdf.open && s.urdf.built && s.env === "urdf";
       assert.ok(!fs.existsSync(setup), "nothing written by entering");
       await picture(p, "web-09-urdf-new-setup.png");
       // a joint limit set from the sheet: the first save writes the setup
-      await click(p, "robot:joint:shoulder");
-      await click(p, "robot:limit:override");
-      await click(p, "robot:limit:apply");
+      await click(p, "urdf:joint:shoulder");
+      await click(p, "urdf:limit:override");
+      await click(p, "urdf:limit:apply");
       s = await t.until(p, (s) => s.urdf && !s.urdf.pending && s.urdf.built, "the setup written");
       const text = fs.readFileSync(setup, "utf8");
       assert.match(text, /\nurdf\n/);
@@ -112,10 +111,14 @@ const built = (s) => s.urdf && s.urdf.open && s.urdf.built && s.env === "urdf";
       assert.equal(c.ok, false, c.text);
       assert.match(s.urdf.said, /MissingLimits/);
       assert.match(c.text, /MissingLimits/);
+      // out: the setup listed under its assembly
+      await p.evaluate(() => window.forgecad.fc.app_env("exit"));
+      await t.until(p, (s) => s.env === null && s.places.some((x) => x.name.startsWith("asm:row:u:") && x.name.endsWith("arm2.urdf.fg")), "its setup's row");
+      await picture(p, "web-10-assembly-browser-with-setup.png");
       t.check(p);
       await p.close();
       // reopened: the environment on it, the limit kept
-      const q = await t.page(b, `${url}?open=robot/arm2.urdf.fg&offscreen=1600x1000`);
+      const q = await t.page(b, `${url}?open=arm2.urdf.fg&offscreen=1600x1000`);
       s = await t.until(q, (s) => built(s) && s.urdf.framed, "the setup reopened in URDF");
       assert.match(s.urdf.file, /arm2\.urdf\.fg$/);
       assert.equal(s.urdf.pending, false);
@@ -124,23 +127,23 @@ const built = (s) => s.urdf && s.urdf.open && s.urdf.built && s.env === "urdf";
       await q.close();
     });
 
-    await run("an old robot document opens and exports as the CLI does", async () => {
-      const p = await t.page(b, `${url}?open=robot/arm2_robot.fg&offscreen=1600x1000`);
-      await t.until(p, (s) => built(s) && s.urdf.framed, "the old document in URDF");
-      await picture(p, "web-11-urdf-old-document.png");
+    await run("the example's setup opens and exports as the CLI does", async () => {
+      const p = await t.page(b, `${url}?open=urdf/arm2.urdf.fg&offscreen=1600x1000`);
+      await t.until(p, (s) => built(s) && s.urdf.framed, "the example in URDF");
+      await picture(p, "web-11-urdf-example-setup.png");
       await click(p, "tool:Export URDF");
       const s = await t.until(p, (s) => s.urdf && /not exported|wrote/.test(s.urdf.said), "the export's answer");
       assert.match(s.urdf.said, /^wrote/, s.urdf.said);
-      const mine = path.join(robot, "arm2_robot_urdf");
-      const c = cli(old, path.join(dir, "cli-old"));
+      const mine = path.join(ex, "arm2_urdf");
+      const c = cli(example, path.join(dir, "cli-example"));
       assert.ok(c.ok, c.text);
-      assert.deepEqual(tree(mine), tree(path.join(dir, "cli-old")), "the page's files are the CLI's");
-      assert.equal(fs.readFileSync(old, "utf8"), oldText, "opening and exporting changed nothing");
-      // `robot`, the environment's first key, still enters it
+      assert.deepEqual(tree(mine), tree(path.join(dir, "cli-example")), "the page's files are the CLI's");
+      assert.equal(fs.readFileSync(example, "utf8"), exampleText, "opening and exporting changed nothing");
+      // the environment by its key
       await p.evaluate(() => window.forgecad.fc.app_env("exit"));
       await t.until(p, (s) => s.env === null, "out");
-      await p.evaluate(() => window.forgecad.fc.app_env("robot"));
-      await t.until(p, (s) => s.env === "urdf", "`robot` enters URDF");
+      await p.evaluate(() => window.forgecad.fc.app_env("urdf"));
+      await t.until(p, (s) => s.env === "urdf", "`urdf` enters URDF");
       t.check(p);
       await p.close();
     });

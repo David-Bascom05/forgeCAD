@@ -1,6 +1,6 @@
-# The arm as a robot: linked to arm2.fg, with what the URDF needs on top
-# (`forgecad export arm2_robot.fg urdf`; research/export/urdf-editor.md).
-robot
+# The arm's URDF setup: linked to arm2.fg, with what the URDF needs on top
+# (`forgecad export arm2.urdf.fg urdf`; research/export/urdf-editor.md).
+urdf
 
 shared eff = 5
 src = source("arm2.fg")

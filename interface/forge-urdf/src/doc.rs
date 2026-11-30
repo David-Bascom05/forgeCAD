@@ -1,8 +1,8 @@
 //! The URDF setup: a URDF robot linked to an assembly or part, with explicit, persistent
 //! overrides on top (research/export/urdf-editor.md). Its first statement is the bare name
-//! `urdf` (`robot`, its first spelling, is read the same); the rest are the language's own
+//! `urdf`; the rest are the language's own
 //! statements, read by the same parser. An assembly `arm.fg`'s default setup is `arm.urdf.fg`
-//! beside it (`forge_lang::robot::default_setup`):
+//! beside it (`forge_lang::urdf::default_setup`):
 //!
 //! ```text
 //! urdf
@@ -27,8 +27,8 @@
 //! no longer has it, the export is refused with the conflict (`UrdfError::Conflicts`).
 
 use crate::Options;
-pub use forge_lang::robot::{RESERVED, is_robot};
 use forge_lang::syntax::{self, Arg, BinOp, Expr, ExprKind, StmtKind, Unit};
+pub use forge_lang::urdf::{RESERVED, is_setup};
 use forge_math::{Frame, Point3, Vec3};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -127,7 +127,7 @@ pub struct JointOv {
     pub friction: Option<f64>,
 }
 
-/// A link an unlinked robot defines: its name, and its inertial (kg, mm, kg mm²) when it has
+/// A link an unlinked setup defines: its name, and its inertial (kg, mm, kg mm²) when it has
 /// one.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LinkDef {
@@ -138,7 +138,7 @@ pub struct LinkDef {
     pub inertia: [f64; 6],
 }
 
-/// A joint an unlinked robot defines (`NAME = joint(parent: L, child: L, type: .., at: pose(..))`):
+/// A joint an unlinked setup defines (`NAME = joint(parent: L, child: L, type: .., at: pose(..))`):
 /// origin in the parent's frame (mm), limits mm or rad, a mimic's leader, multiplier (the
 /// document's units) and offset.
 #[derive(Clone, Debug, PartialEq)]
@@ -158,9 +158,9 @@ pub struct JointDef {
     pub mimic: Option<(Target, f64, f64)>,
 }
 
-/// A robot document, read.
+/// a URDF setup, read.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Robot {
+pub struct Setup {
     /// The source file as written, and where it is; None: unlinked (`source(none)`).
     pub source: Option<String>,
     pub source_path: Option<PathBuf>,
@@ -180,14 +180,14 @@ pub struct Robot {
     pub hull_collisions: bool,
     pub effort: Option<f64>,
     pub velocity: Option<f64>,
-    /// An unlinked robot's own links and joints, in document order.
+    /// an unlinked setup's own links and joints, in document order.
     pub link_defs: Vec<LinkDef>,
     pub joint_defs: Vec<JointDef>,
 }
 
-impl Default for Robot {
-    fn default() -> Robot {
-        Robot {
+impl Default for Setup {
+    fn default() -> Setup {
+        Setup {
             source: None,
             source_path: None,
             root: None,
@@ -210,7 +210,7 @@ impl Default for Robot {
     }
 }
 
-impl Robot {
+impl Setup {
     /// What shapes the tree itself, into the export's options.
     pub fn shape(&self, o: &mut Options) {
         if self.root.is_some() {
@@ -233,12 +233,12 @@ impl Robot {
 
 /// A statement that could not be read: its line, and why.
 #[derive(Clone, Debug, PartialEq)]
-pub struct RobotError {
+pub struct SetupError {
     pub line: usize,
     pub message: String,
 }
 
-impl std::fmt::Display for RobotError {
+impl std::fmt::Display for SetupError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "line {}: {}", self.line, self.message)
     }
@@ -382,7 +382,7 @@ impl Reader<'_> {
                     BinOp::Sub => a - b,
                     BinOp::Mul => a * b,
                     BinOp::Div => a / b,
-                    _ => return Err("only + - * / in a robot document".into()),
+                    _ => return Err("only + - * / in a URDF setup".into()),
                 })
             }
             ExprKind::Attr(x, name) => match self.eval(x, env)? {
@@ -396,7 +396,7 @@ impl Reader<'_> {
                 let a = self.args(args, env)?;
                 self.value(fname, &a)?
             }
-            _ => return Err("an expression a robot document does not take".into()),
+            _ => return Err("an expression a URDF setup does not take".into()),
         })
     }
 
@@ -497,7 +497,7 @@ impl Reader<'_> {
             }
             other => {
                 return Err(format!(
-                    "`{other}` is not a robot document's (statements: source link frame root cut freeze merge drop visual collision collisions inertial joint transmission actuation; values: pose box cylinder sphere capsule hull mesh)"
+                    "`{other}` is not a URDF setup's (statements: source link frame root cut freeze merge drop visual collision collisions inertial joint transmission actuation; values: pose box cylinder sphere capsule hull mesh)"
                 ));
             }
         })
@@ -507,29 +507,30 @@ impl Reader<'_> {
 fn reserved(name: &str) -> Result<(), String> {
     if RESERVED.contains(&name) {
         return Err(format!(
-            "ReservedName: `{name}` is a robot document's own word ({}); bind another name",
+            "ReservedName: `{name}` is a URDF setup's own word ({}); bind another name",
             RESERVED.join(", ")
         ));
     }
     Ok(())
 }
 
-/// Reads a robot document: every statement, or every statement's error.
-pub fn read(src: &str, dir: Option<&Path>) -> Result<Robot, Vec<RobotError>> {
+/// Reads a URDF setup: every statement, or every statement's error.
+pub fn read(src: &str, dir: Option<&Path>) -> Result<Setup, Vec<SetupError>> {
     let prog = syntax::parse(src).map_err(|e| {
-        vec![RobotError {
+        vec![SetupError {
             line: 1,
             message: format!("{e:?}"),
         }]
     })?;
-    if !is_robot(src) {
-        return Err(vec![RobotError {
+    if !is_setup(src) {
+        return Err(vec![SetupError {
             line: 1,
-            message: "a URDF setup starts with the bare name `urdf` (or `robot`, as first spelled)".into(),
+            message: forge_lang::urdf::retired_header(src)
+                .unwrap_or_else(|| "a URDF setup starts with the bare name `urdf`".into()),
         }]);
     }
     let rd = Reader { dir };
-    let mut r = Robot::default();
+    let mut r = Setup::default();
     let mut env: Env = BTreeMap::new();
     let mut errors = vec![];
     for st in prog.iter().skip(1) {
@@ -551,7 +552,7 @@ pub fn read(src: &str, dir: Option<&Path>) -> Result<Robot, Vec<RobotError>> {
                                     "source" => {
                                         a.only("source", &["#0"])?;
                                         if r.source.is_some() || r.source_path.is_some() {
-                                            return Err("one source per robot".into());
+                                            return Err("one source per setup".into());
                                         }
                                         match a.need("#0", "source")? {
                                             V::Str(f) => {
@@ -567,7 +568,7 @@ pub fn read(src: &str, dir: Option<&Path>) -> Result<Robot, Vec<RobotError>> {
                                     "link" if a.get("#0").is_none() => {
                                         a.only("link", &["name", "mass", "com", "inertia"])?;
                                         if r.source_path.is_some() {
-                                            return Err("a linked robot's links are its source's (frame(..) adds one)".into());
+                                            return Err("a linked setup's links are its source's (frame(..) adds one)".into());
                                         }
                                         let n = match a.get("name") {
                                             Some(V::Str(s)) => s.clone(),
@@ -595,7 +596,7 @@ pub fn read(src: &str, dir: Option<&Path>) -> Result<Robot, Vec<RobotError>> {
                                             ],
                                         )?;
                                         if r.source_path.is_some() {
-                                            return Err("a linked robot's joints are its source's (joint(src.J, ..) overrides one)".into());
+                                            return Err("a linked setup's joints are its source's (joint(src.J, ..) overrides one)".into());
                                         }
                                         let n = match a.get("name") {
                                             Some(V::Str(s)) => s.clone(),
@@ -662,7 +663,7 @@ pub fn read(src: &str, dir: Option<&Path>) -> Result<Robot, Vec<RobotError>> {
                 }
                 StmtKind::Expr(e) => {
                     let ExprKind::Call(f, args) = &e.kind else {
-                        return Err("a statement a robot document does not take".into());
+                        return Err("a statement a URDF setup does not take".into());
                     };
                     let ExprKind::Name(fname) = &f.kind else {
                         return Err("a call of a non-built-in".into());
@@ -672,21 +673,20 @@ pub fn read(src: &str, dir: Option<&Path>) -> Result<Robot, Vec<RobotError>> {
                 }
                 _ => {
                     return Err(
-                        "a statement a robot document does not take (shared, NAME = call(..), call(..))"
-                            .into(),
+                        "a statement a URDF setup does not take (shared, NAME = call(..), call(..))".into(),
                     );
                 }
             }
             Ok(())
         })();
         if let Err(message) = res {
-            errors.push(RobotError { line, message });
+            errors.push(SetupError { line, message });
         }
     }
     if errors.is_empty() { Ok(r) } else { Err(errors) }
 }
 
-fn statement(r: &mut Robot, f: &str, a: &Args, line: usize) -> Result<(), String> {
+fn statement(r: &mut Setup, f: &str, a: &Args, line: usize) -> Result<(), String> {
     match f {
         "root" => {
             a.only("root", &["#0"])?;
@@ -837,7 +837,7 @@ fn statement(r: &mut Robot, f: &str, a: &Args, line: usize) -> Result<(), String
         }
         other => {
             return Err(format!(
-                "`{other}` is not a robot document's statement (root cut freeze merge drop visual collision collisions inertial joint transmission actuation)"
+                "`{other}` is not a URDF setup's statement (root cut freeze merge drop visual collision collisions inertial joint transmission actuation)"
             ));
         }
     }
@@ -847,7 +847,7 @@ fn statement(r: &mut Robot, f: &str, a: &Args, line: usize) -> Result<(), String
 
 // ---- edits: what the editor sends ------------------------------------------------------------
 
-/// A change to a robot document's text, as the editor makes it: a field set on an override
+/// A change to a URDF setup's text, as the editor makes it: a field set on an override
 /// statement, or taken off it (back to the source's value). Statements are found by line, or by
 /// their call and first argument as written (`joint`, `src.elbow`); a statement missing is
 /// added at the end.
@@ -901,7 +901,7 @@ fn line_span(src: &str, lo: usize) -> (usize, usize) {
     (start, end)
 }
 
-/// Applies an edit to a robot document's text: the new text, read back to check it.
+/// Applies an edit to a URDF setup's text: the new text, read back to check it.
 pub fn edit(src: &str, e: &Edit) -> Result<String, String> {
     let cs = calls(src)?;
     let on_line = |line: usize| {

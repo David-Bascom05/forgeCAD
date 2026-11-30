@@ -69,9 +69,9 @@ export F urdf effort [J] N velocity [J] V [travel MM] [cut J].. [-o DIR|F.zip]
                             at their values; refused, with fixes: a closed loop (cut J), no
                             effort/velocity (or --placeholder-limits); research/export/urdf.md
                             a URDF setup, `arm.urdf.fg` (`urdf` first, then `src = source("arm.fg")`
-                            + overrides; an older `robot` document reads the same) builds and
-                            exports the same way, to arm_urdf/ (`forgecad import X.urdf` makes an
-                            unlinked one); research/export/urdf-editor.md
+                            + overrides) builds and exports the same way, to arm_urdf/
+                            (`forgecad import X.urdf` makes an unlinked one); showcase
+                            examples/urdf/desk_arm; research/export/urdf-editor.md
 help forge
 ```
 SEL: `faces|edges|verts`, then filters: plane cyl cone .. | line circle | convex concave |

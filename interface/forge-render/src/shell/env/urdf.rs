@@ -3,13 +3,13 @@
 //! (research/export/urdf-editor.md §6); this file only delegates.
 
 use super::super::ribbon::Group;
-use super::super::{Action, Shell, robot as content};
+use super::super::{Action, Shell, urdf as content};
 use super::{Entered, EnvId, Environment, URDF_TAB};
 use egui::{Rect, Ui};
 
-pub(super) struct Robot;
+pub(super) struct Urdf;
 
-impl Environment for Robot {
+impl Environment for Urdf {
     fn id(&self) -> EnvId {
         EnvId::Urdf
     }
@@ -36,23 +36,23 @@ impl Environment for Robot {
     }
 
     fn browser(&self, s: &mut Shell, ui: &mut Ui, r: Rect) -> bool {
-        s.robot_browser(ui, r)
+        s.urdf_browser(ui, r)
     }
 
     fn status(&self, s: &Shell) -> Option<String> {
-        s.robot_status()
+        s.urdf_status()
     }
 
     fn properties_width(&self, s: &Shell) -> Option<f32> {
-        s.robot_properties_width()
+        s.urdf_properties_width()
     }
 
     fn properties(&self, s: &mut Shell, ui: &mut Ui, r: Rect) {
-        s.robot_properties(ui, r);
+        s.urdf_properties(ui, r);
     }
 
     fn draw(&self, s: &mut Shell, ui: &mut Ui, view: Rect) -> bool {
-        s.robot_draw(ui, view)
+        s.urdf_draw(ui, view)
     }
 
     fn command(&self, s: &mut Shell, c: u16) {
@@ -60,6 +60,6 @@ impl Environment for Robot {
     }
 
     fn still(&self, s: &Shell) -> bool {
-        s.robot.is_some()
+        s.urdf.is_some()
     }
 }

@@ -16,7 +16,7 @@ pub(super) fn of(id: EnvId) -> &'static dyn Environment {
         EnvId::Drawing => &Drawing,
         EnvId::Manufacture => &super::workspaces::Manufacture,
         EnvId::MachineBuilder => &super::workspaces::MachineBuilder,
-        EnvId::Urdf => &super::robot::Robot,
+        EnvId::Urdf => &super::urdf::Urdf,
         EnvId::Simulation => &Pending(EnvId::Simulation, SIMULATION),
     }
 }

@@ -1264,7 +1264,7 @@ impl AsmPanel {
         self.kept = None;
     }
 
-    /// The assembly's URDF setups (`shell::robot::setups_of`), listed for the assembly at `file`:
+    /// The assembly's URDF setups (`shell::urdf::setups_of`), listed for the assembly at `file`:
     /// the browser's rows for them made again when they changed. `urdf_for` empty lists again.
     pub fn set_urdf_setups(&mut self, file: &str, setups: Vec<String>) {
         self.urdf_for = file.to_string();
@@ -1696,7 +1696,7 @@ impl AsmTree {
             let name = Path::new(f)
                 .file_name()
                 .map_or_else(|| f.clone(), |n| n.to_string_lossy().into_owned());
-            let detail = if k == 0 && name.ends_with(forge_lang::robot::SETUP_SUFFIX) {
+            let detail = if k == 0 && name.ends_with(forge_lang::urdf::SETUP_SUFFIX) {
                 "URDF · default"
             } else {
                 "URDF"
@@ -1983,7 +1983,7 @@ impl Shell {
         };
         // its URDF setups, listed again when the file is another or they changed
         if !fg.path.is_empty() && a.urdf_for != fg.path {
-            let setups = super::robot::setups_of(&fg.path);
+            let setups = super::urdf::setups_of(&fg.path);
             a.set_urdf_setups(&fg.path, setups);
         }
         let t = self.theme;

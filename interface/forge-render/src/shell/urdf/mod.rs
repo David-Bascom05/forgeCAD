@@ -1,41 +1,41 @@
 //! The URDF environment's content (research/export/urdf-editor.md §6, research/ui/environments.md
 //! §5): a URDF setup beside the assembly (or part) it is linked to, as Manufacture's machining
 //! document sits beside its part. What the Environments framework's adapter calls:
-//! - `open_for(source)`: the source's setup (`NAME.urdf.fg` beside it, or an older
-//!   `NAME_robot.fg`), opened, or a new one linked to it, written on its first save;
+//! - `open_for(source)`: the source's setup (`NAME.urdf.fg` beside it), opened, or a new one
+//!   linked to it, written on its first save;
 //! - `groups(s, act)`: its ribbon, each tool's action made by `act(command)`;
-//! - `Shell::robot_browser(ui, r)`: its browser, the tree of links and joints (`browser`);
-//! - `Shell::robot_properties_width()` / `robot_properties(ui, r)`: its sheet, docked right
+//! - `Shell::urdf_browser(ui, r)`: its browser, the tree of links and joints (`browser`);
+//! - `Shell::urdf_properties_width()` / `urdf_properties(ui, r)`: its sheet, docked right
 //!   (`properties_width`, `properties`);
-//! - `Shell::robot_status()`: its status line (`status`); `robot_draw(ui, view)`: the joints'
+//! - `Shell::urdf_status()`: its status line (`status`); `urdf_draw(ui, view)`: the joints'
 //!   names over the view (`draw`); it keeps no part tree (`keeps_tree` false);
 //! - `command(s, c)`: one of its ribbon commands.
 //!
-//! The host (gui_robot.rs) runs the export when the panel is new or stale and moves the parts.
+//! The host (gui_urdf.rs) runs the export when the panel is new or stale and moves the parts.
 
-mod robot_ui;
+mod urdf_ui;
 
-pub use robot_ui::{RobotAct, RobotPanel, Sel, TreeOp};
+pub use urdf_ui::{Sel, TreeOp, UrdfAct, UrdfPanel};
 
 use super::ribbon::{Group, Tool};
 use super::{Action, Shell};
-use forge_lang::robot as names;
+use forge_lang::urdf as names;
 use std::path::Path;
 
 /// The environment's state: the panel of the URDF setup open.
-pub type RobotWs = RobotPanel;
+pub type UrdfWs = UrdfPanel;
 
 fn file_name(p: &Path) -> Option<String> {
     p.file_name().map(|n| n.to_string_lossy().into_owned())
 }
 
 fn is_setup_file(p: &Path) -> bool {
-    forge_dirs::fs::read_to_string(p).is_ok_and(|t| names::is_robot(&t))
+    forge_dirs::fs::read_to_string(p).is_ok_and(|t| names::is_setup(&t))
 }
 
 /// The setups of the assembly (or part) at `source`, by their files beside it: its default
-/// (`arm.urdf.fg`) first, then the named ones (`arm.NAME.urdf.fg`) by name, an older
-/// `arm_robot.fg` last; each a URDF setup by its text too.
+/// (`arm.urdf.fg`) first, then the named ones (`arm.NAME.urdf.fg`) by name; each a URDF setup by
+/// its text too.
 pub fn setups_of(source: &str) -> Vec<String> {
     let p = Path::new(source);
     let (Some(name), Some(dir)) = (file_name(p), p.parent()) else {
@@ -70,9 +70,9 @@ pub fn setup_text(name: &str) -> String {
     )
 }
 
-/// A new setup of `source`, not written yet (`RobotPanel::pending`): its default if it has none,
+/// A new setup of `source`, not written yet (`UrdfPanel::pending`): its default if it has none,
 /// else the next `NAME.setupN.urdf.fg` free.
-pub fn new_setup(source: &str) -> Result<RobotWs, String> {
+pub fn new_setup(source: &str) -> Result<UrdfWs, String> {
     let p = Path::new(source);
     let name = file_name(p).ok_or("a file with a name")?;
     let mut doc = p.with_file_name(names::default_setup(&name));
@@ -81,7 +81,7 @@ pub fn new_setup(source: &str) -> Result<RobotWs, String> {
         doc = p.with_file_name(names::named_setup(&name, &format!("setup{n}")));
         n += 1;
     }
-    let mut w = RobotPanel::new(&doc.to_string_lossy());
+    let mut w = UrdfPanel::new(&doc.to_string_lossy());
     w.pending = Some(setup_text(&name));
     w.source = Some(name);
     w.setups = setups_of(source);
@@ -91,16 +91,16 @@ pub fn new_setup(source: &str) -> Result<RobotWs, String> {
 
 /// The URDF setup that goes with a part or assembly: its first (`setups_of`), opened; with none,
 /// a new one, written on its first save (`new_setup`). A setup itself is opened as it is.
-pub fn open_for(source: &str) -> Result<RobotWs, String> {
+pub fn open_for(source: &str) -> Result<UrdfWs, String> {
     let p = Path::new(source);
     if is_setup_file(p) {
-        return Ok(RobotPanel::new(source));
+        return Ok(UrdfPanel::new(source));
     }
     let name = file_name(p).ok_or("a file with a name")?;
     let setups = setups_of(source);
     match setups.first() {
         Some(first) => {
-            let mut w = RobotPanel::new(first);
+            let mut w = UrdfPanel::new(first);
             w.source = Some(name);
             w.setups = setups;
             Ok(w)
@@ -122,7 +122,7 @@ pub const PROPS_W: f32 = 360.0;
 /// May the environment be entered: a URDF setup open, or a part or assembly saved to a file
 /// (its setup is opened, or made on its first save, `open_for`).
 pub(in crate::shell) fn available(s: &Shell) -> Result<(), String> {
-    if s.robot.is_some() {
+    if s.urdf.is_some() {
         return Ok(());
     }
     match s.fg.as_ref().map(|f| f.path.as_str()) {
@@ -135,15 +135,15 @@ pub(in crate::shell) fn available(s: &Shell) -> Result<(), String> {
 /// Into it: the URDF setup open (the open document's, a new one linked to it if it has none),
 /// its panel up, the view to be fitted to it.
 pub(in crate::shell) fn enter(s: &mut Shell) -> Result<(), String> {
-    if s.robot.is_none() {
+    if s.urdf.is_none() {
         let path =
             s.fg.as_ref()
                 .map(|f| f.path.clone())
                 .filter(|p| !p.is_empty())
                 .ok_or("save the assembly first")?;
-        s.robot = Some(open_for(&path)?);
+        s.urdf = Some(open_for(&path)?);
     }
-    if let Some(p) = &mut s.robot {
+    if let Some(p) = &mut s.urdf {
         p.open = true;
         p.framed = false;
     }
@@ -152,7 +152,7 @@ pub(in crate::shell) fn enter(s: &mut Shell) -> Result<(), String> {
 
 /// Out of it (Finish URDF): the source stays open in 3D Model; the setup kept for coming back.
 pub(in crate::shell) fn exit(s: &mut Shell) {
-    if let Some(p) = &mut s.robot {
+    if let Some(p) = &mut s.urdf {
         p.open = false;
     }
 }
@@ -178,7 +178,7 @@ const TREE: [(u16, TreeOp); 6] = [
 /// setup of the assembly), Drive (the export pose, joint axes, centres of mass), Structure (the
 /// tree's operations on the selection, off where they don't apply), Exit (Finish URDF).
 pub(in crate::shell) fn groups(s: &Shell, act: &dyn Fn(u16) -> Action) -> Vec<Group> {
-    let Some(p) = &s.robot else { return vec![] };
+    let Some(p) = &s.urdf else { return vec![] };
     let tool = |name, icon, c: u16, on: bool, enabled: bool| Tool {
         name,
         icon,
@@ -230,12 +230,14 @@ pub(in crate::shell) fn groups(s: &Shell, act: &dyn Fn(u16) -> Action) -> Vec<Gr
 
 /// Why one of its ribbon's tools is drawn off, for its tooltip (docs/ux/STANDARD.md §7).
 pub(in crate::shell) fn why_off(s: &Shell, name: &str) -> Option<String> {
-    let p = s.robot.as_ref()?;
+    let p = s.urdf.as_ref()?;
     let why = match name {
         "Export URDF" if p.view.is_none() => "the URDF is not built: see the sheet for why".into(),
         "Save" if p.pending.is_none() => "saved: each change to the setup is written as it is made".into(),
         "Undo" if p.undo.is_empty() => "nothing to undo in this setup".into(),
-        "New URDF Setup" if p.source.is_none() => "an unlinked setup has no assembly to make another for".into(),
+        "New URDF Setup" if p.source.is_none() => {
+            "an unlinked setup has no assembly to make another for".into()
+        }
         "Export Pose" if p.q.is_empty() => "the joints are at the export pose".into(),
         _ => {
             let &(_, op) = TREE.iter().find(|t| t.1.label() == name)?;
@@ -247,12 +249,12 @@ pub(in crate::shell) fn why_off(s: &Shell, name: &str) -> Option<String> {
 
 /// One of the ribbon's commands.
 pub fn command(s: &mut Shell, c: u16) {
-    let Some(p) = &mut s.robot else { return };
+    let Some(p) = &mut s.urdf else { return };
     match c {
-        EXPORT => p.out.push(RobotAct::Export),
-        SAVE => p.out.push(RobotAct::Save),
-        NEW_SETUP => p.out.push(RobotAct::NewSetup),
-        UNDO => p.out.push(RobotAct::Undo),
+        EXPORT => p.out.push(UrdfAct::Export),
+        SAVE => p.out.push(UrdfAct::Save),
+        NEW_SETUP => p.out.push(UrdfAct::NewSetup),
+        UNDO => p.out.push(UrdfAct::Undo),
         HOME => p.home(),
         AXES => p.show_axes = !p.show_axes,
         COM => p.show_com = !p.show_com,
@@ -260,7 +262,7 @@ pub fn command(s: &mut Shell, c: u16) {
             if let Some(&(_, op)) = TREE.iter().find(|t| t.0 == c)
                 && let Ok(e) = p.tree_edit(op)
             {
-                p.out.push(RobotAct::Edit(e));
+                p.out.push(UrdfAct::Edit(e));
             }
         }
     }
@@ -272,9 +274,9 @@ mod tests {
 
     fn arm() -> Shell {
         let mut s = Shell::default();
-        let mut p = RobotPanel::new("arm.urdf.fg");
+        let mut p = UrdfPanel::new("arm.urdf.fg");
         p.source = Some("arm.fg".into());
-        let view = forge_urdf::RobotView {
+        let view = forge_urdf::UrdfView {
             root: "base".into(),
             links: ["base", "upper"]
                 .map(|n| forge_urdf::ViewLink {
@@ -304,7 +306,7 @@ mod tests {
             }],
         };
         p.view = Some(view);
-        s.robot = Some(p);
+        s.urdf = Some(p);
         s
     }
 
@@ -320,29 +322,29 @@ mod tests {
         };
         assert_eq!(on(&s, "Export URDF"), Some(true));
         assert_eq!(on(&s, "Make root"), Some(false), "nothing selected");
-        s.robot.as_mut().unwrap().sel = Some(Sel::Link("upper".into()));
+        s.urdf.as_mut().unwrap().sel = Some(Sel::Link("upper".into()));
         assert_eq!(on(&s, "Make root"), Some(true));
         assert_eq!(on(&s, "Merge into parent"), Some(false), "the shoulder moves");
         assert_eq!(on(&s, "Drop"), Some(true));
         command(&mut s, 10);
-        let out = &s.robot.as_ref().unwrap().out;
+        let out = &s.urdf.as_ref().unwrap().out;
         assert_eq!(
             out[0],
-            RobotAct::Edit(forge_urdf::robot::Edit::Put {
+            UrdfAct::Edit(forge_urdf::doc::Edit::Put {
                 call: "root".into(),
                 text: "root(src.upper)".into()
             })
         );
-        s.robot.as_mut().unwrap().sel = Some(Sel::Joint("shoulder".into()));
+        s.urdf.as_mut().unwrap().sel = Some(Sel::Joint("shoulder".into()));
         command(&mut s, 13);
         assert_eq!(
-            s.robot.as_ref().unwrap().out[1],
-            RobotAct::Edit(forge_urdf::robot::Edit::Add {
+            s.urdf.as_ref().unwrap().out[1],
+            UrdfAct::Edit(forge_urdf::doc::Edit::Add {
                 text: "freeze(src.shoulder, at: 28.64789deg)".into()
             })
         );
         command(&mut s, AXES);
-        assert!(!s.robot.as_ref().unwrap().show_axes);
+        assert!(!s.urdf.as_ref().unwrap().show_axes);
         // what is drawn off says why
         assert!(why_off(&s, "Save").is_some_and(|w| w.starts_with("saved")));
         assert!(why_off(&s, "Undo").is_some());
@@ -366,7 +368,7 @@ mod tests {
         assert_eq!(p.file, doc.to_string_lossy());
         assert!(!doc.exists(), "nothing written by entering");
         let text = p.pending.clone().expect("pending");
-        assert!(forge_lang::robot::is_robot(&text) && text.contains("\nurdf\n"));
+        assert!(forge_lang::urdf::is_setup(&text) && text.contains("\nurdf\n"));
         assert!(text.contains("src = source(\"arm.fg\")"));
         assert_eq!(p.source.as_deref(), Some("arm.fg"));
         // once written, it is the assembly's setup, and opened as it is
@@ -389,30 +391,23 @@ mod tests {
     }
 
     #[test]
-    fn an_old_robot_document_is_still_the_assemblys_setup() {
-        let d = scratch("old");
+    fn the_setups_are_listed_the_default_first() {
+        let d = scratch("list");
         let src = d.join("arm.fg");
         std::fs::write(&src, "assembly\n").unwrap();
-        let old = d.join("arm_robot.fg");
-        std::fs::write(&old, "robot\nsrc = source(\"arm.fg\")\n").unwrap();
-        // not a setup: never listed
+        // neither is a setup: never listed
         std::fs::write(d.join("arm.other.urdf.fg"), "shared x = 1\n").unwrap();
-        let p = open_for(src.to_str().unwrap()).expect("opened");
-        assert_eq!(p.file, old.to_string_lossy());
-        assert!(p.pending.is_none());
+        std::fs::write(d.join("arm_robot.fg"), "robot\nsrc = source(\"arm.fg\")\n").unwrap();
         let named = d.join("arm.sim.urdf.fg");
         std::fs::write(&named, "urdf\nsrc = source(\"arm.fg\")\n").unwrap();
         let def = d.join("arm.urdf.fg");
         std::fs::write(&def, "urdf\nsrc = source(\"arm.fg\")\n").unwrap();
-        let all: Vec<String> = [&def, &named, &old]
+        let all: Vec<String> = [&def, &named]
             .iter()
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
-        assert_eq!(
-            setups_of(src.to_str().unwrap()),
-            all,
-            "the default first, the old last"
-        );
+        assert_eq!(setups_of(src.to_str().unwrap()), all, "the default first");
+        assert_eq!(open_for(src.to_str().unwrap()).expect("opened").file, all[0]);
     }
 
     #[test]
@@ -430,17 +425,17 @@ mod tests {
         // nothing open: off, with the reason
         let s = Shell::default();
         assert!(EnvId::Urdf.available(&s).is_err());
-        // a robot document's panel: in, on its tab; Finish leaves it kept for coming back
+        // a URDF setup's panel: in, on its tab; Finish leaves it kept for coming back
         let mut s = arm();
-        s.robot.as_mut().unwrap().open = false;
+        s.urdf.as_mut().unwrap().open = false;
         assert!(s.enter_env(EnvId::Urdf).is_ok());
         assert_eq!(s.env, Some(EnvId::Urdf));
         assert_eq!(s.tab, URDF_TAB);
-        assert!(s.robot_on() && s.robot_properties_width().is_some());
-        assert!(s.robot_status().is_some_and(|l| l.starts_with("URDF · ")));
+        assert!(s.urdf_on() && s.urdf_properties_width().is_some());
+        assert!(s.urdf_status().is_some_and(|l| l.starts_with("URDF · ")));
         s.exit_env();
         assert_eq!(s.env, None);
-        assert!(s.robot.as_ref().is_some_and(|p| !p.open));
-        assert!(!s.robot_on() && s.robot_properties_width().is_none());
+        assert!(s.urdf.as_ref().is_some_and(|p| !p.open));
+        assert!(!s.urdf_on() && s.urdf_properties_width().is_none());
     }
 }

@@ -48,8 +48,8 @@ pub mod gui_machine;
 pub mod gui_markup;
 #[path = "gui_overlay.rs"]
 mod gui_overlay;
-#[path = "gui_robot.rs"]
-pub mod gui_robot;
+#[path = "gui_urdf.rs"]
+pub mod gui_urdf;
 #[path = "gui_sheet.rs"]
 mod gui_sheet;
 #[path = "gui_speech.rs"]
@@ -537,9 +537,9 @@ impl Gui {
         }
         // a URDF setup: its source in the URDF environment
         if path.ends_with(".fg")
-            && forge_dirs::fs::read_to_string(path).is_ok_and(|s| forge_lang::robot::is_robot(&s))
+            && forge_dirs::fs::read_to_string(path).is_ok_and(|s| forge_lang::urdf::is_setup(&s))
         {
-            return self.open_robot(path);
+            return self.open_urdf(path);
         }
         // a machining document opens in the Manufacture workspace, over its part
         if path.ends_with(".fg")
@@ -1056,11 +1056,11 @@ impl Gui {
             // Save (Ctrl+S) in the URDF environment writes a setup not yet written too, then the
             // document as ever
             if a == Action::Fg(crate::shell::FgCmd::Save)
-                && self.shell.robot_on()
-                && let Some(p) = &mut self.shell.robot
+                && self.shell.urdf_on()
+                && let Some(p) = &mut self.shell.urdf
                 && p.pending.is_some()
             {
-                p.out.push(crate::shell::robot::RobotAct::Save);
+                p.out.push(crate::shell::urdf::UrdfAct::Save);
             }
             let a = match a {
                 Action::Key(k) => match self.key_command(k) {
@@ -1541,7 +1541,7 @@ impl Gui {
         if self.explode_tick() {
             animating = true;
         }
-        if self.robot_tick() {
+        if self.urdf_tick() {
             animating = true;
         }
         self.body_eye();
@@ -2724,7 +2724,7 @@ impl Gui {
                 self.fg_asm = Some((a.occ.clone(), a.placed.clone()));
                 self.fg_asm_boxes = a.boxes.clone();
                 self.explode.stale();
-                Self::robot_solved(&mut self.shell.robot);
+                Self::urdf_solved(&mut self.shell.urdf);
                 asm_moved = true;
                 // which part is placed where changed: the view made again, the camera kept
                 if let Some(all) = restaged {

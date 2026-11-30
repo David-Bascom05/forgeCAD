@@ -159,7 +159,7 @@ impl AppTools {
 pub const NAMES: &[(&str, &str, &str, &[&str])] = &[
     (
         "environment",
-        "Enter an environment of the open document (manufacture, machine-builder, thermoform, flat-pattern, bendsim, urdf, render, drawing, simulation) by key or name (`robot`, URDF's former key, still enters it and is deprecated), or `exit` to go back to the design. With no name: the one active and each one's availability (and why not). An environment replaces the ribbon with its own tabs; one at a time.",
+        "Enter an environment of the open document (manufacture, machine-builder, thermoform, flat-pattern, bendsim, urdf, render, drawing, simulation) by key or name, or `exit` to go back to the design. With no name: the one active and each one's availability (and why not). An environment replaces the ribbon with its own tabs; one at a time.",
         r#"{"name":{"type":"string"}}"#,
         &[],
     ),

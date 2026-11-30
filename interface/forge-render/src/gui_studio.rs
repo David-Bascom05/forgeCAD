@@ -267,11 +267,16 @@ impl Gui {
         let material_name = (!self.shell.inspect.assembly)
             .then(|| self.shell.inspect.doc.material.clone())
             .flatten();
-        let material = material_name.as_deref().and_then(|n| {
-            forge_material::Libraries::cached(None)
-                .find(n)
-                .map(|m| m.1.clone())
+        // the document's own materials (its folder's materials/*.toml) before the library's
+        let doc_dir = self.shell.fg.as_ref().and_then(|f| {
+            std::path::Path::new(&f.path)
+                .parent()
+                .map(std::path::Path::to_path_buf)
         });
+        let libs = forge_material::Libraries::cached(doc_dir.as_deref());
+        let material = material_name
+            .as_deref()
+            .and_then(|n| libs.find(n).map(|m| m.1.clone()));
         let key = (
             v.renderer.geometry(),
             poses_key(&v.scene)
@@ -333,13 +338,7 @@ impl Gui {
             }
             let mats_of: Vec<Option<forge_material::Material>> = own
                 .iter()
-                .map(|n| {
-                    n.as_deref().and_then(|n| {
-                        forge_material::Libraries::cached(None)
-                            .find(n)
-                            .map(|m| m.1.clone())
-                    })
-                })
+                .map(|n| n.as_deref().and_then(|n| libs.find(n).map(|m| m.1.clone())))
                 .collect();
             st.own = own;
             st.names = names

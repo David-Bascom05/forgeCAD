@@ -1,16 +1,16 @@
-// The Robot environment's pictures in the browser, beside the native ones in
-// research/export/urdf-ui (tests/robot_ui.rs), one fresh page each:
-//   FORGE_WEB_SHOTS=DIR node web/tests/robot_shots.cjs OUT [NAME]   (OUT served as static files)
-// Each opens examples/robot/arm2_robot.fg, waits for the robot to be built and the view fitted to
-// it, clicks the browser's rows by their places (`robot:joint:NAME`, `robot:link:NAME`), and keeps
+// The URDF environment's pictures in the browser, beside the native ones in
+// research/export/urdf-ui (tests/urdf_ui.rs), one fresh page each:
+//   FORGE_WEB_SHOTS=DIR node web/tests/urdf_shots.cjs OUT [NAME]   (OUT served as static files)
+// Each opens examples/urdf/arm2.urdf.fg, waits for the URDF to be built and the view fitted to
+// it, clicks the browser's rows by their places (`urdf:joint:NAME`, `urdf:link:NAME`), and keeps
 // the picture.
 const path = require("node:path"), http = require("node:http"), fs = require("node:fs");
 const t = require("./lib.cjs");
 const root = process.argv[2];
 const SHOTS = [
-  ["web-01-robot-open.png", [], (s) => s.robot && s.robot.framed],
-  ["web-02-robot-joint.png", ["robot:joint:elbow"], (s) => s.robot && s.robot.sel === "joint:elbow"],
-  ["web-03-robot-link.png", ["robot:link:forearm"], (s) => s.robot && s.robot.sel === "link:forearm"],
+  ["web-01-urdf-open.png", [], (s) => s.urdf && s.urdf.framed],
+  ["web-02-urdf-joint.png", ["urdf:joint:elbow"], (s) => s.urdf && s.urdf.sel === "joint:elbow"],
+  ["web-03-urdf-link.png", ["urdf:link:forearm"], (s) => s.urdf && s.urdf.sel === "link:forearm"],
 ];
 const only = process.argv[3];
 const s = http.createServer((q, r) => {
@@ -31,8 +31,8 @@ s.listen(0, async () => {
     try {
       await t.until(p, (s) => s.ready, "ready");
       await p.evaluate(() => window.forgecad.loaded);
-      await p.evaluate(() => window.forgecad.fc.app_open("/project/examples/robot/arm2_robot.fg"));
-      await t.until(p, (s) => s.robot && s.robot.built && s.robot.framed, "the robot built and framed");
+      await p.evaluate(() => window.forgecad.fc.app_open("/project/examples/urdf/arm2.urdf.fg"));
+      await t.until(p, (s) => s.urdf && s.urdf.built && s.urdf.framed, "the URDF built and framed");
       for (const c of clicks) {
         await t.until(p, (s) => s.places.some((x) => x.name === c), c);
         await p.evaluate((x) => window.forgecad.fc.app_click(x, 0, false), c);

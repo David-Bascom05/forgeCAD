@@ -57,7 +57,7 @@ pub mod pcb;
 pub(crate) mod placed;
 mod ribbon;
 mod rule_policy;
-pub mod robot;
+pub mod urdf;
 pub mod settings;
 pub mod sheet;
 mod sheetui;
@@ -454,8 +454,8 @@ pub struct Shell {
     pub dwgdoc: Option<dwgdoc::DwgDoc>,
     pub pcb: Option<pcb::Editor>,
     pub electronics: Option<electronics::Editor>,
-    /// A robot document is open: its panel beside its source (`robot_ui.rs`).
-    pub robot: Option<robot::RobotPanel>,
+    /// a URDF setup is open: its panel beside its source (`urdf_ui.rs`).
+    pub urdf: Option<urdf::UrdfPanel>,
     /// A machining document is open: the Manufacture workspace over its part (`cam/`).
     pub cam: Option<cam::CamWs>,
     /// A machining document's toolpath and stock simulation (`gui_camsim_panel.rs`).
@@ -541,7 +541,7 @@ impl Default for Shell {
             dwgdoc: None,
             pcb: None,
             electronics: None,
-            robot: None,
+            urdf: None,
             cam: None,
             camsim: None,
             camsim_job: Default::default(),

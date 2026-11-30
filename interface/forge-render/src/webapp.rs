@@ -880,13 +880,13 @@ fn num(x: f64) -> Json {
 /// exact (the volume's bits too, to compare with a native build's).
 /// The URDF environment as the tests wait on it: up, built, the view fitted, what is selected,
 /// its setup's file and whether it is written yet.
-fn robot_json(g: &Gui) -> Json {
-    let Some(p) = &g.shell.robot else {
+fn urdf_json(g: &Gui) -> Json {
+    let Some(p) = &g.shell.urdf else {
         return Json::Null;
     };
     let sel = match &p.sel {
-        Some(crate::shell::robot::Sel::Link(n)) => format!("link:{n}").into(),
-        Some(crate::shell::robot::Sel::Joint(n)) => format!("joint:{n}").into(),
+        Some(crate::shell::urdf::Sel::Link(n)) => format!("link:{n}").into(),
+        Some(crate::shell::urdf::Sel::Joint(n)) => format!("joint:{n}").into(),
         None => Json::Null,
     };
     Json::obj(vec![
@@ -1062,9 +1062,7 @@ fn state_json(g: &Gui, canvas: Json) -> String {
             }),
         ),
         ("cam", cam_json(g)),
-        ("urdf", robot_json(g)),
-        // its first name, kept for pages and scripts that read it
-        ("robot", robot_json(g)),
+        ("urdf", urdf_json(g)),
         // a pick of the view in flight (the host draws on until it is answered)
         ("pick_busy", g.pick_busy().into()),
         // Inspect > Wall: waiting for its button, working (how far), and its reading
@@ -1101,7 +1099,7 @@ fn state_json(g: &Gui, canvas: Json) -> String {
                         n.starts_with("cam:")
                             || n.starts_with("tab:")
                             || n.starts_with("tool:")
-                            || n.starts_with("robot:")
+                            || n.starts_with("urdf:")
                             || n.starts_with("asm:row:")
                             || n.starts_with("asm:menu:")
                             || n.starts_with("electronics:")

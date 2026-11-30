@@ -2,7 +2,7 @@
 
 A part or an assembly as a URDF robot description: one ZIP (the reply's bytes) holding
 `NAME/NAME.urdf` and `NAME/meshes/*.stl`; the CLI unpacks it into `NAME_urdf/` (or writes the
-ZIP as is with `-o X.zip`). Code: `interface/forge-urdf` (no kernel code changes; forge-lang keeps only the assembly's `kin` hook and the URDF setup document kind's words (`urdf`, or `robot` as first spelled), so its own code generation, which the speed gate counts, is unchanged).
+ZIP as is with `-o X.zip`). Code: `interface/forge-urdf` (no kernel code changes; forge-lang keeps only the assembly's `kin` hook and the URDF setup document kind's words (`urdf`; research/export/urdf-editor.md §0), so its own code generation, which the speed gate counts, is unchanged).
 
 ## Links
 - A part is one link, named for the file; its frame is the part's origin.

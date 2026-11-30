@@ -1,21 +1,21 @@
-//! The Robot workspace's panel (research/export/urdf-editor.md §6): a robot document's links
+//! The Robot workspace's panel (research/export/urdf-editor.md §6): a URDF setup's links
 //! and joints as a tree from the root, a slider per moving joint (held within its limits; a
 //! mimic follows its leader), the selected joint's or link's values with each field marked
 //! linked or overridden, and what the export says (its refusal with fixes, warnings, notes).
-//! The host (gui_robot.rs) reads `q` and moves the parts; nothing here edits a document yet.
+//! The host (gui_urdf.rs) reads `q` and moves the parts; nothing here edits a document yet.
 
 use crate::shell::Shell;
 use crate::shell::icons;
 use crate::shell::theme::{Theme, medium, mono, sans};
 use crate::shell::ux;
 use egui::{Align2, RichText, Sense, Stroke, Ui, pos2, vec2};
-use forge_urdf::robot::Edit;
-use forge_urdf::{Conflict, Exported, RobotView, UrdfError, ViewJoint};
+use forge_urdf::doc::Edit;
+use forge_urdf::{Conflict, Exported, UrdfError, UrdfView, ViewJoint};
 use std::collections::BTreeMap;
 
 /// What the panel asks of the host, in order.
 #[derive(Clone, Debug, PartialEq)]
-pub enum RobotAct {
+pub enum UrdfAct {
     /// An edit of the URDF setup's text (the setup written first if it is not yet).
     Edit(Edit),
     /// A joint's argument written in the source assembly (`SetArg`), then the robot's override
@@ -26,14 +26,12 @@ pub enum RobotAct {
         text: String,
         then: Edit,
     },
-    /// The robot document's text as it was before the last edit.
+    /// the URDF setup's text as it was before the last edit.
     Undo,
     /// The URDF written beside the setup, as `forgecad export F urdf` writes it.
     Export,
     /// The setup written as it stands (the first save of one never written; Ctrl+S).
     Save,
-    /// A setup of the first convention (`arm_robot.fg`) renamed to the one now (`arm.urdf.fg`).
-    Rename,
     /// Another of the assembly's setups, by its file.
     Pick(String),
     /// A new setup of the assembly: `arm.NAME.urdf.fg`, made on its first save.
@@ -90,9 +88,9 @@ pub enum Sel {
     Joint(String),
 }
 
-/// A robot document open in the workspace, and the panel's state.
+/// a URDF setup open in the workspace, and the panel's state.
 #[derive(Default)]
-pub struct RobotPanel {
+pub struct UrdfPanel {
     /// The URDF setup and the source it shows.
     pub file: String,
     /// A setup not yet written: its text, written on its first save (an edit, Ctrl+S, Export),
@@ -100,12 +98,12 @@ pub struct RobotPanel {
     pub pending: Option<String>,
     /// The assembly's setups (the default first), for the picker: their files.
     pub setups: Vec<String>,
-    /// Where the sheet's buttons were this frame, by name (`robot:limit:override`, ..): the
+    /// Where the sheet's buttons were this frame, by name (`urdf:limit:override`, ..): the
     /// shell's places for the tests' clicks.
     pub hits: Vec<(String, egui::Rect)>,
     pub source: Option<String>,
     pub name: String,
-    pub view: Option<RobotView>,
+    pub view: Option<UrdfView>,
     /// (line, statement, field, linked, set) as the export applied them.
     pub overrides: Vec<(usize, String, String, String, String)>,
     pub warnings: Vec<String>,
@@ -122,7 +120,7 @@ pub struct RobotPanel {
     /// Overrides the source moved under, each to keep or reset.
     pub conflicts: Vec<Conflict>,
     /// Asks for the host.
-    pub out: Vec<RobotAct>,
+    pub out: Vec<UrdfAct>,
     /// The document's text before each edit, for Undo.
     pub undo: Vec<String>,
     /// Values typed in the selected joint's or link's fields, not yet sent.
@@ -142,16 +140,16 @@ pub struct RobotPanel {
     pub labels: Vec<(String, [f32; 2], bool)>,
 }
 
-impl RobotPanel {
-    pub fn new(file: &str) -> RobotPanel {
-        RobotPanel {
+impl UrdfPanel {
+    pub fn new(file: &str) -> UrdfPanel {
+        UrdfPanel {
             file: file.to_string(),
             open: true,
             show_axes: true,
             show_com: true,
             // the export runs when the host first sees it
             stale: true,
-            ..RobotPanel::default()
+            ..UrdfPanel::default()
         }
     }
 
@@ -250,7 +248,7 @@ impl RobotPanel {
     pub fn set_joint(&mut self, j: &ViewJoint, field: &str, text: String, was: Option<String>) {
         let what = format!("joint({})", j.name);
         let overridden = self.overridden(&what, field).is_some();
-        self.out.push(RobotAct::Edit(Edit::Set {
+        self.out.push(UrdfAct::Edit(Edit::Set {
             line: self.line_of(&what),
             call: "joint".into(),
             target: self.joint_target(j),
@@ -369,7 +367,7 @@ impl RobotPanel {
 enum Prov {
     /// Linked: the source assembly's (its mass from its materials); the source's file.
     Linked(String),
-    /// The robot document's own; with the source's value it replaced, if it had one.
+    /// the URDF setup's own; with the source's value it replaced, if it had one.
     Yours(Option<String>),
     /// Not given anywhere.
     Unknown,
@@ -433,6 +431,14 @@ fn pretty(text: &str) -> String {
         },
         _ => parts.join(", "),
     }
+}
+
+/// The first moving joint with no effort or velocity set: the one Set limits… opens.
+fn unset_actuation(v: &UrdfView) -> Option<String> {
+    v.joints
+        .iter()
+        .find(|j| j.position.len() == 1 && (j.effort.is_none() || j.velocity.is_none()))
+        .map(|j| j.name.clone())
 }
 
 /// A number to the precision it carries, at most `dec` places, at least one.
@@ -557,8 +563,8 @@ struct TreeRow {
 impl Shell {
     /// The environment's browser: the robot's links and joints as a tree from the root, with tree
     /// lines, an icon per kind and each link's mass at the right.
-    pub(in crate::shell) fn robot_browser(&mut self, ui: &mut Ui, r: egui::Rect) -> bool {
-        let Some(mut p) = self.robot.take() else {
+    pub(in crate::shell) fn urdf_browser(&mut self, ui: &mut Ui, r: egui::Rect) -> bool {
+        let Some(mut p) = self.urdf.take() else {
             return false;
         };
         let t = self.theme;
@@ -602,7 +608,7 @@ impl Shell {
             Some(view) => {
                 let rows = tree_rows(&view);
                 egui::ScrollArea::vertical()
-                    .id_salt("robot-side")
+                    .id_salt("urdf-side")
                     .auto_shrink([false, false])
                     .show(&mut child, |ui| {
                         // the tree lines still open at each depth
@@ -679,8 +685,8 @@ impl Shell {
                             }
                             self.places.push((
                                 match &row.sel {
-                                    Sel::Link(n) => format!("robot:link:{n}"),
-                                    Sel::Joint(n) => format!("robot:joint:{n}"),
+                                    Sel::Link(n) => format!("urdf:link:{n}"),
+                                    Sel::Joint(n) => format!("urdf:joint:{n}"),
                                 },
                                 rr,
                             ));
@@ -698,14 +704,14 @@ impl Shell {
             }
         }
         p.side_drawn = true;
-        self.robot = Some(p);
+        self.urdf = Some(p);
         true
     }
 
     /// The environment's property sheet, docked at the right edge, full height, scrolling: the
     /// robot and its link, the selected link's or joint's sheet, the drive, the checks.
-    pub(in crate::shell) fn robot_properties(&mut self, ui: &mut Ui, r: egui::Rect) {
-        let Some(mut p) = self.robot.take() else { return };
+    pub(in crate::shell) fn urdf_properties(&mut self, ui: &mut Ui, r: egui::Rect) {
+        let Some(mut p) = self.urdf.take() else { return };
         let t = self.theme;
         let inch = self.units == "in";
         let pt = ui.painter().clone();
@@ -714,7 +720,7 @@ impl Shell {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink2(vec2(12.0, 8.0))));
         child.set_clip_rect(r);
         egui::ScrollArea::vertical()
-            .id_salt("robot-dock")
+            .id_salt("urdf-dock")
             .auto_shrink([false, false])
             .show(&mut child, |ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
@@ -725,7 +731,7 @@ impl Shell {
                     p.name.clone()
                 };
                 ui.label(RichText::new(title).font(medium(15.0)).color(t.ink));
-                Self::robot_setup_row(ui, &t, &mut p);
+                Self::urdf_setup_row(ui, &t, &mut p);
                 let doc = std::path::Path::new(&p.file)
                     .file_name()
                     .map_or_else(|| p.file.clone(), |n| n.to_string_lossy().into_owned());
@@ -741,7 +747,7 @@ impl Shell {
                             .color(t.ink2),
                     ),
                 };
-                Self::robot_problems(ui, &t, &mut p);
+                Self::urdf_problems(ui, &t, &mut p);
                 match p.view.clone() {
                     None => {
                         ui.add_space(8.0);
@@ -751,12 +757,26 @@ impl Shell {
                         });
                     }
                     Some(view) => {
-                        Self::robot_detail(ui, &t, &mut p, &view, inch);
-                        Self::robot_sliders(ui, &t, &mut p, &view, inch);
+                        Self::urdf_detail(ui, &t, &mut p, &view, inch);
+                        Self::urdf_sliders(ui, &t, &mut p, &view, inch);
                         if !p.warnings.is_empty() || !p.notes.is_empty() {
                             section(ui, &t, "Checks");
                             for w in &p.warnings {
                                 ui.label(RichText::new(w).font(sans(11.0)).color(t.warn));
+                            }
+                            // its fix (STANDARD §7): the first such joint's sheet, its Actuation
+                            let unset = p
+                                .warnings
+                                .iter()
+                                .any(|w| w.starts_with("Effort and velocity aren't set"));
+                            if let Some(j) = unset.then(|| unset_actuation(&view)).flatten() {
+                                let b = ui
+                                    .button("Set limits…")
+                                    .on_hover_text(format!("{j}'s sheet: its effort and velocity"));
+                                p.hits.push(("urdf:set-limits".into(), b.rect));
+                                if b.clicked() {
+                                    p.sel = Some(Sel::Joint(j));
+                                }
                             }
                             for n in &p.notes {
                                 ui.label(RichText::new(n).font(sans(11.0)).color(t.ink2));
@@ -765,26 +785,26 @@ impl Shell {
                     }
                 }
             });
-        self.places.push(("robot:sheet".into(), r));
+        self.places.push(("urdf:sheet".into(), r));
         self.places.append(&mut p.hits);
         p.side_drawn = false;
-        self.robot = Some(p);
+        self.urdf = Some(p);
     }
 
     /// The URDF environment is up (the framework's active one): its tab, browser and sheet.
-    pub fn robot_on(&self) -> bool {
-        self.env == Some(crate::shell::env::EnvId::Urdf) && self.robot.as_ref().is_some_and(|p| p.open)
+    pub fn urdf_on(&self) -> bool {
+        self.env == Some(crate::shell::env::EnvId::Urdf) && self.urdf.as_ref().is_some_and(|p| p.open)
     }
 
     /// Its properties panel's width (the Environment trait's `properties_width`): docked right
     /// while the environment is up.
-    pub fn robot_properties_width(&self) -> Option<f32> {
-        self.robot_on().then_some(super::PROPS_W)
+    pub fn urdf_properties_width(&self) -> Option<f32> {
+        self.urdf_on().then_some(super::PROPS_W)
     }
 
     /// Its line in the status bar (the trait's `status`): what you are in, and the robot.
-    pub fn robot_status(&self) -> Option<String> {
-        let p = self.robot.as_ref().filter(|p| p.open)?;
+    pub fn urdf_status(&self) -> Option<String> {
+        let p = self.urdf.as_ref().filter(|p| p.open)?;
         let name = if p.name.is_empty() {
             "urdf"
         } else {
@@ -821,8 +841,8 @@ impl Shell {
 
     /// What it draws over the view (the Environment trait's `draw`): the joints' names at their
     /// axis arrows' tips. It takes none of the view's pointer.
-    pub(in crate::shell) fn robot_draw(&mut self, ui: &mut Ui, view: egui::Rect) -> bool {
-        let Some(p) = &self.robot else { return false };
+    pub(in crate::shell) fn urdf_draw(&mut self, ui: &mut Ui, view: egui::Rect) -> bool {
+        let Some(p) = &self.urdf else { return false };
         if !p.open || p.labels.is_empty() {
             return false;
         }
@@ -841,9 +861,8 @@ impl Shell {
     }
 
     /// Which of the assembly's setups this is (a picker when it has more than one, the default
-    /// first), one not yet written said so, and one of the first convention's name offered the
-    /// name setups go by now.
-    fn robot_setup_row(ui: &mut Ui, t: &Theme, p: &mut RobotPanel) {
+    /// first), and one not yet written said so.
+    fn urdf_setup_row(ui: &mut Ui, t: &Theme, p: &mut UrdfPanel) {
         let base = |f: &str| {
             std::path::Path::new(f)
                 .file_name()
@@ -851,7 +870,7 @@ impl Shell {
         };
         let cur = base(&p.file);
         if p.setups.len() > 1 {
-            let default = p.source.as_deref().map(forge_lang::robot::default_setup);
+            let default = p.source.as_deref().map(forge_lang::urdf::default_setup);
             let label = |f: &str| {
                 let n = base(f);
                 if default.as_deref() == Some(n.as_str()) {
@@ -868,7 +887,7 @@ impl Shell {
                     .show_ui(ui, |ui| {
                         for f in p.setups.clone() {
                             if ui.selectable_label(f == p.file, label(&f)).clicked() && f != p.file {
-                                p.out.push(RobotAct::Pick(f.clone()));
+                                p.out.push(UrdfAct::Pick(f.clone()));
                             }
                         }
                     });
@@ -883,36 +902,11 @@ impl Shell {
                     .color(t.ink2),
             );
         }
-        if let Some(new) = forge_lang::robot::renamed(&cur) {
-            egui::Frame::new()
-                .fill(t.accent.gamma_multiply(0.10))
-                .corner_radius(4.0)
-                .inner_margin(8.0)
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(
-                        RichText::new(format!(
-                            "URDF setups are now named {new}. {cur} still opens and exports as it did."
-                        ))
-                        .font(sans(11.0))
-                        .color(t.ink),
-                    );
-                    if ui
-                        .button(format!("Rename to {new}"))
-                        .on_hover_text(
-                            "the file renamed beside its assembly; its URDF is named by the new name",
-                        )
-                        .clicked()
-                    {
-                        p.out.push(RobotAct::Rename);
-                    }
-                });
-        }
     }
 
     /// The export's refusal, inline: conflicts as sentences each with its two answers, any other
     /// refusal in its words with its fixes.
-    fn robot_problems(ui: &mut Ui, t: &Theme, p: &mut RobotPanel) {
+    fn urdf_problems(ui: &mut Ui, t: &Theme, p: &mut UrdfPanel) {
         let src = p.source.clone().unwrap_or_else(|| "the source".into());
         if !p.conflicts.is_empty() {
             section(ui, t, "Changed in the assembly");
@@ -950,7 +944,7 @@ impl Shell {
                                 ))
                                 .clicked()
                             {
-                                p.out.push(RobotAct::Edit(Edit::Set {
+                                p.out.push(UrdfAct::Edit(Edit::Set {
                                     line: Some(c.line),
                                     call: String::new(),
                                     target: String::new(),
@@ -964,7 +958,7 @@ impl Shell {
                                 .on_hover_text(format!("drop the override: {} from {src}", pretty(&c.now)))
                                 .clicked()
                             {
-                                p.out.push(RobotAct::Edit(Edit::Reset {
+                                p.out.push(UrdfAct::Edit(Edit::Reset {
                                     line: c.line,
                                     field: c.field.clone(),
                                 }));
@@ -991,13 +985,13 @@ impl Shell {
 
     /// The drive: a slider per moving joint (a mimic follows its leader), in degrees or the
     /// user's length unit.
-    fn robot_sliders(ui: &mut Ui, t: &Theme, p: &mut RobotPanel, view: &RobotView, inch: bool) {
+    fn urdf_sliders(ui: &mut Ui, t: &Theme, p: &mut UrdfPanel, view: &UrdfView, inch: bool) {
         let moving: Vec<&ViewJoint> = view.joints.iter().filter(|j| j.position.len() == 1).collect();
         if moving.is_empty() {
             return;
         }
         section(ui, t, "Drive");
-        egui::Grid::new("robot-drive")
+        egui::Grid::new("urdf-drive")
             .num_columns(2)
             .spacing(vec2(8.0, 4.0))
             .show(ui, |ui| {
@@ -1031,7 +1025,10 @@ impl Shell {
                             (false, true) => " in",
                             _ => " mm",
                         })
-                        .fixed_decimals(1);
+                        .fixed_decimals(1)
+                        // a negative value with the minus sign, as ux::show writes one
+                        .custom_formatter(|v, _| format!("{v:.1}").replace('-', "\u{2212}"))
+                        .custom_parser(|t| t.trim().replace('\u{2212}', "-").parse().ok());
                     let r = ui.add_enabled(j.mimic.is_none(), s);
                     // (a slider says changed when it only shows the value again: moved only
                     // when the value is another)
@@ -1046,7 +1043,7 @@ impl Shell {
 
     /// The selected joint's or link's sheet: titled sections, every value with its unit and where
     /// it came from.
-    fn robot_detail(ui: &mut Ui, t: &Theme, p: &mut RobotPanel, view: &RobotView, inch: bool) {
+    fn urdf_detail(ui: &mut Ui, t: &Theme, p: &mut UrdfPanel, view: &UrdfView, inch: bool) {
         match p.sel.clone() {
             Some(Sel::Joint(n)) => {
                 if let Some(j) = view.joints.iter().find(|j| j.name == n).cloned() {
@@ -1069,7 +1066,7 @@ impl Shell {
         }
     }
 
-    fn joint_sheet(ui: &mut Ui, t: &Theme, p: &mut RobotPanel, _view: &RobotView, j: &ViewJoint, inch: bool) {
+    fn joint_sheet(ui: &mut Ui, t: &Theme, p: &mut UrdfPanel, _view: &UrdfView, j: &ViewJoint, inch: bool) {
         let linked = Prov::Linked(p.source.clone().unwrap_or_else(|| "the source".into()));
         let what = format!("joint({})", j.name);
         let line = p.line_of(&what);
@@ -1098,7 +1095,7 @@ impl Shell {
         });
         let angular = j.kind != "prismatic";
         section(ui, t, "Joint");
-        egui::Grid::new("robot-joint")
+        egui::Grid::new("urdf-joint")
             .num_columns(3)
             .spacing(vec2(10.0, 4.0))
             .show(ui, |ui| {
@@ -1120,7 +1117,7 @@ impl Shell {
                 }
             });
         section(ui, t, "Placement");
-        egui::Grid::new("robot-joint-at")
+        egui::Grid::new("urdf-joint-at")
             .num_columns(3)
             .spacing(vec2(10.0, 4.0))
             .show(ui, |ui| {
@@ -1186,7 +1183,7 @@ impl Shell {
             let hi_key = format!("{}.hi", j.name);
             // the range in one row; Override (Edit, once the robot's) opens its two fields
             let editing = p.draft.contains_key(&lo_key) || p.draft.contains_key(&hi_key);
-            egui::Grid::new("robot-joint-lim")
+            egui::Grid::new("urdf-joint-lim")
                 .num_columns(3)
                 .spacing(vec2(10.0, 4.0))
                 .show(ui, |ui| match j.limit {
@@ -1221,7 +1218,7 @@ impl Shell {
                         .add_enabled(lo <= hi, egui::Button::new("Apply"))
                         .on_hover_text("this setup's own limits; the assembly keeps its")
                         .on_disabled_hover_text("lower above upper");
-                    p.hits.push(("robot:limit:apply".into(), apply.rect));
+                    p.hits.push(("urdf:limit:apply".into(), apply.rect));
                     if apply.clicked() {
                         let was = j.limit.map(|_| txt(lo0, hi0));
                         p.set_joint(j, "limit", txt(lo, hi), was);
@@ -1233,15 +1230,15 @@ impl Shell {
                         p.draft.remove(&hi_key);
                     }
                 });
-            } else if {
+            } else {
                 let b = ui
                     .button(if over.is_some() { "Edit…" } else { "Override…" })
                     .on_hover_text("this setup's own limits; the assembly keeps its");
-                p.hits.push(("robot:limit:override".into(), b.rect));
-                b.clicked()
-            } {
-                p.draft.insert(lo_key.clone(), lo0);
-                p.draft.insert(hi_key.clone(), hi0);
+                p.hits.push(("urdf:limit:override".into(), b.rect));
+                if b.clicked() {
+                    p.draft.insert(lo_key.clone(), lo0);
+                    p.draft.insert(hi_key.clone(), hi0);
+                }
             }
             if over.is_some()
                 && let Some(l) = line
@@ -1252,7 +1249,7 @@ impl Shell {
                         .on_hover_text("drop this setup's limits")
                         .clicked()
                     {
-                        p.out.push(RobotAct::Edit(Edit::Reset {
+                        p.out.push(UrdfAct::Edit(Edit::Reset {
                             line: l,
                             field: "limit".into(),
                         }));
@@ -1267,7 +1264,7 @@ impl Shell {
                             )
                             .clicked()
                     {
-                        p.out.push(RobotAct::Assembly {
+                        p.out.push(UrdfAct::Assembly {
                             joint: j.of.clone(),
                             arg: "limit".into(),
                             text: txt(lo0, hi0),
@@ -1288,7 +1285,7 @@ impl Shell {
             } else {
                 ("N", "m/s", "N·s/m", "N")
             };
-            egui::Grid::new("robot-act")
+            egui::Grid::new("urdf-act")
                 .num_columns(3)
                 .spacing(vec2(10.0, 4.0))
                 .show(ui, |ui| {
@@ -1372,7 +1369,7 @@ impl Shell {
                                     .on_hover_text("drop the joint's own value")
                                     .clicked()
                             {
-                                p.out.push(RobotAct::Edit(Edit::Reset {
+                                p.out.push(UrdfAct::Edit(Edit::Reset {
                                     line: l,
                                     field: field.into(),
                                 }));
@@ -1390,7 +1387,7 @@ impl Shell {
                 .on_hover_text(TreeOp::Freeze.tip())
                 .clicked()
             {
-                p.out.push(RobotAct::Edit(e));
+                p.out.push(UrdfAct::Edit(e));
             }
         }
     }
@@ -1398,8 +1395,8 @@ impl Shell {
     fn link_sheet(
         ui: &mut Ui,
         t: &Theme,
-        p: &mut RobotPanel,
-        view: &RobotView,
+        p: &mut UrdfPanel,
+        view: &UrdfView,
         l: &forge_urdf::ViewLink,
         inch: bool,
     ) {
@@ -1447,7 +1444,7 @@ impl Shell {
             None if l.mass.is_some() => linked.clone(),
             None => Prov::Unknown,
         };
-        egui::Grid::new("robot-link")
+        egui::Grid::new("urdf-link")
             .num_columns(3)
             .spacing(vec2(10.0, 4.0))
             .show(ui, |ui| {
@@ -1492,7 +1489,7 @@ impl Shell {
                     .on_hover_text("this setup's own mass; the assembly keeps its")
                     .clicked()
                 {
-                    p.out.push(RobotAct::Edit(Edit::Set {
+                    p.out.push(UrdfAct::Edit(Edit::Set {
                         line,
                         call: "inertial".into(),
                         target: p.link_target(l),
@@ -1513,7 +1510,7 @@ impl Shell {
                         .on_hover_text("the mass from the parts' materials")
                         .clicked()
                 {
-                    p.out.push(RobotAct::Edit(Edit::Reset {
+                    p.out.push(UrdfAct::Edit(Edit::Reset {
                         line: n,
                         field: "mass".into(),
                     }));
@@ -1521,7 +1518,7 @@ impl Shell {
             });
         }
         section(ui, t, "Geometry");
-        egui::Grid::new("robot-link-geo")
+        egui::Grid::new("urdf-link-geo")
             .num_columns(3)
             .spacing(vec2(10.0, 4.0))
             .show(ui, |ui| {
@@ -1567,7 +1564,7 @@ impl Shell {
                 if r.clicked()
                     && let Ok(e) = e
                 {
-                    p.out.push(RobotAct::Edit(e));
+                    p.out.push(UrdfAct::Edit(e));
                 }
             }
         });
@@ -1576,10 +1573,10 @@ impl Shell {
 
 /// The browser's rows: depth first from the root, each joint then the link it carries, in
 /// document order.
-fn tree_rows(view: &RobotView) -> Vec<TreeRow> {
+fn tree_rows(view: &UrdfView) -> Vec<TreeRow> {
     let mut rows = vec![];
     // (link, depth, more siblings after it)
-    fn link(view: &RobotView, name: &str, depth: usize, more: bool, rows: &mut Vec<TreeRow>) {
+    fn link(view: &UrdfView, name: &str, depth: usize, more: bool, rows: &mut Vec<TreeRow>) {
         let l = view.links.iter().find(|l| l.name == name);
         let (right, badge) = match l {
             Some(l) if l.dummy => (String::new(), Some("massless")),

@@ -1,5 +1,5 @@
-//! Robot documents (research/export/urdf-editor.md): a URDF linked to the arm in
-//! examples/robot with overrides on top. Each override applied, each refusal typed, conflicts when
+//! URDF setups (research/export/urdf-editor.md): a URDF linked to the arm in
+//! examples/urdf with overrides on top. Each override applied, each refusal typed, conflicts when
 //! the source moves under an override and none once it is reset, convex-hull collisions that hold
 //! every vertex, re-rooting and freezing checked by reading the URDF back and running its forward
 //! kinematics against the assembly's own solve, and the bytes the same every time and on wasm32.
@@ -7,17 +7,17 @@
 mod urdf_util;
 
 use forge_lang::{Options, Run};
-use forge_urdf::robot::{self, RobotError};
+use forge_urdf::doc::{self, SetupError};
 use forge_urdf::{self as urdf, Exported, UrdfError};
 use std::path::{Path, PathBuf};
 use urdf_util::*;
 
 fn arm_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/robot")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/urdf")
 }
 
 fn tmp(name: &str) -> PathBuf {
-    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("robot-{name}"));
+    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("urdf-{name}"));
     let _ = std::fs::create_dir_all(&d);
     d
 }
@@ -42,19 +42,19 @@ fn arm_run(edit: &dyn Fn(String) -> String) -> (Run, PathBuf) {
     (run, d)
 }
 
-/// A robot document over the arm: its header, then `body`.
+/// a URDF setup over the arm: its header, then `body`.
 fn doc(body: &str) -> String {
     let src = arm_dir().join("arm2.fg");
     format!(
-        "robot\nsrc = source(\"{}\")\nactuation(effort: 5, velocity: 1)\n{body}",
+        "urdf\nsrc = source(\"{}\")\nactuation(effort: 5, velocity: 1)\n{body}",
         src.display()
     )
 }
 
 fn export_with(text: &str, edit: &dyn Fn(String) -> String) -> (Run, Result<Exported, UrdfError>) {
-    let r = robot::read(text, Some(&tmp("docs"))).unwrap_or_else(|e| panic!("{e:?}"));
+    let r = doc::read(text, Some(&tmp("docs"))).unwrap_or_else(|e| panic!("{e:?}"));
     let (run, d) = arm_run(edit);
-    let e = urdf::export_robot(&run, "robot", Some(&d), &urdf::Options::default(), Some(&r));
+    let e = urdf::export_setup(&run, "robot", Some(&d), &urdf::Options::default(), Some(&r));
     (run, e)
 }
 
@@ -108,18 +108,18 @@ fn joint<'a>(robot: &'a El, name: &str) -> &'a El {
 
 #[test]
 fn a_document_is_read_and_its_bad_lines_are_named() {
-    assert!(robot::is_robot("robot\nsrc = source(\"a.fg\")\n"));
-    assert!(!robot::is_robot("shared x = 1\n"));
-    let e = robot::read(
-        "robot\nsrc = source(\"a.fg\")\nwiggle(src.a)\njoint(src.j, colour: 1)\n",
+    assert!(doc::is_setup("urdf\nsrc = source(\"a.fg\")\n"));
+    assert!(!doc::is_setup("shared x = 1\n"));
+    let e = doc::read(
+        "urdf\nsrc = source(\"a.fg\")\nwiggle(src.a)\njoint(src.j, colour: 1)\n",
         None,
     );
-    let errs: Vec<RobotError> = e.expect_err("two bad lines");
+    let errs: Vec<SetupError> = e.expect_err("two bad lines");
     assert_eq!(errs.iter().map(|e| e.line).collect::<Vec<_>>(), vec![3, 4]);
     assert!(errs[0].message.contains("wiggle"));
     assert!(errs[1].message.contains("colour"));
-    let r = robot::read(
-        "robot\nshared lo = -90deg\nsrc = source(none)\njoint(src.e, limit: (lo, 90deg), effort: 2 * 3)\n",
+    let r = doc::read(
+        "urdf\nshared lo = -90deg\nsrc = source(none)\njoint(src.e, limit: (lo, 90deg), effort: 2 * 3)\n",
         None,
     )
     .expect("reads");
@@ -239,7 +239,7 @@ transmission(src.shoulder, actuator: \"m1\", reduction: 50, interface: \"hardwar
 fn a_merge_across_a_moving_joint_needs_a_freeze() {
     let (_, e) = export("merge(src.fore, src.finger)\n");
     match e {
-        Err(UrdfError::Robot(m)) => assert!(m.contains("freeze(src.grip"), "{m}"),
+        Err(UrdfError::Setup(m)) => assert!(m.contains("freeze(src.grip"), "{m}"),
         other => panic!("{other:?}"),
     }
     let (run, e) = export("freeze(src.grip, at: 0)\nmerge(src.fore, src.finger)\n");
@@ -282,7 +282,7 @@ fn freezing_at_another_value_moves_the_subtree_as_the_assembly_would() {
     assert!(gap(&moved, &robot, &e) < 1e-9, "{}", gap(&moved, &robot, &e));
     assert_eq!(joint(&robot, "elbow").attr("type"), "fixed");
     let (_, e) = export("freeze(src.elbow, at: (1, 2))\n");
-    assert!(matches!(e, Err(UrdfError::Robot(m)) if m.contains("takes 1 value")));
+    assert!(matches!(e, Err(UrdfError::Setup(m)) if m.contains("takes 1 value")));
 }
 
 #[test]
@@ -309,9 +309,9 @@ fn drops_take_leaves_and_refuse_links_others_hang_from() {
     assert!(robot.all("link").all(|l| l.attr("name") != "finger"));
     assert!(robot.all("joint").all(|j| j.attr("name") != "grip"));
     let (_, e) = export("drop(src.upper)\n");
-    assert!(matches!(e, Err(UrdfError::Robot(m)) if m.contains("hang from it")));
+    assert!(matches!(e, Err(UrdfError::Setup(m)) if m.contains("hang from it")));
     let (_, e) = export("drop(src.base)\n");
-    assert!(matches!(e, Err(UrdfError::Robot(m)) if m.contains("root")));
+    assert!(matches!(e, Err(UrdfError::Setup(m)) if m.contains("root")));
 }
 
 #[test]
@@ -330,9 +330,9 @@ fn an_inertia_override_is_checked_physical_and_listed() {
     assert!(e.overrides.iter().any(|o| o.2 == "mass" && o.4 == "0.2"));
     // a principal moment above the other two's sum: no body has it
     let (_, e) = export("inertial(src.upper, inertia: (1, 0, 0, 1, 0, 5))\n");
-    assert!(matches!(e, Err(UrdfError::Robot(m)) if m.contains("not one a body can have")));
+    assert!(matches!(e, Err(UrdfError::Setup(m)) if m.contains("not one a body can have")));
     let (_, e) = export("inertial(src.upper, mass: -1)\n");
-    assert!(matches!(e, Err(UrdfError::Robot(m)) if m.contains("not positive")));
+    assert!(matches!(e, Err(UrdfError::Setup(m)) if m.contains("not positive")));
 }
 
 #[test]
@@ -393,10 +393,10 @@ fn a_robot_export_is_the_same_bytes_every_time_and_on_wasm() {
 #[test]
 fn the_example_robot_document_exports() {
     let d = arm_dir();
-    let text = std::fs::read_to_string(d.join("arm2_robot.fg")).expect("the example");
-    let r = robot::read(&text, Some(&d)).expect("reads");
+    let text = std::fs::read_to_string(d.join("arm2.urdf.fg")).expect("the example");
+    let r = doc::read(&text, Some(&d)).expect("reads");
     let (run, _) = arm_run(&|s| s);
-    let e = urdf::export_robot(&run, "arm2_robot", Some(&d), &urdf::Options::default(), Some(&r));
+    let e = urdf::export_setup(&run, "arm2", Some(&d), &urdf::Options::default(), Some(&r));
     let (e, robot) = ok("example", e);
     assert!(gap(&run, &robot, &e) < 1e-9);
     let _ = Path::new("");
@@ -451,7 +451,7 @@ fn the_view_drives_the_robot_as_the_assembly_moves() {
 
 #[test]
 fn edits_set_and_reset_overrides_in_the_text() {
-    use forge_urdf::robot::{Edit, edit};
+    use forge_urdf::doc::{Edit, edit};
     let base = doc("joint(src.elbow, damping: 0.1)\n");
     // a new statement for a joint with none
     let s = edit(
@@ -543,7 +543,7 @@ fn edits_set_and_reset_overrides_in_the_text() {
         },
     )
     .expect("add");
-    assert!(robot::read(&s4, None).expect("reads").freeze.len() == 1);
+    assert!(doc::read(&s4, None).expect("reads").freeze.len() == 1);
     let fl = s4.lines().position(|l| l.starts_with("freeze")).expect("freeze") + 1;
     let s5 = edit(&s4, &Edit::Remove { line: fl }).expect("remove");
     assert_eq!(s5, s3);
@@ -574,10 +574,7 @@ fn edits_set_and_reset_overrides_in_the_text() {
     )
     .expect("put again");
     assert_eq!(r2.matches("root(").count(), 1);
-    assert_eq!(
-        robot::read(&r2, None).expect("reads").root.as_deref(),
-        Some("fore")
-    );
+    assert_eq!(doc::read(&r2, None).expect("reads").root.as_deref(), Some("fore"));
 }
 
 #[test]
@@ -601,23 +598,19 @@ tip = frame(on: forearm, at: pose(at: (144, 0, 5)))
 #[test]
 fn a_reserved_name_is_not_bound() {
     for text in [
-        "robot\nnone = 3\n",
-        "robot\nshared hull = 2\n",
-        "robot\nsrc = source(none)\nhull = link()\n",
+        "urdf\nnone = 3\n",
+        "urdf\nshared hull = 2\n",
+        "urdf\nsrc = source(none)\nhull = link()\n",
     ] {
-        let e = robot::read(text, None).expect_err("refused");
+        let e = doc::read(text, None).expect_err("refused");
         assert!(
             e.iter().any(|x| x.message.starts_with("ReservedName")),
             "{text}: {e:?}"
         );
     }
     // the words themselves still mean what they mean
-    let r = robot::read(
-        "robot\nsrc = source(none)\na = link()\ncollision(a, hull)\n",
-        None,
-    )
-    .expect("reads");
-    assert_eq!(r.geometry[0].spec, robot::GeoSpec::Hull);
+    let r = doc::read("urdf\nsrc = source(none)\na = link()\ncollision(a, hull)\n", None).expect("reads");
+    assert_eq!(r.geometry[0].spec, doc::GeoSpec::Hull);
 }
 
 /// The robot reader's call arms (`"name" =>` in read, statement and value) are exactly
@@ -626,7 +619,7 @@ fn a_reserved_name_is_not_bound() {
 #[test]
 fn the_readers_arms_are_the_languages_word_lists() {
     use std::collections::BTreeSet;
-    let src = include_str!("../src/robot.rs");
+    let src = include_str!("../src/doc.rs");
     let mut arms = BTreeSet::new();
     for line in src.lines() {
         let t = line.trim_start();
@@ -655,9 +648,9 @@ fn the_readers_arms_are_the_languages_word_lists() {
         src.contains("StmtKind::Shared"),
         "shared is read as its own statement kind"
     );
-    let want: BTreeSet<String> = forge_lang::robot::STATEMENTS
+    let want: BTreeSet<String> = forge_lang::urdf::STATEMENTS
         .iter()
-        .chain(forge_lang::robot::VALUES.iter())
+        .chain(forge_lang::urdf::VALUES.iter())
         .filter(|w| **w != "shared")
         .map(|w| w.to_string())
         .collect();

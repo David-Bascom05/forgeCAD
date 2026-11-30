@@ -7,7 +7,7 @@
 //! What URDF has and the document does not (gazebo tags, sensors, a calibration, safety
 //! controllers) is listed as dropped, never silently.
 
-use forge_lang::robot::is_robot;
+use forge_lang::urdf::is_setup;
 use forge_math::{Frame, Point3, Vec3, dmath};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -331,7 +331,7 @@ fn normal(p: &Path) -> Vec<std::ffi::OsString> {
     out
 }
 
-/// The URDF at `urdf_dir` as an unlinked robot document to be saved in `doc_dir`.
+/// The URDF at `urdf_dir` as an unlinked URDF setup to be saved in `doc_dir`.
 #[allow(clippy::too_many_lines)]
 pub fn import(xml: &str, urdf_dir: &Path, doc_dir: &Path) -> Result<Imported, String> {
     let robot = parse_xml(xml)?;
@@ -603,7 +603,7 @@ pub fn import(xml: &str, urdf_dir: &Path, doc_dir: &Path) -> Result<Imported, St
             let _ = writeln!(s, "# not imported: {d}");
         }
     }
-    debug_assert!(is_robot(&s));
+    debug_assert!(is_setup(&s));
     Ok(Imported {
         links: robot.all("link").count(),
         joints: robot.all("joint").count(),

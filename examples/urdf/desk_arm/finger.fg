@@ -1,0 +1,23 @@
+# A gripper finger: a tapered plate sliding in the gripper body's groove (`glide`, the slide along
+# this part's z, the finger reaching along its x), its inner face padded.
+shared reach = 46
+shared root_w = 18
+shared tip_w = 12
+shared t = 6
+shared pad_l = 22
+shared pad_t = 1.5
+shared round = 1
+properties(part_number: "DA6-08", description: "desk arm gripper finger", material: "6061-T6 anodised orange")
+
+sketch plan(on: xy) {
+  o = poly([(0, -root_w / 2), (reach, -tip_w / 2), (reach, tip_w / 2), (0, root_w / 2)])
+  g = pt(0, 0)
+  xl = line((0, 0), (reach, 0), construction: true)
+}
+plate = extrude(plan.o, t)
+edge = fillet(edges(of: plate, crease: "convex"), round)
+sketch inner(on: plate.start) {
+  p = rect(corner: (reach - pad_l, -tip_w / 2 + 1), size: (pad_l - 2, tip_w - 2))
+}
+pad = extrude(inner.p, pad_t)
+glide = anchor(plane(at: plan.g, normal: plan.plane.normal, x: plan.xl.dir))
