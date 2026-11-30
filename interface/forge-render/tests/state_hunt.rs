@@ -318,28 +318,26 @@ fn pastel_reaches_a_document_switched_to() {
 #[test]
 fn the_machine_builder_gives_each_document_its_own_part_back() {
     let Some(mut h) = headless() else { return };
+    // what a view shows, by its size: a generation number may change on a rebuild of the same
+    let size = |g: &Gui| g.view.as_ref().map(|v| v.scene.bounds().1);
+    let is = |r: f32| move |g: &Gui| size(g).is_some_and(|s| (s - r).abs() < 1e-3 * r.max(1.0));
     open(&mut h, "mb", "a", PLATE);
-    let a = snap(&mut h).geometry;
+    let a = size(&h.gui).unwrap();
     open(&mut h, "mb", "b", SHEET);
-    let b = snap(&mut h).geometry;
+    let b = size(&h.gui).unwrap();
+    assert!((a - b).abs() > 1.0, "the two parts differ in size: {a} {b}");
     h.gui.activate(0);
     h.step();
     enter(&mut h, EnvId::MachineBuilder);
-    assert!(h.until(|g| g.view.as_ref().is_some_and(|v| v.renderer.geometry() != a)));
+    assert!(h.until(|g| !is(a)(g)), "the machine shown over a");
     // the builder is the window's: it follows to b, and a keeps its part
     h.gui.activate(1);
     assert!(h.until(|g| g.shell.env == Some(EnvId::MachineBuilder)));
-    assert!(h.until(|g| g.view.as_ref().is_some_and(|v| v.renderer.geometry() != b)));
+    assert!(h.until(|g| !is(b)(g)), "the machine shown over b");
     finish(&mut h);
-    assert!(
-        h.until(|g| g.view.as_ref().is_some_and(|v| v.renderer.geometry() == b)),
-        "b's part back"
-    );
+    assert!(h.until(is(b)), "b's part back: {:?}", size(&h.gui));
     h.gui.activate(0);
-    assert!(
-        h.until(|g| g.view.as_ref().is_some_and(|v| v.renderer.geometry() == a)),
-        "a's own part, not b's"
-    );
+    assert!(h.until(is(a)), "a's own part, not b's: {:?}", size(&h.gui));
 }
 
 #[test]

@@ -156,7 +156,8 @@ impl Gui {
         // a sketch is drawn by a parallel lens for its own while it is open (sketch-ortho): the
         // projection shown stays the user's own choice, given back to the view after it closes
         if self.shell.sketch.is_none() && v.sketch_return.is_none() {
-            self.shell.view.parallel = v.nav.camera.parallel;
+            // where a view change is heading: a glide flips its lens only as it lands
+            self.shell.view.parallel = v.nav.heading_to().parallel;
         }
         self.shell.view.tool = v.nav.tool;
     }
