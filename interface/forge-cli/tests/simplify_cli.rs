@@ -279,7 +279,10 @@ b = part("source.fg", ground: true, at: pose(at: (separation, 0, 0)))
     assert!(read.stats.incomplete_placements);
     fs::write(d.join("uses.step"), partial).unwrap();
     let (success, reply) = run(&d, &["simplify", "refresh", "linked.fg"]);
-    assert!(!success && reply.to_string().contains("unresolved placements"), "{reply}");
+    assert!(
+        !success && reply.to_string().contains("unresolved placements"),
+        "{reply}"
+    );
     assert_eq!(fs::read(d.join("linked.fg")).unwrap(), saved);
     fs::remove_dir_all(d).unwrap();
 }
@@ -438,5 +441,112 @@ fn changed_imported_face_picks_require_review_even_through_a_native_wrapper() {
         ],
     );
     ok(&d, &["build", "linked.fg"]);
+    fs::remove_dir_all(d).unwrap();
+}
+
+/// The plate with its top edges rounded and the small bore's rim rounded too.
+const ROUNDED: &str = r#"
+param round.r = 2
+round = fillet(edges(of: plate.end, crease: "convex", shape: "line"), r)
+param rim.r = 0.5
+rim = fillet(edges(of: plate.end, crease: "convex", shape: "circle", r: 1), r)
+"#;
+
+fn actions(j: &Json) -> Vec<(String, f64)> {
+    let Some(Json::Arr(changes)) = j.get("changes") else {
+        panic!("{j}")
+    };
+    changes
+        .iter()
+        .filter_map(|c| {
+            let a = c.get("action").and_then(Json::str)?;
+            (a != "include").then(|| (a.to_string(), c.get("size_mm").and_then(Json::num).unwrap_or(0.0)))
+        })
+        .collect()
+}
+
+#[test]
+fn fillets_up_to_a_radius_are_removed_before_holes() {
+    let d = scratch("fillets");
+    fs::write(d.join("source.fg"), format!("{PLATE}{ROUNDED}")).unwrap();
+    fs::write(d.join("sharp.fg"), PLATE).unwrap();
+    // the rim only; the larger rounds stay
+    let small = ok(&d, &["simplify", "preview", "source.fg", "--fillets", "1"]);
+    let acts = actions(&small);
+    assert!(acts.contains(&("remove fillet".into(), 0.5)), "{small}");
+    assert!(acts.contains(&("keep fillet".into(), 2.0)), "{small}");
+    // all of them, then the bore the rim was on: what never rounding and filling gives
+    let all = ok(
+        &d,
+        &[
+            "simplify",
+            "create",
+            "source.fg",
+            "--fillets",
+            "2",
+            "--holes",
+            "2",
+            "-o",
+            "plain.fg",
+        ],
+    );
+    assert!(actions(&all).contains(&("fill bore".into(), 2.0)), "{all}");
+    let plain = ok(&d, &["build", "plain.fg"]);
+    let sharp = ok(
+        &d,
+        &[
+            "simplify",
+            "create",
+            "sharp.fg",
+            "--holes",
+            "2",
+            "-o",
+            "sharp-filled.fg",
+        ],
+    );
+    assert_eq!(all.get("faces"), sharp.get("faces"));
+    let volume = |j: &Json| {
+        j.get("part")
+            .and_then(|p| p.get("volume"))
+            .and_then(Json::num)
+            .unwrap()
+    };
+    assert_eq!(volume(&plain), volume(&ok(&d, &["build", "sharp-filled.fg"])));
+    // the rule is saved and replays; a document without it reads back unchanged
+    let text = fs::read_to_string(d.join("plain.fg")).unwrap();
+    assert!(text.contains(r#""fillet_radius":"2""#), "{text}");
+    ok(&d, &["simplify", "refresh", "plain.fg"]);
+    assert_eq!(text, fs::read_to_string(d.join("plain.fg")).unwrap());
+    assert!(
+        !fs::read_to_string(d.join("sharp-filled.fg"))
+            .unwrap()
+            .contains("fillet_radius")
+    );
+    ok(&d, &["simplify", "refresh", "sharp-filled.fg"]);
+    // read back from STEP, with the gaps a file carries, the rounds still come off
+    ok(&d, &["export", "source.fg", "-o", "rounded.step"]);
+    let read = ok(
+        &d,
+        &[
+            "simplify",
+            "create",
+            "rounded.step",
+            "--fillets",
+            "2",
+            "-o",
+            "read.fg",
+        ],
+    );
+    assert!(
+        !actions(&read).iter().any(|(a, _)| a != "remove fillet"),
+        "{read}"
+    );
+    let sharp = ok(&d, &["simplify", "create", "sharp.fg", "-o", "sharp-copy.fg"]);
+    assert_eq!(read.get("faces"), sharp.get("faces"));
+    let (a, b) = (
+        volume(&ok(&d, &["build", "read.fg"])),
+        volume(&ok(&d, &["build", "sharp-copy.fg"])),
+    );
+    assert!((a - b).abs() <= 1e-6 * b, "{a} {b}");
     fs::remove_dir_all(d).unwrap();
 }

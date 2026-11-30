@@ -133,7 +133,7 @@ fn limit_json(limit: Option<f64>) -> Json {
 }
 
 fn rules_json(r: &Rules) -> Json {
-    Json::obj(vec![
+    let mut fields = vec![
         ("hole_diameter", limit_json(r.hole_diameter)),
         ("pocket_diagonal", limit_json(r.pocket_diagonal)),
         ("boss_diagonal", limit_json(r.boss_diagonal)),
@@ -143,7 +143,14 @@ fn rules_json(r: &Rules) -> Json {
         ("envelopes", strings(&r.envelopes)),
         ("keep_faces", face_picks(&r.keep_faces)),
         ("remove_faces", face_picks(&r.remove_faces)),
-    ])
+    ];
+    // rules added later are written only when set, so earlier documents read back unchanged
+    for (key, value) in later_limits(r) {
+        if value.is_some() {
+            fields.push((key, limit_json(value)));
+        }
+    }
+    Json::obj(fields)
 }
 
 fn array<'a>(
@@ -158,9 +165,18 @@ fn array<'a>(
         .map(move |v| v.str().ok_or_else(|| format!("{key} must contain strings"))))
 }
 
+/// Limits added after the first documents, each written only when set.
+fn later_limits(r: &Rules) -> Vec<(&'static str, Option<f64>)> {
+    vec![("fillet_radius", r.fillet_radius)]
+}
+
+/// Limits a document written before they existed leaves out.
+const OPTIONAL_LIMITS: &[&str] = &["fillet_radius"];
+
 fn read_rules(j: &Json) -> Result<Rules, String> {
     let limit = |key| match j.get(key) {
         Some(Json::Null) => Ok(None),
+        None if OPTIONAL_LIMITS.contains(&key) => Ok(None),
         Some(Json::Str(s)) => s
             .parse::<f64>()
             .ok()
@@ -183,6 +199,7 @@ fn read_rules(j: &Json) -> Result<Rules, String> {
     };
     Ok(Rules {
         hole_diameter: limit("hole_diameter")?,
+        fillet_radius: limit("fillet_radius")?,
         pocket_diagonal: limit("pocket_diagonal")?,
         boss_diagonal: limit("boss_diagonal")?,
         component_diagonal: limit("component_diagonal")?,
@@ -219,7 +236,7 @@ fn args(args: &[String]) -> Result<Args, String> {
             "--faces" => out.faces = true,
             "--replace-rules" => out.replace_rules = true,
             "-o" => out.out = Some(PathBuf::from(words.next().ok_or("Missing output path")?)),
-            "--holes" | "--pockets" | "--bosses" | "--components" => {
+            "--holes" | "--fillets" | "--pockets" | "--bosses" | "--components" => {
                 let value: f64 = words
                     .next()
                     .ok_or("Missing size limit")?
@@ -230,6 +247,7 @@ fn args(args: &[String]) -> Result<Args, String> {
                 }
                 match word {
                     "--holes" => out.rules.hole_diameter = Some(value),
+                    "--fillets" => out.rules.fillet_radius = Some(value),
                     "--pockets" => out.rules.pocket_diagonal = Some(value),
                     "--bosses" => out.rules.boss_diagonal = Some(value),
                     _ => out.rules.component_diagonal = Some(value),
@@ -340,6 +358,8 @@ fn report(model: &simplify::ResultModel, source: &Source, document: Option<&Path
                     ),
                 ),
                 ("size_mm", c.size.map_or(Json::Null, Json::Num)),
+                ("volume_mm3", c.volume.map_or(Json::Null, Json::Num)),
+                ("why", c.why.as_deref().map_or(Json::Null, Json::from)),
             ])
         })
         .collect();
@@ -388,8 +408,7 @@ fn save_asset(path: &Path, body: &forge_topo::Body) -> Result<String, String> {
         max_bytes: forge_lang::media::MAX_ASSET_BYTES as usize,
         ..Default::default()
     };
-    let read = forge_step::import(step.text.as_bytes(), &limits)
-        .map_err(|e| e.to_string())?;
+    let read = forge_step::import(step.text.as_bytes(), &limits).map_err(|e| e.to_string())?;
     if !read.refusals.is_empty()
         || read.solids.len() != step.solids
         || read.solids.iter().any(|s| !forge_topo::check(&s.body).is_empty())
@@ -460,10 +479,14 @@ fn operation(argv: &[String], root: Option<&Path>) -> Result<(Json, String), Str
                         source
                             .faces()
                             .map(|(part, name, surface)| {
+                                let at = source.face_point(part, name).map_or(Json::Null, |p| {
+                                    Json::Arr(vec![Json::Num(p.x), Json::Num(p.y), Json::Num(p.z)])
+                                });
                                 Json::obj(vec![
                                     ("part", part.into()),
                                     ("face", format!("{:016x}", name.0).into()),
                                     ("surface", surface.into()),
+                                    ("at", at),
                                 ])
                             })
                             .collect(),

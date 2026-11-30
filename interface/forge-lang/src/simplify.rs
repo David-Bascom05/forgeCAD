@@ -3,7 +3,7 @@
 use crate::{Options, deps, drawing::Model, kept};
 use forge_math::{Frame, Point2, Point3, Vec3, hash::hash128};
 use forge_ops::{Profile, delete_faces, extrude};
-use forge_simplify::{planar_details, through_bores};
+use forge_simplify::{BlendGroup, blends_except, planar_details, through_bores};
 use forge_topo::{Body, Name, extent::exact_box};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -12,6 +12,8 @@ use std::sync::Arc;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Rules {
     pub hole_diameter: Option<f64>,
+    /// Rounds and fillets (and the corner patches between them) of at most this radius.
+    pub fillet_radius: Option<f64>,
     pub pocket_diagonal: Option<f64>,
     pub boss_diagonal: Option<f64>,
     pub component_diagonal: Option<f64>,
@@ -50,6 +52,31 @@ impl Source {
         })
     }
 
+    /// A point on a face, in the assembly's frame: on its surface, at the middle of its edges'
+    /// middles. For a strip or a small detail it lies within the face.
+    pub fn face_point(&self, part: &str, name: Name) -> Option<Point3> {
+        use forge_geom::{CurveGeom, SurfaceGeom};
+        let part = self.parts.iter().find(|p| p.id == part)?;
+        let body = &part.body;
+        let f = body.face_by_name(name)?;
+        let mids: Vec<Point3> = body
+            .face(f)
+            .loops
+            .iter()
+            .flat_map(|&l| body.lp(l).coedges())
+            .map(|c| {
+                let e = body.edge(body.coedge(c).edge);
+                e.curve.eval(e.range.mid())
+            })
+            .collect();
+        let n = mids.len().max(1) as f64;
+        let c = mids
+            .iter()
+            .fold(Point3::ORIGIN, |a, p| a + (*p - Point3::ORIGIN) * (1.0 / n));
+        let surface = &body.face(f).surface;
+        Some(part.frame.point_to_world(surface.eval(surface.project(c))))
+    }
+
     pub fn current(&self) -> bool {
         dependencies_current(&self.dependencies, &self.path)
     }
@@ -57,7 +84,11 @@ impl Source {
 
 fn dependencies_current(deps: &deps::Deps, source: &Path) -> bool {
     deps.current_with_limits(|p| {
-        if p == source { forge_step::Limits::default().max_bytes as u64 } else { deps::LIMIT }
+        if p == source {
+            forge_step::Limits::default().max_bytes as u64
+        } else {
+            deps::LIMIT
+        }
     })
 }
 
@@ -78,6 +109,10 @@ pub struct Change {
     pub action: &'static str,
     pub faces: Vec<Name>,
     pub size: Option<f64>,
+    /// The volume the change added (positive) or took away, measured from the faces it changed.
+    pub volume: Option<f64>,
+    /// Why a detail within the limits was left in place.
+    pub why: Option<String>,
 }
 
 /// Load the finished native part or all solved occurrences. For an exchange file, use
@@ -267,6 +302,7 @@ fn validate(source: &Source, rules: &Rules) -> Result<(), String> {
     }
     for limit in [
         rules.hole_diameter,
+        rules.fillet_radius,
         rules.pocket_diagonal,
         rules.boss_diagonal,
         rules.component_diagonal,
@@ -331,6 +367,8 @@ pub fn build(source: &Source, rules: &Rules) -> Result<ResultModel, String> {
                 action: "exclude",
                 faces: vec![],
                 size: Some(diagonal),
+                volume: None,
+                why: None,
             });
             continue;
         }
@@ -347,6 +385,8 @@ pub fn build(source: &Source, rules: &Rules) -> Result<ResultModel, String> {
                 action: "envelope",
                 faces: vec![],
                 size: Some(diagonal),
+                volume: None,
+                why: None,
             });
             Some(solid)
         } else {
@@ -363,8 +403,19 @@ pub fn build(source: &Source, rules: &Rules) -> Result<ResultModel, String> {
                     action: "heal",
                     faces: remove.iter().copied().collect(),
                     size: None,
+                    volume: None,
+                    why: None,
                 });
             }
+            // blends first: a filleted hole or pocket is recognized once its rounds are gone
+            let rounded = match rules.fillet_radius {
+                Some(limit) if !rules.keep.contains(id) => {
+                    let held: BTreeSet<Name> = protect.union(&remove).copied().collect();
+                    remove_blends(body, id, limit, &held, &mut result.changes)?
+                }
+                _ => None,
+            };
+            let body = rounded.as_ref().unwrap_or(body);
             if !rules.keep.contains(id)
                 && let Some(limit) = rules.hole_diameter
             {
@@ -383,6 +434,8 @@ pub fn build(source: &Source, rules: &Rules) -> Result<ResultModel, String> {
                         action,
                         faces: bore.walls,
                         size: Some(bore.diameter),
+                        volume: None,
+                        why: None,
                     });
                 }
             }
@@ -407,14 +460,17 @@ pub fn build(source: &Source, rules: &Rules) -> Result<ResultModel, String> {
                         action: if held { "keep detail" } else { action },
                         faces: detail.faces,
                         size: Some(detail.diagonal),
+                        volume: None,
+                        why: None,
                     });
                 }
             }
             if remove.is_empty() {
-                None
+                rounded
             } else {
                 let solid = delete_faces(body, &remove.into_iter().collect::<Vec<_>>())
                     .map_err(|e| format!("{id}: cannot heal selected faces: {e:?}"))?;
+                let body = &part.body;
                 for name in protect {
                     let before = body.face_by_name(name).ok_or("Protected face is missing")?;
                     let after = solid
@@ -440,10 +496,252 @@ pub fn build(source: &Source, rules: &Rules) -> Result<ResultModel, String> {
             action: "include",
             faces: vec![],
             size: Some(diagonal),
+            volume: None,
+            why: None,
         });
     }
     if result.parts.is_empty() {
         return Err("The rules excluded every solid".into());
     }
     Ok(result)
+}
+
+/// Remove every blend group of at most `limit` radius that touches no face in `held`, smallest
+/// radius first: a larger blend is a support of the smaller ones on it until they are gone, and
+/// the blends are recognized again after each radius. Within one radius, all groups go at once
+/// where that heals, else group by group, each refused by name when its gap does not close or
+/// the result fails its checks. Returns the healed body, if any group went.
+pub fn remove_blends(
+    body: &Body,
+    id: &str,
+    limit: f64,
+    held: &BTreeSet<Name>,
+    changes: &mut Vec<Change>,
+) -> Result<Option<Body>, String> {
+    let mut current: Option<Body> = None;
+    let mut mass: Mass = None;
+    let mut refused: BTreeSet<Name> = BTreeSet::new();
+    let mut done = f64::NEG_INFINITY;
+    // the last failure and how many groups in a row failed with it
+    let mut same: Option<(String, usize)> = None;
+    loop {
+        let from = current.as_ref().unwrap_or(body);
+        let open = |g: &BlendGroup| {
+            g.radius <= limit
+                && g.radius > done
+                && !g.faces.iter().chain(&g.supports).any(|n| held.contains(n))
+        };
+        let Some(level) = blends_except(from, limit, &refused)
+            .iter()
+            .filter(|g| open(g))
+            .map(|g| if g.smallest > done { g.smallest } else { g.radius })
+            .reduce(f64::min)
+        else {
+            break;
+        };
+        let todo: Vec<BlendGroup> = blends_except(from, level, &refused)
+            .into_iter()
+            .filter(|g| g.radius <= level && open(g))
+            .collect();
+        done = level;
+        let all: Vec<Name> = todo.iter().flat_map(|g| g.faces.iter().copied()).collect();
+        if mass.is_none() {
+            mass = forge_topo::mass::mass(from).ok();
+        }
+        let mut tried = mass.clone();
+        let stuck = same.as_ref().is_some_and(|(_, n)| *n >= 3);
+        if !stuck
+            && let Ok(healed) = forge_ops::delete_blends(from, &all)
+            && let Ok(volumes) = verify_each(from, &healed, &todo, &mut tried)
+        {
+            for (group, volume) in todo.into_iter().zip(volumes) {
+                changes.push(removed(id, group, volume));
+            }
+            current = Some(healed);
+            mass = tried;
+            continue;
+        }
+        for group in todo {
+            let from = current.as_ref().unwrap_or(body);
+            // the same failure, word for word, for groups apart: it is the body's, not theirs
+            if let Some((why, n)) = &same
+                && *n >= 3
+            {
+                refused.extend(&group.faces);
+                changes.push(Change {
+                    part: id.into(),
+                    action: "refuse fillet",
+                    faces: group.faces,
+                    size: Some(group.radius),
+                    volume: None,
+                    why: Some(format!("not tried: {n} groups before it failed alike: {why}")),
+                });
+                continue;
+            }
+            let healed = forge_ops::delete_blends(from, &group.faces)
+                .map_err(|e| format!("{e:?}"))
+                .and_then(|healed| {
+                    let mut tried = mass.clone();
+                    let volume = verify_each(from, &healed, std::slice::from_ref(&group), &mut tried)?;
+                    Ok((healed, volume[0], tried))
+                });
+            match healed {
+                Ok((healed, volume, after)) => {
+                    same = None;
+                    changes.push(removed(id, group, volume));
+                    current = Some(healed);
+                    mass = after;
+                }
+                Err(why) => {
+                    same = match same.take() {
+                        Some((last, n)) if last == why => Some((last, n + 1)),
+                        _ => Some((why.clone(), 1)),
+                    };
+                    refused.extend(&group.faces);
+                    changes.push(Change {
+                        part: id.into(),
+                        action: "refuse fillet",
+                        faces: group.faces,
+                        size: Some(group.radius),
+                        volume: None,
+                        why: Some(why),
+                    });
+                }
+            }
+        }
+    }
+    // what is left: larger blends, and blends on kept or picked faces
+    let from = current.as_ref().unwrap_or(body);
+    for group in blends_except(from, limit, &refused) {
+        let touches = group
+            .faces
+            .iter()
+            .chain(&group.supports)
+            .any(|n| held.contains(n));
+        if group.radius > limit || touches {
+            changes.push(Change {
+                part: id.into(),
+                action: "keep fillet",
+                faces: group.faces,
+                size: Some(group.radius),
+                volume: None,
+                why: touches.then(|| "a kept or picked face is part of it".into()),
+            });
+        }
+    }
+    Ok(current)
+}
+
+fn removed(id: &str, group: BlendGroup, volume: Option<f64>) -> Change {
+    Change {
+        part: id.into(),
+        action: "remove fillet",
+        faces: group.faces,
+        size: Some(group.radius),
+        volume,
+        why: None,
+    }
+}
+
+/// The mass properties of the body a removal starts from, when known: the last removal's result.
+pub(crate) type Mass = Option<forge_topo::mass::MassProps>;
+
+/// The faces of `body` a removal of `faces` may change: those faces and every face sharing an
+/// edge with them.
+fn region(body: &Body, faces: &[Name]) -> BTreeSet<Name> {
+    let mut out: BTreeSet<Name> = faces.iter().copied().collect();
+    for &name in faces {
+        let Some(f) = body.face_by_name(name) else {
+            continue;
+        };
+        for &l in &body.face(f).loops {
+            for c in body.lp(l).coedges() {
+                for &d in &body.edge(body.coedge(c).edge).coedges {
+                    out.insert(body.face(body.coedge_face(d)).name);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Check a removal: `after` is a valid solid without the removed faces; every face outside the
+/// removed details' regions is exactly as it was and every kept face keeps its surface; and the
+/// volume changed by exactly what the regions' own faces account for. Returns each detail's
+/// volume change (positive where material was added), where details share no face.
+pub(crate) fn verify_each(
+    before: &Body,
+    after: &Body,
+    details: &[BlendGroup],
+    mass: &mut Mass,
+) -> Result<Vec<Option<f64>>, String> {
+    if after.face_ids().next().is_none() {
+        return Err("the result is empty".into());
+    }
+    if let Some(problem) = forge_topo::check(after).first() {
+        return Err(problem.reason());
+    }
+    let regions: Vec<BTreeSet<Name>> = details.iter().map(|d| region(before, &d.faces)).collect();
+    let gone: BTreeSet<Name> = details.iter().flat_map(|d| d.faces.iter().copied()).collect();
+    let near: BTreeSet<Name> = regions.iter().flatten().copied().collect();
+    for f in before.face_ids() {
+        let name = before.face(f).name;
+        let Some(g) = after.face_by_name(name) else {
+            if gone.contains(&name) {
+                continue;
+            }
+            return Err(format!("face {:016x} disappeared", name.0));
+        };
+        if gone.contains(&name) {
+            return Err(format!("face {:016x} is still there", name.0));
+        }
+        if before.face(f).surface != after.face(g).surface
+            || before.face(f).same_sense != after.face(g).same_sense
+        {
+            return Err(format!("face {:016x} changed its surface", name.0));
+        }
+        if !near.contains(&name)
+            && forge_agent::facemesh::key(before, f) != forge_agent::facemesh::key(after, g)
+        {
+            return Err(format!("face {:016x} moved", name.0));
+        }
+    }
+    if after.face_ids().count() + gone.len() != before.face_ids().count() {
+        return Err("the removal made new faces".into());
+    }
+    let total = |b: &Body| forge_topo::mass::mass(b).map_err(|e| e.to_string());
+    let m0 = match mass.take() {
+        Some(m) => m,
+        None => total(before)?,
+    };
+    let m1 = total(after)?;
+    let bounds = exact_box(before);
+    let about = Point3::new(bounds.x.mid(), bounds.y.mid(), bounds.z.mid());
+    let size = Vec3::new(bounds.x.width(), bounds.y.width(), bounds.z.width()).length();
+    let flux = |b: &Body, region: &BTreeSet<Name>| -> Result<(f64, f64), String> {
+        let ids: Vec<forge_topo::FaceId> = region.iter().filter_map(|&n| b.face_by_name(n)).collect();
+        forge_topo::mass::faces_volume(b, &ids, about, size).map_err(|e| e.to_string())
+    };
+    let change = |region: &BTreeSet<Name>| -> Result<(f64, f64), String> {
+        let ((v0, e0), (v1, e1)) = (flux(before, region)?, flux(after, region)?);
+        Ok((v1 - v0, e0 + e1))
+    };
+    let (sum, err) = change(&near)?;
+    let total = m1.volume - m0.volume;
+    if (total - sum).abs() > err + m0.err[0] + m1.err[0] + 1e-9 * m0.volume.abs() {
+        return Err(format!(
+            "the volume changed by {total}, but the removed details account for {sum}"
+        ));
+    }
+    // regions that share a face cannot be told apart: only their sum is known
+    let disjoint = regions
+        .iter()
+        .enumerate()
+        .all(|(i, a)| regions[i + 1..].iter().all(|b| a.is_disjoint(b)));
+    let mut volumes = Vec::new();
+    for region in &regions {
+        volumes.push(if disjoint { Some(change(region)?.0) } else { None });
+    }
+    *mass = Some(m1);
+    Ok(volumes)
 }

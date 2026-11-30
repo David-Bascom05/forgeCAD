@@ -1,6 +1,6 @@
 //! Recognize removable geometric details on a finished solid. The result is a set of
 //! named faces for the direct-edit healer, independent of the source's modeling history.
-use forge_geom::{Cylinder, Surface};
+use forge_geom::{CurveGeom, Cylinder, Surface};
 use forge_math::tol;
 use forge_topo::{Body, EdgeId, FaceId, LoopId, Name};
 use std::collections::BTreeSet;
@@ -209,4 +209,335 @@ fn bounded_planar_faces(
     let mut names: Vec<_> = faces.iter().map(|&f| body.face(f).name).collect();
     names.sort_unstable();
     Some((names, bounds))
+}
+
+/// A connected set of blend faces: rolling-ball rounds and fillets (constant or variable radius)
+/// and the corner patches where they meet. They are removed together or not at all.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlendGroup {
+    /// The largest radius of any blend in the group.
+    pub radius: f64,
+    /// The smallest.
+    pub smallest: f64,
+    pub faces: Vec<Name>,
+    /// The kept faces the blends roll on. Their surfaces are extended to close the gap.
+    pub supports: Vec<Name>,
+}
+
+/// Whether the two faces at `edge` meet tangentially along it, by the kernel's own rule for a
+/// blend of radius `radius` (fillet.rs `is_smooth`): the normals agree to within LINEAR over the
+/// radius, at points through the edge's interior.
+fn smooth(body: &Body, edge: EdgeId, radius: f64) -> bool {
+    let e = body.edge(edge);
+    let faces: Vec<FaceId> = e.coedges.iter().map(|&c| body.coedge_face(c)).collect();
+    let [a, b] = faces[..] else { return false };
+    if a == b {
+        return false;
+    }
+    (1..6).all(|i| {
+        let t = e.range.lo + e.range.width() * (i as f64 / 6.0);
+        let p = e.curve.eval(t);
+        match (body.face_normal_at(a, p), body.face_normal_at(b, p)) {
+            (Some(na), Some(nb)) => na.cross(nb).length() * radius <= tol::LINEAR && na.dot(nb) > 0.0,
+            _ => false,
+        }
+    })
+}
+
+/// A blend face's radius (the largest, for a varying one), and whether a spring may be `edge`:
+/// a ruling of a cylinder, a circle of latitude of a torus, any edge of a kernel blend.
+/// Whether an edge may be a blend's spring.
+type Spring<'a> = Box<dyn Fn(EdgeId) -> bool + 'a>;
+
+fn blend_radius(body: &Body, id: FaceId) -> Option<(f64, Spring<'_>)> {
+    use forge_geom::Curve;
+    let face = body.face(id);
+    match &face.surface {
+        Surface::Cylinder(c) => {
+            let axis = c.frame.z();
+            Some((
+                c.radius,
+                Box::new(move |e| match &body.edge(e).curve {
+                    Curve::Line(l) => l.dir.cross(axis).length() <= tol::ANGULAR,
+                    _ => false,
+                }),
+            ))
+        }
+        Surface::Torus(t) => {
+            let (axis, origin) = (t.frame.z(), t.frame.origin);
+            Some((
+                t.minor,
+                Box::new(move |e| match &body.edge(e).curve {
+                    Curve::Circle(c) => {
+                        c.frame.z().cross(axis).length() <= tol::ANGULAR
+                            && axis.cross(c.frame.origin - origin).length() <= tol::LINEAR
+                    }
+                    _ => false,
+                }),
+            ))
+        }
+        Surface::Procedural(p) => {
+            let any = p.as_any()?;
+            let radius = if let Some(pipe) = any.downcast_ref::<forge_geom::blend::Pipe>() {
+                pipe.radius
+            } else if let Some(conic) = any.downcast_ref::<forge_geom::blend::ConicPipe>() {
+                conic.radius()
+            } else {
+                any.downcast_ref::<forge_geom::varblend::VarBlend>()?.radii().1
+            };
+            Some((radius, Box::new(|_| true)))
+        }
+        _ => None,
+    }
+}
+
+/// A face whose every edge meets a blend smoothly: a ball where three rounds meet, or a kernel
+/// corner patch.
+fn corner(body: &Body, id: FaceId) -> bool {
+    match &body.face(id).surface {
+        Surface::Sphere(_) => true,
+        Surface::Procedural(p) => p.kind() == "corner patch",
+        _ => false,
+    }
+}
+
+fn face_edges(body: &Body, id: FaceId) -> impl Iterator<Item = EdgeId> + '_ {
+    body.face(id)
+        .loops
+        .iter()
+        .flat_map(move |&l| body.lp(l).coedges().map(move |c| body.coedge(c).edge))
+}
+
+fn other_face(body: &Body, edge: EdgeId, face: FaceId) -> Option<FaceId> {
+    edge_faces(body, edge).find(|&f| f != face)
+}
+
+/// Find rounds and fillets: faces on a cylinder, torus or kernel blend surface that meet two or
+/// more neighbours tangentially along their springs, and the corner patches between them, in
+/// connected groups. Blends of at most `limit` and larger ones are grouped apart, so a larger
+/// blend is a support of the smaller ones it meets. A full round (its springs on opposite sides)
+/// has no corner to restore and is not a blend here.
+pub fn blends(body: &Body, limit: f64) -> Vec<BlendGroup> {
+    blends_except(body, limit, &BTreeSet::new())
+}
+
+/// `blends`, with the faces in `except` taken as supports, never as blends.
+pub fn blends_except(body: &Body, limit: f64, except: &BTreeSet<Name>) -> Vec<BlendGroup> {
+    let mut radius: Vec<Option<f64>> = vec![None; body.faces.len()];
+    for id in body.face_ids().filter(|&f| !except.contains(&body.face(f).name)) {
+        let Some((r, spring)) = blend_radius(body, id) else {
+            continue;
+        };
+        let springs: Vec<EdgeId> = face_edges(body, id)
+            .filter(|&e| spring(e) && smooth(body, e, r))
+            .collect();
+        let mut tangent = BTreeSet::new();
+        for &e in &springs {
+            if let Some(f) = other_face(body, e, id) {
+                tangent.insert(f);
+            }
+        }
+        if springs.len() < 2 || tangent.len() < 2 || full_round(body, id, &springs) {
+            continue;
+        }
+        radius[id.index()] = Some(r);
+    }
+    // corner patches between blends, of the largest radius they meet
+    let mut corners = vec![false; body.faces.len()];
+    let candidates: Vec<FaceId> = body
+        .face_ids()
+        .filter(|&f| radius[f.index()].is_none() && corner(body, f) && !except.contains(&body.face(f).name))
+        .collect();
+    for id in candidates {
+        let mut r = 0.0f64;
+        let all = face_edges(body, id).all(|e| {
+            other_face(body, e, id).is_some_and(|g| match radius[g.index()] {
+                Some(rg) => {
+                    r = r.max(rg);
+                    smooth(body, e, rg)
+                }
+                None => false,
+            })
+        });
+        if all {
+            if let Surface::Sphere(s) = &body.face(id).surface {
+                r = r.max(s.radius);
+            }
+            corners[id.index()] = true;
+            radius[id.index()] = Some(r);
+        }
+    }
+    let mut seen = vec![false; body.faces.len()];
+    let mut groups = Vec::new();
+    for start in body.face_ids() {
+        if radius[start.index()].is_none() || seen[start.index()] {
+            continue;
+        }
+        seen[start.index()] = true;
+        let (mut faces, mut supports) = (BTreeSet::new(), BTreeSet::new());
+        let (mut largest, mut smallest) = (0.0f64, f64::INFINITY);
+        let mut todo = vec![start];
+        while let Some(f) = todo.pop() {
+            faces.insert(body.face(f).name);
+            largest = largest.max(radius[f.index()].unwrap_or(0.0));
+            if !corners[f.index()] {
+                smallest = smallest.min(radius[f.index()].unwrap_or(f64::INFINITY));
+            }
+            for e in face_edges(body, f) {
+                let Some(g) = other_face(body, e, f) else { continue };
+                let small = |r: Option<f64>| r.map(|r| r <= limit);
+                if radius[g.index()].is_some() && small(radius[g.index()]) == small(radius[f.index()]) {
+                    if !seen[g.index()] {
+                        seen[g.index()] = true;
+                        todo.push(g);
+                    }
+                } else {
+                    supports.insert(body.face(g).name);
+                }
+            }
+        }
+        groups.push(BlendGroup {
+            radius: largest,
+            smallest: smallest.min(largest),
+            faces: faces.into_iter().collect(),
+            supports: supports.into_iter().collect(),
+        });
+    }
+    groups.sort_by(|a, b| a.faces.cmp(&b.faces));
+    groups
+}
+
+/// Whether the face's springs meet supports facing opposite ways: a full round across a rib or
+/// slot, with no edge for the supports to meet in.
+fn full_round(body: &Body, id: FaceId, springs: &[EdgeId]) -> bool {
+    let normals: Vec<forge_math::UnitVec3> = springs
+        .iter()
+        .filter_map(|&e| {
+            let x = body.edge(e);
+            body.face_normal_at(id, x.curve.eval(x.range.mid()))
+        })
+        .collect();
+    normals
+        .iter()
+        .any(|a| normals.iter().any(|b| a.dot(*b) <= -1.0 + tol::ANGULAR.sqrt()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use forge_math::{Frame, Point2};
+    use forge_ops::{FilletEdge, Profile, extrude, fillet};
+
+    fn plate(loops: Vec<forge_ops::ProfileLoop>) -> Body {
+        extrude(
+            &Profile {
+                plane: Frame::WORLD,
+                loops,
+            },
+            8.0,
+            1,
+        )
+        .unwrap()
+    }
+
+    fn rounded(b: &Body, picks: &[(EdgeId, f64)]) -> Body {
+        let edges: Vec<FilletEdge> = picks
+            .iter()
+            .map(|&(edge, r)| FilletEdge {
+                edge,
+                radius: r.into(),
+            })
+            .collect();
+        fillet(b, &edges, 2).unwrap()
+    }
+
+    #[test]
+    fn rounds_are_grouped_by_what_they_meet() {
+        let b = plate(vec![Profile::rectangle(Point2::ORIGIN, 20.0, 10.0, 0)]);
+        assert!(blends(&b, 100.0).is_empty());
+        let all: Vec<(EdgeId, f64)> = b.edge_ids().map(|e| (e, 1.5)).collect();
+        let f = rounded(&b, &all);
+        let groups = blends(&f, 100.0);
+        // twelve rounds and eight balls, all one group rolling on the six sides
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].faces.len(), 20);
+        assert_eq!(groups[0].supports.len(), 6);
+        assert_eq!((groups[0].smallest, groups[0].radius), (1.5, 1.5));
+    }
+
+    #[test]
+    fn larger_blends_are_supports_of_smaller_ones() {
+        let b = plate(vec![Profile::rectangle(Point2::ORIGIN, 20.0, 10.0, 0)]);
+        let vertical: Vec<EdgeId> = b
+            .edge_ids()
+            .filter(|&e| {
+                let x = b.edge(e);
+                (b.vertex(x.start).point - b.vertex(x.end).point).z.abs() > 1.0
+            })
+            .collect();
+        let f = rounded(&b, &vertical.iter().map(|&e| (e, 3.0)).collect::<Vec<_>>());
+        let top = f
+            .face_by_name(forge_topo::Name::feature(1).with_str("end"))
+            .unwrap();
+        let rim: Vec<(EdgeId, f64)> = face_edges(&f, top).map(|e| (e, 1.0)).collect();
+        let g = rounded(&f, &rim);
+        let small = blends(&g, 2.0);
+        let rims: Vec<_> = small.iter().filter(|x| x.radius <= 2.0).collect();
+        assert_eq!(rims.len(), 1);
+        assert_eq!(rims[0].faces.len(), 8);
+        // the r = 3 corners are kept apart, one group each, and the r = 1 rim rolls on them
+        assert_eq!(small.iter().filter(|x| x.radius == 3.0).count(), 4);
+        assert_eq!(blends(&g, 3.0).len(), 1);
+    }
+
+    /// A slot from (10, 10) to (30, 10), 6 wide.
+    fn slot() -> forge_ops::ProfileLoop {
+        use forge_ops::Segment;
+        let pi = std::f64::consts::PI;
+        let segs = vec![
+            Segment::Line {
+                a: Point2::new(10.0, 7.0),
+                b: Point2::new(30.0, 7.0),
+            },
+            Segment::Arc {
+                center: Point2::new(30.0, 10.0),
+                radius: 3.0,
+                start: -pi / 2.0,
+                sweep: pi,
+            },
+            Segment::Line {
+                a: Point2::new(30.0, 13.0),
+                b: Point2::new(10.0, 13.0),
+            },
+            Segment::Arc {
+                center: Point2::new(10.0, 10.0),
+                radius: 3.0,
+                start: pi / 2.0,
+                sweep: pi,
+            },
+        ];
+        forge_ops::ProfileLoop::new(segs.into_iter().zip(50..).collect())
+    }
+
+    #[test]
+    fn a_full_round_is_not_a_blend() {
+        // a slot's half-round ends have no corner to restore; a bore's wall has no springs
+        let b = plate(vec![
+            Profile::rectangle(Point2::ORIGIN, 40.0, 20.0, 0),
+            slot(),
+            Profile::circle(Point2::new(35.0, 4.0), 2.0, 60),
+        ]);
+        assert!(blends(&b, 100.0).is_empty());
+        // a rounded corner of an outline is a blend between its sides
+        let b = plate(vec![Profile::rounded_rectangle(
+            Point2::ORIGIN,
+            40.0,
+            20.0,
+            2.0,
+            0,
+        )]);
+        let corners = blends(&b, 100.0);
+        assert_eq!(corners.len(), 4);
+        assert!(corners.iter().all(|g| g.radius == 2.0 && g.supports.len() == 4));
+    }
 }

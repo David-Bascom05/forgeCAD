@@ -676,6 +676,151 @@ pub fn delete_faces(body: &Body, faces: &[Name]) -> R<Body> {
     out.map(|h| h.body)
 }
 
+/// Removes blends (rounds and fillets, constant or varying, and the corner patches where they
+/// meet) and heals the gap by extending the faces they roll on until those meet, exactly as
+/// before the blends were made. A blend's springs are its edges to kept faces that meet it
+/// tangentially; each blend goes as the faces across its two springs meet in one edge (a ring
+/// round at a boss's foot, its springs closed, as well), each corner patch as the faces around it
+/// meet in one point. Blends may meet one another (a tangent chain, a mitre, a ball corner): their
+/// shared edges go, and the vertices on them meet. A blend whose springs are not two single
+/// edges, or a gap that does not close into a valid solid, is refused, naming the face.
+pub fn delete_blends(body: &Body, faces: &[Name]) -> R<Body> {
+    let base = body.compact();
+    let mut gone = vec![false; base.faces.len()];
+    for &n in faces {
+        gone[find(&base, n)?.index()] = true;
+    }
+    let other = |e: EdgeId, f: FaceId| {
+        base.edge(e)
+            .coedges
+            .iter()
+            .map(|&c| base.coedge_face(c))
+            .find(|&g| g != f)
+    };
+    let mut plan = Plan::new(&base);
+    plan.tolerant = true;
+    let mut ended: HashSet<EdgeId> = HashSet::new();
+    let mut strips: Vec<(FaceId, [EdgeId; 2], Vec<EdgeId>)> = Vec::new();
+    let mut corners: Vec<Vec<EdgeId>> = Vec::new();
+    for f in base.face_ids().filter(|f| gone[f.index()]) {
+        let fail = DirectError::CannotHeal {
+            face: base.face(f).name,
+        };
+        let mut es: Vec<EdgeId> = base
+            .face(f)
+            .loops
+            .iter()
+            .flat_map(|&l| base.lp(l).coedges().map(|c| base.coedge(c).edge))
+            .collect();
+        es.dedup();
+        let mut seen = HashSet::new();
+        es.retain(|&e| seen.insert(e));
+        let mut sides = Vec::new();
+        let mut ends = Vec::new();
+        for &e in &es {
+            match other(e, f) {
+                Some(g) if !gone[g.index()] && tangent(&base, e) => sides.push(e),
+                Some(_) => ends.push(e),
+                // a seam, used both ways by the face itself: it goes as an end does
+                None if base.edge(e).coedges.len() == 2 => ends.push(e),
+                None => return Err(fail),
+            }
+        }
+        match sides[..] {
+            [] if es.iter().all(|&e| other(e, f).is_some_and(|g| gone[g.index()])) => corners.push(es),
+            [a, b] => strips.push((f, [a, b], ends)),
+            _ => return Err(fail),
+        }
+    }
+    let Plan {
+        vmap,
+        sub,
+        merged,
+        joined,
+        ..
+    } = &mut plan;
+    // two springs of one support cannot both collapse onto it
+    let mut onto = HashSet::new();
+    for (f, [s1, s2], _) in &strips {
+        if !onto.insert(*s1) || !onto.insert(*s2) {
+            return Err(DirectError::CannotHeal {
+                face: base.face(*f).name,
+            });
+        }
+    }
+    // the ends first, everywhere: a vertex on an end meets the others on it, the one on a spring
+    // kept where there is one
+    let on_spring: HashSet<VertexId> = strips
+        .iter()
+        .flat_map(|(_, s, _)| s.iter().flat_map(|&e| [base.edge(e).start, base.edge(e).end]))
+        .collect();
+    let unite = |vmap: &mut Vec<VertexId>, merged: &mut Vec<VertexId>, a: VertexId, b: VertexId| {
+        let (ra, rb) = (root(vmap, a), root(vmap, b));
+        if ra != rb {
+            let (keep, merge) = if !on_spring.contains(&ra) && on_spring.contains(&rb) {
+                (rb, ra)
+            } else {
+                (ra, rb)
+            };
+            vmap[merge.index()] = keep;
+            merged.push(keep);
+        }
+    };
+    for e in strips
+        .iter()
+        .flat_map(|(_, _, ends)| ends.iter().copied())
+        .chain(corners.iter().flatten().copied())
+    {
+        if ended.insert(e) {
+            unite(vmap, merged, base.edge(e).start, base.edge(e).end);
+            sub.insert(e, None);
+        }
+    }
+    for (f, [s1, s2], _) in &strips {
+        let fail = DirectError::CannotHeal {
+            face: base.face(*f).name,
+        };
+        let (a1, b1) = (base.edge(*s1).start, base.edge(*s1).end);
+        let (a2, b2) = (base.edge(*s2).start, base.edge(*s2).end);
+        let flip = if closed(&base, *s1) && closed(&base, *s2) {
+            // a ring: its springs' vertices meet, the edges run alike or not as their tangents do
+            unite(vmap, merged, a1, a2);
+            let (c1, c2) = (&base.edge(*s1).curve, &base.edge(*s2).curve);
+            let t1 = c1.deriv(base.edge(*s1).range.lo).d1;
+            let p1 = c1.eval(base.edge(*s1).range.lo);
+            let t2 = c2.deriv(c2.closest(p1, base.edge(*s2).range)).d1;
+            t1.dot(t2) < 0.0
+        } else {
+            let (r1, r2) = ((root(vmap, a1), root(vmap, b1)), (root(vmap, a2), root(vmap, b2)));
+            if r1.0 == r1.1 || r2.0 == r2.1 {
+                return Err(fail);
+            }
+            if r1 == r2 {
+                false
+            } else if r1 == (r2.1, r2.0) {
+                true
+            } else {
+                return Err(fail);
+            }
+        };
+        sub.insert(*s2, Some((*s1, flip)));
+        joined.push(*s1);
+    }
+    assemble(&base, &gone, &[], plan).map(|h| h.body)
+}
+
+/// Whether the faces either side of `e` meet tangentially at its middle.
+fn tangent(b: &Body, e: EdgeId) -> bool {
+    let x = b.edge(e);
+    let p = x.curve.eval(x.range.mid());
+    let n: Vec<_> = x
+        .coedges
+        .iter()
+        .filter_map(|&c| b.face_normal_at(b.coedge_face(c), p))
+        .collect();
+    n.len() == 2 && n[0].cross(n[1]).length() <= 1e-6 && n[0].dot(n[1]) > 0.0
+}
+
 fn closed(b: &Body, e: EdgeId) -> bool {
     b.edge(e).start == b.edge(e).end
 }
@@ -698,26 +843,23 @@ struct Healed {
 /// `base` without the `gone` faces and the `dropped` loops, each strip collapsed onto one edge
 /// and each corner onto one vertex, then the moved vertices and edges re-solved.
 fn heal(base: &Body, gone: &[bool], dropped: &[LoopId], strips: &[Strip]) -> R<Healed> {
-    let mut vmap: Vec<VertexId> = (0..base.vertices.len() as u32).map(VertexId).collect();
-    // an edge dropped (None), or replaced by another, run the same way or not
-    let mut sub: HashMap<EdgeId, Option<(EdgeId, bool)>> = HashMap::new();
-    let mut merged: Vec<VertexId> = Vec::new();
-    let mut joined: Vec<EdgeId> = Vec::new();
-    fn root(vmap: &[VertexId], mut v: VertexId) -> VertexId {
-        while vmap[v.index()] != v {
-            v = vmap[v.index()];
-        }
-        v
-    }
+    let mut plan = Plan::new(base);
+    let Plan {
+        vmap,
+        sub,
+        merged,
+        joined,
+        ..
+    } = &mut plan;
     for (f, es, point) in strips {
         let fail = DirectError::CannotHeal {
             face: base.face(*f).name,
         };
         if *point {
-            let keep = root(&vmap, base.edge(es[0]).start);
+            let keep = root(vmap, base.edge(es[0]).start);
             for &e in es {
                 for v in [base.edge(e).start, base.edge(e).end] {
-                    let r = root(&vmap, v);
+                    let r = root(vmap, v);
                     if r != keep {
                         vmap[r.index()] = keep;
                     }
@@ -736,17 +878,61 @@ fn heal(base: &Body, gone: &[bool], dropped: &[LoopId], strips: &[Strip]) -> R<H
             if !on(s1, keep) || !on(s2, merge) {
                 return Err(fail);
             }
-            let (keep, merge) = (root(&vmap, keep), root(&vmap, merge));
+            let (keep, merge) = (root(vmap, keep), root(vmap, merge));
             if keep != merge {
                 vmap[merge.index()] = keep;
             }
             merged.push(keep);
             sub.insert(e, None);
         }
-        let flip = root(&vmap, base.edge(s2).start) != root(&vmap, base.edge(s1).start);
+        let flip = root(vmap, base.edge(s2).start) != root(vmap, base.edge(s1).start);
         sub.insert(s2, Some((s1, flip)));
         joined.push(s1);
     }
+    assemble(base, gone, dropped, plan)
+}
+
+fn root(vmap: &[VertexId], mut v: VertexId) -> VertexId {
+    while vmap[v.index()] != v {
+        v = vmap[v.index()];
+    }
+    v
+}
+
+/// What a heal does to the base's topology: vertices merged into others (`vmap`, by root), edges
+/// dropped (None) or replaced by another run the same way or not, the merged vertices to solve
+/// again and the edges strips collapsed onto.
+struct Plan {
+    /// Keep the tolerances an imported body's untouched vertices and edges were read with.
+    tolerant: bool,
+    vmap: Vec<VertexId>,
+    sub: HashMap<EdgeId, Option<(EdgeId, bool)>>,
+    merged: Vec<VertexId>,
+    joined: Vec<EdgeId>,
+}
+
+impl Plan {
+    fn new(base: &Body) -> Plan {
+        Plan {
+            tolerant: false,
+            vmap: (0..base.vertices.len() as u32).map(VertexId).collect(),
+            sub: HashMap::new(),
+            merged: Vec::new(),
+            joined: Vec::new(),
+        }
+    }
+}
+
+/// `base` without the `gone` faces and the `dropped` loops, with the plan's merges applied, then
+/// the moved vertices and edges re-solved.
+fn assemble(base: &Body, gone: &[bool], dropped: &[LoopId], plan: Plan) -> R<Healed> {
+    let Plan {
+        tolerant,
+        vmap,
+        sub,
+        merged,
+        joined,
+    } = plan;
     let mut out = Body::new();
     out.joins = base.joins.clone();
     for v in &base.vertices {
@@ -814,6 +1000,20 @@ fn heal(base: &Body, gone: &[bool], dropped: &[LoopId], strips: &[Strip]) -> R<H
         }
     }
     rebuild_some(&mut out, &verts, &edges).map_err(DirectError::Rebuild)?;
+    if tolerant {
+        // what was read from a file, and nothing re-solved, keeps the gaps it was read with
+        out.from_file = base.from_file;
+        for (i, v) in out.vertices.iter_mut().enumerate() {
+            if !verts[i] {
+                v.tol = base.vertices[i].tol;
+            }
+        }
+        for (i, e) in out.edges.iter_mut().enumerate() {
+            if !edges[i] && !verts[e.start.index()] && !verts[e.end.index()] {
+                e.tol = base.edges[i].tol;
+            }
+        }
+    }
     let out = out.into_compact();
     let changed: Vec<bool> = out
         .faces
@@ -1006,6 +1206,86 @@ mod tests {
             let before = move_faces(&b, &[top], &up, &[]).unwrap();
             same_shape(&m, &rounded_top(&before, 1, law).0);
         }
+    }
+
+    /// The faces of `after` that `before` does not have.
+    fn added(before: &Body, after: &Body) -> Vec<Name> {
+        after
+            .faces
+            .iter()
+            .map(|f| f.name)
+            .filter(|n| before.face_by_name(*n).is_none())
+            .collect()
+    }
+
+    fn volume(b: &Body) -> f64 {
+        forge_topo::mass::mass(b).unwrap().volume
+    }
+
+    /// Rounds removed come back to the solid that was never rounded: the same faces, each with
+    /// its surface, and the same volume.
+    fn unrounds(before: &Body, rounded: &Body) {
+        let d = delete_blends(rounded, &added(before, rounded)).unwrap();
+        assert_eq!(d.faces.len(), before.faces.len());
+        for f in &d.faces {
+            let g = before.face(before.face_by_name(f.name).unwrap());
+            assert_eq!(f.surface, g.surface);
+        }
+        assert!((volume(&d) - volume(before)).abs() < 1e-7 * volume(before));
+        same_shape(&d, before);
+    }
+
+    #[test]
+    fn delete_rounds_strips_mitres_and_balls() {
+        let b = plate(vec![Profile::rectangle(Point2::ORIGIN, 20.0, 10.0, 0)], 8.0);
+        // one round, then all four top edges (mitred where two meet over a sharp corner)
+        for n in [1, 4] {
+            let (f, _) = rounded_top(&b, n, 1.0.into());
+            unrounds(&b, &f);
+        }
+        // a varying radius
+        let (f, _) = rounded_top(&b, 1, crate::Radius::Linear(0.8, 2.0));
+        unrounds(&b, &f);
+        // every edge: twelve rounds and eight balls
+        let all: Vec<crate::FilletEdge> = b
+            .edge_ids()
+            .map(|e| crate::FilletEdge {
+                edge: e,
+                radius: 1.5.into(),
+            })
+            .collect();
+        let f = crate::fillet(&b, &all, 2).unwrap();
+        assert!(f.faces.iter().any(|x| matches!(x.surface, Surface::Sphere(_))));
+        unrounds(&b, &f);
+        // a round cannot go without the rounds it meets in a ball
+        let one = added(&b, &f);
+        assert!(delete_blends(&f, &one[..1]).is_err());
+    }
+
+    #[test]
+    fn delete_a_ring_round() {
+        // a round on the rim of a bore: a ring whose springs are closed, its seam an end
+        let b = plate(
+            vec![
+                Profile::rectangle(Point2::ORIGIN, 20.0, 10.0, 0),
+                Profile::circle(Point2::new(10.0, 5.0), 2.0, 50),
+            ],
+            8.0,
+        );
+        let rim = Name::NONE.with_set(&[face("end"), face("side").with(50)]);
+        let f = crate::fillet(
+            &b,
+            &[crate::FilletEdge {
+                edge: b.edge_by_name(rim).unwrap(),
+                radius: 0.5.into(),
+            }],
+            2,
+        )
+        .unwrap();
+        assert!(f.faces.iter().any(|x| matches!(x.surface, Surface::Torus(_))));
+        unrounds(&b, &f);
+        // delete_faces cannot: the ring is not a strip
+        assert!(delete_faces(&f, &added(&b, &f)).is_err());
     }
 
     #[test]

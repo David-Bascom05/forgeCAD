@@ -1,0 +1,73 @@
+# Simplify: removing details from a finished solid
+
+Simplify (`forgecad simplify preview|create SOURCE RULES`, forge-lang `simplify::Rules`) recognizes
+details on the evaluated B-rep, independent of how it was modelled, and removes them with the
+direct-edit healer (`forge_ops::delete_faces`, `forge_ops::delete_blends`). This folder holds how
+each capability was measured. No dataset file is in the repository: the STEP sets are staged
+outside it (`~/forgecad-data/...`) as research/fillets/HANDOFF.md describes.
+
+## Fillets (`--fillets R`, `Rules::fillet_radius`)
+
+**Recognition** (`forge_simplify::blends`). A face is a blend when its surface is a cylinder, a
+torus or a kernel blend (`Pipe`, `ConicPipe`, `VarBlend`) and it meets two or more neighbours
+tangentially along springs of the right kind: rulings of the cylinder, circles of latitude of the
+torus, any edge of a kernel blend. Tangency is the fillet's own rule (fillet.rs `is_smooth`): the
+normals agree within LINEAR over the radius, here at five points through the edge. A sphere or a
+kernel corner patch whose every edge meets such a blend tangentially is a corner. A full round
+(springs facing opposite ways: a slot's end, a rib's crown) has no corner to restore and is not a
+blend. Blends are grouped by shared edges, small (radius at most R) and large apart, so a larger
+blend is a support of the smaller ones on it.
+
+**Healing** (`forge_ops::delete_blends`). Each blend's two springs (its edges to kept faces met
+tangentially) collapse into one edge where the supports meet; its other edges are ends, which go,
+the vertices on them meeting; a corner patch collapses to one point. Blends may meet one another
+(tangent chains, mitres, ball corners) and a ring (a round at a boss's foot or a bore's rim, its
+springs closed, its seam an end) collapses the same way. The moved vertices and edges are solved
+again from the supports' own surfaces, so every kept face keeps its exact surface. On an imported
+body the vertices and edges nothing touched keep the tolerances they were read with. Anything that
+does not close into a valid solid is refused, naming a face.
+
+**Order and checks** (forge-lang `remove_blends`). Smallest radius first, recognizing again after
+each radius (a larger blend is the support of the smaller ones on it until they are gone). Within a
+radius all groups go at once where that heals, else group by group. Every removal is checked: a
+valid solid (`forge_topo::check`), every face outside the groups' regions (the groups and the faces
+sharing an edge with them) bit-identical, every kept face on its own surface, and the volume change
+(exact mass properties) equal to what the regions' faces account for (`mass::faces_volume`). A group
+that fails is refused by name with the reason; three groups in a row failing word for word stop the
+retries (the cause is the body's). Fillets go before holes and pockets, which are then recognized
+on the healed solid (a filleted bore becomes a through bore).
+
+### Oracle on .fg parts (`fillet_oracle.py`)
+
+Removing the fillets must give what never making them gives: Simplify(part) against
+Simplify(part with its fillet features deleted), same rule, compared by the built result's volume
+and face count. Every .fg part in the repository with a fillet feature (62), R = 1000:
+
+| label | parts | |
+|---|---:|---|
+| right | 14 | same solid as never filleting |
+| differs | 0 | (a wrong removal would land here) |
+| refused | 9 | some groups refused by name; the rest removed and checked |
+| none | 7 | 6 conic fillets (exact conic sections, `extruded spline`: not recognized yet), 1 part whose fillet a later cut consumes |
+| skipped | 32 | no oracle: the variant without fillets does not build (a later feature names the fillet), or the source is not one valid solid (thermoform sheets) |
+
+Removal's own cost (preview with the rule less preview without, release, one core): median 5 ms,
+largest 0.55 s (bench/gearbox.fg, 191 faces, 30 groups with 10 refused).
+
+Refusal reasons seen: springs that are not two single edges (a blend crossing a support's seam or
+running over two support faces), blends on tube junctions whose supports do not meet in the
+healer's vertex solve, a heal whose faces would cross (clamp.fg's weld under the jaw's rounds).
+
+### STEP parts, OCCT's defeaturing as an outside oracle (`step_corpus.py`)
+
+CADFS (Onshape/Parasolid AP242), `sorted(unique_models.json)[::200]`, 1914 parts, R = 1000. OCCT
+(OCP, a separate Python process) reads the same STEP, finds the removed faces by the points the
+preview reports (`--faces` gives each face's `at`), removes them with `BRepAlgoAPI_Defeaturing`,
+and the volumes are compared.
+
+CADFS_TABLE
+
+Rerun:
+
+    ~/occt-venv/bin/python research/simplify/step_corpus.py target/release/forgecad "--fillets 1000" OUT.jsonl STEP..
+    python3 research/simplify/fillet_oracle.py target/release/forgecad 1000 $(git grep -l "fillet(" -- '*.fg')
