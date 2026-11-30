@@ -68,13 +68,22 @@ mod tests {
         let mut m = ModeViews::default();
         assert_eq!(m.switch(None, || unreachable!()), None);
         // the design's cut is put away; the environment has none
-        assert_eq!(m.switch(Some(EnvId::Thermoform), || axis(0)), Some(ModeView::default()));
+        assert_eq!(
+            m.switch(Some(EnvId::Thermoform), || axis(0)),
+            Some(ModeView::default())
+        );
         // one set in Thermoform, then straight into Render Studio
-        assert_eq!(m.switch(Some(EnvId::RenderStudio), || axis(2)), Some(ModeView::default()));
+        assert_eq!(
+            m.switch(Some(EnvId::RenderStudio), || axis(2)),
+            Some(ModeView::default())
+        );
         // Finish: the design's, as it was
         assert_eq!(m.switch(None, ModeView::default), Some(axis(0)));
         assert_eq!(m.kept(Some(EnvId::Thermoform)), Some(&axis(2)));
-        assert_eq!(m.switch(Some(EnvId::Thermoform), ModeView::default), Some(axis(2)));
+        assert_eq!(
+            m.switch(Some(EnvId::Thermoform), ModeView::default),
+            Some(axis(2))
+        );
         // a design with none keeps none
         assert_eq!(m.kept(None), None);
     }

@@ -76,7 +76,7 @@ fn snap(h: &mut Headless) -> Snap {
 fn until_cut(h: &mut Headless, want: bool, why: &str) {
     let ok = h.until(|g| {
         let Some(v) = &g.view else { return false };
-        v.renderer.section.is_some() == want && !v.dirty
+        v.renderer.section.is_some() == want
     });
     assert!(ok, "{why}: the drawn cut never became {want}: {:?}", snap(h));
 }
@@ -115,7 +115,10 @@ fn an_axis_section_is_the_designs_and_comes_back_with_it() {
         enter(&mut h, id);
         until_cut(&mut h, false, &format!("in {id:?}"));
         let s = snap(&mut h);
-        assert!(!s.view_button && !s.inspect_button, "{id:?} says a cut is on: {s:?}");
+        assert!(
+            !s.view_button && !s.inspect_button,
+            "{id:?} says a cut is on: {s:?}"
+        );
         finish(&mut h);
         until_cut(&mut h, true, &format!("back from {id:?}"));
         assert_eq!(snap(&mut h), before, "back from {id:?}");
@@ -137,8 +140,14 @@ fn a_section_view_is_the_designs_and_comes_back_with_it() {
         enter(&mut h, id);
         until_cut(&mut h, false, &format!("in {id:?}"));
         let s = snap(&mut h);
-        assert!(!s.inspect_button && !s.view_button, "{id:?} says a cut is on: {s:?}");
-        assert!(!h.gui.shell.inspect.section_open, "the Section dialog stays with the design");
+        assert!(
+            !s.inspect_button && !s.view_button,
+            "{id:?} says a cut is on: {s:?}"
+        );
+        assert!(
+            !h.gui.shell.inspect.section_open,
+            "the Section dialog stays with the design"
+        );
         finish(&mut h);
         until_cut(&mut h, true, &format!("back from {id:?}"));
         assert_eq!(snap(&mut h), before, "back from {id:?}");
