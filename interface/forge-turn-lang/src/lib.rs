@@ -677,7 +677,7 @@ impl TurnCam {
                     start,
                     grip_r,
                 };
-                s.check().map_err(|e| format!("{e:?}"))?;
+                s.check().map_err(|forge_turn::ops::SetupError::Bad(m)| m)?;
                 self.setup_part.push(*pi);
                 self.setups.push((name.to_string(), s));
                 Ok(V::Setup(self.setups.len() - 1))

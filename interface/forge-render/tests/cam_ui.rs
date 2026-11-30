@@ -1337,7 +1337,7 @@ fn a_lathe_setup_continues_from_the_first_operation() {
     std::fs::copy(ex.join("collar.fg"), dir.join("collar.fg")).unwrap();
     std::fs::write(
         dir.join("collar_two.fg"),
-        "machining\nf = part(\"collar.fg\")\nt1 = lathe_tool(\"od-rough-cnmg\", t: 1)\nt2 = lathe_tool(\"od-profile-vbmt\", t: 2)\nt5 = lathe_tool(\"part-3\", t: 5)\njaws = chuck(face: -55, grip: 30, jaw: 15)\nop1 = lathe_setup(f, bar: 26, front: 1, chuck: jaws)\nface = turn_face(op1, tool: t1, to: 0, step: 1)\nrough = turn_rough(op1, tool: t1, leave: 0.3, step: 2, to: -41)\nfin = turn_finish(op1, tool: t2, to: -16)\noff = part_off(op1, tool: t5, at: -40)\np1 = lathe_program(op1, post: \"fanuc-lathe\", number: 1)\nsoft = chuck(face: -31, grip: 9, jaw: 10)\nop2 = lathe_setup(f, bar: 26, chuck: soft)\n",
+        "machining\nf = part(\"collar.fg\")\nt1 = lathe_tool(\"od-rough-cnmg\", t: 1)\nt2 = lathe_tool(\"od-profile-vbmt\", t: 2)\nt5 = lathe_tool(\"part-3\", t: 5)\njaws = chuck(face: -55, grip: 30, jaw: 15)\nop1 = lathe_setup(f, bar: 26, front: 1, chuck: jaws)\nface = turn_face(op1, tool: t1, to: 0, step: 1)\nrough = turn_rough(op1, tool: t1, leave: 0.3, step: 2, to: -41)\nfin = turn_finish(op1, tool: t2, to: -16)\noff = part_off(op1, tool: t5, at: -40)\np1 = lathe_program(op1, post: \"fanuc-lathe\", number: 1)\nsoft = chuck(face: -31, grip: 9, jaw: 10)\nop2 = lathe_setup(f, bar: 26, front: 1, chuck: jaws)\n",
     )
     .unwrap();
     let mut h = match Headless::new((1500.0, 1000.0), 1.0) {
@@ -1355,8 +1355,10 @@ fn a_lathe_setup_continues_from_the_first_operation() {
     for _ in 0..6 {
         h.step();
     }
+    // the soft jaws (items: jaws, soft), then continue from op1 (items: none, the bar; op1)
+    tap(&mut h, "cam:setup:chuck");
+    tap(&mut h, "cam:setup:chuck:1");
     tap(&mut h, "cam:setup:from");
-    // items: none (from the bar), then op1
     tap(&mut h, "cam:setup:from:1");
     h.step();
     shot(&mut h, "cam-lathe-second-op");
