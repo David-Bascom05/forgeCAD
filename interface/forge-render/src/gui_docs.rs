@@ -22,6 +22,7 @@ per_doc!(
         fg_restage: Option<crate::gui::Restage>,
         fg_folded: Option<crate::mesh::PartMesh>,
         fg_flat: Option<crate::mesh::PartMesh>,
+        fg_decals: crate::decal::Decals,
         fg_sketch: Option<crate::shell::fgsketch::Opened>,
         fg_sheets: Vec<crate::fg::SheetInfo>,
         fg_walls: Vec<crate::thermo_view::Gfx>,

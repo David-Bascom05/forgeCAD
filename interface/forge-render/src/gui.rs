@@ -258,6 +258,8 @@ pub struct Gui {
     /// The Forge part's last meshes, folded and (a sheet's) flat, and its sheets' DXF.
     fg_folded: Option<crate::mesh::PartMesh>,
     fg_flat: Option<crate::mesh::PartMesh>,
+    /// The Forge part's decals, set on whichever view draws it (`decal.rs`).
+    pub fg_decals: crate::decal::Decals,
     /// The Forge sketch block being edited in the Sketch tab, and the way back into the file.
     fg_sketch: Option<crate::shell::fgsketch::Opened>,
     pub fg_sheets: Vec<crate::fg::SheetInfo>,
@@ -409,6 +411,7 @@ impl Gui {
             fg_restage: None,
             fg_folded: None,
             fg_flat: None,
+            fg_decals: Default::default(),
             fg_sketch: None,
             fg_sheets: Vec::new(),
             fg_walls: Vec::new(),
@@ -1542,6 +1545,7 @@ impl Gui {
 
         self.ask_extras();
         self.fg_dim_sync();
+        self.fg_decal_sync();
         // a sketch for a tool to take, given up (Esc): no tool after the next one
         if self.fg_then.is_some() && !self.shell.sketch_pick && self.shell.sketch.is_none() {
             self.fg_then = None;
@@ -1804,6 +1808,17 @@ impl Gui {
             }
             let (key, map) = gui_overlay::map_of(&self.fg_walls, self.shell.fg.as_ref());
             v.renderer.set_map(key, map);
+            // the part's decals (the same again costs a compare): none on its flat pattern, an
+            // assembly's view or the bend simulation's bodies
+            let no_decals = crate::decal::Decals::default();
+            let flat = self.shell.fg.as_ref().is_some_and(|p| p.flat);
+            let decals = if flat || self.fg_asm.is_some() || self.bend.showing() {
+                &no_decals
+            } else {
+                &self.fg_decals
+            };
+            let part = v.scene.placements.first().map_or(0, |p| p.part);
+            v.renderer.set_decals(part, decals);
             v.renderer
                 .frame(&v.target.view, &mut v.scene, &v.nav.camera, overlay);
             v.renderer.ao = ao;
@@ -2545,6 +2560,7 @@ impl Gui {
         let mut asm_moved = false;
         let Some(s) = &mut self.fg else { return };
         let mut changed = false;
+        let mut decals_new = false;
         let flat_shown = self.shell.fg.as_ref().is_some_and(|p| p.flat);
         let mut inspect = None;
         let mut posed = None;
@@ -2843,6 +2859,11 @@ impl Gui {
                     v.dirty = true;
                 }
             }
+            if let Some(d) = b.decals {
+                // set on the view, which draws again: the mesh may be the one shown
+                decals_new |= d.key != self.fg_decals.key;
+                self.fg_decals = d;
+            }
             if let Some(m) = b.mesh {
                 self.fg_folded = Some(m);
                 self.fg_flat = b.flat;
@@ -2860,6 +2881,8 @@ impl Gui {
         }
         if changed {
             self.fg_show();
+        } else if decals_new {
+            self.fg_decals_apply();
         }
         self.fg_text();
         // the view takes its size from the layout
@@ -3889,6 +3912,26 @@ impl Gui {
         }
     }
 
+    /// The Forge part's decals on the view that draws it: none on its flat pattern, or on an
+    /// assembly's view (its parts' decals are their own documents').
+    pub(crate) fn fg_decals_apply(&mut self) {
+        let flat = self.shell.fg.as_ref().is_some_and(|p| p.flat);
+        let none = crate::decal::Decals::default();
+        let d = if flat || self.fg_asm.is_some() {
+            &none
+        } else {
+            &self.fg_decals
+        };
+        if let Some(l) = &mut self.fg_view {
+            l.renderer.set_decals(0, d);
+        }
+        if let Some(v) = &mut self.view {
+            let part = v.scene.placements.first().map_or(0, |p| p.part);
+            v.renderer.set_decals(part, d);
+            v.dirty = true;
+        }
+    }
+
     /// The Forge part's folded mesh, or its sheet's flat one when that's asked for.
     fn fg_show(&mut self) {
         let flat = self.shell.fg.as_ref().is_some_and(|p| p.flat);
@@ -3913,6 +3956,7 @@ impl Gui {
             v.scene.set_part_box(part, crate::explode::mesh_box(m));
             v.dirty = true;
         }
+        self.fg_decals_apply();
     }
 
     /// Writes the Forge part's text to its file.

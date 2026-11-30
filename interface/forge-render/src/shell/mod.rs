@@ -32,6 +32,7 @@ pub(crate) mod empty;
 pub mod env;
 pub mod fg;
 pub mod fgasm;
+pub mod fgdecal;
 pub mod fgdialog;
 pub mod fgdim;
 mod fgedit;
@@ -427,6 +428,8 @@ pub struct Shell {
     pub fg: Option<fg::FgPanel>,
     /// The selected feature's number on the model, on a Forge part (`fgdim.rs`).
     pub fg_dim: Option<fgdim::FgDim>,
+    /// The selected decal's grips on the model (`fgdecal.rs`).
+    pub fg_decal: Option<fgdecal::DecalHandles>,
     /// The view's switches for parts and for assemblies: kept for the session, each kind its own.
     pub overlays: [Overlays; 2],
     pub file_menu: bool,
@@ -528,6 +531,7 @@ impl Default for Shell {
             content: Default::default(),
             fg: None,
             fg_dim: None,
+            fg_decal: None,
             overlays: [PART_OVERLAYS, ASM_OVERLAYS],
             file_menu: false,
             sheet: sheet::SheetUi::new(),
@@ -935,6 +939,7 @@ impl Shell {
         // a dialog holds its numbers while it's up; a sketch has its own
         if self.fg.as_ref().is_some_and(|p| p.tool.is_none()) && self.sketch.is_none() {
             self.fg_dim_ui(&ctx);
+            self.fg_decal_ui(&ctx);
         }
         self.thermo_probes(&ctx);
         self.thermo_ui(&ctx);

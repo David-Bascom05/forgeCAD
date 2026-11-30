@@ -289,6 +289,94 @@ fn surface_fs(in: Shaded) -> @location(0) vec4f {
     return shade(in);
 }
 
+// A decal (decal.rs): its faces' very triangles again, at the depth the surface drew them, shaded
+// as the surface with the image's colour laid into the base colour. Each record: origin (w the
+// map: 0 planar, 1 cylinder), x (w radius), y (w the centre's angle), z (w its height), size and
+// the turn's cos, sin, then opacity, mirror, layer.
+struct Decal {
+    o: vec4f,
+    x: vec4f,
+    y: vec4f,
+    z: vec4f,
+    size: vec4f,
+    look: vec4f,
+}
+struct Decals {
+    d: array<Decal, 16>,
+}
+@group(3) @binding(0) var<uniform> decals: Decals;
+@group(3) @binding(1) var decal_image: texture_2d_array<f32>;
+@group(3) @binding(2) var decal_smooth: sampler;
+
+struct DecalShaded {
+    @invariant @builtin(position) clip: vec4f,
+    @location(0) p: vec3f,
+    @location(1) n: vec3f,
+    @location(2) tint: vec4f,
+    // in the part's own frame, where the records are
+    @location(3) local: vec3f,
+    @location(4) local_n: vec3f,
+    @location(5) @interpolate(flat) decal: u32,
+}
+
+@vertex
+fn decal_vs(@location(0) p: vec3f, @location(1) n: vec2f, @location(2) at: u32, @location(3) decal: u32) -> DecalShaded {
+    let pl = placements[at];
+    let w = place(pl, p);
+    let ln = unoct(n);
+    return DecalShaded(g.view_proj * vec4f(w, 1.0), w, turn(pl, ln), tints[at], p, ln, decal);
+}
+
+// where on the image a point of the part is: (0, 0) top left, (1, 1) bottom right
+fn decal_uv(d: Decal, p: vec3f) -> vec2f {
+    let q = p - d.o.xyz;
+    var s = dot(q, d.x.xyz);
+    var t = dot(q, d.y.xyz);
+    if d.o.w > 0.5 {
+        var a = atan2(t, s) - d.y.w;
+        a = a - 6.2831853 * round(a / 6.2831853);
+        s = a * d.x.w;
+        t = dot(q, d.z.xyz) - d.z.w;
+    }
+    let c = d.size.z;
+    let sn = d.size.w;
+    let rs = c * s + sn * t;
+    let rt = -sn * s + c * t;
+    var u = rs / d.size.x + 0.5;
+    let v = 0.5 - rt / d.size.y;
+    if d.look.y > 0.5 {
+        u = 1.0 - u;
+    }
+    return vec2f(u, v);
+}
+
+@fragment
+fn decal_fs(in: DecalShaded) -> @location(0) vec4f {
+    let d = decals.d[in.decal];
+    let uv = decal_uv(d, in.local);
+    // sampled before any branch: the derivatives need every pixel of the quad
+    let c = textureSample(decal_image, decal_smooth, uv, i32(d.look.z));
+    var a = c.a * d.look.x;
+    let off = uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0;
+    // a planar decal lies only on what faces its way
+    let away = d.o.w < 0.5 && dot(in.local_n, d.z.xyz) <= 0.0;
+    if off || away || a < 0.5 / 255.0 || cut_away(in.p) {
+        discard;
+    }
+    // ink is no metal: the image's share of the base is a dielectric's
+    var w = in.tint.a;
+    if w < 2.0 {
+        w = w * (1.0 - a);
+    } else if a > 0.5 {
+        let k = u32(round(w - 2.0));
+        if (k & 1u) == 1u {
+            w = w - 1.0;
+        }
+    }
+    let base = mix(in.tint.rgb, c.rgb, a);
+    return shade(Shaded(in.clip, in.p, in.n, vec4f(base, w)));
+}
+
 fn plus(pl: vec4f, p: vec3f) -> bool {
     return dot(pl.xyz, p) + pl.w > 0.0;
 }
