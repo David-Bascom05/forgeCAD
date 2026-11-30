@@ -46,7 +46,8 @@ async function shot(p, name, [w, h]) {
       fs.writeFileSync(study, fs.readFileSync(path.join(examples, "shell_plate_study.fg"), "utf8"));
       fs.copyFileSync(path.join(examples, "shell_plate.fg"), path.join(dir, "shell_plate.fg"));
       server = await t.serve(dir, app);
-      const p = await t.page(browser, `${server.url}?open=study.fg&offscreen=${size[0]}x${size[1]}`, (p) => p.setViewportSize({ width: size[0], height: size[1] }));
+      const open = () => t.page(browser, `${server.url}?open=study.fg&offscreen=${size[0]}x${size[1]}`, (p) => p.setViewportSize({ width: size[0], height: size[1] }));
+      let p = await open();
       await t.until(p, (s) => s.ready, "application ready", 120000);
       await state(p, "meshed", (s) => place(s, "sample"));
       const live = () => p.evaluate(() => window.forgecad.meshSignature());
@@ -118,8 +119,10 @@ async function shot(p, name, [w, h]) {
       console.log(`ok - ${size.join("x")}: smooth, collapse at S3 ${found[0]} edge ${found[1]}, lock; listed, marked, removed, undone; saved text meshes natively the same`);
 
       // sizes: Size here on the worst element, then Edge size on one of its CAD rim edges
+      await p.close();
       fs.writeFileSync(study, fs.readFileSync(path.join(examples, "shell_plate_study.fg"), "utf8"));
-      await p.evaluate(() => window.forgecad.mirror.reload("study.fg"));
+      p = await open();
+      await t.until(p, (s) => s.ready, "application ready", 120000);
       await state(p, "the plain study again", (s) => (s.fea.controls?.length ?? 0) === 0 && place(s, "sample"));
       const plain = (await p.evaluate(() => window.forgecad.state())).fea.elements;
       await click(p, "worst");
