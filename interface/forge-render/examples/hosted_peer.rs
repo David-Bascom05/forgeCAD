@@ -71,6 +71,8 @@ fn main() {
         if let Some(s) = &mut s {
             s.poll();
         }
+        // freed between "frames", as the app does (gui.rs)
+        forge_sync::release_sketches();
         let line = match rx.recv_timeout(Duration::from_millis(5)) {
             Ok(l) => l,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
