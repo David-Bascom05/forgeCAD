@@ -37,6 +37,8 @@ pub mod git;
 pub mod store;
 
 #[cfg(feature = "test-hooks")]
+pub mod accounts;
+pub mod util;
 use forge_lang::error::Op;
 use forge_sync::room::{Action, Conn, Room};
 use forge_sync::wire::{Down, Up};
