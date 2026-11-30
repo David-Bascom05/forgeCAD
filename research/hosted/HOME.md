@@ -245,6 +245,43 @@ File › Import inside an open document (inserting into it) stays as it is.
     check;
   - the UX lead's OK.
 
+**The UX lead's decisions on Import (OK at b7f53d1b, with these in):**
+
+- **No review dialog.** The file picker and a drop both start at once.
+  - **Pre-check before any byte is uploaded:** clashes, unsupported types and limits. Its refusals
+    go straight into the result list.
+  - **A clash offers a fix:** "Keep both (frame-2.step)" on that row re-runs that file only.
+- **Progress lives in an Import tray** at the bottom of Documents. It is collapsible and stays
+  while you browse.
+  - A row per file: name, "12.4 MB of 48 MB", a bar, then its result or reason.
+  - A total line: "3 of 5 files · 61 MB of 140 MB", with Cancel for one file and Cancel all.
+  - The tray's header says the server's limits before any upload: "Up to 200 MB a file, 1 GB an
+    import".
+  - A status-bar chip shows only while an import runs or has an unread result ("Importing 3 of 5
+    · 44 %", "Imported: 1 refused"). Clicking it opens Home › Documents with the tray open.
+  - On the web, leaving the page mid-upload asks first (`beforeunload`).
+- **The drop highlight follows the hover.**
+  - Dropping on a folder row targets that folder ("Drop to import into fixtures").
+  - Without editor, the highlight takes the refusal colour with the reason ("You can't add files
+    to frames: you're a viewer"), and the drop is not taken.
+  - A drop on an open document's view is File › Import into that document, and its highlight
+    says so.
+- **The result list:**
+  - plural-aware, saying where the originals went: "3 parts and 1 assembly made, originals kept
+    beside them; 1 refused";
+  - a source that makes several files is one row with a fold: "pump.FCStd → 6 parts (1 didn't
+    build: why)";
+  - an unreadable type is refused with what can be read: "notes.docx: ForgeCAD can't read .docx.
+    It imports .fg, STEP, IGES, …". The button's hover lists the types too.
+- **Done when** (native and web, at both sizes):
+  - pick → progress → result with Open;
+  - a drop on the listing and on a folder row;
+  - a clash fixed with Keep both;
+  - the viewer's refusal highlight;
+  - Cancel leaves nothing behind (the test lists the folder);
+  - an FCStd with a body that fails;
+  - a zip with `..`, refused in words.
+
 ### 3.6 Server API added (H1)
 
 - `GET /api/files?dir=` adds folders and, for each entry: kind, size, modified, by, `restricted_at`
