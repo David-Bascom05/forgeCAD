@@ -149,7 +149,8 @@ async function pickFront(p, cell, flipped) {
   // the view opens on the first occurrence; Fit Assembly shows them all
   await clickPlace(p, "fea:fit");
   await clickPlace(p, "fea:xy");
-  const s = await t.until(p, (s) => s.fea?.view?.toUpperCase() === "XY" && s.fea.viewport_ready, "XY raster", 30000);
+  const s = await t.until(p, (s) => s.fea?.view?.toUpperCase() === "XY" && s.fea.viewport_ready && s.fea.whole,
+    "whole assembly in an XY raster", 30000);
   const [x, y, z] = cell.center;
   // Both plates coincide exactly in XY. kit.front_b sits 10 mm above kit.back_b.
   const world = flipped ? [14+y, 30-85-x, 42+10+z] : [5-y, 10+85+x, 20+10+z];

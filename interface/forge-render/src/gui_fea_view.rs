@@ -842,16 +842,17 @@ pub(super) fn show(
                     });
                     caption(ui, "Click to inspect · Drag to pan");
                     ui.separator();
-                    ui.label(format!("Minimum quality {:.5}", p.minimum_quality));
+                    ui.label(format!("Minimum quality {:.4}", p.minimum_quality));
                     ui.horizontal_wrapped(|ui| {
                         for (color, label) in [
-                            (Color32::from_rgb(228, 132, 82), "<0.2"),
-                            (Color32::from_rgb(172, 184, 143), "0.2–0.5"),
-                            (Color32::from_rgb(137, 181, 194), "≥0.5"),
+                            (Color32::from_rgb(228, 132, 82), "Poor < 0.2"),
+                            (Color32::from_rgb(172, 184, 143), "Fair 0.2–0.5"),
+                            (Color32::from_rgb(137, 181, 194), "Good ≥ 0.5"),
                         ] {
-                            let (r, _) = ui.allocate_exact_size(Vec2::splat(8.), Sense::hover());
+                            let (r, _) = ui.allocate_exact_size(Vec2::splat(11.), Sense::hover());
                             ui.painter().rect_filled(r, 1., color);
                             caption(ui, label);
+                            ui.add_space(6.);
                         }
                     });
                     if let Some(error) = &p.quality_issue {
@@ -887,7 +888,7 @@ pub(super) fn show(
                     if let Some(id) = state.selected {
                         let row = ui.strong(format!("S3 element {id}"));
                         note(places, "selected", row.rect);
-                        ui.label(format!("Quality {:.6}", p.qualities[id - 1]));
+                        ui.label(format!("Quality {:.4}", p.qualities[id - 1]));
                         if let Some(patch) = p.patches.iter().find(|patch| patch.elements.contains(&(id - 1)))
                         {
                             ui.label(format!(

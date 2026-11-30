@@ -1038,7 +1038,7 @@ pub(super) fn show(
                         let row = ui.strong(format!("{} · S3 {n}", occ.name));
                         note(places, "selected", row.rect);
                         ui.label(format!("Definition {}", d.label));
-                        ui.label(format!("Quality {:.6}", d.preview.qualities[n - 1]));
+                        ui.label(format!("Quality {:.4}", d.preview.qualities[n - 1]));
                         if let Some(p) = d.preview.patches.iter().find(|p| p.elements.contains(&(n - 1))) {
                             ui.label(format!("{} {}", if p.bend { "Bend" } else { "Wall" }, p.feature));
                         }
@@ -1187,6 +1187,14 @@ pub(super) fn ui_state(session: &Session) -> Json {
             ),
         ),
         ("viewport_ready", pic.is_some().into()),
+        // the drawn picture shows the whole assembly (Fit Assembly), not the opening frame
+        (
+            "whole",
+            (i.whole
+                && i.center.is_none()
+                && pic.is_some_and(|p| p.camera.center == i.index.bounds.center()))
+            .into(),
+        ),
         ("definitions", s.map_or(Json::Null, |s| num(s.definitions.len()))),
         ("occurrences", s.map_or(Json::Null, |s| num(s.occurrences.len()))),
         (
