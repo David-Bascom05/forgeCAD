@@ -515,9 +515,9 @@ pub(super) fn show(
                         ui.separator();
                         let label = ui.strong(format!("Tet10 {}", c + 1));
                         note(places, "selected", label.rect);
-                        ui.label(format!("Corner mean ratio {:.6}", q.mean_ratio));
+                        ui.label(format!("Corner mean ratio {:.4}", q.mean_ratio));
                         ui.label(format!(
-                            "Minimum sampled scaled Jacobian {:.6}",
+                            "Minimum sampled scaled Jacobian {:.4}",
                             q.min_scaled_jacobian
                         ));
                         let ids = p.domain.mesh.cells[c].map(|n| (n + 1).to_string());

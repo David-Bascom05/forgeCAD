@@ -1121,8 +1121,8 @@ pub(super) fn show(
                                             ui.label("Spacing along this whole CAD edge (mm)");
                                             let r = ui.add(
                                                 egui::TextEdit::singleline(&mut state.edge_size)
-                                                    .desired_width(70.)
-                                                    .hint_text(format!("now {:.3}", {
+                                                    .desired_width(110.)
+                                                    .hint_text(format!("now {:.3} mm", {
                                                         let t = p.mesh.triangles[id - 1];
                                                         p.mesh.points[t[*edge - 1] as usize]
                                                             .distance(p.mesh.points[t[*edge % 3] as usize])
@@ -1154,6 +1154,9 @@ pub(super) fn show(
                                                         session.revision,
                                                     )
                                                 });
+                                            }
+                                            if size.is_none() {
+                                                caption(ui, "Type a spacing in mm to set this CAD edge");
                                             }
                                             None
                                         }

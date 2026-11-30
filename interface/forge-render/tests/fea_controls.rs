@@ -211,10 +211,16 @@ fn sizes_here_and_on_a_cad_edge_are_written_and_mesh_as_saved() {
             }
         }
         assert!(offered, "no CAD rim edge on the worst element");
+        // the hint gives the edge's spacing now; Set edge size waits for a value, and says so
+        click(&mut h, "fea:set-edge-size");
+        for _ in 0..4 {
+            h.step();
+        }
+        assert!(h.gui.shell.place("fea:control-2").is_none(), "an empty edge size was written");
+        shot(&mut h, "edge-size-offered", size);
         click(&mut h, "fea:edge-size");
         h.text("0.5");
         h.step();
-        shot(&mut h, "edge-size-offered", size);
         click(&mut h, "fea:set-edge-size");
         assert!(
             h.until(|g| g.shell.place("fea:control-2").is_some()),

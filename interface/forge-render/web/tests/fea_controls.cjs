@@ -140,9 +140,9 @@ async function shot(p, name, [w, h]) {
         if (place(s, "set-edge-size")) { rim = e; break; }
       }
       assert.ok(rim, "no CAD rim edge on the worst element");
+      await shot(p, "edge-size-offered", size);
       await click(p, "edge-size");
       await p.keyboard.type("0.5");
-      await shot(p, "edge-size-offered", size);
       await click(p, "set-edge-size");
       await state(p, "edge size listed", (s) => s.fea.controls?.length === 2 && s.fea.controls.every((c) => c.applied));
       await save();
