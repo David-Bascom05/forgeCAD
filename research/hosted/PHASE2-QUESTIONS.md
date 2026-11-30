@@ -4,7 +4,9 @@ Written 2026-11-30 by the hosted lead, at the end of phase 1. Nothing here is bu
 lists the options, a recommendation, what it costs and what could go wrong.
 
 Sources: DESIGN.md §17 (phase 2, decided by HOSTED-DESIGN with measurements), USERS-ORGS-AUTH.md
-(users, orgs and auth: a design only), MEASUREMENTS.md §p2 and phase 1's own numbers
+(users, orgs and auth: a design only), the gaps worker's research/gaps/sharing-permissions.md
+(sharing and release permissions, on `claude/repo-review-mbdrlj-gaps-sketcher`; folded in here as
+Q2, Q10 and parts of Q1 and Q6, so this is the one phase-2 discussion), MEASUREMENTS.md §p2 and phase 1's own numbers
 (STATUS.md, the soaks). Where DESIGN.md already recommends something, I say so. **The owner has
 not ruled on any of it**, so every row is still open.
 
@@ -38,8 +40,10 @@ crypto (B) is the one choice here I would argue against outright.
 | A. **Our own accounts**: passkeys first, email + password (≥ 15 characters when it is the only factor, Argon2id), "Sign in with Google / Microsoft" (OIDC). Accounts are keyed by (issuer, subject), never by email (USERS-ORGS-AUTH §0 rows 1–3) | phase A of that plan, **L** (1–2 months): accounts, sessions, desktop sign-in through the system browser (code + PKCE, loopback redirect, keychain) | we hold password hashes, so we must handle breaches, resets and account recovery |
 | B. **Federated only** (Google, Microsoft, GitHub). No passwords | about half of A | excludes people without those accounts; outages and policy changes at the provider become ours |
 | C. **A hosted identity provider** (Auth0, Clerk, Cognito and the like) | about 2 weeks of integration; then a per-user monthly fee | prices at scale and lock-in. MCP needs our own OAuth resource server either way (USERS-ORGS-AUTH row 4) |
+| D. **Owner-minted device tokens** only (the gaps note's option c): an owner issues a token per person and device, revocable; no sign-in service | small: phase 1's `--user` tokens with a store, revocation and expiry | fits a self-hosted server for one team; no self-service sign-up, and tokens are only as safe as how they are handed over |
 
-**Recommendation: A**, built in this order: passkeys and OIDC first, passwords last. Enterprise SSO
+**Recommendation: A** for our service, built in this order: passkeys and OIDC first, passwords
+last. **D** stays available on a self-hosted server (it is where phase 1's dev tokens grow up). Enterprise SSO
 (SAML, SCIM) waits for a customer who asks (phase C there).
 
 **Decide:** whether passwords are offered at all, and the session length: 12 h absolute is
@@ -47,14 +51,37 @@ proposed for long CAD sessions, against OWASP's 4–8 h example.
 
 ## Q2. Sharing and permissions
 
+Both designs agree that **the unit of sharing is a project**: one git repository, which
+forge-history versions and forge-server serves. A single file is not offered, because a part's
+`part`, `use` and `import` references cross files. They differ on roles and on where membership
+lives.
+
 | option | cost | risk |
 |---|---|---|
-| A. **Per-project roles** (viewer, commenter, editor, admin). Documents inherit them and may grant more, never less. **View-only links**. Orgs and teams come later (USERS-ORGS-AUTH §2, phases A and B) | **M**; the role is checked inside the fenced append, +0.15 ms p50 per commit (measured) | the fewest knobs: a customer wanting per-document denials is told "restricted project" |
-| B. A as well as **edit links**, as Figma has | small | a leaked URL becomes a write credential |
-| C. Per-document ACLs with denials | **M+** | "who can see this?" gets hard to answer and to audit; no product checked has it |
+| A. **Per-project roles** viewer, commenter, editor, admin (USERS-ORGS-AUTH §2). Documents inherit them and may grant more, never less. **View-only links** | **M**; the role is checked inside the fenced append, +0.15 ms p50 per commit (measured) | the fewest knobs: a customer wanting per-document denials is told "restricted project" |
+| B. A with the gaps note's **Approver** role between editor and owner (may release under the project's policy, Q10) instead of commenter, or as well as it | small | one more role to explain; release rights could be a policy instead of a role |
+| C. A plus **per-folder permissions** (a supplier sees `purchased/` only: gaps note question 3) | **M+** | "who can see this?" gets hard to answer and to audit; no product checked has per-file denials (Figma and Google use separate restricted folders or projects instead) |
+| D. A plus **edit links**, as Figma has | small | a leaked URL becomes a write credential |
 
-**Recommendation: A.** **Decide:** whether orgs and teams are in the first release or wait for
-the first team customer, and whether a viewer may export (an org policy, defaulting to yes).
+Common to every option, from both designs:
+- **Membership lives on the server**, never in the shared git tree, so a clone doesn't carry
+  other people's identities: Postgres for our service (DESIGN §17.1), or
+  `PROJECT/.forgecad/server/members.toml` on a self-hosted server (the gaps note).
+- **Invites** are single-use, with a role and an expiry. Removing a member revokes their tokens
+  and closes their open sessions at once.
+- **The audit trail** records every accepted op, version, release and membership change with its
+  account id.
+- **Clones:** a member with edit or above may `git clone` over the server's smart-HTTP endpoint
+  with their token and push to their own branches (`refs/heads/<account>/…`). The main line moves
+  only through the branch-and-merge flow.
+
+**Recommendation: A, with the Approver right as a release policy (Q10) rather than a fifth role**;
+no per-folder permissions until a customer asks (use a separate restricted project); no edit
+links. **Decide:**
+- whether orgs and teams are in the first release or wait for the first team customer;
+- whether a viewer may export (an org policy, defaulting to yes);
+- whether membership is ever visible in the repository itself (a public `MEMBERS` list: gaps
+  question 6). Recommended: no, server-side only.
 
 ## Q3. TLS and the deployment target
 
@@ -111,7 +138,9 @@ shared at all. I recommend yes, with the result labelled with the platform that 
 | C. Both from the start | both costs | the design must make every operational choice twice |
 
 **Recommendation: A**, keeping the self-hosted path working the whole time: the same binary, a
-Postgres URL and an OIDC issuer as configuration. A packaged release follows once the service
+Postgres URL and an OIDC issuer (or owner-minted device tokens, Q1 D) as configuration. The gaps
+note asks the same question (its question 2: a multi-tenant service, or only self-hosted
+forge-server?); this is the one answer for both. A packaged release follows once the service
 is stable. **Decide:** whether self-hosting is a paid product, a free one, or "source available,
 unsupported".
 
@@ -169,15 +198,42 @@ editor**. Until then: per seat, compute under fair use, SSO and audit on the top
 every vendor checked puts them). **Decide:** whether there is a free tier, and the beta's size and
 length.
 
+## Q10. Release permissions (from the gaps note)
+
+Today `release(file, reason, approver, ..)` needs a reason and an error-free build, and writes
+STEP, PDF and BOM under `releases/<folder>/<rev>`. But `approver` is a free string, and nothing
+checks who may release.
+
+| option | cost | risk |
+|---|---|---|
+| A. **A server-side release policy per project**: who may approve (a role or named accounts), `two_person` (the approver isn't the last editor), `require` (build OK, DFM OK, drawings current). On a served project the server runs `release()`, takes the approver from the signed-in account, refuses with typed errors (`NotApprover`, `SameAsAuthor`, `RequirementFailed{which}`) and their fixes, and tags `forgecad/r/<path>/<rev>`. Released revisions are immutable: a push that moves a release tag is refused | **M**, after accounts (Q1) and roles (Q2) | a policy that is too strict blocks small teams; hence a default per project |
+| B. Approver as a role only, with no policy file | **S** | no two-person rule and no required checks |
+| C. Keep today's free-string approver on served projects too | 0 | a release proves nothing about who approved it |
+
+How a release is **proved**:
+
+| option | cost | risk |
+|---|---|---|
+| a. Tags signed with the **server's key** | small; one key to keep safe and rotate | it proves the server's policy check passed, not which person approved |
+| b. Signed with the **approver's own key** (commit signing) | every approver sets up and keeps a key | lost keys; harder for non-developers |
+| c. Both | both costs | the strongest record |
+
+**Recommendation: A with (a)**, where the tag message names the approving account and the policy
+that passed; (b) is opt-in for customers who need personal signatures. LOCAL projects keep
+today's behaviour, with the typed approver recorded as unverified, so nothing that works today
+stops working. **Decide:** two-person release on by default or opt-in per project (gaps question
+4; recommended: opt-in, on by default for orgs), and the signing choice (gaps question 5).
+
 ## Summary: the decisions, in the order phase 2 needs them
 
 1. Q0: the dependency list for the server (Postgres driver, Argon2, signatures).
 2. Q4: managed Postgres with a synchronous standby, or self-run.
 3. Q3: the cloud, the region, and whether EU residency is needed at launch.
 4. Q1: passkeys and OIDC first; passwords at all; the session length.
-5. Q2: project roles and view-only links; orgs and teams now or later.
+5. Q2: project roles and view-only links; orgs and teams now or later; membership server-side.
 6. Q6: our service first, self-hostable throughout; how self-hosting is licensed.
 7. Q7: offline editing from a cold open (B) in phase 2 or later.
 8. Q8: presence A.
 9. Q5: compute workers after the above; whether CAM results are shared.
-10. Q9: pricing after a beta measures the op and job rates.
+10. Q10: the release policy and how releases are signed (after Q1 and Q2).
+11. Q9: pricing after a beta measures the op and job rates.
