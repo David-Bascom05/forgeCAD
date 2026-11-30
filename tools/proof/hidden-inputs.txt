@@ -410,6 +410,9 @@ no-output (looked up by key only: get, entry, insert, contains)  @ forge-dwg/src
 no-output (looked up by key only: get, entry, insert, contains; a fixed, unseeded hash)  @ forge-dwg/src/scene/build.rs|hash-order|type Map<K, V> = HashMap<K, V, BuildHasherDefault<IdHash>>;
 speed (lazy field or constant table)  @ forge-dwg/src/scene/build.rs|lazy|by_owner: std::cell::OnceCell::new(),
 speed (lazy field or constant table)  @ forge-dwg/src/scene/build.rs|lazy|by_owner: std::cell::OnceCell<Map<u32, Vec<u32>>>,
+speed (lazy field or constant table)  @ forge-fea/src/lib.rs|lazy|force_weights: OnceLock::new(),
+speed (lazy field or constant table)  @ forge-fea/src/lib.rs|lazy|force_weights: OnceLock<Arc<Weights>>,
+speed (lazy field or constant table)  @ forge-fea/src/lib.rs|lazy|use std::sync::{Arc, OnceLock};
 speed (lazy field or constant table)  @ forge-geom/src/blend.rs|lazy|samples: OnceLock::new(),  x 5
 speed (lazy field or constant table)  @ forge-geom/src/blend.rs|lazy|samples: OnceLock<Vec<(f64, Point3)>>,
 speed (lazy field or constant table)  @ forge-geom/src/blend.rs|lazy|smooth: OnceLock::new(),  x 14
