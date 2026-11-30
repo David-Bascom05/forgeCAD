@@ -1218,7 +1218,8 @@ impl Renderer {
             ("decal_vs", "decal_fs"),
             &decal_buffers,
             back_culled,
-            &depth_state(false, wgpu::CompareFunction::Equal),
+            // the very depth the faces drew, offset as theirs is
+            &faces_back(false, wgpu::CompareFunction::Equal),
             msaa,
             &opaque,
         );
