@@ -359,7 +359,7 @@ fn two_app_sessions_edit_one_served_part() {
     assert!(
         a.sync_paused
             .as_deref()
-            .is_some_and(|n| n.contains("edited outside")),
+            .is_some_and(|n| n.contains("changed on disk since it last synced")),
         "{:?}",
         a.sync_paused
     );

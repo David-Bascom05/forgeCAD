@@ -169,13 +169,16 @@ impl Sim {
     }
 }
 
+/// Apply-all groups made across every run (the random test asserts some were).
+static GROUPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 fn run(seed: u64, n: usize, steps: usize) -> (usize, usize, usize) {
     let mut rng = Rng(seed);
     let mut sim = Sim::new(n);
     for k in 0..n {
         sim.flush(k);
     }
-    let (mut edits, mut drops) = (0, 0);
+    let (mut edits, mut drops, mut groups) = (0, 0, 0);
     for step in 0..steps {
         let k = rng.below(n);
         match rng.below(10) {
@@ -184,7 +187,21 @@ fn run(seed: u64, n: usize, steps: usize) -> (usize, usize, usize) {
                 let view = sim.clients[k].text().to_string();
                 let ops = candidates(&view, &mut rng, &tag);
                 let op = ops[rng.below(ops.len())].clone();
-                if sim.clients[k].edit(op).is_ok() {
+                if rng.below(4) == 0 {
+                    // an apply-all: 2 or 3 ops, each made on the text the ones before it gave
+                    let mut group = vec![op];
+                    for _ in 0..1 + rng.below(2) {
+                        let Ok(text) = forge_lang::edit::apply_all_checked(&view, &group) else {
+                            break;
+                        };
+                        let more = candidates(&text, &mut rng, &format!("{tag}g{}", group.len()));
+                        group.push(more[rng.below(more.len())].clone());
+                    }
+                    if sim.clients[k].edit_group(group).is_ok() {
+                        edits += 1;
+                        groups += 1;
+                    }
+                } else if sim.clients[k].edit(op).is_ok() {
                     edits += 1;
                 }
                 sim.flush(k);
@@ -226,6 +243,7 @@ fn run(seed: u64, n: usize, steps: usize) -> (usize, usize, usize) {
     }
     // the log replays to the head
     assert_eq!(&*sim.room.seq.text_at(sim.room.seq.seq()).unwrap(), head.as_str());
+    GROUPS.fetch_add(groups, std::sync::atomic::Ordering::Relaxed);
     (edits, sim.refused, drops)
 }
 
@@ -253,7 +271,11 @@ fn clients_converge_under_random_interleavings() {
     // the test means something only if both paths ran
     assert!(edits > 200, "edits {edits}");
     assert!(refused > 5, "refused {refused}");
-    eprintln!("edits {edits}, refused on the server {refused}, dropped connections {drops}");
+    let groups = GROUPS.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(groups > 20, "groups {groups}");
+    eprintln!(
+        "edits {edits} ({groups} groups), refused on the server {refused}, dropped connections {drops}"
+    );
 }
 
 #[test]
@@ -528,7 +550,10 @@ fn retries_are_answered_by_marks_and_refused_ids() {
     // A process restart before compaction replays only commits 1 and 3.
     let mut seq = Sequencer::open(&mut st, "part.fg", DOC, None).unwrap();
     let retry = seq.submit(&mut st, "ada", "ada/c", 1, 2, &bad);
-    assert!(matches!(retry, Err(forge_sync::Refusal::Lang { .. })), "{retry:?}");
+    assert!(
+        matches!(retry, Err(forge_sync::Refusal::Lang { .. })),
+        "{retry:?}"
+    );
     // in the log: the same entry again
     let again = seq.submit(&mut st, "ada", "ada/c", 0, 1, &set_w(41.0)).unwrap();
     assert!(again.duplicate && again.entry.seq == 1);
@@ -643,11 +668,21 @@ fn a_saved_client_restores_its_pending_ops_and_ids() {
         back.outbox
     );
     back.outbox.clear();
-    assert!(matches!(back.edit(set_w(43.0)), Err(forge_lang::error::Error::StaleEdit)));
+    assert!(matches!(
+        back.edit(set_w(43.0)),
+        Err(forge_lang::error::Error::StaleEdit)
+    ));
     for id in [1, 2] {
-        back.receive(Down::Refused { id, refusal: forge_sync::Refusal::AlreadyCommitted { seq: 5 } });
+        back.receive(Down::Refused {
+            id,
+            refusal: forge_sync::Refusal::AlreadyCommitted { seq: 5 },
+        });
     }
-    assert_eq!(back.edit(set_w(43.0)).unwrap(), 3, "op ids continue after the pending operations settle");
+    assert_eq!(
+        back.edit(set_w(43.0)).unwrap(),
+        3,
+        "op ids continue after the pending operations settle"
+    );
     assert!(Client::restore("part.fg", "t", "not json").is_none());
 }
 
@@ -730,9 +765,11 @@ fn hosted_dialog_is_one_durable_edit() {
     let inverse = commit.entry.inv.unwrap();
     let mut seq = Sequencer::open(&mut store, "part.fg", DOC, None).unwrap();
     assert_eq!((seq.seq(), seq.head()), (1, after.as_str()));
+    // Bob's same dialog, made on the text before Ada's: its SetParam follows her Rename, and
+    // its own Rename of `w` is the later of two (refused), so the whole group is refused
     assert!(matches!(
         seq.submit_edit(&mut store, "Bob", "b", 0, 1, &edit),
-        Err(Refusal::Invalid { .. })
+        Err(Refusal::RenameConflict { .. })
     ));
     assert_eq!((seq.seq(), seq.head()), (1, after.as_str()));
     seq.submit_edit(&mut store, "Ada", "a", 1, 3, &inverse).unwrap();
@@ -751,18 +788,37 @@ fn an_old_undo_follows_a_collaborators_rename_after_pending_edits_land() {
     sim.drain(&mut rng);
     let base = sim.clients[0].seq();
     let before = sim.clients[0].text().to_owned();
-    sim.clients[1].edit(Op::Rename { from: "w".into(), to: "width".into() }).unwrap();
-    sim.clients[1].edit(Op::AddFeature { before: None, text: "shared w = 5".into() }).unwrap();
+    sim.clients[1]
+        .edit(Op::Rename {
+            from: "w".into(),
+            to: "width".into(),
+        })
+        .unwrap();
+    sim.clients[1]
+        .edit(Op::AddFeature {
+            before: None,
+            text: "shared w = 5".into(),
+        })
+        .unwrap();
     sim.flush(1);
     sim.drain(&mut rng);
     let c = &mut sim.clients[0];
     let stale = forge_sync::Edit::Batch(vec![set_w(50.0), set_w(55.0)]);
     let after = stale.apply(&before, &Default::default()).unwrap();
-    assert!(matches!(c.local_on(base, &before, stale, after), Err(forge_lang::error::Error::StaleEdit)));
+    assert!(matches!(
+        c.local_on(base, &before, stale, after),
+        Err(forge_lang::error::Error::StaleEdit)
+    ));
     assert!(c.outbox.is_empty());
     for value in [13., 14.] {
-        let Op::SetParam { value, .. } = set_w(value) else { unreachable!() };
-        c.edit(Op::SetParam { param: forge_lang::error::ParamKey::parse("h").unwrap(), value }).unwrap();
+        let Op::SetParam { value, .. } = set_w(value) else {
+            unreachable!()
+        };
+        c.edit(Op::SetParam {
+            param: forge_lang::error::ParamKey::parse("h").unwrap(),
+            value,
+        })
+        .unwrap();
     }
     sim.flush(0);
     sim.drain(&mut rng);

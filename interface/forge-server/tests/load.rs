@@ -174,8 +174,15 @@ fn load_soak_holds_memory_and_latency() {
         for a in apps.iter_mut() {
             if now >= a.due && a.s.pending() < 4 {
                 v += 1.0;
-                if a.s.edit(set(a.param, v)).is_ok() {
-                    a.last = v;
+                // every 4th edit an apply-all group (M5): the second value is the one that stays
+                let r = if edits % 4 == 3 {
+                    a.s.edit_group(vec![set(a.param, v), set(a.param, v + 0.5)])
+                        .map(|_| v + 0.5)
+                } else {
+                    a.s.edit(set(a.param, v)).map(|_| v)
+                };
+                if let Ok(last) = r {
+                    a.last = last;
                     edits += 1;
                 }
                 a.due = now + gap;

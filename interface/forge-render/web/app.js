@@ -145,8 +145,11 @@ say(threaded ? "the threaded build: builds on a Web Worker" : "the single-thread
 fc.app_init();
 // a served project: the server's address and token, for this tab only (as ?token=)
 {
-  const url = q.get("sync") ?? sessionStorage.getItem("forgecad-sync");
-  const tok = q.get("sync_token") ?? sessionStorage.getItem("forgecad-sync-token") ?? "";
+  const kept = sessionStorage.getItem("forgecad-sync");
+  const url = q.get("sync") ?? kept;
+  // the tab's token belongs to the address it came with: a ?sync= naming another address never
+  // gets it sent there
+  const tok = q.get("sync_token") ?? (url === kept ? sessionStorage.getItem("forgecad-sync-token") : null) ?? "";
   if (url) {
     try {
       fc.app_sync_config(url, tok);
