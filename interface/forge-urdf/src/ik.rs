@@ -729,3 +729,291 @@ fn aligned(placed: &[Placed], ix: &[usize], joints: &[ChainJoint]) -> Vec<String
     }
     out
 }
+
+// ---- a robot's chain, and the query ---------------------------------------------------------------
+
+use crate::UrdfView;
+use forge_agent::json::Json;
+use std::collections::BTreeMap;
+
+/// What `query F ik` asks: the link whose tool point goes to `pos` (mm, the robot's frame), with
+/// `rpy` its orientation too (rad; R = Rz(yaw) Ry(pitch) Rx(roll)), the tool point `tool` (mm, the
+/// link's frame), starting from `from` (joint values, URDF units; others at the export pose).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ask {
+    pub link: String,
+    pub pos: [f64; 3],
+    pub rpy: Option<[f64; 3]>,
+    pub tool: [f64; 3],
+    pub from: BTreeMap<String, f64>,
+}
+
+/// `LINK to X Y Z [rpy R P Y] [tool X Y Z] [from JOINT V]..`: mm and degrees (a prismatic
+/// joint's `from` in mm).
+pub fn parse(words: &[String], view: Option<&UrdfView>) -> Result<Ask, String> {
+    let usage = "ik LINK to X Y Z [rpy R P Y] [tool X Y Z] [from JOINT V].. (mm, degrees)";
+    let mut it = words.iter().peekable();
+    let link = it.next().ok_or(usage)?.clone();
+    let three =
+        |it: &mut std::iter::Peekable<std::slice::Iter<String>>, what: &str| -> Result<[f64; 3], String> {
+            let mut v = [0.0; 3];
+            for x in &mut v {
+                *x = it
+                    .next()
+                    .and_then(|w| w.parse::<f64>().ok())
+                    .filter(|v| v.is_finite())
+                    .ok_or(format!("{what} takes three numbers ({usage})"))?;
+            }
+            Ok(v)
+        };
+    let (mut pos, mut rpy, mut tool, mut from) = (None, None, [0.0; 3], BTreeMap::new());
+    while let Some(w) = it.next() {
+        match w.as_str() {
+            "to" => pos = Some(three(&mut it, "to")?),
+            "rpy" => rpy = Some(three(&mut it, "rpy")?.map(f64::to_radians)),
+            "tool" => tool = three(&mut it, "tool")?,
+            "from" => {
+                let j = it.next().ok_or(format!("from takes JOINT V ({usage})"))?.clone();
+                let v: f64 = it
+                    .next()
+                    .and_then(|w| w.parse().ok())
+                    .filter(|v: &f64| v.is_finite())
+                    .ok_or(format!("from {j} takes a number"))?;
+                let prismatic = view
+                    .and_then(|vw| vw.joints.iter().find(|x| x.name == j))
+                    .is_some_and(|x| x.kind == "prismatic");
+                from.insert(j, if prismatic { v / 1000.0 } else { v.to_radians() });
+            }
+            other => return Err(format!("ik: {other:?} is not to, rpy, tool or from ({usage})")),
+        }
+    }
+    Ok(Ask {
+        link,
+        pos: pos.ok_or(format!("ik needs a target: {usage}"))?,
+        rpy,
+        tool,
+        from,
+    })
+}
+
+/// A frame from a position (mm) and roll, pitch, yaw (rad).
+pub fn pose_of(pos: [f64; 3], rpy: [f64; 3]) -> Frame {
+    let r = turn([0.0, 0.0, 1.0], rpy[2])
+        .compose(&turn([0.0, 1.0, 0.0], rpy[1]))
+        .compose(&turn([1.0, 0.0, 0.0], rpy[0]));
+    r.with_origin(Point3::new(pos[0], pos[1], pos[2]))
+}
+
+/// The chain from the robot's root to `link`: its joints, by their index in the view, in order.
+/// A joint off the chain stays where it is; one on it a planar or floating joint is refused.
+pub fn chain_of(
+    view: &UrdfView,
+    link: &str,
+    tool: [f64; 3],
+    at: &BTreeMap<String, f64>,
+) -> Result<(Chain, Vec<usize>), String> {
+    if !view.links.iter().any(|l| l.name == link) {
+        let names: Vec<&str> = view.links.iter().map(|l| l.name.as_str()).collect();
+        return Err(format!("no link {link:?} (the robot's: {})", names.join(", ")));
+    }
+    let mut path = vec![];
+    let mut cur = link.to_string();
+    while cur != view.root {
+        let Some(k) = view.joints.iter().position(|j| j.child == cur) else {
+            return Err(format!("link {cur} is not joined to the root"));
+        };
+        path.push(k);
+        cur = view.joints[k].parent.clone();
+    }
+    path.reverse();
+    let mut joints = vec![];
+    for &k in &path {
+        let j = &view.joints[k];
+        let kind = match j.kind {
+            "revolute" | "continuous" => JointKind::Revolute,
+            "prismatic" => JointKind::Prismatic,
+            "fixed" => JointKind::Fixed,
+            other => {
+                return Err(format!(
+                    "joint {} is {other}: IK takes revolute, prismatic and fixed joints",
+                    j.name
+                ));
+            }
+        };
+        let mimic = match &j.mimic {
+            Some((leader, m, off)) => match path.iter().position(|&p| view.joints[p].name == *leader) {
+                Some(i) => Some((i, *m, *off)),
+                // its leader off the chain: where it is now
+                None => {
+                    let lv = at
+                        .get(leader)
+                        .copied()
+                        .or_else(|| {
+                            view.joints
+                                .iter()
+                                .find(|x| x.name == *leader)
+                                .and_then(|x| x.position.first().copied())
+                        })
+                        .unwrap_or(0.0);
+                    joints.push(ChainJoint {
+                        name: j.name.clone(),
+                        kind: JointKind::Fixed,
+                        origin: j.origin.compose(&fixed_motion(j, m * lv + off)),
+                        axis: j.axis.unwrap_or([1.0, 0.0, 0.0]),
+                        limit: None,
+                        mimic: None,
+                    });
+                    continue;
+                }
+            },
+            None => None,
+        };
+        joints.push(ChainJoint {
+            name: j.name.clone(),
+            kind,
+            origin: j.origin,
+            axis: j.axis.unwrap_or([1.0, 0.0, 0.0]),
+            limit: if j.kind == "continuous" { None } else { j.limit },
+            mimic,
+        });
+    }
+    Ok((
+        Chain {
+            joints,
+            tool: Frame::WORLD.with_origin(Point3::new(tool[0], tool[1], tool[2])),
+        },
+        path,
+    ))
+}
+
+/// A joint's motion at a value, as a fixed frame.
+fn fixed_motion(j: &crate::ViewJoint, v: f64) -> Frame {
+    j.motion(&[v])
+}
+
+/// What `query F ik` answers: typed JSON (schema `forgecad.ik/1`) and its words.
+pub fn answer(view: &UrdfView, ask: &Ask) -> Result<(Json, String), String> {
+    // the start: the asked values, else the export pose
+    let mut at: BTreeMap<String, f64> = view
+        .joints
+        .iter()
+        .filter_map(|j| Some((j.name.clone(), *j.position.first()?)))
+        .collect();
+    at.extend(ask.from.clone());
+    let (chain, path) = chain_of(view, &ask.link, ask.tool, &at)?;
+    let start: Vec<f64> = path
+        .iter()
+        .map(|&k| at.get(&view.joints[k].name).copied().unwrap_or(0.0))
+        .collect();
+    let target = Target {
+        pos: Point3::new(ask.pos[0], ask.pos[1], ask.pos[2]),
+        rot: ask.rpy.map(|r| pose_of(ask.pos, r)),
+    };
+    let s = chain.solve(
+        &target,
+        &start,
+        Tolerance {
+            pos_mm: 1e-4,
+            rot_rad: 1e-6,
+        },
+    );
+    let shown = |k: usize, v: f64| -> f64 {
+        if chain.joints[k].kind == JointKind::Prismatic {
+            v * 1000.0
+        } else {
+            v.to_degrees()
+        }
+    };
+    let joints: Vec<Json> = chain
+        .joints
+        .iter()
+        .enumerate()
+        .filter(|(_, j)| j.kind != JointKind::Fixed || j.mimic.is_some())
+        .map(|(k, j)| {
+            Json::obj(vec![
+                ("name", j.name.as_str().into()),
+                ("value", s.q[k].into()),
+                ("shown", shown(k, s.q[k]).into()),
+                (
+                    "unit",
+                    if j.kind == JointKind::Prismatic {
+                        "mm"
+                    } else {
+                        "deg"
+                    }
+                    .into(),
+                ),
+                (
+                    "limit",
+                    j.limit.map_or(Json::Null, |(lo, hi)| {
+                        Json::Arr(vec![shown(k, lo).into(), shown(k, hi).into()])
+                    }),
+                ),
+                ("at_limit", s.at_limits.contains(&j.name).into()),
+                ("mimic", j.mimic.is_some().into()),
+            ])
+        })
+        .collect();
+    let reason = s.reason.as_ref().map_or(Json::Null, |r| {
+        Json::obj(vec![
+            ("kind", r.kind().into()),
+            ("message", r.words().as_str().into()),
+        ])
+    });
+    let json = Json::obj(vec![
+        ("ok", true.into()),
+        ("schema", "forgecad.ik/1".into()),
+        ("link", ask.link.as_str().into()),
+        (
+            "target_mm",
+            Json::Arr(ask.pos.iter().map(|v| Json::from(*v)).collect()),
+        ),
+        (
+            "target_rpy_deg",
+            ask.rpy.map_or(Json::Null, |r| {
+                Json::Arr(r.iter().map(|v| Json::from(v.to_degrees())).collect())
+            }),
+        ),
+        ("reachable", s.reachable.into()),
+        ("reason", reason),
+        ("joints", Json::Arr(joints)),
+        ("position_error_mm", s.pos_err.into()),
+        ("angle_error_deg", s.rot_err.to_degrees().into()),
+        ("sigma_min", s.sigma_min.into()),
+        ("sigma_max", s.sigma_max.into()),
+        ("manipulability", s.manipulability.into()),
+        ("redundancy", (s.redundancy as f64).into()),
+        (
+            "at_limits",
+            Json::Arr(s.at_limits.iter().map(|n| Json::from(n.as_str())).collect()),
+        ),
+    ]);
+    let mut text = if s.reachable {
+        format!("{} reaches the target ({} mm off)\n", ask.link, short(s.pos_err))
+    } else {
+        format!(
+            "{} cannot reach the target: {} ({}); the nearest is {} mm off\n",
+            ask.link,
+            s.reason.as_ref().map_or("", Reason::kind),
+            s.reason.as_ref().map_or(String::new(), Reason::words),
+            short(s.pos_err)
+        )
+    };
+    for (k, j) in chain.joints.iter().enumerate() {
+        if j.kind == JointKind::Fixed && j.mimic.is_none() {
+            continue;
+        }
+        let unit = if j.kind == JointKind::Prismatic {
+            "mm"
+        } else {
+            "deg"
+        };
+        let lim = if s.at_limits.contains(&j.name) {
+            " (at its limit)"
+        } else {
+            ""
+        };
+        text.push_str(&format!("  {} {} {unit}{lim}\n", j.name, short(shown(k, s.q[k]))));
+    }
+    Ok((json, text))
+}

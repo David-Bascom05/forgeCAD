@@ -1557,6 +1557,15 @@ bendsim [tooling T] [vendor V] [sequence S] [sheet NAME] [uts MPA]
                                tool and place; infeasible: each bend's blocking checks; fixes
 dfm                            each sheet against its vendor or shop: every violation with its
                                rule, measured value, limit and location (Vendor profiles)
+ik LINK to X Y Z [rpy R P Y] [tool X Y Z] [from J V]..
+                               a robot's (a part, assembly or URDF setup, as its URDF) joint
+                               values that put LINK's tool point at the target, mm and degrees,
+                               within the joints' limits: reachable, each joint's value, the
+                               errors, the Jacobian's singular values and manipulability, the
+                               joints at a limit; or why not (OutOfReach, JointLimits, Singular
+                               with the aligned joints, NoConvergence) with the nearest found;
+                               schema forgecad.ik/1; NoChain (no such link, a planar joint on
+                               the way)
 ```
 
 `bendsim`: T is a standard tooling set (`std-eu`, `std-us`) or a `.json` tooling file; V a vendor

@@ -700,6 +700,9 @@ impl Session {
                 return Ok(self.schematic_reply(&path, &src, &words));
             }
         }
+        if what == "ik" {
+            return self.query_ik(a);
+        }
         match what {
             "stat" => return self.built(&a.file).map(|(run, src)| Self::report(&run, &src)),
             // every feature's status as the part builds (its stages kept: right after a build this
@@ -1217,6 +1220,52 @@ impl Session {
                     png: Some(s.zip),
                 },
             },
+        })
+    }
+
+    /// `query F ik LINK to X Y Z [rpy R P Y] [tool X Y Z] [from J V]..`: the joint values that put
+    /// the link's tool point there within the joints' limits, or why none do (schema
+    /// `forgecad.ik/1`, forge_urdf::ik). The robot is the file's URDF (a part, an assembly or a
+    /// URDF setup), as `build` makes it: effort and velocity are not needed to solve.
+    fn query_ik(&mut self, a: &Args) -> Result<Reply, String> {
+        let (path, src) = self.read(&a.file)?;
+        let name = forge_urdf::setup::name_of(&a.file, &src);
+        let o = forge_urdf::Options {
+            placeholder: true,
+            ..Default::default()
+        };
+        let refused = |kind: &str, message: String| Reply {
+            ok: false,
+            text: format!("error {kind}: {message}"),
+            json: Json::obj(vec![
+                ("ok", false.into()),
+                ("error", Json::obj(vec![("kind", kind.into()), ("message", message.as_str().into())])),
+            ]),
+            png: None,
+        };
+        let ex = match self.urdf_of(&path, &src, &name, &o)? {
+            Ok(e) => e,
+            Err(e) => {
+                return Ok(Reply {
+                    ok: false,
+                    text: format!("error {e}"),
+                    json: Json::obj(vec![("ok", false.into()), ("error", e.json())]),
+                    png: None,
+                });
+            }
+        };
+        let ask = match forge_urdf::ik::parse(&a.words[1..], Some(&ex.view)) {
+            Ok(x) => x,
+            Err(e) => return Ok(refused("Query", e)),
+        };
+        Ok(match forge_urdf::ik::answer(&ex.view, &ask) {
+            Ok((json, text)) => Reply {
+                ok: true,
+                text,
+                json,
+                png: None,
+            },
+            Err(e) => refused("NoChain", e),
         })
     }
 

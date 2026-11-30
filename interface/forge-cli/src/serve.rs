@@ -126,7 +126,7 @@ const TOOLS: &[Tool] = &[
     ),
     (
         "query",
-        "selector -> @handles; or stat, file, check, params, features; holes, section z=V, gap A B, ..",
+        "selector -> @handles; or stat, file, check, params, features; holes, section z=V, gap A B, ik LINK to X Y Z, ..",
         2,
         &[
             ("file", "path to a .fg part"),

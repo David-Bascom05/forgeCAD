@@ -2,6 +2,7 @@
 //! - the folder written (the model and its meshes), and the ZIP with `-o X.zip`
 //! - URDF's refusals, the same and typed, with nothing written
 //! - both files passing tools/simcheck/check.py (their published schemas), where Python is here
+//!
 //! Native only: they start `forgecad` as a process.
 #![cfg(not(target_os = "wasi"))]
 
@@ -123,4 +124,23 @@ fn urdfs_refusals_come_first_and_nothing_is_written() {
         ]);
         assert!(ok, "{text}");
     }
+}
+
+#[test]
+fn the_ik_query_answers_typed() {
+    let arm = repo("examples/urdf/desk_arm/desk_arm.urdf.fg");
+    let arm = arm.to_str().unwrap();
+    let (ok, text) = forgecad(&["query", arm, "ik", "tool0", "to", "200", "100", "250", "--json"]);
+    assert!(ok, "{text}");
+    assert!(
+        text.contains("\"schema\":\"forgecad.ik/1\"") && text.contains("\"reachable\":true"),
+        "{text}"
+    );
+    let (ok, text) = forgecad(&["query", arm, "ik", "tool0", "to", "3000", "0", "0", "--json"]);
+    assert!(ok, "an unreachable target is an answer: {text}");
+    assert!(text.contains("\"kind\":\"OutOfReach\""), "{text}");
+    let (ok, text) = forgecad(&["query", arm, "ik", "nope", "to", "0", "0", "0", "--json"]);
+    assert!(!ok && text.contains("\"kind\":\"NoChain\""), "{text}");
+    let (ok, text) = forgecad(&["query", arm, "ik", "tool0", "to", "1"]);
+    assert!(!ok && text.contains("error Query"), "{text}");
 }
