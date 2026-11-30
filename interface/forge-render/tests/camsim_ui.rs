@@ -59,7 +59,11 @@ fn open(file: &Path, size: (f32, f32), sim: bool) -> Option<Headless> {
         !sim || h.gui.shell.camsim.is_some(),
         "the run was never simulated ({:.0} s, a simulation {})",
         t.elapsed().as_secs_f64(),
-        if h.gui.shell.camsim_job.running.is_some() { "still running" } else { "not started" }
+        if h.gui.shell.camsim_job.running.is_some() {
+            "still running"
+        } else {
+            "not started"
+        }
     );
     for _ in 0..6 {
         h.step();
