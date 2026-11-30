@@ -780,11 +780,20 @@ fn handle(r: &mut std::io::BufReader<TcpStream>, q: &forge_ws::Request, api: &Ap
             let text = std::fs::read_to_string(&part_path).map_err(|_| err(404, "no such part"))?;
             let (step, refs, hash) = built_part(&text, part_path.parent().map(|d| d.to_path_buf()))
                 .map_err(|why| err(422, &format!("the part does not build: {why}")))?;
+            // where the restriction that keeps it from this account sits (a folder of the path
+            // the account already has from the assembly), for the app to say
+            let can_open = sees(&part);
+            let at = if can_open {
+                None
+            } else {
+                sh.and_then(|s| s.model().fence(&part).map(str::to_string))
+            };
             Ok(ok(Json::obj(vec![
                 ("hash", format!("{hash:016x}").into()),
                 ("step", step.as_str().into()),
                 ("anchors", refs),
-                ("can_open", sees(&part).into()),
+                ("can_open", can_open.into()),
+                ("restricted_at", at.map_or(Json::Null, |a| a.as_str().into())),
             ])))
         }
         _ => Err(err(404, "no such API call")),

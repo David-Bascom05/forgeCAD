@@ -48,9 +48,9 @@ against a real forge-server (`FORGE_SHOTS=DIR cargo test --test collab_ui --test
   bo's bubble on the `boss` row (bo has it open).
 - `app-offline.png`: the connection cut: "Offline: 1 edit waiting to send", no bubbles.
 - `app-refused.png`: back online, the edit bo's change made impossible: Not shared (1), its
-  window with what (Set boss.d = 10) and why (no param boss.d), Dismiss / Dismiss all.
+  window with what (Set boss.d = 10) and why (boss has no parameter d.), Dismiss / Dismiss all / Close.
 - `app-release.png`: Release this part: what the server does, the reason, Release / Cancel.
 - `app-released.png`: after the release (the status line names the revision and who).
 - `app-restricted.png`: an assembly with a part shared as geometry only: built in full, its
-  row with a lock and "Finger · geometry only".
-- `app-signin.png`: Sign in to acme, after a wrong password (the server's words in red).
+  row with a lock and "Finger · geometry only"; on hover: "Restricted at acme/purchased/: you can see its shape, place it and mate to it, but not open or edit its text".
+- `app-signin.png`: Sign in to acme, after a wrong password (the server's words in red, as a sentence).

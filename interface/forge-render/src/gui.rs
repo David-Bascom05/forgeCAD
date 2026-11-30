@@ -2633,7 +2633,7 @@ impl Gui {
                                 None => "An empty edit".into(),
                             },
                         },
-                        why: r.refusal.text(),
+                        why: crate::shell::collab::refusal_words(&r.refusal.text()),
                     })
                     .collect();
                 if c.said_feature.as_ref() != Some(&p.selected) {
@@ -2760,9 +2760,13 @@ impl Gui {
                             file: o.file.clone(),
                             drawn: o.placement.is_some(),
                             tooling: o.tooling.is_some(),
-                            restricted: s.restricted.iter().any(|l| {
-                                o.file == *l || o.file == format!("?{l}") || o.file.ends_with(&format!("/{l}"))
-                            }),
+                            restricted: s
+                                .restricted
+                                .iter()
+                                .find(|l| {
+                                    o.file == **l || o.file == format!("?{l}") || o.file.ends_with(&format!("/{l}"))
+                                })
+                                .map(|l| crate::shell::fgasm::restricted_hint(s.restricted_at.get(l).map(String::as_str))),
                         })
                         .collect(),
                     dir,
@@ -3158,8 +3162,9 @@ impl Gui {
             Ok(reach) => {
                 self.shell.status = match reach {
                     Some(r) => format!(
-                        "{label}: {} values in {}{}",
+                        "{label}: {} value{} in {}{}",
                         r.values,
+                        if r.values == 1 { "" } else { "s" },
                         r.features.join(", "),
                         if r.structural {
                             " (structural: re-runs)"

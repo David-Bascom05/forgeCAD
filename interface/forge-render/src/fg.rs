@@ -1985,6 +1985,8 @@ pub struct Session {
     /// A served assembly's parts this user may not open (as the assembly writes them): the
     /// server sent each as built geometry; shown in full, never opened or edited.
     pub restricted: Vec<String>,
+    /// Where each restricted part's restriction sits (a folder), when the server said.
+    pub restricted_at: std::collections::HashMap<String, String>,
     /// Part files asked of the server already, and the answers still to come.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     parts_asked: std::collections::HashSet<String>,
@@ -2107,6 +2109,7 @@ impl Session {
             sync_note: None,
             people: vec![],
             restricted: vec![],
+            restricted_at: Default::default(),
             parts_asked: Default::default(),
             part_rx: vec![],
             part_waker,
@@ -2239,8 +2242,11 @@ impl Session {
         }
         for (lit, r) in got {
             match r {
-                Ok(can_open) => {
+                Ok((can_open, at)) => {
                     if !can_open && !self.restricted.contains(&lit) {
+                        if let Some(at) = at {
+                            self.restricted_at.insert(lit.clone(), at);
+                        }
                         self.restricted.push(lit);
                     }
                 }

@@ -171,9 +171,9 @@ pub fn part_literals(text: &str) -> Vec<String> {
     out
 }
 
-/// What a part fetch came to: the literal, and whether the user may open the part itself, or why
-/// it could not be had.
-pub type Fetched = (String, Result<bool, String>);
+/// What a part fetch came to: the literal, and whether the user may open the part itself (and if
+/// not, the restricted folder that keeps it, when the server said), or why it could not be had.
+pub type Fetched = (String, Result<(bool, Option<String>), String>);
 
 /// A served assembly's parts that are not in this clone (its user may not read them): each is
 /// asked of the server as built geometry, and provided to forge-lang at the path its build looks
@@ -216,7 +216,7 @@ pub fn fetch_missing(
         std::thread::spawn(move || {
             let got = forge_remote::fetch_part(&remote, &doc, &part_doc).map(|f| {
                 forge_lang::asm::provide_part(at, Some(f.part));
-                f.can_open
+                (f.can_open, f.restricted_at)
             });
             let _ = tx.send((lit, got));
             waker();

@@ -330,6 +330,8 @@ pub struct FetchedPart {
     pub part: forge_lang::asm::ProvidedPart,
     /// The account may open the part itself (it was sent for a reason other than a restriction).
     pub can_open: bool,
+    /// The restricted folder that keeps it from the account, if the server said.
+    pub restricted_at: Option<String>,
 }
 
 /// The largest answer [`http_get`] takes (a part's STEP).
@@ -427,6 +429,7 @@ pub fn fetch_part(remote: &Remote, doc: &str, part: &str) -> Result<FetchedPart,
     Ok(FetchedPart {
         part: part_built,
         can_open: matches!(j.get("can_open"), Some(forge_sync::wire::Json::Bool(true))),
+        restricted_at: j.get("restricted_at").and_then(|v| v.str()).map(str::to_string),
     })
 }
 

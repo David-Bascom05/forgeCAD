@@ -61,6 +61,35 @@ pub enum State {
     Offline,
 }
 
+/// Text as a sentence: its first letter a capital, a full stop at its end.
+pub fn sentence(s: &str) -> String {
+    let s = s.trim();
+    let mut c = s.chars();
+    let mut out: String = match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => return String::new(),
+    };
+    if !out.ends_with(['.', '!', '?', ':']) {
+        out.push('.');
+    }
+    out
+}
+
+/// A refused edit's reason in the app's words where it knows the server's ("no param boss.d":
+/// "boss has no parameter d"), else the server's as a sentence.
+pub fn refusal_words(why: &str) -> String {
+    if let Some(p) = why.trim().strip_prefix("no param ") {
+        let p = p.trim();
+        return match p.rsplit_once('.') {
+            Some((feature, name)) if !feature.is_empty() && !name.is_empty() => {
+                format!("{feature} has no parameter {name}.")
+            }
+            _ => format!("There is no parameter {p}."),
+        };
+    }
+    sentence(why)
+}
+
 /// What the people bubbles and the strip say of one person.
 pub fn person_words(name: &str, feature: &str) -> String {
     if feature.is_empty() {
@@ -305,6 +334,7 @@ impl Shell {
                         if b.clicked() {
                             dismiss = Some(None);
                         }
+                        ui.add_space(8.0);
                     }
                     let b = ui.button("Close");
                     self.places.push(("collab:refused:close".into(), b.rect));
@@ -449,5 +479,18 @@ mod tests {
         assert_eq!(initial(""), "");
         assert_eq!(person_words("bo", "boss"), "bo has boss open");
         assert_eq!(person_words("bo", ""), "bo is in this part");
+    }
+
+    #[test]
+    fn reasons_read_as_sentences() {
+        assert_eq!(refusal_words("no param boss.d"), "boss has no parameter d.");
+        assert_eq!(refusal_words("no param w"), "There is no parameter w.");
+        assert_eq!(refusal_words("you can view this part, not edit it"), "You can view this part, not edit it.");
+        assert_eq!(
+            sentence("the name or password is wrong, or the sign-in has ended"),
+            "The name or password is wrong, or the sign-in has ended."
+        );
+        assert_eq!(sentence("Done."), "Done.");
+        assert_eq!(sentence(""), "");
     }
 }

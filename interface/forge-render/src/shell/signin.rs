@@ -111,7 +111,7 @@ impl Shell {
             .resizable(false)
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, -40.0))
-            .default_width(400.0)
+            .auto_sized()
             .show_sizing(ctx, |ui| {
                 ui.set_max_width(400.0);
                 ui.label(
@@ -164,7 +164,7 @@ impl Shell {
                 self.places.push(("signin:own-ca".into(), own.rect));
                 if let Some(e) = &f.error {
                     ui.add_space(4.0);
-                    ui.label(egui::RichText::new(e).font(theme::small()).color(t.error));
+                    ui.label(egui::RichText::new(super::collab::sentence(e)).font(theme::small()).color(t.error));
                 }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {

@@ -37,7 +37,7 @@ fn ready(g: &Gui) -> bool {
             .fg
             .as_ref()
             .and_then(|p| p.asm.as_ref())
-            .is_some_and(|a| a.occ.iter().any(|o| o.restricted))
+            .is_some_and(|a| a.occ.iter().any(|o| o.restricted.is_some()))
 }
 
 #[test]
@@ -126,7 +126,11 @@ fn a_restricted_part_shows_in_full_and_never_opens() {
         .expect("the finger's row");
     assert_eq!(finger.icon, "lock");
     assert!(finger.detail.contains("geometry only"), "{}", finger.detail);
-    assert!(a.occ.iter().filter(|o| o.restricted).count() == 1);
+    assert!(a.occ.iter().filter(|o| o.restricted.is_some()).count() == 1);
+    assert_eq!(
+        finger.hint,
+        "Restricted at acme/purchased/: you can see its shape, place it and mate to it, but not open or edit its text"
+    );
     shot(&h, "app-restricted");
 
     // opening it is refused, with why; nothing opens
