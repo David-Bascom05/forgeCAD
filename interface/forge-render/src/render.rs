@@ -2118,6 +2118,11 @@ impl Renderer {
         self.decals.set(&self.device, &self.queue, part, decals);
     }
 
+    /// The key of the decals set last (`decal::Decals::key`, mixed with the part): 0 for none.
+    pub fn decals_key(&self) -> u64 {
+        self.decals.key
+    }
+
     /// The (placement, decal) pairs a frame draws, written for it: none without decals.
     fn decal_instances(&self, scene: &Scene) -> Vec<[u32; 2]> {
         let mut out = vec![];

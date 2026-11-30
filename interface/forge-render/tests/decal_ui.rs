@@ -86,7 +86,12 @@ fn create_decal_places_the_logo_on_the_face_picked() {
         let Some((mut h, file)) = open(PLATE, tag, size) else {
             return;
         };
-        assert!(h.click("tool:decal"), "no Decal button");
+        // the ribbon's Create group, folded into its menu where the window is narrow
+        if !h.click("tool:Decal") {
+            assert!(h.click("ribbon:group:Create"), "no Create group");
+            h.step();
+            assert!(h.click("tool:Decal"), "no Decal button");
+        }
         assert!(
             h.until(|g| g.shell.fg.as_ref().is_some_and(|p| p.tool.is_some())),
             "no form: {}",
@@ -106,7 +111,8 @@ fn create_decal_places_the_logo_on_the_face_picked() {
             t.words.iter_mut().find(|w| w.0 == "image").unwrap().1 = "logo.png".into();
             t.params.iter_mut().find(|p| p.name == "width").unwrap().text = "16".into();
         }
-        assert!(h.until(ready));
+        // the preview's decal is the logo, drawn
+        assert!(h.until(|g| ready(g) && g.fg_decals.outs.first().is_some_and(|d| d.file == "logo.png")));
         for _ in 0..4 {
             h.step();
         }
@@ -117,7 +123,7 @@ fn create_decal_places_the_logo_on_the_face_picked() {
         let text = src(&h);
         assert!(
             text.contains(
-                "decal1 = decal(\"logo.png\", on: base.end, width: width, rotate: rotate, opacity: opacity)"
+                "decal1 = decal(\"logo.png\", on: base.end, width: width, rotate: turn, opacity: opacity)"
             ),
             "{text}"
         );

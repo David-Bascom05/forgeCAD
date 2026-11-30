@@ -41,7 +41,7 @@ pub fn param_label(kind: &str, name: &str) -> &'static str {
         "size" => "Height",
         "wrap" => "Wrap Radius",
         "width" if kind == "decal" => "Width",
-        "rotate" => "Rotate",
+        "turn" if kind == "decal" => "Rotate",
         "opacity" => "Opacity",
         "pitch" => "Pitch",
         "turns" => "Revolutions",

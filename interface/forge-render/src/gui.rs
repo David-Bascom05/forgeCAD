@@ -257,7 +257,7 @@ pub struct Gui {
     fg_folded: Option<crate::mesh::PartMesh>,
     fg_flat: Option<crate::mesh::PartMesh>,
     /// The Forge part's decals, set on whichever view draws it (`decal.rs`).
-    pub(crate) fg_decals: crate::decal::Decals,
+    pub fg_decals: crate::decal::Decals,
     /// The Forge sketch block being edited in the Sketch tab, and the way back into the file.
     fg_sketch: Option<crate::shell::fgsketch::Opened>,
     pub fg_sheets: Vec<crate::fg::SheetInfo>,
@@ -2542,6 +2542,7 @@ impl Gui {
         let mut asm_moved = false;
         let Some(s) = &mut self.fg else { return };
         let mut changed = false;
+        let mut decals_new = false;
         let flat_shown = self.shell.fg.as_ref().is_some_and(|p| p.flat);
         let mut inspect = None;
         let mut posed = None;
@@ -2841,7 +2842,8 @@ impl Gui {
                 }
             }
             if let Some(d) = b.decals {
-                // set on the view at its next frame
+                // set on the view, which draws again: the mesh may be the one shown
+                decals_new |= d.key != self.fg_decals.key;
                 self.fg_decals = d;
             }
             if let Some(m) = b.mesh {
@@ -2861,6 +2863,8 @@ impl Gui {
         }
         if changed {
             self.fg_show();
+        } else if decals_new {
+            self.fg_decals_apply();
         }
         self.fg_text();
         // the view takes its size from the layout

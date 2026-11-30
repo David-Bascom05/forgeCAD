@@ -84,6 +84,9 @@ fn a_decal_binds_to_its_face_and_takes_the_image_aspect() {
     // the face it names is the top: its centre maps to the image's
     let uv = d.uv(Point3::new(30.0, 15.0, 6.0));
     assert!((uv[0] - 0.5).abs() < 1e-12 && (uv[1] - 0.5).abs() < 1e-12);
+    // seen from above, the image reads upright: its right along +x, its top towards +y
+    assert!(d.uv(Point3::new(31.0, 15.0, 6.0))[0] > 0.5);
+    assert!(d.uv(Point3::new(30.0, 16.0, 6.0))[1] < 0.5);
 }
 
 #[test]

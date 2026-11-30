@@ -193,7 +193,7 @@ pub fn ops(src: &str, params: &[ParamRow], was: &DecalOut, now: &DecalOut) -> Ve
     if !near(was.rotate, now.rotate) {
         let deg = now.rotate.to_degrees().rem_euclid(360.0);
         let deg = if deg > 180.0 { deg - 360.0 } else { deg };
-        one("rotate", "rotate", deg.to_radians(), Dim::Angle, &mut out);
+        one("rotate", "turn", deg.to_radians(), Dim::Angle, &mut out);
     }
     let moved = !near(was.frame.origin.distance(now.frame.origin), 0.0)
         || !near(was.at[0], now.at[0])

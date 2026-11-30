@@ -53,6 +53,19 @@ fn renderer(parts: &[PartMesh], scene: &Scene, size: (u32, u32)) -> Option<Rende
     ))
 }
 
+/// `FORGE_UI_SHOTS=DIR`: the picture as a PNG there.
+fn keep(rgb: &[u8], size: (u32, u32), name: &str) {
+    let Ok(dir) = std::env::var("FORGE_UI_SHOTS") else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = std::fs::File::create(std::path::Path::new(&dir).join(format!("{name}.png"))).unwrap();
+    let mut e = png::Encoder::new(std::io::BufWriter::new(f), size.0, size.1);
+    e.set_color(png::ColorType::Rgb);
+    e.set_depth(png::BitDepth::Eight);
+    e.write_header().unwrap().write_image_data(rgb).unwrap();
+}
+
 fn shot(r: &mut Renderer, scene: &mut Scene, cam: &Camera, size: (u32, u32)) -> Vec<u8> {
     let target = Offscreen::new(&r.device, size);
     r.frame(&target.view, scene, cam, Overlay::default());
@@ -74,7 +87,7 @@ fn the_plates_logo_is_drawn_on_its_face_and_only_there() {
     let (mesh, decals) = built("plate_logo.fg");
     let parts = [mesh];
     let mut scene = Scene::new(&part_info(&parts), vec![Placement::at(0, [0.0; 3])]);
-    let size = (320, 240);
+    let size = (640, 480);
     let Some(mut r) = renderer(&parts, &scene, size) else {
         return;
     };
@@ -84,6 +97,7 @@ fn the_plates_logo_is_drawn_on_its_face_and_only_there() {
     let plain = shot(&mut r, &mut scene, &cam, size);
     r.set_decals(0, &decals);
     let with = shot(&mut r, &mut scene, &cam, size);
+    keep(&with, size, "native-decal-plate-gpu");
     assert_eq!(orange(&plain), 0);
     assert!(orange(&with) > 200, "{} orange pixels", orange(&with));
     // set to none again: the very pixels of before
@@ -119,6 +133,9 @@ fn the_cans_label_wraps_round_it() {
             .zip(with.as_chunks::<3>().0)
             .filter(|(a, b)| a != b)
             .count();
+        if differ > best {
+            keep(&with, size, "native-decal-can-gpu");
+        }
         best = best.max(differ);
     }
     let differ = best;

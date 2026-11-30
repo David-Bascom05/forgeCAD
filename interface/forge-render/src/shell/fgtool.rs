@@ -832,7 +832,7 @@ pub(super) fn form_of(kind: &str, c: &dyn Fn(&str) -> &'static str) -> Option<Fo
             vec![slot("Faces", K::Faces), maybe("Position", K::Point)],
             vec![
                 param("width", "20", Dim::Length),
-                param("rotate", "0", Dim::Angle),
+                param("turn", "0", Dim::Angle),
                 param("opacity", "1", Dim::Ratio),
             ],
             vec![("image", String::new())],
@@ -1679,7 +1679,7 @@ impl FgTool {
                 };
                 let mirror = if self.flag("mirror") { ", mirror: true" } else { "" };
                 format!(
-                    "{n} = decal({image:?}, on: {}{at}{map}, width: width, rotate: rotate, opacity: opacity{mirror})",
+                    "{n} = decal({image:?}, on: {}{at}{map}, width: width, rotate: turn, opacity: opacity{mirror})",
                     self.all("Faces", " + ")?,
                 )
             }

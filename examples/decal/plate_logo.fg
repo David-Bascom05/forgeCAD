@@ -1,4 +1,4 @@
-# A plate with holes and our logo on its top face: a decal is appearance only (its geometry,
+# A plate with holes and our logo on its boss's top: a decal is appearance only (its geometry,
 # mass and STEP are the plate's alone). research/render/decal.md
 shared L = 60
 shared W = 30
@@ -8,8 +8,7 @@ param top.hx = 10
 param bolt.d = 5
 param bolts.step = 40
 param round.r = 2
-param logo.x = 44
-param logo.w = 16
+param logo.w = 11
 param logo.turn = 0deg
 param logo.alpha = ratio(1)
 
@@ -25,4 +24,4 @@ boss = extrude(top.c, t)
 bolt = hole(at: top.h, d: d, depth: thru)
 bolts = pattern(of: bolt, layout: lin(along: plan.outline[0].dir, n: count(2), step: step))
 round = fillet(edges(of: boss, crease: "convex"), r)
-logo = decal("logo.png", on: base.end, at: (x, W / 2), width: w, rotate: turn, opacity: alpha)
+logo = decal("logo.png", on: boss.end, width: w, rotate: turn, opacity: alpha)
