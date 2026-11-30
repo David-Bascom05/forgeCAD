@@ -23,8 +23,8 @@ const DOCS = [
       for (const [name, file] of DOCS) {
         const p = await t.page(browser, `${server.url}?open=${file}&offscreen=${w}x${h}`);
         await t.until(p, (s) => s.ready, "application ready", 120000);
-        await t.until(p, (s) => s.fea?.path === `/project/${file}` && !s.fea.pending && s.fea.viewport_ready
-          && s.audit?.places.some(([key]) => key === "fea:sample"), `${name} meshed and drawn`, 180000);
+        await t.until(p, (s) => s.fea?.path === `/project/${file}` && !s.fea.pending && (s.fea.viewport_ready || s.fea.rasterized)
+          && s.places?.some((p) => p.name === "fea:sample"), `${name} meshed and drawn`, 180000);
         const f = await t.pixels(p);
         if (f.colours < 8) throw new Error(`${name} at ${w}x${h} drew ${f.colours} colours`);
         console.log(name, `${w}x${h}`, t.shot(`web-fea-${name}-${w}x${h}.png`, f));

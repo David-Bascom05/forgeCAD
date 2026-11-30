@@ -40,10 +40,9 @@ Phase 1 is the prototype (`prototype/fea-prism`) merged with main and held to ev
   refinement.
 - **Identity:** native and wasm32-wasip1 give byte-identical verification outputs, as do one
   and N threads.
-- **CLI decks:** the `forgecad fea` CLI's exported decks against CalculiX, and its native = WASI
-  meshes, decks and fields: `research/fea/solid_ccx.py` passes on the merged branch. The general
-  solid and shell patch scripts run in the fea-verify `cli` job; their results are recorded in
-  [verification.md](verification.md).
+- **CLI decks:** `solid_ccx.py`, `general_solid_parity.py` and `shell_patch.py` pass on the
+  merged branch with CalculiX 2.21. forgecad's native and WASI meshes, decks and fields are
+  byte-identical.
 
 ## Open
 
