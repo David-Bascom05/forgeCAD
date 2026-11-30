@@ -163,7 +163,7 @@ pub struct Cite {
 }
 
 /// The template keys a dialect may set; with `cite_required`, each one it sets is cited.
-pub const KEYS: [&str; 53] = [
+pub const KEYS: [&str; 54] = [
     "program_open",
     "program_close",
     "comment",
@@ -178,6 +178,7 @@ pub const KEYS: [&str; 53] = [
     "wcs",
     "arc",
     "retract_home",
+    "program_stop",
     "coolant_flood",
     "coolant_mist",
     "coolant_through",
@@ -524,6 +525,9 @@ pub enum Rec {
     },
     Dwell(f64),
     Home,
+    /// A program stop (the dialect's `program_stop`, M00): the control stops, spindle and
+    /// coolant off, until the operator presses cycle start (between setups: to refixture).
+    Stop,
     /// A probe (skip) move toward `to` at feed `f`: the control stops where the probe triggers
     /// and alarms if it reaches `to` untriggered (LinuxCNC G38.2, Grbl G38.2). The dialect's
     /// `probe_move` writes it, all three axis words; afterwards the position is unknown to the
@@ -602,6 +606,7 @@ pub enum QRec {
     },
     Dwell(Q),
     Home,
+    Stop,
     Probe([Q; 3], Q),
     ProbeOn(bool),
     ProbeProtected([Q; 3], Q),
@@ -635,6 +640,10 @@ pub enum Motion {
     SpindleStop,
     Coolant(Coolant),
     Home,
+    /// The work offset the next motions are in (0 = the dialect's first, G54).
+    Wcs(u32),
+    /// A program stop: the control waits for the operator (M00).
+    Stop,
     /// A probe (skip) move toward the point at the feed: it stops where the probe triggers.
     Probe([Q; 3], Q),
     /// The probe switched on or off (a macro whose small Z move is not published).
@@ -947,6 +956,9 @@ pub fn quantize(p: &Program, d: &Dialect) -> Result<QProgram, PostError> {
         out.push(match r {
             Rec::Comment(s) => QRec::Comment(s.clone()),
             Rec::Comp(c) => QRec::Comp(*c),
+            // a dialect that writes no work-offset word (one datum) says nothing for its first: no
+            // record (another is refused when printed)
+            Rec::Wcs(0) if d.s("wcs").is_empty() => continue,
             Rec::Wcs(n) => QRec::Wcs(*n),
             Rec::ToolChange { t, h, name } => QRec::ToolChange {
                 t: *t,
@@ -1015,6 +1027,7 @@ pub fn quantize(p: &Program, d: &Dialect) -> Result<QProgram, PostError> {
             },
             Rec::Dwell(s) => QRec::Dwell(quant(*s * 1000.0, 0)?),
             Rec::Home => QRec::Home,
+            Rec::Stop => QRec::Stop,
         });
     }
     Ok(QProgram {
@@ -1118,7 +1131,9 @@ pub fn motions_with(p: &QProgram, params: (f64, f64)) -> Vec<Motion> {
     let mut out = Vec::new();
     for r in &p.recs {
         match r {
-            QRec::Comment(_) | QRec::Wcs(_) => {}
+            QRec::Comment(_) => {}
+            QRec::Wcs(n) => out.push(Motion::Wcs(*n)),
+            QRec::Stop => out.push(Motion::Stop),
             QRec::Comp(c) => out.push(Motion::Comp(*c)),
             QRec::ToolChange { t, .. } => out.push(Motion::Tool(*t)),
             QRec::Spindle { rpm, cw } => out.push(Motion::Spindle(*rpm, *cw)),
@@ -1618,6 +1633,16 @@ pub fn print(p: &QProgram, d: &Dialect) -> Result<String, PostError> {
                     &[("ms", ms.to_string()), ("s", digits(*ms, 3, Point::Never))],
                 ));
             }
+            QRec::Stop => {
+                let st = d.s("program_stop");
+                if st.is_empty() {
+                    return Err(PostError::Unsupported {
+                        what: format!("a program stop on {} (it states none)", d.name),
+                        fix: "post each setup as its own program".into(),
+                    });
+                }
+                w.emit(st);
+            }
             QRec::Home => {
                 if d.lines("retract_home").is_empty() {
                     return Err(PostError::Unsupported {
@@ -1820,6 +1845,40 @@ pub fn read(text_: &str, d: &Dialect) -> Result<Vec<Motion>, ReadError> {
     };
     let dwell_letter = word_of(d.s("dwell"));
     let cycle_dwell_letter = word_of(d.s("cycle_dwell"));
+    // the program stop's M number (M00 is 0), when the dialect states one
+    let stop_m: Option<u32> = d
+        .s("program_stop")
+        .trim()
+        .strip_prefix('M')
+        .and_then(|m| m.parse().ok());
+    // the work offsets as G words (G54 ..): their numbers, when the dialect writes them so
+    let wcs_g: Option<(u32, u32)> = (d.s("wcs") == "G{n}").then(|| {
+        (
+            d.n("wcs_first").unwrap_or(54.0) as u32,
+            d.n("wcs_count").unwrap_or(6.0) as u32,
+        )
+    });
+    // any other work-offset template (G15 H{n}, ..): its blocks, word for word, and their numbers
+    let wcs_blocks: Vec<(Vec<String>, u32)> = if wcs_g.is_none() && !d.s("wcs").is_empty() {
+        let first = d.n("wcs_first").unwrap_or(54.0) as u32;
+        (0..d.n("wcs_count").unwrap_or(6.0) as u32)
+            .map(|i| {
+                let b = fill(d.s("wcs"), &[("n", (first + i).to_string())]);
+                (b.split_whitespace().map(|w| w.to_ascii_uppercase()).collect(), i)
+            })
+            .collect()
+    } else {
+        vec![]
+    };
+    // a header line that is a work-offset block (a program_open's `G15 H1`) is the dialect's
+    // opening, not a record: skipped while nothing else has been read
+    let tok = |b: &str| -> Vec<String> { b.split_whitespace().map(|w| w.to_ascii_uppercase()).collect() };
+    let mut header_wcs = d
+        .lines("program_open")
+        .iter()
+        .chain(d.lines("safe_start").iter())
+        .filter(|l| wcs_blocks.iter().any(|(b, _)| *b == tok(l)))
+        .count();
     for (n, raw) in text_.lines().enumerate() {
         let ln = n + 1;
         let raw = match eol.and_then(|c| raw.find(c)) {
@@ -1855,6 +1914,21 @@ pub fn read(text_: &str, d: &Dialect) -> Result<Vec<Motion>, ReadError> {
             words.push((l, cs.as_str().to_string()));
         }
         let get = |c: char| words.iter().find(|(l, _)| *l == c).map(|(_, v)| v.clone());
+        if !wcs_blocks.is_empty() {
+            let block: Vec<String> = words
+                .iter()
+                .filter(|(l, _)| *l != 'N')
+                .map(|(l, v)| format!("{l}{}", v.to_ascii_uppercase()))
+                .collect();
+            if let Some((_, i)) = wcs_blocks.iter().find(|(b, _)| *b == block) {
+                if header_wcs > 0 && out.is_empty() {
+                    header_wcs -= 1;
+                } else {
+                    out.push(Motion::Wcs(*i));
+                }
+                continue;
+            }
+        }
         let mut gs: Vec<u32> = Vec::new();
         let mut ms: Vec<u32> = Vec::new();
         let mut probe = false;
@@ -1912,6 +1986,7 @@ pub fn read(text_: &str, d: &Dialect) -> Result<Vec<Motion>, ReadError> {
                 8 => out.push(Motion::Coolant(Coolant::Flood)),
                 88 => out.push(Motion::Coolant(Coolant::Through)),
                 9 | 89 => out.push(Motion::Coolant(Coolant::Off)),
+                m if stop_m == Some(*m) => out.push(Motion::Stop),
                 0 | 2 | 30 => {}
                 m => {
                     return Err(ReadError {
@@ -1931,7 +2006,7 @@ pub fn read(text_: &str, d: &Dialect) -> Result<Vec<Motion>, ReadError> {
             out.push(Motion::Tool(t));
         }
         // grbl's tool change is a pause with the tool in a comment: the comment named it
-        if ms.contains(&0) && !ms.contains(&6) {
+        if ms.contains(&0) && !ms.contains(&6) && stop_m != Some(0) {
             let t = raw_tool(text_, ln);
             out.push(Motion::Tool(t));
         }
@@ -2091,6 +2166,9 @@ pub fn read(text_: &str, d: &Dialect) -> Result<Vec<Motion>, ReadError> {
                     out.push(Motion::Comp(None));
                     comp_on = false;
                     skip_motion = true;
+                }
+                g if wcs_g.is_some_and(|(f, c)| (f..f + c).contains(g)) => {
+                    out.push(Motion::Wcs(g - wcs_g.unwrap().0));
                 }
                 90 | 94 | 17 | 20 | 21 | 40 | 49 | 98 | 64 | 54..=59 | 187 => {}
                 43 => skip_motion = true,
