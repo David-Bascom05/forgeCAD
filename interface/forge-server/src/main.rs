@@ -101,8 +101,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
 
 fn open_accounts(o: &Opts) -> Result<Option<Accounts>, String> {
     if let Some(url) = &o.db {
-        let pg = forge_server::pg::connect(url)?;
-        return Ok(Some(Accounts::new(Box::new(forge_server::pg::PgDb(pg)))));
+        return forge_server::pg::accounts(url).map(Some);
     }
     if o.accounts {
         let p = o.c.root.join(".forgecad/server/accounts.json");

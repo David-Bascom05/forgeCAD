@@ -38,6 +38,11 @@ pub mod store;
 
 pub mod accounts;
 pub mod http;
+#[cfg(not(target_os = "wasi"))]
+pub mod pg;
+/// WASI has no Postgres driver: `--db` says so (the wasm suite only builds and unit-tests here).
+#[cfg(target_os = "wasi")]
+#[path = "pg_wasi.rs"]
 pub mod pg;
 pub mod util;
 pub mod webauthn;
@@ -618,6 +623,9 @@ impl Shared {
     fn store(&self) -> Result<Box<dyn Store + Send>, String> {
         Ok(match self.c.store {
             StoreKind::Mem => Box::new(SharedMem(self.mem.clone())),
+            #[cfg(target_os = "wasi")]
+            StoreKind::Pg => return Err(pg::UNAVAILABLE.into()),
+            #[cfg(not(target_os = "wasi"))]
             StoreKind::Pg => Box::new(pg::PgStore(
                 self.c
                     .pg

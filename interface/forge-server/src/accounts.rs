@@ -974,7 +974,9 @@ impl Db for FileDb {
     }
 }
 
-#[cfg(test)]
+// files, clocks and the CSPRNG as a server has them: not all in WASI (the wasm suite runs the
+// workspace there)
+#[cfg(all(test, not(target_os = "wasi")))]
 mod tests {
     use super::*;
 
