@@ -351,10 +351,11 @@ fn no_environment_over_an_open_sketch_or_dialog() {
     let why = h.gui.env_named("render").expect_err("refused");
     h.step();
     assert_eq!(h.gui.shell.env, None, "refused");
-    assert!(why.contains("dialog"), "{why}");
-    assert!(
-        h.gui.shell.env_why_off("Render Studio").is_some(),
-        "its tile is off, saying why"
+    assert_eq!(why, "Render Studio: Finish or cancel the Fillet dialog first");
+    // every tile off, its hover saying why in words
+    assert_eq!(
+        h.gui.shell.env_why_off("Render Studio").as_deref(),
+        Some("Finish or cancel the Fillet dialog first")
     );
 }
 

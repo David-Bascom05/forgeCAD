@@ -279,10 +279,15 @@ impl Shell {
     /// tab with the sketch still on and no Sketch ribbon (research/ui-audit/state-hunt.md).
     pub fn env_blocked(&self) -> Option<String> {
         if self.sketch.is_some() {
-            return Some("finish the sketch first (Finish Sketch)".into());
+            return Some("Finish the sketch first (Finish Sketch)".into());
         }
         let tool = self.fg.as_ref().and_then(|f| f.tool.as_ref())?;
-        Some(format!("finish or cancel the {} dialog first", tool.kind))
+        // the dialog's name as its title says it ("Fillet"), the hover's sentence in words
+        let mut name = tool.kind.to_string();
+        if let Some(c) = name.get_mut(0..1) {
+            c.make_ascii_uppercase();
+        }
+        Some(format!("Finish or cancel the {name} dialog first"))
     }
 
     /// Out of the active environment, back to the design's first tab.
