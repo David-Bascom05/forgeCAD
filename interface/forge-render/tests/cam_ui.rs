@@ -1440,7 +1440,7 @@ fn a_contours_chain_is_picked_in_the_view() {
         .expect("the boss's base edge");
     let handle = forge_agent::select::handles(&body)[&name].clone();
     let edge = h.gui.fg_anchors.as_ref().unwrap().edge_names.iter().position(|n| *n == name).expect("in the view") as u32;
-    let mut pick = |h: &mut Headless| {
+    let pick = |h: &mut Headless| {
         let v = h.gui.view.as_mut().unwrap();
         v.nav.selected = vec![(0, forge_render::render::Entity::Edge(edge))];
         v.nav.clicks += 1;

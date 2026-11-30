@@ -243,6 +243,9 @@ enum V {
     Op(usize),
 }
 
+/// G8's answer for an op: the words, and when not held, the refusal and its fix.
+type Holding = (String, Option<(String, String)>);
+
 #[derive(Clone, Debug)]
 struct HoldSpec {
     name: String,
@@ -1798,7 +1801,7 @@ impl Cam {
         vise: Option<&(String, Option<forge_workholding::Record>)>,
         ti: usize,
         rs: Option<&resolve::Resolved>,
-    ) -> Result<Option<(String, Option<(String, String)>)>, String> {
+    ) -> Result<Option<Holding>, String> {
         const MU: f64 = 0.1;
         const SF: f64 = 2.0;
         let Some((name, rec)) = vise else {
@@ -1814,7 +1817,7 @@ impl Cam {
         let Some(m) = rs.map(|r| r.feeds.torque).filter(|m| m.is_finite() && *m >= 0.0) else {
             return Ok(Some(("not checked: the cut's torque is not known".into(), None)));
         };
-        if !(d > 0.0) {
+        if d.is_nan() || d <= 0.0 {
             return Ok(Some((
                 "not checked: the tool's diameter is not known".into(),
                 None,
@@ -2190,7 +2193,7 @@ impl Cam {
                     && (r[2] == [0, 0, 1] || r[2] == [0, 0, -1])
                 {
                     *region = forge_cam::pose::map_region(&r, region);
-                    *z = r[2][2] as f64 * *z;
+                    *z *= r[2][2] as f64;
                     *part = sp;
                 } else if self.parts[sp].pose_of.is_some_and(|(o, _)| o == *part) {
                     return Err(format!(

@@ -4455,6 +4455,95 @@ fn unchecked_words(g: &str) -> String {
     }
 }
 
+/// The last Release Check: its verdict in a word and colour, each violation (red) and what was
+/// not checked (grey), and "out of date" once the document has run again since.
+fn release_panel(ui: &mut Ui, t: &Theme, w: &CamWs, width: f32, places: &mut Places) {
+    let Some((ran_on, rel)) = &w.release else { return };
+    let stale = w.run.as_ref().is_none_or(|r| &r.text != ran_on);
+    heading(ui, t, "Release check", width);
+    let (words, colour) = match rel.exit(false) {
+        0 => ("Released: certified in full, no violation".to_string(), t.success),
+        3 => ("In part: no violation, but not every check ran".to_string(), t.warn),
+        _ => (format!("Refused: {} violation(s)", rel.violations.len()), t.error),
+    };
+    let r = fact_r(ui, t, "Verdict", &words, width, colour);
+    places.push(("cam:release:verdict".into(), r.rect));
+    fact(ui, t, "Certification", &rel.certification, width, t.ink2);
+    for (su, prog, pairs, _) in &rel.machine {
+        fact(ui, t, &format!("Machine · {su}"), &format!("{prog}: {pairs} body pairs, no contact"), width, t.ink2);
+    }
+    for v in &rel.violations {
+        note(ui, &format!("{} · {}: {}", v.at, v.rule, v.what), width, t.error);
+    }
+    for n in &rel.not_checked {
+        note(ui, &format!("Not checked: {n}"), width, t.ink2);
+    }
+    if stale {
+        note(ui, "The document has changed since: check again.", width, t.warn);
+    }
+}
+
+/// The project's own posts beside the document: each `cam/posts/NAME.toml`'s NAME, sorted.
+pub fn project_posts(doc: &str) -> Vec<String> {
+    let dir = std::path::Path::new(doc).parent().map(|d| d.join("cam").join("posts"));
+    let mut out: Vec<String> = dir
+        .and_then(|d| forge_dirs::fs::read_dir(d).ok())
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| {
+                    let p = e.path();
+                    if p.extension().and_then(|x| x.to_str()) != Some("toml") {
+                        return None;
+                    }
+                    p.file_stem().and_then(|x| x.to_str()).map(str::to_string)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort();
+    out
+}
+
+/// A copy of the built-in post `from` as the project's own, `cam/posts/FROM-shop.toml` (or
+/// FROM-shop2, ..), its name its file's: the name written.
+pub fn new_project_post(doc: &str, from: &str) -> Result<String, String> {
+    let src = forge_post::Dialect::builtin_src(from).ok_or("not a built-in post")?;
+    let dir = std::path::Path::new(doc)
+        .parent()
+        .ok_or("the document has no folder")?
+        .join("cam")
+        .join("posts");
+    let have = project_posts(doc);
+    let name = (1..)
+        .map(|k| if k == 1 { format!("{from}-shop") } else { format!("{from}-shop{k}") })
+        .find(|n| !have.contains(n) && forge_post::Dialect::builtin_src(n).is_none())
+        .expect("a free name");
+    let text = src.replacen(&format!("name = \"{from}\""), &format!("name = \"{name}\""), 1);
+    forge_dirs::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    forge_dirs::fs::write(dir.join(format!("{name}.toml")), text).map_err(|e| e.to_string())?;
+    Ok(name)
+}
+
+/// `forgecad post check` on a project post: read as data (the sandbox), its name its file's,
+/// and the sample program posted and read back: its lines, or why it is refused.
+pub fn check_project_post(doc: &str, name: &str) -> Result<usize, String> {
+    let p = std::path::Path::new(doc)
+        .parent()
+        .ok_or("no folder")?
+        .join("cam")
+        .join("posts")
+        .join(format!("{name}.toml"));
+    let src = forge_dirs::fs::read_to_string(&p).map_err(|e| e.to_string())?;
+    let d = forge_post::Dialect::user(&src).map_err(|e| match e {
+        forge_post::PostError::Dialect(w) => w,
+        e => format!("{e:?}"),
+    })?;
+    if d.name != name {
+        return Err(format!("name = \"{}\": a post's name is its file's (`{name}`)", d.name));
+    }
+    forge_post::check_user(&d).map(|t| t.lines().count())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Cert, cert_of, choice_words, default_value, unchecked_chip, unchecked_words};
@@ -4544,93 +4633,4 @@ mod tests {
         assert_eq!(choice_words("passes", "two_way"), "Both directions");
         assert_eq!(choice_words("side", "outside"), "Outside");
     }
-}
-
-/// The last Release Check: its verdict in a word and colour, each violation (red) and what was
-/// not checked (grey), and "out of date" once the document has run again since.
-fn release_panel(ui: &mut Ui, t: &Theme, w: &CamWs, width: f32, places: &mut Places) {
-    let Some((ran_on, rel)) = &w.release else { return };
-    let stale = w.run.as_ref().is_none_or(|r| &r.text != ran_on);
-    heading(ui, t, "Release check", width);
-    let (words, colour) = match rel.exit(false) {
-        0 => ("Released: certified in full, no violation".to_string(), t.success),
-        3 => ("In part: no violation, but not every check ran".to_string(), t.warn),
-        _ => (format!("Refused: {} violation(s)", rel.violations.len()), t.error),
-    };
-    let r = fact_r(ui, t, "Verdict", &words, width, colour);
-    places.push(("cam:release:verdict".into(), r.rect));
-    fact(ui, t, "Certification", &rel.certification, width, t.ink2);
-    for (su, prog, pairs, _) in &rel.machine {
-        fact(ui, t, &format!("Machine · {su}"), &format!("{prog}: {pairs} body pairs, no contact"), width, t.ink2);
-    }
-    for v in &rel.violations {
-        note(ui, &format!("{} · {}: {}", v.at, v.rule, v.what), width, t.error);
-    }
-    for n in &rel.not_checked {
-        note(ui, &format!("Not checked: {n}"), width, t.ink2);
-    }
-    if stale {
-        note(ui, "The document has changed since: check again.", width, t.warn);
-    }
-}
-
-/// The project's own posts beside the document: each `cam/posts/NAME.toml`'s NAME, sorted.
-pub fn project_posts(doc: &str) -> Vec<String> {
-    let dir = std::path::Path::new(doc).parent().map(|d| d.join("cam").join("posts"));
-    let mut out: Vec<String> = dir
-        .and_then(|d| forge_dirs::fs::read_dir(d).ok())
-        .map(|rd| {
-            rd.flatten()
-                .filter_map(|e| {
-                    let p = e.path();
-                    if p.extension().and_then(|x| x.to_str()) != Some("toml") {
-                        return None;
-                    }
-                    p.file_stem().and_then(|x| x.to_str()).map(str::to_string)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    out.sort();
-    out
-}
-
-/// A copy of the built-in post `from` as the project's own, `cam/posts/FROM-shop.toml` (or
-/// FROM-shop2, ..), its name its file's: the name written.
-pub fn new_project_post(doc: &str, from: &str) -> Result<String, String> {
-    let src = forge_post::Dialect::builtin_src(from).ok_or("not a built-in post")?;
-    let dir = std::path::Path::new(doc)
-        .parent()
-        .ok_or("the document has no folder")?
-        .join("cam")
-        .join("posts");
-    let have = project_posts(doc);
-    let name = (1..)
-        .map(|k| if k == 1 { format!("{from}-shop") } else { format!("{from}-shop{k}") })
-        .find(|n| !have.contains(n) && forge_post::Dialect::builtin_src(n).is_none())
-        .expect("a free name");
-    let text = src.replacen(&format!("name = \"{from}\""), &format!("name = \"{name}\""), 1);
-    forge_dirs::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    forge_dirs::fs::write(dir.join(format!("{name}.toml")), text).map_err(|e| e.to_string())?;
-    Ok(name)
-}
-
-/// `forgecad post check` on a project post: read as data (the sandbox), its name its file's,
-/// and the sample program posted and read back: its lines, or why it is refused.
-pub fn check_project_post(doc: &str, name: &str) -> Result<usize, String> {
-    let p = std::path::Path::new(doc)
-        .parent()
-        .ok_or("no folder")?
-        .join("cam")
-        .join("posts")
-        .join(format!("{name}.toml"));
-    let src = forge_dirs::fs::read_to_string(&p).map_err(|e| e.to_string())?;
-    let d = forge_post::Dialect::user(&src).map_err(|e| match e {
-        forge_post::PostError::Dialect(w) => w,
-        e => format!("{e:?}"),
-    })?;
-    if d.name != name {
-        return Err(format!("name = \"{}\": a post's name is its file's (`{name}`)", d.name));
-    }
-    forge_post::check_user(&d).map(|t| t.lines().count())
 }

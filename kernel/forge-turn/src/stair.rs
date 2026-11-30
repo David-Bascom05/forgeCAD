@@ -12,6 +12,7 @@
 //! on z by more than the slices' rounding.
 use crate::profile::poly;
 use forge_cam_geom::region::Region;
+use forge_math::ipow::Powi as _;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stair {
@@ -51,7 +52,7 @@ impl Stair {
                 let (mut x0, mut x1) = (a.x.min(b.x), a.x.max(b.x));
                 if let Seg::Arc { c, .. } = *sg {
                     // the whole circle's box: a superset of the arc's
-                    let rr = ((a.x - c.x).powi(2) + (a.y - c.y).powi(2)).sqrt() * (1.0 + 1e-12) + 1e-12;
+                    let rr = ((a.x - c.x).ipow(2) + (a.y - c.y).ipow(2)).sqrt() * (1.0 + 1e-12) + 1e-12;
                     zs.extend([c.y + rr, c.y - rr]);
                     x0 = x0.min(c.x - rr);
                     x1 = x1.max(c.x + rr);
