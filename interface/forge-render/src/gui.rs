@@ -104,6 +104,8 @@ pub struct View {
     clicks: u32,
     /// What of the origin was drawn last: its picture changes with this.
     origin_was: Vec<(crate::origin::Item, bool)>,
+    /// The view before a sketch squared it on, to go back to when the sketch closes.
+    sketch_return: Option<Camera>,
 }
 
 /// A frame's times, in milliseconds.
@@ -620,6 +622,7 @@ impl Gui {
             clicked: Vec::new(),
             clicks: 0,
             origin_was: Vec::new(),
+            sketch_return: None,
         });
         self.shell.view_tex = Some(tex);
         self.shell.name = l.name;
@@ -1484,6 +1487,9 @@ impl Gui {
         times.events = now_ms() - t0;
         let mut animating = self.camsim_tick();
         if let Some(v) = &mut self.view {
+            if self.shell.sketch.is_none() {
+                sketch_closed(v, self.shell.view.parallel);
+            }
             let was = v.nav.camera;
             if v.nav.tick(now_ms()) {
                 v.dirty = true;
@@ -1929,11 +1935,27 @@ fn raw_view(t: &Offscreen) -> wgpu::TextureView {
     })
 }
 
-/// Square on to a plane, as if drawing on a sheet.
+/// Square on to a plane, as if drawing on a sheet, by a parallel lens: what lies on the plane, or
+/// parallel to it, shows its true shape at one scale across the whole frame (a hole is a circle,
+/// its bore unseen, wherever it sits). The view it came from is kept, to go back to when the
+/// sketch closes (`sketch_closed`).
 fn look_at(v: &mut View, plane: forge_math::Frame) {
     let z: forge_math::Vec3 = plane.z().into();
-    let to = crate::nav::sheet_view(v.nav.camera, [z.x as f32, z.y as f32, z.z as f32], &v.nav.orient);
+    let from = v.nav.heading_to();
+    v.sketch_return.get_or_insert(from);
+    let mut to = crate::nav::sheet_view(from, [z.x as f32, z.y as f32, z.z as f32], &v.nav.orient);
+    to.set_parallel(true, v.scene.bounds().1);
     v.nav.go_to(to);
+    v.dirty = true;
+}
+
+/// No sketch open any more: back to the view from before it, by the projection now chosen.
+fn sketch_closed(v: &mut View, parallel: bool) {
+    let Some(mut back) = v.sketch_return.take() else {
+        return;
+    };
+    back.set_parallel(parallel, v.scene.bounds().1);
+    v.nav.go_to(back);
     v.dirty = true;
 }
 
