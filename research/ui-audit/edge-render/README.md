@@ -1,0 +1,60 @@
+# Edges in the 3D view: smooth, continuous, one width at any scale
+
+The owner's report: a square plate with a boss, a centre hole and four small holes, isometric, the
+default dark theme. Circular edges were thick, dark, stair-stepped and broken into dashes, and the
+small holes were jagged blobs. The check part is `examples/render/plate_boss_holes.fg`.
+
+Every picture here is `before (main)` beside `after (this branch)`, from the same binaries' headless
+shots on lavapipe (software Vulkan): `forge-app PART --shot` at scale 1 and 2 (the app's own
+framing), and `forge-render PART --shot --dist D` for the zooms and styles.
+
+| Shot | Shows |
+|---|---|
+| `native-1x-iso-detail.png` | the app at 1x, the part's middle at 3x (nearest): the owner's view |
+| `native-2x-iso-detail.png` | the app at 2x (a HiDPI screen), the same region |
+| `native-zoom-near.png` | close: the boss's base rim (a concave edge) was dashed |
+| `native-zoom-far.png`, `native-zoom-far-hole.png` | far: the small holes were blobs; the hole's far rim must not show through its bore |
+| `native-shaded-hidden.png` | Shaded with Hidden Edges: hidden edges stay dashed and faint |
+| `native-crank.png` | a bench part (crank): fillets, bosses, tangent edges |
+| `native-app-1x-full.png`, `native-app-2x-full.png` | the whole window after, at 1x and 2x |
+
+## Causes and fixes (interface/forge-render)
+
+1. **Depth fighting** (the dashes). A line is a screen-space quad about 3 px wide at the depth of
+   its centre line, lifted by 3e-4 of its distance. On a face leaning away from the eye, or at a
+   concave edge where both faces lean toward it, the face under the quad's sides is nearer than that
+   lift and cuts the line. Fixed as mainstream CAD does, with polygon offset: the part's face
+   pipelines carry a slope-scaled depth bias of 4 px of their own depth slope (`FACE_BIAS_SLOPE`),
+   capped at half a percent of the distance at the target (`FACE_BIAS_MOST`), so a face seen edge
+   on (a far small hole's bore) cannot fall back behind the hole's far rim. The pick pass and the
+   Equal-compare mark and colour pipelines carry the same bias, so they still match the faces.
+2. **Beads at every point of a curve.** Each segment ran on past both its ends by its half width,
+   so at each joint two feathered ends overlapped and blended twice: a dark dot per vertex. On a
+   small hole's short segments these ran together into a blob. An end now runs on only where the
+   polyline does not continue from it (`joined` in render.wgsl looks at the neighbouring segment),
+   so corners between edges keep their square cap.
+3. **Coarse display tessellation for small circles.** A display level was used once its chord was
+   1 px on screen; the coarser levels allow 45 to 60 degrees per segment, so a 5 mm hole was an
+   octagon and a 12 mm hole an 11-gon about 0.7 px off. `LOD_PX` is now 0.5. This only chooses
+   among the levels already built for display: the kernel's geometry and the STL/3MF export
+   tessellation are not touched.
+4. **Line width ignored the display scale.** The half width was a fixed 0.7 device pixels, half as
+   thick to the eye at 2x. `Renderer::line_scale` (the window's pixels per point, set by the app
+   each frame) now scales lines and marks.
+
+Lines were already multisampled (4x) with a feathered alpha edge; the sRGB handling is right.
+
+## Cost
+
+`forge-render --stress 4 --bench --size 1280x800` (the 15 bench parts, 1200 frames of a fixed
+orbit) on lavapipe, a CPU rasteriser, so these are upper bounds for a real GPU:
+
+| Build | Frame mean | p99 | Triangles at the slowest frame |
+|---|---|---|---|
+| main | 52.1 ms | 107 ms | 290 k |
+| this branch with `--lod-px 1` (fixes 1, 2, 4 only) | 53.2 to 54.5 ms | 112 ms | 283 k |
+| this branch (`LOD_PX` 0.5) | 62.1 to 64.5 ms | 126 to 131 ms | 309 k |
+
+The shader changes cost about 3 % on the CPU rasteriser. The finer level choice draws about 9 %
+more triangles and segments on the stress assembly, and nothing more on flat parts. GPU memory is
+the same: every level was already uploaded, and the choice only picks which one is drawn.
