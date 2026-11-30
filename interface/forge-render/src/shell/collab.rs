@@ -170,7 +170,7 @@ impl Shell {
         let bub = 11.0;
         let people_w = c.people.len() as f32 * (2.0 * bub + 4.0);
         let h = theme::CONTROL_H + 2.0 * S1;
-        let mut w = S3 + 8.0 + S1 + state_g.size().x + S3;
+        let mut w = S3 + 10.0 + S1 + state_g.size().x + S3;
         if !c.people.is_empty() {
             w += people_w + S2;
         }
@@ -186,8 +186,9 @@ impl Shell {
         p.rect_filled(r, theme::R2, t.surface);
         p.rect_stroke(r, theme::R2, Stroke::new(1.0, t.line), StrokeKind::Inside);
         let mut x = r.left() + S3;
-        p.circle_filled(pos2(x + 4.0, r.center().y), 4.0, dot);
-        x += 8.0 + S1;
+        // 10 px: the theme's colours read as colours at that size on the strip
+        p.circle_filled(pos2(x + 5.0, r.center().y), 5.0, dot);
+        x += 10.0 + S1;
         let sr = Rect::from_min_size(pos2(x, r.top()), vec2(state_g.size().x, h));
         let sg = state_g.size();
         p.galley(pos2(x, r.center().y - sg.y * 0.5), state_g, t.ink);
