@@ -2146,10 +2146,10 @@ fn machine_lines(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::Theme)
     }
 }
 
-/// A machine note's short words, for the verdict and the Setups chip: "Checked against haas-vf-2's
-/// measured bodies · 4 known gaps".
+/// A machine note's short words, for the verdict and the Setups chip: "Checked against Haas
+/// VF-2's meshes (grown by their 6.3 mm sag)", "… containing envelopes (meshes not here)".
 pub fn machine_chip(n: &forge_cam_lang::sim::MachineNote) -> String {
-    let base = format!("Checked against {}'s {}", n.machine_label, n.against);
+    let base = format!("Checked against {}'s {}", n.machine_label, n.short());
     match n.gaps.len() {
         0 => base,
         1 => format!("{base} \u{b7} 1 known gap"),

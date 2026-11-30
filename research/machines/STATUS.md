@@ -140,3 +140,24 @@ The owner asked that the realistic models be the collision geometry. Where this 
   (one hull box would engulf the UMC-750's work zone), and takes the meshes as host-supplied
   data in the collision check (so native = wasm). Then it re-pins, re-checks every example and
   lists what flips, with why.
+
+
+## Follow-up: the meshes as the collision geometry
+
+On branch `claude/repo-review-mbdrlj-machines-meshes`, stacked on the PR above.
+
+### Re-shipped with today's STEP reader (all 13)
+
+`tools/machines/import_haas.py` re-run on Haas's archives (the haas-3d-models branch, read in
+scratch only, nothing of them committed). Every body's mesh compared before and after
+(triangles, bounding box):
+- **VF-2 head**: 25,022 to 39,890 triangles, its box 802 mm larger. The old reader left out
+  assembly uses it could not place: the Z casting above the spindle housing. That was the 854 mm
+  sag.
+- **VF-2 enclosure** (+6,336 triangles, 2 mm) and **UMC-750 enclosure** (+685, 369 mm): display
+  only, never checked.
+- Every other body of every machine: the same box to the 0.1 mm. 0 to 8 triangles differ in 12
+  of them (the reader's rounding through the 3 mm decimation).
+- The UMC-750's archive name in import_haas.py was mistyped (`rpm_` for `rpl_`), so a re-run
+  could not find it. Fixed. A ship now also writes each body's ledger, so a re-run reproduces
+  the committed index.

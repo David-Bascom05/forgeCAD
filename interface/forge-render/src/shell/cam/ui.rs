@@ -334,6 +334,9 @@ impl Shell {
                         Cert::Certified if machine_gaps(run) > 0 => {
                             (format!("certified \u{b7} {} known machine gaps", machine_gaps(run)), t.ink2)
                         }
+                        // checked without a machine's meshes, on the envelopes holding them:
+                        // certified, saying so (what and how to get the meshes on hover)
+                        Cert::Certified if on_envelopes(run) => ("certified \u{b7} on envelopes".into(), t.ink2),
                         Cert::Certified => ("certified".into(), t.success),
                         // not a failure: a rule this run does not decide (G4's leftover not
                         // computed; G5's travel by span only until a setup is placed)
@@ -354,7 +357,7 @@ impl Shell {
                 }
                 if let Some(run) = &w.run
                     && let Some(cam) = &run.cam
-                    && machine_gaps(run) > 0
+                    && (machine_gaps(run) > 0 || on_envelopes(run))
                 {
                     let words: Vec<String> = cam.machines.iter().map(|m| format!("{}: {}", m.setup, m.words())).collect();
                     ui.interact(r, ui.scope_id().with("cam-cert-gaps"), Sense::hover())
@@ -4216,6 +4219,12 @@ fn docked_foot(
 /// machine note's gaps, summed): what "certified" does not cover.
 pub fn machine_gaps(run: &super::run::Run) -> usize {
     run.cam.as_ref().map_or(0, |c| c.machines.iter().map(|m| m.gaps.len()).sum())
+}
+
+/// Whether a setup of the run was checked on a machine's containing envelopes (its meshes not
+/// here): "certified · on envelopes".
+pub fn on_envelopes(run: &super::run::Run) -> bool {
+    run.cam.as_ref().is_some_and(|c| c.machines.iter().any(|m| m.on_envelopes()))
 }
 
 /// A run's certification as the Setups header and the Checks panel read it: refused only when

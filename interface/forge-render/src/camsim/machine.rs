@@ -609,6 +609,9 @@ pub enum Source {
     /// A workholding's `Fixture::boxes()`: for a model body, the box about its faces (it can
     /// reach past the body), which the machine run checks today.
     Boxes,
+    /// A body's containing envelope: boxes holding the maker's mesh grown by its sag (checked
+    /// where the mesh is not here: forge_machine_lang::collision_trees).
+    Envelope,
     None,
 }
 
@@ -625,9 +628,10 @@ pub struct BodySources {
 /// Every body of `def`: its drawn source and its checked source. The drawn side takes the
 /// models a machine is drawn with: the user's own and forgecad's shipped ones (`user`), or the
 /// shipped ones alone (the same on every computer: the test's count). The checked side is what
-/// `Cam::machine_run`'s check takes: a body's real part where forge_machine_lang::real_trees
-/// compiled it (collide::check_with), else its record's primitives, or nothing for a body the
-/// check leaves out (`check = false`).
+/// `Cam::machine_run`'s check takes (forge_machine_lang::collision_trees): the maker's mesh
+/// where the host has it, else its containing envelope, a body's real part where forgecad ships
+/// no model of it, else its record's primitives, or nothing for a body the check leaves out
+/// (`check = false`).
 pub fn sources(def: &forge_machine::MachineDef, user: bool) -> Vec<BodySources> {
     let dir = if user {
         models_dir(&def.name)
@@ -649,12 +653,21 @@ pub fn sources(def: &forge_machine::MachineDef, user: bool) -> Vec<BodySources> 
         .into_iter()
         .map(|b| b.name)
         .collect();
-    let (trees, _) = forge_machine_lang::real_trees(def, None);
+    let (_, geometry) = forge_machine_lang::collision_trees(def, &forge_machine_lang::host_meshes(&def.name));
+    let index = forge_machine_builder::models::shipped_index(&def.name).unwrap_or_default();
     def.bodies
         .iter()
         .map(|b| {
             let drawn = match models.iter().find(|(body, _)| body == &b.name) {
                 Some((_, f)) => Source::Model(f.clone()),
+                None if b.check
+                    && forge_machine_builder::models::shipped_index(&def.name).is_some_and(|ms| {
+                        ms.iter()
+                            .any(|m| m.body.as_deref() == Some(b.name.as_str()) && !m.envelope.is_empty())
+                    }) =>
+                {
+                    Source::Envelope
+                }
                 None => match &b.part {
                     Some(p)
                         if forge_machine_builder::make::builtin_part(p)
@@ -666,14 +679,17 @@ pub fn sources(def: &forge_machine::MachineDef, user: bool) -> Vec<BodySources> 
                     _ => Source::Prims,
                 },
             };
-            let checked = if !b.check {
-                Source::None
-            } else if trees.contains_key(&b.name) {
-                Source::Part(b.part.clone().unwrap_or_default())
-            } else if checked.contains(&b.name) {
-                Source::Prims
-            } else {
-                Source::None
+            use forge_machine_lang::Geometry;
+            let checked = match geometry.get(&b.name) {
+                _ if !b.check => Source::None,
+                Some(Geometry::Mesh { .. }) => index
+                    .iter()
+                    .find(|m| m.body.as_deref() == Some(b.name.as_str()))
+                    .map_or(Source::Envelope, |m| Source::Model(m.file.clone())),
+                Some(Geometry::Envelope) => Source::Envelope,
+                Some(Geometry::Part) => Source::Part(b.part.clone().unwrap_or_default()),
+                _ if checked.contains(&b.name) => Source::Prims,
+                _ => Source::None,
             };
             BodySources {
                 body: b.name.clone(),

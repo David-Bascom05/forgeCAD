@@ -149,6 +149,8 @@ pub struct MachineRun {
     /// What holds the work: its record's name (its pieces' names begin with it) and its kind in
     /// words ("vise"; "workholding" where the library does not say).
     pub holder: Option<(String, String)>,
+    /// What each checked machine body was checked on (forge_machine_lang::collision_trees).
+    pub geometry: std::collections::BTreeMap<String, forge_machine_lang::Geometry>,
 }
 
 impl MachineRun {
@@ -403,9 +405,11 @@ impl Cam {
         stock.clearance = Some(0.0);
         let mut checked = work.clone();
         checked.push(stock);
-        // the machine's bodies by their real geometry (forge_machine::mesh, compiled once per
-        // part), the envelopes where a part has none
-        let (trees, _) = forge_machine_lang::real_trees(&def, None);
+        // the machine's bodies by their collision geometry: the maker's meshes grown by their
+        // sag where the host has them, else their containing envelopes; a body forgecad ships
+        // no model of by its part (forge_machine_lang::collision_trees)
+        let (trees, geometry) =
+            forge_machine_lang::collision_trees(&def, &forge_machine_lang::host_meshes(&def.name));
         let contacts = if machine_only {
             // certification's machine check: the pairs with a machine body (the tool against
             // the stock and the workholding is the exact checker's, G2 and G3)
@@ -458,6 +462,7 @@ impl Cam {
             seat,
             holding,
             holder,
+            geometry,
             def,
         })
     }
@@ -550,9 +555,13 @@ fn holding_bodies(f: &forge_cam::fixture::Fixture) -> Vec<HoldingBody> {
 pub struct MachineNote {
     pub setup: String,
     pub machine: String,
-    /// "measured bodies" (a record whose bodies are measured on a maker's model) or "its
-    /// record's bodies".
+    /// In words: "meshes, grown by their measured sag (up to 6.3 mm)" (every checked body by
+    /// the maker's mesh), "containing envelopes (...)" (the meshes not here), "measured bodies"
+    /// (a record measured on a maker's model, with no mesh of it), "record's bodies".
     pub against: String,
+    /// What each checked machine body was checked on: "mesh" (the maker's, grown by its sag),
+    /// "envelope" (holding that), "part" (its `.fg` part), "prims" (its record's envelope).
+    pub geometry: Vec<(String, String)>,
     /// (body, mm): where the maker's model reaches outside the checked body, and how far.
     pub gaps: Vec<(String, f64)>,
     /// The work offset that seats its workholding on the table, where `at:` does not
@@ -607,6 +616,30 @@ pub fn with_at(src: &str, setup: &str, at: [f64; 3]) -> Option<String> {
 }
 
 impl MachineNote {
+    /// Whether a body was checked on its containing envelope (its maker's mesh not here): a
+    /// plan the mesh would clear may be refused.
+    pub fn on_envelopes(&self) -> bool {
+        self.geometry.iter().any(|(_, g)| g == "envelope")
+    }
+
+    /// What it was checked against, short (a chip): "meshes (grown by their 6.3 mm sag)",
+    /// "containing envelopes (meshes not here)", else `against`.
+    pub fn short(&self) -> String {
+        if self.on_envelopes() {
+            "containing envelopes (meshes not here)".into()
+        } else if self.geometry.iter().any(|(_, g)| g == "mesh") {
+            let sag = self
+                .against
+                .split("up to ")
+                .nth(1)
+                .and_then(|x| x.split(' ').next())
+                .unwrap_or("");
+            format!("meshes (grown by their {sag} mm sag)")
+        } else {
+            self.against.clone()
+        }
+    }
+
     /// What a person calls body `b` of the machine.
     pub fn called<'a>(&'a self, b: &'a str) -> &'a str {
         self.labels
@@ -636,6 +669,35 @@ impl MachineNote {
             self.against,
             g.join(", ")
         )
+    }
+}
+
+/// What a machine was checked against, in words, from each body's geometry (`MachineNote`).
+fn against(g: &std::collections::BTreeMap<String, forge_machine_lang::Geometry>, unshipped: bool) -> String {
+    use forge_machine_lang::Geometry;
+    let sag = g
+        .values()
+        .filter_map(|x| match x {
+            Geometry::Mesh { sag } => Some(*sag),
+            _ => None,
+        })
+        .fold(0.0f64, f64::max);
+    let mesh = g.values().filter(|x| matches!(x, Geometry::Mesh { .. })).count();
+    let env: Vec<&str> = g
+        .iter()
+        .filter(|(_, x)| **x == Geometry::Envelope)
+        .map(|(b, _)| b.as_str())
+        .collect();
+    match (mesh, env.is_empty()) {
+        (0, true) if unshipped => "record's bodies".into(),
+        (0, true) => "measured bodies".into(),
+        (0, false) => "containing envelopes (the maker's meshes grown by their measured sag, in boxes: the meshes are not here)".into(),
+        (_, true) => format!("meshes, grown by their measured sag (up to {} mm)", mm1(sag)),
+        (_, false) => format!(
+            "meshes, grown by their measured sag (up to {} mm), and the containing envelopes of {}",
+            mm1(sag),
+            env.join(", ")
+        ),
     }
 }
 
@@ -682,7 +744,7 @@ impl Cam {
                 && let Some((_, how)) = forge_machine_builder::models::not_downloaded(&s.machine)
             {
                 self.warnings.push(format!(
-                    "`{}`: forgecad's models of it (the maker's, Git LFS) are not downloaded: it is drawn from its bodies' parts, which are what every check uses either way; `{how}` gets them",
+                    "`{}`: forgecad's models of it (the maker's meshes, Git LFS) are not downloaded: it is drawn from its bodies' parts and checked against their containing envelopes, which hold each mesh grown by its sag and so may refuse what the meshes would clear; `{how}` gets them",
                     s.machine
                 ));
             }
@@ -745,11 +807,20 @@ impl Cam {
             self.machines.push(MachineNote {
                 setup: name.clone(),
                 machine: run.def.name.clone(),
-                against: if index.is_empty() {
-                    "record's bodies".into()
-                } else {
-                    "measured bodies".into()
-                },
+                against: against(&run.geometry, index.is_empty()),
+                geometry: run
+                    .geometry
+                    .iter()
+                    .map(|(b, g)| {
+                        let k = match g {
+                            forge_machine_lang::Geometry::Mesh { .. } => "mesh",
+                            forge_machine_lang::Geometry::Envelope => "envelope",
+                            forge_machine_lang::Geometry::Part => "part",
+                            forge_machine_lang::Geometry::Prims => "prims",
+                        };
+                        (b.clone(), k.to_string())
+                    })
+                    .collect(),
                 gaps: gaps.iter().map(|(b, mm, _)| (b.clone(), *mm)).collect(),
                 fix_at: None,
                 contacts: vec![],
