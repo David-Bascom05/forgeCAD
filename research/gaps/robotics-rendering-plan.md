@@ -60,38 +60,55 @@ Every item below was checked against the code at that sha. Line references are t
 
 ## Designs
 
-### 1. Camera animation (first area: `-camera`) — size M
+### 1. Camera animation (first area: `-camera`) — size M. Built.
 
-- **In the document:**
+- **In the document** (help forge, "Camera paths"):
 
   ```
-  tour = camera_path(seconds: 8, keys: [key(0s, view: "iso"), key(4s, view: "front", dist: 300),
-                     key(8s, view: "iso", turns: 1)])
-  spin = camera_path(turntable: 1, seconds: 12)
+  tour = camera_path(seconds: 8, keys: [{t: 0, view: "iso"}, {t: 4, view: "front", dist: 300},
+                                        {t: 8, view: "iso", turns: 1}])
+  orbit = camera_path(turntable: 1, seconds: 12)
   ```
 
-  It is a top-level named statement that makes no solid; decals set the precedent.
-- **A key** gives the time, then either a named view or `yaw:`/`pitch:`/`dist:`/`target:`/`fov:`.
-  Anything a key leaves out is held from the key before it. `turns:` adds whole turns on the way
-  in.
-- **The evaluation** is in forge-lang (`campath.rs`), with deterministic numbers. It gives a
-  sampled camera at time t. The time is eased by Catmull-Rom on yaw, pitch, log(dist) and the
-  target. Yaw is unwrapped so the turns are kept.
-- **The renderer** maps the result onto `Camera`. The `CameraPath` timeline plugs into
-  `gui_record`'s `Timeline`, so the MP4, the frames, the web MP4 and the zip all come for free.
-- **The app** has a transport row (`ux::transport`), shown only when a path is selected. Its
-  scrubber previews the path in the view, and Add key and Set key write `SetArg`.
+  It is a top-level named statement that makes no solid; decals set the precedent. Keys are
+  keyed literals, so no `key()` word was needed. Its numbers are presentation, so they are exempt
+  from the loose-literal lint, as `properties(..)` and written poses are.
+- **A key** gives `t`, then a view word or `yaw`/`pitch`, and any of `roll`, `dist`, `fov`,
+  `target`, `turns`.
+  - A value a key leaves out is held from the key before it.
+  - A value no key gives is the app's: the subject framed as a photo frames it.
+  - `turns` adds whole turns on the way in. Yaw otherwise takes the shorter way.
+- **The evaluation** is `forge-lang/src/campath.rs`, with dmath only.
+  - The ease is a monotone cubic (Fritsch-Carlson), at rest at both ends, never overshooting, or
+    linear.
+  - The distance is eased in log space and the field through its tangent.
+  - A golden of the samples' bits passes native and wasm32-wasip1 alike.
+- **The renderer** (`gui_record.rs`): a recording with a path chosen sets the camera per frame.
+  - It uses the path's direction, framed as a photo frames the subject, with one held framing
+    distance over the whole path (STANDARD.md §2: one envelope frame, so the subject does not
+    pump).
+  - The given distance, target, field and roll replace the framing's.
+  - The MP4 (ffmpeg as a process, or WebCodecs), PNG frames and zip sinks are the existing ones.
+- **The app:**
+  - Capture Settings › Camera chooses Turntable or a path.
+  - The `ux::transport` row and a scrubber preview it in the view.
+  - Add Key Here writes the view as a key at the preview's time: one `SetArg keys`, every other
+    key kept as written.
+  - New Path adds `cameraN = camera_path(..)`.
+  - The browser lists each path where its statement is (the camera icon). A double-click opens
+    Capture on it.
 - **The CLI and MCP:**
-  - `forgecad record F --path tour [--out F.mp4|DIR]`
-  - `forgecad query F campath tour [--at T]`: the typed camera at T, for tests and agents
-- **The Studio turntable** takes the path, so a final-quality render follows the same keys.
+  - `forgecad record F --path tour [--out F.mp4|DIR]` (`forge-app --record .. --path`)
+  - `forgecad query F campath [NAME] [at T] [step S]`: typed, schema `forgecad.campath/1`
+- **Not in this area:** Render Studio's path-traced turntable following a path. It moves to the
+  lights area, which changes the Studio anyway.
 - **Tests:**
-  - interpolation, holding left-out values, unwrapping, refusals (keys out of order, an unknown
-    view, a non-positive duration)
-  - native = wasm for the sampled numbers
-  - a recorded frame count
-  - a headless shot at t
-  - bits unchanged
+  - forge-lang `tests/campath.rs` and the unit tests: keys, holding, unwrapping, turntable, every
+    refusal on its statement, bits unchanged (history, faces, volume, STEP), the JSON and the
+    params' uses, the check mode, no lint, writing a key in its place, native = wasm bits
+  - forge-render `tests/campath.rs` on lavapipe: 2 s at 10 fps is 20 frames, the same twice; the
+    view is given back; an unknown path is refused; the preview's camera; the browser row; Add
+    Key Here; New Path; the UX shots
 
 ### 2. Lights (`-lights`) — size M
 

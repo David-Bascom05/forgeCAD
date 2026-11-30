@@ -2790,6 +2790,9 @@ impl Gui {
             let (rows, walls): (Vec<_>, Vec<_>) = b.thermos.into_iter().unzip();
             if let Some(p) = &mut self.shell.fg {
                 p.thermos = rows;
+                if let Some(c) = b.campaths {
+                    p.campaths = c;
+                }
             }
             // the last forming's meshes and maps let go off the window's thread: freeing them
             // here held up a frame (a fifth of a second on the cup)
@@ -3407,6 +3410,13 @@ impl Gui {
         };
         if kind == "sketch" {
             self.fg_edit_sketch(id);
+            return;
+        }
+        // a camera path is played and recorded in Capture: its settings, the path chosen
+        if kind == "camera_path" {
+            let c = &mut self.shell.capture;
+            (c.settings_open, c.preview_t, c.preview_seek) = (true, 0.0, true);
+            c.path = Some(id.to_string());
             return;
         }
         if crate::shell::sheet::is_sheet_kind(&kind) {

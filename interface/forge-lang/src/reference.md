@@ -1193,6 +1193,64 @@ offset failed: a round tighter than t, or walls meeting), `ThermoSize` (a size n
 finite, or out of all proportion to the shape), `UnknownMaterial` (fixes: the shop's materials),
 `NotAWall` and `WallNotUniform` (fix: from "outer"), `WallNotT` (fix: the wall's t), `NotABody`.
 
+## Camera paths
+
+```
+tour = camera_path(seconds: 8, keys: [{t: 0, view: "iso"},
+                                      {t: 4, view: "front", dist: 300},
+                                      {t: 8, view: "iso", turns: 1}])
+orbit = camera_path(turntable: 1, seconds: 12)
+```
+
+A named top-level statement that makes no solid. It is presentation only, like `properties`:
+the build, its stages, the measures and every export are unchanged by it, and its numbers are not
+design numbers, so there is no loose-literal lint. The app's Capture plays and records it, and so
+does `forgecad record F --path tour`.
+
+The camera is the app's orbit camera, with z up.
+
+- `yaw` is measured from +x toward +y.
+- `pitch` is measured up from the xy plane, from -90deg to 90deg.
+- The eye lies along (cos p cos y, cos p sin y, sin p) from the target.
+
+Arguments:
+
+- `seconds:` is the path's length. Left out, it is the last key's time, or 12 for a turntable
+  with no keys.
+- `keys:` is a list of keyed literals.
+- `turntable: N` turns the whole path N times at a steady rate.
+- `ease: "smooth"|"linear"`. `"smooth"` is a monotone cubic that starts and ends at rest and
+  never overshoots a key.
+
+A key's fields:
+
+- `t` (seconds, required, rising).
+- `view:` (`iso front back right left top bottom`, the eye's direction), or `yaw:` and `pitch:`.
+- `roll:`, `dist:` (mm), `fov:` (the vertical field), `target:` (a POINT or `(x, y, z)`).
+- `turns:` adds whole turns to the yaw on the way into this key. The sign gives the direction.
+
+A value a key leaves out is held from the key before it. Before the first key that gives a value,
+that key's value applies. A value no key gives is the app's: the subject framed as a photo frames
+it (70 %), from the path's direction, and the view's field. Between keys the yaw takes the shorter
+way round.
+
+Errors, each on the statement:
+
+- `MissingArg` (no keys and no turntable; a key without `t`).
+- `BadValue` (times not rising, a time outside `seconds`, a pitch past 90deg, a distance of 0 or
+  less, a field outside 0 to 180deg, `view` with `yaw` or `pitch`).
+- `UnknownWord` (`view`, `ease`), `UnknownArg` (a key field), `WrongDim`, `WrongType`.
+
+`fg build --json` lists the paths (`camera_paths`). A param a key reads counts as used by the
+path.
+
+In the app, Capture Settings › Camera chooses Turntable or a path:
+
+- The transport and the scrubber preview the path in the view.
+- Add Key Here writes the view's camera as a key at the preview's time (one `SetArg` of `keys`,
+  every other key kept as written). A key within 1 ms of that time is replaced.
+- New Path adds `cameraN = camera_path(..)` with the view as its first key.
+
 ## Functions and recursion
 
 Functions are pure: they see their arguments, shared params, other functions and built-ins. A
@@ -1557,6 +1615,10 @@ bendsim [tooling T] [vendor V] [sequence S] [sheet NAME] [uts MPA]
                                tool and place; infeasible: each bend's blocking checks; fixes
 dfm                            each sheet against its vendor or shop: every violation with its
                                rule, measured value, limit and location (Vendor profiles)
+campath [NAME] [at T] [step S] a camera path's keys and its camera at T, or every S seconds (1)
+                               and at each key: yaw, pitch, roll, field (deg), distance and
+                               target (mm, null where the app frames it), the turntable's spin;
+                               schema forgecad.campath/1; NoSuchPath, NotBuilt
 ```
 
 `bendsim`: T is a standard tooling set (`std-eu`, `std-us`) or a `.json` tooling file; V a vendor

@@ -62,6 +62,14 @@ pub fn uses(run: &Run) -> BTreeMap<ParamKey, Vec<String>> {
             }
         }
     }
+    for c in &run.campaths {
+        for p in &c.reads {
+            let v = out.entry(p.clone()).or_default();
+            if !v.contains(&c.id) {
+                v.push(c.id.clone());
+            }
+        }
+    }
     out
 }
 
@@ -246,6 +254,12 @@ pub fn json(run: &Run, src: &str) -> Json {
     }
     if !run.welds.is_empty() {
         f.push(("cutlist", crate::weld::json(&run.welds)));
+    }
+    if !run.campaths.is_empty() {
+        f.push((
+            "camera_paths",
+            Json::Arr(run.campaths.iter().map(crate::campath::CamPath::json).collect()),
+        ));
     }
     if !run.thermos.is_empty() {
         f.push((

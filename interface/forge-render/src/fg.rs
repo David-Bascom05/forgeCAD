@@ -212,6 +212,8 @@ pub struct Built {
     pub sheets: Vec<SheetInfo>,
     /// Each thermoform's panel row and its wall-thickness map (world triangles).
     pub thermos: Vec<(crate::shell::thermo::ThermoRow, crate::thermo_view::Gfx)>,
+    /// The document's camera paths, when this build read them (None: unchanged).
+    pub campaths: Option<Vec<forge_lang::campath::CamPath>>,
     /// The first build's renderer and scene: pipelines are dear, made here and never in a frame.
     pub view: Option<ViewMade>,
     /// What Forge names each face and edge, when the text changed since the last.
@@ -534,6 +536,30 @@ fn line_of(src: &str, at: u32) -> usize {
     src[..(at as usize).min(src.len())].matches('\n').count() + 1
 }
 
+/// The browser's rows with the camera paths among them, each where its statement is (they make
+/// nothing the kernel builds, so they are not among the run's features).
+fn with_campaths(mut feats: Vec<FeatRow>, run: &Run, src: &str) -> Vec<FeatRow> {
+    let own = run.feats.len().min(feats.len());
+    for (k, p) in run.campaths.iter().enumerate() {
+        let line = line_of(src, p.span.lo);
+        let end = own + k;
+        let at = feats[..end].iter().position(|f| f.line > line).unwrap_or(end);
+        feats.insert(
+            at,
+            FeatRow {
+                id: p.id.clone(),
+                kind: "camera_path".into(),
+                line,
+                status: Status::Ok,
+                dims: vec![],
+                reads: p.reads.clone(),
+                frame: None,
+            },
+        );
+    }
+    feats
+}
+
 /// The run as the panel's rows.
 pub fn rows(run: &Run, src: &str) -> (Vec<FeatRow>, Vec<ParamRow>, Vec<Issue>) {
     let uses = forge_lang::report::uses(run);
@@ -572,6 +598,7 @@ pub fn rows(run: &Run, src: &str) -> (Vec<FeatRow>, Vec<ParamRow>, Vec<Issue>) {
             frame: f.frame,
         })
         .collect();
+    let feats = with_campaths(feats, run, src);
     let mut seen = std::collections::HashSet::new();
     let params = run
         .shared
@@ -1215,6 +1242,7 @@ impl Worker {
                 delta: None,
                 sheets: vec![],
                 thermos: vec![],
+                campaths: Some(run.campaths.clone()),
                 view,
                 anchors,
                 inspect: asm.as_ref().map(|a| a.inspect.clone()),
@@ -1313,6 +1341,7 @@ impl Worker {
                 delta: None,
                 sheets: vec![],
                 thermos: vec![],
+                campaths: None,
                 view,
                 anchors: None,
                 asm: None,
@@ -1453,6 +1482,7 @@ impl Worker {
                 delta,
                 sheets,
                 thermos: thermo_views(&run),
+                campaths: Some(run.campaths.clone()),
                 view,
                 anchors,
                 asm: None,

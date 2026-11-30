@@ -12,6 +12,7 @@ pub mod bendsim;
 pub mod bodies;
 pub mod build;
 pub mod builtins;
+pub mod campath;
 pub mod compare;
 pub mod deps;
 pub mod dfm;
@@ -317,6 +318,8 @@ pub struct Run {
     /// ForgeCAD's own), each with the hash of its bytes (`None`: it did not read): inputs of the
     /// part as much as its text, declared whether or not anything watches (`deps::libraries`).
     pub libraries: Vec<(std::path::PathBuf, Option<u128>)>,
+    /// The camera paths (`campath.rs`): presentation only.
+    pub campaths: Vec<campath::CamPath>,
 }
 
 impl Run {
@@ -597,6 +600,7 @@ fn run_once(src: &str, opts: Options, mut cache: Cache) -> (Run, Cache) {
                     body_chains: vec![],
                     asked: vec![],
                     libraries: vec![],
+                    campaths: vec![],
                 },
                 cache,
             );
@@ -804,6 +808,7 @@ fn run_once(src: &str, opts: Options, mut cache: Cache) -> (Run, Cache) {
         body_chains: vec![],
         asked: vec![],
         libraries: vec![],
+        campaths: std::mem::take(&mut ev.campaths),
     };
     let mut run = run;
     // a sheet that names no stock is the part's material

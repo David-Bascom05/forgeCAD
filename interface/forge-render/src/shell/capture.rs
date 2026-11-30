@@ -18,6 +18,10 @@ pub enum Capture {
     Settings,
     /// Show the last file in its folder (native).
     Reveal,
+    /// A key of the chosen camera path at the preview's time, from the view's camera.
+    AddKey,
+    /// A new camera path whose first key is the view's camera.
+    NewPath,
 }
 
 /// What a recording writes.
@@ -71,6 +75,14 @@ pub struct CaptureUi {
     pub fps: u32,
     /// With no timeline: the turntable's length, seconds.
     pub orbit_seconds: f32,
+    /// The document's camera path a recording follows (`camera_path`); None: the turntable.
+    pub path: Option<String>,
+    /// The chosen path's preview: its time (s), whether it plays, and when it last stepped (the
+    /// frame's clock, s); `preview_seek` asks the view to show the path at `preview_t`.
+    pub preview_t: f64,
+    pub preview_playing: bool,
+    pub preview_clock: Option<f64>,
+    pub preview_seek: bool,
     pub format: Format,
     /// The view cube in the picture too (off: the picture is the model alone).
     pub overlays: bool,
@@ -100,6 +112,11 @@ impl Default for CaptureUi {
             size: Size::Hd,
             fps: 30,
             orbit_seconds: 12.0,
+            path: None,
+            preview_t: 0.0,
+            preview_playing: false,
+            preview_clock: None,
+            preview_seek: false,
             format: Format::Mp4,
             overlays: false,
             exact_view: false,
@@ -130,7 +147,9 @@ pub(in crate::shell) fn group(s: &Shell) -> Option<Group> {
         }
     } else {
         Tool {
-            name: if s.env_timeline().is_some() {
+            name: if path_of(s).is_some() {
+                "Record Camera Path"
+            } else if s.env_timeline().is_some() {
                 "Record"
             } else {
                 "Record Turntable"
@@ -159,6 +178,12 @@ pub(in crate::shell) fn group(s: &Shell) -> Option<Group> {
         ],
         icons: vec![],
     })
+}
+
+/// The camera path chosen for recordings, if the document still has it.
+pub fn path_of(s: &Shell) -> Option<&forge_lang::campath::CamPath> {
+    let id = s.capture.path.as_ref()?;
+    s.fg.as_ref()?.campaths.iter().find(|p| p.id == *id)
 }
 
 /// Sets the framework's slot once: every environment's ribbon gets the group.
@@ -258,6 +283,114 @@ fn size_row(ui: &mut egui::Ui, id: &str, label: &str, size: &mut Size, window: (
     }
 }
 
+/// A length in seconds as the panel says it.
+fn secs(v: f64) -> String {
+    format!("{v:.1} s")
+}
+
+/// What a recording's camera does: the turntable (its length), or one of the document's camera
+/// paths, with its preview (the transport and a scrubber put the view where the path is) and its
+/// keys (Add Key Here writes the view's camera as a key at the preview's time).
+fn camera_rows(
+    ui: &mut egui::Ui,
+    t: &super::theme::Theme,
+    c: &mut CaptureUi,
+    paths: &[(String, f64, Vec<f64>)],
+    now: f64,
+) {
+    let was = c.path.clone();
+    row(ui, "Camera".into(), |ui| {
+        let shown = match &c.path {
+            None => "Turntable".to_string(),
+            Some(id) => id.clone(),
+        };
+        egui::ComboBox::from_id_salt("capture-camera")
+            .selected_text(shown)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut c.path, None, "Turntable");
+                for (id, len, _) in paths {
+                    ui.selectable_value(&mut c.path, Some(id.clone()), format!("{id} · {}", secs(*len)));
+                }
+            })
+            .response
+            .on_hover_text("What the camera does while recording: turn once round, or follow a camera path of the document");
+        if ui
+            .small_button("New Path")
+            .on_hover_text("Add a camera path to the document, its first key the view as it is")
+            .clicked()
+        {
+            c.asks.push(Capture::NewPath);
+        }
+    });
+    if c.path != was {
+        (c.preview_t, c.preview_playing, c.preview_seek) = (0.0, false, c.path.is_some());
+    }
+    let Some((_, len, keys)) = c.path.as_ref().and_then(|id| paths.iter().find(|p| p.0 == *id)) else {
+        row(ui, "Turntable".into(), |ui| {
+            ui.add(egui::Slider::new(&mut c.orbit_seconds, 2.0..=60.0).show_value(false));
+            ui.label(format!("{:.0} s", c.orbit_seconds));
+        });
+        return;
+    };
+    let len = *len;
+    // playing: the preview's time follows the clock, and stops at the end
+    if c.preview_playing {
+        let dt = c.preview_clock.map_or(0.0, |was| (now - was).max(0.0));
+        c.preview_t = (c.preview_t + dt).min(len);
+        c.preview_seek = true;
+        if c.preview_t >= len {
+            c.preview_playing = false;
+        }
+        ui.ctx().request_repaint();
+    }
+    c.preview_clock = c.preview_playing.then_some(now);
+    let status = format!("{} of {}", secs(c.preview_t), secs(len));
+    row(ui, "Preview".into(), |ui| {
+        if let Some(go) = super::ux::transport(ui, t, c.preview_playing, &status) {
+            use super::ux::Transport;
+            let prev = keys.iter().rev().find(|k| **k < c.preview_t - 1e-6).copied();
+            let next = keys.iter().find(|k| **k > c.preview_t + 1e-6).copied();
+            match go {
+                Transport::First => (c.preview_t, c.preview_playing) = (0.0, false),
+                Transport::Last => (c.preview_t, c.preview_playing) = (len, false),
+                Transport::Back => (c.preview_t, c.preview_playing) = (prev.unwrap_or(0.0), false),
+                Transport::Forward => (c.preview_t, c.preview_playing) = (next.unwrap_or(len), false),
+                Transport::PlayPause => {
+                    if !c.preview_playing && c.preview_t >= len {
+                        c.preview_t = 0.0;
+                    }
+                    c.preview_playing = !c.preview_playing;
+                }
+            }
+            c.preview_seek = true;
+        }
+    });
+    row(ui, String::new(), |ui| {
+        let r = ui.add(
+            egui::Slider::new(&mut c.preview_t, 0.0..=len)
+                .show_value(false)
+                .clamping(egui::SliderClamping::Always),
+        );
+        if r.changed() {
+            (c.preview_playing, c.preview_seek) = (false, true);
+        }
+    });
+    row(ui, "Keys".into(), |ui| {
+        ui.label(format!("{} keys", keys.len()));
+        ui.add_space(10.0);
+        if ui
+            .button("Add Key Here")
+            .on_hover_text(format!(
+                "Add a key at {} from the view's camera (a key already there is replaced)",
+                secs(c.preview_t)
+            ))
+            .clicked()
+        {
+            c.asks.push(Capture::AddKey);
+        }
+    });
+}
+
 /// The settings window, the recording's pill (Stop, Esc), and the last result's line.
 pub(super) fn panels(s: &mut Shell, ctx: &egui::Context) {
     let t = s.theme;
@@ -266,6 +399,14 @@ pub(super) fn panels(s: &mut Shell, ctx: &egui::Context) {
         (s.view_rect.width() * ppp).round() as u32,
         (s.view_rect.height() * ppp).round() as u32,
     );
+    // the document's camera paths: id, length, key times
+    let paths: Vec<(String, f64, Vec<f64>)> = s.fg.as_ref().map_or_else(Vec::new, |f| {
+        f.campaths
+            .iter()
+            .map(|p| (p.id.clone(), p.seconds, p.keys.iter().map(|k| k.t).collect()))
+            .collect()
+    });
+    let now = ctx.input(|i| i.time);
     if s.capture.settings_open {
         let mut open = true;
         let mut c = std::mem::take(&mut s.capture);
@@ -299,10 +440,7 @@ pub(super) fn panels(s: &mut Shell, ctx: &egui::Context) {
                 row(ui, "Frame rate".into(), |ui| {
                     radios(ui, &mut c.fps, &[(24, "24 fps"), (30, "30 fps"), (60, "60 fps")]);
                 });
-                row(ui, "Turntable".into(), |ui| {
-                    ui.add(egui::Slider::new(&mut c.orbit_seconds, 2.0..=60.0).show_value(false));
-                    ui.label(format!("{:.0} s", c.orbit_seconds));
-                });
+                camera_rows(ui, &t, &mut c, &paths, now);
                 row(ui, "Record as".into(), |ui| {
                     radios(
                         ui,

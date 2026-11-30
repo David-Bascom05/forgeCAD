@@ -41,6 +41,7 @@ pub const NAMES: &[&str] = &[
     "entity",
     "vary",
     "verts",
+    "camera_path",
 ];
 
 /// A wired value.
@@ -150,6 +151,7 @@ pub fn call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
         "entity" => crate::media::entity(ev, args, span),
         "vary" => crate::fillets::vary(ev, args, span),
         "verts" => crate::verts::verts(ev, args, span),
+        "camera_path" => crate::campath::camera_path(ev, args, span),
         _ => Err(crate::error::Error::UnknownName {
             span,
             name: name.into(),

@@ -434,6 +434,8 @@ pub struct FgPanel {
     pub said: Option<(String, Option<u64>)>,
     pub collapsed: HashSet<String>,
     pub sheets: Vec<SheetRow>,
+    /// The document's camera paths (`camera_path`), for Capture's choice and preview.
+    pub campaths: Vec<forge_lang::campath::CamPath>,
     /// The part's thermoforms, and whether their wall thickness is mapped on the view.
     pub thermos: Vec<super::thermo::ThermoRow>,
     /// The Thermoform tab's dialogs and analyses, and the materials Convert offers.
@@ -1162,7 +1164,7 @@ impl Shell {
                         p.text(
                             pos2(r.right() - if plane { 36.0 } else { 10.0 }, r.center().y),
                             Align2::RIGHT_CENTER,
-                            k,
+                            if k == "camera_path" { "camera path" } else { k },
                             sans(11.0),
                             t.ink2,
                         );
