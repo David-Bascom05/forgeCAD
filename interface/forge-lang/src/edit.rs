@@ -533,6 +533,43 @@ fn dim_in(run: &crate::Run, key: &ParamKey) -> Option<Dim> {
         })
 }
 
+/// Every param of an evaluation of the document, with its value and dimension as [`handles`]
+/// and `apply` read them (`None`: not a number): for a caller that evaluated the text already
+/// and edits it again (a server's head), so neither [`apply_known`] nor an inverse need
+/// evaluate it a second time.
+pub fn param_values(run: &crate::Run) -> Vec<(ParamKey, Option<Literal>)> {
+    run.shared
+        .iter()
+        .chain(&run.locals)
+        .map(|p| {
+            let l = match &p.value {
+                crate::eval::Value::Num(n) => Some(Literal {
+                    value: if n.dim == Dim::Angle {
+                        n.v.to_degrees()
+                    } else {
+                        n.v
+                    },
+                    dim: n.dim,
+                }),
+                _ => None,
+            };
+            (p.key.clone(), l)
+        })
+        .collect()
+}
+
+/// [`apply_at`], a param's dimension read from `known` ([`param_values`] of an evaluation of
+/// `src` in `at`): the document is evaluated only for a param not among them.
+pub fn apply_known(src: &str, op: &Op, at: &At, known: &[(ParamKey, Option<Literal>)]) -> R<String> {
+    if crate::schematic::is_document(src) || crate::pcb::is_document(src) {
+        return apply_at(src, op, at);
+    }
+    apply_with(src, op, &|k| match known.iter().find(|(p, _)| p == k) {
+        Some((_, l)) => l.as_ref().map(|l| l.dim),
+        None => param_dim(src, k, at),
+    })
+}
+
 /// `Rename` of a reserved word: on the tokens, so it mends a text that no longer parses.
 fn rename(src: &str, from: &str, to: &str) -> R<String> {
     let toks = syntax::lex(src)?;
@@ -568,8 +605,9 @@ pub fn apply_at(src: &str, op: &Op, at: &At) -> R<String> {
     apply_with(src, op, &|k| param_dim(src, k, at))
 }
 
-/// `apply`, a param's dimension in `src` asked of `dim_of` (one who already evaluated `src`).
-pub(crate) fn apply_with(src: &str, op: &Op, dim_of: &dyn Fn(&ParamKey) -> Option<Dim>) -> R<String> {
+/// `apply`, a param's dimension in `src` asked of `dim_of` (one who already evaluated `src`; `|_|
+/// None` checks none, for a use that compares texts only).
+pub fn apply_with(src: &str, op: &Op, dim_of: &dyn Fn(&ParamKey) -> Option<Dim>) -> R<String> {
     // a reserved word used as a name: the text does not parse, so the rename is on its tokens
     if let Op::Rename { from, to } = op
         && syntax::RESERVED.contains(&from.as_str())
@@ -1349,23 +1387,9 @@ pub fn handles(src: &str) -> Vec<(ParamKey, Literal)> {
         ..crate::Options::default()
     };
     let (run, _) = crate::run(src, opts, Default::default());
-    run.shared
-        .iter()
-        .chain(&run.locals)
-        .filter_map(|p| match &p.value {
-            crate::eval::Value::Num(n) => Some((
-                p.key.clone(),
-                Literal {
-                    value: if n.dim == Dim::Angle {
-                        n.v.to_degrees()
-                    } else {
-                        n.v
-                    },
-                    dim: n.dim,
-                },
-            )),
-            _ => None,
-        })
+    param_values(&run)
+        .into_iter()
+        .filter_map(|(k, l)| Some((k, l?)))
         .collect()
 }
 
