@@ -17,9 +17,25 @@ name: forge-exact
 on:
   push:
     branches: [main]
-    paths: ["verify/forge-exact/**", "kernel/**", ".github/workflows/forge-exact.yml"]
+    paths: ["verify/forge-exact/**", "kernel/**", ".github/workflows/forge-exact.yml",
+      # sweep-diff reads every part in the repo (repo_parts: each *.fg) and builds it with
+      # forge-exact-fuzz's crates (its Cargo path-dependency closure, outside kernel/), so a
+      # new or changed part, or a change in those crates, moves its digest
+      "**/*.fg", "**/*.step", "**/*.stp",
+      "interface/forge-lang/**", "interface/forge-agent/**", "interface/forge-history/**",
+      "interface/forge-import/**", "interface/forge-keep/**", "interface/forge-units/**",
+      "verify/forge-proof/**", "verify/forge-refold/**",
+      "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/**"]
   pull_request:
-    paths: ["verify/forge-exact/**", "kernel/**", ".github/workflows/forge-exact.yml"]
+    paths: ["verify/forge-exact/**", "kernel/**", ".github/workflows/forge-exact.yml",
+      # sweep-diff reads every part in the repo (repo_parts: each *.fg) and builds it with
+      # forge-exact-fuzz's crates (its Cargo path-dependency closure, outside kernel/), so a
+      # new or changed part, or a change in those crates, moves its digest
+      "**/*.fg", "**/*.step", "**/*.stp",
+      "interface/forge-lang/**", "interface/forge-agent/**", "interface/forge-history/**",
+      "interface/forge-import/**", "interface/forge-keep/**", "interface/forge-units/**",
+      "verify/forge-proof/**", "verify/forge-refold/**",
+      "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/**"]
   workflow_dispatch:
 
 # A new push to a pull request cancels that pull request's runs still queued or running for its
