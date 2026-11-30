@@ -7,7 +7,8 @@ every check, whole, on the merged tree: this only finds a failure while it is on
 The branch must contain BASE (merge main into it first: main only, never a train). Steps, each
 on what tools/preverify/affected.py selects (the reads map of BASE's commit when there is one in
 $PREVERIFY_CACHE, else the conservative selection):
-  guards   removed_checks, model-licences, no-fusion-gallery, no-vendor-tool-libraries (whole)
+  guards   removed_checks, model-licences, no-fusion-gallery, no-vendor-tool-libraries, the speed
+           gate's line rule (tools/speed/test_band.py) (whole)
   clippy   cargo clippy --all-targets -D warnings on the selected packages; forge-render's as CI
   native   tools/ci/native-tests.py on the selected packages
   render   forge-render's tests (release), when it is reached
@@ -337,7 +338,9 @@ step("guards", [[sys.executable, os.path.join(os.path.dirname(__file__), "review
                 [sys.executable, "tools/ci/removed_checks.py"],
                 [sys.executable, "tools/ci/model-licences.py", "."],
                 [sys.executable, "-I", "tools/ci/no-fusion-gallery.py"],
-                [sys.executable, "-I", "tools/ci/no-vendor-tool-libraries.py"]])
+                [sys.executable, "-I", "tools/ci/no-vendor-tool-libraries.py"],
+                # the speed gate's own rule: new lines are candidates, removed lines fail
+                [sys.executable, "tools/speed/test_band.py"]])
 test_env0 = {"CARGO_PROFILE_TEST_DEBUG": "0", "CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_INCREMENTAL": "0"}
 # every hidden input reviewed (forge-model's test scans every kernel crate): whole, every branch
 step("hidden", [["cargo", "test", "--locked", "-p", "forge-model", "--test", "hidden_inputs", "--",
@@ -498,7 +501,9 @@ if (sel["gate"] or a.always_gate) and (not only or "gate" in only):
     candidate_pinned = bool(candidate_bits) and candidate_bits == candidate_reference
     repairs_base_pin = candidate_pinned and base_bits == candidate_bits and base_bits != base_reference
     base_pinned = bool(base_bits) and (base_bits == base_reference or repairs_base_pin)
-    comparable = base_ok and candidate_ok and base_keys == candidate_keys
+    # a line the candidate adds is a new benchmark (band.py shows it as a candidate, not judged);
+    # a line it drops is refused (the owner, 2026-11-30: new benchmarks must be addable)
+    comparable = base_ok and candidate_ok and not (base_keys - candidate_keys)
     with open(log, "w") as fh:
         fh.write(main_out + "\n----\n" + br_out + "\n----\n")
         if comparable:
@@ -508,7 +513,7 @@ if (sel["gate"] or a.always_gate) and (not only or "gate" in only):
         else:
             fh.write(f"Invalid or incompatible counts (base={base_ok}, candidate={candidate_ok})."
                      f"\nMissing: {sorted(base_keys - candidate_keys)}"
-                     f"\nUnpaired: {sorted(candidate_keys - base_keys)}\n")
+                     f"\nNew (candidates, not judged): {sorted(candidate_keys - base_keys)}\n")
         if repairs_base_pin:
             fh.write("The candidate repairs the stale base reference. Both builds produced identical bits.\n")
         for name, reference, bits in (("base", base_reference, base_bits),

@@ -97,3 +97,6 @@ guard edit 112268793
 guard cli 74395619
 guard seq 54073329
 guard nary1 53958064
+fan-board open 2935904897
+density open 654022337
+fan-schematic open 124713458
