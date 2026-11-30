@@ -222,13 +222,31 @@ impl TurnCam {
                 };
                 let a = self.named_args(args, env)?;
                 match fname.as_str() {
-                    "chuck" => V::Chuck(Chuck {
-                        z_face: num(&a, "face", None)?,
-                        grip: num(&a, "grip", None)?,
-                        jaw_height: num(&a, "jaw", None)?,
-                        body_r: num(&a, "body_r", Some(80.0))?,
-                        body_len: num(&a, "body_len", Some(60.0))?,
-                    }),
+                    "chuck" => {
+                        // the chuck is an obstacle the checks keep clear of: its sizes are over 0
+                        // (a negative jaw made a chuck smaller than the jaws), its face finite
+                        let pos = |k: &str, d: Option<f64>| -> Result<f64, String> {
+                            let v = num(&a, k, d)?;
+                            if v.is_finite() && v > 0.0 {
+                                Ok(v)
+                            } else {
+                                Err(format!(
+                                    "BadValue: chuck(.., {k}: {v}) must be a length over 0 mm. SetArg {k}: the chuck's own"
+                                ))
+                            }
+                        };
+                        let face = num(&a, "face", None)?;
+                        if !face.is_finite() {
+                            return Err(format!("BadValue: chuck(face: {face}) is not a finite number"));
+                        }
+                        V::Chuck(Chuck {
+                            z_face: face,
+                            grip: pos("grip", None)?,
+                            jaw_height: pos("jaw", None)?,
+                            body_r: pos("body_r", Some(80.0))?,
+                            body_len: pos("body_len", Some(60.0))?,
+                        })
+                    }
                     x => return Err(format!("`{x}(..)` inside an argument: only chuck(..) is")),
                 }
             }
@@ -387,6 +405,27 @@ impl TurnCam {
                 });
                 Ok(V::Op(me.paths.len() - 1))
             };
+        // an op's numbers: none infinite or NaN, the steps, feeds and counts over 0
+        if f.starts_with("turn_") || f.starts_with("bore_") || f == "part_off" {
+            for (k, v) in a {
+                let V::Num(x) = v else { continue };
+                if !x.is_finite() {
+                    return Err(format!(
+                        "BadValue: `{k}: {x}` is not a finite number. SetArg {k}: a number"
+                    ));
+                }
+                if matches!(k.as_str(), "step" | "pitch" | "passes" | "d") && *x <= 0.0 {
+                    return Err(format!(
+                        "BadValue: `{k}: {x}` must be more than 0. SetArg {k}: a value over 0"
+                    ));
+                }
+                if k == "peck" && *x < 0.0 {
+                    return Err(format!(
+                        "BadValue: `peck: {x}` is at least 0 (0: no pecks). SetArg peck: 0"
+                    ));
+                }
+            }
+        }
         match f {
             "part" => {
                 let file = text(a, "#0", None)?;

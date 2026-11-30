@@ -2184,6 +2184,47 @@ fn surf3d(kind: &str) -> bool {
     )
 }
 
+/// An op's numbers, before any is used: none may be infinite or NaN (a NaN passes every
+/// comparison it meets), and the steps, feeds and speeds are more than 0 (a step of 0 once
+/// asked for an endless list of passes and aborted the run; a feed or speed of 0 or less is no
+/// cut a control makes). Refused, typed (`BadValue`), with the fix.
+fn check_op_numbers(a: &BTreeMap<String, V>) -> Result<(), String> {
+    const POSITIVE: [&str; 18] = [
+        "step",
+        "down",
+        "stepover",
+        "finish_step",
+        "step_length",
+        "f",
+        "feed",
+        "fz",
+        "chip",
+        "rpm",
+        "vc",
+        "link_feed",
+        "plunge_feed",
+        "ramp_feed",
+        "lead_in_feed",
+        "min_feed",
+        "max_feed",
+        "pitch",
+    ];
+    for (k, v) in a {
+        let V::Num(x) = v else { continue };
+        if !x.is_finite() {
+            return Err(format!(
+                "BadValue: `{k}: {x}` is not a finite number. SetArg {k}: a number"
+            ));
+        }
+        if POSITIVE.contains(&k.as_str()) && *x <= 0.0 {
+            return Err(format!(
+                "BadValue: `{k}: {x}` must be more than 0. SetArg {k}: a value over 0, or leave it out for the default"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// A 3-axis op's step-down: `step:`, or its old name `down:` (both given is refused by op()).
 fn step_down(a: &BTreeMap<String, V>, default: f64) -> Result<f64, String> {
     if a.contains_key("step") {
@@ -6177,6 +6218,7 @@ impl Cam {
         } else {
             a
         };
+        check_op_numbers(a)?;
         let s = &self.setups[su];
         let part = &self.parts[s.part];
         let mut out = OpOut {

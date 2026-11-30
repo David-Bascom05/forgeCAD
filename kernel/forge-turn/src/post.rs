@@ -271,6 +271,19 @@ pub fn quantize_indexed(
         recs.push(QRec::Stop);
         last = Some(at);
     }
+    // the last tool out to the index point the same way before the home (the home's own move is
+    // the machine's, from a known point clear of the work)
+    if let (Some(ix), Some(e)) = (index, last) {
+        let stop = recs.pop();
+        let mut at = e;
+        for p in [[e[0], e[1].max(ix[1])], ix] {
+            if p != at {
+                recs.push(QRec::Rapid(p));
+                at = p;
+            }
+        }
+        recs.extend(stop);
+    }
     recs.push(QRec::Home);
     Ok(QProgram {
         number,
