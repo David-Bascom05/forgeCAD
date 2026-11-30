@@ -16,7 +16,9 @@ This file proves the rule's properties the server relies on:
 * `prefixes_comparable` — two prefixes of one path are comparable, so "the innermost restriction"
   (the deepest one, `sharing.rs`'s longest) is well defined;
 * `effective_mono` — adding a grant never lowers anyone's effective role;
-* `effective_is_max` — the effective role is at least each reaching grant's role.
+* `effective_is_max` — the effective role is at least each reaching grant's role;
+* `listing_sound` — a listing shows a path only with a reaching grant for it (a folder: for it or
+  some path under it), cut or not; `listing_complete_files` — nothing seen is left out uncut.
 
 Rust's `contains(scope, path)` is `Pre` on `/`-split paths; `Model::fence` picks the longest
 restricted prefix; `Model::reasons` keeps the grants with `Pre g.scope p` and `Pre fence g.scope`.
@@ -137,5 +139,87 @@ example :
       ⟨List.mem_singleton.mpr rfl, ⟨rfl, rfl, trivial⟩, fun f' h _ => by
         rw [List.mem_singleton.mp h]; exact pre_refl _⟩
       (pre_refl _) ⟨rfl, rfl, trivial⟩
+
+/-! ## The listing (research/hosted/HOME.md §3.5, §7; `http.rs`'s `GET /api/files?dir=`)
+
+The server lists a folder's direct children. A file shows only if the caller sees it (a reaching
+grant, or a site owner or admin); a folder only if the caller sees it or some path under it. The
+server decides with Booleans (`sharing.rs`'s `role(..).is_some()` per path, a walk under each
+folder); `listing_sound` says that whatever it shows, the caller has a reaching grant for that
+path, or for a path under that folder. The bound (`take n`) keeps that, and every file the
+caller sees is shown when nothing is cut (`listing_complete_files`). -/
+
+/-- The caller (account `a`, a site owner or admin if `site`) sees `p`: a grant reaches it. -/
+def Sees (R : List (List String)) (gs : List Grant) (a : Nat) (site : Bool) (p : List String) :
+    Prop :=
+  site = true ∨ ∃ g ∈ gs, g.who = a ∧ Reaches R p g
+
+/-- `Pre`, decided (`sharing.rs`'s `contains`). -/
+def preB : List String → List String → Bool
+  | [], _ => true
+  | _ :: _, [] => false
+  | a :: s, b :: p => a == b && preB s p
+
+theorem preB_sound : ∀ s p : List String, preB s p = true → Pre s p
+  | [], _, _ => trivial
+  | _ :: _, [], h => by simp [preB] at h
+  | a :: s, b :: p, h => by
+    simp only [preB, Bool.and_eq_true, beq_iff_eq] at h
+    exact ⟨h.1, preB_sound s p h.2⟩
+
+theorem preB_complete : ∀ s p : List String, Pre s p → preB s p = true
+  | [], _, _ => rfl
+  | _ :: _, [], h => h.elim
+  | a :: s, b :: p, ⟨h1, h2⟩ => by
+    simp only [preB, Bool.and_eq_true, beq_iff_eq]
+    exact ⟨h1, preB_complete s p h2⟩
+
+/-- A child of the listed folder: its path, and whether it is a folder. -/
+structure Entry where
+  path : List String
+  dir : Bool
+
+/-- What the server shows, given its per-path decision `sees` and every path `T` in the tree. -/
+def shown (sees : List String → Bool) (T : List (List String)) (e : Entry) : Bool :=
+  sees e.path || (e.dir && T.any (fun q => preB e.path q && sees q))
+
+/-- The listing of the children `cs`, cut at `n` entries. -/
+def listing (sees : List String → Bool) (T : List (List String)) (n : Nat) (cs : List Entry) :
+    List Entry :=
+  (cs.filter (shown sees T)).take n
+
+/-- A listing never shows a path the caller has no reaching grant for: a file only with one for
+it, a folder only with one for it or for some path under it. `hs`: the server's decision is
+sound (`role(..).is_some()` only with a reaching grant or a site role). -/
+theorem listing_sound (R : List (List String)) (gs : List Grant) (a : Nat) (site : Bool)
+    (sees : List String → Bool) (hs : ∀ p, sees p = true → Sees R gs a site p)
+    (T : List (List String)) (n : Nat) (cs : List Entry) (e : Entry)
+    (he : e ∈ listing sees T n cs) :
+    ∃ q, Pre e.path q ∧ Sees R gs a site q ∧ (e.dir = false → q = e.path) := by
+  have hf : e ∈ cs.filter (shown sees T) := List.mem_of_mem_take he
+  have hsh : shown sees T e = true := (List.mem_filter.mp hf).2
+  simp only [shown, Bool.or_eq_true, Bool.and_eq_true, List.any_eq_true] at hsh
+  rcases hsh with h | ⟨hd, q, _, hpq, hq⟩
+  · exact ⟨e.path, pre_refl _, hs _ h, fun _ => rfl⟩
+  · exact ⟨q, preB_sound _ _ hpq, hs _ hq, fun h => by rw [h] at hd; cases hd⟩
+
+/-- Every child the caller sees is listed when the listing is not cut. -/
+theorem listing_complete_files (sees : List String → Bool) (T : List (List String)) (n : Nat)
+    (cs : List Entry) (hn : cs.length ≤ n) (e : Entry) (hc : e ∈ cs) (h : sees e.path = true) :
+    e ∈ listing sees T n cs := by
+  have hl : (cs.filter (shown sees T)).length ≤ n :=
+    Nat.le_trans (List.length_filter_le _ _) hn
+  simp only [listing, List.take_of_length_le hl]
+  exact List.mem_filter.mpr ⟨hc, by simp [shown, h]⟩
+
+/-- A folder seen only through a deeper grant is listed, and that grant is inside it. -/
+example :
+    let R := [["acme", "purchased"]]
+    let gs := [(⟨["acme", "purchased"], 4, .viewer⟩ : Grant)]
+    Sees R gs 4 false ["acme", "purchased", "bolt.fg"] ∧ Pre ["acme"] ["acme", "purchased", "bolt.fg"] := by
+  refine ⟨Or.inr ⟨_, List.mem_singleton.mpr rfl, rfl, ⟨rfl, rfl, trivial⟩, fun f hf => ?_⟩,
+    ⟨rfl, trivial⟩⟩
+  rw [List.mem_singleton.mp hf.1]
+  exact pre_refl _
 
 end Grants
