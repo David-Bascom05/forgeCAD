@@ -1,7 +1,8 @@
 //! Revision-guarded edits of interior Tet10 cells. Node and cell IDs in this file are zero based.
 use super::{fields, string};
+use crate::mesh_control::{Control, Kind, Outcome, Status};
 use forge_fea::{Mesh, split_tet};
-use forge_lang::syntax::{self, ExprKind, StmtKind};
+use forge_lang::syntax::{self, ExprKind};
 use forge_math::hash::Hash128;
 
 pub(crate) fn read(expr: Option<&ExprKind>) -> Result<Vec<String>, String> {
@@ -45,48 +46,92 @@ pub(crate) fn replay(mesh: &mut Mesh, edits: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Append a split to the study's ordered operations, preserving existing comments and literals.
+/// The place a Tet10 split is written at: the cell's corner centroid in the part frame.
+pub fn split_anchor(mesh: &Mesh, cell: usize) -> Result<forge_math::Point3, String> {
+    let nodes = mesh
+        .cells
+        .get(cell)
+        .ok_or("selected tetrahedron no longer exists")?;
+    let mut c = forge_math::Vec3::ZERO;
+    for &id in &nodes[..4] {
+        c += *mesh.points.get(id).ok_or("invalid tetrahedron node")?;
+    }
+    let c = c / 4.;
+    Ok(forge_math::Point3::new(c.x, c.y, c.z))
+}
+
+/// Split by place: each control takes the Tet10 whose corner centroid is nearest its point, if
+/// within a quarter of that cell's longest corner edge. One that cannot reattach, or whose cell
+/// will not split (the boundary, an inverted child), is reported and skipped.
+pub(crate) fn replay_controls(mesh: &mut Mesh, controls: &[Control]) -> Vec<Status> {
+    controls
+        .iter()
+        .enumerate()
+        .map(|(i, control)| {
+            let outcome = match nearest_cell(mesh, control.at) {
+                Err(why) => Outcome::NotAttached(why),
+                Ok(cell) => match split_tet(mesh, cell) {
+                    Ok(()) => Outcome::Applied(format!("Tet10 {} split at its centroid", cell + 1)),
+                    Err(why) => Outcome::NotAttached(why),
+                },
+            };
+            Status {
+                index: i + 1,
+                control: *control,
+                outcome,
+            }
+        })
+        .collect()
+}
+
+fn nearest_cell(mesh: &Mesh, at: forge_math::Point3) -> Result<usize, String> {
+    let mut best: Option<(f64, usize)> = None;
+    let mut second = f64::INFINITY;
+    for cell in 0..mesh.cells.len() {
+        let d = (split_anchor(mesh, cell)? - at).length();
+        match best {
+            Some((bd, _)) if d >= bd => second = second.min(d),
+            _ => {
+                if let Some((bd, _)) = best {
+                    second = second.min(bd);
+                }
+                best = Some((d, cell));
+            }
+        }
+    }
+    let (d, cell) = best.ok_or("the mesh has no cells")?;
+    let corners = &mesh.cells[cell][..4];
+    let longest = (0..4)
+        .flat_map(|a| (a + 1..4).map(move |b| (a, b)))
+        .map(|(a, b)| (mesh.points[corners[a]] - mesh.points[corners[b]]).length())
+        .fold(0., f64::max);
+    if d > 0.25 * longest {
+        return Err(format!(
+            "no Tet10 centroid within a quarter of its longest edge (nearest {:.4} mm away)",
+            d
+        ));
+    }
+    if second - d <= 1e-9 * longest.max(1.) {
+        return Err("two Tet10 centroids are equally near; move the control onto one".into());
+    }
+    Ok(cell)
+}
+
+/// Append a split to the study's mesh controls at the cell's centroid. It reattaches by place
+/// after a CAD change and replays to exactly this split on the same mesh.
 pub fn append_split(source: &str, mesh: &Mesh, cell: usize) -> Result<String, String> {
     let program = syntax::parse(source).map_err(|e| format!("study syntax: {e:?}"))?;
     let values = fields(&program)?;
     if !values.contains_key("domain") {
         return Err("a Tet10 split requires a solid study".into());
     }
-    let prior = read(values.get("tet_splits").copied())?;
-    let token = identity(mesh, cell)?;
-    let mut result = source.to_owned();
-    let quoted = format!("\"{token}\"");
-    if let Some(value) = program.iter().find_map(|s| match &s.kind {
-        StmtKind::Assign { name, value } if name == "tet_splits" => Some(value),
-        _ => None,
-    }) {
-        let ExprKind::List(list) = &value.kind else {
-            unreachable!()
-        };
-        if let Some(last) = list.last() {
-            result.insert_str(last.span.hi as usize, &format!(", {quoted}"));
-        } else {
-            let start = value.span.lo as usize;
-            let lex = syntax::lex(&source[start..value.span.hi as usize])
-                .map_err(|e| format!("tet_splits syntax: {e:?}"))?;
-            let open = lex
-                .iter()
-                .find(|tok| &source[start + tok.span.lo as usize..start + tok.span.hi as usize] == "[")
-                .ok_or("invalid tet_splits list")?;
-            result.insert_str(start + open.span.hi as usize, &quoted);
-        }
-    } else {
-        debug_assert!(prior.is_empty());
-        let newline = if source.contains("\r\n") { "\r\n" } else { "\n" };
-        if !source.ends_with('\n') {
-            result.push_str(newline);
-        }
-        result.push_str(&format!("tet_splits = [{quoted}]"));
-        if source.ends_with('\n') {
-            result.push_str(newline);
-        }
-    }
-    Ok(result)
+    crate::mesh_control::append(
+        source,
+        &Control {
+            kind: Kind::Split,
+            at: split_anchor(mesh, cell)?,
+        },
+    )
 }
 
 #[cfg(test)]
@@ -108,42 +153,67 @@ mod tests {
         }
     }
 
-    fn edits(source: &str) -> Vec<String> {
+    fn controls(source: &str) -> Vec<Control> {
         let p = syntax::parse(source).unwrap();
-        read(fields(&p).unwrap().get("tet_splits").copied()).unwrap()
+        crate::mesh_control::read(fields(&p).unwrap().get("mesh_controls").copied()).unwrap()
     }
 
     #[test]
-    fn two_guarded_edits_replay_and_detect_changed_geometry_and_same_cell_id() {
+    fn legacy_identity_splits_still_replay_and_refuse_changed_geometry() {
         let mut mesh = tet();
-        let study = "structural\r\ndomain = \"solid\"\r\n# exact Δ";
-        let first = append_split(study, &mesh, 0).unwrap();
-        assert!(first.starts_with(&format!("{study}\r\n")));
-        replay(&mut mesh, &edits(&first)).unwrap();
-        let second = append_split(&first, &mesh, 2).unwrap();
+        let first = identity(&mesh, 0).unwrap();
+        replay(&mut mesh, std::slice::from_ref(&first)).unwrap();
+        let second = identity(&mesh, 2).unwrap();
         let mut clean = tet();
-        replay(&mut clean, &edits(&second)).unwrap();
+        replay(&mut clean, &[first.clone(), second.clone()]).unwrap();
         split_tet(&mut mesh, 2).unwrap();
         assert_eq!(clean.cells, mesh.cells);
         assert_eq!(clean.points, mesh.points);
         let mut changed = tet();
         changed.points[4].z += 1e-14;
         assert!(
-            replay(&mut changed, &edits(&second))
+            replay(&mut changed, &[first, second])
                 .unwrap_err()
                 .contains("stale")
         );
-        assert!(replay(&mut mesh, &edits(&first)).unwrap_err().contains("stale"));
+    }
+
+    #[test]
+    fn splits_written_by_place_replay_exactly_and_survive_a_small_move() {
+        let mut mesh = tet();
+        let study = "structural\r\ndomain = \"solid\"\r\n# exact Δ";
+        let first = append_split(study, &mesh, 0).unwrap();
+        assert!(first.starts_with(&format!("{study}\r\n")));
+        let applied = replay_controls(&mut mesh, &controls(&first));
+        assert!(applied[0].applied());
+        let second = append_split(&first, &mesh, 2).unwrap();
+        let mut clean = tet();
+        let statuses = replay_controls(&mut clean, &controls(&second));
+        assert!(statuses.iter().all(Status::applied), "{statuses:?}");
+        split_tet(&mut mesh, 2).unwrap();
+        assert_eq!(clean.cells, mesh.cells);
+        assert_eq!(clean.points, mesh.points);
+        // a nudged node: the splits still find their cells
+        let mut moved = tet();
+        moved.points[4].z += 1e-6;
+        assert!(
+            replay_controls(&mut moved, &controls(&second))
+                .iter()
+                .all(Status::applied)
+        );
         assert!(append_split(study, &mesh, 99).is_err());
     }
 
     #[test]
     fn append_to_authored_empty_and_commented_lists_preserves_text() {
-        let source = "structural\ndomain = \"solid\"\ntet_splits = (([  ]))  # later\n";
+        let source = "structural\ndomain = \"solid\"\nmesh_controls = (([  ]))  # later\n";
         let mesh = tet();
-        let token = identity(&mesh, 0).unwrap();
         let first = append_split(source, &mesh, 0).unwrap();
-        assert_eq!(first, source.replace("[  ]", &format!("[\"{token}\"  ]")));
-        assert_eq!(edits(&first), [token]);
+        let entry = crate::mesh_control::entry(&Control {
+            kind: Kind::Split,
+            at: split_anchor(&mesh, 0).unwrap(),
+        });
+        assert_eq!(first, source.replace("[  ]", &format!("[  {entry}]")));
+        assert_eq!(controls(&first).len(), 1);
     }
 }

@@ -228,7 +228,7 @@ def parity(work, native, wasm, cases):
     study = prototype/'solid_pressure.fg'
     recipes = output(study, ['--split-tet','1'])
     identical('guarded split recipe', *recipes)
-    assert b'tet_splits' in recipes[0] and recipes[0] != study.read_bytes()
+    assert b'mesh_controls = [("split", (' in recipes[0] and recipes[0] != study.read_bytes()
     revised = edited/'centroid.fg'
     revised.write_bytes(recipes[0])
     compare('guarded_split', revised, [])

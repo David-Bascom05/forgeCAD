@@ -255,6 +255,7 @@ fn evaluate(
         || study.min_quality > 0.
         || study.pressure.is_some()
         || !study.tet_splits.is_empty()
+        || !study.mesh_controls.is_empty()
         || matches!(analysis, Analysis::SolidDeck(_))
     {
         let inspection = inspection.map_or_else(|| forge_fea::inspect_tets(&domain.mesh), Ok)?;

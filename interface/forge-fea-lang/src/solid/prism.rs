@@ -297,6 +297,7 @@ pub(super) fn imported(
             cad_volume: mass.volume,
             loaded_area,
             loaded_area_tolerance: super::cad_area_tolerance(body, [loaded]),
+            controls: Vec::new(),
             restraints: None,
         }),
     })

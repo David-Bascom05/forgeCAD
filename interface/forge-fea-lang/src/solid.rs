@@ -53,6 +53,8 @@ pub struct Study {
     pub min_quality: f64,
     pub max_relative_volume_error: f64,
     pub tet_splits: Vec<String>,
+    /// Manual controls anchored by place; a solid study takes splits.
+    pub mesh_controls: Vec<crate::mesh_control::Control>,
 }
 
 impl Study {
@@ -146,6 +148,16 @@ fn read_one(mut fields: Fields<'_>) -> Result<Study, String> {
         return Err("max_relative_volume_error must be between 0 and 0.001".into());
     }
     let tet_splits = crate::solid_edit::read(fields.remove("tet_splits"))?;
+    let mesh_controls = crate::mesh_control::read(fields.remove("mesh_controls"))?;
+    if let Some(c) = mesh_controls
+        .iter()
+        .position(|c| c.kind != crate::mesh_control::Kind::Split)
+    {
+        return Err(format!(
+            "mesh control {}: a solid study takes split controls; swap, collapse, smooth and lock are for shell studies",
+            c + 1
+        ));
+    }
     if let Some(k) = fields.keys().next() {
         return Err(format!("unknown study field {k}"));
     }
@@ -181,6 +193,7 @@ fn read_one(mut fields: Fields<'_>) -> Result<Study, String> {
         min_quality,
         max_relative_volume_error,
         tet_splits,
+        mesh_controls,
     })
 }
 
@@ -193,6 +206,8 @@ pub struct Domain {
     pub loaded_area: f64,
     /// CAD area comparison allows quadratic approximation for curved supports or trims.
     pub loaded_area_tolerance: f64,
+    /// What became of each manual mesh control, in `mesh_controls` order.
+    pub controls: Vec<crate::mesh_control::Status>,
 }
 
 pub struct Binding {
@@ -416,6 +431,7 @@ fn bind_domain(
         cad_volume: mass.volume * fraction,
         loaded_area: areas[1] * fraction,
         loaded_area_tolerance: cad_area_tolerance(body, face_groups[1].iter().copied()),
+        controls: Vec::new(),
     };
     replay(study, &mut domain)?;
     let inspection = if unstructured {
@@ -434,6 +450,7 @@ fn bind_domain(
 
 fn replay(study: &Study, domain: &mut Domain) -> Result<(), String> {
     crate::solid_edit::replay(&mut domain.mesh, &study.tet_splits)?;
+    domain.controls = crate::solid_edit::replay_controls(&mut domain.mesh, &study.mesh_controls);
     if let Some((free, _)) = &mut domain.restraints {
         free.resize(domain.mesh.points.len(), 7);
     }
@@ -608,6 +625,9 @@ pub fn prepare_bound(path: &Path, source: &str, expected: Option<&Body>) -> Resu
         domain.mesh.cells.len(),domain.mesh.points.len(),domain.cad_volume,inspection.volume,inspection.loaded_area,inspection.cells[inspection.worst_cell].mean_ratio,inspection.worst_cell+1).unwrap();
     if let Some(issue) = &quality_issue {
         writeln!(report, "mesh quality: {issue}").unwrap();
+    }
+    for status in &domain.controls {
+        writeln!(report, "{}", status.line()).unwrap();
     }
     Ok(SolidPreview {
         study,

@@ -128,9 +128,15 @@ fn selected_pressure_cell_split_preserves_all_external_faces_loads_and_supports(
     assert_eq!(twice.domain.mesh.cells.len(), mesh.cells.len() + 6);
     assert_eq!(twice.domain.mesh.loaded, mesh.loaded);
 
+    // a remesh no longer fails the study: the split reattaches by place or says why not
     let remeshed = solid::set_size(&edited, "local_mm", 2.5).unwrap();
-    let err = solid::prepare(&f.path(), &remeshed).err().unwrap();
-    assert!(err.contains("stale Tet10 split"), "{err}");
+    let resized = solid::prepare(&f.path(), &remeshed).unwrap();
+    assert_eq!(resized.domain.controls.len(), 1);
+    assert!(
+        resized.report.contains("mesh control 1 split at"),
+        "{}",
+        resized.report
+    );
     assert_eq!(
         solid::prepare(&f.path(), &edited).unwrap().signature(),
         revised.signature()
