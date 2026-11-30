@@ -956,6 +956,18 @@ fn connection(
     {
         return fail(&mut w, "you do not have access to this part");
     }
+    // an assembly built by a client that cannot read every part builds some of them from provided
+    // geometry: its body hashes are not the server's source build's, so they are not compared
+    // (a false divergence otherwise)
+    let partial_asm = shared.as_ref().is_some_and(|(sh, p)| {
+        let is_asm = std::fs::read_to_string(c.root.join(&doc)).is_ok_and(|t| {
+            t.lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty() && !l.starts_with('#'))
+                == Some("assembly")
+        });
+        is_asm && http::documents(&c.root).iter().any(|d| sh.role(p, d).is_none())
+    });
     if client.is_empty()
         || client.len() > 128
         || !client
@@ -1041,6 +1053,8 @@ fn connection(
             Ok(forge_ws::Msg::Close) | Err(_) => break,
         };
         match Up::parse(&m) {
+            // (see partial_asm: not compared)
+            Ok(Up::BuildHash { .. }) if partial_asm => {}
             // sharing, checked on every message (a role can change while connected): no longer
             // visible, the connection stops; an edit or a version needs an editor
             Ok(up)

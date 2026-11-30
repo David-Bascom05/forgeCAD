@@ -70,7 +70,7 @@ fn share_err(e: crate::sharing::ShareError) -> Reply {
 }
 
 /// Every `.fg` under `root` (relative, `/`-separated), hidden folders and the server's own left out.
-fn documents(root: &std::path::Path) -> Vec<String> {
+pub fn documents(root: &std::path::Path) -> Vec<String> {
     let mut out = vec![];
     let mut stack = vec![(root.to_path_buf(), String::new())];
     while let Some((dir, rel)) = stack.pop() {
