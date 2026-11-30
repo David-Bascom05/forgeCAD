@@ -21,6 +21,9 @@ import ForgeCam
 #print axioms ForgeCam.G5rt_of_check
 #print axioms ForgeCam.lineOkQ_iff
 #print axioms ForgeCam.Post.round_trip
+#print axioms ForgeCam.Post.marks_round_trip
+#print axioms ForgeCam.core_disjoint_of_frontier
+#print axioms ForgeCam.G1in_of_frontier
 #print axioms ForgeCam.Post.G6
 #print axioms ForgeCam.Post.faulty_counterexample
 #print axioms ForgeCam.Post.fixed_on_counterexample

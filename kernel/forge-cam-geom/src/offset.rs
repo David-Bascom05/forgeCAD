@@ -593,8 +593,53 @@ fn duplicate(cx: &mut Ctx, kept: &[Piece], sp: &Piece) -> bool {
 
 /// Links kept pieces into closed loops.
 pub(crate) fn link(cx: &mut Ctx, kept: &[Piece]) -> Result<Vec<OLoop>, OffsetError> {
+    let links = link_starts(cx, kept)?;
+    let mut out = Vec::with_capacity(links.len());
+    let mut k = 0;
+    while k < links.len() {
+        out.push(links[k].1.clone());
+        k += 1;
+    }
+    Ok(out)
+}
+
+/// The loop of lines `segs` as `link` gives it out when its pieces are linked alone, one chain
+/// from its first piece: each vertex on the grid (a literal's grid point is its f64's), then
+/// to_loop's rules for slivers and points.
+pub(crate) fn line_loop(segs: &[Seg]) -> OLoop {
+    let n = segs.len();
+    let mut verts: Vec<P2> = Vec::with_capacity(n);
+    let mut i = 0;
+    while i < n {
+        let s = segs[i].start();
+        verts.push(p2(on_grid(s.x), on_grid(s.y)));
+        i += 1;
+    }
+    let mut out = Vec::with_capacity(n);
+    let mut i = 0;
+    while i < n {
+        out.push(Seg::Line {
+            a: verts[i],
+            b: verts[(i + 1) % n],
+        });
+        i += 1;
+    }
+    finish_loop(&verts, out)
+}
+
+/// Links kept pieces into closed loops, each with the index of the piece its chain starts at.
+pub(crate) fn link_starts(cx: &mut Ctx, kept: &[Piece]) -> Result<Vec<(usize, OLoop)>, OffsetError> {
     let n = kept.len();
     let mut used = vec![false; n];
+    // the pieces' starts by their boxes: a piece whose start's box is apart from an end's cannot
+    // start there (arr::same's first test), so only the others are asked
+    let mut sb = Vec::with_capacity(n);
+    let mut i = 0;
+    while i < n {
+        sb.push(crate::region::pt_box(cx, kept[i].s));
+        i += 1;
+    }
+    let starts = crate::boxes::Grid::new(sb);
     // the f64 of each exact end, computed once per piece end and shared with the next piece
     let mut loops = Vec::new();
     let mut start = 0;
@@ -608,10 +653,12 @@ pub(crate) fn link(cx: &mut Ctx, kept: &[Piece]) -> Result<Vec<OLoop>, OffsetErr
         if !kept[start].full {
             let mut cur = start;
             loop {
-                if arr::same(cx, kept[cur].e, kept[start].s) && closes_here(cx, kept, &used, cur, start) {
+                if arr::same(cx, kept[cur].e, kept[start].s)
+                    && closes_here(cx, kept, &starts, &used, cur, start)
+                {
                     break;
                 }
-                let nx = next_piece(cx, kept, &used, cur);
+                let nx = next_piece(cx, kept, &starts, &used, cur);
                 match nx {
                     Some(j) => {
                         used[j] = true;
@@ -622,7 +669,7 @@ pub(crate) fn link(cx: &mut Ctx, kept: &[Piece]) -> Result<Vec<OLoop>, OffsetErr
                 }
             }
         }
-        loops.push(to_loop(cx, kept, &chain));
+        loops.push((start, to_loop(cx, kept, &chain)));
         start += 1;
     }
     Ok(loops)
@@ -630,33 +677,50 @@ pub(crate) fn link(cx: &mut Ctx, kept: &[Piece]) -> Result<Vec<OLoop>, OffsetErr
 
 /// At the loop's start point: close it, unless another unused piece starting here is a sharper
 /// left turn than the loop's own first piece (then the walk goes on through it first).
-fn closes_here(cx: &mut Ctx, kept: &[Piece], used: &[bool], cur: usize, start: usize) -> bool {
-    match next_piece_with(cx, kept, used, cur, Some(start)) {
+fn closes_here(
+    cx: &mut Ctx,
+    kept: &[Piece],
+    starts: &crate::boxes::Grid,
+    used: &[bool],
+    cur: usize,
+    start: usize,
+) -> bool {
+    match next_piece_with(cx, kept, starts, used, cur, Some(start)) {
         Some(j) => j == start,
         None => true,
     }
 }
 
-fn next_piece(cx: &mut Ctx, kept: &[Piece], used: &[bool], cur: usize) -> Option<usize> {
-    next_piece_with(cx, kept, used, cur, None)
+fn next_piece(
+    cx: &mut Ctx,
+    kept: &[Piece],
+    starts: &crate::boxes::Grid,
+    used: &[bool],
+    cur: usize,
+) -> Option<usize> {
+    next_piece_with(cx, kept, starts, used, cur, None)
 }
 
 /// The unused piece starting at cur's end with the sharpest left turn (or `also`, if given).
 fn next_piece_with(
     cx: &mut Ctx,
     kept: &[Piece],
+    starts: &crate::boxes::Grid,
     used: &[bool],
     cur: usize,
     also: Option<usize>,
 ) -> Option<usize> {
     let end = kept[cur].e;
     let mut cands: Vec<usize> = Vec::new();
-    let mut j = 0;
-    while j < kept.len() {
+    let mut near: Vec<u32> = Vec::new();
+    starts.query(crate::region::pt_box(cx, end), &mut near);
+    let mut c = 0;
+    while c < near.len() {
+        let j = near[c] as usize;
         if (!used[j] || Some(j) == also) && j != cur && arr::same(cx, kept[j].s, end) {
             cands.push(j);
         }
-        j += 1;
+        c += 1;
     }
     if cands.len() <= 1 {
         return cands.first().copied();
@@ -776,6 +840,12 @@ fn to_loop(cx: &mut Ctx, kept: &[Piece], chain: &[usize]) -> OLoop {
         segs.push(sg);
         i += 1;
     }
+    finish_loop(&verts, segs)
+}
+
+/// A loop's vertices (on the grid) and pieces as given out: to_loop's rules for slivers and
+/// loops that round to a point.
+fn finish_loop(verts: &[P2], mut segs: Vec<Seg>) -> OLoop {
     // a piece whose two ends round to one f64 point (an arc of radius near zero, a sliver) is
     // dropped: its neighbours share that vertex, so the loop stays closed, and the region moves
     // by less than the rounding of its vertices; kept, it would read as a full circle or a
@@ -784,7 +854,7 @@ fn to_loop(cx: &mut Ctx, kept: &[Piece], chain: &[usize]) -> OLoop {
     // region it has no area; as tool centres, a plunge there clears the tool's disk)
     let (mut x0, mut y0, mut x1, mut y1) =
         (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-    for v in &verts {
+    for v in verts {
         x0 = x0.min(v.x);
         y0 = y0.min(v.y);
         x1 = x1.max(v.x);

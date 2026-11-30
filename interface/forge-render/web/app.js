@@ -84,7 +84,7 @@ function openDialog() {
   const list = files().filter((p) => /\.(fg|dwg)$/i.test(p)).sort();
   d.innerHTML = `<form method="dialog"><h3 style="margin:0 0 8px">Open</h3>
     <div id="forge-open-list"></div>
-    <p><label>From this computer: <input type="file" id="forge-open-file" multiple accept=".fg,.dwg,.ttf,.otf,.step,.stp,.zip"></label></p>
+    <p><label>From this computer: <input type="file" id="forge-open-file" multiple accept=".fg,.dwg,.ttf,.otf,.step,.stp,.zip,.FCStd,.fcstd"></label></p>
     <p><label>A folder: <input type="file" id="forge-open-dir" webkitdirectory></label></p>
     <p><button value="export" id="forge-export">Export the project (.zip)</button> <button value="cancel">Cancel</button></p></form>`;
   const ul = d.querySelector("#forge-open-list");
@@ -104,6 +104,12 @@ function openDialog() {
     const got = [];
     for (const f of input.files) {
       const bytes = new Uint8Array(await f.arrayBuffer());
+      // a FreeCAD document is imported (File > Import's dialog), not kept as it is
+      if (!folder && /\.fcstd$/i.test(f.name)) {
+        d.close();
+        fc.app_import(f.name, bytes);
+        return;
+      }
       if (/\.zip$/i.test(f.name)) got.push(...(await unzip(bytes)));
       else got.push({ path: folder ? f.webkitRelativePath : f.name, bytes });
     }
@@ -121,6 +127,30 @@ function openDialog() {
     e.preventDefault();
     const all = fc.fs_list(MOUNT).map((p) => ({ path: p.slice(MOUNT.length + 1), bytes: fc.fs_read(p) }));
     download("project.zip", zip(all));
+  };
+  document.body.append(d);
+  d.showModal();
+}
+
+/// File > Import…: a FreeCAD document or a model file from the computer, handed to the app
+/// (`app_import`), whose Import dialog takes it from there; its part files go to the project.
+function importDialog() {
+  const old = document.getElementById("forge-import");
+  if (old) old.remove();
+  const d = document.createElement("dialog");
+  d.id = "forge-import";
+  d.style.cssText = "font: 13px system-ui, sans-serif; min-width: 380px";
+  d.innerHTML = `<form method="dialog"><h3 style="margin:0 0 8px">Import</h3>
+    <p>A FreeCAD document (.FCStd), or a STEP, IGES, OpenCascade or Parasolid model.</p>
+    <p><label>From this computer: <input type="file" id="forge-import-file"
+      accept=".FCStd,.fcstd,.step,.stp,.iges,.igs,.brep,.x_t,.x_b,.xmt_txt,.xmt_bin"></label></p>
+    <p><button value="cancel">Cancel</button></p></form>`;
+  d.querySelector("#forge-import-file").onchange = async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    const bytes = new Uint8Array(await f.arrayBuffer());
+    d.close();
+    fc.app_import(f.name, bytes);
   };
   document.body.append(d);
   d.showModal();
@@ -257,6 +287,7 @@ if (store) {
   });
 }
 window.forge_pick = openDialog;
+window.forge_import = importDialog;
 // Files the app exports (NC programs, a setup sheet): the browser's save picker where it has one
 // (and the page may use it: a save needs the user's click, so it falls back when refused), else a
 // download; several go in one zip. window.forge_exported says what was saved last.
