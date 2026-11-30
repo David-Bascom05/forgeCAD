@@ -2437,7 +2437,7 @@ mod tests {
         assert!(m.rows.contains(&Row::Hor(vec![rf("l1"), rf("l3")])));
         assert!(m.rows.contains(&Row::Ver(vec![rf("l2"), rf("l4")])));
         assert!(m.rows.contains(&Row::Co(rf("l1.a"), rf("l5"))), "{:?}", m.rows);
-        assert_eq!(m.note.as_deref(), Some("the rectangle became 4 lines"));
+        assert_eq!(m.note.as_deref(), Some("The rectangle became 4 lines"));
     }
 
     #[test]
