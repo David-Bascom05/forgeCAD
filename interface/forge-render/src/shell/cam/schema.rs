@@ -175,6 +175,14 @@ pub const OPS: &[OpSpec] = &[
                 Choice(&["climb", "conventional"]),
                 "climb",
             ),
+            f(
+                "comp",
+                "Compensation",
+                Passes,
+                Choice(&["wear", "inverse_wear"]),
+                "computer",
+            ),
+            f("wear", "Max wear", Passes, Len, "0.1"),
             f("finish", "Finishing passes", Passes, Count, "1"),
             f(
                 "finish_step",

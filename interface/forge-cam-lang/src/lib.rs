@@ -431,6 +431,11 @@ pub struct OpOut {
     pub probe: Option<probing::ProbeOut>,
     /// The op's own coolant (`coolant:` on the op): over the program's and the path's own.
     pub coolant: Option<forge_post::Coolant>,
+    /// Cutter radius compensation (`contour(.., comp: "wear", wear: W)`): the side the control
+    /// puts the tool on, and the most the wear register may hold (mm). The path posted is the
+    /// tool centre's; certified as posted, and again with every body grown by what the register
+    /// can move it (`comp_check`).
+    pub comp: Option<(forge_post::CompSide, f64)>,
 }
 
 /// `Cam::check`'s answer for one op: clear only if it was posted and every check passed.
@@ -657,6 +662,8 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "min_feed",
             "max_feed",
             "coolant",
+            "comp",
+            "wear",
         ],
     ),
     (
@@ -2538,12 +2545,13 @@ fn get_str(m: &BTreeMap<String, V>, k: &str, default: Option<&str>) -> Result<St
 }
 
 /// The project's own posts: each `cam/posts/NAME.toml` beside the document, its text by NAME
-/// (only files of at most `forge_post::USER_MAX` bytes are read; a bigger one is kept as an
-/// empty text, refused when a program names it). Nothing is read unless the folder is there.
+/// (only files of at most `forge_post::USER_MAX` bytes are read; a bigger one is kept as a text
+/// over the limit, so `Dialect::user` refuses it by its size when a program names it). Through
+/// forge_dirs::fs (the browser has no std file system). Nothing is read unless the folder is.
 fn user_posts(dir: &Path) -> BTreeMap<String, (String, String)> {
     let mut out = BTreeMap::new();
     let pdir = dir.join("cam").join("posts");
-    let Ok(rd) = std::fs::read_dir(&pdir) else {
+    let Ok(rd) = forge_dirs::fs::read_dir(&pdir) else {
         return out;
     };
     for e in rd.flatten() {
@@ -2558,7 +2566,7 @@ fn user_posts(dir: &Path) -> BTreeMap<String, (String, String)> {
             .metadata()
             .is_ok_and(|m| m.len() as usize <= forge_post::USER_MAX);
         let text = if small {
-            std::fs::read_to_string(&p).unwrap_or_default()
+            forge_dirs::fs::read_to_string(&p).unwrap_or_default()
         } else {
             "#".repeat(forge_post::USER_MAX + 1)
         };
@@ -2923,6 +2931,12 @@ impl Cam {
                             let _sp = prof::span(|| format!("stmt\t{fname}\t{name}"));
                             self.call(name, fname, &a, dir)?
                         };
+                        // a contour's cutter radius compensation (`comp:`, `wear:`)
+                        if let V::Op(i) = &v
+                            && self.ops[*i].kind == "contour"
+                        {
+                            self.ops[*i].comp = comp_of(&a)?;
+                        }
                         // an op's own coolant, over the program's (`coolant:` on any op)
                         if let (V::Op(i), Some(c)) = (&v, a.get("coolant")) {
                             let m = self.setups[self.ops[*i].setup].machine.clone();
@@ -2977,6 +2991,79 @@ impl Cam {
 /// z-level's default floor over a bare support: one posting step above it (0.0001 in, the
 /// coarsest common post's step: a metric post's 0.001 mm rounds it up, an inch post's is it).
 const ZLEVEL_SUPPORT_STEP: f64 = 0.00254;
+
+/// A contour's cutter radius compensation: `comp: "computer"` (the default: the tool centre's
+/// path, no G41/G42), `"wear"` (the same path under G41/G42 with the tool's number as D, so the
+/// control adds only what its wear register holds: at most `wear:`, default 0.1 mm), or
+/// `"inverse_wear"` (the other side, the register's sign reversed). `"control"` (the part's edge
+/// posted, the control offsetting by the whole radius) is refused: its path is the control's to
+/// compute, not certified here. Wear needs each loop's leads to begin and end with a line longer
+/// than the wear (the control's entry and exit move), and no tabs (a tab's vertical move has no
+/// XY motion, which compensation cannot follow).
+fn comp_of(a: &BTreeMap<String, V>) -> Result<Option<(forge_post::CompSide, f64)>, String> {
+    let words = "comp: \"computer\", \"wear\" or \"inverse_wear\"";
+    let mode = match a.get("comp") {
+        None => {
+            if a.contains_key("wear") {
+                return Err("`wear:` is for `comp: \"wear\"` (or \"inverse_wear\")".into());
+            }
+            return Ok(None);
+        }
+        Some(V::Str(m)) => m.as_str(),
+        Some(_) => return Err(words.into()),
+    };
+    let inverse = match mode {
+        "computer" => return Ok(None),
+        "wear" => false,
+        "inverse_wear" => true,
+        "control" => {
+            return Err("comp: \"control\" (the part's edge posted, the control offsetting by the whole tool radius) is not certified: the path would be the control's to compute. Use comp: \"wear\" (the tool centre's path posted; the register holds the wear)".into());
+        }
+        _ => return Err(words.into()),
+    };
+    let wear = get_num(a, "wear", Some(0.1))?;
+    if !(wear.is_finite() && wear > 0.0 && wear <= 5.0) {
+        return Err("wear: the most the wear register may hold, mm, over 0 and at most 5".into());
+    }
+    // the leads: the control enters on the lead-in's line and leaves on the lead-out's
+    let lead = get_str(a, "lead", Some("none"))?;
+    let need = format!(
+        "comp: \"{mode}\" needs a lead whose line is longer than the wear ({wear} mm): add `lead: \"line\"`, or `lead: \"arc\", lead_length: L` with L over {wear} (and lead_radius over it)"
+    );
+    match lead.as_str() {
+        "line" => {
+            if a.get("lead_length").and_then(num).is_some_and(|l| l <= wear) {
+                return Err(need);
+            }
+        }
+        "arc" => {
+            let l = a.get("lead_length").and_then(num).unwrap_or(0.0);
+            let r = a.get("lead_radius").and_then(num);
+            if l <= wear || r.is_some_and(|r| r <= wear) {
+                return Err(need);
+            }
+        }
+        _ => return Err(need),
+    }
+    for k in ["tabs", "tab_spacing", "tab_at"] {
+        if a.contains_key(k) {
+            return Err(format!(
+                "comp: \"{mode}\" and `{k}:`: a tab's vertical move has no XY motion, which the control cannot compensate; cut the tabs without compensation"
+            ));
+        }
+    }
+    // climb puts the part on the tool's right: the tool left of its path (G41)
+    let climb = !matches!(a.get("direction"), Some(V::Str(s)) if s == "conventional");
+    let left = climb != inverse;
+    Ok(Some((
+        if left {
+            forge_post::CompSide::Left
+        } else {
+            forge_post::CompSide::Right
+        },
+        wear,
+    )))
+}
 
 /// A `coolant:` word, checked against each named machine's coolants ("off" always taken).
 fn coolant_of(v: &V, lib: &Library, machines: &[&str]) -> Result<forge_post::Coolant, String> {
@@ -6135,6 +6222,7 @@ impl Cam {
             finish: None,
             probe: None,
             coolant: None,
+            comp: None,
         };
         let built = match normal {
             // inspect: one point along its own normal
@@ -6245,6 +6333,7 @@ impl Cam {
             posted: vec![],
             probe: None,
             coolant: None,
+            comp: None,
         };
         let mut voids: Vec<(Option<Region>, f64)> = vec![];
         let paths: Result<Vec<OpPath>, String> = match kind {
@@ -9270,6 +9359,10 @@ fn mm(x: f64) -> String {
 /// it must keep, and where (the move, its kind, the point). The check itself stays in `checks`,
 /// typed, and its rule is the op's `code`.
 fn check_words(c: &CheckOut) -> String {
+    // the compensation pass's own refusal: no tool grown by the wear could be made exactly
+    if c.rule == "compensation" {
+        return c.other.clone();
+    }
     let kind = match c.phase {
         "cut" => "a cutting move",
         "plunge" => "a plunge",
@@ -10546,6 +10639,65 @@ impl Cam {
             s.clearance,
             surfacing,
         );
+        // under compensation (`comp: "wear"`) the control moves the tool sideways by what its
+        // wear register holds, at most w, and the cutter in it may be up to w larger: every body
+        // is checked again grown by what that can move it (the cutter by 2w, the rest by w; a
+        // body moved by d lies in it grown by d), against the in-process stock (which holds the
+        // part) and the fixture. The cutter's own cut is the nominal one (the register set to
+        // the cutter's size puts its edge on the posted path's): the pass above.
+        if let Some((_, w0)) = self.ops[oi].comp {
+            // the wear rounded up to a multiple of 2^-20 mm (a larger wear is checked: sound),
+            // so the radii it is added to stay exact
+            let w = (w0 * 1048576.0).ceil() / 1048576.0;
+            let grown = tool.shape.grown(2.0 * w, w).map(|shape| ops::ToolUse {
+                shape,
+                ..tool.clone()
+            });
+            match grown {
+                Some(g) => {
+                    let mut s2 = certify_memo(
+                        posted,
+                        &g,
+                        (
+                            &[],
+                            "none (compensation pass: the in-process stock holds the part)",
+                        ),
+                        (&stages, &stages_key),
+                        (ffaces.as_slice(), &fixture_key),
+                        fclear,
+                        s.tol,
+                        s.clearance,
+                        surfacing,
+                    );
+                    for c in &mut s2.checks {
+                        c.other = format!("under compensation (wear up to {} mm): {}", mm(w0), c.other);
+                    }
+                    sum.clear = sum.clear && s2.clear;
+                    sum.pairs += s2.pairs;
+                    sum.cells += s2.cells;
+                    sum.least = sum.least.min(s2.least);
+                    sum.checks.extend(s2.checks);
+                }
+                None => {
+                    sum.clear = false;
+                    sum.checks.push(ops::CheckOut {
+                        rule: "compensation",
+                        verdict: "undecided",
+                        value: w,
+                        limit: 0.0,
+                        at: [f64::NAN; 3],
+                        tool_part: "tool",
+                        other: format!(
+                            "Cutter compensation: the tool grown by the wear ({} mm) cannot be made exactly (a radius plus the wear rounds); give a wear such as 0.125.",
+                            mm(w0)
+                        ),
+                        phase: "path",
+                        move_index: 0,
+                        path: 0,
+                    });
+                }
+            }
+        }
         if let Some(f) = &s.fixture {
             for c in &mut sum.checks {
                 if c.rule == "fixture_collision"
@@ -10818,7 +10970,49 @@ impl Cam {
                         }
                     )
                 };
+                // cutter radius compensation (`comp: "wear"`): on before each loop's lead-in line
+                // (the first feed in XY after its plunge), off before its lead-out's last line
+                // (forge-post's rule: comp switches only before a straight feed in XY)
+                let mut comp_on = false;
+                let comp = op.comp.map(|(side, _)| (side, self.tools[p.tool].t));
                 for (mi, m) in p.moves.iter().enumerate() {
+                    if let Some((side, dnum)) = comp {
+                        let cut_line = matches!(
+                            m,
+                            PMove::Line {
+                                phase: Phase::Cut,
+                                ..
+                            }
+                        );
+                        let after_plunge = mi > 0
+                            && matches!(
+                                p.moves[mi - 1],
+                                PMove::Line {
+                                    phase: Phase::Plunge,
+                                    ..
+                                }
+                            );
+                        let loop_ends = matches!(
+                            p.moves.get(mi + 1),
+                            None | Some(PMove::Rapid { .. })
+                                | Some(PMove::Line {
+                                    phase: Phase::Link,
+                                    ..
+                                })
+                        );
+                        if cut_line && after_plunge && !comp_on {
+                            recs.push(Rec::Comp(Some((side, dnum))));
+                            comp_on = true;
+                        } else if cut_line && loop_ends && comp_on {
+                            recs.push(Rec::Comp(None));
+                            comp_on = false;
+                        } else if comp_on && !matches!(m, PMove::Line { .. } | PMove::Arc { .. }) {
+                            refused.get_or_insert(format!(
+                                "{}: cutter compensation is on through a move that is not a feed (comp: \"wear\" needs each loop entered and left by its leads' lines)",
+                                op.name
+                            ));
+                        }
+                    }
                     if is_hop(m) && (mi == 0 || !is_hop(&p.moves[mi - 1])) {
                         let n = p.moves[mi..].iter().take_while(|m| is_hop(m)).count();
                         recs.push(Rec::Comment(format!("HOP {n}")));

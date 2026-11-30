@@ -244,6 +244,10 @@ fn choice_words(arg: &str, word: &str) -> String {
     match (arg, word) {
         ("passes", "one_way") => "One direction".into(),
         ("passes", "two_way") => "Both directions".into(),
+        // cutter compensation (G41/G42): who offsets the tool
+        ("comp", "computer") => "Off: computer".into(),
+        ("comp", "wear") => "Wear (G41/G42)".into(),
+        ("comp", "inverse_wear") => "Inverse wear".into(),
         _ => {
             let w = word.replace('_', " ");
             let mut c = w.chars();

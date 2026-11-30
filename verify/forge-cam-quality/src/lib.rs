@@ -1094,6 +1094,8 @@ fn timeline(cam: &CamView, cfg: &Config, mlib: &forge_machine::library::Library,
                     },
                 });
                 s.h.push((tu.t, 100.0));
+                // the wear register a compensated path (comp: "wear") is run with: nominally 0
+                s.radius.push((tu.t, 0.0));
             }
             if cfg.feeds.is_empty() {
                 return sim::simulate(text, &s).map_err(|e| e.to_string());

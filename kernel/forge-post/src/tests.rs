@@ -79,7 +79,8 @@ fn refusals_are_typed() {
 fn reader_refuses_what_is_not_ours() {
     let f = Dialect::get("fanuc").unwrap();
     assert!(read("G0 X1.2345\n", &f).is_err());
-    assert!(read("G41 D1\n", &f).is_err());
+    // compensation is read only where the dialect cites it (haas does not)
+    assert!(read("G41 D1\n", &Dialect::get("haas").unwrap()).is_err());
     assert!(read("G0 X1. Y1. Z1.\nG1 X2. F100.\n", &f).is_ok());
 }
 
@@ -731,10 +732,10 @@ fn comp_prog() -> Program {
 
 #[test]
 fn cutter_comp_rules_print_and_read() {
-    let fanuc = Dialect::get("fanuc").unwrap();
-    let q = quantize(&comp_prog(), &fanuc).unwrap();
-    // no dialect declares its corner behaviour yet: refused, with the fix
-    match print(&q, &fanuc) {
+    // a dialect that cites no compensation codes (haas): refused, with the fix
+    let haas = Dialect::get("haas").unwrap();
+    let q = quantize(&comp_prog(), &haas).unwrap();
+    match print(&q, &haas) {
         Err(PostError::Unsupported { what, .. }) => assert!(what.contains("cutter compensation"), "{what}"),
         r => panic!("{r:?}"),
     }
@@ -760,30 +761,20 @@ fn cutter_comp_rules_print_and_read() {
             );
         }
     }
-    // LinuxCNC cites all five (its interpreter's source): posted; Fanuc and Haas cite no corner
-    // behaviour: refused
-    let lc = Dialect::get("linuxcnc").unwrap();
-    let ql = quantize(&comp_prog(), &lc).unwrap();
-    let txt = print(&ql, &lc).unwrap();
-    assert!(txt.lines().any(|l| l.contains("G41 D3")), "{txt}");
-    for name in ["fanuc", "haas"] {
+    // LinuxCNC cites all five (its interpreter's source), the generic Fanuc table NIST IR 6556
+    // (RS274/NGC v3, which it restates): posted; Haas cites no corner behaviour: refused
+    for name in ["linuxcnc", "fanuc"] {
         let d = Dialect::get(name).unwrap();
-        assert!(matches!(
-            print(&quantize(&comp_prog(), &d).unwrap(), &d),
-            Err(PostError::Unsupported { .. })
-        ));
+        let txt = print(&quantize(&comp_prog(), &d).unwrap(), &d).unwrap();
+        assert!(txt.lines().any(|l| l.contains("G41 D3")), "{name}: {txt}");
     }
-    // a test dialect with the keys
-    let src = format!(
-        "{}\ncomp_left = \"G41 D{{d}}\"\ncomp_right = \"G42 D{{d}}\"\ncomp_off = \"G40\"\ncomp_corner = \"arc\"\ncomp_entry = \"perpendicular\"\n",
-        DIALECTS
-            .iter()
-            .find(|d| d.0 == "fanuc")
-            .unwrap()
-            .1
-            .replace("cite_required = true", "")
-    );
-    let d = Dialect::parse(&src).unwrap();
+    let haas = Dialect::get("haas").unwrap();
+    assert!(matches!(
+        print(&quantize(&comp_prog(), &haas).unwrap(), &haas),
+        Err(PostError::Unsupported { .. })
+    ));
+    // a dialect with the keys (fanuc, cited)
+    let d = Dialect::get("fanuc").unwrap();
     let q = quantize(&comp_prog(), &d).unwrap();
     let (txt, back) = round_trip(&q, &d).unwrap();
     assert!(txt.lines().any(|l| l.contains("G41 D3")), "{txt}");

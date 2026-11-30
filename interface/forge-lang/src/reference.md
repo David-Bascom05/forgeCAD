@@ -1602,6 +1602,10 @@ p = lathe_program(op1, post: "fanuc-lathe", units: "inch")     # feeds in/rev, s
 decimals; a dialect with no cited inch code refuses it, with the fix. Read back to mm exactly and
 certified as the mm program; an inch step coarser than the setup's `tol:` is a warning.
 
+A contour takes `comp: "wear"` (or `"inverse_wear"`) with `wear: W` (default 0.1): G41/G42 around
+each loop, the tool centre's path posted, certified again with every body grown by the wear;
+it needs a lead line longer than the wear and a post that cites compensation (fanuc, linuxcnc).
+
 Any op takes its own `coolant:` (`"flood"`, `"mist"`, `"through"`, `"off"`), over the program's;
 a turning op also its own `feed:` (mm/rev), `vc:` (m/min) and fixed `rpm:`.
 

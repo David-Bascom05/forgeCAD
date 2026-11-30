@@ -25,3 +25,4 @@ import ForgeCam.IvalZero
 import ForgeCam.Units
 import ForgeCam.UserPost
 import ForgeCam.Overrides
+import ForgeCam.Comp

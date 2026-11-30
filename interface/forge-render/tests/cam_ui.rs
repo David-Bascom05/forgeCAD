@@ -1326,3 +1326,37 @@ fn a_turning_ops_sheet_shows_its_cutting_fields() {
     h.step();
     assert!(text(&h).contains("feed: 0.21"), "{}", text(&h));
 }
+
+/// The contour's Passes tab: Compensation chooses wear (`comp: "wear"` written); with its leads
+/// the program posts G41.
+#[test]
+fn a_contours_compensation_is_chosen_in_its_sheet() {
+    let Some((mut h, _)) = open("comp") else { return };
+    let w = h.gui.shell.cam.as_mut().unwrap();
+    w.edit(&forge_render::shell::cam::doc::Edit::Set { id: "prof".into(), arg: "lead".into(), text: "\"arc\"".into() });
+    w.edit(&forge_render::shell::cam::doc::Edit::Set { id: "prof".into(), arg: "lead_length".into(), text: "2".into() });
+    settle(&mut h);
+    assert!(h.click("cam:row:prof"));
+    h.step();
+    h.gui.shell.cam.as_mut().unwrap().command(forge_render::shell::cam::Cmd::Edit("prof".into()));
+    for _ in 0..4 {
+        h.step();
+    }
+    let tabs = forge_render::shell::cam::schema::tabs(forge_render::shell::cam::schema::spec("contour").unwrap());
+    let k = tabs.iter().position(|t| *t == forge_render::shell::cam::schema::Tab::Passes).unwrap();
+    tap(&mut h, &format!("cam:op:tab:{k}"));
+    tap(&mut h, "cam:op:arg:comp");
+    shot(&mut h, "cam-contour-comp-open");
+    // items: the default (computer), then wear, inverse_wear
+    tap(&mut h, "cam:op:arg:comp:1");
+    h.step();
+    shot(&mut h, "cam-contour-comp");
+    tap(&mut h, "cam:op:ok");
+    h.step();
+    assert!(text(&h).contains("comp: \"wear\""), "{}", text(&h));
+    settle(&mut h);
+    let w = h.gui.shell.cam.as_ref().unwrap();
+    assert_eq!(w.status("prof"), "built", "{:?} {}", w.run.as_ref().unwrap().op("prof").map(|o| &o.refusal), text(&h));
+    let p = w.run.as_ref().unwrap().program("prog").expect("posted");
+    assert!(p.text.as_deref().is_some_and(|t| t.contains("G41 D1")), "{:?}", p.error);
+}

@@ -175,3 +175,6 @@ import ForgeCam
 #print axioms ForgeCam.UserPost.fill_unknown_verbatim
 #print axioms ForgeCam.UserPost.unfilled_of_unknown
 #print axioms ForgeCam.Overrides.rpm_override_G5
+#print axioms ForgeCam.Comp.shifted_sub_grown
+#print axioms ForgeCam.Comp.resized_shifted_sub_grown
+#print axioms ForgeCam.Comp.clear_of_grown
