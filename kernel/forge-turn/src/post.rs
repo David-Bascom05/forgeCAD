@@ -243,6 +243,84 @@ fn ql(x: f64, k: u32, inch: bool) -> Result<Q, PostError> {
     }
 }
 
+/// The region a tool may pass through between the machine's home and the index point `index`
+/// (ρ, z of the programmed point): every point at or beyond the index point in both ρ and z, the
+/// rectangle any rapid between two such points stays in, in any axis order. Clear when each of
+/// the setup's obstacles (part, bar, chuck, other workholding) lies, with the rapid clearance,
+/// below that region in ρ or behind it in z, for the tool's bodies reaching from its reference
+/// point. Err names what reaches in. (The home itself, at or beyond the index point on both
+/// axes, is the machine's: checked against the travel when the setup is placed, by the caller.)
+pub fn home_clear(
+    s: &crate::ops::Setup,
+    tool: &crate::insert::TurnTool,
+    index: [f64; 2],
+) -> Result<(), String> {
+    use crate::check::Obstacle;
+    // each body's least reach from the reference point, in ρ and z: over the region, the body
+    // stays at ρ ≥ a and z ≥ b, its own a and b
+    let mut reach: Vec<(String, f64, f64)> = vec![];
+    for b in &tool.bodies {
+        let (lo_r, lo_z) = match &b.cyl {
+            Some(c) => (c.dx - c.r, c.z[0].min(c.z[1])),
+            None => b.core.iter().fold((f64::INFINITY, f64::INFINITY), |(r, z), p| {
+                (r.min(p[0] - b.r), z.min(p[1] - b.r))
+            }),
+        };
+        let (a, bz) = (index[0] - tool.tip[0] + lo_r, index[1] - tool.tip[1] + lo_z);
+        if !(a.is_finite() && bz.is_finite()) {
+            return Err(format!("the tool's {} is not known", b.name));
+        }
+        reach.push((b.name.clone(), a, bz));
+    }
+    let c = s.rapid_clearance;
+    let mut obs: Vec<(String, [f64; 4])> = vec![
+        ("the part".into(), s.part.bbox),
+        (
+            "the bar".into(),
+            [0.0, s.chuck.z_face - s.chuck.grip, s.bar_r, s.bar_front],
+        ),
+    ];
+    let ch = Obstacle::of("chuck", &s.chuck_region(), 0.0).map_err(|e| format!("chuck: {e:?}"))?;
+    obs.push(("the chuck".into(), ch.bbox));
+    for (n, r) in &s.fixtures {
+        let o = Obstacle::of(n, r, 0.0).map_err(|e| format!("{n}: {e:?}"))?;
+        obs.push((n.clone(), o.bbox));
+    }
+    for (n, b) in obs {
+        // bbox: [ρ lo, z lo, ρ hi, z hi]
+        for (bn, a, bz) in &reach {
+            if !(b[2] + c < *a || b[3] + c < *bz) {
+                return Err(format!(
+                    "{n} reaches ρ {:.3}, z {:.3}: the tool's {bn} between its home and the index point sweeps ρ ≥ {a:.3} and z ≥ {bz:.3}",
+                    b[2], b[3]
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The default index point (ρ, z of the programmed point) for the tools: 2 mm outside the bar,
+/// and in front of the bar by 2 mm or, where a tool's bodies reach farther behind its tip, by that
+/// reach and the rapid clearance and 1 mm more, so each tool's bodies there lie in front of the
+/// work (`home_clear`).
+pub fn default_index(s: &crate::ops::Setup, tools: &[&crate::insert::TurnTool]) -> [f64; 2] {
+    let mut z = s.bar_front + 2.0;
+    for t in tools {
+        for b in &t.bodies {
+            let lo_z = match &b.cyl {
+                Some(c) => c.z[0].min(c.z[1]),
+                None => b.core.iter().map(|p| p[1] - b.r).fold(f64::INFINITY, f64::min),
+            };
+            let behind = t.tip[1] - lo_z;
+            if behind.is_finite() {
+                z = z.max(s.bar_front + behind + s.rapid_clearance + 1.0);
+            }
+        }
+    }
+    [s.bar_r + 2.0, z.ceil()]
+}
+
 /// The program for the ops: each op's tool change, spindle, and steps, as the imaginary tip.
 /// The ops are joined as planned (each op's first rapid from where the last one left the tip);
 /// `quantize_indexed` joins them through a tool-change point.
@@ -319,6 +397,12 @@ pub fn quantize_indexed(
         };
         let f = ql(op.f, d.feed_decimals, inch)?;
         let mut at = pos(op.start)?;
+        if let (Some(ix), None) = (index, last) {
+            // the first tool comes from the machine's home to the index point (home_clear: the
+            // region beyond it is clear of the work), then in as the others
+            recs.push(QRec::Rapid(ix));
+            last = Some(ix);
+        }
         if let (Some(ix), Some(from)) = (index, last) {
             // in from the index point: across the plane to the start's X, then along Z
             let via = [at[0], ix[1].max(at[1])];
@@ -378,6 +462,19 @@ pub fn quantize_indexed(
         }
         recs.push(QRec::Stop);
         last = Some(at);
+    }
+    // the last tool out to the index point the same way before the home (the home's own move is
+    // the machine's, from a known point clear of the work)
+    if let (Some(ix), Some(e)) = (index, last) {
+        let stop = recs.pop();
+        let mut at = e;
+        for p in [[e[0], e[1].max(ix[1])], ix] {
+            if p != at {
+                recs.push(QRec::Rapid(p));
+                at = p;
+            }
+        }
+        recs.extend(stop);
     }
     recs.push(QRec::Home);
     Ok(QProgram {

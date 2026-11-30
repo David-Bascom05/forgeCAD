@@ -104,6 +104,13 @@ clips.
 - **Slow tests.** PRE-VERIFY's native step had four bendsim tests over the time budget.
   BENDSIM-TOOLS split them (f2a8ee37). The deep-box planner test (3.0 s) and the self-collision
   test (3.4 s) are still over the 2 s warning line, though under SLOW_RED.
+- **What the see-through watches.** Only the bend: the bend zone's upper skin, its top along
+  the line, the punch tip's contact edge and a failure's witness (`roi_samples`). A body never
+  hides a point on its own surface (`roi_blocked`). Watching a rising flange's free edge as well
+  made the next piece of the part, which joins there, and a punch hiding only a far flange go
+  blue from eyes where nothing of the bend was hidden (David: "turns things blue seemingly at
+  random"). `the_ghosts_are_what_hides_the_bend_from_this_eye` holds it at six eyes against a
+  dense ray oracle. Shots: research/bendsim/xray/orbit-before-after.png.
 - **The see-through and camera tests depend on the planner's layout.** If stage() picks other
   stations or tools, `the_eye_goes_to_every_station` and the overview tests still hold. Shots
   and clips would need re-rendering.

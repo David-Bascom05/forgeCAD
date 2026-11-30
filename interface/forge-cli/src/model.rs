@@ -86,15 +86,81 @@ pub fn import(src: &Path, dir: &Path) -> Result<(Json, String), String> {
     };
     // a link there (even one leading nowhere) is never written through
     let there = |p: &Path| std::fs::symlink_metadata(p).is_ok();
+    let part = dir.join(format!("{stem}.fg"));
+    // an assembly: a part file per product, an assembly file per product using others
+    let docs = match forge_import::step_asm::documents(&imp, file, &stem) {
+        Ok(d) => Some(d),
+        Err(forge_import::step_asm::NotAssembly::NoUses) => None,
+        Err(forge_import::step_asm::NotAssembly::Incomplete) if imp.stats.assembly == 0 => None,
+        Err(forge_import::step_asm::NotAssembly::Incomplete) => {
+            return Err(format!(
+                "{}: its assembly's placements could not all be read (a use skipped, or the walk's bound reached): not imported, rather than placed wrongly",
+                src.display()
+            ));
+        }
+        Err(forge_import::step_asm::NotAssembly::Cycle(p)) => {
+            return Err(format!(
+                "{}: product {p:?} uses itself: not an assembly",
+                src.display()
+            ));
+        }
+    };
+    if let Some(d) = &docs {
+        if let Some((f, _)) = d.files.iter().find(|(f, _)| there(&dir.join(f))) {
+            return Err(format!(
+                "{}: there already; not overwritten",
+                dir.join(f).display()
+            ));
+        }
+    } else if there(&part) {
+        return Err(format!("{}: there already; not overwritten", part.display()));
+    }
     if !same {
         if there(&beside) {
             return Err(format!("{}: there already; not overwritten", beside.display()));
         }
         std::fs::copy(src, &beside).map_err(|e| format!("{}: {e}", beside.display()))?;
     }
-    let part = dir.join(format!("{stem}.fg"));
-    if there(&part) {
-        return Err(format!("{}: there already; not overwritten", part.display()));
+    if let Some(d) = docs {
+        for (f, text) in &d.files {
+            let p = dir.join(f);
+            std::fs::write(&p, text).map_err(|e| format!("{}: {e}", p.display()))?;
+        }
+        let mut out = vec![
+            ("ok", true.into()),
+            ("part", part.display().to_string().into()),
+            ("model", beside.display().to_string().into()),
+            ("assembly", true.into()),
+            ("occurrences", (d.uses as f64).into()),
+            ("parts", (d.parts as f64).into()),
+            (
+                "files",
+                Json::Arr(
+                    d.files
+                        .iter()
+                        .map(|(f, _)| dir.join(f).display().to_string().into())
+                        .collect(),
+                ),
+            ),
+            (
+                "refused_products",
+                Json::Arr(d.refused.iter().map(|r| r.as_str().into()).collect()),
+            ),
+        ];
+        out.extend(report(&imp));
+        let line = format!(
+            "{}: an assembly of {} occurrence(s) of {} part(s), {} refused -> {}{}",
+            src.display(),
+            d.uses,
+            d.parts,
+            imp.refusals.len(),
+            part.display(),
+            d.refused
+                .iter()
+                .map(|r| format!("\n  refused: {r}"))
+                .collect::<String>()
+        );
+        return Ok((Json::obj(out), line));
     }
     let text = format!(
         "# {file}: {} solid(s){}\nbody = import(\"{file}\")\n",
@@ -125,10 +191,11 @@ pub fn import(src: &Path, dir: &Path) -> Result<(Json, String), String> {
 /// `src` written as a STEP file at `out`, its solids together (AP214, or AP242 with `ap242`).
 pub fn convert(src: &Path, out: &Path, ap242: bool) -> Result<(Json, String), String> {
     let imp = read(src)?;
-    let mut body = forge_topo::Body::new();
-    for s in &imp.solids {
-        body.append(&s.body);
-    }
+    // an assembly's uses placed where it puts them, as a part's `import()` takes the file
+    let body = forge_lang::media::whole(&imp).map_err(|e| match e {
+        forge_lang::feat_error::FileProblem::Unreadable(why) => format!("{}: {why}", src.display()),
+        other => format!("{}: {other:?}", src.display()),
+    })?;
     let mut opt = forge_step::Options {
         name: src
             .file_stem()

@@ -815,11 +815,13 @@ def SA (n : ℕ) (s : State) : ForgeMachine.State n :=
   { pos := P n s.pos.val, absolute := s.absolute, mode := s.mode.map (·.val), plane := s.plane.val,
     feed := iv s.feed, retractInitial := s.retract_initial, cyc := s.cyc.map CY }
 
-/-- The translation's block as the spec's (no T: the shell handles tools). -/
+/-- The translation's block as the spec's (no T, no work offset, no stop: the shell handles
+tools, and the work offsets and stops are events the spec's step makes without moving). -/
 def BA (n : ℕ) (b : Block) : ForgeMachine.Block n :=
   { g := b.g.map (·.val), absolute := b.absolute, retractInitial := b.retract_initial,
     plane := b.plane.map (·.val), home := b.home, ax := P n b.ax.val, i := iv b.i, j := iv b.j,
-    k := iv b.k, r := iv b.r, q := iv b.q, p := iv b.p, f := iv b.f, t := none }
+    k := iv b.k, r := iv b.r, q := iv b.q, p := iv b.p, f := iv b.f, t := none, w := none,
+    m0 := false }
 
 /-- A cycle the hole can run: bottom at or under R, its numbers bounded. -/
 def CycOK (c : Option Cyc) : Prop :=
@@ -1209,6 +1211,8 @@ theorem step_spec (n : ℕ) (a : Axes) (hx : a.x.val < n) (hy : a.y.val < n) (hz
     simp [alloc.vec.Vec.deref, hpos]; scalar_tac
   have hT := target_rel n (b.absolute.getD st.absolute) st.pos.val b.ax.val hpos
   have ht : (BA n b).t = none := rfl
+  have hw0 : (BA n b).w = none := rfl
+  have hm0 : (BA n b).m0 = false := rfl
   by_cases hh : b.home
   · dsimp only [ForgeMachine.step, BA, SA]
     simp only [hh, ite_true]
@@ -1259,7 +1263,7 @@ theorem step_spec (n : ℕ) (a : Axes) (hx : a.x.val < n) (hy : a.y.val < n) (hz
         refine ⟨?_, by rw [hp]; simp [homePos, hvl], hcyc⟩
         rw [hp, homePos_P n _ _ hvl, hPv, plane_getD, iv_or]
   · have hh' : (BA n b).home = false := by simp [BA, hh]
-    simp only [ForgeMachine.step, ht]
+    simp only [ForgeMachine.step, ht, hw0, hm0]
     simp only [hh, hh', Bool.false_eq_true, ite_false]
     let s1 : State := State.mk v (b.absolute.getD st.absolute) st.mode (b.plane.getD st.plane)
       (b.f.or st.feed) (b.retract_initial.getD st.retract_initial) st.cyc
