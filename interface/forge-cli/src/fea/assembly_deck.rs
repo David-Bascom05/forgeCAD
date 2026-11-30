@@ -135,7 +135,10 @@ fn write_model(
 }
 
 // Keep the last complete analysis deck when I/O fails or concurrent exports target one path.
-pub(super) fn publish(path: &Path, write: impl FnOnce(&mut fs::File) -> Result<(), String>) -> Result<(), String> {
+pub(super) fn publish(
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> Result<(), String>,
+) -> Result<(), String> {
     static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
     let (tmp, mut file) = loop {
         let id = SEQUENCE.fetch_add(1, Ordering::Relaxed);

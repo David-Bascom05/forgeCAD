@@ -78,7 +78,10 @@ impl Audit {
                     return Err(issue.clone());
                 }
                 if model.domain.restraints.is_some() || model.study.pressure.is_some() {
-                    return Err("a bonded force case requires solid studies with a fixed patch and a total force".into());
+                    return Err(
+                        "a bonded force case requires solid studies with a fixed patch and a total force"
+                            .into(),
+                    );
                 }
             }
             let info = (

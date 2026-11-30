@@ -10,12 +10,12 @@ pub mod fit;
 pub mod material;
 mod newton;
 
-/// First-party sparse block factorization shared with structural analysis.
-pub mod sparse;
 pub mod prepare;
 pub mod scale;
 pub mod sdf;
 pub mod simulated;
+/// First-party sparse block factorization shared with structural analysis.
+pub mod sparse;
 pub mod stretch;
 pub mod surface;
 

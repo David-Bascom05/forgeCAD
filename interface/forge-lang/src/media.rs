@@ -23,7 +23,9 @@ static FONTS: Cache<forge_font::Font> = Mutex::new(None);
 static SOLIDS: Cache<Body> = Mutex::new(None);
 
 const FONT_KINDS: &[&str] = &["ttf", "otf"];
-pub(crate) const SOLID_KINDS: &[&str] = &["step", "stp", "brep", "igs", "iges", "x_t", "x_b", "xmt_txt", "xmt_bin"];
+pub(crate) const SOLID_KINDS: &[&str] = &[
+    "step", "stp", "brep", "igs", "iges", "x_t", "x_b", "xmt_txt", "xmt_bin",
+];
 /// The most a file may be: larger ones are refused unread.
 /// Largest media asset that a Forge document can reopen.
 pub const MAX_ASSET_BYTES: u64 = 64 << 20;
@@ -577,7 +579,10 @@ mod tests {
     fn an_oversized_media_refusal_tracks_length_without_opening_the_payload() {
         let root = dir("size");
         let path = root.join("large.step");
-        fs::File::create(&path).unwrap().set_len(MAX_ASSET_BYTES + 1).unwrap();
+        fs::File::create(&path)
+            .unwrap()
+            .set_len(MAX_ASSET_BYTES + 1)
+            .unwrap();
         let watch = deps::watch();
         assert!(solid(Some(&root), Some(&root), "large.step", Span::default()).is_err());
         let seen = watch.done();

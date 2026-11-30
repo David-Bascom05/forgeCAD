@@ -788,7 +788,9 @@ impl Deps {
         bindings
             .into_iter()
             .all(|((path, lookup), target)| lookup.resolve(path) == *target)
-            && files.into_iter().all(|((path, _), seen)| now(path, seen, LIMIT) == seen)
+            && files
+                .into_iter()
+                .all(|((path, _), seen)| now(path, seen, LIMIT) == seen)
     }
 
     /// One hash of all of it.
