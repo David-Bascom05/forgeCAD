@@ -162,7 +162,7 @@ impl Region {
         &mut self,
         geo: &Geometry,
         study: &super::Study,
-        local: &BTreeSet<FaceId>,
+        local: &super::Sizes,
     ) -> Result<(), String> {
         let max_edge = study.h * (1. + 16. * f64::EPSILON);
         let mut quality = Grades::new(self, max_edge)?;
@@ -193,7 +193,7 @@ impl Region {
     fn remove_skin_slivers(
         &mut self,
         geo: &Geometry,
-        limits: Option<(&super::Study, &BTreeSet<FaceId>)>,
+        limits: Option<(&super::Study, &super::Sizes)>,
     ) -> Result<(), String> {
         let mut grading = Grades::new(self, f64::INFINITY)?;
         let mut skin: BTreeMap<_, _> = self.facets.iter().map(|p| (key(p.nodes), *p)).collect();
@@ -237,11 +237,9 @@ impl Region {
                     return None;
                 }
                 if let Some((study, local)) = limits {
-                    let target = if local.contains(&geo.boundary.original_faces[face.index()]) {
-                        study.local_h
-                    } else {
-                        study.h
-                    };
+                    let target = local
+                        .of(geo.boundary.original_faces[face.index()])
+                        .unwrap_or(study.h);
                     if self.points[new.0 as usize].distance(self.points[new.1 as usize])
                         > target * (1. + 16. * f64::EPSILON)
                     {

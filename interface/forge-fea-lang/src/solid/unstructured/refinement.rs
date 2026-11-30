@@ -148,8 +148,7 @@ impl Region {
     pub(super) fn compact_free(
         &mut self,
         h: f64,
-        local_h: f64,
-        is_local: impl Fn(FaceId) -> bool,
+        size_of: impl Fn(FaceId) -> Option<f64>,
     ) -> Result<(), String> {
         let mut live = vec![false; self.points.len()];
         for t in &self.cells {
@@ -173,10 +172,9 @@ impl Region {
             .cells
             .iter()
             .any(|t| EDGES.iter().any(|&(a, b)| too_long(t[a], t[b], h)))
-            || self
-                .facets
-                .iter()
-                .any(|p| is_local(p.face) && edges(p.nodes).iter().any(|&(a, b)| too_long(a, b, local_h)))
+            || self.facets.iter().any(|p| {
+                size_of(p.face).is_some_and(|s| edges(p.nodes).iter().any(|&(a, b)| too_long(a, b, s)))
+            })
         {
             return Err("retiring a free site would leave an oversized solid mesh edge".into());
         }
@@ -315,17 +313,12 @@ impl Region {
         &mut self,
         g: &Geometry,
         study: &Study,
-        local: &BTreeSet<FaceId>,
+        local: &super::Sizes,
     ) -> Result<(), String> {
         loop {
             let owners = self.owners()?;
             let protected: BTreeSet<_> = self.facets.iter().flat_map(|p| p.nodes).collect();
-            let local_edges: BTreeSet<_> = self
-                .facets
-                .iter()
-                .filter(|p| local.contains(&g.boundary.original_faces[p.face.index()]))
-                .flat_map(|p| edges(p.nodes))
-                .collect();
+            let local_edges = local.edges(&self.facets, g);
             let mut stars = BTreeMap::<Edge, Vec<usize>>::new();
             for (i, t) in self.cells.iter().enumerate() {
                 for (a, b) in EDGES {
@@ -334,11 +327,7 @@ impl Region {
             }
             let mut over = Vec::new();
             for (&e, star) in &stars {
-                let h = if local_edges.contains(&e) {
-                    study.local_h
-                } else {
-                    study.h
-                };
+                let h = local_edges.get(&e).copied().unwrap_or(study.h);
                 let l = self.points[e.0 as usize].distance(self.points[e.1 as usize]);
                 if l > h * (1. + 16. * f64::EPSILON) {
                     over.push((l / h, e, star));
@@ -485,8 +474,8 @@ mod tests {
             facets: vec![],
             trims: BTreeMap::new(),
         };
-        assert!(region.compact_free(1., 1., |_| false).is_err());
-        region.compact_free(2., 2., |_| false).unwrap();
+        assert!(region.compact_free(1., |_| None).is_err());
+        region.compact_free(2., |_| None).unwrap();
         assert_eq!(region.cells, vec![[0, 1, 2, 3]]);
         assert_eq!(region.points.len(), 4);
         assert_eq!(region.points[1], Point3::new(1., 0., 0.));

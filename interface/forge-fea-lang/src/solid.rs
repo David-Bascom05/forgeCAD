@@ -1,6 +1,7 @@
 //! CAD-bound Tet10 preprocessing shared by the CLI and interactive workbench.
 pub mod boundary;
 mod cases;
+mod face_size;
 pub use cases::set_active_case;
 pub use forge_fea::cell_faces;
 mod prism;
@@ -53,8 +54,10 @@ pub struct Study {
     pub min_quality: f64,
     pub max_relative_volume_error: f64,
     pub tet_splits: Vec<String>,
-    /// Manual controls anchored by place; a solid study takes splits.
+    /// Manual controls anchored by place; a solid study takes splits and face sizes.
     pub mesh_controls: Vec<crate::mesh_control::Control>,
+    /// Face sizes resolved on the part, mm by CAD face: set when the study meshes.
+    pub face_sizes: std::collections::BTreeMap<forge_topo::FaceId, f64>,
 }
 
 impl Study {
@@ -149,12 +152,14 @@ fn read_one(mut fields: Fields<'_>) -> Result<Study, String> {
     }
     let tet_splits = crate::solid_edit::read(fields.remove("tet_splits"))?;
     let mesh_controls = crate::mesh_control::read(fields.remove("mesh_controls"))?;
-    if let Some(c) = mesh_controls
-        .iter()
-        .position(|c| c.kind != crate::mesh_control::Kind::Split)
-    {
+    if let Some(c) = mesh_controls.iter().position(|c| {
+        !matches!(
+            c.kind,
+            crate::mesh_control::Kind::Split | crate::mesh_control::Kind::FaceSize { .. }
+        )
+    }) {
         return Err(format!(
-            "mesh control {}: a solid study takes split controls; swap, collapse, smooth and lock are for shell studies",
+            "mesh control {}: a solid study takes split and face_size controls; swap, collapse, smooth, lock, size and edge_size are for shell studies",
             c + 1
         ));
     }
@@ -194,6 +199,7 @@ fn read_one(mut fields: Fields<'_>) -> Result<Study, String> {
         max_relative_volume_error,
         tet_splits,
         mesh_controls,
+        face_sizes: Default::default(),
     })
 }
 
@@ -208,6 +214,8 @@ pub struct Domain {
     pub loaded_area_tolerance: f64,
     /// What became of each manual mesh control, in `mesh_controls` order.
     pub controls: Vec<crate::mesh_control::Status>,
+    /// What each face size did when the mesh was made, by its one-based index.
+    pub sized: std::collections::BTreeMap<usize, crate::mesh_control::Outcome>,
 }
 
 pub struct Binding {
@@ -383,6 +391,55 @@ fn bind_domain(
         return Err("folded sheet inspection available; shell solve is unimplemented".into());
     }
     let mut unstructured = false;
+    // Face sizes: each names the CAD face nearest its place; the general mesher sizes any face,
+    // so a study that asks for one meshes with it. A revolved quarter sizes its refine face only.
+    let face_sized = study
+        .mesh_controls
+        .iter()
+        .any(|c| matches!(c.kind, crate::mesh_control::Kind::FaceSize { .. }));
+    let mut sized = std::collections::BTreeMap::new();
+    let mut resized = None;
+    if face_sized && quarter {
+        for (i, c) in study.mesh_controls.iter().enumerate() {
+            if matches!(c.kind, crate::mesh_control::Kind::FaceSize { .. }) {
+                sized.insert(
+                    i + 1,
+                    crate::mesh_control::Outcome::NotAttached(
+                        "a revolved quarter sizes only its refine face (refine and local_mm)".into(),
+                    ),
+                );
+            }
+        }
+    } else if face_sized {
+        let mut with = study.clone();
+        for (i, size, found) in face_size::resolve(body, &study.mesh_controls, study.h)? {
+            let outcome = match found {
+                Ok(face) => {
+                    let s = size.min(study.h);
+                    let t = with.face_sizes.entry(face).or_insert(s);
+                    *t = t.min(s);
+                    let area = mass
+                        .faces
+                        .iter()
+                        .find(|(f, _)| *f == face)
+                        .map_or(0., |(_, a)| *a);
+                    let capped = if size > study.h {
+                        format!(" (capped at size_mm {})", study.h)
+                    } else {
+                        String::new()
+                    };
+                    crate::mesh_control::Outcome::Applied(format!(
+                        "CAD face of {area:.2} mm2 meshed at {} mm{capped}",
+                        s
+                    ))
+                }
+                Err(why) => crate::mesh_control::Outcome::NotAttached(why),
+            };
+            sized.insert(i, outcome);
+        }
+        resized = Some(with);
+    }
+    let study = resized.as_ref().unwrap_or(study);
     let (mesh, probe, restraints, fraction) = if quarter {
         let sector = revolved::mesh(study, &cache, body, &names)?;
         (
@@ -392,7 +449,7 @@ fn bind_domain(
             0.25,
         )
     } else {
-        let swept = if study.mesher == Mesher::Automatic && !geometric {
+        let swept = if study.mesher == Mesher::Automatic && !geometric && !face_sized {
             prism::try_mesh(study, &cache, body, &names)
         } else {
             Ok(None)
@@ -432,6 +489,7 @@ fn bind_domain(
         loaded_area: areas[1] * fraction,
         loaded_area_tolerance: cad_area_tolerance(body, face_groups[1].iter().copied()),
         controls: Vec::new(),
+        sized,
     };
     replay(study, &mut domain)?;
     let inspection = if unstructured {
@@ -450,7 +508,8 @@ fn bind_domain(
 
 fn replay(study: &Study, domain: &mut Domain) -> Result<(), String> {
     crate::solid_edit::replay(&mut domain.mesh, &study.tet_splits)?;
-    domain.controls = crate::solid_edit::replay_controls(&mut domain.mesh, &study.mesh_controls);
+    domain.controls =
+        crate::solid_edit::replay_controls(&mut domain.mesh, &study.mesh_controls, &domain.sized);
     if let Some((free, _)) = &mut domain.restraints {
         free.resize(domain.mesh.points.len(), 7);
     }

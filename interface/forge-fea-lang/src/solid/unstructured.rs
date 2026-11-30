@@ -258,18 +258,13 @@ impl Region {
     }
     /// Bisect disjoint tetrahedron stars in batches. Adjacent faces on either side
     /// of an edge always receive the same new vertex, regardless of their targets.
-    fn size(&mut self, geo: &Geometry, study: &Study, local: &BTreeSet<FaceId>) -> Result<(), String> {
+    fn size(&mut self, geo: &Geometry, study: &Study, local: &Sizes) -> Result<(), String> {
         loop {
             if self.cells.len() > self.max_cells {
                 return Err("requested solid mesh exceeds the 12000 tetrahedron solve budget".into());
             }
             let owners = self.owners()?;
-            let local_edges: BTreeSet<_> = self
-                .facets
-                .iter()
-                .filter(|p| local.contains(&geo.boundary.original_faces[p.face.index()]))
-                .flat_map(|p| edges(p.nodes))
-                .collect();
+            let local_edges = local.edges(&self.facets, geo);
             let mut stars = BTreeMap::<Edge, Vec<usize>>::new();
             for (i, t) in self.cells.iter().enumerate() {
                 for (a, b) in EDGES {
@@ -278,11 +273,7 @@ impl Region {
             }
             let mut overdue = Vec::new();
             for (&e, star) in &stars {
-                let target = if local_edges.contains(&e) {
-                    study.local_h
-                } else {
-                    study.h
-                };
+                let target = local_edges.get(&e).copied().unwrap_or(study.h);
                 let length = self.points[e.0 as usize].distance(self.points[e.1 as usize]);
                 if !length.is_finite() {
                     return Err("nonfinite mesh edge length".into());
@@ -415,11 +406,53 @@ impl Region {
     }
 }
 
+/// Each sized CAD face's target edge length, mm: the refine face's `local_mm` and any anchored
+/// face sizes, the smallest where both name a face.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Sizes(pub BTreeMap<FaceId, f64>);
+
+impl Sizes {
+    fn of(&self, f: FaceId) -> Option<f64> {
+        self.0.get(&f).copied()
+    }
+    /// The target of each facet edge on a sized face.
+    fn edges(&self, facets: &[Patch], geo: &Geometry) -> BTreeMap<Edge, f64> {
+        let mut out = BTreeMap::new();
+        for p in facets {
+            if let Some(s) = self.of(geo.boundary.original_faces[p.face.index()]) {
+                for e in edges(p.nodes) {
+                    let t = out.entry(e).or_insert(s);
+                    *t = t.min(s);
+                }
+            }
+        }
+        out
+    }
+    fn smallest(&self) -> Option<f64> {
+        self.0.values().copied().reduce(f64::min)
+    }
+}
+
+fn sizes_of(study: &Study, selectors: &[BTreeSet<FaceId>]) -> Sizes {
+    let mut map = BTreeMap::new();
+    if study.refine.is_some() {
+        for &f in &selectors[2] {
+            map.insert(f, study.local_h);
+        }
+    }
+    for (&f, &s) in &study.face_sizes {
+        let t = map.entry(f).or_insert(s);
+        *t = t.min(s);
+    }
+    Sizes(map)
+}
+
 pub(super) fn mesh(study: &Study, body: &Body, selectors: &[BTreeSet<FaceId>]) -> Result<Mesh, String> {
     if selectors.len() < 2 + usize::from(study.refine.is_some()) {
         return Err("missing CAD face selection for solid mesh".into());
     }
-    match mesh_at(study, body, selectors, None) {
+    let sizes = sizes_of(study, selectors);
+    match mesh_at(study, body, selectors, &sizes, None) {
         Ok(mesh) => Ok(mesh),
         Err(direct) => {
             let Some(coarser) = hierarchy::preferred_coarser_size(study.h) else {
@@ -428,7 +461,14 @@ pub(super) fn mesh(study: &Study, body: &Body, selectors: &[BTreeSet<FaceId>]) -
             let mut setup = study.clone();
             setup.h = coarser;
             setup.local_h = (study.local_h * (coarser / study.h)).min(coarser);
-            mesh_at(&setup, body, selectors, Some(study))
+            let coarse = Sizes(
+                sizes
+                    .0
+                    .iter()
+                    .map(|(&f, &s)| (f, (s * (coarser / study.h)).min(coarser)))
+                    .collect(),
+            );
+            mesh_at(&setup, body, selectors, &coarse, Some((study, &sizes)))
                 .map_err(|e| format!("{direct}; refinement from {coarser} mm: {e}"))
         }
     }
@@ -437,21 +477,18 @@ fn mesh_at(
     study: &Study,
     body: &Body,
     selectors: &[BTreeSet<FaceId>],
-    fine: Option<&Study>,
+    sizes: &Sizes,
+    fine: Option<(&Study, &Sizes)>,
 ) -> Result<Mesh, String> {
-    let requested = fine.unwrap_or(study);
-    let size = if requested.refine.is_some() {
-        requested.h.min(requested.local_h)
-    } else {
-        requested.h
-    };
+    let (requested, wanted) = fine.unwrap_or((study, sizes));
+    let size = wanted.smallest().map_or(requested.h, |s| requested.h.min(s));
     let chord = (size * 0.03)
         .min(body.faces_box().diagonal() * 0.002)
         .max(tol::LINEAR);
     let mut failures = Vec::new();
     if fine.is_none() {
         let base = boundary::prepare(body, chord)?;
-        match mesh_boundary(study, &base, selectors, Sizing::Bisect, None) {
+        match mesh_boundary(study, &base, selectors, sizes, Sizing::Bisect, None) {
             Ok(mesh) => return Ok(mesh),
             Err(error) => failures.push(error),
         }
@@ -459,13 +496,13 @@ fn mesh_at(
     // Extra stations on CAD trim lines and cylindrical generators change the
     // initial simplices. Each alternative must certify the entire volume.
     let sampled = boundary::prepare_solver_sized(body, chord, Some(study.h * 0.8), study.h * 0.7)
-        .and_then(|b| mesh_boundary(study, &b, selectors, Sizing::SeedAndRefine, fine));
+        .and_then(|b| mesh_boundary(study, &b, selectors, sizes, Sizing::SeedAndRefine, fine));
     match sampled {
         Ok(mesh) => return Ok(mesh),
         Err(error) => failures.push(format!("sized face and volume sites: {error}")),
     }
     boundary::prepare_sized(body, chord, study.h * 0.8)
-        .and_then(|b| mesh_boundary(study, &b, selectors, Sizing::Refine, fine))
+        .and_then(|b| mesh_boundary(study, &b, selectors, sizes, Sizing::Refine, fine))
         .map_err(|error| {
             failures.push(format!("sized CAD trim lines: {error}"));
             failures.join("; ")
@@ -481,8 +518,9 @@ fn mesh_boundary(
     study: &Study,
     boundary: &Boundary,
     selectors: &[BTreeSet<FaceId>],
+    local: &Sizes,
     sizing: Sizing,
-    fine: Option<&Study>,
+    fine: Option<(&Study, &Sizes)>,
 ) -> Result<Mesh, String> {
     let fill = boundary.fill()?;
     let facets: Vec<_> = fill
@@ -541,12 +579,6 @@ fn mesh_boundary(
     if !fill.added_boundary_vertices.is_empty() && region.inverted().is_some() {
         region.refill_projected(&geo)?;
     }
-    let empty = BTreeSet::new();
-    let local = if study.refine.is_some() {
-        &selectors[2]
-    } else {
-        &empty
-    };
     if matches!(sizing, Sizing::SeedAndRefine) {
         region.seed_interior(&geo, study.h);
     }
@@ -557,19 +589,15 @@ fn mesh_boundary(
         region.size(&geo, study, local)?;
     }
     region.repair_after_size(&geo, study, local)?;
-    region.compact_free(study.h, study.local_h, |face| {
-        local.contains(&boundary.original_faces[face.index()])
-    })?;
+    region.compact_free(study.h, |face| local.of(boundary.original_faces[face.index()]))?;
     let mut mesh = region.quadratic(&geo, selectors)?;
-    if let Some(fine) = fine {
+    if let Some((fine, fine_local)) = fine {
         forge_fea::inspect_tets(&mesh)?;
         drop(mesh);
         region.max_cells = MAX_NESTED_CELLS;
-        region.cavity_size(&geo, fine, local)?;
-        region.repair_after_size(&geo, fine, local)?;
-        region.compact_free(fine.h, fine.local_h, |f| {
-            local.contains(&boundary.original_faces[f.index()])
-        })?;
+        region.cavity_size(&geo, fine, fine_local)?;
+        region.repair_after_size(&geo, fine, fine_local)?;
+        region.compact_free(fine.h, |f| fine_local.of(boundary.original_faces[f.index()]))?;
         mesh = region.quadratic(&geo, selectors)?;
     }
     Ok(mesh)

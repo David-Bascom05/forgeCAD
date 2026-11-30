@@ -234,3 +234,57 @@ fn sizes_here_and_on_a_cad_edge_are_written_and_mesh_as_saved() {
         fs::remove_dir_all(dir).unwrap();
     }
 }
+
+#[test]
+fn a_solid_face_size_is_written_from_a_picked_face_and_meshes_as_saved() {
+    const POCKET: &str = include_str!("../../../examples/structural/general_solid/blind_pocket.fg");
+    const SOLID: &str = include_str!("../../../examples/structural/general_solid/blind_pocket_study.fg");
+    for size in [(1400., 860.), (1600., 1000.), (1024., 700.)] {
+        let Ok(mut h) = Headless::new(size, 1.) else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let dir = forge_dirs::temp_dir().join(format!(
+            "forge-fea-face-size-{}-{}",
+            forge_dirs::process_id(),
+            size.0
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("blind_pocket.fg"), POCKET).unwrap();
+        let path = dir.join("study.fg");
+        fs::write(&path, SOLID).unwrap();
+        h.gui.open(path.to_str().unwrap());
+        let base = forge_fea_lang::solid::prepare(&path, SOLID).unwrap().signature();
+        assert!(
+            h.until(|g| g.fea_mesh_signature().as_deref() == Some(base.as_str())
+                && g.shell.place("fea:sample").is_some()),
+            "{}",
+            h.gui.shell.status
+        );
+        // pick a face on the part, then Size this face at the default (half size_mm)
+        click(&mut h, "fea:sample");
+        assert!(
+            h.until(|g| g.shell.place("fea:size-face").is_some()),
+            "{}",
+            h.gui.shell.status
+        );
+        shot(&mut h, "face-size-offered", size);
+        click(&mut h, "fea:size-face");
+        assert!(
+            h.until(|g| g.shell.place("fea:control-1").is_some()),
+            "{}",
+            h.gui.shell.status
+        );
+        click(&mut h, "fea:save");
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("mesh_controls = [(\"face_size\", ("), "{text}");
+        let fresh = forge_fea_lang::solid::prepare(&path, &text).unwrap();
+        assert!(fresh.domain.controls[0].applied(), "{:?}", fresh.domain.controls);
+        let sig = fresh.signature();
+        assert_ne!(sig, base);
+        assert!(h.until(|g| g.fea_mesh_signature().as_deref() == Some(sig.as_str())));
+        click(&mut h, "fea:control-1");
+        shot(&mut h, "face-size-listed", size);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

@@ -1,7 +1,7 @@
 //! Move an unpinned vertex along an exact straight ruling on a regular surface
 //! of revolution. Its fixed angular coordinate preserves each patch's angular span.
 use super::super::Study;
-use super::{Geometry, Grades, Region, edge, edges};
+use super::{Geometry, Grades, Region, edge};
 use forge_bool::classify::Where;
 use forge_geom::{Cone, Surface, SurfaceGeom};
 use forge_math::{
@@ -10,7 +10,6 @@ use forge_math::{
     predicates::orient2d,
     tol,
 };
-use forge_topo::FaceId;
 use std::collections::BTreeSet;
 
 struct ChartTriangle {
@@ -114,7 +113,7 @@ impl Region {
         &mut self,
         geo: &Geometry,
         study: &Study,
-        local: &BTreeSet<FaceId>,
+        local: &super::super::Sizes,
     ) -> Result<usize, String> {
         let slack = 1. + 16. * f64::EPSILON;
         let h = study.h * slack;
@@ -128,12 +127,7 @@ impl Region {
             return Ok(0);
         }
         let pinned: BTreeSet<_> = self.trims.keys().flat_map(|&(a, b)| [a, b]).collect();
-        let local_edges: BTreeSet<_> = self
-            .facets
-            .iter()
-            .filter(|f| local.contains(&geo.boundary.original_faces[f.face.index()]))
-            .flat_map(|f| edges(f.nodes))
-            .collect();
+        let local_edges = local.edges(&self.facets, geo);
         let mut faces = vec![Vec::new(); self.points.len()];
         for (i, p) in self.facets.iter().enumerate() {
             for v in p.nodes {
@@ -295,8 +289,9 @@ impl Region {
                     if !p.is_finite()
                         || geo.index.point_in_face(f, p) != Where::Inside
                         || neighbours.iter().any(|&v| {
-                            local_edges.contains(&edge(v, node))
-                                && p.distance(self.points[v as usize]) > study.local_h * slack
+                            local_edges
+                                .get(&edge(v, node))
+                                .is_some_and(|&s| p.distance(self.points[v as usize]) > s * slack)
                         })
                     {
                         continue;

@@ -142,6 +142,8 @@ pub(super) struct Inspector {
     sizes: [String; 3],
     /// The mesh control selected in the list (one-based).
     control: Option<usize>,
+    /// The size for Size this face, mm.
+    face_size: String,
 }
 
 impl Inspector {
@@ -502,7 +504,10 @@ pub(super) fn show(
                         action = Some(Action::Save);
                     }
                 });
-                ui.label(status);
+                // a save is said in the status bar; the sheet keeps what needs attention
+                if !status.starts_with("Saved ") {
+                    ui.label(status);
+                }
                 if let Some(doc) = doc {
                     let p = &doc.preview;
                     if let Some(c) = state.cell {
@@ -522,6 +527,43 @@ pub(super) fn show(
                                 ui.label(format!("Loaded face · {}", p.study.loaded));
                             } else {
                                 ui.label("Exterior face");
+                            }
+                            // a face size, anchored at this triangle's centre on the CAD face
+                            let corners = p.inspection.boundary[face].nodes;
+                            let mut c = forge_math::Vec3::ZERO;
+                            for &n in &corners[..3] {
+                                c += doc.points[n].to_vec();
+                            }
+                            let at = forge_math::Point3::new(c.x / 3., c.y / 3., c.z / 3.);
+                            ui.horizontal(|ui| {
+                                ui.label("Face size (mm)");
+                                let r = ui.add(
+                                    egui::TextEdit::singleline(&mut state.face_size)
+                                        .desired_width(70.)
+                                        .hint_text(format!("{}", p.study.h / 2.)),
+                                );
+                                note(places, "face-size", r.rect);
+                            });
+                            let size = if state.face_size.trim().is_empty() {
+                                Some(p.study.h / 2.)
+                            } else {
+                                state
+                                    .face_size
+                                    .trim()
+                                    .parse::<f64>()
+                                    .ok()
+                                    .filter(|v| v.is_finite() && *v > 0.)
+                            };
+                            if control(ui, places, "size-face", "Size this face", size.is_some()) {
+                                action = size.map(|size| {
+                                    Action::AddControl(
+                                        forge_fea_lang::mesh_control::Control {
+                                            kind: forge_fea_lang::mesh_control::Kind::FaceSize { size },
+                                            at,
+                                        },
+                                        s.revision,
+                                    )
+                                });
                             }
                         }
                         if state.interior_face {

@@ -63,11 +63,22 @@ pub fn split_anchor(mesh: &Mesh, cell: usize) -> Result<forge_math::Point3, Stri
 /// Split by place: each control takes the Tet10 whose corner centroid is nearest its point, if
 /// within a quarter of that cell's longest corner edge. One that cannot reattach, or whose cell
 /// will not split (the boundary, an inverted child), is reported and skipped.
-pub(crate) fn replay_controls(mesh: &mut Mesh, controls: &[Control]) -> Vec<Status> {
+pub(crate) fn replay_controls(
+    mesh: &mut Mesh,
+    controls: &[Control],
+    sized: &std::collections::BTreeMap<usize, Outcome>,
+) -> Vec<Status> {
     controls
         .iter()
         .enumerate()
         .map(|(i, control)| {
+            if let Some(outcome) = sized.get(&(i + 1)) {
+                return Status {
+                    index: i + 1,
+                    control: *control,
+                    outcome: outcome.clone(),
+                };
+            }
             let outcome = match nearest_cell(mesh, control.at) {
                 Err(why) => Outcome::NotAttached(why),
                 Ok(cell) => match split_tet(mesh, cell) {
@@ -184,11 +195,11 @@ mod tests {
         let study = "structural\r\ndomain = \"solid\"\r\n# exact Δ";
         let first = append_split(study, &mesh, 0).unwrap();
         assert!(first.starts_with(&format!("{study}\r\n")));
-        let applied = replay_controls(&mut mesh, &controls(&first));
+        let applied = replay_controls(&mut mesh, &controls(&first), &Default::default());
         assert!(applied[0].applied());
         let second = append_split(&first, &mesh, 2).unwrap();
         let mut clean = tet();
-        let statuses = replay_controls(&mut clean, &controls(&second));
+        let statuses = replay_controls(&mut clean, &controls(&second), &Default::default());
         assert!(statuses.iter().all(Status::applied), "{statuses:?}");
         split_tet(&mut mesh, 2).unwrap();
         assert_eq!(clean.cells, mesh.cells);
@@ -197,7 +208,7 @@ mod tests {
         let mut moved = tet();
         moved.points[4].z += 1e-6;
         assert!(
-            replay_controls(&mut moved, &controls(&second))
+            replay_controls(&mut moved, &controls(&second), &Default::default())
                 .iter()
                 .all(Status::applied)
         );

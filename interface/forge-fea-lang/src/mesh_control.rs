@@ -45,6 +45,10 @@ pub enum Kind {
     EdgeSize {
         size: f64,
     },
+    /// A solid study's target edge length on the CAD face nearest the place.
+    FaceSize {
+        size: f64,
+    },
 }
 
 impl Kind {
@@ -57,6 +61,7 @@ impl Kind {
             Self::Lock { .. } => "lock",
             Self::Size { .. } => "size",
             Self::EdgeSize { .. } => "edge_size",
+            Self::FaceSize { .. } => "face_size",
         }
     }
 
@@ -70,12 +75,16 @@ impl Kind {
             Self::Lock { .. } => "Lock",
             Self::Size { .. } => "Size",
             Self::EdgeSize { .. } => "Edge size",
+            Self::FaceSize { .. } => "Face size",
         }
     }
 
     /// Sizes act when the mesh is made, before every edit in the list.
     pub fn sizing(self) -> bool {
-        matches!(self, Self::Size { .. } | Self::EdgeSize { .. })
+        matches!(
+            self,
+            Self::Size { .. } | Self::EdgeSize { .. } | Self::FaceSize { .. }
+        )
     }
 }
 
@@ -196,6 +205,9 @@ pub fn read(value: Option<&ExprKind>) -> Result<Vec<Control>, String> {
                 ("edge_size", [_, h]) => Kind::EdgeSize {
                     size: positive(&h.kind, "the edge size")?,
                 },
+                ("face_size", [_, h]) => Kind::FaceSize {
+                    size: positive(&h.kind, "the face size")?,
+                },
                 ("swap" | "split" | "collapse", _) => {
                     return Err(at(format!("{op} takes one point: (\"{op}\", (x, y, z))")));
                 }
@@ -204,12 +216,15 @@ pub fn read(value: Option<&ExprKind>) -> Result<Vec<Control>, String> {
                 }
                 ("lock", _) => return Err(at("lock takes (\"lock\", (x, y, z), radius)".into())),
                 ("size", _) => return Err(at("size takes (\"size\", (x, y, z), radius, size)".into())),
+                ("face_size", _) => {
+                    return Err(at("face_size takes (\"face_size\", (x, y, z), size)".into()));
+                }
                 ("edge_size", _) => {
                     return Err(at("edge_size takes (\"edge_size\", (x, y, z), size)".into()));
                 }
                 _ => {
                     return Err(at(format!(
-                        "unknown operation {op}: use swap, split, collapse, smooth, lock, size or edge_size"
+                        "unknown operation {op}: use swap, split, collapse, smooth, lock, size, edge_size or face_size"
                     )));
                 }
             };
@@ -230,6 +245,7 @@ pub fn entry(control: &Control) -> String {
         Kind::Lock { radius } => format!("(\"lock\", {at}, {})", exact(radius)),
         Kind::Size { radius, size } => format!("(\"size\", {at}, {}, {})", exact(radius), exact(size)),
         Kind::EdgeSize { size } => format!("(\"edge_size\", {at}, {})", exact(size)),
+        Kind::FaceSize { size } => format!("(\"face_size\", {at}, {})", exact(size)),
         k => format!("(\"{}\", {at})", k.name()),
     }
 }
@@ -438,6 +454,9 @@ pub(crate) fn replay_planar(
                 Err(why) => Outcome::NotAttached(why),
             },
             Kind::Smooth { radius, passes } => smooth(planar, &locks, at, radius, passes),
+            Kind::FaceSize { .. } => Outcome::NotAttached(
+                "face_size is for solid studies; a sheet takes size and edge_size".into(),
+            ),
             Kind::Size { .. } | Kind::EdgeSize { .. } => sized
                 .get(&(i + 1))
                 .cloned()
