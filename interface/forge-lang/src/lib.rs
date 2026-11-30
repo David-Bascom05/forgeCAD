@@ -324,7 +324,7 @@ pub struct Run {
     /// The camera paths (`campath.rs`): presentation only.
     pub campaths: Vec<campath::CamPath>,
     /// The document's lights (`lights.rs`): presentation only.
-    pub lights: Option<lights::DocLights>,
+    pub lights: Option<Box<lights::DocLights>>,
     /// The decals on the finished part (`decal.rs`): appearance only.
     pub decals: Vec<decal::DecalOut>,
     /// The looks on the finished part's faces (`look.rs`): appearance only.
