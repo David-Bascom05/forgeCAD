@@ -111,7 +111,8 @@ pub fn dragged(start: &DecalOut, grip: Grip, from: Point3, to: Point3) -> DecalO
             let (x, y) = axes(start);
             let q = to - c;
             let half = [start.size[0] * 0.5, start.size[1] * 0.5];
-            let s = (q.dot(x) * half[0] + q.dot(y) * half[1]) / (half[0] * half[0] + half[1] * half[1]);
+            // the grip is the bottom right corner: (+w/2, -h/2)
+            let s = (q.dot(x) * half[0] - q.dot(y) * half[1]) / (half[0] * half[0] + half[1] * half[1]);
             let s = s.max(0.05);
             d.size = [start.size[0] * s, start.size[1] * s];
         }
