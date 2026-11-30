@@ -1,9 +1,9 @@
-# haas-umc-750 platter (envelope: Haas's model grown by its measured sag, 4.8 mm)
+# haas-umc-750 platter (envelope: Haas's model grown by its measured sag, 2.8 mm)
 # frame: the machine's base frame at the home pose (forgecad Haas approximation).
 shared x1 = -169
 shared y1 = -269
 shared z1 = -109
-shared lx1 = 348
+shared lx1 = 298
 shared ly1 = 498
 shared lz1 = 109
 shared x2 = -219
@@ -12,36 +12,36 @@ shared z2 = -109
 shared lx2 = 48
 shared ly2 = 448
 shared lz2 = 109
-shared x3 = 181
+shared x3 = 131
 shared y3 = -219
 shared z3 = -109
-shared lx3 = 48
-shared ly3 = 448
+shared lx3 = 98
+shared ly3 = 398
 shared lz3 = 109
 shared x4 = -269
 shared y4 = -169
 shared z4 = -109
 shared lx4 = 48
-shared ly4 = 348
-shared lz4 = 98
+shared ly4 = 298
+shared lz4 = 109
 shared x5 = 231
 shared y5 = -119
 shared z5 = -109
 shared lx5 = 48
 shared ly5 = 248
 shared lz5 = 109
-shared x6 = -119
-shared y6 = 231
+shared x6 = 131
+shared y6 = 181
 shared z6 = -109
-shared lx6 = 248
+shared lx6 = 48
 shared ly6 = 48
 shared lz6 = 109
-shared x7 = -269
-shared y7 = -169
-shared z7 = -9
-shared lx7 = 48
-shared ly7 = 298
-shared lz7 = 9
+shared x7 = -119
+shared y7 = 231
+shared z7 = -109
+shared lx7 = 248
+shared ly7 = 48
+shared lz7 = 109
 
 sketch p1(on: offset(xy, z1)) {
   outline = rect(corner: (x1, y1), size: (lx1, ly1))

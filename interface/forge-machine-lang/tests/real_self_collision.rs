@@ -140,6 +140,7 @@ fn sweep(m: &MachineDef, first: Option<&str>) -> Vec<(Found, Vec<Vec<f64>>)> {
                 .map(|x| forge_machine::def::Body {
                     solid: None,
                     apart: Vec::new(),
+                    apart_meshes: Vec::new(),
                     ..x.clone()
                 })
                 .to_vec();
@@ -271,7 +272,18 @@ fn sweep_machine(name: &str, first: Option<&str>) {
     let mut real = BTreeSet::new();
     let meshes = forge_machine_lang::host_meshes(name);
     let (on_meshes, _) = forge_machine_lang::collision_trees(&m, &meshes);
+    // a pair proven apart on the meshes (`apart_meshes`: the envelopes too padded to clear it)
+    // is its proof's: tests/apart_proofs.rs proves it again on them
+    let on_mesh_proof = |a: &str, b: &str| {
+        m.bodies.iter().any(|x| {
+            (x.name == a && x.apart_meshes.iter().any(|(o, _)| o == b))
+                || (x.name == b && x.apart_meshes.iter().any(|(o, _)| o == a))
+        })
+    };
     for ((_, a, b, _), poses) in &env {
+        if on_mesh_proof(a, b) {
+            continue;
+        }
         let v = poses.iter().find_map(|q| at_pose(&m, &trees, a, b, q));
         if let Some(v) = v {
             real.insert((name.to_string(), a.clone(), b.clone(), v.to_string()));
@@ -389,4 +401,76 @@ fn every_umc_750_body_is_swept() {
             "enclosure"
         ]
     );
+}
+
+#[path = "common/apart.rs"]
+mod apart;
+
+/// Every pair a record marks `apart` (not checked per job) is proven apart over the whole travel
+/// of the joints between them, and cites how: the fast ones here on the collision geometry
+/// certification takes without the meshes (collide::prove_apart); the slow ones and those
+/// proven on meshes by tests/apart_proofs.rs (the slow proof job). Marked only where proven.
+#[test]
+fn every_apart_pair_is_proven_over_its_travel() {
+    let mut proven = 0;
+    for (m, a, b, on_meshes) in apart::pairs() {
+        assert!(
+            m.cites.iter().any(|c| c.path == format!("apart.{a}.{b}")),
+            "{} {a} and {b}: no cite of how they were proven apart",
+            m.name
+        );
+        if on_meshes || apart::SLOW.contains(&(m.name.as_str(), a.as_str(), b.as_str())) {
+            continue;
+        }
+        let r = apart::prove_on_envelopes(&m, &a, &b);
+        assert!(r.is_ok(), "{} {a} and {b}: not proven apart, at {r:?}", m.name);
+        proven += 1;
+    }
+    assert!(proven >= 5, "{proven}");
+}
+
+/// A pair proven apart on meshes stands on the shipped ones: the hashes it cites are the shipped
+/// index's (true without the meshes: the index is built in), and those of the files where they
+/// are downloaded. With another mesh, its proof does not stand: the pair is checked per job.
+#[test]
+fn a_mesh_proof_stands_on_the_shipped_meshes_and_only_on_them() {
+    let m = forge_machine::library::builtin_named("haas-umc-750").unwrap();
+    let cradle = m.bodies.iter().find(|b| b.name == "cradle").unwrap();
+    assert_eq!(cradle.apart, ["base"]);
+    assert_eq!(cradle.apart_meshes.len(), 1);
+    let meshes = forge_machine_builder::models::shipped_meshes(&m.name);
+    let mut def = m.clone();
+    assert!(forge_machine_lang::apart::standing(&mut def, &meshes).is_empty());
+    let apart = |d: &forge_machine::MachineDef| d.bodies.iter().map(|b| b.apart.clone()).collect::<Vec<_>>();
+    assert_eq!(apart(&def), apart(&m));
+    // a mesh changed since (re-shipped, its index's hash with it): the proof no longer stands
+    let mut changed = forge_machine_lang::HostMeshes::new();
+    changed.insert("base.stl".into(), b"solid other\nendsolid other\n".to_vec());
+    let mut def = m.clone();
+    let stale = forge_machine_lang::apart::standing(&mut def, &changed);
+    assert_eq!(stale, [("cradle".to_string(), "base".to_string())]);
+    let c = def.bodies.iter().find(|b| b.name == "cradle").unwrap();
+    assert!(c.apart.is_empty() && c.apart_meshes.is_empty());
+    assert!(!def.bodies.iter().any(|b| b.name == "base" && b.apart.iter().any(|x| x == "cradle")));
+}
+
+/// The UMC-750's base model is split where the cradle is borne (its left trunnion support, its
+/// own body): no body of it ignores the base; each is checked against it per job or proven apart
+/// from it (and says how).
+#[test]
+fn the_umc_750_checks_its_base_against_its_table_and_head() {
+    let m = forge_machine::library::builtin_named("haas-umc-750").unwrap();
+    for b in &m.bodies {
+        if ["cradle", "platter", "head"].contains(&b.name.as_str()) {
+            assert!(!b.ignore.iter().any(|x| x == "base"), "{}", b.name);
+            assert!(
+                !b.apart.iter().any(|x| x == "base") || m.cites.iter().any(|c| c.path == format!("apart.{}.base", b.name)),
+                "{}",
+                b.name
+            );
+        }
+    }
+    let base = m.bodies.iter().find(|b| b.name == "base").unwrap();
+    assert!(!base.ignore.iter().any(|x| ["cradle", "platter", "head"].contains(&x.as_str())));
+    assert!(m.bodies.iter().find(|b| b.name == "support-l").is_some_and(|b| !b.envelope.is_empty()));
 }

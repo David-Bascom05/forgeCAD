@@ -45,7 +45,7 @@ forgecad machine model fetch MACHINE   (forgecad's own models of it, where a clo
 forgecad machine model ship MACHINE DIR --source TEXT [--cell MM]   (its split models decimated into DIR, for forgecad's own library; display-only bodies 3x coarser)\n       \
 forgecad machine model ledger MACHINE DIR   (where each checked body's shipped mesh in DIR reaches outside it: `uncontained`, `outside`)\n       \
 forgecad machine model sag MACHINE DIR [--step MM]   (how far each body's real surface may lie from DIR's shipped meshes, measured against its split models; written as `sag`)\n       \
-forgecad machine model envelope MACHINE DIR [--cell MM] [--hull N] [--except BODY]..   (each checked body's containing envelope: DIR's mesh grown by its `sag`, as boxes, and a coarse hull of them; written as `envelope`, `hull`; none for a body --except names, whose mesh is not the whole body)\n       \
+forgecad machine model envelope MACHINE DIR [--cell MM] [--hull N] [--except BODY].. [--fine BODY]..   (each checked body's containing envelope: DIR's mesh grown by its `sag`, as boxes, and a coarse hull of them; written as `envelope`, `hull`; none for a body --except names, whose mesh is not the whole body; a body --fine names at half the cell)\n       \
 forgecad machine model split MACHINE FILE BODY|-..   (one per part, largest first; - drops it)\n       \
 forgecad machine model split MACHINE FILE PART=BODY..   (by name: the first PART in a part's name gives it BODY; - or no rule drops it)";
 
@@ -658,11 +658,16 @@ pub fn model(env: &Env, argv: &[String]) -> Out {
             let Some(to) = argv.get(2) else { return usage() };
             let (mut cell, mut group) = (mf::ENVELOPE_CELL, mf::HULL_GROUP);
             let mut except: Vec<String> = Vec::new();
+            let mut fine: Vec<String> = Vec::new();
             let mut rest = argv[3..].iter();
             while let Some(a) = rest.next() {
                 let v = rest.next().map(String::as_str).unwrap_or("");
                 if a == "--except" && !v.is_empty() {
                     except.push(v.to_string());
+                    continue;
+                }
+                if a == "--fine" && !v.is_empty() {
+                    fine.push(v.to_string());
                     continue;
                 }
                 match (a.as_str(), v.parse::<f64>()) {
@@ -673,7 +678,7 @@ pub fn model(env: &Env, argv: &[String]) -> Out {
                     _ => return usage(),
                 }
             }
-            match mf::envelope(&def, Path::new(to), cell, group, &except) {
+            match mf::envelope(&def, Path::new(to), cell, group, &except, &fine) {
                 Ok(rows) => Out {
                     code: 0,
                     out: rows

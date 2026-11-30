@@ -1266,8 +1266,8 @@ fn a_real_machine_plan_says_what_it_was_checked_against() {
     assert_eq!(forge_render::shell::cam::on_envelopes(run), !meshes);
     let chip = forge_render::gui_camsim_panel::machine_chip(n);
     if meshes {
-        assert!(n.against.starts_with("meshes, grown by their measured sag"), "{}", n.against);
-        assert_eq!(chip, "Checked against Haas VF-2's meshes (grown by their 6.3 mm sag)");
+        assert!(n.against.starts_with("meshes, each grown 6.3 mm"), "{}", n.against);
+        assert_eq!(chip, "Checked against Haas VF-2's meshes (each grown 6.3 mm for their facets)");
     } else {
         assert!(n.against.starts_with("containing envelopes"), "{}", n.against);
         assert_eq!(chip, "Checked against Haas VF-2's containing envelopes (meshes not here)");

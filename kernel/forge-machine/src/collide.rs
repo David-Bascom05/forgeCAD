@@ -272,6 +272,86 @@ fn cells_clear(
 /// How deep the primitives' try before the trees splits a move (segment_pair).
 const PRIMS_DEPTH: u32 = 6;
 
+/// Whether two bodies are proven apart (at least `clearance`) over the whole travel of the joints
+/// that move one against the other (the rest at their home: they move both alike): the travel
+/// box bisected, widest joint first (by its range over `step_mm` for a linear joint, over
+/// `step_deg` for a rotary), until each box is proven on the bodies' primitives or their trees
+/// (and, where a tree is a surface, not nested at the box's centre). Ok with the boxes it took;
+/// Err with the centre of a box no smaller than a step it could not prove (or of the first box
+/// left when `max_boxes` ran out). A joint without a range is not proven over.
+pub fn prove_apart(
+    def: &MachineDef,
+    a: &CBody,
+    b: &CBody,
+    clearance: f64,
+    step_mm: f64,
+    step_deg: f64,
+    max_boxes: usize,
+) -> Result<usize, Vec<f64>> {
+    let name = |l: Option<usize>| l.map_or("base", |i| def.joints[i].name.as_str());
+    let home: Vec<f64> = def.joints.iter().map(|j| j.home).collect();
+    let (Some(ca), Some(cb)) = (def.chain(name(a.link)), def.chain(name(b.link))) else {
+        return Err(home);
+    };
+    let mut js: Vec<usize> = ca.iter().filter(|j| !cb.contains(j)).copied().collect();
+    js.extend(cb.iter().filter(|j| !ca.contains(j)));
+    js.sort_unstable();
+    let mut start = Vec::new();
+    for &j in &js {
+        let Some(r) = def.joints[j].range else { return Err(home) };
+        start.push((r[0], r[1]));
+    }
+    let step = |j: usize| match def.joints[j].ty {
+        crate::def::JointType::Rotary => step_deg,
+        _ => step_mm,
+    };
+    let env = |c: &CBody| CBody {
+        tree: None,
+        ..c.clone()
+    };
+    let (ea, eb) = (env(a), env(b));
+    let solid = |c: &CBody| c.tree.as_ref().is_none_or(|t| t.solid);
+    let mut stack = vec![start];
+    let mut boxes = 0;
+    while let Some(bx) = stack.pop() {
+        boxes += 1;
+        let mut q: Vec<Interval> = home.iter().map(|h| Interval::new(*h, *h)).collect();
+        let mut mid = home.clone();
+        for (k, &j) in js.iter().enumerate() {
+            q[j] = Interval::new(bx[k].0, bx[k].1);
+            mid[j] = 0.5 * (bx[k].0 + bx[k].1);
+        }
+        if boxes > max_boxes {
+            return Err(mid);
+        }
+        let pose = kin::ipose(def, &q);
+        let (ta, tb) = (ilink(&pose, a.link), ilink(&pose, b.link));
+        let ok = pair_gap(&ea, &ta, &eb, &tb, clearance).0 >= clearance
+            || ((a.tree.is_some() || b.tree.is_some())
+                && ((solid(a) && solid(b)) || not_nested(a, b, &kin::pose(def, &mid)))
+                && pair_gap(a, &ta, b, &tb, clearance).0 >= clearance);
+        if ok {
+            continue;
+        }
+        // the widest joint, in steps
+        let (k, w) = js
+            .iter()
+            .enumerate()
+            .map(|(k, &j)| (k, (bx[k].1 - bx[k].0) / step(j)))
+            .fold((0, 0.0), |m, x| if x.1 > m.1 { x } else { m });
+        if w <= 1.0 {
+            return Err(mid);
+        }
+        let m = 0.5 * (bx[k].0 + bx[k].1);
+        let (mut lo, mut hi) = (bx.clone(), bx);
+        lo[k].1 = m;
+        hi[k].0 = m;
+        stack.push(lo);
+        stack.push(hi);
+    }
+    Ok(boxes)
+}
+
 /// One pair through segment si: through its own path, or, when it follows a skip move with
 /// joints at the skip's unknown stop, for every stop.
 #[allow(clippy::too_many_arguments)]

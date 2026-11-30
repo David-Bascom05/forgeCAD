@@ -213,17 +213,30 @@ samples are made on the fly (the largest, the TM-2's table, is 4.8 billion).
   - **a body forgecad ships no model of**: its part, as before.
 - A host supplies meshes with `supply_meshes`. Natively they are the downloaded files; on the
   web, those the page fetches. The check reads no file, so native = wasm on the same bytes.
-- Certification says what each machine was checked on: "meshes, grown by their measured sag
-  (up to 6.3 mm)" or "containing envelopes (… the meshes are not here)". JSON gives the per-body
+- Certification says what each machine was checked on: "meshes, each grown 6.3 mm
+  to hold the real surface between their facets" or "containing envelopes (… the meshes are not here)". JSON gives the per-body
   `geometry`. The app's Setups chip reads "certified · on envelopes" when a setup was checked
   without the meshes.
 - Speed: a pair with real geometry is proven once over its joints' whole travel, or else over
   joint-space cells (25 mm, 5°), each cached per process. The primitives are tried before the
   trees. The examples certify in 2 to 9 s. The VF-2 flange takes 1.9 s (0.9 s on the old parts).
-- The VF-2's table, saddle, base and column are `apart`: kept clear by construction through
-  the whole travel, swept by the record's tests rather than per job.
-- The UMC-750's base model holds its left trunnion support and the structure its head rides
-  past, so its platter and head `ignore` the base, as its cradle already did.
+- A pair is `apart` (not checked per job) only where proven apart over the whole travel of the
+  joints between them, and each cites how (`apart.A.B`):
+  - on their envelopes (forge-machine `collide::prove_apart`): the VF-2's table against its base
+    and column, its saddle against its column; the UMC-750's head against its base and left
+    support, its platter against its base and both supports;
+  - on Haas's meshes grown by their sag, where the envelopes are too padded to prove it
+    (`forgecad machine model apart`, forge-machine-lang `apart`): the UMC-750's cradle against
+    its base, over B −35° to 120°, at least 1.11 mm beyond the 1 mm clearance (nearest 5.49 mm,
+    at B −11.4°). The record cites the two meshes' hashes (`apart_meshes`); each shipped index
+    carries its meshes' hashes. Where they differ from the shipped ones (or from the bytes a host
+    supplies), the proof does not stand: the pair is checked per job, with a warning.
+  - The fast proofs are re-proven by forge-machine-lang tests/real_self_collision.rs. The slow
+    ones (head/base 5 s, platter/base 149 s, platter/right support 7 s, cradle/base on meshes
+    11 s) by tests/apart_proofs.rs, the slow proof job (.github/workflows/machine-proofs.yml:
+    nightly, on main, by hand), which fetches only the two cited meshes from LFS.
+- The UMC-750's base model is split where it bears the cradle: its left trunnion support is its
+  own body, cut from Haas's base at the support's inner face. No body ignores the base.
 
 ### What flipped
 

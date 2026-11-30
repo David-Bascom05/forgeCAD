@@ -72,6 +72,10 @@ pub struct Model {
     pub rotate: V3,
     /// Where the file's origin lands in the base frame (mm).
     pub offset: V3,
+    /// Its file's hash (`mesh_hash`), written when it is shipped: what a proof made on the mesh
+    /// (a pair of bodies proven apart, `forgecad machine model apart`) cites, and stands on only
+    /// while it matches.
+    pub hash: Option<String>,
     /// How far the body's real surface may lie from this mesh (mm): measured against the maker's
     /// own model (`forgecad machine model sag`). A model with one is the body's collision
     /// geometry, grown by it (forge_machine_lang::collision_trees); without, it is drawn only.
@@ -101,6 +105,7 @@ impl Model {
             scale: 1.0,
             rotate: [0.0; 3],
             offset: [0.0; 3],
+            hash: None,
             sag: None,
             uncontained: None,
             outside: Vec::new(),
@@ -315,6 +320,17 @@ fn shipped_any(machine: &str) -> Option<PathBuf> {
 
 include!(concat!(env!("OUT_DIR"), "/indexes.rs"));
 
+/// A mesh file's hash: FNV-1a (64 bits) of its bytes, as 16 hex digits. Not a security hash: it
+/// says a proof's mesh is the shipped one (a re-shipped mesh changes it).
+pub fn mesh_hash(bytes: &[u8]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bytes {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
 /// A built-in machine's shipped index (its models.toml, built into forgecad: the same on every
 /// platform, meshes downloaded or not), where forgecad ships models of it.
 pub fn shipped_index(machine: &str) -> Option<Vec<Model>> {
@@ -459,6 +475,7 @@ pub fn parse(src: &str) -> Result<Vec<Model>, String> {
                 scale,
                 rotate: v3("rotate", [0.0; 3])?,
                 offset: v3("offset", [0.0; 3])?,
+                hash: text(t, "hash").map(str::to_string),
                 sag: match toml::num(t, "sag") {
                     Some(x) if x >= 0.0 && x.is_finite() => Some(x),
                     Some(_) => return Err(format!("model {}: `sag` must be 0 or more", i + 1)),
@@ -513,6 +530,9 @@ pub fn write(models: &[Model]) -> Result<String, String> {
         s.push_str(&format!("scale = {}\n", num(m.scale)));
         s.push_str(&format!("rotate = {}\n", v3(&m.rotate)));
         s.push_str(&format!("offset = {}\n", v3(&m.offset)));
+        if let Some(h) = &m.hash {
+            s.push_str(&format!("hash = {}\n", string(h)?));
+        }
         if let Some(x) = m.sag {
             s.push_str(&format!("sag = {}\n", num(x)));
         }

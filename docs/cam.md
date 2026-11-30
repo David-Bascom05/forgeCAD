@@ -25,7 +25,7 @@ text, read back, and the path the text means is **certified** against the exact 
   so does one whose check outruns its budget (the moves left unchecked, named).
   The reply says, per placed setup (`machines[]` in JSON, a line under the certification in text,
   the Setups chip and the simulation's Checks in the app), what the machine was checked against:
-  "meshes, grown by their measured sag (up to 6.3 mm)", "containing envelopes (… the meshes are
+  "meshes, each grown 6.3 mm to hold the real surface between their facets", "containing envelopes (… the meshes are
   not here)" (the Setups chip: "certified · on envelopes"), or its record's bodies; per body in
   JSON (`geometry`: mesh, envelope, part, prims). Where a checked body leaves out part of the
   real machine (the shipped index's ledger, `uncontained`), it names those regions ("known
@@ -419,8 +419,11 @@ model-sources.md) is checked on that model:
   may be refused on them. The reply says which it was checked on.
 - The record's primitives are those envelopes' coarse hull (at most 32 boxes; the `.fg` part
   the same), cheap for the sweeps. The body carrying the part mount is cut at the mount's
-  plane, since the datum is its real top. Pairs the machine keeps clear by construction through
-  its whole travel are `apart`: the record's tests sweep them, and a job does not check them.
+  plane, since the datum is its real top. A pair proven apart over the whole travel of the joints
+  between them is `apart`, and a job does not check it: proven on their envelopes, or on the
+  meshes grown by their sag (`forgecad machine model apart MACHINE A B`; the record's
+  `apart_meshes` names the meshes' hashes, and with other meshes the pair is checked per job,
+  with a warning). Each cites its proof (`apart.A.B`), and the tests prove each again.
 Without the meshes the reply warns that they are not downloaded and the simulation draws the
 envelopes. Haas Tooling's vises (`haas-vise-05-0404`, 6 in; `haas-vise-05-0405`, 4 in) are
 checked as their models compiled (kernel/forge-workholding/data/check).

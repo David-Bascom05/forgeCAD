@@ -231,9 +231,12 @@ impl Cam {
             .ok_or_else(|| format!("setup {}: no program posted for it", s.name))?;
         let text = prog.text.clone().expect("found with text");
         // the one machine list's record (read once), not the built-ins parsed again
-        let def = crate::machines::record(&s.machine)
+        let mut def = crate::machines::record(&s.machine)
             .cloned()
             .ok_or_else(|| format!("machine `{}` is not one forge-machine defines", s.machine))?;
+        // a pair proven apart on meshes that are not the shipped ones is checked per job
+        // (said by machine_checks)
+        forge_machine_lang::apart::standing(&mut def, &forge_machine_lang::host_meshes(&s.machine));
         let control = gcode::Control::for_dialect(&def, &prog.post, 1)?;
         // the tools, as stacked cylinders from the tip; their gauge length is the assembly's top
         let mut tools = vec![];
@@ -555,7 +558,8 @@ fn holding_bodies(f: &forge_cam::fixture::Fixture) -> Vec<HoldingBody> {
 pub struct MachineNote {
     pub setup: String,
     pub machine: String,
-    /// In words: "meshes, grown by their measured sag (up to 6.3 mm)" (every checked body by
+    /// In words: "meshes, each grown 6.3 mm to hold the real surface between their facets" (every
+    /// checked body by
     /// the maker's mesh), "containing envelopes (...)" (the meshes not here), "measured bodies"
     /// (a record measured on a maker's model, with no mesh of it), "record's bodies".
     pub against: String,
@@ -622,19 +626,19 @@ impl MachineNote {
         self.geometry.iter().any(|(_, g)| g == "envelope")
     }
 
-    /// What it was checked against, short (a chip): "meshes (grown by their 6.3 mm sag)",
+    /// What it was checked against, short (a chip): "meshes (each grown 6.3 mm for their facets)",
     /// "containing envelopes (meshes not here)", else `against`.
     pub fn short(&self) -> String {
         if self.on_envelopes() {
             "containing envelopes (meshes not here)".into()
         } else if self.geometry.iter().any(|(_, g)| g == "mesh") {
-            let sag = self
+            let grown = self
                 .against
-                .split("up to ")
+                .split("grown ")
                 .nth(1)
                 .and_then(|x| x.split(' ').next())
                 .unwrap_or("");
-            format!("meshes (grown by their {sag} mm sag)")
+            format!("meshes (each grown {grown} mm for their facets)")
         } else {
             self.against.clone()
         }
@@ -691,10 +695,13 @@ fn against(g: &std::collections::BTreeMap<String, forge_machine_lang::Geometry>,
     match (mesh, env.is_empty()) {
         (0, true) if unshipped => "record's bodies".into(),
         (0, true) => "measured bodies".into(),
-        (0, false) => "containing envelopes (the maker's meshes grown by their measured sag, in boxes: the meshes are not here)".into(),
-        (_, true) => format!("meshes, grown by their measured sag (up to {} mm)", mm1(sag)),
+        (0, false) => "containing envelopes (boxes holding the maker's meshes, each grown to hold the real surface between their facets: the meshes are not here)".into(),
+        (_, true) => format!(
+            "meshes, each grown {} mm to hold the real surface between their facets",
+            mm1(sag)
+        ),
         (_, false) => format!(
-            "meshes, grown by their measured sag (up to {} mm), and the containing envelopes of {}",
+            "meshes, each grown {} mm to hold the real surface between their facets, and the containing envelopes of {}",
             mm1(sag),
             env.join(", ")
         ),
@@ -725,6 +732,11 @@ pub const SEAT_TOL: f64 = 0.01;
 /// so (a warning, `machine_collision` unfinished), never a pass of them.
 pub const MACHINE_SPANS: usize = 4_000_000;
 
+/// A machine body's label, else its name.
+fn called_body(d: &forge_machine::MachineDef, name: &str) -> String {
+    d.bodies.iter().find(|x| x.name == name).map_or(name.to_string(), |x| x.called().to_string())
+}
+
 impl Cam {
     /// machine_collision (G5, a placed setup on a machine forge-machine defines): each setup's
     /// posted program played on its machine (`machine_run`), the machine's bodies by their real
@@ -747,6 +759,22 @@ impl Cam {
                 self.warnings.push(format!(
                     "{called}'s meshes (the maker's, Git LFS) are not downloaded: it is drawn and checked as the envelopes holding them, which may refuse what the meshes would clear (`{how}` gets them)"
                 ));
+            }
+            // a pair its record proves apart on the maker's meshes, those meshes changed since:
+            // checked in every program instead, which takes longer
+            if let Some(d) = crate::machines::record(&s.machine)
+                && said.insert(format!("{} apart", s.machine))
+            {
+                let mut def = d.clone();
+                for (a, b) in forge_machine_lang::apart::standing(&mut def, &forge_machine_lang::host_meshes(&s.machine)) {
+                    self.warnings.push(format!(
+                        "{}: its {} and {} were proven apart on meshes other than these, so they are checked against each other along the program (`forgecad machine model apart {} {a} {b}` proves them again)",
+                        d.called(),
+                        called_body(d, &a),
+                        called_body(d, &b),
+                        s.machine
+                    ));
+                }
             }
         }
         for si in 0..self.setups.len() {
@@ -835,6 +863,16 @@ impl Cam {
                 device_label: device.1.clone(),
                 seat_by: 0.0,
             });
+            // a web page carries no machine meshes (its host supplies none): said, with where to
+            // get them (a page cannot run `forgecad machine model fetch`)
+            if cfg!(target_arch = "wasm32")
+                && run.geometry.values().any(|g| *g == forge_machine_lang::Geometry::Envelope)
+                && !self.warnings.iter().any(|w| w.starts_with(&format!("{machine}'s meshes")))
+            {
+                self.warnings.push(format!(
+                    "{machine}'s meshes are not in this page: it is drawn and checked as the envelopes holding them, which may refuse what the meshes would clear (the desktop app can fetch them)"
+                ));
+            }
             for w in gap_warnings(&run, &name, &gaps, &what_words) {
                 self.warnings.push(w);
             }

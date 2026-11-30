@@ -2885,6 +2885,7 @@ fn tab_bodies(
                 part: None,
                 ignore: Vec::new(),
                 apart: Vec::new(),
+                apart_meshes: Vec::new(),
                 clearance: None,
                 passes_stock: false,
                 check: true,

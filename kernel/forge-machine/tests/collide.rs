@@ -290,11 +290,14 @@ fn outside_zones(m: &forge_machine::MachineDef, q0: &[f64], q1: &[f64]) -> Vec<(
 const HULL_CONTACTS: &[(&str, &str, &str)] = &[
     ("haas-vf-2", "table", "column"),
     ("haas-vf-2", "saddle", "column"),
-    ("haas-umc-750", "platter", "support-r"),
+    ("haas-umc-750", "platter", "support-l"),
     ("haas-umc-750", "platter", "head"),
+    ("haas-umc-750", "platter", "base"),
     ("haas-umc-750", "cradle", "head"),
+    ("haas-umc-750", "cradle", "base"),
     ("haas-umc-750", "support-l", "head"),
     ("haas-umc-750", "support-r", "head"),
+    ("haas-umc-750", "head", "base"),
 ];
 
 /// The contacts the sweep finds in vendor records' published travel (machine, body, body, Hit or
@@ -440,6 +443,7 @@ fn builtin_machines_have_no_self_collision_in_travel() {
                     .map(|x| forge_machine::def::Body {
                         solid: None,
                         apart: Vec::new(),
+                        apart_meshes: Vec::new(),
                         ..x.clone()
                     })
                     .to_vec();
@@ -467,6 +471,23 @@ fn builtin_machines_have_no_self_collision_in_travel() {
                     skip_stops: Vec::new(),
                     radius: Vec::new(),
                 };
+                // a pair pinned as meeting (HULL_CONTACTS): a pose of the sweep at which the
+                // hulls already meet settles it, where the move's check would find a contact
+                // only after proving the whole grazing approach to it span by span (minutes for
+                // the UMC-750's cradle under its head). Only an order: a pinned pair met at no
+                // pose is checked along its moves below, and the list is compared exactly
+                let pinned = HULL_CONTACTS
+                    .iter()
+                    .any(|(x, y, z)| *x == m.name && *y == a.name && *z == b.name);
+                if pinned
+                    && (a.solid.is_some() || b.solid.is_some())
+                    && segs.iter().any(|seg| {
+                        (0..=64).any(|k| !collide::check_pose(&d2, &seg.at(k as f64 / 64.0)).is_empty())
+                    })
+                {
+                    hulls.push((m.name.clone(), a.name.clone(), b.name.clone()));
+                    continue;
+                }
                 for seg in segs {
                     let tl = sim::Timeline {
                         segments: vec![seg],

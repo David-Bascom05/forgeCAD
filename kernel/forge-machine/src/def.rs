@@ -342,6 +342,11 @@ pub struct Body {
     /// swept with it by the record's own tests (forge-machine tests/collide.rs, forge-machine-lang
     /// tests/real_self_collision.rs), not checked again per job.
     pub apart: Vec<String>,
+    /// Of `apart`, those proven on the makers' meshes (`apart_meshes`, `forgecad machine model
+    /// apart`), with the meshes proven on: each mesh file and its hash (FNV-1a). Such a proof
+    /// stands only while those are the shipped meshes (forge_machine_lang::apart::standing);
+    /// else the pair is checked per job.
+    pub apart_meshes: Vec<(String, Vec<(String, String)>)>,
     /// Its own least gap, mm, in place of the machine's `clearance` for any pair it is in (the
     /// smaller of two bodies' wins); None: the machine's.
     pub clearance: Option<f64>,
@@ -1288,6 +1293,31 @@ impl MachineDef {
                 part: text(s, "part").map(str::to_string),
                 ignore: texts(s, "ignore").unwrap_or_default(),
                 apart: texts(s, "apart").unwrap_or_default(),
+                apart_meshes: {
+                    let mut out = Vec::new();
+                    for e in texts(s, "apart_meshes").unwrap_or_default() {
+                        let mut w = e.split_whitespace();
+                        let other = w.next().unwrap_or("").to_string();
+                        let files: Option<Vec<(String, String)>> = w
+                            .map(|f| f.split_once('=').map(|(a, b)| (a.to_string(), b.to_string())))
+                            .collect();
+                        match files {
+                            Some(f) if !f.is_empty() && texts(s, "apart").unwrap_or_default().contains(&other) => {
+                                out.push((other, f))
+                            }
+                            _ => {
+                                return Err(DefError::Bad {
+                                    record: rec,
+                                    field: "apart_meshes",
+                                    why: format!(
+                                        "`{e}`: give a body it is `apart` from, then each mesh proven on as FILE=HASH"
+                                    ),
+                                });
+                            }
+                        }
+                    }
+                    out
+                },
                 clearance: match num(s, "clearance") {
                     Some(c) if c >= 0.0 && c.is_finite() => Some(c),
                     Some(c) => {
@@ -1828,6 +1858,11 @@ impl MachineDef {
                 // where the machine's own bodies may meet in travel (crash zones), as a whole:
                 // cited `unknown` when the maker does not publish them
                 (Some("zones"), None, None) => true,
+                // how a pair kept `apart` was proven so
+                (Some("apart"), Some(a), Some(b)) => self
+                    .bodies
+                    .iter()
+                    .any(|x| x.name == a && x.apart.iter().any(|y| y == b)),
                 _ => false,
             }
         };

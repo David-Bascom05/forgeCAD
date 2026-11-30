@@ -87,7 +87,7 @@ fn certifies_against(file: &str, machine: &str) {
     assert_eq!(n.machine.as_str(), machine);
     // what it was checked on, said: the meshes grown by their sag, or the envelopes holding them
     let want = if on_meshes(machine) {
-        "meshes, grown by their measured sag"
+        "meshes, each grown"
     } else {
         "containing envelopes"
     };

@@ -1,137 +1,95 @@
-# haas-umc-750 column (envelope: Haas's model grown by its measured sag, 6.1 mm)
+# haas-umc-750 column (envelope: Haas's model grown by its measured sag, 4.5 mm)
 # frame: the machine's base frame at the home pose (forgecad Haas approximation).
-shared x1 = 11
+shared x1 = -64
 shared y1 = 521
 shared z1 = 481
-shared lx1 = 673
-shared ly1 = 223
-shared lz1 = 223
+shared lx1 = 918
+shared ly1 = 343
+shared lz1 = 228
 shared x2 = -64
-shared y2 = 596
+shared y2 = 981
 shared z2 = 481
-shared lx2 = 73
-shared ly2 = 148
-shared lz2 = 223
-shared x3 = 686
-shared y3 = 596
+shared lx2 = 228
+shared ly2 = 343
+shared lz2 = 228
+shared x3 = 281
+shared y3 = 981
 shared z3 = 481
-shared lx3 = 148
-shared ly3 = 148
-shared lz3 = 223
-shared x4 = -64
-shared y4 = 1121
+shared lx3 = 458
+shared ly3 = 343
+shared lz3 = 343
+shared x4 = 166
+shared y4 = 1096
 shared z4 = 481
-shared lx4 = 898
-shared ly4 = 148
-shared lz4 = 223
-shared x5 = -64
-shared y5 = 746
-shared z5 = 556
-shared lx5 = 898
-shared ly5 = 73
-shared lz5 = 148
-shared x6 = -64
-shared y6 = 1046
-shared z6 = 556
-shared lx6 = 223
-shared ly6 = 73
-shared lz6 = 148
-shared x7 = 236
-shared y7 = 1046
-shared z7 = 556
-shared lx7 = 298
-shared ly7 = 73
-shared lz7 = 298
-shared x8 = 611
-shared y8 = 1046
-shared z8 = 556
-shared lx8 = 223
-shared ly8 = 73
-shared lz8 = 148
-shared x9 = 86
-shared y9 = 1271
-shared z9 = 556
-shared lx9 = 598
-shared ly9 = 73
-shared lz9 = 298
-shared x10 = 86
-shared y10 = 821
-shared z10 = 631
-shared lx10 = 73
-shared ly10 = 223
-shared lz10 = 223
-shared x11 = 236
-shared y11 = 821
-shared z11 = 631
-shared lx11 = 298
-shared ly11 = 223
-shared lz11 = 223
-shared x12 = 611
-shared y12 = 821
-shared z12 = 631
-shared lx12 = 73
-shared ly12 = 223
-shared lz12 = 223
-shared x13 = 11
+shared lx4 = 113
+shared ly4 = 228
+shared lz4 = 458
+shared x5 = 741
+shared y5 = 1096
+shared z5 = 481
+shared lx5 = 113
+shared ly5 = 228
+shared lz5 = 228
+shared x6 = 51
+shared y6 = 866
+shared z6 = 596
+shared lx6 = 688
+shared ly6 = 113
+shared lz6 = 228
+shared x7 = 166
+shared y7 = 981
+shared z7 = 596
+shared lx7 = 113
+shared ly7 = 113
+shared lz7 = 343
+shared x8 = 51
+shared y8 = 521
+shared z8 = 711
+shared lx8 = 688
+shared ly8 = 343
+shared lz8 = 113
+shared x9 = 51
+shared y9 = 981
+shared z9 = 711
+shared lx9 = 113
+shared ly9 = 343
+shared lz9 = 113
+shared x10 = 51
+shared y10 = 521
+shared z10 = 826
+shared lx10 = 688
+shared ly10 = 113
+shared lz10 = 113
+shared x11 = 166
+shared y11 = 636
+shared z11 = 826
+shared lx11 = 113
+shared ly11 = 343
+shared lz11 = 113
+shared x12 = 396
+shared y12 = 636
+shared z12 = 826
+shared lx12 = 228
+shared ly12 = 688
+shared lz12 = 113
+shared x13 = 51
 shared y13 = 521
-shared z13 = 706
-shared lx13 = 673
-shared ly13 = 148
-shared lz13 = 148
-shared x14 = 86
-shared y14 = 671
-shared z14 = 706
-shared lx14 = 598
-shared ly14 = 148
-shared lz14 = 148
-shared x15 = 161
-shared y15 = 821
-shared z15 = 706
-shared lx15 = 73
-shared ly15 = 448
-shared lz15 = 148
-shared x16 = 536
-shared y16 = 821
-shared z16 = 706
-shared lx16 = 73
-shared ly16 = 448
-shared lz16 = 148
-shared x17 = 86
-shared y17 = 1046
-shared z17 = 706
-shared lx17 = 73
-shared ly17 = 223
-shared lz17 = 148
-shared x18 = 611
-shared y18 = 1046
-shared z18 = 706
-shared lx18 = 73
-shared ly18 = 223
-shared lz18 = 148
-shared x19 = 236
-shared y19 = 1121
-shared z19 = 706
-shared lx19 = 298
-shared ly19 = 148
-shared lz19 = 148
-shared x20 = 11
-shared y20 = 521
-shared z20 = 856
-shared lx20 = 148
-shared ly20 = 148
-shared lz20 = 1423
-shared x21 = 611
-shared y21 = 521
-shared z21 = 856
-shared lx21 = 73
-shared ly21 = 148
-shared lz21 = 1423
-shared x22 = 161
-shared y22 = 521
-shared z22 = 2131
-shared lx22 = 448
-shared ly22 = 148
-shared lz22 = 148
+shared z13 = 941
+shared lx13 = 113
+shared ly13 = 113
+shared lz13 = 1378
+shared x14 = 511
+shared y14 = 521
+shared z14 = 941
+shared lx14 = 228
+shared ly14 = 113
+shared lz14 = 1378
+shared x15 = 166
+shared y15 = 521
+shared z15 = 2091
+shared lx15 = 343
+shared ly15 = 113
+shared lz15 = 228
 
 sketch p1(on: offset(xy, z1)) {
   outline = rect(corner: (x1, y1), size: (lx1, ly1))
@@ -207,38 +165,3 @@ sketch p15(on: offset(xy, z15)) {
   outline = rect(corner: (x15, y15), size: (lx15, ly15))
 }
 b15 = extrude(p15, lz15)
-
-sketch p16(on: offset(xy, z16)) {
-  outline = rect(corner: (x16, y16), size: (lx16, ly16))
-}
-b16 = extrude(p16, lz16)
-
-sketch p17(on: offset(xy, z17)) {
-  outline = rect(corner: (x17, y17), size: (lx17, ly17))
-}
-b17 = extrude(p17, lz17)
-
-sketch p18(on: offset(xy, z18)) {
-  outline = rect(corner: (x18, y18), size: (lx18, ly18))
-}
-b18 = extrude(p18, lz18)
-
-sketch p19(on: offset(xy, z19)) {
-  outline = rect(corner: (x19, y19), size: (lx19, ly19))
-}
-b19 = extrude(p19, lz19)
-
-sketch p20(on: offset(xy, z20)) {
-  outline = rect(corner: (x20, y20), size: (lx20, ly20))
-}
-b20 = extrude(p20, lz20)
-
-sketch p21(on: offset(xy, z21)) {
-  outline = rect(corner: (x21, y21), size: (lx21, ly21))
-}
-b21 = extrude(p21, lz21)
-
-sketch p22(on: offset(xy, z22)) {
-  outline = rect(corner: (x22, y22), size: (lx22, ly22))
-}
-b22 = extrude(p22, lz22)

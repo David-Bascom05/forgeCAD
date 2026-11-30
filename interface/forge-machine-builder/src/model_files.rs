@@ -548,6 +548,7 @@ pub fn ship(
             body: Some(b.to_string()),
             file: name,
             from: source.to_string(),
+            hash: Some(models::mesh_hash(&bytes)),
             ..first.clone()
         });
     }
@@ -1006,8 +1007,8 @@ pub struct Hull {
 /// Each collision-checked body's containing envelope from its shipped mesh in `shipped_dir`,
 /// grown by its `sag`, written into the index as `envelope` (boxes, base frame at home); returns
 /// (body, boxes, volume in litres). Cells of `cell` mm: those within `sag` of the mesh's surface
-/// (every surface point lies within half a cell of a sample, and a sample marks every cell its
-/// ball of sag plus half a cell meets: a cell reaches at most that and its diagonal past it), and those inside it (not reached from outside through
+/// (every surface point lies within a quarter cell of a sample, and a sample marks every cell its
+/// ball of sag plus a quarter cell meets: a cell reaches at most that and its diagonal past it), and those inside it (not reached from outside through
 /// unmarked cells, or inside by the mesh's parity along a column), merged into boxes. The body
 /// carrying a part mount facing +z is cut at the mount's plane: the mount is its real top (the
 /// datum, a flat face its mesh holds exactly). A body without a sag keeps no envelope. With them,
@@ -1022,6 +1023,7 @@ pub fn envelope(
     cell: f64,
     group: usize,
     except: &[String],
+    fine: &[String],
 ) -> Result<Vec<Hull>, String> {
     if !(cell > 0.0 && cell.is_finite()) {
         return Err(format!("cell {cell}: a size in mm"));
@@ -1048,6 +1050,9 @@ pub fn envelope(
             .filter(|mt| mt.dir[0].abs() < 1e-9 && mt.dir[1].abs() < 1e-9 && mt.dir[2] > 0.0)
             .map(|mt| mt.at[2])
             .fold(f64::INFINITY, f64::min);
+        // a body named `fine` at half the cell (bodies that pass close: a trunnion in its base),
+        // its hull's cells the same size as the others'
+        let (cell, group) = if fine.contains(&b) { (0.5 * cell, 2 * group) } else { (cell, group) };
         // the hull few enough for the record: its cell grown until it is
         let mut g = group.max(1);
         let (boxes, hull) = loop {
@@ -1099,13 +1104,13 @@ fn voxel_boxes(
     let n = [0, 1, 2].map(|k| (((hi[k] - o[k]) / cell).ceil() as i64 + pad + 1) as usize);
     let at = |i: usize, j: usize, k: usize| (k * n[1] + j) * n[0] + i;
     let mut full = vec![false; n[0] * n[1] * n[2]];
-    // near the surface: every cell within the sag and half a cell of a sample (each surface
-    // point lies within half a cell of one), by the cell's own distance from the sample
-    let r = sag + 0.5 * cell;
+    // near the surface: every cell within the sag and a quarter cell of a sample (each surface
+    // point lies within a quarter cell of one), by the cell's own distance from the sample
+    let r = sag + 0.25 * cell;
     let mut pts = Vec::new();
     for t in tris {
         pts.clear();
-        samples(t, 0.5 * cell, &mut pts);
+        samples(t, 0.25 * cell, &mut pts);
         for p in &pts {
             let c = [0, 1, 2].map(|k| ((p[k] - o[k]) / cell).floor() as i64);
             for k in (c[2] - reach).max(0)..=(c[2] + reach).min(n[2] as i64 - 1) {
@@ -1487,7 +1492,7 @@ mod tests {
         m.offset = [-50.0, -50.0, -100.0];
         m.sag = Some(4.0);
         write_shipped(&tmp, &[m]).unwrap();
-        let r = envelope(&def, &tmp, 10.0, 5, &[]).unwrap();
+        let r = envelope(&def, &tmp, 10.0, 5, &[], &[]).unwrap();
         assert_eq!(r.len(), 1);
         let ms = models::load_in(&tmp).unwrap();
         let inside = |bs: &[[f64; 6]], p: V3| bs.iter().any(|b| (0..3).all(|k| b[k] <= p[k] && p[k] <= b[k + 3]));

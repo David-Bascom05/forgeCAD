@@ -6,6 +6,8 @@
 //! envelope: every vertex of its tessellation (points on the exact surface) inside one of the
 //! body's primitives, and the tessellation within `chord` of the surface, so the part lies in
 //! the envelope grown by `chord` (0.01 mm by default; the collision check's clearance is 1 mm).
+pub mod apart;
+
 use forge_machine::def::{MachineDef, Prim};
 use forge_mesh::{Quality, tessellate};
 use std::path::Path;

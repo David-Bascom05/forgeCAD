@@ -37,29 +37,53 @@ shared lx6 = 1348
 shared ly6 = 48
 shared lz6 = 134
 shared x7 = -684
-shared y7 = -74
+shared y7 = -24
 shared z7 = -134
 shared lx7 = 48
-shared ly7 = 198
+shared ly7 = 48
 shared lz7 = 134
 shared x8 = -534
-shared y8 = -74
+shared y8 = -24
 shared z8 = -134
 shared lx8 = 1198
-shared ly8 = 198
+shared ly8 = 48
 shared lz8 = 134
-shared x9 = -634
+shared x9 = -684
 shared y9 = 76
 shared z9 = -134
-shared lx9 = 98
+shared lx9 = 1348
 shared ly9 = 48
 shared lz9 = 134
-shared x10 = -934
-shared y10 = -174
-shared z10 = -34
-shared lx10 = 248
-shared ly10 = 298
-shared lz10 = 34
+shared x10 = -684
+shared y10 = -74
+shared z10 = -84
+shared lx10 = 48
+shared ly10 = 48
+shared lz10 = 84
+shared x11 = -534
+shared y11 = -74
+shared z11 = -84
+shared lx11 = 1198
+shared ly11 = 48
+shared lz11 = 84
+shared x12 = -684
+shared y12 = 26
+shared z12 = -84
+shared lx12 = 48
+shared ly12 = 48
+shared lz12 = 84
+shared x13 = -534
+shared y13 = 26
+shared z13 = -84
+shared lx13 = 1198
+shared ly13 = 48
+shared lz13 = 84
+shared x14 = -934
+shared y14 = -174
+shared z14 = -34
+shared lx14 = 248
+shared ly14 = 298
+shared lz14 = 34
 
 sketch p1(on: offset(xy, z1)) {
   outline = rect(corner: (x1, y1), size: (lx1, ly1))
@@ -110,3 +134,23 @@ sketch p10(on: offset(xy, z10)) {
   outline = rect(corner: (x10, y10), size: (lx10, ly10))
 }
 b10 = extrude(p10, lz10)
+
+sketch p11(on: offset(xy, z11)) {
+  outline = rect(corner: (x11, y11), size: (lx11, ly11))
+}
+b11 = extrude(p11, lz11)
+
+sketch p12(on: offset(xy, z12)) {
+  outline = rect(corner: (x12, y12), size: (lx12, ly12))
+}
+b12 = extrude(p12, lz12)
+
+sketch p13(on: offset(xy, z13)) {
+  outline = rect(corner: (x13, y13), size: (lx13, ly13))
+}
+b13 = extrude(p13, lz13)
+
+sketch p14(on: offset(xy, z14)) {
+  outline = rect(corner: (x14, y14), size: (lx14, ly14))
+}
+b14 = extrude(p14, lz14)
