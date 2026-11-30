@@ -274,7 +274,12 @@ pub fn scale(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
     }
     let of = body_ids(a.req("of")?, a.span("of"))?;
     let factor = |v: &Value| -> R<f64> {
-        let n = crate::builtins::num_of(v.clone(), &[Dim::Ratio, Dim::Count], a.span("by"), "a scale factor")?;
+        let n = crate::builtins::num_of(
+            v.clone(),
+            &[Dim::Ratio, Dim::Count],
+            a.span("by"),
+            "a scale factor",
+        )?;
         if !(n.v.is_finite() && n.v > 0.0) {
             return Err(crate::error::Error::BadValue {
                 span: a.span("by"),

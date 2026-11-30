@@ -343,8 +343,8 @@ sweep(PROFILE, along: PATH, extend: (s, e) | upto: FACES | WORKPLANE | SKETCH, o
       corners: "miter" | "round", cut|keep|new: true)
 coil(PROFILE, axis: LINE, pitch: p, turns: n, height: h, upto: FACES | WORKPLANE | SKETCH, offset: d, taper: A,
      left: false, cut|keep|new: true)
-loft([PROFILE | POINT | dome(POINT, DIR, w), ..], smooth: false, start: w, end: w,
-     align: false, seams: [POINT, ..], rails: [(CORNER, PATH), ..] | centre: PATH,
+loft([PROFILE | FACE | POINT | dome(POINT, DIR, w), ..], smooth: false, start: w, end: w,
+     tangent: false, align: false, seams: [POINT, ..], rails: [(CORNER, PATH), ..] | centre: PATH,
      cut|keep|new: true)
 ```
 
@@ -375,7 +375,12 @@ loft([PROFILE | POINT | dome(POINT, DIR, w), ..], smooth: false, start: w, end: 
   walls arriving square to DIR. `align` starts each section nearest the one before's start;
   `seams` puts a profile's start at a point of its sketch. `rails`: (a corner of the first
   profile, a path of lines and arcs through the same corner of every profile); `centre`: a path
-  crossing each profile's plane (one or the other: `NotWith`).
+  crossing each profile's plane (one or the other: `NotWith`). A FACE (one flat face of the
+  part, `base.end`) is a profile too: its outer loop of lines and arcs, read from the part as it
+  stands where the loft is, so an edit upstream moves it (not flat, or other curves, is
+  `FaceProfile`). `tangent` (smooth only): each end that is a face leaves tangent to the faces
+  round it, at weight `start`/`end` (1 if not given); faces round it that lean off square to it
+  (a chamfered or drafted rim) are `FaceProfile` for now.
 - Ops: added (a new body for the first solid), or `cut`, `keep` (intersect), `new` (a body of its
   own); two of them is `NotWith`.
 

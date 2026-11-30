@@ -121,6 +121,10 @@ extension so far:
   call taken before is taken (`Extension.corners_args`). A cornered path was the kernel's
   `Kink` before, so only refused documents change; a tangent path takes the old code path
   (`sweep_corners` empty). GAP: what the cornered sweep computes is not modelled.
+* `tangent: true` on `loft`, and a face of the part among its profiles (gaps/part-modelling):
+  the keyword was `UnknownArg` (`Extension.tangent_was_refused`; every call taken before is
+  taken, `Extension.tangent_args`); a face was `WrongType` in `profile_of`, so the loft's profile
+  reading is extended only where it failed (`Extension.extend_conservative`).
 
 ## Forms taken where the old evaluator refused
 

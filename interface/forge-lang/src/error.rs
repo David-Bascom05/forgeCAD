@@ -776,6 +776,12 @@ pub enum Error {
         id: String,
         role: Role,
     },
+    /// A face taken as a loft's profile that cannot be one: not flat, bounded by curves other
+    /// than lines and arcs, or (tangent) with neighbours that lean off square to it.
+    FaceProfile {
+        span: Span,
+        why: &'static str,
+    },
     /// A selection that picked nothing.
     EmptySelection {
         span: Span,
@@ -976,6 +982,7 @@ impl Error {
             | TaperCloses { span, .. }
             | NoFace { span, .. }
             | NotPlanar { span, .. }
+            | FaceProfile { span, .. }
             | EmptySelection { span }
             | ExpectFailed { span, .. }
             | UnknownMetric { span, .. }
@@ -1063,6 +1070,7 @@ impl Error {
             TaperCloses { .. } => "TaperCloses",
             NoFace { .. } => "NoFace",
             NotPlanar { .. } => "NotPlanar",
+            FaceProfile { .. } => "FaceProfile",
             EmptySelection { .. } => "EmptySelection",
             ExpectFailed { .. } => "ExpectFailed",
             UnknownMetric { .. } => "UnknownMetric",
@@ -1335,6 +1343,7 @@ impl Error {
             }
             NoFace { id, role, .. } => format!("{id}.{role:?}: no such face on the part here"),
             NotPlanar { id, role, .. } => format!("{id}.{role:?} is not planar"),
+            FaceProfile { why, .. } => format!("the face can't be a loft's profile: {why}"),
             EmptySelection { .. } => "the selection picks nothing".into(),
             ExpectFailed {
                 metric,

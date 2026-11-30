@@ -225,5 +225,26 @@ theorem corners_was_refused (gs : List Name) (hg : "corners" ∈ gs) :
   have hm := hok _ hg
   simp [sweepArgs] at hm
 
+/-! ## `tangent:` and faces as profiles on `loft`
+
+`loft`'s keyword list gains `tangent`; a face in its profile list was `WrongType` (`profile_of`
+took sketches and their loops only), so taking it is an oracle extended where it failed
+(`extend_conservative`): no accepted document gave one. -/
+
+def loftArgs : List Name :=
+  ["profiles", "smooth", "start", "end", "align", "seams", "rails", "centre", "cut", "keep", "new",
+   "bodies"]
+
+theorem tangent_args (gs : List Name) (ok : Families.checkArgs "loft" loftArgs gs = .ok ()) :
+    Families.checkArgs "loft" (loftArgs ++ ["tangent"]) gs = .ok () :=
+  Families.checkArgs_extend "loft" ["tangent"] ok
+
+theorem tangent_was_refused (gs : List Name) (hg : "tangent" ∈ gs) :
+    Families.checkArgs "loft" loftArgs gs ≠ .ok () := by
+  intro hok
+  rw [Families.checkArgs_ok_iff] at hok
+  have hm := hok _ hg
+  simp [loftArgs] at hm
+
 end Extension
 end ForgeLang
