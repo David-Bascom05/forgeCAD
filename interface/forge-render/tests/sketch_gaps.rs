@@ -319,6 +319,10 @@ fn a_3d_sketch_drawn_with_axis_locks_writes_a_held_run_a_sweep_takes() {
     // the open sketch closed: the part as it is
     h.gui.shell.out.push(Action::CancelSketch);
     steps(&mut h, 3);
+    // from the 3/4 view, where all three axes show
+    h.gui.shell.out.push(Action::Home);
+    assert!(h.until(|g| g.view.as_ref().is_some_and(|v| !v.nav.moving())));
+    steps(&mut h, 3);
     assert!(h.click("tool:3D Sketch"), "a 3D Sketch button");
     steps(&mut h, 2);
     assert!(h.gui.shell.space_draw.is_some());
@@ -339,7 +343,11 @@ fn a_3d_sketch_drawn_with_axis_locks_writes_a_held_run_a_sweep_takes() {
     let d = h.gui.shell.space_draw.clone().unwrap();
     assert_eq!(d.pts.len(), 3, "{d:?}");
     assert!(h.gui.shell.status.contains("along Z"), "{}", h.gui.shell.status);
-    for (got, want) in d.pts.iter().zip([[-20.0, 40.0, 0.0], [25.0, 40.0, 0.0], [25.0, 40.0, 30.0]]) {
+    for (got, want) in d
+        .pts
+        .iter()
+        .zip([[-20.0, 40.0, 0.0], [25.0, 40.0, 0.0], [25.0, 40.0, 30.0]])
+    {
         for k in 0..3 {
             assert!((got[k] - want[k]).abs() < 0.6, "{:?} vs {want:?}", d.pts);
         }
@@ -350,12 +358,27 @@ fn a_3d_sketch_drawn_with_axis_locks_writes_a_held_run_a_sweep_takes() {
     assert!(h.gui.shell.space_draw.is_none());
     assert!(h.until(ready), "{}", h.gui.shell.status);
     let src = h.gui.fg.as_ref().unwrap().src.clone();
-    assert!(src.contains("sketch sk3d1(on: space) {\n  p1 = pt3(x1, y1, z1)\n"), "{src}");
-    assert!(src.contains("  along(l1, X)\n") && src.contains("  along(l2, Z)\n"), "{src}");
+    assert!(
+        src.contains("sketch sk3d1(on: space) {\n  p1 = pt3(x1, y1, z1)\n"),
+        "{src}"
+    );
+    assert!(
+        src.contains("  along(l1, X)\n") && src.contains("  along(l2, Z)\n"),
+        "{src}"
+    );
     let run = forge_lang::run(&src, Default::default(), Default::default()).0;
     assert!(run.errors.is_empty(), "{:?}\n{src}", run.errors);
     // a sweep's path pick offers the run's lines in the view
-    let refs = h.gui.shell.fg.as_ref().unwrap().sketches.iter().find(|s| s.id == "sk3d1").cloned();
+    let refs = h
+        .gui
+        .shell
+        .fg
+        .as_ref()
+        .unwrap()
+        .sketches
+        .iter()
+        .find(|s| s.id == "sk3d1")
+        .cloned();
     let refs = refs.expect("the 3D sketch among the part's sketches");
     assert_eq!(refs.lines, ["sk3d1.l1", "sk3d1.l2"]);
     shot(&mut h, "sketch3d-written");
