@@ -21,6 +21,7 @@ pub mod arr;
 pub mod axisplane;
 pub mod big;
 pub mod boolean;
+pub mod boxes;
 pub mod check;
 pub mod contact;
 mod contact_rev;

@@ -618,21 +618,20 @@ impl Gui {
         }
     }
 
-    /// The renderer's section: the Section view's, else the View tab's axis cut.
+    /// The renderer's section: the Section view's, else the View tab's axis cut. Each frame, from
+    /// the state the buttons read (one source: what is drawn can't differ from what they say);
+    /// the view is drawn again when it changes.
     pub(crate) fn inspect_section(&mut self) {
         let cut = self.inspector.cut;
         if let Some(v) = &mut self.view {
-            match cut {
-                Some((a, b, end)) => {
-                    v.renderer.section = Some(a);
-                    v.renderer.section2 = b;
-                    v.renderer.section_end = end;
-                }
-                None => {
-                    v.renderer.section = v.nav.section_plane();
-                    v.renderer.section2 = None;
-                    v.renderer.section_end = false;
-                }
+            let want = match cut {
+                Some((a, b, end)) => (Some(a), b, end),
+                None => (v.nav.section_plane(), None, false),
+            };
+            let r = &mut v.renderer;
+            if (r.section, r.section2, r.section_end) != want {
+                (r.section, r.section2, r.section_end) = want;
+                v.dirty = true;
             }
         }
     }
