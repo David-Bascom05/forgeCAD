@@ -14,6 +14,7 @@ pub mod build;
 pub mod builtins;
 pub mod compare;
 pub mod deps;
+pub mod doc_kind;
 pub mod dfm;
 pub mod drawing;
 pub mod edit;
