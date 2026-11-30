@@ -23,11 +23,13 @@ if [ "$THREADS" != only ]; then
   wasm-bindgen --target web --no-typescript --out-dir "$out" "$target/wasm32-unknown-unknown/release/forge_render.wasm"
 fi
 cp web/index.html web/boot.js web/app.js web/storage.js web/zip.js "$out/"
-# the examples, for a new browser project: the files a part reads, not the pictures and notes
+# the examples, for a new browser project: the files a part reads (a project's materials/*.toml
+# too), not the pictures and notes
 rm -rf "$out/examples"
 mkdir -p "$out/examples"
 (cd ../../examples && find . -type f \( -name '*.fg' -o -name '*.step' -o -name '*.stp' -o -name '*.ttf' \
-  -o -name '*.otf' -o -name '*.csv' -o -name '*.dwg' -o -name '*.dxf' \) | sed 's|^\./||' | sort) > "$out/examples/list.txt"
+  -o -name '*.otf' -o -name '*.csv' -o -name '*.dwg' -o -name '*.dxf' -o -path '*/materials/*.toml' \) \
+  | sed 's|^\./||' | sort) > "$out/examples/list.txt"
 while read -r f; do
   mkdir -p "$out/examples/$(dirname "$f")"
   cp "../../examples/$f" "$out/examples/$f"
