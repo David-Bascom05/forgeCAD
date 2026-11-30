@@ -357,3 +357,73 @@ fn no_environment_over_an_open_sketch_or_dialog() {
         "its tile is off, saying why"
     );
 }
+
+/// The review set (docs/ux/STANDARD.md §11) for research/ui-audit/state-hunt/:
+/// `FORGE_UI_SHOTS=DIR` writes them, at 1400×860 and at 480 wide.
+#[test]
+fn shots_for_ux_lead() {
+    let Ok(dir) = std::env::var("FORGE_UI_SHOTS") else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    for (w, ht) in [(1400.0, 860.0), (480.0, 860.0)] {
+        let Ok(mut h) = Headless::new((w, ht), 1.0) else {
+            eprintln!("skipped: no GPU");
+            return;
+        };
+        h.step();
+        let px = w as u32;
+        let shot = |h: &mut Headless, tab: Option<usize>, name: &str| {
+            if let Some(t) = tab {
+                h.gui.shell.tab = t;
+            }
+            for _ in 0..40 {
+                h.step();
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            std::fs::write(format!("{dir}/native-{px}-{name}.png"), h.png().unwrap()).unwrap();
+        };
+        // the assembly's Explode, then Esc: the parts back, the button off
+        let d = scratch(&format!("shots{px}"));
+        std::fs::write(d.join("p.fg"), PLATE).unwrap();
+        let asm = d.join("two.fg");
+        std::fs::write(
+            &asm,
+            "assembly\n\na = part(\"p.fg\", ground: true)\nb = part(\"p.fg\", ground: true, at: pose(at: (0, 0, 10)))\n",
+        )
+        .unwrap();
+        h.gui.open(asm.to_str().unwrap());
+        assert!(h.until(|g| settled(g) && g.fg_asm.is_some()));
+        act(&mut h, Action::Fg(forge_render::shell::FgCmd::Explode));
+        shot(&mut h, Some(3), "1a-explode-open");
+        h.key(egui::Key::Escape);
+        shot(&mut h, Some(3), "1b-esc-parts-back-button-off");
+        // a part in perspective, Pan; then a second document: its own projection and tool shown
+        open(&mut h, &format!("shots{px}"), "a", PLATE);
+        open(&mut h, &format!("shots{px}"), "b", SHEET);
+        h.gui.activate(1);
+        h.until(settled);
+        act(&mut h, Action::Parallel(false));
+        act(&mut h, Action::Tool(NavTool::Pan));
+        shot(&mut h, Some(3), "2a-perspective-pan");
+        h.gui.activate(2);
+        h.until(settled);
+        shot(&mut h, Some(3), "2b-other-document-its-own-tool");
+        // the Machine Builder opened over a, closed over b: b shows its own part
+        h.gui.activate(1);
+        h.until(settled);
+        enter(&mut h, EnvId::MachineBuilder);
+        h.gui.activate(2);
+        assert!(h.until(|g| g.shell.env == Some(EnvId::MachineBuilder)));
+        finish(&mut h);
+        shot(&mut h, Some(0), "3-machine-builder-closed-over-b-b-part");
+        // a dialog open: the Environments tiles off, saying why
+        h.gui.fg_open_tool("fillet");
+        assert!(h.until(|g| g.shell.fg.as_ref().is_some_and(|f| f.tool.is_some())));
+        shot(
+            &mut h,
+            Some(forge_render::shell::env::ENV_TAB),
+            "4-environments-off-dialog-open",
+        );
+    }
+}
