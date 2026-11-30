@@ -4,9 +4,11 @@ examples/conic/rim.fg#1 agree
 examples/conic/step.fg#1 agree
 examples/conic/wedge.fg#1 agree
 examples/decal/plate_logo.fg#1 agree
+examples/demo/camera_tour.fg#1 agree
 examples/demo/part_tools.fg#1 agree
 examples/harness/header.fg#1 agree
 examples/harness/plate.fg#1 agree
+examples/looks/looks_plate.fg#1 agree
 examples/machined/blind_holes.fg#1 agree
 examples/machined/block_m6.fg#1 agree
 examples/machined/boss_fillet.fg#1 agree
