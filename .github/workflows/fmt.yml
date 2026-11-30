@@ -1,0 +1,24 @@
+# rustfmt on the root workspace (every crate `cargo fmt --all` reaches), with the pinned toolchain
+# (rust-toolchain.toml lists rustfmt). No build: it reads the sources only. Before this no
+# workflow ran rustfmt, and unformatted code kept landing on main.
+name: fmt
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  rustfmt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: toolchain (rust-toolchain.toml)
+        run: rustup show
+      - run: cargo fmt --all --check

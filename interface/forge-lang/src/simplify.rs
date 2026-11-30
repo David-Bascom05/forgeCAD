@@ -57,7 +57,11 @@ impl Source {
 
 fn dependencies_current(deps: &deps::Deps, source: &Path) -> bool {
     deps.current_with_limits(|p| {
-        if p == source { forge_step::Limits::default().max_bytes as u64 } else { deps::LIMIT }
+        if p == source {
+            forge_step::Limits::default().max_bytes as u64
+        } else {
+            deps::LIMIT
+        }
     })
 }
 
