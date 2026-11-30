@@ -332,6 +332,19 @@ impl Session {
         s.flush();
     }
 
+    /// Release the server's head of this part (an editor's): a revision and a signed tag;
+    /// everyone is told (`Event::Released`).
+    pub fn release(&self, reason: &str) {
+        let mut s = self.lock();
+        s.client.release(reason);
+        s.flush();
+    }
+
+    /// The account this client is, as the server named it (empty until welcomed).
+    pub fn you(&self) -> String {
+        self.lock().client.you.clone()
+    }
+
     /// The edits the server refused since the last call (the refusal list).
     pub fn take_refused(&self) -> Vec<forge_sync::RefusedEdit> {
         self.lock().client.take_refused()

@@ -2544,6 +2544,40 @@ impl Gui {
         {
             p.sync_paused = s.sync_paused.clone();
         }
+        // a served part's people, state and refusal list (collab.rs); the feature this user has
+        // open, said to the others once per change
+        if let Some(p) = &mut self.shell.fg {
+            if s.sync.is_some() {
+                let c = p.collab.get_or_insert_with(Default::default);
+                c.people = s.people.clone();
+                c.offline = s.offline();
+                c.waiting = s.waiting();
+                c.released = s.released.clone();
+                c.refused = s
+                    .refused
+                    .iter()
+                    .map(|r| crate::shell::collab::RefusedRow {
+                        id: r.id,
+                        what: match &r.edit {
+                            forge_sync::Edit::One(op) => crate::shell::fg::op_label(op),
+                            forge_sync::Edit::Batch(ops) => match ops.first() {
+                                Some(op) => {
+                                    format!("{} (and {} more)", crate::shell::fg::op_label(op), ops.len() - 1)
+                                }
+                                None => "An empty edit".into(),
+                            },
+                        },
+                        why: r.refusal.text(),
+                    })
+                    .collect();
+                if c.said_feature.as_ref() != Some(&p.selected) {
+                    c.said_feature = Some(p.selected.clone());
+                    s.set_presence(p.selected.clone());
+                }
+            } else {
+                p.collab = None;
+            }
+        }
         for m in msgs {
             let mut b = match m {
                 crate::fg::Msg::Built(b) => *b,
@@ -2934,6 +2968,19 @@ impl Gui {
                     let _ = self.fg_apply(op);
                 }
                 crate::shell::fg::FgAct::Save => self.fg_save(),
+                crate::shell::fg::FgAct::Release(reason) => {
+                    if let Some(s) = &mut self.fg
+                        && s.release(&reason)
+                    {
+                        self.shell.status = "Release asked for: the server builds and signs it".into();
+                        self.sync_note_at = Some(crate::plat::Instant::now());
+                    }
+                }
+                crate::shell::fg::FgAct::DismissRefused(id) => {
+                    if let Some(s) = &mut self.fg {
+                        s.dismiss_refused(id);
+                    }
+                }
                 // after the rest, which are this document's
                 crate::shell::fg::FgAct::OpenFile(path) => self.shell.open_paths.push(path),
                 crate::shell::fg::FgAct::Tool(op) => {

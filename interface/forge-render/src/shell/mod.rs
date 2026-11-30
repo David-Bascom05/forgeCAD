@@ -10,6 +10,7 @@ pub mod asmglyph;
 pub mod asmpart;
 pub mod asmtools;
 mod banner;
+pub mod collab;
 pub mod bendsim;
 mod bendsim_cards;
 mod bendsim_env;
@@ -949,6 +950,8 @@ impl Shell {
         self.machine_ui(&ctx);
         self.build_banner(ui);
         self.sync_banner(ui);
+        self.collab_strip(ui);
+        self.collab_windows(&ctx);
         self.view_toolbar(&ctx);
         self.sketch_ui(&ctx);
         self.mode_bar(&ctx);

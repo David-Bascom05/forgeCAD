@@ -274,6 +274,25 @@ impl Link for WebLink {
         // (the browser keeps no pending ops across a closed tab yet)
         String::new()
     }
+    fn connected(&self) -> bool {
+        self.0.borrow().connected
+    }
+    fn you(&self) -> String {
+        self.0.borrow().client.you.clone()
+    }
+    fn presence(&self, feature: Option<String>) {
+        let mut s = self.0.borrow_mut();
+        s.client.presence(feature);
+        s.flush();
+    }
+    fn take_refused(&self) -> Vec<forge_sync::RefusedEdit> {
+        self.0.borrow_mut().client.take_refused()
+    }
+    fn release(&self, reason: &str) {
+        let mut s = self.0.borrow_mut();
+        s.client.release(reason);
+        s.flush();
+    }
 }
 
 impl Drop for WebLink {

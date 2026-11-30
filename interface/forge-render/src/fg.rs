@@ -1613,6 +1613,9 @@ pub enum HarnessPiece {
     Stripe(usize, usize),
 }
 
+/// Refused edits kept for the refusal list (the oldest go first past this).
+pub const REFUSED_KEPT: usize = 100;
+
 /// Sides of a wire's tube.
 const WIRE_SIDES: usize = 10;
 
@@ -1965,6 +1968,12 @@ pub struct Session {
     /// The link's last note, kept (the GUI takes `sync_note` for its status line; a test or the
     /// page's state reads this).
     pub sync_said: Option<String>,
+    /// Who else is in this served part and what each has open: (account, feature or "").
+    pub people: Vec<(String, String)>,
+    /// Edits the server refused, kept for the user until dismissed (the refusal list).
+    pub refused: Vec<forge_sync::RefusedEdit>,
+    /// The last release of this part: (revision, signed tag, who released it).
+    pub released: Option<(String, String, String)>,
     /// A SERVED part's file on disk: kept at the server's text, watched for hand edits.
     #[cfg(not(target_arch = "wasm32"))]
     sync_file: Option<crate::sync_link::SyncFile>,
@@ -2078,6 +2087,9 @@ impl Session {
             sync: None,
             sync_builds: vec![],
             sync_note: None,
+            people: vec![],
+            refused: vec![],
+            released: None,
             sync_changed: false,
             sync_seen: false,
             sync_base: 0,
@@ -2141,6 +2153,42 @@ impl Session {
     /// to match).
     pub fn served(&self) -> bool {
         self.sync.is_some() || self.sync_wait.is_some()
+    }
+
+    /// True while a served part's connection is down: edits are taken and wait to be sent.
+    pub fn offline(&self) -> bool {
+        self.sync.as_ref().is_some_and(|l| !l.connected())
+    }
+
+    /// Edits made here that the server has not acknowledged yet.
+    pub fn waiting(&self) -> usize {
+        self.sync.as_ref().map_or(0, |l| l.pending())
+    }
+
+    /// Tells the others which feature this user has open (presence bubbles); nothing on a
+    /// LOCAL part.
+    pub fn set_presence(&self, feature: Option<String>) {
+        if let Some(l) = &self.sync {
+            l.presence(feature);
+        }
+    }
+
+    /// Takes a refused edit off the refusal list (None: all of them).
+    pub fn dismiss_refused(&mut self, id: Option<u64>) {
+        match id {
+            Some(id) => self.refused.retain(|r| r.id != id),
+            None => self.refused.clear(),
+        }
+    }
+
+    /// Asks the server to release this part (editors only): a revision and a tag signed with
+    /// the server's key. False on a LOCAL part.
+    pub fn release(&mut self, reason: &str) -> bool {
+        let Some(l) = &self.sync else { return false };
+        l.release(reason);
+        self.sync_note = Some("Release asked for: the server builds and signs it".into());
+        self.sync_said = self.sync_note.clone();
+        true
     }
 
     /// The link takes the document over: the server's history is the undo from now on (the
@@ -2249,12 +2297,22 @@ impl Session {
                     return self.pause_sync(format!("Not synced: the server refused this part: {why}"));
                 }
                 forge_sync::Event::Rtt(_) => {}
-                // the presence bubbles' and the release's own UI comes with the app's phase-2 UI
-                forge_sync::Event::Presence(_) => {}
-                forge_sync::Event::Released { rev, by, .. } => {
+                // the others: this account's own entries are not bubbles
+                forge_sync::Event::Presence(people) => {
+                    let you = l.you();
+                    self.people = people.into_iter().filter(|(n, _)| *n != you).collect();
+                }
+                forge_sync::Event::Released { rev, tag, by } => {
                     self.sync_note = Some(format!("Released as revision {rev} by {by}"));
+                    self.released = Some((rev, tag, by));
                 }
             }
+        }
+        // the refusal list: kept until the user dismisses each (bounded, oldest dropped)
+        if let Some(l) = &self.sync {
+            self.refused.extend(l.take_refused());
+            let over = self.refused.len().saturating_sub(REFUSED_KEPT);
+            self.refused.drain(..over);
         }
         if self.sync_note.is_some() {
             self.sync_said = self.sync_note.clone();

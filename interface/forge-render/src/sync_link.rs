@@ -41,6 +41,16 @@ pub trait Link {
     /// The client as it must outlive the app (its id, op ids, pending ops); empty where the
     /// host keeps none.
     fn saved(&self) -> String;
+    /// True while the connection is up (false: offline, edits wait).
+    fn connected(&self) -> bool;
+    /// The account this client is, as the server named it (empty until welcomed).
+    fn you(&self) -> String;
+    /// What this user has open (a feature's name), for the others' presence bubbles.
+    fn presence(&self, feature: Option<String>);
+    /// The edits the server refused since the last call (the refusal list).
+    fn take_refused(&self) -> Vec<forge_sync::RefusedEdit>;
+    /// Release the server's head of this part (editors only; the server signs the tag).
+    fn release(&self, reason: &str);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -83,6 +93,21 @@ impl Link for forge_remote::Session {
     }
     fn saved(&self) -> String {
         forge_remote::Session::saved(self)
+    }
+    fn connected(&self) -> bool {
+        forge_remote::Session::connected(self)
+    }
+    fn you(&self) -> String {
+        forge_remote::Session::you(self)
+    }
+    fn presence(&self, feature: Option<String>) {
+        forge_remote::Session::presence(self, feature)
+    }
+    fn take_refused(&self) -> Vec<forge_sync::RefusedEdit> {
+        forge_remote::Session::take_refused(self)
+    }
+    fn release(&self, reason: &str) {
+        forge_remote::Session::release(self, reason)
     }
 }
 
