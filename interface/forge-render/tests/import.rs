@@ -1,0 +1,590 @@
+//! File > Import in the app: a FreeCAD document's bodies chosen in its dialog, translated by
+//! `forge_import::fcstd::import` in the background, written byte for byte as `forgecad import`
+//! writes them (`Imported::writes`), reported, and opened as parts. A STEP model becomes the part
+//! `forgecad import` makes of one. The agent's `project_import` is the same import.
+//! `FORGE_UI_SHOTS=DIR` keeps pictures (research/import/shots).
+
+use forge_render::gui::{Gui, Headless};
+use forge_render::import::{Job, Kind, Outcome, run};
+use forge_render::shell::Action;
+use forge_render::shell::import_ui::Stage;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+// ----- a small FreeCAD document, made here (as forge-import's tests make theirs) ---------------
+
+/// A zip of stored members (no CRC: the reader does not check one).
+fn zip(members: &[(&str, &str)]) -> Vec<u8> {
+    let (mut out, mut dir) = (vec![], vec![]);
+    let le16 = |v: &mut Vec<u8>, x: usize| v.extend_from_slice(&(x as u16).to_le_bytes());
+    let le32 = |v: &mut Vec<u8>, x: usize| v.extend_from_slice(&(x as u32).to_le_bytes());
+    for (name, data) in members {
+        let off = out.len();
+        let body = data.as_bytes();
+        le32(&mut out, 0x0403_4b50);
+        out.extend_from_slice(&[20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        le32(&mut out, body.len());
+        le32(&mut out, data.len());
+        le16(&mut out, name.len());
+        le16(&mut out, 0);
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(body);
+        le32(&mut dir, 0x0201_4b50);
+        dir.extend_from_slice(&[20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        le32(&mut dir, body.len());
+        le32(&mut dir, data.len());
+        le16(&mut dir, name.len());
+        dir.extend_from_slice(&[0; 12]);
+        le32(&mut dir, off);
+        dir.extend_from_slice(name.as_bytes());
+    }
+    let at = out.len();
+    out.extend_from_slice(&dir);
+    le32(&mut out, 0x0605_4b50);
+    out.extend_from_slice(&[0; 4]);
+    le16(&mut out, members.len());
+    le16(&mut out, members.len());
+    le32(&mut out, dir.len());
+    le32(&mut out, at);
+    le16(&mut out, 0);
+    out
+}
+
+fn object(name: &str, props: &[(&str, String)]) -> String {
+    let ps: String = props
+        .iter()
+        .map(|(k, v)| format!("<Property name=\"{k}\" type=\"x\">{v}</Property>"))
+        .collect();
+    format!(
+        "<Object name=\"{name}\"><Properties Count=\"{}\">{ps}</Properties></Object>",
+        props.len()
+    )
+}
+
+fn line(a: (f64, f64), b: (f64, f64)) -> String {
+    format!(
+        "<Geometry type=\"Part::GeomLineSegment\"><LineSegment StartX=\"{}\" StartY=\"{}\" StartZ=\"0\" EndX=\"{}\" EndY=\"{}\" EndZ=\"0\"/><Construction value=\"0\"/></Geometry>",
+        a.0, a.1, b.0, b.1
+    )
+}
+
+fn circle(c: (f64, f64), r: f64) -> String {
+    format!(
+        "<Geometry type=\"Part::GeomCircle\"><Circle CenterX=\"{}\" CenterY=\"{}\" CenterZ=\"0\" NormalX=\"0\" NormalY=\"0\" NormalZ=\"1\" Radius=\"{r}\"/><Construction value=\"0\"/></Geometry>",
+        c.0, c.1
+    )
+}
+
+fn geo(g: &[String]) -> String {
+    format!(
+        "<GeometryList count=\"{}\">{}</GeometryList>",
+        g.len(),
+        g.concat()
+    )
+}
+
+fn place(z: f64) -> String {
+    format!(
+        "<PropertyPlacement Px=\"0\" Py=\"0\" Pz=\"{z}\" Q0=\"0\" Q1=\"0\" Q2=\"0\" Q3=\"1\" A=\"0\" Ox=\"0\" Oy=\"0\" Oz=\"1\"/>"
+    )
+}
+
+fn rect(w: f64, h: f64) -> String {
+    let (x, y) = (w / 2.0, h / 2.0);
+    geo(&[
+        line((-x, -y), (x, -y)),
+        line((x, -y), (x, y)),
+        line((x, y), (-x, y)),
+        line((-x, y), (-x, -y)),
+    ])
+}
+
+type Obj = (String, &'static str, Vec<(&'static str, String)>);
+
+fn label(s: &str) -> (&'static str, String) {
+    ("Label", format!("<String value=\"{s}\"/>"))
+}
+
+fn body(name: &str, shown: &str, tip: &str, group: &[&str]) -> Obj {
+    let links: String = group.iter().map(|g| format!("<Link value=\"{g}\"/>")).collect();
+    (
+        name.into(),
+        "PartDesign::Body",
+        vec![
+            label(shown),
+            ("Tip", format!("<Link value=\"{tip}\"/>")),
+            (
+                "Group",
+                format!("<LinkList count=\"{}\">{links}</LinkList>", group.len()),
+            ),
+        ],
+    )
+}
+
+fn sketch(name: &str, z: f64, g: String) -> Obj {
+    (
+        name.into(),
+        "Sketcher::SketchObject",
+        vec![("Placement", place(z)), ("Geometry", g)],
+    )
+}
+
+/// A pad or pocket: `ty` 0 a length, 3 up to a face (which no Forge statement makes).
+fn feature(name: &str, shown: &str, kind: &'static str, base: &str, sk: &str, length: f64, ty: u8) -> Obj {
+    (
+        name.into(),
+        kind,
+        vec![
+            label(shown),
+            ("BaseFeature", format!("<Link value=\"{base}\"/>")),
+            ("Profile", format!("<LinkSub value=\"{sk}\"/>")),
+            ("Length", format!("<Float value=\"{length}\"/>")),
+            ("Type", format!("<Integer value=\"{ty}\"/>")),
+            ("Shape", "<Part file=\"Shape.brp\"/>".into()),
+        ],
+    )
+}
+
+/// One straight edge, as FreeCAD stores a shape (forge-import's tests' own).
+const EDGE: &str = "DBRep_DrawableShape\n\nCASCADE Topology V1, (c) Matra-Datavision\nLocations 0\nCurve2ds 0\nCurves 1\n1 0 -20 10 1 0 0\nPolygon3D 0\nPolygonOnTriangulations 0\nSurfaces 0\nTriangulations 0\n\nTShapes 3\nVe\n1e-07\n-30 -20 10\n0 0\n\n0101101\n*\nVe\n1e-07\n30 -20 10\n0 0\n\n0101101\n*\nEd\n 1e-07 1 1 0\n1  1 0 -30 30\n0\n\n0101000\n+3 0 -2 0 *\n\n+1 0\n";
+
+fn doc(objs: &[Obj]) -> String {
+    let types: String = objs
+        .iter()
+        .map(|(n, t, _)| format!("<Object type=\"{t}\" name=\"{n}\"/>"))
+        .collect();
+    let data: String = objs.iter().map(|(n, _, p)| object(n, p)).collect();
+    format!(
+        "<?xml version='1.0' encoding='utf-8'?>\n<Document SchemaVersion=\"4\" FileVersion=\"1\"><Objects Count=\"{0}\">{types}</Objects><ObjectData Count=\"{0}\">{data}</ObjectData></Document>\n",
+        objs.len()
+    )
+}
+
+/// Two bodies: Bracket (a padded plate with a pocketed hole: translates) and Cover (a pad, then
+/// a pocket up to a face: refused at the pocket).
+fn bracket() -> Vec<u8> {
+    let d = doc(&[
+        body(
+            "Body",
+            "Bracket",
+            "Pocket",
+            &["Sketch", "Pad", "Sketch001", "Pocket"],
+        ),
+        sketch("Sketch", 0.0, rect(60.0, 40.0)),
+        feature("Pad", "Plate", "PartDesign::Pad", "", "Sketch", 8.0, 0),
+        sketch("Sketch001", 8.0, geo(&[circle((15.0, 5.0), 4.0)])),
+        feature(
+            "Pocket",
+            "Bolt hole",
+            "PartDesign::Pocket",
+            "Pad",
+            "Sketch001",
+            3.0,
+            0,
+        ),
+        body(
+            "Body001",
+            "Cover",
+            "Pocket001",
+            &["Sketch002", "Pad001", "Sketch003", "Pocket001"],
+        ),
+        sketch("Sketch002", 0.0, rect(30.0, 20.0)),
+        feature("Pad001", "Lid", "PartDesign::Pad", "", "Sketch002", 4.0, 0),
+        sketch("Sketch003", 4.0, geo(&[circle((0.0, 0.0), 3.0)])),
+        feature(
+            "Pocket001",
+            "Vent",
+            "PartDesign::Pocket",
+            "Pad001",
+            "Sketch003",
+            2.0,
+            3,
+        ),
+    ]);
+    zip(&[("Document.xml", d.as_str()), ("Shape.brp", EDGE)])
+}
+
+fn scratch(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("fg-import-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// Every file in a folder, by name, and its bytes.
+fn folder(d: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    std::fs::read_dir(d)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| {
+            (
+                e.file_name().to_string_lossy().into_owned(),
+                std::fs::read(e.path()).unwrap(),
+            )
+        })
+        .collect()
+}
+
+// ----- the import's files are the CLI's ---------------------------------------------------------
+
+#[test]
+fn the_apps_import_writes_the_bytes_the_cli_writes() {
+    let data = bracket();
+    let cli = forge_import::fcstd::import("Bracket.FCStd", &data, None).expect("reads");
+    let want: std::collections::BTreeMap<String, Vec<u8>> = cli
+        .writes()
+        .map(|(n, t)| (n.to_string(), t.as_bytes().to_vec()))
+        .collect();
+    assert!(!want.is_empty(), "nothing to write: {:?}", cli.bodies);
+    let dir = scratch("bytes");
+    let r = run(&Job {
+        file: "Bracket.FCStd".into(),
+        data: Arc::new(data.clone()),
+        dir: dir.clone(),
+        only: None,
+    })
+    .expect("imported");
+    // the same files, the same bytes, nothing else
+    assert_eq!(folder(&dir), want);
+    assert_eq!(r.rows.len(), 2);
+    assert_eq!(r.parts.len(), want.len());
+    // the report, in words: Bracket in, Cover refused at its pocket, named
+    let b = &r.rows[0];
+    assert_eq!(b.title, "Bracket (Body)");
+    assert_eq!(b.outcome, Outcome::Translated, "{b:?}");
+    assert_eq!(b.detail, "2 of 2 features translated");
+    let c = &r.rows[1];
+    assert_eq!(c.title, "Cover (Body001)");
+    assert_ne!(c.outcome, Outcome::Translated, "{c:?}");
+    let why = c.problem.as_deref().expect("why");
+    assert!(
+        why.starts_with("Not translated: ") && why.contains("type 3"),
+        "{why}"
+    );
+    // the FreeCAD feature at fault, where the reader names it
+    if let Some(at) = &cli.bodies[1].at {
+        assert!(why.contains(at.as_str()), "{why}");
+    }
+    assert!(r.summary.starts_with("Imported "), "{}", r.summary);
+    assert!(r.summary.contains("of 4 features translated"), "{}", r.summary);
+    // the CLI's --json lines, as the agent's tool answers
+    assert_eq!(r.json.len(), 2);
+    assert_eq!(r.json[0], cli.json(0));
+
+    // one body asked for: its file is the same bytes
+    let one = scratch("one");
+    let r = run(&Job {
+        file: "Bracket.FCStd".into(),
+        data: Arc::new(data),
+        dir: one.clone(),
+        only: Some(vec!["Body".into()]),
+    })
+    .unwrap();
+    assert_eq!(r.rows.len(), 1);
+    let got = folder(&one);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got.get("Bracket.Body.fg"), want.get("Bracket.Body.fg"));
+    // and the part builds
+    let src = String::from_utf8(got["Bracket.Body.fg"].clone()).unwrap();
+    let (built, _) = forge_lang::run(&src, forge_lang::Options::default(), Default::default());
+    assert!(built.errors.is_empty(), "{src}");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&one);
+}
+
+#[test]
+fn a_step_model_becomes_the_part_the_cli_makes_of_it() {
+    let step = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/rack18u/asm/order/RACK-322_latch_base.step");
+    let Ok(data) = std::fs::read(&step) else {
+        eprintln!("skipped: no {}", step.display());
+        return;
+    };
+    let dir = scratch("step");
+    let r = run(&Job {
+        file: "RACK-322_latch_base.step".into(),
+        data: Arc::new(data.clone()),
+        dir: dir.clone(),
+        only: None,
+    })
+    .expect("imported");
+    let part = std::fs::read_to_string(dir.join("RACK-322_latch_base.fg")).unwrap();
+    // as forge-cli's model.rs writes it
+    assert!(
+        part.ends_with("body = import(\"RACK-322_latch_base.step\")\n"),
+        "{part}"
+    );
+    assert!(part.starts_with("# RACK-322_latch_base.step: "), "{part}");
+    assert_eq!(std::fs::read(dir.join("RACK-322_latch_base.step")).unwrap(), data);
+    assert_eq!(
+        r.parts,
+        vec![dir.join("RACK-322_latch_base.fg").display().to_string()]
+    );
+    // again: nothing overwritten
+    let again = run(&Job {
+        file: "RACK-322_latch_base.step".into(),
+        data: Arc::new(data),
+        dir: dir.clone(),
+        only: None,
+    });
+    assert!(again.unwrap_err().contains("not overwritten"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_file_import_does_not_read_is_refused_in_words() {
+    assert_eq!(forge_render::import::kind_of("a.FCStd"), Some(Kind::FreeCad));
+    assert_eq!(forge_render::import::kind_of("a.STP"), Some(Kind::Model));
+    assert_eq!(forge_render::import::kind_of("a.fg"), None);
+    let e =
+        forge_render::shell::import_ui::ImportDlg::new("notes.txt", vec![], ".".into(), false).unwrap_err();
+    assert!(e.starts_with("notes.txt: Import reads FreeCAD (.FCStd)"), "{e}");
+    let e = forge_render::shell::import_ui::ImportDlg::new("x.FCStd", b"nope".to_vec(), ".".into(), false)
+        .unwrap_err();
+    assert!(e.starts_with("x.FCStd: "), "{e}");
+}
+
+// ----- the agent's tool -----------------------------------------------------------------------
+
+#[test]
+fn the_agents_project_import_is_the_same_import() {
+    let root = scratch("agent").canonicalize().unwrap();
+    std::fs::create_dir_all(root.join("imports")).unwrap();
+    std::fs::write(root.join("imports/Bracket.FCStd"), bracket()).unwrap();
+    let (tools, _) = forge_render::agent::apptools::AppTools::new(Arc::new(|| {}));
+    tools.set_dir(&root);
+    let reply = tools.call(
+        "project_import",
+        forge_agent::json::Json::obj(vec![("file", "imports/Bracket.FCStd".into())]),
+    );
+    assert!(!reply.error, "{}", reply.text);
+    let j = forge_agent::json::Json::parse(&reply.text).unwrap();
+    let cli = forge_import::fcstd::import("Bracket.FCStd", &bracket(), None).unwrap();
+    for (name, text) in cli.writes() {
+        assert_eq!(
+            std::fs::read_to_string(root.join("imports").join(name)).unwrap(),
+            text
+        );
+    }
+    let bodies = match j.get("bodies") {
+        Some(forge_agent::json::Json::Arr(b)) => b.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(bodies, vec![cli.json(0), cli.json(1)]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// ----- the dialog, its loading state, its report, the parts opened ----------------------------
+
+fn shot(h: &mut Headless, name: &str) {
+    for _ in 0..6 {
+        h.step();
+    }
+    if let Ok(dir) = std::env::var("FORGE_UI_SHOTS")
+        && let Ok(png) = h.png()
+    {
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(Path::new(&dir).join(format!("{name}.png")), png).unwrap();
+    }
+}
+
+fn stage(g: &Gui) -> Option<&Stage> {
+    g.shell.import.as_ref().map(|d| &d.stage)
+}
+
+/// The whole of it at one window size: File > Import… asks the host for a file; the file's
+/// dialog lists both bodies ticked, the folder and Open after import; Cover unticked, Import:
+/// the loading state where the report will be, then the report, and Bracket's part open.
+fn flow(size: (f32, f32), shots: bool) {
+    let tag = format!("{}x{}", size.0, size.1);
+    let mut h = match Headless::new(size, 1.0) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("skipped: {e}");
+            return;
+        }
+    };
+    h.step();
+    let dir = scratch(&format!("ui-{tag}"));
+    let src = dir.join("Bracket.FCStd");
+    std::fs::write(&src, bracket()).unwrap();
+    // File > Import…: the host's picker asked for
+    assert!(h.click("file"), "no File button");
+    h.step();
+    h.step();
+    assert!(
+        h.gui.shell.place("file-menu:Import…").is_some(),
+        "no Import… in the File menu"
+    );
+    if shots {
+        shot(&mut h, &format!("native-{tag}-1-file-menu"));
+    }
+    let r = h.gui.shell.place("file-menu:Import…").unwrap();
+    h.move_to(r.center().x, r.center().y);
+    h.step();
+    h.button(true);
+    let mut asked = h.step().host.contains(&Action::Import);
+    h.button(false);
+    for _ in 0..3 {
+        asked |= h.step().host.contains(&Action::Import);
+    }
+    assert!(asked, "Import… asked the host for no file");
+    assert!(!h.gui.shell.file_menu);
+    // the host's answer: the file
+    h.gui.import_file(src.to_str().unwrap());
+    h.step();
+    h.step();
+    {
+        let d = h.gui.shell.import.as_ref().expect("the dialog");
+        assert_eq!(d.file, "Bracket.FCStd");
+        assert_eq!(
+            d.dir,
+            dir.display().to_string(),
+            "the file's own folder by default"
+        );
+        assert!(d.open_after);
+        assert_eq!(d.bodies.len(), 2);
+        assert!(d.bodies.iter().all(|b| b.on), "every body ticked");
+        assert_eq!(d.bodies[0].info.features, 2);
+    }
+    for p in [
+        "import:body:Body",
+        "import:body:Body001",
+        "import:folder",
+        "import:choose",
+        "import:open-after",
+        "import:ok",
+    ] {
+        assert!(h.gui.shell.place(p).is_some(), "no {p}");
+    }
+    // the keyboard is on Import (STANDARD §9: where the user acts first)
+    assert!(
+        h.gui.ctx.memory(|m| m.focused().is_some()),
+        "nothing has the keyboard"
+    );
+    if shots {
+        shot(&mut h, &format!("native-{tag}-2-bodies"));
+    }
+    // Choose…: the host's folder picker
+    assert!(h.click("import:choose"));
+    let mut folder_asked = false;
+    for _ in 0..3 {
+        folder_asked |= h.step().host.contains(&Action::ImportFolder);
+    }
+    assert!(folder_asked, "Choose… asked for no folder");
+    let out = dir.join("parts");
+    h.gui.import_folder(out.to_str().unwrap());
+    // Cover left out; held, so its loading state can be seen
+    assert!(h.click("import:body:Body001"));
+    h.step();
+    assert!(!h.gui.shell.import.as_ref().unwrap().bodies[1].on);
+    h.gui.shell.import.as_mut().unwrap().hold = true;
+    assert!(h.click("import:ok"));
+    for _ in 0..4 {
+        h.step();
+    }
+    assert_eq!(stage(&h.gui), Some(&Stage::Asked));
+    assert!(h.gui.shell.place("import:loading").is_some(), "no loading state");
+    if shots {
+        shot(&mut h, &format!("native-{tag}-3-loading"));
+    }
+    // the rest of the window stays live: the File menu opens, and Esc shuts it, not the import
+    assert!(h.click("file"));
+    h.step();
+    h.step();
+    assert!(h.gui.shell.file_menu);
+    h.key(egui::Key::Escape);
+    h.step();
+    assert!(!h.gui.shell.file_menu);
+    assert_eq!(stage(&h.gui), Some(&Stage::Asked));
+    assert!(!h.gui.shell.import.as_ref().unwrap().hidden);
+    h.gui.shell.import.as_mut().unwrap().hold = false;
+    assert!(
+        h.until(|g| matches!(stage(g), Some(Stage::Done(_)))),
+        "never done: {}",
+        h.gui.shell.status
+    );
+    let Some(Stage::Done(Ok(r))) = stage(&h.gui).cloned() else {
+        panic!("{:?}", stage(&h.gui))
+    };
+    assert_eq!(r.rows.len(), 1);
+    assert_eq!(r.parts, vec![out.join("Bracket.Body.fg").display().to_string()]);
+    // the CLI's bytes
+    let cli = forge_import::fcstd::import("Bracket.FCStd", &bracket(), Some(&["Body".to_string()])).unwrap();
+    let (name, text) = cli.writes().next().unwrap();
+    assert_eq!(std::fs::read_to_string(out.join(name)).unwrap(), text);
+    // opened as a part, editable as any
+    assert!(
+        h.until(|g| g.fg.as_ref().is_some_and(|s| s.done == s.seq) && g.view.is_some()),
+        "the part never built: {}",
+        h.gui.shell.status
+    );
+    assert_eq!(h.gui.shell.name, "Bracket.Body.fg");
+    assert!(h.gui.shell.place("import:summary").is_some());
+    assert!(h.gui.shell.place("import:row:0").is_some());
+    if shots {
+        shot(&mut h, &format!("native-{tag}-4-report"));
+    }
+    assert!(h.click("import:done"));
+    h.step();
+    assert!(h.gui.shell.import.is_none());
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn import_through_its_dialog_at_the_review_sizes() {
+    let shots = std::env::var("FORGE_UI_SHOTS").is_ok();
+    flow((1400.0, 860.0), shots);
+    if shots {
+        flow((1600.0, 1000.0), true);
+        flow((1024.0, 700.0), true);
+    }
+}
+
+#[test]
+fn the_report_names_what_was_refused_and_esc_closes_it() {
+    let mut h = match Headless::new((1400.0, 860.0), 1.0) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("skipped: {e}");
+            return;
+        }
+    };
+    h.step();
+    let dir = scratch("refused");
+    h.gui
+        .import_bytes("Bracket.FCStd", bracket(), dir.display().to_string(), true);
+    h.step();
+    let d = h.gui.shell.import.as_mut().unwrap();
+    assert!(d.dir_fixed);
+    d.open_after = false;
+    // a page's dialog: its folder can't be chosen
+    h.step();
+    assert!(h.gui.shell.place("import:choose").is_none());
+    // Enter on Import (it has the keyboard)
+    h.key(egui::Key::Enter);
+    assert!(
+        h.until(|g| matches!(stage(g), Some(Stage::Done(_)))),
+        "Enter did not import: {:?}",
+        stage(&h.gui)
+    );
+    let Some(Stage::Done(Ok(r))) = stage(&h.gui).cloned() else {
+        panic!()
+    };
+    assert_eq!(r.rows.len(), 2);
+    let why = r.rows[1].problem.clone().unwrap();
+    assert!(why.contains("a pad or pocket of type 3"), "{why}");
+    // nothing opened
+    assert!(h.gui.fg.is_none());
+    assert!(h.gui.shell.place("import:row:1").is_some());
+    shot(&mut h, "native-1400x860-5-report-refused");
+    for _ in 0..3 {
+        h.step();
+    }
+    h.key(egui::Key::Escape);
+    h.step();
+    h.step();
+    assert!(h.gui.shell.import.is_none(), "Esc left the report up");
+    let _ = std::fs::remove_dir_all(&dir);
+}

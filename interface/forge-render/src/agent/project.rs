@@ -192,6 +192,55 @@ pub fn call(name: &str, args: &Json, root: &Path) -> Result<Json, String> {
             ("identity_configured", history.who().is_some().into()),
         ]));
     }
+    // File > Import's: the same translation, the same part files
+    if name == "project_import" {
+        let file = required("file")?;
+        let src = path(root, file, false)?;
+        let size = forge_dirs::fs::metadata(&src)
+            .map_err(|e| format!("{file}: {e}"))?
+            .len();
+        if size > crate::import::MAX_BYTES {
+            return Err(format!(
+                "{file}: too large ({} MiB maximum)",
+                crate::import::MAX_BYTES >> 20
+            ));
+        }
+        let dir = match args.get("folder").and_then(Json::str) {
+            Some(f) => path(root, f, false)?,
+            None => src
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| root.to_path_buf()),
+        };
+        let only = match args.get("bodies") {
+            Some(Json::Arr(bs)) => Some(
+                bs.iter()
+                    .map(|b| b.str().map(str::to_string).ok_or("bodies are names"))
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            _ => None,
+        };
+        let job = crate::import::Job {
+            file: crate::import::base_name(file).to_string(),
+            data: std::sync::Arc::new(forge_dirs::fs::read(&src).map_err(|e| format!("{file}: {e}"))?),
+            dir,
+            only,
+        };
+        let r = crate::import::run(&job)?;
+        let rel = |p: &String| {
+            Path::new(p)
+                .strip_prefix(root)
+                .map_or_else(|_| p.clone(), |q| q.display().to_string())
+        };
+        return Ok(Json::obj(vec![
+            ("summary", r.summary.as_str().into()),
+            (
+                "written",
+                Json::Arr(r.written.iter().map(|p| rel(p).into()).collect()),
+            ),
+            ("bodies", Json::Arr(r.json)),
+        ]));
+    }
     if name == "project_mkdir" {
         let p = path(root, required("path")?, false)?;
         forge_dirs::fs::create_dir_all(&p).map_err(|e| e.to_string())?;

@@ -40,6 +40,8 @@ mod gui_explode;
 pub mod gui_record;
 #[path = "gui_fgmarks.rs"]
 mod gui_fgmarks;
+#[path = "gui_import.rs"]
+mod gui_import;
 #[path = "gui_inspect.rs"]
 pub mod gui_inspect;
 #[path = "gui_machine.rs"]
@@ -239,6 +241,8 @@ pub struct Gui {
     window_out: Option<WindowAsk>,
     /// A message with marks, sent once the frame showing them is drawn.
     markup_job: Option<(String, Vec<String>, Vec<crate::agent::Picture>)>,
+    /// File > Import's job, out (`gui_import.rs`).
+    import_job: Option<Receiver<Result<crate::import::Report, String>>>,
     /// A message with marks taken, waiting on its names; an assembly's occurrences' own names,
     /// by the text they were found for, and the thread finding them.
     markup_wait: Option<Box<gui_markup::Waiting>>,
@@ -397,6 +401,7 @@ impl Gui {
             mark_held: None,
             window_out: None,
             markup_job: None,
+            import_job: None,
             markup_wait: None,
             markup_occ: None,
             markup_occ_rx: None,
@@ -1471,6 +1476,7 @@ impl Gui {
         self.take_agent();
         self.take_speech();
         self.take_extras(false);
+        self.import_frame();
         times.events = now_ms() - t0;
         let mut animating = self.camsim_tick();
         if let Some(v) = &mut self.view {

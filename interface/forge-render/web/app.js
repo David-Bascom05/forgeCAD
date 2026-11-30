@@ -126,6 +126,30 @@ function openDialog() {
   d.showModal();
 }
 
+/// File > Import…: a FreeCAD document or a model file from the computer, handed to the app
+/// (`app_import`), whose Import dialog takes it from there; its part files go to the project.
+function importDialog() {
+  const old = document.getElementById("forge-import");
+  if (old) old.remove();
+  const d = document.createElement("dialog");
+  d.id = "forge-import";
+  d.style.cssText = "font: 13px system-ui, sans-serif; min-width: 380px";
+  d.innerHTML = `<form method="dialog"><h3 style="margin:0 0 8px">Import</h3>
+    <p>A FreeCAD document (.FCStd), or a STEP, IGES, OpenCascade or Parasolid model.</p>
+    <p><label>From this computer: <input type="file" id="forge-import-file"
+      accept=".FCStd,.fcstd,.step,.stp,.iges,.igs,.brep,.x_t,.x_b,.xmt_txt,.xmt_bin"></label></p>
+    <p><button value="cancel">Cancel</button></p></form>`;
+  d.querySelector("#forge-import-file").onchange = async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    const bytes = new Uint8Array(await f.arrayBuffer());
+    d.close();
+    fc.app_import(f.name, bytes);
+  };
+  document.body.append(d);
+  d.showModal();
+}
+
 // the threaded build (threads/, the build on a Web Worker) where the page may share memory
 // (cross-origin isolated: `forgecad web` sends the headers) and it was built; else the
 // single-threaded one. Both build the same bits.
@@ -257,6 +281,7 @@ if (store) {
   });
 }
 window.forge_pick = openDialog;
+window.forge_import = importDialog;
 // Files the app exports (NC programs, a setup sheet): the browser's save picker where it has one
 // (and the page may use it: a save needs the user's click, so it falls back when refused), else a
 // download; several go in one zip. window.forge_exported says what was saved last.
