@@ -248,26 +248,6 @@ pub fn release(
     numeric: bool,
     agent: Option<&str>,
 ) -> Result<Record, String> {
-    release_with(file, reason, approver, numeric, agent, None)
-}
-
-/// Who releases on a server (research/hosted/DESIGN.md §17.10): the signed-in account recorded as
-/// the releaser, the server as the tagger, and the tag signed with the server's key.
-pub struct ReleasedBy<'a> {
-    pub releaser: &'a str,
-    pub tagger: forge_git::object::Sig,
-    pub sign: &'a dyn Fn(&[u8]) -> Result<String, String>,
-}
-
-/// [`release`], as a server does it: `by` says who released and signs the tag.
-pub fn release_with(
-    file: &Path,
-    reason: &str,
-    approver: &str,
-    numeric: bool,
-    agent: Option<&str>,
-    by: Option<&ReleasedBy>,
-) -> Result<Record, String> {
     if reason.trim().is_empty() {
         return Err("a release needs a reason".into());
     }
@@ -305,25 +285,12 @@ pub fn release_with(
     if let Some(a) = agent {
         msg.push_str(&format!("ForgeCAD-Agent: {a}\n"));
     }
-    if let Some(b) = by {
-        msg.push_str(&format!("ForgeCAD-Releaser: {}\n", b.releaser));
-    }
-    let who = match by {
-        Some(b) => b.tagger.clone(),
-        None => h
-            .who()
-            .ok_or("no user.name and user.email to sign the release with")?,
-    };
-    match by {
-        Some(b) => h
-            .repo
-            .tag_signed(&names::release_tag(&rel, &rev), &v.save, &msg, &who, b.sign)
-            .map_err(|e| e.to_string())?,
-        None => h
-            .repo
-            .tag(&names::release_tag(&rel, &rev), &v.save, &msg, &who)
-            .map_err(|e| e.to_string())?,
-    };
+    let who = h
+        .who()
+        .ok_or("no user.name and user.email to sign the release with")?;
+    h.repo
+        .tag(&names::release_tag(&rel, &rev), &v.save, &msg, &who)
+        .map_err(|e| e.to_string())?;
     write_all(&release_dir(&h, &folder, &rev), &files)?;
     let tag = h
         .repo

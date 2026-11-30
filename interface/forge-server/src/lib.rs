@@ -1962,25 +1962,14 @@ impl Actor {
     ) -> Result<(String, String), String> {
         let key = sshsig::ReleaseKey::load_or_make(&self.s.c.root.join(".forgecad/server/release-key"))
             .map_err(|e| format!("the release key: {e}"))?;
-        let sign = |data: &[u8]| -> Result<String, String> { Ok(key.sign("git", data)) };
-        let tagger = forge_git::object::Sig {
-            name: "forge-server".into(),
-            email: "forge-server@forgecad.invalid".into(),
-            time: forge_history::now(),
-            tz: 0,
-        };
-        let by = forge_lang::release::ReleasedBy {
-            releaser: author,
-            tagger,
-            sign: &sign,
-        };
+        // the release as the app makes one (forge-lang, its LOCAL code unchanged), the server its
+        // tagger; then its tag re-signed by the server with the releasing account in it
         git::ensure(&self.s.c.root)?;
-        let r = forge_lang::release::release_with(path, reason, "", false, None, Some(&by))?;
+        let r = forge_lang::release::release(path, reason, "", false, None)?;
         forge_sync::release_sketches();
-        Ok((
-            r.revision.clone(),
-            forge_history::names::release_tag(&r.path, &r.revision),
-        ))
+        let tag = forge_history::names::release_tag(&r.path, &r.revision);
+        git::sign_release(&self.s.c.root, &tag, author, &|data| key.sign("git", data))?;
+        Ok((r.revision.clone(), tag))
     }
 
     fn free_build(&self, st: &AtomicU8) {
