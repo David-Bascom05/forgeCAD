@@ -44,6 +44,7 @@ pub mod fgtool;
 pub mod harness_look;
 pub mod harness_ui;
 pub mod icons;
+pub mod incontext_ui;
 pub mod inspect;
 pub mod lib_form;
 pub mod machine;
@@ -259,6 +260,8 @@ pub enum FgCmd {
     Parameters,
     Interference,
     Bom,
+    /// Manage > In Context: a part's planes from its assemblies.
+    InContext,
     /// Assemble > Cut: an assembly cut's dialog.
     AsmCut,
     Explode,
@@ -597,6 +600,7 @@ impl Shell {
             FgCmd::Thermo(c) => fg.thermo_command(c),
             FgCmd::Harness(c) => fg.harness_command(c),
             FgCmd::Parameters => fg.params_open = !fg.params_open,
+            FgCmd::InContext => fg.toggle_in_context(),
             FgCmd::CutList => fg.cutlist_open = !fg.cutlist_open,
             FgCmd::Interference => {
                 if let Some(a) = &mut fg.asm {
@@ -969,6 +973,7 @@ impl Shell {
         self.inspect_ui(&ctx);
         self.content_window(&ctx);
         self.fg_params_window(&ctx);
+        self.fg_in_context_window(&ctx);
         self.fg_issues_window(&ctx);
         self.cutlist_window(&ctx);
         self.sheet_ui(&ctx);

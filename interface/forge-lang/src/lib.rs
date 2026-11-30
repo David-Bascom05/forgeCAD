@@ -35,6 +35,7 @@ pub mod fuzz;
 pub mod geomemo;
 pub mod harness;
 pub mod holes;
+pub mod incontext;
 pub mod kept;
 pub mod kin;
 pub mod measured;

@@ -255,6 +255,25 @@ theorem configs_conservative {α : Type} (B : List Name) (binds : List Name) (ρ
 theorem configs_not_keyword : ∀ n ∈ configsFamily, Builtins.codes n ∉ LL1.Impl.keywords := by
   decide
 
+/-! ## `in_context`: a part's plane from its assembly
+
+A new wired name, resolved after every binding as `configs` is (`extend_conservative`): a
+document binding the name keeps its binding, and no accepted document called it (it was
+`UnknownName`). Its plane is the frame its own call caches; the assembly is never read when the
+part runs, so a part's meaning is its text's. -/
+
+def inContextFamily : List Name := ["in_context"]
+
+theorem in_context_conservative {α : Type} (B : List Name) (binds : List Name) (ρ : List (Name × α))
+    (h : ∀ x ∈ binds, x ∉ inContextFamily) :
+    Builtins.shadows (B ++ inContextFamily) binds = Builtins.shadows B binds ∧
+      (∀ x v, ρ.lookup x = some v → Builtins.resolve (B ++ inContextFamily) ρ x = Builtins.resolve B ρ x) ∧
+      (∀ x, x ∉ inContextFamily → Builtins.resolve (B ++ inContextFamily) ρ x = Builtins.resolve B ρ x) :=
+  Builtins.extend_conservative B inContextFamily binds ρ h
+
+theorem in_context_not_keyword : ∀ n ∈ inContextFamily, Builtins.codes n ∉ LL1.Impl.keywords := by
+  decide
+
 /-! ## `tangent:` and faces as profiles on `loft`
 
 `loft`'s keyword list gains `tangent`; a face in its profile list was `WrongType` (`profile_of`

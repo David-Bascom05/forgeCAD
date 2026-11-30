@@ -549,12 +549,20 @@ fn groups(s: &Shell) -> Vec<Group> {
         _ => vec![
             g(
                 "Parameters",
-                vec![Tool {
-                    name: "Parameters",
-                    icon: "params",
-                    action: fg_open.then_some(Action::Fg(FgCmd::Parameters)),
-                    on: s.fg.as_ref().is_some_and(|f| f.params_open),
-                }],
+                vec![
+                    Tool {
+                        name: "Parameters",
+                        icon: "params",
+                        action: fg_open.then_some(Action::Fg(FgCmd::Parameters)),
+                        on: s.fg.as_ref().is_some_and(|f| f.params_open),
+                    },
+                    Tool {
+                        name: "In Context",
+                        icon: "link",
+                        action: fg_open.then_some(Action::Fg(FgCmd::InContext)),
+                        on: s.fg.as_ref().is_some_and(|f| f.in_context.is_some()),
+                    },
+                ],
                 vec![],
             ),
             g(

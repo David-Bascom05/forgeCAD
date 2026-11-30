@@ -168,11 +168,11 @@ const TOOLS: &[Tool] = &[
     ),
     (
         "export",
-        "The part as a file: stl 3mf obj (meshes; tol MM, angle DEG, ascii, normals, faces, flat), step ap214 ap242 (tol MM), dxf dwg [SHEET]",
+        "The part as a file: stl 3mf obj (meshes; tol MM, angle DEG, ascii, normals, faces, flat), step ap214 ap242 (tol MM), dxf dwg [SHEET], bom [csv|xlsx] [top|flat] (an assembly's bill of materials)",
         2,
         &[
             ("file", "path to a .fg part"),
-            ("format", "stl|3mf|obj|step|ap214|ap242|dxf|dwg|pcb-fab"),
+            ("format", "stl|3mf|obj|step|ap214|ap242|dxf|dwg|pcb-fab|bom"),
             (
                 "options",
                 "e.g. \"tol 0.05 angle 10\", \"ascii\" (STL), \"normals faces\" (OBJ), \"flat\" (an assembly's 3MF)",

@@ -1374,6 +1374,21 @@ hinge = revolute(lid.hp, base.hp, turn: open)         # naming bodies makes them
   one it doesn't is remapped to the same role on the new part's only feature of the old one's
   kind, the rest are listed with the new part's names to pick from; a new part that doesn't
   build is `PartFile`. One op, one undo step; its inverse puts the file and references back.
+- **Assembly cuts:** `notch = cut(cutter, through: [a, b])` takes the tool occurrence's solid
+  out of each occurrence it goes through (and what is placed under them), where the solve put
+  them; the part files and the BOM are unchanged (place the cutter `reference: true` to keep
+  it out of the BOM), the cut is an assembly feature, and `cut(..)` without `through:` is still
+  the part feature. A cut through its own tool is `BadValue`; one the boolean refuses for an
+  occurrence leaves it uncut with a `NoEffect` warning. The cut bodies are made when the
+  assembly is drawn or exported (`render`); masses are the parts'. Assemble > Cut writes it.
+- **In-context design:** in a part file, `ctx = in_context("frame.fg", "base.plate.end", at:
+  (..), normal: (..), x: (..))` is a plane from an assembly that places this part: the
+  reference's frame where the solve put its occurrence, in this part's own space, cached in the
+  call so the part builds on its own and never runs the assembly (`sketch s(on: ctx)`). With no
+  frame yet it is `BadValue` (Update in Context writes it). Manage > In Context lists the
+  part's in-context planes with their sources, adds one (an assembly beside it that places
+  this part, a reference typed), and Update in Context sets every one's frame from its
+  assembly again, one undo step.
 - **Exploded views:** `service = explode(step(lid, along: Z, by: 40), step([bolts, nut], along:
   -X, by: 15))`: steps in turn, each moving its occurrences (and what is placed under them: a
   subassembly's parts, a pattern's copies) `by` along a direction (`X`, `-Z`, `(1, 1, 0)`). A step
@@ -1389,6 +1404,21 @@ hinge = revolute(lid.hp, base.hp, turn: open)         # naming bodies makes them
   [60]`). A dimension's own `units:` and `dual:` win over its sheet's; a word other than "mm"
   or "in" is `BadValue`. An inch sheet's DXF is in inches (`$INSUNITS` 1, coordinates and text
   heights / 25.4); a measured value (`fg query`, fixes) stays in mm.
+- **Drawing tables:** `holes = hole_table(top)` tags each hole the view looks down (a letter a
+  size, largest first: A1, A2, B1 ..) and tables TAG, X, Y (from the view's lower left), SIZE
+  (`⌀8 THRU`, `⌀4 ↓5`); `bends = bend_table(flat)` tags a flat view's bend lines and tables
+  TAG, DIRECTION, ANGLE, RADIUS and the K the allowance was made with (a view that isn't a
+  flat pattern: `BadValue`); `revs = rev_table(rows: [("A", "2026-11-01", "First", "DB"), ..])`
+  or `rev_table(from: "history")` (the model's releases; not both). Each takes `at:` (its lower
+  right on the sheet). Annotate > Table places them, Bend Table off without sheet metal.
+- **Title blocks:** `tb = title_block([(x, y, w, h, "LABEL", "text {title}"), ..])` (mm from
+  its lower left) and `sheet(.., title_block: tb)` (or `"tb"`, a block made further down) draw
+  the drawing's own block at the sheet's lower right: `{title}`, `{number}`, `{rev}`,
+  `{size}`, `{material}`, `{scale}`, `{sheet}`, `{drawn}`, `{date}`, `{mass}`, `{company}`,
+  `{tolerance}` and `{iprop.KEY}` (the model's iProperty or custom property) filled in.
+  Without it the ANSI block is drawn as before. Place Views > Title Block starts one in the
+  ANSI layout. Output > Export PDF asks where (a download in the page); Print sends the sheets
+  to the system's print service (`lp`; Windows' print verb; the browser's print).
 - **Drawings in the file:** `drawing NAME(..) { .. }` at the top level, any number: the drawing
   language (as a drawing file's) over this document; `part()` with no file draws this document's
   model, `part(component: "lid")` one of its components on its own, `part("x.fg")` any file. The

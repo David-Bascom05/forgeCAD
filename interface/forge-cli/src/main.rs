@@ -46,7 +46,7 @@ fn usage() -> ExitCode {
          forgecad build|check|query|measure|render|export FILE.fg [ARGS] [--json] [--labels SEL] [--px N] [--at FEAT] [-o OUT]\n       \
          forgecad simplify preview|create SOURCE [--holes MM] [--pockets MM] [--bosses MM] [--components MM] [-o DERIVED.fg] [--json]\n       \
          forgecad simplify refresh|pause|resume|detach DERIVED.fg\n       \
-         forgecad edit FILE.fg 'OP'.. [--base VERSION]   (typed ops, as a part's fixes give them; export F.fg stl|3mf|obj|urdf|dxf [SHEET])\n       \
+         forgecad edit FILE.fg 'OP'.. [--base VERSION]   (typed ops, as a part's fixes give them; export F.fg stl|3mf|obj|urdf|dxf [SHEET]|bom [csv|xlsx])\n       \
          forgecad cam FILE.fg [sheet] [--json] [-o OUT]   (a machining document: certified toolpaths, the program or setup sheet)\n       \
          forgecad export FILE.fg pcb-fab [VARIANT] -o OUTPUT.zip\n       \
          forgecad pcb FILE.fg [summary|libraries|layers|stackup|finishes|routing|placements|pads|connectivity|ratsnest|artwork LAYER_ID|artwork SIDE FILM|handoff [VARIANT]|repack [fixed=J1,J2] [gap=MM] [rotate] [circuit=REF,REF] [independent] [BLOCK:VERSION@REF=X,Y,DEG ...]|floorplan [variant=ID] [NAME@GROUP=DX,DY ...]|drc] [--json]\n       \

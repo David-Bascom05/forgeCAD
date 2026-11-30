@@ -121,6 +121,7 @@ view,Pan,The left button moves the view,
 view,Zoom,The left button zooms the view,
 view,Fit All,Fit everything in the view,fit_all
 tools,Parameters,"The part's parameters: names, values and what they drive",
+tools,In Context,"A plane from an assembly that places this part, its frame kept in the part; Update in Context follows the assembly",
 tools,Save,Write the part to its file,save
 tools,Open,Open a part or assembly,open
 tools,Settings,"Theme, colours, units, mouse and keyboard shortcuts",

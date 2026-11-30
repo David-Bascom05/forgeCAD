@@ -3091,6 +3091,20 @@ pub fn part_anchors(text: &str, dir: Option<std::path::PathBuf>) -> Vec<(String,
         .collect()
 }
 
+/// One reference's frame on a part file (`plate.end`, `bore.axis`), in the part's own space, as
+/// an assembly's joint would read it; or why not.
+pub fn part_ref_frame(text: &str, dir: Option<std::path::PathBuf>, reference: &str) -> Result<Frame, String> {
+    let p = load_part_with(text, dir, None, &[reference.to_string()], &[], false, (false, false));
+    match p.refs.get(reference) {
+        Some(Ok(r)) => Ok(r.frame),
+        Some(Err(e)) => Err(format!("{e:?}")),
+        None => Err(match p.errors.first() {
+            Some(e) => e.text(),
+            None => format!("no {reference} on the part"),
+        }),
+    }
+}
+
 fn load_part_with(
     text: &str,
     dir: Option<std::path::PathBuf>,

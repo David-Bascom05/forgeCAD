@@ -478,6 +478,8 @@ pub struct FgPanel {
     pub picked_all: Vec<String>,
     /// The Parameters dialog is up.
     pub params_open: bool,
+    /// Manage > In Context, open.
+    pub in_context: Option<super::incontext_ui::InContextUi>,
     /// The weldments' cut list, as the last build had it; its panel up.
     pub cutlist: super::weld_ui::CutList,
     pub cutlist_open: bool,
