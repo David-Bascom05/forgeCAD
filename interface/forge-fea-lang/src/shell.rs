@@ -381,11 +381,14 @@ pub struct Preview {
     pub report: String,
     pub dependencies: forge_lang::deps::Deps,
     pub edge_swap_state: Option<crate::EdgeSwapState>,
+    /// What became of each manual mesh control, in `mesh_controls` order.
+    pub controls: Vec<crate::mesh_control::Status>,
 }
 
 #[derive(Default)]
 struct InspectionData {
     edge_swap_state: Option<crate::EdgeSwapState>,
+    controls: Vec<crate::mesh_control::Status>,
     part: PathBuf,
     sheet: String,
     size_mm: f64,
@@ -511,6 +514,7 @@ pub(crate) fn preview_bound(
     }
     Ok(Preview {
         edge_swap_state: data.edge_swap_state,
+        controls: data.controls,
         part: data.part,
         sheet: data.sheet,
         mesh: summary.mesh.ok_or("missing preview mesh")?,
@@ -603,6 +607,7 @@ fn prepare(
     }
     let mut swaps = crate::edge_swap::read(f.remove("edge_swaps"), false)?;
     swaps.extend(crate::edge_swap::read(f.remove("edge_edits"), true)?);
+    let mesh_controls = crate::mesh_control::read(f.remove("mesh_controls"))?;
     let bends = match (f.remove("bend_feature"), f.remove("bend_features")) {
         (None, None) => vec![],
         (Some(name), None) => vec![string(name)?],
@@ -612,7 +617,7 @@ fn prepare(
             .collect::<Result<Vec<_>, _>>()?,
         _ => return Err("use bend_feature or a nonempty bend_features list".into()),
     };
-    if !bends.is_empty() && !swaps.is_empty() {
+    if !bends.is_empty() && (!swaps.is_empty() || !mesh_controls.is_empty()) {
         return Err("edge edits require a planar shell; folded and curved patches are unsupported".into());
     }
     if imported && !groups.is_empty() {
@@ -911,6 +916,31 @@ fn prepare(
             return Err("edge edits require validated planar line and circular trims".into());
         }
     }
+    // Manual mesh controls, anchored by place: each reattaches or says why not, never failing
+    // the study (crate::mesh_control).
+    let mut control_statuses = Vec::new();
+    if !mesh_controls.is_empty() {
+        if crate::edge_swap::cad_seed(&body, face, frame, thickness, (&part, &sheet)).is_none() {
+            return Err("mesh controls require validated planar line and circular trims".into());
+        }
+        let mut planar = crate::mesh_control::Planar {
+            mesh: &mut mesh,
+            loops: &loops,
+            geometry: crate::edge_swap::EditGeometry {
+                frame,
+                depth: -thickness / 2.,
+                size,
+                minimum: quality_limit,
+            },
+        };
+        control_statuses = crate::mesh_control::replay_planar(&mut planar, &mesh_controls);
+        if let Some(data) = preview.as_mut() {
+            if let Some(state) = data.edge_swap_state.as_mut() {
+                state.invalidate();
+            }
+            data.controls.clone_from(&control_statuses);
+        }
+    }
     if let Some(data) = preview.as_mut() {
         data.patches.push(Patch {
             feature: sheet.clone(),
@@ -992,7 +1022,13 @@ fn prepare(
         max_sag,
         case_report,
     };
-    let report = reference.report(&sheet, thickness, loop_count, nodes, elements, &metrics);
+    let report = reference.report(
+        &sheet,
+        thickness,
+        [loop_count, nodes, elements],
+        &metrics,
+        &control_statuses,
+    );
     if let Some(state) = preview.and_then(|data| data.edge_swap_state.as_mut()) {
         state.reference = Some(reference);
     }
@@ -1017,10 +1053,9 @@ impl FlatReference {
         &self,
         sheet: &str,
         thickness: f64,
-        loop_count: usize,
-        nodes: usize,
-        elements: usize,
+        [loop_count, nodes, elements]: [usize; 3],
         metrics: &FlatMetrics,
+        controls: &[crate::mesh_control::Status],
     ) -> String {
         let Self {
             cad_area,
@@ -1034,8 +1069,9 @@ impl FlatReference {
             worst_element,
             max_edge,
         } = metrics;
+        let controls: String = controls.iter().map(|c| c.line() + "\n").collect();
         format!(
-            "sheet {sheet}\ngauge {thickness} mm\nholes {}\nnodes {}\nS3 triangles {}\nCAD skin area {cad_area:.6} mm2\nmesh area {area:.6} mm2\nmaximum edge {max_edge:.6} mm\nmaximum arc chord deviation {max_sag:.8} mm\nminimum triangle quality {min_quality:.6} at element {worst_element}\n{case_report}",
+            "sheet {sheet}\ngauge {thickness} mm\nholes {}\nnodes {}\nS3 triangles {}\nCAD skin area {cad_area:.6} mm2\nmesh area {area:.6} mm2\nmaximum edge {max_edge:.6} mm\nmaximum arc chord deviation {max_sag:.8} mm\nminimum triangle quality {min_quality:.6} at element {worst_element}\n{controls}{case_report}",
             loop_count - 1,
             nodes,
             elements

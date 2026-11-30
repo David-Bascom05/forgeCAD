@@ -1,7 +1,7 @@
 //! Revision-pinned swaps and conforming bisections of planar shell interior edges.
-use crate::{Preview, fields, scalar, shell, string};
+use crate::{Preview, scalar, shell, string};
 use forge_geom::Curve;
-use forge_lang::syntax::{self, ExprKind, StmtKind, TokKind};
+use forge_lang::syntax::ExprKind;
 use forge_math::{
     Frame, Point2, Point3, Vec3,
     hash::{Hash128, hash128},
@@ -38,7 +38,7 @@ pub enum ShellEdgeEdit {
 }
 
 impl ShellEdgeEdit {
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Swap => "swap",
             Self::Split => "split",
@@ -49,8 +49,6 @@ impl ShellEdgeEdit {
 #[derive(Debug)]
 pub struct EdgeSwapState {
     pub(crate) reference: Option<shell::FlatReference>,
-    seed: Hash128,
-    revision: OnceLock<u128>,
     pub(crate) source: u128,
     /// Exact plane coordinates used by the mesher and acceptance tests.
     pub(crate) points: Vec<Point2>,
@@ -554,6 +552,26 @@ impl PreparedPatch {
         }
     }
 
+    /// What the edit did, in the words a mesh control's status uses (one-based node ids).
+    fn detail(&self, operation: ShellEdgeEdit, tri: [u32; 3], points: usize) -> String {
+        let element_edge = |tri: [u32; 3]| {
+            let [a, b] = self.replacements;
+            let shared: Vec<u32> = a.iter().copied().filter(|n| b.contains(n)).collect();
+            (tri, shared)
+        };
+        match operation {
+            ShellEdgeEdit::Swap => {
+                let (tri, shared) = element_edge(tri);
+                let old: Vec<u32> = tri.iter().copied().filter(|n| !shared.contains(n)).collect();
+                match (shared.as_slice(), old.as_slice()) {
+                    ([x, y], [_]) => format!("diagonal swapped to {}–{}", x + 1, y + 1),
+                    _ => "diagonal swapped".into(),
+                }
+            }
+            ShellEdgeEdit::Split => format!("split at new node {}", points + 1),
+        }
+    }
+
     fn commit(&self, cell: usize, points: &mut Vec<Point2>, tris: &mut Vec<[u32; 3]>, inc: &mut Incidence) {
         inc.replace(tris, cell, self.replacements[0]);
         inc.replace(tris, self.neighbor, self.replacements[1]);
@@ -569,6 +587,14 @@ impl PreparedPatch {
                 tris.push(tri);
             }
         }
+    }
+}
+
+impl EdgeSwapState {
+    /// Mesh controls changed the mesh after the revision-pinned history: rebuild incidence from
+    /// the mesh as it now is.
+    pub(crate) fn invalidate(&mut self) {
+        self.incidence = OnceLock::new();
     }
 }
 
@@ -618,13 +644,59 @@ pub(crate) fn replay(
     }
     Ok(preview.then(|| EdgeSwapState {
         reference: None,
-        seed,
-        revision: revision.map(OnceLock::from).unwrap_or_default(),
         source: 0,
         points: Vec::new(),
         geometry,
         incidence: incidence.map(OnceLock::from).unwrap_or_default(),
     }))
+}
+
+/// Apply one swap or split at a mesh control's edge (triangle `element`, local edge 1-3), with the
+/// same checks as an edit made in the editor. Says which nodes it joined or added.
+pub(crate) fn apply_once(
+    mesh: &mut Triangulation,
+    loops: &[Vec<u32>],
+    geometry: EditGeometry,
+    operation: ShellEdgeEdit,
+    element: usize,
+    edge: usize,
+) -> Result<String, String> {
+    let mut inc = Incidence::new(
+        mesh.points.len(),
+        &mesh.triangles,
+        loops.iter().map(Vec::as_slice),
+    );
+    let patch = PreparedPatch::new(
+        operation,
+        &mesh.points,
+        &mesh.triangles,
+        &inc,
+        geometry,
+        element,
+        edge,
+    )?;
+    let detail = patch.detail(operation, mesh.triangles[element - 1], mesh.points.len());
+    patch.commit(element - 1, &mut mesh.points, &mut mesh.triangles, &mut inc);
+    Ok(detail)
+}
+
+/// The lowest-numbered triangle holding the edge of `element`'s local `edge`, and that edge's
+/// local number in it: an edge is acted on from there however it was picked, so an edit made
+/// in the editor and the same edit replayed from text give the same numbering.
+pub(crate) fn canonical(tris: &[[u32; 3]], element: usize, edge: usize) -> Option<(usize, usize)> {
+    let tri = tris.get(element.checked_sub(1)?)?;
+    if !(1..=3).contains(&edge) {
+        return None;
+    }
+    let (u, v) = (tri[edge - 1], tri[edge % 3]);
+    tris.iter().enumerate().find_map(|(c, t)| {
+        (1..=3)
+            .find(|&e| {
+                let (a, b) = (t[e - 1], t[e % 3]);
+                (a, b) == (u, v) || (a, b) == (v, u)
+            })
+            .map(|e| (c + 1, e))
+    })
 }
 
 impl Preview {
@@ -687,18 +759,15 @@ pub fn apply_edge_edit(
     element: usize,
     edge: usize,
 ) -> Result<String, String> {
+    // act from the lowest-numbered triangle holding the edge, as replay from the text does
+    let (element, edge) =
+        canonical(&preview.mesh.triangles, element, edge).ok_or("edge edit element is outside the mesh")?;
     let (state, inc) = preview.edit_state()?;
     let reference = state
         .reference
         .as_ref()
         .ok_or("missing planar CAD measurements")?;
     let edited = append_edit(source, preview, element, edge, operation)?;
-    let record = Record {
-        revision: *state.revision.get().expect("authored revision"),
-        operation,
-        element,
-        edge,
-    };
     let patch = PreparedPatch::new(
         operation,
         &state.points,
@@ -742,15 +811,25 @@ pub fn apply_edge_edit(
         Some(&mut qualities),
     )?;
     let issue = metrics.accept_edit(reference, state.geometry.size, state.geometry.minimum)?;
+    // the status replay from the text gives this control, so the live report matches a fresh one
+    let status = crate::mesh_control::Status {
+        index: preview.controls.len() + 1,
+        control: edit_control(preview, element, edge, operation)?,
+        outcome: crate::mesh_control::Outcome::Applied(patch.detail(
+            operation,
+            preview.mesh.triangles[element - 1],
+            state.points.len(),
+        )),
+    };
+    let mut controls = preview.controls.clone();
+    controls.push(status);
     let report = reference.report(
         &preview.sheet,
         preview.mesh.material[2],
-        preview.mesh.loops,
-        nodes,
-        elements,
+        [preview.mesh.loops, nodes, elements],
         &metrics,
+        &controls,
     );
-    let next = record.next_revision();
     forge_lang::deps::merge(&preview.dependencies);
     if !preview.dependencies.current() {
         return Err("stale CAD dependencies for edge edit; rebuild the preview".into());
@@ -764,13 +843,13 @@ pub fn apply_edge_edit(
     if let Some((_, world, _)) = patch.split {
         preview.mesh.points.push(world);
     }
-    state.revision = OnceLock::from(next);
     state.source = hash128(edited.as_bytes());
     preview.qualities = qualities;
     preview.minimum_quality = metrics.min_quality;
     preview.worst_element = metrics.worst_element;
     preview.quality_issue = issue;
     preview.report = report;
+    preview.controls = controls;
     preview.patches[0].elements.end = elements;
     Ok(edited)
 }
@@ -807,72 +886,38 @@ fn append_edit(
     if state.source != hash128(source.as_bytes()) {
         return Err("edge edit preview is stale for this study source".into());
     }
-    let prog = syntax::parse(source).map_err(|e| format!("study syntax: {e:?}"))?;
-    let parsed = fields(&prog)?;
-    let mixed = op == ShellEdgeEdit::Split || parsed.contains_key("edge_edits");
-    let key = if mixed { "edge_edits" } else { "edge_swaps" };
-    let revision = state.revision.get_or_init(|| {
-        mesh_revision(
-            state.seed,
-            &state.points,
-            &preview.mesh.triangles,
-            preview
-                .mesh
-                .sets
-                .iter()
-                .take(preview.mesh.loops)
-                .map(|(_, lp)| lp.as_slice()),
-        )
-    });
-    let kind = if mixed {
-        format!("\"{}\", ", op.name())
-    } else {
-        String::new()
+    // written as a mesh control at the edge's own midpoint in the part frame: it reattaches by
+    // place after a CAD change, and replays to exactly this edit on the same mesh
+    crate::mesh_control::append(source, &edit_control(preview, element_id, edge, op)?)
+}
+
+/// The mesh control an edge edit is written as: the edge's own midpoint in the part frame.
+fn edit_control(
+    preview: &Preview,
+    element: usize,
+    edge: usize,
+    op: ShellEdgeEdit,
+) -> Result<crate::mesh_control::Control, String> {
+    let (cell, edge) =
+        canonical(&preview.mesh.triangles, element, edge).ok_or("edge edit element is outside the mesh")?;
+    let tri = preview.mesh.triangles[cell - 1];
+    let (a, b) = (
+        preview.mesh.points[tri[edge - 1] as usize],
+        preview.mesh.points[tri[edge % 3] as usize],
+    );
+    let at = Point3::new((a.x + b.x) / 2., (a.y + b.y) / 2., (a.z + b.z) / 2.);
+    let kind = match op {
+        ShellEdgeEdit::Swap => crate::mesh_control::Kind::Swap,
+        ShellEdgeEdit::Split => crate::mesh_control::Kind::Split,
     };
-    let item = format!("({kind}\"{revision:032x}\", {element_id}, {edge})");
-    let mut out = source.to_owned();
-    if let Some(value) = prog.iter().find_map(|st| match &st.kind {
-        StmtKind::Assign { name, value } if name == key => Some(value),
-        _ => None,
-    }) {
-        let ExprKind::List(items) = &value.kind else {
-            return Err("edge edit history requires a list".into());
-        };
-        if let Some(last) = items.last() {
-            out.insert_str(last.span.hi as usize, &format!(", {item}"));
-        } else {
-            let start = value.span.lo as usize;
-            let tokens = syntax::lex(&source[start..value.span.hi as usize])
-                .map_err(|e| format!("edge_swaps syntax: {e:?}"))?;
-            let end = tokens
-                .iter()
-                .find(|t| matches!(t.kind, TokKind::Op("]")))
-                .ok_or("missing edge_swaps list terminator")?;
-            out.insert_str(start + end.span.lo as usize, &item);
-        }
-    } else {
-        let nl = if source
-            .split_once('\n')
-            .is_some_and(|(line, _)| line.ends_with('\r'))
-        {
-            "\r\n"
-        } else {
-            "\n"
-        };
-        if !source.ends_with('\n') {
-            out.push_str(nl);
-        }
-        out.push_str(&format!("{key} = [{item}]"));
-        if source.ends_with('\n') {
-            out.push_str(nl);
-        }
-    }
-    Ok(out)
+    Ok(crate::mesh_control::Control { kind, at })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fields;
+    use forge_lang::syntax;
 
     fn square() -> [Point2; 4] {
         [
@@ -1114,7 +1159,7 @@ mod tests {
             let state = replay(seed, &mut mesh, &[], &records, geometry, true)
                 .unwrap()
                 .unwrap();
-            revision = *state.revision.get().unwrap();
+            revision = records.last().unwrap().next_revision();
             let index = state.incidence.get().unwrap();
             for node in 0..mesh.points.len() as u32 {
                 let expected = scan(&mesh, node);

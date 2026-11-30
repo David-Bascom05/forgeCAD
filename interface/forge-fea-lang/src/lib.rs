@@ -3,6 +3,7 @@ pub mod assembly;
 pub mod ccx;
 mod edge_swap;
 mod edit;
+pub mod mesh_control;
 pub use edge_swap::{
     EdgeSplit, EdgeSwap, EdgeSwapState, ShellEdgeEdit, append_edge_split, append_edge_swap, apply_edge_edit,
 };

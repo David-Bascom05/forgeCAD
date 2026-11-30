@@ -87,7 +87,8 @@ fn retained_mixed_histories_match_fresh_native_and_step_previews() {
             appended = cold.mesh.triangles.len() + 1;
             (source, cold) = advance(&path, &source, &mut actual, &cold, op, pick);
         }
-        assert!(source.contains("edge_swaps") && source.contains("edge_edits"));
+        assert_eq!(source.matches("(\"swap\", (").count(), 2);
+        assert_eq!(source.matches("(\"split\", (").count(), 3);
     }
 }
 

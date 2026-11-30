@@ -23,7 +23,7 @@ fn real_native_and_imported_plates_replay_edit_and_keep_rims_ids_and_source_triv
         let path = example(study);
         let src = fs::read_to_string(&path).unwrap().replace('\n', "\r\n");
         // Exercise insertion into an explicitly authored empty list and an existing list.
-        let src = format!("# Δ source\r\n{src}edge_swaps = ([ ])  # keep\r\n");
+        let src = format!("# Δ source\r\n{src}mesh_controls = ([ ])  # keep\r\n");
         let original = preview(&path, &src).unwrap();
         let (cell, edge) = legal(&original);
         let op = original.edge_swap(cell, edge).unwrap();
@@ -60,15 +60,14 @@ fn real_native_and_imported_plates_replay_edit_and_keep_rims_ids_and_source_triv
             preview(&path, &properties).unwrap().mesh.triangles,
             changed.mesh.triangles
         );
+        // a new mesh (other sizes) still meshes: the swap reattaches by place or says why not
         for different in [
             written.replace("size_mm = 6", "size_mm = 5"),
             written.replace("hole_size_mm = 1", "hole_size_mm = 0.5"),
         ] {
-            assert!(
-                preview(&path, &different)
-                    .unwrap_err()
-                    .contains("stale edge swap")
-            );
+            let remeshed = preview(&path, &different).unwrap();
+            assert_eq!(remeshed.controls.len(), 1);
+            assert!(remeshed.report.contains("mesh control 1 swap at"));
         }
         assert!(
             append_edge_swap(&format!("{src}# other"), &original, cell, edge)
@@ -90,7 +89,7 @@ fn folded_preview_and_authored_record_refuse_before_touching_any_patch() {
 }
 
 #[test]
-fn same_numbered_triangles_on_different_gauge_cannot_inherit_an_authored_swap() {
+fn a_swap_anchored_by_place_follows_the_plate_through_a_gauge_change() {
     let dir = forge_dirs::temp_dir().join(format!("forge-fea-swap-gauge-{}", forge_dirs::process_id()));
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join("study.fg");
@@ -105,21 +104,19 @@ fn same_numbered_triangles_on_different_gauge_cannot_inherit_an_authored_swap() 
     let changed = preview(&path, &src).unwrap();
     assert_eq!(changed.mesh.triangles, before.mesh.triangles);
     assert_ne!(changed.mesh.material[2], before.mesh.material[2]);
-    assert!(preview(&path, &edited).unwrap_err().contains("stale edge swap 1"));
-    fs::write(&path, &edited).unwrap();
-    let previous = dir.join("previous.inp");
-    fs::write(&previous, "verified deck").unwrap();
-    assert!(
-        forge_fea_lang::shell::export(&path, &previous, None)
-            .unwrap_err()
-            .contains("stale edge swap")
+    // the plan is the same, the midsurface moved: the swap lands on the same edge
+    let thick = preview(&path, &edited).unwrap();
+    assert!(thick.controls[0].applied(), "{:?}", thick.controls);
+    fs::write(&cad, &native).unwrap();
+    assert_eq!(
+        preview(&path, &edited).unwrap().mesh.triangles,
+        thick.mesh.triangles
     );
-    assert_eq!(fs::read_to_string(&previous).unwrap(), "verified deck");
     fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
-fn conforming_split_replays_after_legacy_swap_and_before_subsequent_edits() {
+fn conforming_split_replays_after_a_swap_and_before_subsequent_edits() {
     use forge_fea_lang::append_edge_split;
     for name in ["shell_plate_study.fg", "imported_plate/study.fg"] {
         let path = example(name);
@@ -132,8 +129,8 @@ fn conforming_split_replays_after_legacy_swap_and_before_subsequent_edits() {
             .find_map(|id| (1..=3).find_map(|e| before.edge_split(id, e).ok().map(|op| (id, e, op))))
             .unwrap();
         let first = append_edge_split(&legacy, &before, element, local).unwrap();
-        assert!(first.starts_with(&legacy));
-        assert!(first.contains("edge_edits = [(\"split\""));
+        assert!(first.contains("mesh_controls = [(\"swap\", ("));
+        assert!(first.contains("), (\"split\", ("));
         let split = preview(&path, &first).unwrap();
         let n = before.mesh.points.len();
         let count = before.mesh.triangles.len();
@@ -174,19 +171,18 @@ fn conforming_split_replays_after_legacy_swap_and_before_subsequent_edits() {
             preview(&path, &mixed).unwrap().mesh.triangles,
             twice.mesh.triangles
         );
-        let broken = mixed
-            .lines()
-            .filter(|l| !l.starts_with("edge_swaps"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(preview(&path, &broken).unwrap_err().contains("stale edge split"));
+        // without the first swap the later edits still replay, each by its place
+        let without = forge_fea_lang::mesh_control::remove(&mixed, 1).unwrap();
+        assert!(!without.contains("(\"swap\", (") || without.matches("(\"swap\", (").count() == 1);
+        let replayed = preview(&path, &without).unwrap();
+        assert_eq!(replayed.controls.len(), 3);
         assert!(
             append_edge_split(&format!("{legacy}# changed"), &before, element, local)
                 .unwrap_err()
                 .contains("stale")
         );
         let resized = first.replace("size_mm = 6", "size_mm = 5");
-        assert!(preview(&path, &resized).unwrap_err().contains("stale"));
+        assert_eq!(preview(&path, &resized).unwrap().controls.len(), 2);
     }
 }
 

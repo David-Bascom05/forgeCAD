@@ -304,9 +304,12 @@ fn edited_diagonal_reaches_both_instances_of_its_definition() {
         changed.signature(),
         p.update(&mut AssemblyCache::default()).unwrap().signature()
     );
+    // a CAD change no longer fails the study: the swap reattaches by place or says why not
     p.put("front.fg", &PLATE.replace("width / 2", "39"));
-    let issue = p.update(&mut cache).unwrap_err();
-    assert!(issue.contains("stale edge swap"), "{issue}");
+    let moved = p.update(&mut cache).unwrap();
+    let controls = &definition(&moved, "front").controls;
+    assert_eq!(controls.len(), 1);
+    assert_eq!(controls[0].control.kind, forge_fea_lang::mesh_control::Kind::Swap);
     p.put("front.fg", PLATE);
     assert_eq!(changed.signature(), p.update(&mut cache).unwrap().signature());
 }
@@ -416,8 +419,13 @@ fn shared_edge_bisection_updates_every_placed_midpoint_and_survives_cache_recove
         changed.signature()
     );
     p.put("front.fg", &PLATE.replace("width / 2", "39"));
-    let issue = p.update(&mut cache).unwrap_err();
-    assert!(issue.contains("stale") && issue.contains("edge"), "{issue}");
+    let moved = p.update(&mut cache).unwrap();
+    let controls = &definition(&moved, "front").controls;
+    assert_eq!(controls.len(), 1);
+    assert_eq!(
+        controls[0].control.kind,
+        forge_fea_lang::mesh_control::Kind::Split
+    );
     p.put("front.fg", PLATE);
     assert_eq!(p.update(&mut cache).unwrap().signature(), changed.signature());
     p.put("front_study.fg", &source);
