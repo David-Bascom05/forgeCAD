@@ -1,0 +1,26 @@
+# Machine checks on the makers' meshes: the review set
+
+Taken at e18dc8c9 (code; the shots are committed on top of it), branch
+claude/repo-review-mbdrlj-machines-meshes, for UX-LEAD's review (docs/ux/STANDARD.md §10, §11).
+The same four scenes as research/ui-audit/machines (PR #109), now checked on Haas's meshes:
+
+- native-machines-*: the meshes downloaded (Git LFS). Each body is checked on its mesh grown by
+  its measured sag and drawn from it. The verdict says "Checked against Haas VF-2's meshes
+  (grown by their 6.3 mm sag)" and the Setups chip "certified".
+- native-envelopes-machines-*: the same app with the three machines' meshes absent (a clone
+  without LFS, as in CI). Each body is checked on its containing envelope and drawn as those
+  boxes. The verdict says "… containing envelopes (meshes not here)", the Setups chip
+  "certified · on envelopes" (words on hover), and a warning names the machine and the
+  command that gets its meshes.
+- web-machines-*: the web page, which ships no meshes, so the envelopes, as above.
+
+ in
+interface/forge-render (lavapipe); 
+on . Each at 1400 x 860, 1600 x 1000 and 1024 x 700.
+
+| shot | document | shows |
+|---|---|---|
+| checked-against | pump_cover_cam.fg (Haas VF-2) | certified; what it was checked on; no known gaps left (PR #109's "4 known machine gaps" are gone: the envelopes hold Haas's model) |
+| seat-fix | the same, the vise 5 mm into the table | refused, the fix as a button, as in PR #109 |
+| collision | sensor_mount_crash_cam.fg (Haas UMC-750) | refused: the vise's base and drive into the right trunnion support, now by how far on the meshes (23.7 and 35 mm) or on the envelopes (21.5 and 34.1 mm) |
+| collision-on-the-machine | the same, after "Show on the machine" | the posted code on the UMC-750, the support drawn hit (as its mesh, or its envelope boxes) |
