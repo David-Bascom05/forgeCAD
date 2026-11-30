@@ -242,6 +242,7 @@ scope).
 | Kind | Item | Names | Why | Lean |
 |---|---|---|---|---|
 | not-names | `interface/forge-cam-lang/src/lib.rs::GEN3D` | | the 3D generator op kinds `Cam::prefetch` makes ahead (a subset of the `cam` family's op names, which name them), not names in scope | not a namespace |
+| not-names | `interface/forge-cam-lang/src/lib.rs::POSITIVE` | | the numeric op arguments `check_op_numbers` refuses at zero or below (`BadValue`), keyword arguments of the `cam` family's ops, not names in scope | argument labels |
 | not-names | `interface/forge-lang/src/pcb/layers.rs::DOT` | | keyword arguments of `layer_dot` | argument labels |
 | not-names | `interface/forge-lang/src/pcb/layers.rs::LINE` | | keyword arguments of `layer_line` | argument labels |
 | not-names | `interface/forge-lang/src/pcb/layers.rs::REGION` | | keyword arguments of `layer_region` | argument labels |
