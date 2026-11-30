@@ -289,6 +289,83 @@ fn accounts_through_the_api_and_the_hello() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Passkeys through the API: register one while signed in, then sign in with it alone; a
+/// cloned authenticator (its count replayed) is refused.
+#[test]
+fn a_passkey_registers_and_signs_in() {
+    use forge_server::util::{b64url, unb64url};
+    use forge_server::webauthn::testkit::Authn;
+    let root = project("passkey");
+    let acc = Accounts::new(Box::new(
+        FileDb::open(root.join(".forgecad/server/accounts.json")).unwrap(),
+    ));
+    acc.bootstrap("ada", PW).unwrap();
+    let mut c = Config::new(root.clone(), vec![]);
+    c.accounts = Some(Arc::new(acc));
+    c.origins = vec!["http://localhost:8443".into()];
+    let h = start_on(TcpListener::bind("127.0.0.1:0").unwrap(), c).unwrap();
+    let addr = h.addr.to_string();
+    let r = http(
+        &addr,
+        "POST",
+        "/api/signin",
+        &[],
+        Some(&format!(r#"{{"name":"ada","password":"{PW}"}}"#)),
+    );
+    let bearer = format!("Bearer {}", s(&r.body, "token"));
+    let begin = http(
+        &addr,
+        "POST",
+        "/api/passkeys/register/begin",
+        &[("Authorization", &bearer)],
+        None,
+    );
+    assert_eq!(begin.code, 200, "{}", forge_sync::wire::write(&begin.body));
+    let ch = unb64url(s(&begin.body, "challenge")).unwrap();
+    let rp = s(begin.body.get("rp").unwrap(), "id").to_string();
+    assert_eq!(rp, "localhost");
+    let mut a = Authn::new(true, 5);
+    let (cd, att) = a.create(&rp, &ch, "http://localhost:8443");
+    let fin = http(
+        &addr,
+        "POST",
+        "/api/passkeys/register/finish",
+        &[("Authorization", &bearer)],
+        Some(&format!(
+            r#"{{"clientDataJSON":"{}","attestationObject":"{}","label":"laptop"}}"#,
+            b64url(&cd),
+            b64url(&att)
+        )),
+    );
+    assert_eq!(fin.code, 200, "{}", forge_sync::wire::write(&fin.body));
+    let sign = |a: &mut Authn| {
+        let b = http(&addr, "POST", "/api/passkeys/signin/begin", &[], None);
+        let ch = unb64url(s(&b.body, "challenge")).unwrap();
+        let (cd, ad, sig) = a.get(&rp, &ch, "http://localhost:8443");
+        http(
+            &addr,
+            "POST",
+            "/api/passkeys/signin/finish",
+            &[],
+            Some(&format!(
+                r#"{{"id":"{}","clientDataJSON":"{}","authenticatorData":"{}","signature":"{}"}}"#,
+                b64url(&a.cred),
+                b64url(&cd),
+                b64url(&ad),
+                b64url(&sig)
+            )),
+        )
+    };
+    let ok = sign(&mut a);
+    assert_eq!((ok.code, s(&ok.body, "name")), (200, "ada"));
+    assert!(matches!(hello(&addr, s(&ok.body, "token"), None), Down::Welcome { you, .. } if you == "ada"));
+    // a clone of the authenticator, behind on its count
+    let mut clone = Authn::new(true, 5);
+    assert_eq!(sign(&mut clone).code, 401);
+    h.stop();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn a_non_loopback_bind_is_refused_and_a_dev_server_has_no_api() {
     let root = project("bind");

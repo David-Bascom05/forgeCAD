@@ -20,8 +20,18 @@
 //!   GET  /api/accounts/NAME/tokens
 //!   POST /api/accounts/NAME/tokens {label, days?} → {token}   (a device token)
 //!   POST /api/accounts/NAME/tokens/ID/revoke
+//!   GET  /api/passkeys                           this account's passkeys
+//!   POST /api/passkeys/register/begin            → options for navigator.credentials.create
+//!   POST /api/passkeys/register/finish {clientDataJSON, attestationObject, label} (base64url)
+//!   POST /api/passkeys/ID/remove
+//!   POST /api/passkeys/signin/begin              → options for navigator.credentials.get
+//!   POST /api/passkeys/signin/finish {id, clientDataJSON, authenticatorData, signature, client?}
+//!                                                → as /api/signin
+//! Passkeys need an `--origin` (https, or http://localhost in development): the RP id is its host.
 
-use crate::accounts::{AuthError, Principal, SESSION_SECS, SiteRole};
+use crate::accounts::{AuthError, Passkey, Principal, SESSION_SECS, SiteRole};
+use crate::util::unb64url;
+use crate::webauthn;
 use forge_agent::json::Json;
 use std::io::Read;
 use std::net::TcpStream;
@@ -58,6 +68,25 @@ fn err(code: u16, why: &str) -> Reply {
         body: Json::obj(vec![("error", why.into())]),
         cookie: None,
     }
+}
+
+/// A sign-in's answer: the token (the desktop keeps it) and the session cookie (a browser).
+fn signed_in(token: String, p: &Principal) -> Reply {
+    let mut rep = ok(Json::obj(vec![
+        ("token", token.as_str().into()),
+        ("name", p.name.as_str().into()),
+        ("role", p.role.word().into()),
+        ("expires_in", (SESSION_SECS as f64).into()),
+    ]));
+    rep.cookie = Some(format!(
+        "{COOKIE}={token}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={SESSION_SECS}"
+    ));
+    rep
+}
+
+fn rp(api: &Api) -> Result<webauthn::Rp, Reply> {
+    webauthn::Rp::from_origins(api.origins)
+        .ok_or_else(|| err(503, "passkeys need the server's --origin (https://NAME)"))
 }
 
 fn auth_err(e: AuthError) -> Reply {
@@ -294,6 +323,121 @@ fn handle(r: &mut std::io::BufReader<TcpStream>, q: &forge_ws::Request, api: &Ap
                 .ok_or_else(|| err(404, "no such token"))?;
             api.accounts.revoke(&p, t.id, t.account).map_err(auth_err)?;
             Ok(ok(Json::obj(vec![])))
+        }
+        ("GET", ["passkeys"]) => {
+            let p = who()?;
+            let ks = api.accounts.passkeys_of(p.account).map_err(auth_err)?;
+            Ok(ok(Json::obj(vec![(
+                "passkeys",
+                Json::Arr(
+                    ks.iter()
+                        .map(|k| {
+                            Json::obj(vec![
+                                ("id", (k.id as f64).into()),
+                                ("label", k.label.as_str().into()),
+                                ("created", (k.created as f64).into()),
+                            ])
+                        })
+                        .collect(),
+                ),
+            )])))
+        }
+        ("POST", ["passkeys", "register", "begin"]) => {
+            let p = who()?;
+            let rp = rp(api)?;
+            let have: Vec<Vec<u8>> = api
+                .accounts
+                .passkeys_of(p.account)
+                .map_err(auth_err)?
+                .into_iter()
+                .map(|k| k.cred)
+                .collect();
+            let c = api
+                .accounts
+                .challenges
+                .issue(webauthn::Purpose::Register(p.account));
+            Ok(ok(webauthn::register_options(&rp, &c, p.account, &p.name, &have)))
+        }
+        ("POST", ["passkeys", "register", "finish"]) => {
+            let p = who()?;
+            let rp = rp(api)?;
+            let b = |k: &str| {
+                s(k).and_then(|v| unb64url(&v))
+                    .ok_or_else(|| err(400, "a base64url field is missing"))
+            };
+            let (cred, alg, key, count) = webauthn::finish_register(
+                &rp,
+                &api.accounts.challenges,
+                p.account,
+                &b("clientDataJSON")?,
+                &b("attestationObject")?,
+            )
+            .map_err(|why| err(400, why))?;
+            let id = api
+                .accounts
+                .add_passkey(&Passkey {
+                    id: 0,
+                    account: p.account,
+                    cred,
+                    alg,
+                    key,
+                    count,
+                    label: s("label")
+                        .unwrap_or_else(|| "passkey".into())
+                        .chars()
+                        .take(64)
+                        .collect(),
+                    created: crate::util::now_s(),
+                })
+                .map_err(auth_err)?;
+            Ok(ok(Json::obj(vec![("id", (id as f64).into())])))
+        }
+        ("POST", ["passkeys", id, "remove"]) => {
+            let p = who()?;
+            let id: u64 = id.parse().map_err(|_| err(400, "a passkey id is a number"))?;
+            api.accounts.remove_passkey(&p, id).map_err(auth_err)?;
+            Ok(ok(Json::obj(vec![])))
+        }
+        ("POST", ["passkeys", "signin", "begin"]) => {
+            let rp = rp(api)?;
+            let c = api.accounts.challenges.issue(webauthn::Purpose::SignIn);
+            Ok(ok(webauthn::sign_in_options(&rp, &c)))
+        }
+        ("POST", ["passkeys", "signin", "finish"]) => {
+            let rp = rp(api)?;
+            let b = |k: &str| {
+                s(k).and_then(|v| unb64url(&v))
+                    .ok_or_else(|| err(400, "a base64url field is missing"))
+            };
+            let cred = b("id")?;
+            let k = api
+                .accounts
+                .passkey_by_cred(&cred)
+                .map_err(auth_err)?
+                .ok_or_else(|| auth_err(AuthError::Denied))?;
+            let n = webauthn::finish_sign_in(
+                &rp,
+                &api.accounts.challenges,
+                k.alg,
+                &k.key,
+                k.count,
+                &b("clientDataJSON")?,
+                &b("authenticatorData")?,
+                &b("signature")?,
+            )
+            .map_err(|_| auth_err(AuthError::Denied))?;
+            api.accounts.passkey_used(k.id, n).map_err(auth_err)?;
+            let a = api
+                .accounts
+                .account(k.account)
+                .map_err(auth_err)?
+                .filter(|a| !a.disabled)
+                .ok_or_else(|| auth_err(AuthError::Denied))?;
+            let (token, p) = api
+                .accounts
+                .session_for(&a, &s("client").unwrap_or_else(|| "browser".into()))
+                .map_err(auth_err)?;
+            Ok(signed_in(token, &p))
         }
         _ => Err(err(404, "no such API call")),
     })();

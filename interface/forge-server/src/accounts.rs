@@ -331,6 +331,8 @@ impl Fails {
 }
 
 pub struct Accounts {
+    /// Passkey ceremonies in flight (webauthn.rs).
+    pub challenges: crate::webauthn::Challenges,
     db: Mutex<Box<dyn Db>>,
     gate: Gate,
     fails: Mutex<Fails>,
@@ -345,6 +347,7 @@ impl std::fmt::Debug for Accounts {
 impl Accounts {
     pub fn new(db: Box<dyn Db>) -> Accounts {
         Accounts {
+            challenges: Default::default(),
             db: Mutex::new(db),
             gate: Gate {
                 busy: Mutex::new(0),

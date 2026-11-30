@@ -21,6 +21,9 @@ forge-git = { path = "../../kernel/forge-git" }
 argon2 = "0.6"
 # the Postgres store and accounts (--db); its async runtime stays inside its blocking API
 postgres = "0.19"
+# passkeys (WebAuthn ES256 and EdDSA) and, with ed25519, release-tag signatures
+p256 = "0.14"
+ed25519-dalek = "3.0"
 getrandom = "0.4"
 
 [features]

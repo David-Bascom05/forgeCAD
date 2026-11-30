@@ -40,6 +40,7 @@ pub mod accounts;
 pub mod http;
 pub mod pg;
 pub mod util;
+pub mod webauthn;
 #[cfg(feature = "test-hooks")]
 use forge_lang::error::Op;
 use forge_sync::room::{Action, Conn, Room};
