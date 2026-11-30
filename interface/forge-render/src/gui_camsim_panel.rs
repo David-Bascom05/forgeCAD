@@ -1831,15 +1831,40 @@ fn singular(title: &str) -> String {
     }
 }
 
+/// Where a machine check's details begin in its message: the parenthesis closing it, opening
+/// with "(line " (a contact's line, program, machine, the document's syntax) or "(on " (the seat
+/// fix's machine and `at:`), which may hold parentheses of its own. None for any other message.
+pub fn machine_details(raw: &str) -> Option<usize> {
+    if !raw.ends_with(')') {
+        return None;
+    }
+    let mut depth = 0i32;
+    for (i, c) in raw.char_indices().rev() {
+        match c {
+            ')' => depth += 1,
+            '(' => {
+                depth -= 1;
+                if depth == 0 {
+                    let tail = &raw[i..];
+                    return (i > 0
+                        && raw[..i].ends_with(' ')
+                        && (tail.starts_with("(line ") || tail.starts_with("(on ")))
+                    .then_some(i - 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// A run's warning in people's words (UX-LEAD: what is wrong and what to do; the syntax and the
 /// rule's code are its hover): a setup not placed on the machine, a part whose material is only
 /// a group. Else the warning as it is.
 pub fn note_words(raw: &str) -> String {
     // a machine check's note: its sentence; the details (line, program, the document's
     // syntax) are the hover's
-    if let Some(k) = raw.find(" (line ")
-        && raw.ends_with(')')
-    {
+    if let Some(k) = machine_details(raw) {
         return format!("{}.", &raw[..k]);
     }
     if let Some(i) = raw.find("setup `")
@@ -2172,5 +2197,24 @@ pub fn show_on_machine(st: &mut CamSimUi, setup: &str) {
         st.jump(t);
         st.issue = Some(k);
         st.issue_new = true;
+    }
+}
+
+#[cfg(test)]
+mod machine_words_tests {
+    use super::{machine_details, note_words};
+
+    #[test]
+    fn a_machine_checks_details_are_cut_from_its_sentence() {
+        // the seat fix: its machine and `at:` in parentheses of their own (UX-LEAD)
+        let seat = "op1: the vise's base is 5 mm into the table. Seat it on the table: raise the work offset 5 mm (on Haas VF-2 (`haas-vf-2`); in the document: `at: (-381, -211.6, -471.885)`)";
+        let k = machine_details(seat).unwrap();
+        assert_eq!(&seat[..k], "op1: the vise's base is 5 mm into the table. Seat it on the table: raise the work offset 5 mm");
+        // a contact: its line, program, machine and syntax
+        let hit = "op1: the vise's base may reach 25.5 mm into the machine's right trunnion support. Move the work along the table, or turn the vise across (line 13 of program `prog` on Haas UMC-750 (`haas-umc-750`): `raw` against `support-r`; in the document: `at:` elsewhere, or `across:`)";
+        assert!(note_words(hit).ends_with("turn the vise across."));
+        // any other message's parentheses stay
+        assert_eq!(machine_details("rough: 4 of 5 holes are too small (G4 lists them)"), None);
+        assert_eq!(machine_details("a note (in words)"), None);
     }
 }

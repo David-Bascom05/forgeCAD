@@ -575,8 +575,8 @@ impl Shell {
                     for e in &run.errors {
                         // a machine check's sentence, its details (line, program, the
                         // document's syntax) on hover (UX-LEAD)
-                        match e.find(" (line ") {
-                            Some(k) if e.ends_with(')') => {
+                        match crate::gui_camsim_panel::machine_details(e) {
+                            Some(k) => {
                                 let words = format!("{}.", &e[..k]);
                                 let g = ui.painter().layout(words, sans(12.0), t.error, width - 28.0);
                                 let (r, resp) = ui.allocate_exact_size(vec2(width, g.size().y + 4.0), Sense::hover());
