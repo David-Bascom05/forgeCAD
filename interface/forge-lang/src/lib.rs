@@ -13,6 +13,7 @@ pub mod bodies;
 pub mod build;
 pub mod builtins;
 pub mod compare;
+pub mod decal;
 pub mod deps;
 pub mod dfm;
 pub mod drawing;
@@ -317,6 +318,8 @@ pub struct Run {
     /// ForgeCAD's own), each with the hash of its bytes (`None`: it did not read): inputs of the
     /// part as much as its text, declared whether or not anything watches (`deps::libraries`).
     pub libraries: Vec<(std::path::PathBuf, Option<u128>)>,
+    /// The decals on the finished part (`decal.rs`): appearance only.
+    pub decals: Vec<decal::DecalOut>,
 }
 
 impl Run {
@@ -597,6 +600,7 @@ fn run_once(src: &str, opts: Options, mut cache: Cache) -> (Run, Cache) {
                     body_chains: vec![],
                     asked: vec![],
                     libraries: vec![],
+                    decals: vec![],
                 },
                 cache,
             );
@@ -771,6 +775,9 @@ fn run_once(src: &str, opts: Options, mut cache: Cache) -> (Run, Cache) {
         vec![]
     };
     let (rebuilt, reused) = (ev.b.rebuilt, ev.b.reused);
+    // the decals' faces found again in the finished part, after its own warnings
+    let (decals, decal_notes) = decal::resolve(&ev.decals, body.as_ref());
+    ev.warnings.extend(decal_notes);
     let run = Run {
         errors: std::mem::take(&mut ev.errors),
         warnings: std::mem::take(&mut ev.warnings),
@@ -804,6 +811,7 @@ fn run_once(src: &str, opts: Options, mut cache: Cache) -> (Run, Cache) {
         body_chains: vec![],
         asked: vec![],
         libraries: vec![],
+        decals,
     };
     let mut run = run;
     // a sheet that names no stock is the part's material

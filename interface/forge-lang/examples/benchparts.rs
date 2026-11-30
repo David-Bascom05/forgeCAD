@@ -12,6 +12,10 @@
 //!   benchparts font DIR            the block font the parts' text uses, as DIR/block.ttf
 //!   benchparts check [NAME]        each part's features, faces, validity, closed mesh and times
 //!   benchparts nary FILE.fg        a part file's n-ary regen, ok or its error (for shrinking)
+//!   benchparts open FILE.fg        an electronics example opened as the app opens it: a board
+//!                                  compiled (its pours filled) and its DRC run, a schematic
+//!                                  compiled; FILE under FORGE_BENCH_ELECTRONICS, else the
+//!                                  checkout's examples/electronics
 //! (`run`'s instructions less `resolve`'s are the kernel's regen alone: one regen of a part whose
 //! selectors were resolved beforehand.)
 use forge_math::hash::BitHasher;
@@ -130,6 +134,20 @@ fn main() {
     match arg(0) {
         // the process alone, nothing built: what the speed gate takes off each whole-process count
         "noop" => {}
+        "open" => {
+            let dir = std::env::var("FORGE_BENCH_ELECTRONICS")
+                .unwrap_or_else(|_| format!("{}/../../examples/electronics", env!("CARGO_MANIFEST_DIR")));
+            let path = std::path::Path::new(&dir).join(arg(1));
+            let src = std::fs::read_to_string(&path).expect("an electronics example");
+            if forge_lang::pcb::is_board(&src) {
+                let board = forge_lang::pcb::compile(&src, path.parent(), None).expect("the board");
+                std::hint::black_box(board.check().findings.len());
+            } else {
+                let (_, c) =
+                    forge_lang::schematic::compile(&src, path.parent(), None).expect("the schematic");
+                std::hint::black_box(c.occurrences.len());
+            }
+        }
         "resolve" => {
             std::hint::black_box(bench(arg(1)));
         }

@@ -277,8 +277,11 @@ impl Gui {
         let material = material_name
             .as_deref()
             .and_then(|n| libs.find(n).map(|m| m.1.clone()));
+        // the part's decals, as the view draws them (none on an assembly's or a flat pattern)
+        let flat = self.shell.fg.as_ref().is_some_and(|p| p.flat);
+        let decals = (self.fg_asm.is_none() && !flat).then_some(&self.fg_decals);
         let key = (
-            v.renderer.geometry(),
+            v.renderer.geometry() ^ decals.map_or(0, |d| d.key),
             poses_key(&v.scene)
                 ^ material_name
                     .as_deref()
@@ -407,7 +410,11 @@ impl Gui {
                 lib.find("Studio floor")
                     .map_or_else(Bsdf::default, |a: &Appearance| a.bsdf),
             );
-            let built = Built::new(&parts, &inst);
+            let mut built = Built::new(&parts, &inst);
+            if let Some(d) = decals {
+                let part = v.scene.placements.first().map_or(0, |p| p.part);
+                built.set_decals(&[(part, d)]);
+            }
             if let Err(why) = host.live.set_built(&built, &mats) {
                 status = Some(format!("Render Studio: {why}"));
             }

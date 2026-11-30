@@ -102,7 +102,7 @@ case $counter in
         # is never read, but a count must not depend on what an earlier run left there)
         # (GATE_JOBS: each worker its own, tm0..tm9, a name of the same length)
         (cd / && env -i PATH=/usr/bin:/bin HOME=/tmp LD_PRELOAD="$bin/fixedrandom.so" \
-          FORGE_BENCH_PARTS="$bin/parts" TMPDIR="$bin/${tmpname:-tmp}" FORGECAD_CACHE=off taskset -c "${GATE_CPU:-0}" setarch -R \
+          FORGE_BENCH_PARTS="$bin/parts" FORGE_BENCH_ELECTRONICS="$bin/elec" TMPDIR="$bin/${tmpname:-tmp}" FORGECAD_CACHE=off taskset -c "${GATE_CPU:-0}" setarch -R \
           valgrind --fair-sched=yes --tool=callgrind --cache-sim=no --callgrind-out-file=/dev/null $only "$@")
       else
         valgrind --tool=callgrind --cache-sim=no --callgrind-out-file=/dev/null $vgonly "$@"
@@ -166,6 +166,8 @@ if [ "$counter" = callgrind ] && [ "$exact" = 1 ]; then
     # instructions than one finding it there, so the first part counted differed from the rest)
     mkdir -p "$1/parts" "$1/tmp/forge-benchparts"
     cp interface/forge-lang/parts/bench/*.fg "$1/parts/"
+    mkdir -p "$1/elec"
+    cp examples/electronics/fan-controller/*.fg "$1/elec/"
     cc -O2 -fno-builtin -ffreestanding -shared -fPIC -o "$1/fixedrandom.so" "$dir/fixedrandom.c"
   }
   gatedir=$(mktemp -d /tmp/forge-gate.XXXXXX)
@@ -268,6 +270,13 @@ done
 # regenerating it, less those of building it alone. And the language with them, whole: `app` the cold build as the app makes it (no checks), `edit`
 # that build and the rebuild after one dimension changed, `cli` the cold build with the CLI's
 # checks: what the .fg front end costs on top of the kernel, held from growing
+# electronics opened as the app opens them (benchparts open): the six-fan board (pours filled,
+# DRC), the compact density study's board, and the controller's schematic
+# (an exact count is given $bin/elec by its own environment; any other reads the checkout's)
+export FORGE_BENCH_ELECTRONICS="$PWD/examples/electronics/fan-controller"
+for e in fan-board:fan-controller.fg density:compact-density.fg fan-schematic:controller.fg; do
+  line "${e%%:*} open" "$bin/benchparts" open "${e#*:}"
+done
 for p in gearbox volute crank valve heatsink quadarm conrod jack frame manifold bracket insert clamp hub guard; do
   if [ "$counter" = callgrind ]; then
     line "$p app" "$bin/benchparts" resolve $p
@@ -351,12 +360,18 @@ status=0
 strict=0
 if [ "$counter" = callgrind ] && [ "$exact" = 1 ]; then strict=1; fi
 synthetic=" torture plate shaft housing coplanar patterns mixed hole-grid tour upto upto-flat "
+# A line the baseline lacks is a new benchmark: shown as NEW, not judged (it fails only if it could
+# not be counted). A baseline line missing now fails: a benchmark cannot be dropped quietly.
 awk -v strict="$strict" -v syn="$synthetic" 'NR==FNR{b[$1" "$2]=$3;next}
-  {k=$1" "$2; o=b[k]; d=(o>0&&$3!="FAIL")?($3-o)*100/o:0
+  {k=$1" "$2; seen[k]=1
+   if(!(k in b)){f=($3=="FAIL")?"  FAIL":""; if($3=="FAIL")bad=1
+     printf "%-9s %-6s %14s  NEW (candidate, not judged)%s\n",$1,$2,$3,f; next}
+   o=b[k]; d=(o>0&&$3!="FAIL")?($3-o)*100/o:0
    diag=(index(syn, " "$1" ")==0 && ($2=="seq"||$2=="nary1"))
    over=diag ? d>0.5 : (strict ? (o>0&&$3!="FAIL"&&$3>o) : d>0.5)
    f=($3=="FAIL"||over)?"  REGRESSED":(diag?"  (diagnostic)":""); if($3=="FAIL"||over)bad=1
-   printf "%-9s %-6s %14s  base %14s  %+6.2f%%%s\n",$1,$2,$3,o,d,f}END{exit bad}' "${1:-$baseline}" "$now" || status=1
+   printf "%-9s %-6s %14s  base %14s  %+6.2f%%%s\n",$1,$2,$3,o,d,f}
+  END{for(k in b)if(!(k in seen)){printf "%s MISSING  base %s  REMOVED\n",k,b[k]; bad=1}; exit bad}' "${1:-$baseline}" "$now" || status=1
 rm -f "$now"
 if diff "$dir/bits.txt" "$bitsnow" > /dev/null; then echo "bits: identical"; else
   echo "bits: CHANGED"; diff "$dir/bits.txt" "$bitsnow" | grep '^[<>]' || true; status=$((status | 2)); fi

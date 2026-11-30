@@ -230,6 +230,8 @@ pub struct Built {
     pub preview: bool,
     /// The checks ran (measures, expects, a thermoform's walls); else they follow in another.
     pub checked: bool,
+    /// The part's decals as the view draws them (`decal.rs`); none: the last ones stand.
+    pub decals: Option<crate::decal::Decals>,
 }
 
 impl Built {
@@ -534,6 +536,30 @@ fn line_of(src: &str, at: u32) -> usize {
     src[..(at as usize).min(src.len())].matches('\n').count() + 1
 }
 
+/// The browser's rows with the decals' among them, each where its statement is (they make
+/// nothing the kernel builds, so they are not among the run's features).
+fn with_decals(mut feats: Vec<FeatRow>, run: &Run, src: &str) -> Vec<FeatRow> {
+    let first = run.feats.len().min(feats.len());
+    for (own, d) in (first..).zip(&run.decals) {
+        let line = line_of(src, d.span.lo);
+        let at = feats[..own].iter().position(|f| f.line > line).unwrap_or(own);
+        let gone = run.body.is_some() && d.faces.is_empty();
+        feats.insert(
+            at,
+            FeatRow {
+                id: d.id.clone(),
+                kind: "decal".into(),
+                line,
+                status: if gone { Status::NotBuilt } else { Status::Ok },
+                dims: vec![],
+                reads: d.reads.clone(),
+                frame: None,
+            },
+        );
+    }
+    feats
+}
+
 /// The run as the panel's rows.
 pub fn rows(run: &Run, src: &str) -> (Vec<FeatRow>, Vec<ParamRow>, Vec<Issue>) {
     let uses = forge_lang::report::uses(run);
@@ -572,6 +598,7 @@ pub fn rows(run: &Run, src: &str) -> (Vec<FeatRow>, Vec<ParamRow>, Vec<Issue>) {
             frame: f.frame,
         })
         .collect();
+    let feats = with_decals(feats, run, src);
     let mut seen = std::collections::HashSet::new();
     let params = run
         .shared
@@ -668,6 +695,22 @@ pub fn rows(run: &Run, src: &str) -> (Vec<FeatRow>, Vec<ParamRow>, Vec<Issue>) {
                     },
                     kind: n.kind().into(),
                     text: n.text(),
+                    line,
+                    col,
+                    fixes: n.fixes.clone(),
+                    feature: Some(n.id.clone()),
+                    asm: None,
+                    stale: false,
+                    detail: None,
+                });
+                continue;
+            }
+            Warning::Decal(n) => {
+                let (line, col, ..) = n.span.lines(src);
+                issues.push(Issue {
+                    severity: Severity::Warning,
+                    kind: n.issue.kind().into(),
+                    text: n.issue.words().into(),
                     line,
                     col,
                     fixes: n.fixes.clone(),
@@ -1221,6 +1264,7 @@ impl Worker {
                 preview: false,
                 checked: checks || !job.2,
                 cutlist: None,
+                decals: None,
                 asm,
                 build_ms,
                 mesh_ms,
@@ -1322,6 +1366,7 @@ impl Worker {
                 preview: true,
                 checked: false,
                 cutlist: None,
+                decals: None,
             };
             if !self.send(Msg::Built(Box::new(shown))) {
                 return false;
@@ -1469,6 +1514,18 @@ impl Worker {
                 preview: false,
                 checked: checks,
                 cutlist: Some(crate::shell::weld_ui::CutList::of(&run.welds)),
+                decals: Some({
+                    let list = crate::decal::of_run(&run.decals);
+                    crate::decal::Decals {
+                        key: if list.is_empty() {
+                            0
+                        } else {
+                            crate::decal::key_of(&list)
+                        },
+                        list,
+                        outs: run.decals.clone(),
+                    }
+                }),
             };
             if !self.send(Msg::Built(Box::new(built))) {
                 return false;
