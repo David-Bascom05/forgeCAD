@@ -172,6 +172,10 @@ impl Config {
 pub struct Stats {
     /// Rebase + validation + durable append of each committed op (the latest `STATS_KEPT`).
     pub commit_ms: Vec<f64>,
+    /// The server's whole share of each committed op, aligned with `commit_ms`: from its frame
+    /// read off the author's socket to its broadcast queued to every other connection (the reader,
+    /// the hub, the actor's commit, the fan-out). Less `commit_ms`, the relay B2's 2 ms bounds.
+    pub relay_ms: Vec<f64>,
     pub refused: usize,
     pub committed: usize,
     /// Build hashes reported, checked against the server's own build, and found different.
@@ -361,6 +365,8 @@ enum Ev {
     Up {
         conn: Conn,
         up: Up,
+        /// When its frame was read off the socket.
+        at: Instant,
     },
     Leave {
         conn: Conn,
@@ -1023,7 +1029,7 @@ fn connection(
         match Up::parse(&m) {
             // (a Resync too: the actor answers at most one per RESYNC_GAP, a later one deferred)
             Ok(up) => {
-                if tx.send(Ev::Up { conn, up }).is_err() {
+                if tx.send(Ev::Up { conn, up, at: now }).is_err() {
                     break;
                 }
             }
@@ -1050,6 +1056,8 @@ enum DocEv {
     Up {
         conn: Conn,
         up: Up,
+        /// When its frame was read off the socket.
+        at: Instant,
     },
     Leave {
         conn: Conn,
@@ -1222,7 +1230,7 @@ fn hub(shared: &Arc<Shared>, rx: Receiver<Ev>, tx: SyncSender<Ev>, stop: &Atomic
                 }
                 conns.insert(conn, (doc, out));
             }
-            Ev::Up { conn, up } => {
+            Ev::Up { conn, up, at } => {
                 if shed.contains(&conn) {
                     continue;
                 }
@@ -1230,11 +1238,11 @@ fn hub(shared: &Arc<Shared>, rx: Receiver<Ev>, tx: SyncSender<Ev>, stop: &Atomic
                     continue;
                 };
                 let sent = if let Some(d) = docs.get(doc) {
-                    d.tx.try_send(DocEv::Up { conn, up }).is_ok()
+                    d.tx.try_send(DocEv::Up { conn, up, at }).is_ok()
                 } else if let Some(c) = closing.get_mut(doc) {
                     // its join waits for the new actor: so does this, in order behind it
                     c.evs.len() < DOC_INBOX && {
-                        c.evs.push(DocEv::Up { conn, up });
+                        c.evs.push(DocEv::Up { conn, up, at });
                         true
                     }
                 } else {
@@ -1617,8 +1625,10 @@ impl Actor {
                 self.resyncs.remove(&conn);
                 self.room.leave(conn);
             }
-            DocEv::Up { conn, up: Up::Resync } if !self.resync_now(conn) => {}
-            DocEv::Up { conn, up } => {
+            DocEv::Up {
+                conn, up: Up::Resync, ..
+            } if !self.resync_now(conn) => {}
+            DocEv::Up { conn, up, at } => {
                 #[cfg(feature = "test-hooks")]
                 if let Up::Op {
                     op: forge_sync::Edit::One(Op::SetProperty { key, .. }),
@@ -1663,8 +1673,19 @@ impl Actor {
                         s.commit_ms.push(ms);
                     }
                     s.compactions = s.compactions.max(compactions);
+                    drop(s);
+                    self.send(out);
+                    if !refused {
+                        let ms = at.elapsed().as_secs_f64() * 1e3;
+                        let mut s = self.s.stats();
+                        if s.relay_ms.len() >= STATS_KEPT {
+                            s.relay_ms.remove(0);
+                        }
+                        s.relay_ms.push(ms);
+                    }
+                } else {
+                    self.send(out);
                 }
-                self.send(out);
                 for a in actions {
                     self.action(a);
                 }
@@ -1911,7 +1932,11 @@ impl Actor {
             .map(|(k, _)| *k)
             .collect();
         for conn in due {
-            self.event(DocEv::Up { conn, up: Up::Resync });
+            self.event(DocEv::Up {
+                conn,
+                up: Up::Resync,
+                at: Instant::now(),
+            });
         }
         // a hash-check build past its budget: abandoned, its reports dropped
         if let Some((seq, t, _)) = &self.building

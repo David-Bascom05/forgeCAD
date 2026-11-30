@@ -57,8 +57,14 @@ env:
   CARGO_INCREMENTAL: 0
   FORGECAD_CACHE: "off"
 
+# The full tier (docs: research/ci/tiers.md): on a pull request this runs only for a merge train
+# (claude/repo-review-mbdrlj-merge-*), which tests the exact tree that lands; on main, merge groups,
+# schedules and manual runs it runs as before. A single PR gets the smoke tier (train-gates' guards,
+# hidden, clippy and native on what the diff reaches; clippy.yml; the data guards) and its full run in
+# its train.
 jobs:
   plan:
+    if: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-') }}
     runs-on: ubuntu-latest
     outputs:
       native: ${{ steps.p.outputs.native }}
@@ -104,6 +110,7 @@ jobs:
                   f.write(f"{k}={v}\n")
 
   native:
+    if: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-') }}
     needs: plan
     strategy:
       fail-fast: false
@@ -146,6 +153,7 @@ jobs:
           retention-days: 7
 
   wasm-build:
+    if: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-') }}
     needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -173,7 +181,7 @@ jobs:
 
   wasm-node:
     needs: [plan, wasm-build]
-    if: ${{ needs.plan.outputs.check == 'true' }}
+    if: ${{ (github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-')) && (needs.plan.outputs.check == 'true') }}
     strategy:
       fail-fast: false
       matrix:
@@ -205,7 +213,7 @@ jobs:
 
   wasm-browser:
     needs: [plan, wasm-build]
-    if: ${{ needs.plan.outputs.check == 'true' }}
+    if: ${{ (github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-')) && (needs.plan.outputs.check == 'true') }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.browsers) }}
@@ -244,7 +252,7 @@ jobs:
   # a plain pass/fail check: every expected platform present, every line equal to the reference
   compare:
     needs: [plan, native, wasm-node, wasm-browser]
-    if: ${{ !cancelled() && needs.plan.outputs.check == 'true' }}
+    if: ${{ (github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-')) && (!cancelled() && needs.plan.outputs.check == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

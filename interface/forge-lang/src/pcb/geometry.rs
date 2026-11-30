@@ -96,7 +96,7 @@ pub fn contains_copper(outline: &[Point], segment: Segment, diameter: i64) -> bo
 }
 
 /// Positive artwork, shared by manufacturing, electrical contact and rule checks.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Shape {
     Stroke { axis: Segment, width: i64 },
     Region(Vec<Point>),
@@ -120,6 +120,14 @@ impl Shape {
     }
     /// touch includes equality for connectivity, while a fabrication minimum permits equality.
     pub(super) fn near(&self, b: &Self, gap: i64, touch: bool) -> bool {
+        // boxes (doubled, each grown by its width) more than twice the gap apart: the copper is
+        // more than the gap apart, near or touching by no test below
+        if gap >= 0 {
+            let ([a0, a1], [b0, b1]) = (self.bounds2(), b.bounds2());
+            if (0..2).any(|k| b0[k] - a1[k] > 2 * gap || a0[k] - b1[k] > 2 * gap) {
+                return false;
+            }
+        }
         match (self, b) {
             (Self::Stroke { axis: a, width: wa }, Self::Stroke { axis: b, width: wb }) => {
                 segment_gap(*a, *b, wa + wb + 2 * gap, touch)
