@@ -729,3 +729,52 @@ fn a_hub_panic_exits_70() {
     assert_eq!(code, Some(70));
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// The M5 review's M2: a message the server will not read (over UP_MAX) is answered
+/// `Closing { retry: false }`, never a bare close, which a client took for a passing fault and
+/// answered by sending the same message again on every reconnect; a group past MAX_GROUP is
+/// refused by its id (the client drops it and says why). Nothing of either is committed.
+#[test]
+fn an_unreadable_message_says_stop_and_commits_nothing() {
+    let root = project("unreadable");
+    let (addr, h) = serve_with(&root, |_| {});
+    let (mut r, mut w, seq) = joined(&addr, ADA, "c1");
+    let huge = Up::Op {
+        base: seq,
+        id: 1,
+        op: forge_sync::Edit::Batch(
+            (0..3)
+                .map(|k| Op::AddFeature {
+                    before: None,
+                    text: format!("shared big{k} = 1 # {}", "x".repeat(200 << 10)),
+                })
+                .collect(),
+        ),
+    };
+    assert!(huge.text().len() > forge_server::UP_MAX);
+    // (the server answers on the frame's header and stops reading: the rest may not be taken)
+    let _ = w.send(&huge.text());
+    match next(&mut r) {
+        Down::Closing { text, retry: false } => assert!(text.contains("bad message"), "{text}"),
+        d => panic!("{d:?}"),
+    }
+    let (mut r, mut w, seq) = joined(&addr, ADA, "c2");
+    let many = Up::Op {
+        base: seq,
+        id: 1,
+        op: forge_sync::Edit::Batch((0..300).map(|k| set_w(41.0 + k as f64)).collect()),
+    };
+    assert!(many.text().len() < forge_server::UP_MAX);
+    w.send(&many.text()).unwrap();
+    match next(&mut r) {
+        Down::Refused {
+            id: 1,
+            refusal: forge_sync::Refusal::Invalid { why },
+        } => assert!(why.contains("holds at most 256"), "{why}"),
+        d => panic!("{d:?}"),
+    }
+    let (_r, _w, now) = joined(&addr, BO, "c3");
+    assert_eq!(now, seq, "nothing committed");
+    h.stop();
+    let _ = std::fs::remove_dir_all(&root);
+}

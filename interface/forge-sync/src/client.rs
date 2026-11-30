@@ -73,8 +73,9 @@ pub struct Client {
     recent: Vec<Entry>,
     view: String,
     next_id: u64,
-    /// Own committed ops with an inverse, newest last: (seq, inverse).
-    undo: Vec<(u64, Edit)>,
+    /// Own committed ops, newest last: (seq, inverse). One with no inverse (None) is a barrier:
+    /// undo stops there and says so, never reaching past it to an older edit (DESIGN.md §4.2).
+    undo: Vec<(u64, Option<Edit>)>,
     /// The inverse in flight. Its Ack consumes the undo entry; a refusal keeps it.
     pending_undo: Option<u64>,
     /// Messages for the server, in order; the host drains and sends them.
@@ -153,18 +154,23 @@ impl Client {
         let mut c = Client::new(doc, id, token);
         if let Some(Json::Arr(ops)) = j.get("ops") {
             for o in ops {
-                match Up::parse(o.str()?) {
-                    Ok(Up::Op { base, id, op }) if id < next => c.pending.push(Pending { base, id, op }),
-                    _ => return None,
+                // one entry that cannot be read or sent (a kept file from an older build, a
+                // group past the caps) is dropped alone: the others are the user's edits too
+                // (the M5 review's M2)
+                match o.str().map(Up::parse) {
+                    Some(Ok(Up::Op { base, id, op })) if id < next && crate::check_edit(&op).is_ok() => {
+                        c.pending.push(Pending { base, id, op })
+                    }
+                    _ => eprintln!("forge-sync: {doc}: a kept edit that cannot be sent, dropped"),
                 }
             }
         }
-        c.pending_undo = j.get("pending_undo").and_then(Json::num).map(|n| n as u64);
-        if c.pending_undo
-            .is_some_and(|id| !c.pending.iter().any(|p| p.id == id))
-        {
-            return None;
-        }
+        // (an undo whose op was dropped is no longer in flight)
+        c.pending_undo = j
+            .get("pending_undo")
+            .and_then(Json::num)
+            .map(|n| n as u64)
+            .filter(|id| c.pending.iter().any(|p| p.id == *id));
         c.next_id = next.max(1);
         Some(c)
     }
@@ -217,11 +223,20 @@ impl Client {
 
     /// The user's op, already applied and checked by the host on `text()` (the host's edit
     /// path: `apply_checked` succeeded and gave `after`). Queued and sent; returns its id.
+    /// An edit outside the protocol's caps ([`crate::check_edit`]) is not queued (the host
+    /// checks it first and says why; this is the last line, so nothing unsendable is kept).
     pub fn local(&mut self, op: impl Into<Edit>, after: String) -> Result<u64, forge_lang::error::Error> {
         if self.missing_pending_history() {
             return Err(forge_lang::error::Error::StaleEdit);
         }
         let op = op.into();
+        if crate::check_edit(&op).is_err() {
+            debug_assert!(
+                false,
+                "the host sends only edits inside the caps (forge_sync::check_edit)"
+            );
+            return Err(forge_lang::error::Error::StaleEdit);
+        }
         let id = self.next_id;
         self.next_id += 1;
         self.send_op(self.seq, id, &op);
@@ -255,6 +270,13 @@ impl Client {
         self.local(op, after)
     }
 
+    /// A group (apply-all) applied and checked on `text()` as one edit, then
+    /// [`local`](Self::local): one op id, committed whole or refused whole.
+    pub fn edit_group(&mut self, ops: Vec<Op>) -> Result<u64, forge_lang::error::Error> {
+        let after = forge_lang::edit::apply_all_checked(&self.view, &ops)?;
+        self.local(Edit::Batch(ops), after)
+    }
+
     /// Undo this client's last committed op that has an inverse: the inverse, made on the text
     /// at that op's seq, rebased by the server like any op (so collaborators' later edits stay).
     /// None: nothing to undo. The inverse is applied locally at once (Err if it no longer applies
@@ -268,6 +290,13 @@ impl Client {
             }));
         }
         let (seq, inv) = self.undo.last()?.clone();
+        let Some(inv) = inv else {
+            return Some(Err(Refusal::Invalid {
+                why: "Can't undo your last edit: in a shared project it has no exact inverse, so \
+                      undo stops here."
+                    .into(),
+            }));
+        };
         // the inverse as it reads now: through others' renames since that seq
         let op = match rebase(&inv, &self.id, self.recent.iter().filter(|e| e.seq > seq)) {
             Ok(op) => op,
@@ -278,7 +307,10 @@ impl Client {
             text: e.text(),
         });
         Some(checked.and_then(|after| {
-            let id = self.local(op, after).map_err(|e| Refusal::Lang { kind: e.kind().into(), text: e.text() })?;
+            let id = self.local(op, after).map_err(|e| Refusal::Lang {
+                kind: e.kind().into(),
+                text: e.text(),
+            })?;
             self.pending_undo = Some(id);
             Ok(id)
         }))
@@ -366,7 +398,9 @@ impl Client {
                 if !self.commit(e) {
                     return self.diverged(seq);
                 }
-                if let Some(inv) = inv.filter(|_| !was_undo) {
+                // every own edit is a step (one with no inverse a barrier); an undo's own inverse
+                // is not (it would make the next Undo redo, not go one step further back)
+                if !was_undo {
                     self.undo.push((seq, inv));
                 }
                 // only the client's own op landed: the view is unchanged unless the server's

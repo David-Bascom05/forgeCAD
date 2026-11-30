@@ -55,7 +55,7 @@ pub const HANDSHAKE: Duration = Duration::from_secs(5);
 /// The most a message may hold before the Hello is accepted, and after (an op's texts are at
 /// most forge-sync's `MAX_OP_TEXT`).
 pub const PRE_HELLO_MAX: usize = 4 << 10;
-pub const UP_MAX: usize = 512 << 10;
+pub const UP_MAX: usize = forge_sync::MAX_UP;
 /// Connections that have not finished their Hello, in all.
 pub const PRE_AUTH: usize = 64;
 /// A connection with nothing read for this long is closed (clients ping every 20 s).
@@ -468,7 +468,7 @@ impl Check for Timed {
         op: &forge_sync::Edit,
         dir: Option<PathBuf>,
         root: Option<PathBuf>,
-    ) -> Result<(String, Counts), Refusal> {
+    ) -> Result<forge_sync::Checked, Refusal> {
         if self.abandoned.load(Ordering::SeqCst) >= MAX_ABANDONED {
             return Err(Refusal::Invalid {
                 why: "edits to this document took too long to check: try again later".into(),
@@ -919,6 +919,12 @@ fn connection(
             Ok(forge_ws::Msg::Ping(p)) => {
                 let _ = out.send(Out::Pong(p));
                 continue;
+            }
+            // a frame that breaks the protocol (over UP_MAX, fragmented past the cap, not UTF-8):
+            // said, and not to be retried, or the client would send it again on every reconnect
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                out.stop(&format!("a bad message: {e}"));
+                break;
             }
             Ok(forge_ws::Msg::Close) | Err(_) => break,
         };
@@ -1374,9 +1380,14 @@ fn open_doc(shared: &Shared, doc: &str) -> Result<Room, NotOpened> {
     // a file changed outside the server since it last wrote it: never overwritten silently
     let marked = shared.marks.matches(doc, &text).map_err(io)?;
     let mut store = shared.store().map_err(|e| (e, true))?;
-    let changed = || (format!(
-        "{doc} changed on disk outside the server (an editor, a git pull): bringing such a change in is not in phase 1 (DESIGN.md §15.4)"
-    ), false);
+    let changed = || {
+        (
+            format!(
+                "{doc} changed on disk outside the server (an editor, a git pull): bringing such a change in is not in phase 1 (DESIGN.md §15.4)"
+            ),
+            false,
+        )
+    };
     // An older writer could crash between the rename and updating its single hash.
     // Only existing durable history may establish that this exact text belongs to us.
     if marked == Some(false) && store.latest_snapshot(doc).map_err(io)?.is_none() {
@@ -1743,7 +1754,10 @@ impl Actor {
         }
         let head = self.room.seq.head().to_string();
         if head != now {
-            self.s.marks.begin(&self.doc, &now, &head).map_err(|e| e.to_string())?;
+            self.s
+                .marks
+                .begin(&self.doc, &now, &head)
+                .map_err(|e| e.to_string())?;
             fsx::put(&path, head.as_bytes()).map_err(|e| e.to_string())?;
         }
         self.s.marks.set(&self.doc, &head).map_err(|e| e.to_string())?;

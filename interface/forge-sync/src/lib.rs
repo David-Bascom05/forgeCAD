@@ -307,6 +307,36 @@ pub fn hash_body(b: &forge_topo::Body) -> u64 {
 /// The protocol's limits on one op (checked before anything else, on the server).
 pub const MAX_OP_TEXT: usize = 256 << 10;
 pub const MAX_NAME: usize = 256;
+/// The most ops one edit (an apply-all group, DESIGN.md §4.2) may carry.
+pub const MAX_GROUP: usize = 256;
+/// The largest message a client may send, in bytes (a server reads no larger frame).
+pub const MAX_UP: usize = 512 << 10;
+
+/// Refuses an edit the server would refuse for its shape alone, before it is sent: no ops, more
+/// than [`MAX_GROUP`], an op outside [`check_limits`], or a message over [`MAX_UP`]. A client
+/// checks this before it applies an edit locally (an edit it sent and the server could not read
+/// would stop the connection, and be resent on every reconnect).
+pub fn check_edit(edit: &Edit) -> Result<(), Refusal> {
+    edit.check_limits()?;
+    let bytes = wire::Up::Op {
+        base: u64::MAX,
+        id: u64::MAX,
+        op: edit.clone(),
+    }
+    .text()
+    .len();
+    if bytes > MAX_UP {
+        return Err(Refusal::Invalid {
+            why: format!(
+                "this edit is {} KiB, and one shared edit holds at most {} KiB. Make it in \
+                 smaller steps.",
+                bytes >> 10,
+                MAX_UP >> 10
+            ),
+        });
+    }
+    Ok(())
+}
 
 /// Refuses an op outside the protocol's limits: a text over [`MAX_OP_TEXT`], a name over
 /// [`MAX_NAME`] or with characters a name cannot have, a non-finite value.
@@ -389,22 +419,28 @@ pub fn validate(
     dir: Option<std::path::PathBuf>,
     root: Option<std::path::PathBuf>,
 ) -> Result<(String, Counts), Refusal> {
-    validate_edit(head, head_counts, &Edit::One(op.clone()), dir, root)
+    validate_edit(head, head_counts, &Edit::One(op.clone()), dir, root).map(|(t, c, _)| (t, c))
 }
 
+/// An edit's check on the head: its text, the text's error counts, and its exact inverse (undo),
+/// computed here so that a server counts the inverse's cost against the same validation budget
+/// as the check itself (the M5 review's M1: a group's inverse is a parse per op).
+pub type Checked = (String, Counts, Option<Edit>);
+
+/// [`validate`] for an edit (one op or a group): the group is checked once, on its result.
 pub fn validate_edit(
     head: &str,
     head_counts: Option<&Counts>,
     op: &Edit,
     dir: Option<std::path::PathBuf>,
     root: Option<std::path::PathBuf>,
-) -> Result<(String, Counts), Refusal> {
+) -> Result<Checked, Refusal> {
     let lang = |e: forge_lang::error::Error| Refusal::Lang {
         kind: e.kind().into(),
         text: e.text(),
     };
-    let text = op
-        .apply(
+    let (text, inv) = op
+        .apply_inverse(
             head,
             &forge_lang::edit::At {
                 dir: dir.clone(),
@@ -431,11 +467,13 @@ pub fn validate_edit(
     {
         return Err(lang(e.clone()));
     }
-    Ok((text, now))
+    Ok((text, now, inv))
 }
 
-/// The wire protocol's version: a client of another version is refused at Hello.
-pub const PROTOCOL: u32 = 3;
+/// The wire protocol's version: a client of another version is refused at Hello. 4: a group is
+/// rebased op by op (was: refused once another author had edited), so a client's optimistic view
+/// of it is the server's only between builds of the same version.
+pub const PROTOCOL: u32 = 4;
 
 /// This build's kernel: the pinned toolchain and the hash of the kernel's and the language's
 /// sources (build.rs). Geometry is bit-identical only between equal kernels, so a room holds one.

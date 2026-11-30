@@ -49,6 +49,38 @@ impl Edit {
         }
     }
 
+    /// [`apply`](Self::apply), and the exact inverse of what it did (None if any op has none):
+    /// one pass over the group's intermediate texts, so the inverse costs a parse per op more
+    /// than the apply, not three.
+    pub fn apply_inverse(&self, src: &str, at: &At) -> Result<(String, Option<Self>), Error> {
+        match self {
+            Self::One(op) => {
+                let text = apply_at(src, op, at)?;
+                let inv = inverse(src, op, &text).map(Self::One);
+                Ok((text, inv))
+            }
+            Self::Batch(ops) => {
+                let mut text = src.to_owned();
+                let mut undo = Some(Vec::with_capacity(ops.len()));
+                for op in ops {
+                    let next = apply_at(&text, op, at)?;
+                    // each step's inverse is exact on its own texts, so the reversed list is
+                    // exact on the group's
+                    undo = undo.and_then(|mut u| {
+                        u.push(inverse(&text, op, &next)?);
+                        Some(u)
+                    });
+                    text = next;
+                }
+                let inv = undo.map(|mut u| {
+                    u.reverse();
+                    Self::Batch(u)
+                });
+                Ok((text, inv))
+            }
+        }
+    }
+
     pub(crate) fn checked(&self, src: &str) -> Result<String, Error> {
         match self {
             Self::One(op) => forge_lang::edit::apply_checked(src, op).map(|(text, _)| text),
@@ -62,23 +94,16 @@ impl Edit {
                 why: "an edit must contain an operation".into(),
             });
         }
-        self.ops().iter().try_for_each(crate::check_limits)
-    }
-
-    pub(crate) fn inverse(&self, before: &str, after: &str) -> Option<Self> {
-        match self {
-            Self::One(op) => inverse(before, op, after).map(Self::One),
-            Self::Batch(ops) => {
-                let mut text = before.to_owned();
-                let mut undo = Vec::with_capacity(ops.len());
-                for op in ops {
-                    let next = forge_lang::edit::apply(&text, op).ok()?;
-                    undo.push(inverse(&text, op, &next)?);
-                    text = next;
-                }
-                undo.reverse();
-                (text == after).then_some(Self::Batch(undo))
-            }
+        if self.ops().len() > crate::MAX_GROUP {
+            return Err(Refusal::Invalid {
+                why: format!(
+                    "this edit has {} operations, and one shared edit holds at most {}. Make it in \
+                     smaller steps.",
+                    self.ops().len(),
+                    crate::MAX_GROUP
+                ),
+            });
         }
+        self.ops().iter().try_for_each(crate::check_limits)
     }
 }

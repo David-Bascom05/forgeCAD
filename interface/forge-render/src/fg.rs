@@ -2492,27 +2492,48 @@ impl Session {
             .and_then(|f| forge_dirs::fs::canonicalize(f).ok())
             .and_then(|f| f.parent().map(|d| d.to_path_buf()));
         let (text, reach) = edit::apply_checked_in(&self.src, &op, dir)?;
-        if let Some(l) = &self.sync {
-            l.local_on(self.sync_base, &self.src, op.clone().into(), text.clone())?;
+        if self.sync.is_some() {
+            let shared: forge_sync::Edit = op.clone().into();
+            if self.unshareable(&shared) {
+                return Ok(None);
+            }
+            if let Some(l) = &self.sync {
+                l.local_on(self.sync_base, &self.src, shared, text.clone())?;
+            }
         }
         self.take_text(text);
         self.ops.push(op);
         Ok(reach)
     }
 
+    /// A SERVED part shares an edit whole or not at all, and the server reads none past the
+    /// protocol's caps (256 ops, 512 KiB: `forge_sync::check_edit`). Such an edit is not made,
+    /// and said (sent, it would stop syncing, and be sent again on every reconnect).
+    fn unshareable(&mut self, edit: &forge_sync::Edit) -> bool {
+        match forge_sync::check_edit(edit) {
+            Ok(()) => false,
+            Err(r) => {
+                self.sync_note = Some(format!("Not made: {}", r.text()));
+                true
+            }
+        }
+    }
+
     /// Several ops as one edit, one undo step: refused whole if the result wouldn't check.
     pub fn apply_all(&mut self, ops: Vec<Op>) -> Result<(), Error> {
         let text = edit::apply_all_checked(&self.src, &ops)?;
-        if let Some(l) = &self.sync {
-            match ops.as_slice() {
+        if self.sync.is_some() {
+            // one edit: one op id, one log record, committed whole or refused whole (M5)
+            let shared = match ops.as_slice() {
                 [] => return Ok(()),
-                [op] => l.local_on(self.sync_base, &self.src, op.clone().into(), text.clone())?,
-                _ => l.local_on(
-                    self.sync_base,
-                    &self.src,
-                    forge_sync::Edit::Batch(ops.clone()),
-                    text.clone(),
-                )?,
+                [op] => forge_sync::Edit::One(op.clone()),
+                _ => forge_sync::Edit::Batch(ops.clone()),
+            };
+            if self.unshareable(&shared) {
+                return Ok(());
+            }
+            if let Some(l) = &self.sync {
+                l.local_on(self.sync_base, &self.src, shared, text.clone())?;
             }
         }
         self.take_text(text);
@@ -2598,7 +2619,12 @@ impl Session {
                     true
                 }
                 Some(Err(why)) => {
-                    self.sync_note = Some(format!("Undo: {why}"));
+                    // (a barrier's reason says "Can't undo" itself)
+                    self.sync_note = Some(if why.starts_with("Can't undo") {
+                        why
+                    } else {
+                        format!("Undo: {why}")
+                    });
                     false
                 }
             };
