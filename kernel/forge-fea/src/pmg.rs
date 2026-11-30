@@ -22,7 +22,23 @@ pub struct Stats {
     pub iterations: usize,
     pub relative_residual: f64,
     pub coarse_nodes: usize,
+    /// Levels of the algebraic multigrid on the linear level; zero when it was factored.
+    pub amg_levels: usize,
 }
+
+/// How the linear level is solved: exactly by a sparse factor, or past [`AMG_ABOVE`] corner
+/// nodes by one smoothed-aggregation V-cycle ([`crate::amg`]), whose memory grows with the
+/// problem rather than with a factor's fill.
+enum Coarse {
+    Exact(FixedFactor),
+    Amg {
+        amg: crate::amg::Amg,
+        free: Vec<[bool; 3]>,
+    },
+}
+
+/// Past this many corner nodes the linear level is solved by algebraic multigrid.
+pub const AMG_ABOVE: usize = 12_000;
 
 pub(crate) struct Pmg {
     free: Vec<[bool; 3]>,
@@ -31,7 +47,7 @@ pub(crate) struct Pmg {
     /// For each fine node: one or two coarse parents and their weights.
     parents: Vec<[(u32, f64); 2]>,
     coarse_nodes: usize,
-    factor: FixedFactor,
+    coarse: Coarse,
 }
 
 fn masked(b: &[f64; 9], fi: [bool; 3], fj: [bool; 3]) -> [f64; 9] {
@@ -161,7 +177,16 @@ impl Pmg {
             .map(|&a| (0..3).filter(|&c| free[a][c]).map(|c| 1 << c).sum())
             .collect();
         let xyz: Vec<[f64; 3]> = corners.iter().map(|&a| points[a]).collect();
-        let factor = FixedPlan::spatial(&kc, &xyz, &coarse_free)?.factor(&kc)?;
+        let coarse = if corners.len() > AMG_ABOVE {
+            let cfree: Vec<[bool; 3]> = coarse_free
+                .iter()
+                .map(|&m| std::array::from_fn(|c| m & (1 << c) != 0))
+                .collect();
+            let amg = crate::amg::Amg::new(crate::amg::from_blocks(&kc, &cfree), &xyz, &cfree)?;
+            Coarse::Amg { amg, free: cfree }
+        } else {
+            Coarse::Exact(FixedPlan::spatial(&kc, &xyz, &coarse_free)?.factor(&kc)?)
+        };
         // block Jacobi: the inverse of each node's masked 3×3 diagonal (identity where fixed)
         let mut dinv = Vec::with_capacity(n);
         for (i, f) in free.iter().enumerate() {
@@ -185,7 +210,7 @@ impl Pmg {
             band: (0., 0.),
             parents,
             coarse_nodes: corners.len(),
-            factor,
+            coarse,
         };
         let lmax = pmg.largest_eigenvalue(k);
         pmg.band = (BAND.0 * lmax, BAND.1 * lmax);
@@ -315,7 +340,21 @@ impl Pmg {
                 }
             }
         }
-        let ec = self.factor.solve(&rc).expect("coarse solve has the coarse size");
+        let ec = match &self.coarse {
+            Coarse::Exact(factor) => factor.solve(&rc).expect("coarse solve has the coarse size"),
+            Coarse::Amg { amg, free } => {
+                // the exact factor never sees fixed dofs: neither does the cycle
+                let flat: Vec<f64> = rc
+                    .iter()
+                    .zip(free)
+                    .flat_map(|(v, f)| (0..3).map(move |c| if f[c] { v[c] } else { 0. }))
+                    .collect();
+                let x = amg.cycle(&flat);
+                (0..rc.len())
+                    .map(|i| std::array::from_fn(|c| if free[i][c] { x[3 * i + c] } else { 0. }))
+                    .collect()
+            }
+        };
         for ((p, zi), f) in self.parents.iter().zip(z.iter_mut()).zip(&self.free) {
             for &(c, w) in p {
                 if c != u32::MAX {
@@ -344,6 +383,10 @@ impl Pmg {
             iterations,
             relative_residual,
             coarse_nodes: self.coarse_nodes,
+            amg_levels: match &self.coarse {
+                Coarse::Exact(_) => 0,
+                Coarse::Amg { amg, .. } => amg.levels(),
+            },
         };
         if norm_b == 0. {
             return Ok((x, stats(0, 0.)));

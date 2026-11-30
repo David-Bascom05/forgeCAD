@@ -1,4 +1,5 @@
 //! Small-strain, isotropic Tet10 elasticity. Lengths in mm, forces in N, stresses in MPa.
+mod amg;
 mod bond;
 pub mod general;
 pub mod pmg;
