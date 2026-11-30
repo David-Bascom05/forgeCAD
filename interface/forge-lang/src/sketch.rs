@@ -186,11 +186,20 @@ impl Sk {
         span: Span,
     ) -> R<EntityId> {
         let l = self.s.add_line(a, b).map_err(self.kerr(span))?;
-        if cons {
-            self.s.set_construction(l, true).map_err(self.kerr(span))?;
-        }
+        self.construct(&[l], cons, span)?;
         self.named(l, name, span);
         Ok(l)
+    }
+
+    /// Marks curves construction (`construction: true`): solved with the rest, but no side of any
+    /// region. A shape (rect, slot, poly, hull) passes every segment it made. Off, nothing changes.
+    pub fn construct(&mut self, ids: &[EntityId], on: bool, span: Span) -> R<()> {
+        if on {
+            for &id in ids {
+                self.s.set_construction(id, true).map_err(self.kerr(span))?;
+            }
+        }
+        Ok(())
     }
 
     pub fn circle(&mut self, c: EntityId, r: f64, name: Option<&str>, span: Span) -> R<EntityId> {

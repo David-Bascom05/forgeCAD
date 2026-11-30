@@ -1777,8 +1777,13 @@ impl Shell {
                 m.restart();
             }
         } else if let Some(m) = &mut self.sketch {
-            if m.has_tool() {
+            if m.drag.is_some() {
+                // a drag under way lets go, nothing kept
+                m.drag_cancel();
+            } else if m.has_tool() {
                 m.escape();
+            } else if !m.more.sel.is_empty() {
+                m.more.sel.clear();
             } else if m.has_changes() {
                 self.out.push(Action::FinishSketch);
             } else {

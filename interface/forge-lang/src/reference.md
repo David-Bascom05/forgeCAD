@@ -162,6 +162,11 @@ path o(start: P) {                  a chain: line(to: P, tangent: false), tarc(t
 }
 ```
 
+Every curve and shape takes `construction: true` (line, arc, circle, ellipse, earc, rect,
+slot, hull, poly, spline, and a `path` block's header: `path o(start: P, construction: true)`):
+it is solved with the rest, so constraints hold it and other geometry can lean on it, but it is
+no side of any region. A shape marks every segment it makes. Off by default.
+
 A sketch's regions are its loops, each hole inside its outline. Loops may touch, tangent or at a
 corner: what cannot exist is the solid, not the sketch, so the result decides (an extrude whose
 hole touches its outline is the kernel's `ZeroThickness`, saying where; a cut whose touch lies

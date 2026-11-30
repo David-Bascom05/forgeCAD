@@ -1020,21 +1020,30 @@ pub fn call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
         "line" => line(ev, args, span),
         "arc" => {
             let sk = in_sketch(ev, name, span)?;
-            let a = Args::bind(ev, name, &["center", "from", "to", "cw"], args, span)?;
+            let a = Args::bind(
+                ev,
+                name,
+                &["center", "from", "to", "cw", "construction"],
+                args,
+                span,
+            )?;
             let c = p2_of(ev, a.req("center")?, a.span("center"))?;
             let f = p2_of(ev, a.req("from")?, a.span("from"))?;
             let t = p2_of(ev, a.req("to")?, a.span("to"))?;
             let cw = a.flag("cw")?;
+            let cons = a.flag("construction")?;
             let mut s = sk.borrow_mut();
             let (c, f, t) = (s.p2(c, span)?, s.p2(f, span)?, s.p2(t, span)?);
             let nm = pending_name(ev, span);
             let id = s.arc(c, f, t, !cw, nm.as_deref(), span)?;
+            s.construct(&[id], cons, span)?;
             drop(s);
             Ok(mk_ent(&sk, id))
         }
         "circle" => {
             let sk = in_sketch(ev, name, span)?;
-            let a = Args::bind(ev, name, &["center", "r"], args, span)?;
+            let a = Args::bind(ev, name, &["center", "r", "construction"], args, span)?;
+            let cons = a.flag("construction")?;
             let cv = a.req("center")?;
             let c = p2_of(ev, cv.clone(), a.span("center"))?;
             let r = a.req_num("r", LEN)?;
@@ -1043,6 +1052,7 @@ pub fn call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
             let c = s.p2(c, span)?;
             let nm = pending_name(ev, span);
             let id = s.circle(c, r.v, nm.as_deref(), span)?;
+            s.construct(&[id], cons, span)?;
             s.nums.push((id, "r", r.clone()));
             if let Value::Tuple(xy) = &cv
                 && let [Value::Num(x), Value::Num(y)] = &xy[..]
@@ -1054,7 +1064,8 @@ pub fn call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
         }
         "ellipse" => {
             let sk = in_sketch(ev, name, span)?;
-            let a = Args::bind(ev, name, &["center", "major", "b"], args, span)?;
+            let a = Args::bind(ev, name, &["center", "major", "b", "construction"], args, span)?;
+            let cons = a.flag("construction")?;
             let c = p2_of(ev, a.req("center")?, a.span("center"))?;
             let m = p2_of(ev, a.req("major")?, a.span("major"))?;
             let b = a.req_num("b", LEN)?;
@@ -1063,6 +1074,7 @@ pub fn call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
             let (c, m) = (s.p2(c, span)?, s.p2(m, span)?);
             let nm = pending_name(ev, span);
             let id = s.ellipse(c, m, b.v, nm.as_deref(), span)?;
+            s.construct(&[id], cons, span)?;
             s.nums.push((id, "b", b.clone()));
             drop(s);
             Ok(mk_ent(&sk, id))
@@ -1072,7 +1084,7 @@ pub fn call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
             let a = Args::bind(
                 ev,
                 name,
-                &["center", "major", "b", "from", "to", "cw"],
+                &["center", "major", "b", "from", "to", "cw", "construction"],
                 args,
                 span,
             )?;
@@ -1083,10 +1095,12 @@ pub fn call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
             let f = p2_of(ev, a.req("from")?, a.span("from"))?;
             let t = p2_of(ev, a.req("to")?, a.span("to"))?;
             let cw = a.flag("cw")?;
+            let cons = a.flag("construction")?;
             let mut s = sk.borrow_mut();
             let (c, m, f, t) = (s.p2(c, span)?, s.p2(m, span)?, s.p2(f, span)?, s.p2(t, span)?);
             let nm = pending_name(ev, span);
             let id = s.ellipse_arc(c, m, b.v, f, t, !cw, nm.as_deref(), span)?;
+            s.construct(&[id], cons, span)?;
             s.nums.push((id, "b", b.clone()));
             drop(s);
             Ok(mk_ent(&sk, id))
@@ -1095,7 +1109,14 @@ pub fn call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
         "rect" if ev.sketch_ref().is_none() => crate::sheet::call(ev, name, args, span),
         "rect" => {
             let sk = in_sketch(ev, name, span)?;
-            let a = Args::bind(ev, name, &["center", "size", "corner"], args, span)?;
+            let a = Args::bind(
+                ev,
+                name,
+                &["center", "size", "corner", "construction"],
+                args,
+                span,
+            )?;
+            let cons = a.flag("construction")?;
             let size = a.req("size")?;
             let (w, h) = match &size {
                 Value::Tuple(t) if t.len() == 2 => (
@@ -1129,25 +1150,43 @@ pub fn call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
             };
             let nm = pending_name(ev, span);
             let segs = sk.borrow_mut().rect(corner, w.v, h.v, nm.as_deref(), span)?;
+            sk.borrow_mut().construct(&segs, cons, span)?;
             Ok(mk_loop(&sk, segs))
         }
         "slot" | "hull" => {
             let sk = in_sketch(ev, name, span)?;
-            let items: Vec<(Value, Span, Option<Num>)> = if name == "slot" {
-                let a = Args::bind(ev, name, &["a", "b", "r"], args, span)?;
+            // `construction:` is the one named argument a hull takes
+            let is_cons = |x: &&Arg| x.name.as_ref().is_some_and(|(n, _)| n == "construction");
+            let (items, cons): (Vec<(Value, Span, Option<Num>)>, bool) = if name == "slot" {
+                let a = Args::bind(ev, name, &["a", "b", "r", "construction"], args, span)?;
                 let r = a.req_num("r", LEN)?;
                 positive(&r, a.span("r"), "a slot's radius")?;
-                vec![
+                let items = vec![
                     (a.req("a")?, a.span("a"), Some(r.clone())),
                     (a.req("b")?, a.span("b"), Some(r)),
-                ]
+                ];
+                (items, a.flag("construction")?)
             } else {
-                let mut v = vec![];
+                let (mut v, mut cons) = (vec![], false);
                 for x in args {
                     let val = ev.expr(&x.value)?;
-                    v.push((val, x.value.span, None));
+                    if is_cons(&x) {
+                        cons = match val {
+                            Value::Bool(b) => b,
+                            o => {
+                                return Err(Error::WrongType {
+                                    span: x.value.span,
+                                    what: "construction",
+                                    want: Ty::Bool,
+                                    found: o.ty(),
+                                });
+                            }
+                        };
+                    } else {
+                        v.push((val, x.value.span, None));
+                    }
                 }
-                v
+                (v, cons)
             };
             let mut hull = vec![];
             for (v, sp, r) in items {
@@ -1165,6 +1204,7 @@ pub fn call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
             }
             let nm = pending_name(ev, span);
             let segs = sk.borrow_mut().hull(&hull, nm.as_deref(), span)?;
+            sk.borrow_mut().construct(&segs, cons, span)?;
             Ok(mk_loop(&sk, segs))
         }
         "poly" | "spline" if ev.path_mut().is_none() || name == "poly" => {
@@ -1179,11 +1219,13 @@ pub fn call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
                     "weights",
                     "start_slope",
                     "end_slope",
+                    "construction",
                 ]
             } else {
-                &["points", "closed"]
+                &["points", "closed", "construction"]
             };
             let a = Args::bind(ev, name, keys, args, span)?;
+            let cons = a.flag("construction")?;
             // control vertices: a cubic B-spline the points pull, not one through them; a degree,
             // knots or weights make it one, open. End slopes make one through them open.
             let control = name == "spline" && CONTROL.iter().any(|k| a.opt(k).is_some());
@@ -1280,6 +1322,7 @@ pub fn call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
             if name == "poly" {
                 let nm = pending_name(ev, span);
                 let segs = sk.borrow_mut().polygon(&pts, closed, nm.as_deref(), span)?;
+                sk.borrow_mut().construct(&segs, cons, span)?;
                 Ok(mk_loop(&sk, segs))
             } else {
                 let mut s = sk.borrow_mut();
@@ -1314,6 +1357,7 @@ pub fn call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
                     }
                     id
                 };
+                s.construct(&[id], cons, span)?;
                 drop(s);
                 Ok(mk_ent(&sk, id))
             }

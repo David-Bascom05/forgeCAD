@@ -1500,6 +1500,12 @@ impl Gui {
         self.sync_tab();
         let shell = &mut self.shell;
         let mut output = self.ctx.run_ui(raw, |ui| shell.ui(ui));
+        // a sketch drag holds the press: no selection window comes of it
+        if self.shell.sketch.as_ref().is_some_and(|m| m.drag.is_some())
+            && let Some(v) = &mut self.view
+        {
+            v.nav.grab();
+        }
         if let Some(a) = &mut self.audit_shapes {
             a.clone_from(&output.shapes);
         }

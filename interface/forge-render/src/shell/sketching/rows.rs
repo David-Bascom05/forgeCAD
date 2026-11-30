@@ -279,6 +279,21 @@ impl Row {
         matches!(self, Row::Cons(_))
     }
 
+    /// A curve or shape: what can be construction (`construction: true` in Forge).
+    pub fn is_geometry(&self) -> bool {
+        matches!(
+            self.plain(),
+            Row::Line(..)
+                | Row::Poly(..)
+                | Row::Rect(..)
+                | Row::Circle(..)
+                | Row::Arc(..)
+                | Row::Spline(..)
+                | Row::BSpline(..)
+                | Row::Ellipse(..)
+        )
+    }
+
     /// The row as construction geometry.
     pub fn cons(self) -> Row {
         match self {

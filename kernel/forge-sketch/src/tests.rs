@@ -224,6 +224,39 @@ fn drag_follows_the_mouse() {
 }
 
 #[test]
+fn drag_all_carries_a_line_and_pulls_a_rim() {
+    // a free line carried whole: both ends land where they were sent, it stays level
+    let mut s = Sketch::new(Frame::WORLD);
+    let (a, b) = (s.add_point(p(0.0, 0.0)), s.add_point(p(10.0, 0.0)));
+    let l = s.add_line(a, b).unwrap();
+    s.add_constraint(Constraint::Horizontal(l)).unwrap();
+    assert_eq!(s.solve().status, Status::Solved);
+    let r = s.drag_all(&[(a, p(5.0, 7.0)), (b, p(15.0, 7.0))], None).unwrap();
+    assert_eq!(r.status, Status::Solved);
+    assert!(s.point(a).distance(p(5.0, 7.0)) < 1e-9);
+    assert!(s.point(b).distance(p(15.0, 7.0)) < 1e-9);
+    assert!(all_met(&s));
+    // a rim pulled out: the radius follows, the centre stays
+    let c = s.add_point(p(30.0, 0.0));
+    let k = s.add_circle(c, 4.0).unwrap();
+    s.add_constraint(Constraint::Fixed(c)).unwrap();
+    assert_eq!(s.solve().status, Status::Solved);
+    let r = s.drag_all(&[], Some((k, 9.0))).unwrap();
+    assert_eq!(r.status, Status::Solved);
+    assert!((s.radius(k) - 9.0).abs() < 1e-9);
+    assert!(s.point(c).distance(p(30.0, 0.0)) < 1e-9);
+    // a radius held by its constraint stays: the pull can't win
+    s.add_constraint(Constraint::Radius(k, 9.0)).unwrap();
+    s.drag_all(&[], Some((k, 2.0))).unwrap();
+    assert!((s.radius(k) - 9.0).abs() < 1e-6, "{}", s.radius(k));
+    assert!(all_met(&s));
+    // no constraint left behind
+    assert_eq!(s.constraint_ids().count(), 3);
+    assert!(s.drag_all(&[], Some((l, 2.0))).is_err());
+    assert_eq!(s.constraint_ids().count(), 3);
+}
+
+#[test]
 fn perturbed_sketches_resolve() {
     let mut r = Rng::new(900);
     let mut base = Sketch::new(Frame::WORLD);

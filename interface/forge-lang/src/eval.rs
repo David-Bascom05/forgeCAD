@@ -2522,7 +2522,9 @@ impl<'s> Eval<'s> {
                 needs_sketch: true,
             });
         };
-        let a = crate::builtins::Args::bind(self, "path", &["start", "closed"], args, s.span)?;
+        let a =
+            crate::builtins::Args::bind(self, "path", &["start", "closed", "construction"], args, s.span)?;
+        let cons = a.flag("construction")?;
         let start = crate::builtins::p2_of(self, a.req("start")?, a.span("start"))?;
         let start = skb_p2(&skr, start, s.span)?;
         self.path = Some(PathState {
@@ -2541,6 +2543,7 @@ impl<'s> Eval<'s> {
         }
         let st = self.path.take().expect("path state");
         r?;
+        skr.borrow_mut().construct(&st.segs, cons, s.span)?;
         let first = st.segs.first().copied().ok_or(Error::BadValue {
             span: s.span,
             what: "the number of path segments",

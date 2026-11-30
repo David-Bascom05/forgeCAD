@@ -34,7 +34,7 @@ model,Copy,Copy whole bodies,
 model,Convert to Sheet Metal,"Make this part sheet metal: thickness, bend radius and relief from the defaults",
 sketch,Line,"Lines in a chain from click to click, each end tied to the last",sketch_line
 sketch,Midpoint Line,"A line drawn from its middle out to one end, the middle a point tied to it",
-sketch,Construction,"New lines are construction geometry: they guide, they make no profile",sketch_construction
+sketch,Construction,"New geometry is construction: it guides, it makes no profile. With geometry chosen, flips it between construction and real",sketch_construction
 sketch,Center Point Circle,A circle by its centre and a point on it,sketch_circle
 sketch,Tangent Circle,A circle touching three lines,
 sketch,Three Point Circle,A circle through three points,
