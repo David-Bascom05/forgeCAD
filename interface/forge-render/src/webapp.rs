@@ -1032,6 +1032,19 @@ fn state_json(g: &Gui, canvas: Json) -> String {
             num(g.view.as_ref().map_or(0, |v| v.nav.selected.len()) as f64),
         ),
         ("status", crate::shell::shown(&g.shell.status).into_owned().into()),
+        // the section view: what the view draws cut, and what the View and Inspect tabs'
+        // Section buttons say (tests/view_state.rs, web/tests/view_state.cjs)
+        (
+            "section",
+            Json::obj(vec![
+                (
+                    "drawn",
+                    g.view.as_ref().is_some_and(|v| v.renderer.section.is_some()).into(),
+                ),
+                ("view_button", g.shell.view.section.into()),
+                ("inspect_button", g.shell.inspect.cut.is_some().into()),
+            ]),
+        ),
         // the environment in (shell/env), its tab, the tabs shown
         ("env", g.shell.env.map_or(Json::Null, |e| e.key().into())),
         ("tab", num(g.shell.tab as f64)),
