@@ -559,8 +559,43 @@ impl Shell {
                     }
                 }
                 if let Some(run) = &w.run {
-                    for e in &run.errors {
-                        note(ui, e, width, t.error);
+                    // a refusal this app reads: its words, its fix as a button, its field a
+                    // click away; any other error as it is said
+                    let fx = super::fixes::of_run(run);
+                    // what only follows from a refused statement (`unknown name `op1``) is one
+                    // line under its refusal, not one per statement
+                    let follows = |e: &str| {
+                        fx.iter().any(|f| f.error.is_some() && e.ends_with(&format!("unknown name `{}`", f.stmt)))
+                    };
+                    for (i, e) in run.errors.iter().enumerate() {
+                        match fx.iter().position(|f| f.error == Some(i)) {
+                            Some(k) => {
+                                refusal(ui, &t, k, &fx[k], width, &mut cmds, &mut places);
+                                let n = run
+                                    .errors
+                                    .iter()
+                                    .filter(|e| e.ends_with(&format!("unknown name `{}`", fx[k].stmt)))
+                                    .count();
+                                if n > 0 {
+                                    note(
+                                        ui,
+                                        &format!(
+                                            "{n} operation{} wait{} on {}'s fix",
+                                            if n == 1 { "" } else { "s" },
+                                            if n == 1 { "s" } else { "" },
+                                            fx[k].stmt
+                                        ),
+                                        width,
+                                        t.ink2,
+                                    );
+                                }
+                            }
+                            None if follows(e) => {}
+                            None => note(ui, e, width, t.error),
+                        }
+                    }
+                    for (k, f) in fx.iter().enumerate().filter(|(_, f)| f.program.is_some()) {
+                        refusal(ui, &t, k, f, width, &mut cmds, &mut places);
                     }
                 }
                 // why a program can't be released: one sentence, the next step; the code and the
@@ -842,6 +877,12 @@ fn details(
             };
             fact(ui, t, "Machine", &machine_words(&su.machine), width, t.ink);
             fact(ui, t, "Work offset", &wcs_word(su.offset), width, t.ink);
+            // after another setup in one program: the stop before it, and its own offset
+            if let Some(words) = stop_words(w, id) {
+                let r = fact_r(ui, t, "Program stop", "M00 before it", width, t.ink);
+                places.push(("cam:setup:stop".into(), r.rect));
+                note(ui, &words, width, t.ink2);
+            }
             if let Some(r) = run {
                 let ops: Vec<&super::run::OpRes> = r.ops.iter().filter(|o| o.setup == id).collect();
                 let total: f64 = ops.iter().map(|o| o.time_s).sum();
@@ -965,7 +1006,12 @@ fn details(
                 note(ui, why.trim_end_matches(')'), width, t.ink2);
             }
             if let Some(e) = &p.error {
-                note(ui, e, width, t.error);
+                // its fix, where the app reads one (the program's or a setup's field)
+                let fx = run.map(super::fixes::of_run).unwrap_or_default();
+                match fx.iter().position(|f| f.program.as_deref() == Some(p.name.as_str())) {
+                    Some(k) => refusal(ui, t, k, &fx[k], width, cmds, places),
+                    None => note(ui, e, width, t.error),
+                }
             }
             ui.horizontal(|ui| {
                 ui.add_space(14.0);
@@ -1316,6 +1362,70 @@ fn arg_field(
     arg_field_tip(ui, t, label, v, hint, "", unit, key, places);
 }
 
+/// A refusal the run gives, for a person: its words, its fix as a button (`cam:fix:K`, the edit
+/// made and generated again) and a button to its field (`cam:fix:show:K`: the statement's dialog,
+/// the field highlighted).
+fn refusal(ui: &mut Ui, t: &Theme, k: usize, f: &super::fixes::Fix, width: f32, cmds: &mut Vec<Cmd>, places: &mut Places) {
+    let who = if f.stmt.is_empty() { String::new() } else { format!("{}: ", f.stmt) };
+    // the sentence; its code and the Forge syntax of its fix on hover (UX-LEAD)
+    let y0 = ui.cursor().min.y;
+    note(ui, &format!("{who}{}", f.person), width, t.error);
+    let r = Rect::from_min_max(pos2(ui.min_rect().left(), y0), pos2(ui.min_rect().left() + width, ui.cursor().min.y));
+    ui.interact(r, ui.scope_id().with(("cam-refusal", k)), Sense::hover())
+        .on_hover_text(format!("{} · {}", f.code, f.why));
+    places.push((format!("cam:refusal:{k}"), r));
+    if f.edit.is_none() && f.field.is_empty() {
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.add_space(14.0);
+        if f.edit.is_some() && button(ui, t, &f.label, true, format!("cam:fix:{k}"), places) {
+            cmds.push(Cmd::Fix(k));
+        }
+        if !f.field.is_empty()
+            && button(ui, t, &format!("Show {}", super::fixes::words_of(&f.field)), false, format!("cam:fix:show:{k}"), places)
+        {
+            cmds.push(Cmd::ShowFix(k));
+        }
+    });
+    ui.add_space(2.0);
+}
+
+/// The setups a program runs one after another: where `setup` comes in one (after another
+/// setup), the words for it: its own work offset, and the program stop before it.
+fn stop_words(w: &CamWs, setup: &str) -> Option<String> {
+    let run = w.run.as_ref()?;
+    run.programs.iter().find_map(|p| {
+        let k = p.setups.iter().position(|s| s == setup)?;
+        (k > 0).then(|| {
+            format!(
+                "In program {} it runs after {}: the program stops (M00, spindle and coolant off, Z home) for the part to be refixtured, then sets this setup's own work offset.",
+                p.name, p.setups[k - 1]
+            )
+        })
+    })
+}
+
+thread_local! {
+    /// The fields the dialog being drawn shows refused: place key (`cam:setup:clearance`) and the
+    /// refusal's words (`SetupDlg::flags`), set for the dialog's frame.
+    static FLAGS: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The dialog's refused fields for this frame, under its place keys `prefix` + field.
+fn set_flags(prefix: &str, flags: &[(String, String)]) {
+    FLAGS.with(|f| *f.borrow_mut() = flags.iter().map(|(k, w)| (format!("{prefix}{k}"), w.clone())).collect());
+}
+
+/// The field at `key` highlighted, and the refusal's words under it, when the run refused it:
+/// a red outline (place `cam:flag:KEY`) and the words in the error colour.
+fn flag_field(ui: &mut Ui, t: &Theme, key: &str, r: Rect, places: &mut Places) -> Option<String> {
+    let why = FLAGS.with(|f| f.borrow().iter().find(|(k, _)| k == key).map(|x| x.1.clone()))?;
+    ui.painter().rect_stroke(r.expand(1.5), 4.0, Stroke::new(2.0, t.error), egui::StrokeKind::Outside);
+    places.push((format!("cam:flag:{key}"), r));
+    Some(why)
+}
+
 /// As `arg_field`, with `tip` on hover (a default's rule).
 #[allow(clippy::too_many_arguments)]
 fn arg_field_tip(
@@ -1329,6 +1439,7 @@ fn arg_field_tip(
     key: &str,
     places: &mut Places,
 ) {
+    let mut why = None;
     row(ui, t, label, DLG_W, 30.0, |ui| {
         let r = ui.add(
             egui::TextEdit::singleline(v)
@@ -1341,9 +1452,13 @@ fn arg_field_tip(
             r.clone().on_hover_text(tip);
         }
         places.push((key.to_string(), r.rect));
+        why = flag_field(ui, t, key, r.rect, places);
         ui.add_space(4.0);
         ui.label(egui::RichText::new(unit).font(sans(12.0)).color(t.ink2));
     });
+    if let Some(w) = why {
+        note(ui, &w, DLG_W, t.error);
+    }
 }
 
 /// A choice among `items` (value, words); `now` the value as written.
@@ -1356,6 +1471,7 @@ fn arg_choice(
     key: &str,
     places: &mut Places,
 ) {
+    let mut why = None;
     row(ui, t, label, DLG_W, 30.0, |ui| {
         let shown = items
             .iter()
@@ -1383,7 +1499,11 @@ fn arg_choice(
             r.response.clone().on_hover_text(format!("Forge text: {words}"));
         }
         places.push((key.to_string(), r.response.rect));
+        why = flag_field(ui, t, key, r.response.rect, places);
     });
+    if let Some(w) = why {
+        note(ui, &w, DLG_W, t.error);
+    }
 }
 
 fn op_dialog(
@@ -1398,6 +1518,7 @@ fn op_dialog(
         w.text_open = true;
         return (false, None);
     };
+    set_flags("cam:op:arg:", &d.flags);
     let tabs_of = schema::tabs(spec);
     let (mut ok, mut cancel, mut apply, mut close) = (false, false, false, false);
     let tools: Vec<(String, String)> = w
@@ -1638,6 +1759,8 @@ fn setup_dialog(
     d: &mut SetupDlg,
     places: &mut Places,
 ) -> (bool, Option<Rect>) {
+    // the fields the last run refused, highlighted (the lathe's dialog writes the same keys)
+    set_flags("cam:setup:", &d.flags);
     if d.lathe {
         return lathe_dialog(ctx, t, v, w, d, places);
     }
@@ -1749,6 +1872,15 @@ fn setup_dialog(
                         .collect();
                     arg_choice(ui, t, "Work offset", &mut wcs, &offsets, "cam:setup:wcs", places);
                     set(d, "wcs", wcs);
+                    // in a program after another setup: each setup its own offset, a stop before
+                    if let Some(id) = &d.id
+                        && let Some(words) = stop_words(w, id)
+                    {
+                        let y0 = ui.cursor().min.y;
+                        note(ui, &words, DLG_W, t.ink2);
+                        let r = Rect::from_min_max(pos2(ui.min_rect().left(), y0), pos2(ui.min_rect().left() + DLG_W, ui.cursor().min.y));
+                        places.push(("cam:setup:dialog:stop".into(), r));
+                    }
                     let mut at = get(d, "at");
                     arg_field(ui, t, "Placed at (machine)", &mut at, "unplaced: G5 spans only", "", "cam:setup:at", places);
                     set(d, "at", at);
@@ -3830,8 +3962,9 @@ pub fn status_line(w: &CamWs) -> String {
         (None, Some(Cert::Unchecked(g))) => format!("{built}/{n} ops certified \u{b7} {}", unchecked_chip(g)),
         _ => format!("{built}/{n} ops certified"),
     };
+    // the workspace named: the window and its tab show the part, the status the CAM document
     format!(
-        "{} \u{b7} {cert}{machining}{}",
+        "Manufacture \u{b7} {} \u{b7} {cert}{machining}{}",
         w.path.rsplit('/').next().unwrap_or(""),
         if w.dirty() { " \u{b7} unsaved" } else { "" }
     )

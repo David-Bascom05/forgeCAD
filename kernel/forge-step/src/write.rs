@@ -814,7 +814,7 @@ pub fn export(body: &Body, opt: &Options) -> Result<Export, ExportError> {
             2014,
         ),
     };
-    let name = quoted(&opt.name);
+    let name = quoted(local_name(&opt.name));
     let app = w.begin();
     let _ = write!(w.data, "APPLICATION_CONTEXT('{context}')");
     w.end();
@@ -1014,6 +1014,12 @@ fn shell_kinds(body: &Body) -> Vec<(ShellId, ShellKind)> {
 fn holds(a: &forge_math::Box3, b: &forge_math::Box3) -> bool {
     let inside = |p: forge_math::Interval, q: forge_math::Interval| p.lo <= q.lo && p.hi >= q.hi;
     inside(a.x, b.x) && inside(a.y, b.y) && inside(a.z, b.z)
+}
+
+/// A name as a file may carry it: never the path of the machine that wrote it (a document's
+/// directories), only its last part.
+pub fn local_name(name: &str) -> &str {
+    name.rsplit(['/', '\\']).next().unwrap_or(name)
 }
 
 #[cfg(test)]

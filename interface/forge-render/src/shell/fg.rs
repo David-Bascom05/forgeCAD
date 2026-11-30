@@ -1078,6 +1078,9 @@ impl Shell {
                         .min()
                         .unwrap_or(usize::MAX)
                 };
+                // an imported part's ids and the FreeCAD objects they came from (the importer's
+                // `# FreeCAD id = Name "Label"` comments): a row shows its Label, its Name on hover
+                let freecad = super::import_ui::freecad_names(&fg.source);
                 for row in &rows {
                     if row.depth == 0 {
                         let line = first_line(&fg, &row.key);
@@ -1109,9 +1112,20 @@ impl Shell {
                     }
                     let (r, resp) = ui.allocate_exact_size(vec2(area.width(), super::ROW_H), Sense::click());
                     let on = fg.selected.as_deref() == Some(row.key.as_str());
-                    resp.widget_info(|| {
-                        egui::WidgetInfo::selected(egui::Role::TreeItem, true, on, &row.label)
-                    });
+                    let from = freecad.get(&row.key);
+                    let shown = from.map_or(row.label.as_str(), |(_, label)| label.as_str());
+                    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::TreeItem, true, on, shown));
+                    let resp = match from {
+                        Some((name, label)) => {
+                            places.push((format!("fg:freecad:{}", row.key), r));
+                            resp.on_hover_text(if name == label {
+                                format!("FreeCAD {name} · {}", row.key)
+                            } else {
+                                format!("FreeCAD {name} \"{label}\" · {}", row.key)
+                            })
+                        }
+                        None => resp,
+                    };
                     let p = &ui.painter().clone();
                     if on {
                         p.rect_filled(r, 0.0, t.on);
@@ -1168,7 +1182,7 @@ impl Shell {
                         p.text(
                             pos2(x + 34.0, r.center().y),
                             Align2::LEFT_CENTER,
-                            &row.label,
+                            shown,
                             font,
                             ink,
                         );
@@ -1489,7 +1503,8 @@ impl Shell {
         let mut places: Vec<(String, Rect)> = Vec::new();
         let mut out: Vec<FgAct> = Vec::new();
         let mut close = false;
-        let w = (v.width() - 200.0).clamp(420.0, 760.0);
+        // inside the view, its Consumed by column whole (it ran past a 1024 px window's edge)
+        let w = (v.width() - 48.0).clamp(420.0, 760.0);
         let units = self.units;
         let shown = egui::Window::new("Parameters")
             .id(egui::Id::unique("fg-params"))
