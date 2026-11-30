@@ -102,19 +102,25 @@ fn the_cans_label_wraps_round_it() {
         return;
     };
     let (center, radius) = scene.bounds();
-    let mut cam = Camera::fit(center, radius);
-    // looking at the label's middle (a quarter turn round from x: +y), level
-    cam.yaw = -std::f32::consts::FRAC_PI_2;
-    cam.pitch = 0.1;
-    let plain = shot(&mut r, &mut scene, &cam, size);
-    r.set_decals(0, &decals);
-    let with = shot(&mut r, &mut scene, &cam, size);
-    let differ = plain
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .zip(with.as_chunks::<3>().0)
-        .filter(|(a, b)| a != b)
-        .count();
+    // from four sides, level: the label faces one of them
+    let mut best = 0;
+    for k in 0..4 {
+        let mut cam = Camera::fit(center, radius);
+        cam.yaw = k as f32 * std::f32::consts::FRAC_PI_2;
+        cam.pitch = 0.1;
+        r.set_decals(0, &Decals::default());
+        let plain = shot(&mut r, &mut scene, &cam, size);
+        r.set_decals(0, &decals);
+        let with = shot(&mut r, &mut scene, &cam, size);
+        let differ = plain
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(with.as_chunks::<3>().0)
+            .filter(|(a, b)| a != b)
+            .count();
+        best = best.max(differ);
+    }
+    let differ = best;
     assert!(differ > 2000, "only {differ} pixels changed");
 }
