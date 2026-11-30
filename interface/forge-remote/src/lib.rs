@@ -307,6 +307,36 @@ impl Session {
         Session::start_client(remote, doc, client, waker, PING)
     }
 
+    /// [`resume`](Self::resume), starting **offline-ready** from a cold open: the app's file is
+    /// the server's text at `base.0` (its kept mark says so), so edits are taken at once and sent
+    /// with that base once the server answers (forge_sync `Client::offline`).
+    pub fn resume_at(
+        remote: &Remote,
+        doc: &str,
+        saved: Option<&str>,
+        base: (u64, &str),
+        waker: Option<Waker>,
+    ) -> Result<Session, String> {
+        let kept = saved
+            .and_then(|t| forge_sync::wire::read(t).ok())
+            .filter(|j| j.get("server").and_then(|v| v.str()) == Some(remote.url.as_str()))
+            .and_then(|j| j.get("client").and_then(|v| v.str()).map(str::to_string));
+        let client = Client::offline(doc, &client_id(), &remote.token, kept.as_deref(), base.0, base.1);
+        Session::start_client(remote, doc, client, waker, PING)
+    }
+
+    /// What this user has open, for the others' presence bubbles.
+    pub fn presence(&self, feature: Option<String>) {
+        let mut s = self.lock();
+        s.client.presence(feature);
+        s.flush();
+    }
+
+    /// The edits the server refused since the last call (the refusal list).
+    pub fn take_refused(&self) -> Vec<forge_sync::RefusedEdit> {
+        self.lock().client.take_refused()
+    }
+
     /// This client as the app keeps it across a close: its id, op ids and pending ops.
     /// Kept with the server's address: taken up again only against the same server.
     pub fn saved(&self) -> String {

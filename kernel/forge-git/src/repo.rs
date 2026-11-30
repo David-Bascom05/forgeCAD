@@ -358,6 +358,38 @@ impl Repo {
         Ok(id)
     }
 
+    /// [`tag`](Self::tag), signed: `sign` is given the tag object's bytes and returns the armored
+    /// signature git appends to them (an SSH signature, `-----BEGIN SSH SIGNATURE-----`), which
+    /// `git verify-tag` checks. Refused if the tag exists or `sign` fails.
+    pub fn tag_signed(
+        &self,
+        name: &str,
+        target: &Oid,
+        message: &str,
+        who: &Sig,
+        sign: &dyn Fn(&[u8]) -> Result<String, String>,
+    ) -> Result<Oid, Error> {
+        let kind = self.odb.read(target)?.kind;
+        let t = Tag {
+            object: *target,
+            kind,
+            name: name.to_string(),
+            tagger: Some(who.clone()),
+            message: if message.ends_with('\n') {
+                message.to_string()
+            } else {
+                format!("{message}\n")
+            },
+        };
+        let mut data = t.write();
+        let sig = sign(&data).map_err(|e| Error::Unsupported(format!("signing the tag: {e}")))?;
+        data.extend_from_slice(sig.as_bytes());
+        let id = self.odb.write(Kind::Tag, &data)?;
+        let full = format!("refs/tags/{name}");
+        self.refs.update(&full, id, Expect::Absent, who, "tag")?;
+        Ok(id)
+    }
+
     pub fn read_tag(&self, id: &Oid) -> Result<Option<Tag>, Error> {
         let o = self.odb.read(id)?;
         if o.kind != Kind::Tag {

@@ -82,10 +82,16 @@ fn joined(addr: &str, token: &str, client: &str) -> (forge_ws::Reader, forge_ws:
     }
 }
 
+/// The next message that is not a presence update (one comes on every join and leave).
 fn next(r: &mut forge_ws::Reader) -> Down {
-    match r.read() {
-        Ok(forge_ws::Msg::Text(t)) => Down::parse(&t).unwrap(),
-        x => panic!("{x:?}"),
+    loop {
+        match r.read() {
+            Ok(forge_ws::Msg::Text(t)) => match Down::parse(&t).unwrap() {
+                Down::Presence { .. } => continue,
+                d => return d,
+            },
+            x => panic!("{x:?}"),
+        }
     }
 }
 

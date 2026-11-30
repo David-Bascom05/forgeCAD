@@ -480,10 +480,8 @@ fn refusals_at_the_door() {
     assert!(matches!(r.read(), Ok(forge_ws::Msg::Text(_))));
     w.send(&format!("{}{}", "[".repeat(100), "]".repeat(100)))
         .unwrap();
-    match r.read() {
-        Ok(forge_ws::Msg::Text(t)) => assert!(t.contains("nested"), "{t}"),
-        x => panic!("{x:?}"),
-    }
+    let t = text_past_presence(&mut r);
+    assert!(t.contains("nested"), "{t}");
     // an op with a non-finite value or a hostile name is refused, not appended
     let (mut r, mut w) = forge_ws::connect(&addr, "/sync", &[], 1 << 20).unwrap();
     let m = forge_sync::Up::Hello {
@@ -506,10 +504,21 @@ fn refusals_at_the_door() {
         .into(),
     };
     w.send(&bad.text()).unwrap();
-    match r.read() {
-        Ok(forge_ws::Msg::Text(t)) => assert!(t.contains("refused") && t.contains("Invalid"), "{t}"),
-        x => panic!("{x:?}"),
-    }
+    let t = text_past_presence(&mut r);
+    assert!(t.contains("refused") && t.contains("Invalid"), "{t}");
     assert_eq!(h.stats.lock().unwrap().committed, 0);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The next text message that is not a presence update (one comes after every join).
+fn text_past_presence(r: &mut forge_ws::Reader) -> String {
+    loop {
+        match r.read() {
+            Ok(forge_ws::Msg::Text(t)) => match forge_sync::Down::parse(&t) {
+                Ok(forge_sync::Down::Presence { .. }) => continue,
+                _ => return t,
+            },
+            x => panic!("{x:?}"),
+        }
+    }
 }

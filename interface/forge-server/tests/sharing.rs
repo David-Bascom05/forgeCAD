@@ -67,10 +67,16 @@ fn join(addr: &str, token: &str, doc: &str) -> (forge_ws::Reader, forge_ws::Writ
     (r, w, d)
 }
 
+/// The next message that is not a presence update (those come on every join and leave).
 fn next(r: &mut forge_ws::Reader) -> Down {
-    match r.read() {
-        Ok(forge_ws::Msg::Text(t)) => Down::parse(&t).unwrap(),
-        x => panic!("{x:?}"),
+    loop {
+        match r.read() {
+            Ok(forge_ws::Msg::Text(t)) => match Down::parse(&t).unwrap() {
+                Down::Presence { .. } => continue,
+                d => return d,
+            },
+            x => panic!("{x:?}"),
+        }
     }
 }
 
@@ -427,4 +433,114 @@ fn a_hidden_part_is_served_as_geometry_only() {
     h.stop();
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(&mine);
+}
+
+/// Release (DESIGN.md §17.10, Q10): an editor releases; everyone in the part is told; a viewer
+/// cannot; the tag names the releaser and `git verify-tag` verifies it with the server's key.
+#[test]
+fn an_editor_releases_and_git_verifies_the_signed_tag() {
+    let root = std::env::temp_dir().join(format!("forge-release-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("acme")).unwrap();
+    std::fs::write(root.join("acme/frame.fg"), PART).unwrap();
+    let acc = Accounts::new(Box::new(
+        FileDb::open(root.join(".forgecad/server/accounts.json")).unwrap(),
+    ));
+    acc.bootstrap("owner", PW).unwrap();
+    let mut c = Config::new(root.clone(), vec![]);
+    c.accounts = Some(Arc::new(acc));
+    c.sharing = Some(Arc::new(
+        Sharing::open(Box::new(FileShareDb::new(root.join(".forgecad/server")))).unwrap(),
+    ));
+    let h = start_on(TcpListener::bind("127.0.0.1:0").unwrap(), c).unwrap();
+    let addr = h.addr.to_string();
+    let own = sign_in(&addr, "owner", PW);
+    for (n, pw) in [
+        ("ada", "a long walk by the harbour"),
+        ("bo", "green kettle on the stove"),
+    ] {
+        http(
+            &addr,
+            "POST",
+            "/api/accounts",
+            &own,
+            Some(&format!(r#"{{"name":"{n}","password":"{pw}"}}"#)),
+        );
+    }
+    http(
+        &addr,
+        "POST",
+        "/api/sharing/grants",
+        &own,
+        Some(r#"{"scope":"acme","name":"ada","role":"viewer"}"#),
+    );
+    http(
+        &addr,
+        "POST",
+        "/api/sharing/grants",
+        &own,
+        Some(r#"{"scope":"acme","name":"bo","role":"editor"}"#),
+    );
+    let (ada, bo) = (
+        sign_in(&addr, "ada", "a long walk by the harbour"),
+        sign_in(&addr, "bo", "green kettle on the stove"),
+    );
+    let (mut ar, mut aw, _) = join(&addr, &ada, "acme/frame.fg");
+    let (mut br, mut bw, _) = join(&addr, &bo, "acme/frame.fg");
+    let skip = |r: &mut forge_ws::Reader| loop {
+        match next(r) {
+            Down::Presence { .. } | Down::Applied { .. } => continue,
+            d => break d,
+        }
+    };
+    aw.send(
+        &Up::Release {
+            reason: "first article".into(),
+        }
+        .text(),
+    )
+    .unwrap();
+    assert!(matches!(skip(&mut ar), Down::Error { text } if text.contains("only an editor")));
+    bw.send(
+        &Up::Release {
+            reason: "first article".into(),
+        }
+        .text(),
+    )
+    .unwrap();
+    let got = skip(&mut br);
+    let Down::Released { rev, tag, by } = got else {
+        panic!("{got:?}")
+    };
+    assert_eq!((rev.as_str(), by.as_str()), ("A", "bo"));
+    assert!(matches!(skip(&mut ar), Down::Released { .. }), "everyone is told");
+    // git verifies the tag with the server's key
+    let (_, k) = http(&addr, "GET", "/api/release-key", &bo, None);
+    std::fs::write(
+        root.join("allowed"),
+        format!("{}\n", k.get("allowed_signers").and_then(Json::str).unwrap()),
+    )
+    .unwrap();
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&root)
+        // (ssh-keygen verifies: a machine's own gpg.ssh.program may only sign)
+        .args(["-c", "gpg.format=ssh", "-c", "gpg.ssh.program=ssh-keygen", "-c"])
+        .arg(format!(
+            "gpg.ssh.allowedSignersFile={}",
+            root.join("allowed").display()
+        ))
+        .args(["verify-tag", &tag])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let shown = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&root)
+        .args(["cat-file", "tag", &tag])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&shown.stdout).contains("ForgeCAD-Releaser: bo"));
+    h.stop();
+    let _ = std::fs::remove_dir_all(&root);
 }

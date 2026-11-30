@@ -17,6 +17,11 @@ fn sig(author: &str) -> Sig {
     }
 }
 
+/// The served folder's history, turned on if it is not yet (a release needs one).
+pub fn ensure(root: &Path) -> Result<(), String> {
+    history(root).map(|_| ())
+}
+
 fn history(root: &Path) -> Result<History, String> {
     match History::open(&root.join(".")) {
         Some(h) if h.work().canonicalize().ok() == root.canonicalize().ok() => Ok(h),

@@ -711,6 +711,19 @@ fn handle(r: &mut std::io::BufReader<TcpStream>, q: &forge_ws::Request, api: &Ap
                 ("records", Json::Arr(log)),
             ])))
         }
+        ("GET", ["release-key"]) => {
+            // the line for git's allowed-signers file: `git verify-tag` checks a release with it
+            who()?;
+            let k = crate::sshsig::ReleaseKey::load_or_make(&api.root.join(".forgecad/server/release-key"))
+                .map_err(|e| err(500, &format!("the release key: {e}")))?;
+            Ok(ok(Json::obj(vec![
+                ("key", k.public_line().into()),
+                (
+                    "allowed_signers",
+                    format!("forge-server namespaces=\"git\" {}", k.public_line()).into(),
+                ),
+            ])))
+        }
         ("GET", ["part"]) => {
             // a part shared with this account only through an assembly it can see: the server
             // builds it and sends its geometry (STEP) and named anchors, never its source

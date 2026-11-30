@@ -2249,6 +2249,11 @@ impl Session {
                     return self.pause_sync(format!("Not synced: the server refused this part: {why}"));
                 }
                 forge_sync::Event::Rtt(_) => {}
+                // the presence bubbles' and the release's own UI comes with the app's phase-2 UI
+                forge_sync::Event::Presence(_) => {}
+                forge_sync::Event::Released { rev, by, .. } => {
+                    self.sync_note = Some(format!("Released as revision {rev} by {by}"));
+                }
             }
         }
         if self.sync_note.is_some() {

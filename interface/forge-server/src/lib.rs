@@ -45,6 +45,7 @@ pub mod pg;
 #[path = "pg_wasi.rs"]
 pub mod pg;
 pub mod sharing;
+pub mod sshsig;
 pub mod util;
 pub mod webauthn;
 #[cfg(feature = "test-hooks")]
@@ -1079,6 +1080,11 @@ fn connection(
                             text: "only an editor writes a version".into(),
                         });
                     }
+                    (_, Up::Release { .. }) => {
+                        let _ = out.down(&Down::Error {
+                            text: "only an editor releases a part".into(),
+                        });
+                    }
                     (_, up) => {
                         if tx.send(Ev::Up { conn, up }).is_err() {
                             break;
@@ -1676,11 +1682,16 @@ impl Actor {
                 self.outs.insert(conn, out);
                 let o = self.room.join(conn, &client, &author, seq);
                 self.send(o);
+                // who is here, to everyone (presence bubbles)
+                let p = self.room.presence();
+                self.send(p);
             }
             DocEv::Leave { conn } => {
                 self.outs.remove(&conn);
                 self.resyncs.remove(&conn);
                 self.room.leave(conn);
+                let p = self.room.presence();
+                self.send(p);
             }
             DocEv::Up { conn, up: Up::Resync } if !self.resync_now(conn) => {}
             DocEv::Up { conn, up } => {
@@ -1813,6 +1824,24 @@ impl Actor {
                     )]),
                 }
             }
+            Action::Release { reason, author, conn } => {
+                let done = self
+                    .write_file()
+                    .and_then(|path| self.release(&path, &reason, &author));
+                match done {
+                    Ok((rev, tag)) => {
+                        self.saved = self.room.seq.seq();
+                        let o = self.room.released(&rev, &tag, &author);
+                        self.send(o);
+                    }
+                    Err(e) => self.send(vec![(
+                        conn,
+                        Down::Error {
+                            text: format!("not released: {e}"),
+                        },
+                    )]),
+                }
+            }
             Action::CheckHash {
                 seq,
                 hash,
@@ -1923,6 +1952,37 @@ impl Actor {
 
     /// A build given up on: its server slot freed now (the build, still running, will not free
     /// it again).
+    /// The part released from the server's folder: exports and a revision by forge-lang's release,
+    /// the releaser the signed-in account, the tag signed with the server's key (sshsig.rs).
+    fn release(
+        &self,
+        path: &std::path::Path,
+        reason: &str,
+        author: &str,
+    ) -> Result<(String, String), String> {
+        let key = sshsig::ReleaseKey::load_or_make(&self.s.c.root.join(".forgecad/server/release-key"))
+            .map_err(|e| format!("the release key: {e}"))?;
+        let sign = |data: &[u8]| -> Result<String, String> { Ok(key.sign("git", data)) };
+        let tagger = forge_git::object::Sig {
+            name: "forge-server".into(),
+            email: "forge-server@forgecad.invalid".into(),
+            time: forge_history::now(),
+            tz: 0,
+        };
+        let by = forge_lang::release::ReleasedBy {
+            releaser: author,
+            tagger,
+            sign: &sign,
+        };
+        git::ensure(&self.s.c.root)?;
+        let r = forge_lang::release::release_with(path, reason, "", false, None, Some(&by))?;
+        forge_sync::release_sketches();
+        Ok((
+            r.revision.clone(),
+            forge_history::names::release_tag(&r.path, &r.revision),
+        ))
+    }
+
     fn free_build(&self, st: &AtomicU8) {
         if st
             .compare_exchange(0, 2, Ordering::SeqCst, Ordering::SeqCst)
