@@ -697,6 +697,11 @@ impl CamWs {
             format!("chain({}, \"{}\")", part.name, hs.join(" "))
         };
         d.set(field.arg, v);
+        // a chain's depth is its own height unless set again: an old `to:` (the plate's, say)
+        // would take the cutter through what lies under the chain
+        if joined && hs.len() == 1 {
+            d.set("to", String::new());
+        }
         format!(
             "{}: {handle} {}, {} edge{}",
             field.label,
@@ -1284,7 +1289,12 @@ impl CamWs {
                 .unwrap_or_default()
         };
         if d.lathe {
-            return LATHE_KW.iter().map(|k| (*k, get(k))).collect();
+            // a second operation's stock is what the first left: no bar of its own
+            let second = !get("from").is_empty();
+            return LATHE_KW
+                .iter()
+                .map(|k| (*k, if second && matches!(*k, "bar" | "front") { String::new() } else { get(k) }))
+                .collect();
         }
         // a stock call of its keyword arguments that are given
         let call = |f: &str, keys: &[&str]| {
