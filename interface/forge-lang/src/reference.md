@@ -339,7 +339,8 @@ extrude, cut or revolve act on those bodies, not the last made.
 ### Swept, wound and lofted shapes
 
 ```
-sweep(PROFILE, along: PATH, extend: (s, e) | upto: FACES | WORKPLANE | SKETCH, offset: d, cut|keep|new: true)
+sweep(PROFILE, along: PATH, extend: (s, e) | upto: FACES | WORKPLANE | SKETCH, offset: d,
+      corners: "miter" | "round", cut|keep|new: true)
 coil(PROFILE, axis: LINE, pitch: p, turns: n, height: h, upto: FACES | WORKPLANE | SKETCH, offset: d, taper: A,
      left: false, cut|keep|new: true)
 loft([PROFILE | POINT | dome(POINT, DIR, w), ..], smooth: false, start: w, end: w,
@@ -350,8 +351,14 @@ loft([PROFILE | POINT | dome(POINT, DIR, w), ..], smooth: false, start: w, end: 
 - PATH: a sketch line, arc or spline, a loop or `path` block, or a list of them in order (from
   any sketches: a path in 3D). Pieces are turned to run end to end; one that does not start
   where the one before ends is `PathGap`. A sweep's path starts on the profile's plane, square
-  to it, and is tangent-continuous (the kernel's `Kink`, `NotSquare` otherwise); the profile is
-  carried square to it without twist (the kernel has no twist or frame option). `extend` runs it
+  to it (`NotSquare` otherwise); the profile is carried square to it without twist (the kernel
+  has no twist or frame option). Where it turns a corner (a piece not tangent to the one
+  before), `corners` says how the walls meet: `"miter"` (the default) cuts each run at the plane
+  bisecting the corner, the profile turned round it, as a picture frame's mouldings meet;
+  `"round"`, for a profile that is one circle centred on the path, joins the runs with a ball.
+  A path turning straight back is refused; so is one that runs the sweep into itself. The
+  first run's faces keep the names a sweep of its pieces alone gives; the last run's end cap is
+  the sweep's end. `extend` runs it
   straight on before the start and after the end; `upto` cuts it off at a face's surface (or a
   work plane, or a sketch's plane: an edit moving it moves the end), `offset` on past it (one or the other: `NotWith`).
 - coil: winds PROFILE about LINE (a line of the same sketch); any two of `pitch`, `turns`,

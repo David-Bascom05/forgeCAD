@@ -1636,6 +1636,19 @@ pub(crate) fn regen_text(e: &forge_model::RegenError) -> String {
             ..
         } => format!("{what} is not supported"),
         G::Extent { error, .. } => extent_text(error),
+        G::Sweep {
+            error: forge_ops::SweepError::RoundCorner { .. },
+            ..
+        } => "a round corner takes a profile that is one circle centred on the path: give corners: \"miter\""
+            .into(),
+        G::Sweep {
+            error: forge_ops::SweepError::Kink { .. },
+            ..
+        } => "the path has a gap, or turns straight back on itself, where one piece meets the next".into(),
+        G::Sweep {
+            error: forge_ops::SweepError::SelfIntersecting,
+            ..
+        } => "the path runs the sweep into itself".into(),
         G::Pattern {
             error: forge_model::PatternError::Unsupported(what),
             ..

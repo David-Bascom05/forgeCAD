@@ -797,6 +797,7 @@ fn swept(
         path,
         ends,
         op,
+        corners: Default::default(),
     }))
 }
 

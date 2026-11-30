@@ -62,7 +62,7 @@ pub use pattern::{
 use pattern::{instances, moved, moved_shape};
 pub use rib::{Rib, RibError};
 pub use standard::{Convention, Fit, Screw, Standard};
-pub use swept::{Coil, CoilSize, Loft, PathEnds, Sweep};
+pub use swept::{Coil, CoilSize, Corners, Loft, PathEnds, Sweep};
 pub use text::{FontRef, Text, TextError, TextOn};
 pub use thread::{Length as ThreadLength, On as ThreadOn, ScrewThread, Spec as ThreadSpec, ThreadError};
 pub use work::{AxisBy, Datum, PlaneBy, PointBy, Ref, UcsBy, Work, WorkError};
@@ -2385,43 +2385,45 @@ fn tool(i: usize, id: u64, f: &Feature, build: bool) -> Result<Tool, RegenError>
             *op,
             shape(f),
         ),
-        Feature::Ball { frame, radius, op } => {
-            let q = dmath::FRAC_PI_2;
-            let half = ProfileLoop::new(vec![
-                (
-                    Segment::Arc {
-                        center: Point2::ORIGIN,
-                        radius: *radius,
-                        start: -q,
-                        sweep: 2.0 * q,
-                    },
-                    0,
-                ),
-                (
-                    Segment::Line {
-                        a: Point2::new(0.0, *radius),
-                        b: Point2::new(0.0, -*radius),
-                    },
-                    1,
-                ),
-            ]);
-            let profile = Profile {
-                plane: *frame,
-                loops: vec![half],
-            };
-            let axis = Axis2 {
-                origin: Point2::ORIGIN,
-                dir: Vec2::Y,
-            };
-            (
-                revolve(&profile, axis, dmath::TAU, id)
-                    .map_err(|error| RegenError::Revolve { feature: i, error })?,
-                *op,
-                shape(f),
-            )
-        }
+        Feature::Ball { frame, radius, op } => (
+            ball_body(frame, *radius, id).map_err(|error| RegenError::Revolve { feature: i, error })?,
+            *op,
+            shape(f),
+        ),
         _ => unreachable!("only extrudes, revolves and balls are built directly"),
     })
+}
+
+/// A ball of `radius` about `frame`'s origin: a half disc in its xz turned about its z.
+pub(crate) fn ball_body(frame: &Frame, radius: f64, id: u64) -> Result<Body, forge_ops::RevolveError> {
+    let q = dmath::FRAC_PI_2;
+    let half = ProfileLoop::new(vec![
+        (
+            Segment::Arc {
+                center: Point2::ORIGIN,
+                radius,
+                start: -q,
+                sweep: 2.0 * q,
+            },
+            0,
+        ),
+        (
+            Segment::Line {
+                a: Point2::new(0.0, radius),
+                b: Point2::new(0.0, -radius),
+            },
+            1,
+        ),
+    ]);
+    let profile = Profile {
+        plane: *frame,
+        loops: vec![half],
+    };
+    let axis = Axis2 {
+        origin: Point2::ORIGIN,
+        dir: Vec2::Y,
+    };
+    revolve(&profile, axis, dmath::TAU, id)
 }
 
 fn seg2(s: &Segment) -> Seg2 {

@@ -116,6 +116,11 @@ extension so far:
   (`Extension.walls_was_refused`); after, every call taken before is taken
   (`Extension.walls_args`), and with no `walls:` (or an empty list) the shell is the one it was
   (the kernel's `shell` is `shell_by` with no walls).
+* `corners: "miter" | "round"` on `sweep`, and a sweep along a path that turns corners
+  (gaps/part-modelling): the keyword was `UnknownArg` (`Extension.corners_was_refused`); every
+  call taken before is taken (`Extension.corners_args`). A cornered path was the kernel's
+  `Kink` before, so only refused documents change; a tangent path takes the old code path
+  (`sweep_corners` empty). GAP: what the cornered sweep computes is not modelled.
 
 ## Forms taken where the old evaluator refused
 

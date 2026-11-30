@@ -341,7 +341,7 @@ fn sweep(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
         ev,
         "sweep",
         &[
-            "profile", "along", "extend", "upto", "offset", "cut", "keep", "new", "bodies",
+            "profile", "along", "extend", "upto", "offset", "cut", "keep", "new", "bodies", "corners",
         ],
         args,
         span,
@@ -399,11 +399,17 @@ fn sweep(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
         }
     };
     let op = combine(ev, &a, "sweep")?;
+    // where the path turns a corner: mitred (the default) or a ball for a round profile
+    let corners = match crate::wired::word(&a, "corners", &["miter", "round"])? {
+        Some("round") => forge_model::Corners::Round,
+        _ => forge_model::Corners::Miter,
+    };
     let f = Feature::Sweep(Box::new(Sweep {
         profile,
         path,
         ends,
         op,
+        corners,
     }));
     let f = crate::bodies::wrap_in(ev, &a, f)?;
     let (idx, hid) = ev.push_feature(&id, "sweep", f, span, dims)?;

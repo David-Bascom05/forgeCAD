@@ -701,7 +701,7 @@ fn modify_on(
 }
 
 /// Every name in `b` passed through `rename`.
-fn renamed(b: &Body, rename: impl Fn(Name) -> Name) -> Body {
+pub(crate) fn renamed(b: &Body, rename: impl Fn(Name) -> Name) -> Body {
     let mut out = b.clone();
     out.vertices.iter_mut().for_each(|v| v.name = rename(v.name));
     out.edges.iter_mut().for_each(|e| e.name = rename(e.name));
@@ -753,7 +753,7 @@ fn split_off(mut b: Body, taken: &HashSet<Name>, salt: impl Fn(Name) -> Name) ->
 
 /// A name moved off the names another body holds, by what moved it (the id of the feature
 /// that made that body, or of the feature that moves it).
-fn salted(n: Name, why: &str, id: u64) -> Name {
+pub(crate) fn salted(n: Name, why: &str, id: u64) -> Name {
     n.salted(Name::NONE.with_str(why).with(id))
 }
 

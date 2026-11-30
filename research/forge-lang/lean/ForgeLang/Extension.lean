@@ -204,5 +204,26 @@ theorem walls_was_refused (gs : List Name) (hg : "walls" ∈ gs) :
   have hm := hok _ hg
   simp [shellArgs] at hm
 
+/-! ## `corners:` on `sweep`
+
+How a sweep's walls meet at its path's corners (gaps/part-modelling): `sweep`'s keyword list
+gains `corners`. Every call taken before is still taken, one giving `corners` was refused. A path
+with a corner was refused by the kernel (`Kink`), so no document accepted before had one: its
+sweep is the one it was. -/
+
+def sweepArgs : List Name :=
+  ["profile", "along", "extend", "upto", "offset", "cut", "keep", "new", "bodies"]
+
+theorem corners_args (gs : List Name) (ok : Families.checkArgs "sweep" sweepArgs gs = .ok ()) :
+    Families.checkArgs "sweep" (sweepArgs ++ ["corners"]) gs = .ok () :=
+  Families.checkArgs_extend "sweep" ["corners"] ok
+
+theorem corners_was_refused (gs : List Name) (hg : "corners" ∈ gs) :
+    Families.checkArgs "sweep" sweepArgs gs ≠ .ok () := by
+  intro hok
+  rw [Families.checkArgs_ok_iff] at hok
+  have hm := hok _ hg
+  simp [sweepArgs] at hm
+
 end Extension
 end ForgeLang

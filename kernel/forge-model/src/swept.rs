@@ -20,6 +20,19 @@ pub struct Sweep {
     pub path: Vec<PathSeg>,
     pub ends: PathEnds,
     pub op: Combine,
+    /// Where the path turns a corner, how the walls meet there.
+    pub corners: Corners,
+}
+
+/// How a sweep's walls meet where its path turns a corner (pieces that meet but not tangent).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Corners {
+    /// Each run cut at the plane bisecting the corner, the two meeting there as a picture frame's
+    /// mouldings do.
+    #[default]
+    Miter,
+    /// A round profile on the path: a ball at the corner joins the runs.
+    Round,
 }
 
 /// Where a sweep stops.
@@ -244,25 +257,15 @@ fn build_tool(features: History<'_>, i: usize, build: bool) -> Result<Tool, Rege
     let id = features.id(i);
     match &features[i] {
         Feature::Sweep(s) => {
-            let err = |error| RegenError::Sweep { feature: i, error };
             let (profile, path) = match s.ends {
                 PathEnds::Extended { start, end } => extended(&s.profile, &s.path, start, end, i)?,
                 _ => (s.profile.clone(), s.path.clone()),
             };
-            let (prepared, stretches) = sweep_stretches(&profile, &path).map_err(err)?;
-            let shape = sweep_shape(&prepared, &stretches);
-            let body = if build && path.iter().all(|p| !matches!(p, PathSeg::Spline(_))) {
-                let body = sweep_unchecked(&profile, &path, id).map_err(err)?;
-                pieces_apart(&prepared, &path, &stretches, id).map_err(|e| match e {
-                    Apart::Meet => err(forge_ops::SweepError::SelfIntersecting),
-                    Apart::Boolean(error) => RegenError::Boolean { feature: i, error },
-                })?;
-                body
-            } else if build {
-                // a spline's piece has no closed form: the sampled test (DESIGN.md §3.3)
-                sweep(&profile, &path, id).map_err(err)?
+            let corners = forge_ops::sweep_corners(&path);
+            let (body, shape) = if corners.is_empty() {
+                smooth(i, id, &profile, &path, build)?
             } else {
-                Body::new()
+                cornered(i, id, s.corners, &profile, &path, &corners, build)?
             };
             let base = (body, s.op, shape);
             match &s.ends {
@@ -868,4 +871,210 @@ mod tests {
             assert!(answered > 20 * near, "{name}: {answered} answered, {near} near");
         }
     }
+}
+
+/// A sweep along a tangent-continuous path: its body (if `build`) and its analytic solid.
+fn smooth(
+    i: usize,
+    id: u64,
+    profile: &Profile,
+    path: &[PathSeg],
+    build: bool,
+) -> Result<(Body, Shape), RegenError> {
+    let err = |error| RegenError::Sweep { feature: i, error };
+    let (prepared, stretches) = sweep_stretches(profile, path).map_err(err)?;
+    let shape = sweep_shape(&prepared, &stretches);
+    let body = if build && path.iter().all(|p| !matches!(p, PathSeg::Spline(_))) {
+        let body = sweep_unchecked(profile, path, id).map_err(err)?;
+        pieces_apart(&prepared, path, &stretches, id).map_err(|e| match e {
+            Apart::Meet => err(forge_ops::SweepError::SelfIntersecting),
+            Apart::Boolean(error) => RegenError::Boolean { feature: i, error },
+        })?;
+        body
+    } else if build {
+        // a spline's piece has no closed form: the sampled test (DESIGN.md §3.3)
+        sweep(profile, path, id).map_err(err)?
+    } else {
+        Body::new()
+    };
+    Ok((body, shape))
+}
+
+/// A sweep whose path turns corners (`corners`: each piece that starts one, its point, the
+/// tangents in and out): each run between corners swept on its own, the profile carried to the
+/// next run's start turned about the corner (the turn that takes the tangent in to the tangent
+/// out), and the runs joined there. Mitred: each run carried straight on past its corners and cut
+/// at the plane bisecting each, so neighbours meet in one face that both cross alike; a run that
+/// meets any other but there is the path running into itself. Round: a ball at each corner.
+///
+/// Names: the first run's as a sweep of its pieces alone, the last run's end cap the sweep's end;
+/// every other name of a later run moved off by its run (`salted`).
+fn cornered(
+    i: usize,
+    id: u64,
+    mode: crate::Corners,
+    profile: &Profile,
+    path: &[PathSeg],
+    corners: &[(usize, Point3, UnitVec3, UnitVec3)],
+    build: bool,
+) -> Result<(Body, Shape), RegenError> {
+    use forge_geom::{Plane, Surface};
+    use forge_math::Frame;
+    let err = |error| RegenError::Sweep { feature: i, error };
+    let be = |error| RegenError::Boolean { feature: i, error };
+    let reach = profile_reach(profile, path[0].start());
+    // a round corner: the profile one circle centred on the path, the ball its radius
+    let ball = match mode {
+        crate::Corners::Miter => None,
+        crate::Corners::Round => {
+            let round = match profile.loops.as_slice() {
+                [l] => match l.segments.as_slice() {
+                    [(forge_ops::Segment::Circle { center, radius, .. }, _)] => {
+                        (profile.plane.plane_point(*center).distance(path[0].start()) <= tol::LINEAR)
+                            .then_some(*radius)
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            Some(round.ok_or(err(forge_ops::SweepError::RoundCorner { index: corners[0].0 }))?)
+        }
+    };
+    // how far each run is carried on past a corner: past where the bisecting plane leaves the
+    // profile, which lies within `reach` of the path
+    let mut past = Vec::with_capacity(corners.len());
+    for &(k, _, t0, t1) in corners {
+        let (c, s) = (t0.dot(t1), t0.cross(t1).length());
+        if 1.0 + c <= 1e-3 {
+            // turning back on itself: no plane between the runs
+            return Err(err(forge_ops::SweepError::Kink { index: k }));
+        }
+        let tan_half = s / (1.0 + c);
+        past.push(1.1 * reach * tan_half + 0.1 * reach + 1e3 * tol::LINEAR);
+    }
+    let mut bounds = vec![0];
+    bounds.extend(corners.iter().map(|c| c.0));
+    bounds.push(path.len());
+    let n = bounds.len() - 1;
+    // the profile at each run's start, carried along the runs and turned at the corners
+    let mut starts = vec![profile.clone()];
+    for r in 0..n - 1 {
+        let (prep, end) = forge_ops::sweep_end(&starts[r], &path[bounds[r]..bounds[r + 1]]).map_err(err)?;
+        let (_, c, t0, t1) = corners[r];
+        let Some(axis) = t0.cross(t1).normalize() else {
+            return Err(err(forge_ops::SweepError::Kink { index: corners[r].0 }));
+        };
+        let (cos, sin) = (t0.dot(t1), t0.cross(t1).length());
+        let a = axis.get();
+        let turn = |v: Vec3| v * cos + a.cross(v) * sin + a * (a.dot(v) * (1.0 - cos));
+        let plane = Frame::from_axes(
+            c + turn(end.origin - c),
+            turn(end.x().get()),
+            turn(end.y().get()),
+            turn(end.z().get()),
+        )
+        .ok_or(err(forge_ops::SweepError::Frame { index: corners[r].0 }))?;
+        starts.push(Profile {
+            plane,
+            loops: prep.loops,
+        });
+    }
+    let all = path_box(path).grow(reach + past.iter().fold(0.0, |m: f64, &p| m.max(p)) + 1.0);
+    let shape = Shape::Brep(all);
+    if !build {
+        return Ok((Body::new(), shape));
+    }
+    let root = forge_topo::Name::feature(id);
+    let mut runs = Vec::with_capacity(n);
+    for r in 0..n {
+        let mut pieces: Vec<PathSeg> = path[bounds[r]..bounds[r + 1]].to_vec();
+        let mut prof = starts[r].clone();
+        if ball.is_none() && r > 0 {
+            // carried back before the corner it starts at
+            let l = past[r - 1];
+            let t = pieces[0].direction(0.0);
+            prof.plane = prof.plane.with_origin(prof.plane.origin - t * l);
+            match pieces[0] {
+                PathSeg::Line { ref mut a, .. } => *a = *a - t * l,
+                _ => {
+                    let p = pieces[0].start();
+                    pieces.insert(0, PathSeg::Line { a: p - t * l, b: p });
+                }
+            }
+        }
+        if ball.is_none() && r + 1 < n {
+            let l = past[r];
+            let last = pieces.len() - 1;
+            let t = pieces[last].direction(1.0);
+            match pieces[last] {
+                PathSeg::Line { ref mut b, .. } => *b = *b + t * l,
+                _ => {
+                    let p = pieces[last].end();
+                    pieces.push(PathSeg::Line { a: p, b: p + t * l });
+                }
+            }
+        }
+        let mut body = sweep(&prof, &pieces, id).map_err(err)?;
+        if ball.is_none() {
+            // cut at the plane bisecting each corner it is carried past
+            let cut = |body: &Body, k: usize, keep_plus: bool, n: u64| -> Result<Body, RegenError> {
+                let (_, c, t0, t1) = corners[k];
+                let m = (t0.get() + t1.get()).normalize().expect("not turning back");
+                // the side taken off, near the corner only: a plane's half is the side its
+                // normal points to, so the normal points away from the side kept
+                let off = if keep_plus { -m } else { m };
+                let near = Box3::from_points([c, c]).grow(reach + past[k] + 1.0);
+                let surface = Surface::Plane(Plane::new(Frame::from_z(c, off)));
+                let (h, plus_in) = crate::bodies::half(&surface, &near, (i, crate::bodies::bool_id(id, n)))?;
+                debug_assert!(plus_in, "a plane's half is its normal's side");
+                crate::combined(body, &h, Op::Subtract, crate::bodies::bool_id(id, n + 1)).map_err(be)
+            };
+            if r > 0 {
+                body = cut(&body, r - 1, true, 100 + 4 * r as u64)?;
+            }
+            if r + 1 < n {
+                body = cut(&body, r, false, 102 + 4 * r as u64)?;
+            }
+        }
+        if r > 0 {
+            let end = forge_ops::roles::end(root);
+            let last = r + 1 == n;
+            body = crate::bodies::renamed(&body, |x| {
+                if last && x == end {
+                    x
+                } else {
+                    crate::bodies::salted(x, "run", r as u64)
+                }
+            });
+        }
+        runs.push(body);
+    }
+    let volume = |b: &Body| forge_topo::mass::mass(b).map_or(f64::NAN, |m| m.volume);
+    let total: f64 = runs.iter().map(volume).sum();
+    let mut out = runs[0].clone();
+    for (r, run) in runs.iter().enumerate().skip(1) {
+        out =
+            crate::combined(&out, run, Op::Union, crate::bodies::bool_id(id, 300 + r as u64)).map_err(be)?;
+    }
+    match ball {
+        None => {
+            // mitred runs meet only in their shared faces: else the path ran into itself
+            if !((volume(&out) - total).abs() <= 1e-6 * total) {
+                return Err(err(forge_ops::SweepError::SelfIntersecting));
+            }
+        }
+        Some(radius) => {
+            for (k, &(_, c, _, _)) in corners.iter().enumerate() {
+                let b = crate::ball_body(
+                    &Frame::from_z(c, UnitVec3::Z),
+                    radius,
+                    crate::bodies::bool_id(id, 400 + k as u64),
+                )
+                .map_err(|error| RegenError::Revolve { feature: i, error })?;
+                out = crate::combined(&out, &b, Op::Union, crate::bodies::bool_id(id, 500 + k as u64))
+                    .map_err(be)?;
+            }
+        }
+    }
+    Ok((out, shape))
 }
