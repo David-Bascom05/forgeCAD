@@ -98,6 +98,16 @@ The refusal is shown in the app, not only said in the status bar:
   a refusal opens the window too. Nothing then says "Exported" or "Wrote".
 - An invalid solid is now an error issue of its own (`InvalidSolid`, on the feature that made the
   body). The view's "Build failed" banner and the Issues window show it like any failed build.
+  - Its words are plain, the check's kind left to the issue's chip: "A face of plate lies on the
+    wrong side of its boundary (where plate meets round); it won't export. No automatic fix: edit
+    round or plate".
+  - The status summary reads "Not a valid solid · …", not "INVALID".
+- The status line says a refusal once, in a sentence: "Not exported: round didn't build. The round
+  shrinks to nothing where the edge's two faces turn tangent (…); see Issues." The exporter's whole
+  chain is on the line's hover (`Shell::status_detail`).
+- Under a width (a 480 px window) the "Build failed" banner is compact: the icon, "Build failed"
+  and Show issues on two rows, left-aligned under the view's switches (Axes, Grid …), with the error
+  on hover. Before, it ran under the switches and cut Show issues off.
 - The robot and drawing workspaces say the refusal in their own message lines: "not exported:
   NotBuilt: … (round failed)", "Not exported: …". A robot's source part has its Issues window in
   the part's own tab.
@@ -264,8 +274,8 @@ One for each exporter: a failed or invalid build is refused and nothing is writt
   - 4: a sheet's DXF refused;
   - 5a, 5b, 5c: the Robot and Drawing message lines, and a drawing made with expects off.
 
-  There is no web shot: the page's File > Export runs the same `mesh_file` and `export_said`, and
-  this container has no browser harness for the page.
+  Web shots were waived by the UX lead: the page's File > Export runs the same refusal path
+  (`mesh_file`, `export_said`) and shows the same status line.
 
 ## Gates
 

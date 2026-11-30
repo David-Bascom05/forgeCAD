@@ -5,7 +5,9 @@
 //! - the Issues window opens on the failed feature's error, with its fixes as buttons; a fix
 //!   clicked makes the part build, and the export then succeeds;
 //! - no file is written.
+//!
 //! A drawing of a part whose expect fails is made, with expects off, and says so.
+//!
 //! Headless: without a GPU adapter each test says so and stops. `FORGE_UI_SHOTS=DIR` keeps a
 //! picture of each step (the set in research/ui-audit/export-refusals/).
 
@@ -160,6 +162,21 @@ fn failed_build_then_fixed(size: (f32, f32), tag: &str) {
     let e = export_stl(&mut h, &file).expect_err("refused");
     assert!(e.contains("didn't build") && e.contains("round"), "{e}");
     let said = h.gui.shell.status.clone();
+    // said once, in a sentence; the exporter's whole chain on the line's hover
+    assert_eq!(
+        said,
+        "Not exported: round didn't build. The round shrinks to nothing where the edge's two faces \
+         turn tangent (as where two bores of one size cross); see Issues."
+    );
+    assert!(
+        h.gui
+            .shell
+            .status_detail
+            .as_ref()
+            .is_some_and(|(l, d)| *l == said && d.contains("the kernel refused it")),
+        "{:?}",
+        h.gui.shell.status_detail
+    );
     shown_refused(&mut h, &said);
     assert_eq!(names(&dir), before, "a file was written");
     shot(&mut h, &format!("1-stl-refused-{tag}"));
@@ -232,11 +249,13 @@ fn invalid_solid(size: (f32, f32), tag: &str) {
                 fg.issues.iter().map(|i| &i.text).collect::<Vec<_>>()
             )
         });
-    assert!(
-        fg.issues[k].text.starts_with("the part isn't a valid solid"),
-        "{}",
-        fg.issues[k].text
+    // in plain words, the check's kind on the issue's chip; no automatic fix, and it says so
+    assert_eq!(
+        fg.issues[k].text,
+        "A face of plate lies on the wrong side of its boundary (where plate meets round); it won't \
+         export. No automatic fix: edit round or plate"
     );
+    assert!(fg.summary.starts_with("Not a valid solid"), "{}", fg.summary);
     // the view's banner: Build failed
     assert!(
         h.gui.shell.place("build-banner").is_some(),
@@ -246,6 +265,11 @@ fn invalid_solid(size: (f32, f32), tag: &str) {
     let e = export_stl(&mut h, &file).expect_err("refused");
     assert!(e.contains("isn't a valid solid"), "{e}");
     let said = h.gui.shell.status.clone();
+    assert_eq!(
+        said,
+        "Not exported: plate isn't a valid solid. A face of plate lies on the wrong side of its \
+         boundary (where plate meets round); see Issues."
+    );
     shown_refused(&mut h, &said);
     assert_eq!(names(&dir), before, "a file was written");
     shot(&mut h, &format!("3b-invalid-refused-{tag}"));
