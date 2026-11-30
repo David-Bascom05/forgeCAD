@@ -263,3 +263,48 @@ fn controls_are_read_strictly_written_exactly_and_removed_one_at_a_time() {
     assert_eq!(mesh_control::remove(&text, 1).unwrap(), STUDY);
     assert!(mesh_control::remove(&text, 2).is_err());
 }
+
+#[test]
+fn the_editor_offers_a_collapse_exactly_where_the_replay_applies_it() {
+    let p = Project::new("offer");
+    let path = p.study();
+    // with a lock near the bore, so the dry run has to honour the study's locks too
+    let base = preview(&path, STUDY).unwrap();
+    let lock = Control {
+        kind: Kind::Lock { radius: 6. },
+        at: Point3::new(30., 16., base.mesh.points[0].z),
+    };
+    let text = mesh_control::append(STUDY, &lock).unwrap();
+    let view = preview(&path, &text).unwrap();
+    let (mut offered, mut refused) = (0, 0);
+    for c in 1..=view.mesh.triangles.len() {
+        for e in 1..=3 {
+            let written = match view.edge_collapse(c, e) {
+                Ok((control, detail)) => {
+                    offered += 1;
+                    let done = preview(&path, &mesh_control::append(&text, &control).unwrap()).unwrap();
+                    assert_eq!(done.controls[1].outcome, Outcome::Applied(detail));
+                    continue;
+                }
+                Err(why) => why,
+            };
+            refused += 1;
+            // refused edges near the lock or rims: the replay says the same
+            if refused % 25 == 1 {
+                let t = view.mesh.triangles[c - 1];
+                let (a, b) = (
+                    view.mesh.points[t[e - 1] as usize],
+                    view.mesh.points[t[e % 3] as usize],
+                );
+                let at = Point3::new((a.x + b.x) / 2., (a.y + b.y) / 2., (a.z + b.z) / 2.);
+                let control = Control {
+                    kind: Kind::Collapse,
+                    at,
+                };
+                let done = preview(&path, &mesh_control::append(&text, &control).unwrap()).unwrap();
+                assert_eq!(done.controls[1].outcome, Outcome::NotAttached(written));
+            }
+        }
+    }
+    assert!(offered > 0 && refused > 0, "{offered} offered, {refused} refused");
+}

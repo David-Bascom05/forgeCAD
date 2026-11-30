@@ -1362,6 +1362,7 @@ mod tests {
             hole_feature: None,
             report: String::new(),
             dependencies: Default::default(),
+            controls: Vec::new(),
         };
         AssemblyPreview {
             definitions: vec![AssemblyDefinition {

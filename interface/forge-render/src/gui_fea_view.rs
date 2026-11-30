@@ -19,6 +19,10 @@ pub(super) enum Action {
         element: usize,
         edge: usize,
     },
+    /// Write a manual mesh control into the study (and remesh), if still at this revision.
+    AddControl(forge_fea_lang::mesh_control::Control, u64),
+    /// Remove the one-based `mesh_controls` entry, if still at this revision.
+    RemoveControl(usize, u64),
     Undo,
     Redo,
     Save,
@@ -30,11 +34,14 @@ pub(super) enum EdgeOperation {
     #[default]
     Swap,
     Split,
+    Collapse,
 }
 
 enum Proposal {
     Swap(EdgeSwap),
     Split(EdgeSplit),
+    /// The edge's midpoint, and what the collapse will do there (replayed on a copy).
+    Collapse(Point3, String),
 }
 
 impl EdgeOperation {
@@ -42,11 +49,14 @@ impl EdgeOperation {
         match self {
             Self::Swap => preview.edge_swap(element, edge).map(Proposal::Swap),
             Self::Split => preview.edge_split(element, edge).map(Proposal::Split),
+            Self::Collapse => preview
+                .edge_collapse(element, edge)
+                .map(|(control, detail)| Proposal::Collapse(control.at, detail)),
         }
     }
     fn edit(self) -> forge_fea_lang::ShellEdgeEdit {
         match self {
-            Self::Swap => forge_fea_lang::ShellEdgeEdit::Swap,
+            Self::Swap | Self::Collapse => forge_fea_lang::ShellEdgeEdit::Swap,
             Self::Split => forge_fea_lang::ShellEdgeEdit::Split,
         }
     }
@@ -426,6 +436,12 @@ pub(super) struct Inspector {
     draft: String,
     rim_bounds: Vec<(String, Json)>,
     drag_origin: Option<Pos2>,
+    /// The mesh control selected in the list (one-based), marked in the view.
+    control: Option<usize>,
+    /// The region radius for Smooth here / Lock here, mm.
+    radius: String,
+    /// The element number typed into Go to element.
+    goto: String,
 }
 impl Inspector {
     fn reset(&mut self, rev: u64, preview: Option<&Preview>) {
@@ -605,6 +621,74 @@ fn report(ui: &Ui, key: &str, enabled: bool, on: bool) {
     });
 }
 
+/// The study's manual mesh controls: each one's status in words, the selected one marked in the
+/// view, and Remove for it. Returns the control to remove, if asked.
+pub(super) fn controls_list(
+    ui: &mut Ui,
+    places: &mut Vec<(String, Rect)>,
+    controls: &[forge_fea_lang::mesh_control::Status],
+    selected: &mut Option<usize>,
+) -> Option<usize> {
+    use forge_fea_lang::mesh_control::Outcome;
+    if controls.is_empty() {
+        return None;
+    }
+    if selected.is_some_and(|i| i > controls.len()) {
+        *selected = None;
+    }
+    ui.label(egui::RichText::new("Mesh controls").strong());
+    let mut remove = None;
+    for s in controls {
+        let kind = s.control.kind.name();
+        let kind = format!("{}{}", kind[..1].to_uppercase(), &kind[1..]);
+        let (state, detail, colour) = match &s.outcome {
+            Outcome::Applied(d) => ("applied", d, ui.visuals().text_color()),
+            Outcome::NotAttached(d) => ("not reattached", d, ui.visuals().warn_fg_color),
+        };
+        let r = ui
+            .selectable_label(
+                *selected == Some(s.index),
+                egui::RichText::new(format!("{} · {kind} · {state}", s.index)).color(colour),
+            )
+            .on_hover_text(detail.as_str());
+        note(places, &format!("control-{}", s.index), r.rect);
+        if r.clicked() {
+            *selected = (*selected != Some(s.index)).then_some(s.index);
+        }
+        if *selected == Some(s.index) {
+            caption(ui, detail);
+            if control(ui, places, "remove-control", "Remove control", true) {
+                remove = Some(s.index);
+            }
+        }
+    }
+    ui.separator();
+    remove
+}
+
+/// Each control's kind, status and account, for the page state a test reads.
+#[cfg(target_arch = "wasm32")]
+pub(super) fn controls_json(controls: &[forge_fea_lang::mesh_control::Status]) -> Json {
+    use forge_fea_lang::mesh_control::Outcome;
+    Json::Arr(
+        controls
+            .iter()
+            .map(|s| {
+                let (applied, detail) = match &s.outcome {
+                    Outcome::Applied(d) => (true, d),
+                    Outcome::NotAttached(d) => (false, d),
+                };
+                Json::obj(vec![
+                    ("index", Json::Num(s.index as f64)),
+                    ("kind", s.control.kind.name().into()),
+                    ("applied", applied.into()),
+                    ("detail", detail.as_str().into()),
+                ])
+            })
+            .collect(),
+    )
+}
+
 /// The docked property sheet's width (docs/ux/STANDARD.md §1: 320–380 px).
 pub(super) const PANEL_W: f32 = 340.;
 
@@ -720,6 +804,20 @@ pub(super) fn show(
                 );
                 note(places, "sample", Rect::from_center_size(pos, Vec2::splat(2.)));
             }
+            if let Some(s) = state.control.and_then(|i| p.controls.get(i - 1)) {
+                let at = raster.screen(
+                    state.view.project_relative(s.control.at, p.mesh.points[0]),
+                    image_rect,
+                );
+                let colour = if s.applied() { NEW_EDGE } else { OLD_EDGE };
+                paint.circle_stroke(at, 7., Stroke::new(2.5, colour));
+                paint.circle_filled(at, 2.5, colour);
+                note(
+                    places,
+                    "control-mark",
+                    Rect::from_center_size(at, Vec2::splat(14.)),
+                );
+            }
             if let Some(id) = state.selected {
                 let t = p.mesh.triangles[id - 1].map(|n| raster.screen(pr.nodes[n as usize], image_rect));
                 for i in 0..3 {
@@ -755,6 +853,10 @@ pub(super) fn show(
                                 }
                             }
                             paint.circle_filled(midpoint, 4.5, NEW_EDGE);
+                        }
+                        Ok(Proposal::Collapse(at, _)) => {
+                            let projected = state.view.project_relative(*at, p.mesh.points[0]);
+                            paint.circle_filled(raster.screen(projected, image_rect), 4.5, NEW_EDGE);
                         }
                         Err(_) => {}
                     }
@@ -858,19 +960,41 @@ pub(super) fn show(
                     if let Some(error) = &p.quality_issue {
                         ui.colored_label(ui.visuals().error_fg_color, error);
                     }
+                    let mut focus = None;
                     if control(ui, places, "worst", "Locate worst element", true) {
-                        state.select(Some(p.worst_element), p);
-                        let tri = p.mesh.triangles[p.worst_element - 1];
-                        let view = state.view.for_element(tri.map(|id| p.mesh.points[id as usize]));
+                        focus = Some(p.worst_element);
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label("Go to element");
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut state.goto)
+                                .desired_width(70.)
+                                .hint_text(format!("1–{}", p.mesh.triangles.len())),
+                        );
+                        note(places, "goto", r.rect);
+                        let id = state
+                            .goto
+                            .trim()
+                            .parse::<usize>()
+                            .ok()
+                            .filter(|id| (1..=p.mesh.triangles.len()).contains(id));
+                        let entered = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if (control(ui, places, "go", "Go", id.is_some()) || entered) && id.is_some() {
+                            focus = id;
+                        }
+                    });
+                    if let Some(id) = focus {
+                        state.select(Some(id), p);
+                        let tri = p.mesh.triangles[id - 1];
+                        let view = state.view.for_element(tri.map(|n| p.mesh.points[n as usize]));
                         if state.view != view {
                             state.view = view;
                             state.projection = None;
                         }
-
                         let pr = state
                             .projection
                             .get_or_insert_with(|| Projection::new(&p.mesh.points, state.view));
-                        let nodes = p.mesh.triangles[p.worst_element - 1].map(|n| pr.nodes[n as usize]);
+                        let nodes = tri.map(|n| pr.nodes[n as usize]);
                         let mut c = [0.; 2];
                         let mut span = 0f64;
                         for k in 0..2 {
@@ -920,6 +1044,7 @@ pub(super) fn show(
                                     for (op, label, key) in [
                                         (EdgeOperation::Swap, "Swap", "swap-mode"),
                                         (EdgeOperation::Split, "Split", "split-mode"),
+                                        (EdgeOperation::Collapse, "Collapse", "collapse-mode"),
                                     ] {
                                         let r = ui.selectable_value(&mut state.operation, op, label);
                                         note(places, key, r.rect);
@@ -960,6 +1085,11 @@ pub(super) fn show(
                                             );
                                             Some(("split", "Split at midpoint"))
                                         }
+                                        Ok(Proposal::Collapse(_, detail)) => {
+                                            ui.colored_label(NEW_EDGE, format!("Collapse: {detail}"));
+                                            ui.label("Rim and locked nodes stay where they are");
+                                            Some(("collapse", "Collapse edge"))
+                                        }
                                         Err(why) => {
                                             ui.label(why);
                                             None
@@ -968,18 +1098,85 @@ pub(super) fn show(
                                     if let Some((key, label)) = button
                                         && control(ui, places, key, label, true)
                                     {
-                                        act = Some(Action::EditEdge {
-                                            operation: state.operation.edit(),
-                                            revision: session.revision,
-                                            element: id,
-                                            edge: *edge,
+                                        act = Some(match result {
+                                            Ok(Proposal::Collapse(at, _)) => Action::AddControl(
+                                                forge_fea_lang::mesh_control::Control {
+                                                    kind: forge_fea_lang::mesh_control::Kind::Collapse,
+                                                    at: *at,
+                                                },
+                                                session.revision,
+                                            ),
+                                            _ => Action::EditEdge {
+                                                operation: state.operation.edit(),
+                                                revision: session.revision,
+                                                element: id,
+                                                edge: *edge,
+                                            },
                                         });
                                     }
                                 }
                             }
                         }
+                        if p.edge_swap_state.is_some() {
+                            // smooth or hold the mesh around this element, written as a control
+                            let centroid = {
+                                let t = p.mesh.triangles[id - 1].map(|n| p.mesh.points[n as usize]);
+                                Point3::new(
+                                    (t[0].x + t[1].x + t[2].x) / 3.,
+                                    (t[0].y + t[1].y + t[2].y) / 3.,
+                                    (t[0].z + t[1].z + t[2].z) / 3.,
+                                )
+                            };
+                            ui.label("Region around this element · radius (mm)");
+                            let r = ui.add(
+                                egui::TextEdit::singleline(&mut state.radius)
+                                    .desired_width(100.)
+                                    .hint_text(format!("{}", p.size_mm)),
+                            );
+                            note(places, "region-radius", r.rect);
+                            let radius = if state.radius.trim().is_empty() {
+                                Some(p.size_mm)
+                            } else {
+                                state
+                                    .radius
+                                    .trim()
+                                    .parse::<f64>()
+                                    .ok()
+                                    .filter(|v| v.is_finite() && *v > 0.)
+                            };
+                            ui.horizontal(|ui| {
+                                use forge_fea_lang::mesh_control::{Control, Kind};
+                                if control(ui, places, "smooth-here", "Smooth here", radius.is_some()) {
+                                    act = radius.map(|radius| {
+                                        Action::AddControl(
+                                            Control {
+                                                kind: Kind::Smooth { radius, passes: 3 },
+                                                at: centroid,
+                                            },
+                                            session.revision,
+                                        )
+                                    });
+                                }
+                                if control(ui, places, "lock-here", "Lock here", radius.is_some()) {
+                                    act = radius.map(|radius| {
+                                        Action::AddControl(
+                                            Control {
+                                                kind: Kind::Lock { radius },
+                                                at: centroid,
+                                            },
+                                            session.revision,
+                                        )
+                                    });
+                                }
+                            });
+                        }
                     }
                     ui.separator();
+                }
+                if let Some(p) = p
+                    && let Some(remove) = controls_list(ui, places, &p.controls, &mut state.control)
+                {
+                    act = Some(Action::RemoveControl(remove, session.revision));
                 }
                 let target = p.and_then(|p| p.hole_feature.as_deref()).unwrap_or("inner rims");
                 ui.label(format!("Rim mesh size · {target} (mm)"));
@@ -1048,6 +1245,8 @@ pub(super) fn ui_state(s: &Session) -> Json {
     });
     let integer = |v: Option<usize>| v.map_or(Json::Null, |n| Json::Num(n as f64));
     Json::obj(vec![
+        ("controls", p.map_or(Json::Null, |p| controls_json(&p.controls))),
+        ("selected_control", integer(i.control.filter(|_| valid))),
         ("path", Json::Str(s.path.clone())),
         ("revision", Json::Num(s.revision as f64)),
         ("shell_jobs_started", Json::Num(s.shell_jobs_started as f64)),

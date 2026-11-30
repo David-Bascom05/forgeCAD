@@ -140,6 +140,8 @@ pub(super) struct Inspector {
     node_mode: bool,
     cell_text: String,
     sizes: [String; 3],
+    /// The mesh control selected in the list (one-based).
+    control: Option<usize>,
 }
 
 impl Inspector {
@@ -537,6 +539,11 @@ pub(super) fn show(
                         }
                     }
                     ui.separator();
+                    if let Some(remove) =
+                        super::gui_fea_view::controls_list(ui, places, &p.domain.controls, &mut state.control)
+                    {
+                        action = Some(Action::RemoveControl(remove, s.revision));
+                    }
                     ui.label(format!("Domain {}", p.study.domain));
                     if let Some(refine) = &p.study.refine {
                         ui.label(format!("Local refinement · {refine}"));
@@ -568,6 +575,12 @@ pub(super) fn ui_state(s: &Session) -> forge_agent::json::Json {
     let selected = i.cell.filter(|_| valid);
     let integer = |n: Option<usize>| n.map_or(Json::Null, |n| Json::Num(n as f64));
     Json::obj(vec![
+        (
+            "controls",
+            p.map_or(Json::Null, |p| {
+                super::gui_fea_view::controls_json(&p.domain.controls)
+            }),
+        ),
         ("kind", "solid".into()),
         ("path", s.path.clone().into()),
         ("revision", Json::Num(s.revision as f64)),

@@ -733,6 +733,65 @@ impl Preview {
         .map(|op| op.info)
     }
 
+    /// Whether a collapse control at this edge's midpoint would apply, replayed exactly as the
+    /// study will replay it (after the study's locks) on a copy of this mesh: the control to
+    /// write and what it would do, or why it would not attach.
+    pub fn edge_collapse(
+        &self,
+        element_id: usize,
+        edge: usize,
+    ) -> Result<(crate::mesh_control::Control, String), String> {
+        use crate::mesh_control::{Control, Kind, Outcome};
+        let (state, _) = self.edit_state()?;
+        let tri = self
+            .mesh
+            .triangles
+            .get(element_id.wrapping_sub(1))
+            .ok_or_else(|| format!("element {element_id} is not in the mesh"))?;
+        if !(1..=3).contains(&edge) {
+            return Err(format!("edge {edge} is not 1, 2 or 3"));
+        }
+        let (a, b) = (
+            self.mesh.points[tri[edge - 1] as usize],
+            self.mesh.points[tri[edge % 3] as usize],
+        );
+        let control = Control {
+            kind: Kind::Collapse,
+            at: Point3::new((a.x + b.x) / 2., (a.y + b.y) / 2., (a.z + b.z) / 2.),
+        };
+        let mut controls: Vec<Control> = self
+            .controls
+            .iter()
+            .map(|s| s.control)
+            .filter(|c| matches!(c.kind, Kind::Lock { .. }))
+            .collect();
+        controls.push(control);
+        let mut mesh = Triangulation {
+            points: state.points.clone(),
+            triangles: self.mesh.triangles.clone(),
+        };
+        let loops: Vec<Vec<u32>> = self
+            .mesh
+            .sets
+            .iter()
+            .take(self.mesh.loops)
+            .map(|(_, l)| l.clone())
+            .collect();
+        let mut planar = crate::mesh_control::Planar {
+            mesh: &mut mesh,
+            loops: &loops,
+            geometry: state.geometry,
+        };
+        match crate::mesh_control::replay_planar(&mut planar, &controls)
+            .pop()
+            .map(|s| s.outcome)
+        {
+            Some(Outcome::Applied(detail)) => Ok((control, detail)),
+            Some(Outcome::NotAttached(why)) => Err(why),
+            None => Err("nothing replayed".into()),
+        }
+    }
+
     /// Inspect an edge by one-based solver indices; edges follow the cell winding.
     pub fn edge_swap(&self, element_id: usize, edge: usize) -> Result<EdgeSwap, String> {
         let (state, inc) = self.edit_state()?;

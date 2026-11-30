@@ -726,6 +726,22 @@ impl Gui {
                 element,
                 edge,
             } => session.edit_edge(revision, operation, element, edge),
+            Action::AddControl(control, revision) => {
+                if session.revision == revision && session.clean_study_current() {
+                    match forge_fea_lang::mesh_control::append(&session.source, &control) {
+                        Ok(text) => session.edit(text),
+                        Err(why) => session.status = why,
+                    }
+                }
+            }
+            Action::RemoveControl(index, revision) => {
+                if session.revision == revision && session.clean_study_current() {
+                    match forge_fea_lang::mesh_control::remove(&session.source, index) {
+                        Ok(text) => session.edit(text),
+                        Err(why) => session.status = why,
+                    }
+                }
+            }
             Action::Undo => session.undo(),
             Action::Redo => session.redo(),
             Action::Save => {
