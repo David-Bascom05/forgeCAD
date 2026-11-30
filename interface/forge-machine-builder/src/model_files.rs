@@ -933,43 +933,48 @@ pub fn sag(
         let threads = std::thread::available_parallelism().map_or(1, |c| c.get());
         let chunk = tris.len().div_ceil(4 * threads).max(1);
         let next = std::sync::atomic::AtomicUsize::new(0);
-        let (far, count) = std::thread::scope(|sc| {
-            let hs: Vec<_> = (0..threads)
-                .map(|_| {
-                    let (g, tris, next) = (&grid, &tris, &next);
-                    sc.spawn(move || {
-                        let (mut far, mut count) = (step, 0usize);
-                        let mut pts = Vec::new();
-                        loop {
-                            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) * chunk;
-                            if i >= tris.len() {
-                                break;
-                            }
-                            for t in &tris[i..(i + chunk).min(tris.len())] {
-                                pts.clear();
-                                samples(t, step, &mut pts);
-                                count += pts.len();
-                                for p in &pts {
-                                    if !g.within(*p, far) {
-                                        let d = g.dist(*p);
-                                        // inside the shipped mesh's solid: no farther from it
-                                        // than 0 (a part within a casting, met only through
-                                        // its surface)
-                                        if d > far && !g.inside(*p) {
-                                            far = d;
-                                        }
-                                    }
-                                }
+        let work = |g: &Grid, tris: &[[V3; 3]], next: &std::sync::atomic::AtomicUsize| {
+            let (mut far, mut count) = (step, 0usize);
+            let mut pts = Vec::new();
+            loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) * chunk;
+                if i >= tris.len() {
+                    break;
+                }
+                for t in &tris[i..(i + chunk).min(tris.len())] {
+                    pts.clear();
+                    samples(t, step, &mut pts);
+                    count += pts.len();
+                    for p in &pts {
+                        if !g.within(*p, far) {
+                            let d = g.dist(*p);
+                            // inside the shipped mesh's solid: no farther from it than 0 (a part
+                            // within a casting, met only through its surface)
+                            if d > far && !g.inside(*p) {
+                                far = d;
                             }
                         }
-                        (far, count)
+                    }
+                }
+            }
+            (far, count)
+        };
+        // one core (and WASI, which spawns no thread): here
+        let (far, count) = if threads == 1 || cfg!(target_family = "wasm") {
+            work(&grid, &tris, &next)
+        } else {
+            std::thread::scope(|sc| {
+                let hs: Vec<_> = (0..threads)
+                    .map(|_| {
+                        let (g, tris, next, work) = (&grid, &tris, &next, &work);
+                        sc.spawn(move || work(g, tris, next))
                     })
-                })
-                .collect();
-            hs.into_iter()
-                .map(|h| h.join().expect("a sag thread"))
-                .fold((0.0f64, 0usize), |a, b| (a.0.max(b.0), a.1 + b.1))
-        });
+                    .collect();
+                hs.into_iter()
+                    .map(|h| h.join().expect("a sag thread"))
+                    .fold((0.0f64, 0usize), |a, b| (a.0.max(b.0), a.1 + b.1))
+            })
+        };
         n += count;
         let bound = far + step + chord;
         // to 0.1 mm, up
