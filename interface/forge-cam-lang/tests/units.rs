@@ -166,3 +166,18 @@ fn an_inch_step_coarser_than_the_tolerance_is_said() {
         cam.warnings
     );
 }
+
+#[test]
+fn an_inch_program_runs_on_its_machine_as_the_mm_one() {
+    // the control reads it in inches: the same joint motion (to the inch rounding), no contact
+    let mm = run("fanuc", "");
+    let inch = run("fanuc", ", units: \"inch\"");
+    assert!(inch.programs[0].inch && !mm.programs[0].inch);
+    let a = mm.machine_run(0).expect("mm run");
+    let b = inch.machine_run(0).expect("inch run");
+    assert!(b.contacts.contacts.is_empty() && a.contacts.contacts.is_empty());
+    assert!(b.tl.violations.is_empty(), "{:?}", b.tl.violations);
+    assert!(b.contacts.pairs_checked > 0);
+    let (ta, tb) = (a.tl.t_min, b.tl.t_min);
+    assert!((ta - tb).abs() <= 0.01 * ta, "{ta} s in mm, {tb} s in inches");
+}

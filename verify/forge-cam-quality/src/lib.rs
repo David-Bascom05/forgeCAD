@@ -540,6 +540,8 @@ pub struct ProgView<'a> {
     pub post: &'a str,
     pub text: Option<&'a str>,
     pub error: Option<&'a str>,
+    /// Posted in inches: the control reads it in inches.
+    pub inch: bool,
 }
 
 impl<'a> CamView<'a> {
@@ -579,6 +581,7 @@ impl<'a> CamView<'a> {
                     post: &p.post,
                     text: p.text.as_deref(),
                     error: p.error.as_deref(),
+                    inch: p.inch,
                 })
                 .collect(),
             tools: cam.tool_uses(),
@@ -1060,6 +1063,7 @@ fn timeline(cam: &CamView, cfg: &Config, mlib: &forge_machine::library::Library,
                 .ok_or_else(|| format!("no dialect `{}`", p.post))?;
             let control =
                 forge_machine::gcode::Control::for_machine(def, dsrc, 1).map_err(|e| e.to_string())?;
+            let control = if p.inch { control.in_inches()? } else { control };
             let mut s = Setup::new(def, control).map_err(|e| e.to_string())?;
             let letters = s.control.letters.clone();
             // G54..G59: word 0 at the machine's tip 500 − Z − H above its zero (as the generic

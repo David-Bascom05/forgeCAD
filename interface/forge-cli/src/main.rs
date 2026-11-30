@@ -1,8 +1,9 @@
 mod agent_bridge;
+mod certify;
 mod fg;
 mod model;
-mod simplify;
 mod serve;
+mod simplify;
 mod web;
 
 use fg::{Args, COMMANDS};
@@ -48,6 +49,7 @@ fn usage() -> ExitCode {
          forgecad simplify refresh|pause|resume|detach DERIVED.fg\n       \
          forgecad edit FILE.fg 'OP'.. [--base VERSION]   (typed ops, as a part's fixes give them; export F.fg stl|3mf|obj|urdf|dxf [SHEET])\n       \
          forgecad cam FILE.fg [sheet] [--json] [-o OUT]   (a machining document: certified toolpaths, the program or setup sheet)\n       \
+         forgecad cam FILE.fg certify [--strict] [--json]   (the whole document as a release gate: exit 0 clean, 3 in part, 1 a violation)\n       \
          forgecad export FILE.fg pcb-fab [VARIANT] -o OUTPUT.zip\n       \
          forgecad pcb FILE.fg [summary|libraries|layers|stackup|finishes|routing|placements|pads|connectivity|ratsnest|artwork LAYER_ID|artwork SIDE FILM|handoff [VARIANT]|repack [fixed=J1,J2] [gap=MM] [rotate] [circuit=REF,REF] [independent] [BLOCK:VERSION@REF=X,Y,DEG ...]|floorplan [variant=ID] [NAME@GROUP=DX,DY ...]|drc] [--json]\n       \
          forgecad schematic FILE.fg [pin PATH [VARIANT]|tree PATH|sheet PATH|libraries|nets|diff-pairs|links|symbols|board [VARIANT]|erc [VARIANT]] [--json]\n       \
@@ -769,7 +771,7 @@ fn command(cmd: &str, argv: &[String]) -> ExitCode {
         file: argv[0].clone(),
         ..Args::default()
     };
-    let (mut json, mut out, mut allow_uncertified) = (false, None, false);
+    let (mut json, mut out, mut allow_uncertified, mut strict) = (false, None, false, false);
     let mut it = argv[1..].iter();
     while let Some(w) = it.next() {
         match w.as_str() {
@@ -789,14 +791,34 @@ fn command(cmd: &str, argv: &[String]) -> ExitCode {
             "--placeholder-limits" => a.words.push("placeholder-limits".into()),
             "-o" => out = it.next().cloned(),
             "--allow-uncertified" => allow_uncertified = true,
+            "--strict" => strict = true,
             w if w.starts_with("--") => {
                 eprintln!(
-                    "unknown option {w} (--json --labels --px --at --base -o; bendsim: --vendor --tooling --sequence --sheet --uts; urdf: --placeholder-limits; cam post: --allow-uncertified)"
+                    "unknown option {w} (--json --labels --px --at --base -o; bendsim: --vendor --tooling --sequence --sheet --uts; urdf: --placeholder-limits; cam post: --allow-uncertified; cam certify: --strict)"
                 );
                 return ExitCode::from(2);
             }
             _ => a.words.push(w.clone()),
         }
+    }
+    // `cam F certify [--strict]`: the whole document as a release gate (forgecad.certify/1)
+    if cmd == "cam" && a.words.first().is_some_and(|w| w == "certify") {
+        let path = Path::new(&a.file);
+        return match certify::certify(path) {
+            Ok(c) => {
+                let text = if json {
+                    c.json(strict).to_string()
+                } else {
+                    c.text(strict)
+                };
+                let _ = writeln!(std::io::stdout(), "{text}");
+                ExitCode::from(c.exit(strict))
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::from(2)
+            }
+        };
     }
     // `cam F post [PROGRAM] [-o FILE|DIR] [--allow-uncertified]`: the NC files, as the app exports them
     if cmd == "cam" && a.words.first().is_some_and(|w| w == "post") {

@@ -28,7 +28,23 @@ forgecad cam F.fg [--json] [-o PROGRAM]     the reply, and the program if releas
                                              in full, 3 released but certified except G5 or G4 (a setup
                                              not placed with `at:`), 1 refused
 forgecad cam F.fg sheet -o SHEET.html        the setup sheet
+forgecad cam F.fg certify [--strict] [--json] the whole document as a release gate (forgecad.certify/1)
 ```
+
+`certify` is for CI and releases: every op certified on what its posted text means, every
+program posted and read back, a turning document with the exact in-process stock and its
+leftover (`cam F check`), and each milling setup's posted program run on its machine
+(forge-machine: travel, feeds, every pair of bodies through every move, the program read in
+inches when it is posted in them). Every violation is an entry (`rule`, `at`, `what`): a refused
+op, a program not posted or not read back, a machine collision. What was not checked is listed
+and never counted as passed: a setup with no `at:` (the machine run's placement is the
+simulation's own, so its contacts are not judged), a program the machine cannot run (the
+certification is then "… except the machine run"), and a tool body near the stock as first given
+(a superset; G2 and G3 decide every tool body against the in-process stock, proven). Exit 0: no
+violation and certified in full; 3: no violation, certified in part (`--strict` makes it 1); 1: a
+violation; 2: the document could not be read. `tools/ci/cam-certify.sh` runs it over every shipped
+example (and `forgecad machine` over every setup in examples/machine) against
+`examples/CERTIFY.txt`, in CI (`cam-certify.yml`).
 The document layer is `interface/forge-cam-lang` (`forge_cam_lang::run`); forge-lang itself only
 gains `hole_view`, so a part's build links and runs none of CAM.
 Over MCP the tool is `cam` (`file`, and `what: sheet`).

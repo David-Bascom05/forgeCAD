@@ -204,6 +204,8 @@ impl Cam {
             .cloned()
             .ok_or_else(|| format!("machine `{}` is not one forge-machine defines", s.machine))?;
         let control = gcode::Control::for_dialect(&def, &prog.post, 1)?;
+        // an inch program is read by the control in inches (its inch decimals)
+        let control = if prog.inch { control.in_inches()? } else { control };
         // the tools, as stacked cylinders from the tip; their gauge length is the assembly's top
         let mut tools = vec![];
         let mut h = vec![];

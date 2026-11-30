@@ -1606,6 +1606,8 @@ certified as the mm program; an inch step coarser than the setup's `tol:` is a w
 forgecad cam F.fg [--json] [-o F.nc]       post and certify; exit 0 full, 3 partial, 1 refused
 forgecad cam F.fg post [PROGRAM] [-o F]    the NC text (refused unless certified)
 forgecad cam F.fg sheet -o F.html          the setup sheet
+forgecad cam F.fg certify [--strict]       release gate (forgecad.certify/1): every op, program and
+                                           machine run; exit 0 clean, 3 in part, 1 a violation
 ```
 
 ## Schematics and symbol libraries

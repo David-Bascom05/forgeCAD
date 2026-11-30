@@ -458,6 +458,8 @@ pub struct ProgramOut {
     /// `OutOfOrder`, ..).
     pub code: Option<String>,
     pub round_trip: bool,
+    /// In inches (`units: "inch"`): lengths in 10^-decimals inch, feeds in inch/min.
+    pub inch: bool,
 }
 
 /// Each built-in's arguments: keywords, and `#0`, `#1`.. for positionals. `named_of` refuses any
@@ -10510,6 +10512,7 @@ impl Cam {
             error: None,
             code: None,
             round_trip: false,
+            inch: opts.inch,
         };
         let mut d = match forge_post::Dialect::get(post) {
             Ok(d) => d,

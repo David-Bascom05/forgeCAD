@@ -1237,6 +1237,8 @@ fn units_choose_inches_and_back() {
     assert_eq!(w.run.as_ref().unwrap().certification, "full");
     let p = w.run.as_ref().unwrap().program("prog").expect("posted");
     assert!(p.text.as_deref().is_some_and(|t| t.contains("G20") && !t.contains("G21")), "{:?}", p.error);
+    // the cycle time is the inch text's, read by the control in inches
+    assert!(w.run.as_ref().unwrap().setup_cycle("op1").is_some(), "no cycle time in inches");
     shot(&mut h, "cam-units-inch");
     tap(&mut h, "cam:programs:prog:units");
     tap(&mut h, "cam:programs:prog:units:0");
