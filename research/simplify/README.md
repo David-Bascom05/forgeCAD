@@ -94,6 +94,30 @@ Fillets, R = 1000 (every blend), 1914 parts:
 - **Removal cost** (the whole preview, import included): median 6 ms per part, 95th percentile
   0.5 s, 99th 3.1 s, largest 17 s (97 % under 1 s).
 
+**Every rule at once** (`--fillets --chamfers --blind-holes --counterbores --countersinks
+--curved-pockets --curved-bosses --text` at 1000 mm, `--fill-voids`), the same 1914 parts:
+
+| action | count |
+|---|---:|
+| remove fillet / refuse fillet | 4122 / 2141 |
+| remove chamfer / refuse chamfer | 1712 / 2084 |
+| fill blind hole / fill counterbore / fill countersink / refuse hole | 637 / 181 / 7 / 9 |
+| fill pocket / remove boss / refuse detail | 174 / 216 / 45 |
+| remove text | 776 |
+| fill voids | 4 |
+
+- 903 parts had something removed. **Errors: 0 introduced**: the 76 errors all occur with no
+  rules too (the 3 not seen in the fillet run are snapshots over the 64 MB limit or not
+  reopening, which `create` hits with no rules as well).
+- OCCT agrees on the change in volume on 341 parts. It could not be compared on 439 (the face
+  lookup by rounded points: with chamfers and holes many faces sit close together), and
+  disagrees on 116, as above.
+- At 1000 mm `--text` takes every set of two or more prismatic details on a face, so most of
+  the 776 are ordinary pockets and bosses; at a lettering size it takes lettering.
+- Cost (whole preview, import included): median 7 ms, 95th percentile 1.2 s, 99th 7.3 s. The
+  largest, 240 s (00381548: one pocket in 63 refused, after which each of the 62 others was healed
+  and checked on its own), led to halving the batch instead: 33 s, the same result.
+
 A first run found the healer dropping an imported body's read tolerances, after which every heal
 of some parts failed on the import's own gaps (one part spent 176 s refusing 68 groups); kept now,
 those parts heal.

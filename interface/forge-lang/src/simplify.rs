@@ -882,9 +882,10 @@ struct Removal {
     adds: bool,
 }
 
-/// Take away details with `delete_faces`: all at once where that heals, else one by one, each
-/// refused (`refuse`) by name when its gap does not close, the result fails its checks, or the
-/// material goes the wrong way. Returns the healed body, if any went.
+/// Take away details with `delete_faces`: all at once where that heals, else each half on its
+/// own (so one that will not go costs a few tries, not one per detail), each refused (`refuse`)
+/// by name when its gap does not close, the result fails its checks, or the material goes the
+/// wrong way. Returns the healed body, if any went.
 fn remove_each(
     body: &Body,
     id: &str,
@@ -917,44 +918,32 @@ fn remove_each(
         volume,
         why,
     };
+    // all at once; where that fails, each half on its own, down to the one that will not go
     let mut mass: Mass = forge_topo::mass::mass(body).ok();
-    let mut tried = mass.clone();
-    if let Ok((healed, volumes)) = heal(body, &todo, &mut tried) {
-        for (r, volume) in todo.into_iter().zip(volumes) {
-            let action = r.action;
-            changes.push(change(r, action, volume, None));
-        }
-        return Ok(Some(healed));
-    }
     let mut current: Option<Body> = None;
-    let mut same: Option<(String, usize)> = None;
-    for r in todo {
-        if let Some((why, n)) = &same
-            && *n >= 3
-        {
-            let why = format!("not tried: {n} details before it failed alike: {why}");
-            changes.push(change(r, refuse, None, Some(why)));
-            continue;
-        }
+    let mut stack: Vec<Vec<Removal>> = vec![todo];
+    while let Some(batch) = stack.pop() {
         let from = current.as_ref().unwrap_or(body);
         let mut tried = mass.clone();
-        let one = [r];
-        match heal(from, &one, &mut tried) {
+        match heal(from, &batch, &mut tried) {
             Ok((healed, volumes)) => {
-                same = None;
-                let [r] = one;
-                let action = r.action;
-                changes.push(change(r, action, volumes[0], None));
+                for (r, volume) in batch.into_iter().zip(volumes) {
+                    let action = r.action;
+                    changes.push(change(r, action, volume, None));
+                }
                 current = Some(healed);
                 mass = tried;
             }
-            Err(why) => {
-                same = match same.take() {
-                    Some((last, n)) if last == why => Some((last, n + 1)),
-                    _ => Some((why.clone(), 1)),
-                };
-                let [r] = one;
+            Err(why) if batch.len() == 1 => {
+                let r = batch.into_iter().next().expect("one");
                 changes.push(change(r, refuse, None, Some(why)));
+            }
+            Err(_) => {
+                let mut first = batch;
+                let second = first.split_off(first.len() / 2);
+                // the first half first: pushed last
+                stack.push(second);
+                stack.push(first);
             }
         }
     }
