@@ -33,8 +33,6 @@ pub struct Sk {
     /// The numbers that placed and sized entities, by role ("x", "y" of a point or a circle's
     /// written centre, "r"), with where they came from: what fixes that move or resize set.
     pub nums: Vec<(EntityId, &'static str, crate::values::Num)>,
-    /// The points `S.region(at:)` named faces by, in order: a region value is its index here.
-    pub regions_at: Vec<Point2>,
     /// The solve `finish` came to (its regions worked out once, for this run and the next).
     done: Done,
 }
@@ -105,7 +103,6 @@ impl Sk {
             params: Default::default(),
             free: false,
             nums: vec![],
-            regions_at: vec![],
             done: Done::default(),
         }
     }

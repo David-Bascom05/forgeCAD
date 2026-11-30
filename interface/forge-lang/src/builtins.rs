@@ -764,6 +764,7 @@ pub(crate) fn mk_ent(sk: &Rc<RefCell<Sk>>, id: EntityId) -> Value {
         id,
         kind,
         loop_segs: Rc::new(vec![]),
+        at: forge_math::Point2::ORIGIN,
     })
 }
 
@@ -773,6 +774,7 @@ fn mk_loop(sk: &Rc<RefCell<Sk>>, segs: Vec<EntityId>) -> Value {
         id: segs[0],
         kind: EntKind::Loop,
         loop_segs: Rc::new(segs),
+        at: forge_math::Point2::ORIGIN,
     })
 }
 
@@ -1774,8 +1776,7 @@ pub(crate) fn profile_of(
             Ok((s, p, segs))
         }
         Value::Ent(e) if e.kind == EntKind::Region => {
-            let at = e.sk.borrow().regions_at[e.id.0 as usize];
-            let (p, ids) = e.sk.borrow().region(at, span)?;
+            let (p, ids) = e.sk.borrow().region(e.at, span)?;
             Ok((e.sk.clone(), p, ids))
         }
         Value::Ent(e) => {
@@ -1823,8 +1824,7 @@ pub(crate) fn profiles_of(xs: &[Value], span: Span) -> R<Regions> {
                 });
             }
             sk = Some(e.sk.clone());
-            let at = e.sk.borrow().regions_at[e.id.0 as usize];
-            let (p, more) = e.sk.borrow().region(at, span)?;
+            let (p, more) = e.sk.borrow().region(e.at, span)?;
             ps.push(p);
             ids.extend(more.into_iter().filter(|m| !ids.contains(m)).collect::<Vec<_>>());
         }
@@ -3189,6 +3189,7 @@ pub fn member(ev: &mut Eval, v: Value, name: &str, span: Span) -> R<Value> {
                     id,
                     kind: EntKind::Point,
                     loop_segs: Rc::new(vec![]),
+                    at: forge_math::Point2::ORIGIN,
                 })
             };
             use forge_sketch::Entity as E;

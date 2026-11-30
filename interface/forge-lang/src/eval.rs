@@ -102,6 +102,8 @@ pub struct Ent {
     pub id: EntityId,
     pub kind: EntKind,
     pub loop_segs: Rc<Vec<EntityId>>,
+    /// A region's point (`S.region(at:)`), in its sketch's plane; the origin for any other.
+    pub at: forge_math::Point2,
 }
 
 impl std::fmt::Debug for Ent {
@@ -1914,6 +1916,7 @@ impl<'s> Eval<'s> {
                             id,
                             kind,
                             loop_segs: Rc::new(vec![]),
+                            at: forge_math::Point2::ORIGIN,
                         }));
                     }
                     o => {
@@ -2076,18 +2079,17 @@ impl<'s> Eval<'s> {
             let a = crate::builtins::Args::bind(self, "region", &["at"], args, span)?;
             let p = crate::builtins::p2_of(self, a.req("at")?, a.span("at"))?;
             let at = crate::builtins::pos2(self, p);
-            let k = {
-                let mut s = sk.borrow_mut();
-                s.regions_at.push(at);
-                s.regions_at.len() - 1
-            };
             // found now, so a point outside every region is said where it's written
             sk.borrow().region(at, a.span("at"))?;
+            // the region kept in the value (not the sketch, which stays its size): its point;
+            // an id of its own from the point, so two regions are two entities
+            let id = EntityId(at.x.to_bits() ^ at.y.to_bits().rotate_left(29) | 1 << 62);
             return Ok(Value::Ent(Ent {
                 sk,
-                id: EntityId(k as u64),
+                id,
                 kind: EntKind::Region,
                 loop_segs: Rc::new(vec![]),
+                at,
             }));
         }
         // `E.side(entity)`: the face one entity of E's profile made
@@ -2631,6 +2633,7 @@ impl<'s> Eval<'s> {
             id: first,
             kind: EntKind::Loop,
             loop_segs: Rc::new(st.segs),
+            at: forge_math::Point2::ORIGIN,
         });
         self.bind(name, v, s.span)
     }
