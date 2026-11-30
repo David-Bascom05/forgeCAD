@@ -18,7 +18,7 @@ It makes no regions and is never a profile.
 ## Language
 
 ```
-sketch3d run {
+sketch run(on: space) {
   a = pt3(0, 0, 0)                        fixed point (coordinates in the part's frame)
   b = near3(100, 0, 0)                    free point (a starting guess)
   c = pt3(base.end.center)                a point of the part: placed there, read afresh
@@ -38,8 +38,9 @@ pipe = sweep(sec.c, along: run.path(l1, r, l2))   one chain, in order
 frame = members(run, section: ..)                 every line a member
 ```
 
-- `sketch3d NAME { .. }` is a block like `sketch`, but it is not `on:` a plane. Coordinates are
-  in the part's frame. Inside a component, they are in the component's frame.
+- `sketch NAME(on: space) { .. }` is the sketch block, with the space in place of a plane, so the
+  grammar does not change. Coordinates are in the part's frame. Inside a component, they are in
+  the component's frame.
 - Row names follow the 2D sketch's: `l1.a`, `l1.b`, `l1.dir`, `r.center`, `s.0`. Members give
   points (`.x .y .z` as lengths), directions and frames: `l1.frame` has z along the line.
 - `S.path(..)` chains the named curves in order. A gap is `PathGap`; a corner is allowed, and
@@ -114,7 +115,7 @@ helix as an exact rational approximation already used by `coil`). These feed `sw
   freedom are counted for a free line (6), for a line along x through a fixed point (1), and for
   a fully dimensioned run (0).
 - **Language.**
-  - `sketch3d` rows and their errors.
+  - `sketch NAME(on: space)` rows and their errors.
   - A sweep along a 3D path whose volume is exact: a circle swept along an L made of two lines
     and a bend radius gives two cylinders and a torus quarter.
   - `members` on a 3D sketch's lines.
