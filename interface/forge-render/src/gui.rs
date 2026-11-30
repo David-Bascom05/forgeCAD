@@ -1600,6 +1600,10 @@ impl Gui {
                 v.dirty = true;
             }
             v.nav.scale = self.pixels_per_point;
+            if v.renderer.line_scale != self.pixels_per_point {
+                v.renderer.line_scale = self.pixels_per_point;
+                v.dirty = true;
+            }
         }
         if let Some(mut v) = self.view.take() {
             let was = (v.renderer.back_colour, v.renderer.look.clone());
