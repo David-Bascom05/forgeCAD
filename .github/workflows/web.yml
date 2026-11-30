@@ -26,6 +26,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # a merge queue's group runs it too: train-gates.yml leaves forge-render's tests to `gpu` here
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
 
 # A new push to a pull request cancels that pull request's runs still queued or running for its

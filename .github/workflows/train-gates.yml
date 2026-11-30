@@ -21,7 +21,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [guards, hidden, clippy, native, render, wasm, gate]
+        # No `render`: it was forge-render's `cargo test --release --locked --no-fail-fast` on
+        # lavapipe, the command web.yml's `gpu` job runs on every pull request (and merge group)
+        # on this same commit, whole and judged strictly. That ran the same tests twice for
+        # each push. clippy and wasm stay: they build the packages the diff reaches, whose
+        # features unify differently from clippy.yml's and wasm.yml's whole-workspace builds.
+        check: [guards, hidden, clippy, native, wasm, gate]
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_RELEASE_DEBUG: 0
@@ -47,11 +52,6 @@ jobs:
         if: matrix.check == 'wasm'
         with:
           node-version: 22
-      - name: Install software Vulkan
-        if: matrix.check == 'render'
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q mesa-vulkan-drivers
       - name: Prepare exact Callgrind runner
         if: matrix.check == 'gate'
         run: |
