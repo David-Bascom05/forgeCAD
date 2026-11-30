@@ -114,3 +114,9 @@ Bits are identical. Strict total +0.0089% (A alone: +0.0063%). Lines over the ba
 | quadarm edit | 81996101 | 82016831 | 82028668 | +0.0397% | +11837 |
 | upto nary1 | 30030341 | 30048552 | 30048552 | +0.0606% | +0 |
 | upto seq | 40023425 | 40041637 | 40041637 | +0.0455% | +0 |
+
+Re-run at 5a19a90e, after the UI review fixes (chip, sheet text, title-block defaults, web places):
+the same lines within 17 instructions each (conrod edit 118246540, worst +0.0775%; strict total
++0.0089%). Those fixes are in the drawing renderer, the dialogs and a drawing's title block, none
+of them on the measured build path. Guards, hidden, clippy, native (main-identical slow tests
+only), render and wasm are green.
