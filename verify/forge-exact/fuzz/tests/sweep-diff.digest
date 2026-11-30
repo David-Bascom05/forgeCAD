@@ -52,6 +52,7 @@ examples/rack18u/hw/rack_screw_m6x16.fg#3 agree
 examples/rack18u/hw/tests/plates/pan_under_t3.fg#1 agree
 examples/rack18u/hw/tests/plates/rail_sq_t2.fg#1 agree
 examples/rack18u/panels/test_parts/post_standin.fg#1 agree
+examples/render/plate_boss_holes.fg#1 agree
 examples/robot/base.fg#1 agree
 examples/robot/finger.fg#1 agree
 examples/robot/link.fg#1 agree
@@ -1452,6 +1453,7 @@ research/thread-math/stress/cross-hole-before.fg#1 agree
 research/thread-math/stress/fine-long-int.fg#1 agree
 research/thread-math/stress/four-holes.fg#1 agree
 research/thread-math/stress/nut-m10.fg#1 agree
+research/ui-audit/sketch-ortho/plate.fg#1 agree
 taper/00000 agree
 taper/00001 refused_ok
 taper/00002 agree
