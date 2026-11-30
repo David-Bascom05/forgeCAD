@@ -6,18 +6,20 @@
 // do with them; and Export CSV said "Couldn't write ...: operation not supported on this
 // platform" (it wrote through std's files, which a page has none of).
 //   node web/tests/export.cjs OUT   (OUT: web/build.sh's output)
-// The page is 1280x800 (offscreen), so the chrome is where these coordinates say.
+// The page is 1280x800 (offscreen); Weldments, Cut List and Export CSV are clicked where the page
+// says they are (its state's places), so a tool added to the ribbon moves nothing here.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const t = require("./lib.cjs");
 
-const at = {
-  weldmentsTab: [363, 55],
-  cutList: [343, 110],
-  exportCsv: [603, 710],
-};
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+// the mouse at the middle of the place the page names
+async function clickPlace(p, name) {
+  const s = await t.until(p, (s) => s.places?.some((x) => x.name === name), name, 30000);
+  const [x, y, w, h] = s.places.find((x) => x.name === name).rect;
+  await p.mouse.click(x + w / 2, y + h / 2);
+}
 
 (async () => {
   const app = path.resolve(process.argv[2] ?? "web/out");
@@ -46,11 +48,11 @@ const pause = (ms) => new Promise((r) => setTimeout(r, ms));
     t.check(p);
 
     // Weldments > Cut List > Export CSV: written beside the part, on the machine serving the page
-    await p.mouse.click(...at.weldmentsTab);
+    await clickPlace(p, "tab:Weldments");
     await pause(800);
-    await p.mouse.click(...at.cutList);
+    await clickPlace(p, "tool:Cut List");
     await pause(1500);
-    await p.mouse.click(...at.exportCsv);
+    await clickPlace(p, "weld:cutlist:export");
     const csvSaid = (
       await t.until(p, (s) => /Cut list written|Couldn't write/.test(s.status), "the cut list's export", 60000)
     ).status;
