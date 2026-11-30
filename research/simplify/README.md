@@ -65,7 +65,38 @@ CADFS (Onshape/Parasolid AP242), `sorted(unique_models.json)[::200]`, 1914 parts
 preview reports (`--faces` gives each face's `at`), removes them with `BRepAlgoAPI_Defeaturing`,
 and the volumes are compared.
 
-CADFS_TABLE
+Fillets, R = 1000 (every blend), 1914 parts:
+
+| | parts |
+|---|---:|
+| nothing within the rule recognized | 1282 |
+| groups removed (4122 groups on 477 parts), OCCT agrees on the change in volume | 286 |
+| groups removed, OCCT disagrees or could not be compared (below) | 186 |
+| groups refused by name, none removed | 85 |
+| error | 75 |
+
+- **Errors: 0 introduced.** Every one is an error Simplify gives the part with no rules: import
+  refusals (sheets, closed spline faces), sources failing the topology check, the 64 MB snapshot
+  limit, snapshots that do not reopen.
+- **Where OCCT could not be compared** (112): the face lookup by the preview's rounded points
+  found none or two faces.
+- **Where OCCT disagrees** (74): OCCT leaves the part as it was (16), returns an invalid solid (6)
+  or one far from any removal (a part five times over, 8), or a different volume (44).
+  - Of the 44, 13 agree once both changes are taken exactly: the report's rounding hid it, and
+    each part's `include` entry now carries its exact change.
+  - Every disagreement inspected was OCCT's: a lug's rounded end extended to the walls' meeting
+    edge (ours) where OCCT changes nothing; sheet-metal bends; and corner rounds where ours adds
+    exactly r²(1 − π/4) t per corner (134.126, 26.825, 53.65 for t = 25, 5, 10) and OCCT is off by
+    0.9 %.
+- **Refusals** (2141 groups): springs not two single edges, vertex solves that do not converge on
+  the supports, heals whose faces would cross. Each is named, with its reason, and the part is
+  otherwise simplified.
+- **Removal cost** (the whole preview, import included): median 6 ms per part, 95th percentile
+  0.5 s, 99th 3.1 s, largest 17 s (97 % under 1 s).
+
+A first run found the healer dropping an imported body's read tolerances, after which every heal
+of some parts failed on the import's own gaps (one part spent 176 s refusing 68 groups); kept now,
+those parts heal.
 
 ## Chamfers (`--chamfers S`, `Rules::chamfer_size`)
 
