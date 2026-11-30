@@ -1333,10 +1333,75 @@ fn a_machine_collision_is_shown_with_its_bodies_and_the_setup_to_edit() {
     }
     assert!(h.click("tool:Checks"));
     shot(&mut h, "cam-real-machine-collision");
+    // shown on the machine: the posted code playing, at the contact, its marker picked
+    tap(&mut h, "camsim:fix:show:0");
+    let t0 = std::time::Instant::now();
+    while h.gui.shell.camsim.as_ref().unwrap().sim.source.is_none() {
+        assert!(t0.elapsed().as_secs() < 30, "never shown on the machine");
+        h.step();
+    }
+    {
+        let st = h.gui.shell.camsim.as_ref().unwrap();
+        let k = st.issue.expect("the contact picked");
+        assert_eq!(st.sim.markers[k].rule, "machine_collision");
+    }
+    shot(&mut h, "cam-real-machine-collision-on-the-machine");
     tap(&mut h, "camsim:fix:edit:0");
     let t0 = std::time::Instant::now();
     while h.gui.shell.cam.as_ref().unwrap().setup_dlg.is_none() {
         assert!(t0.elapsed().as_secs() < 30, "the setup's dialog never opened");
         h.step();
+    }
+}
+
+/// The review set for the machine checks (docs/ux/STANDARD.md §10, §11), with FORGE_UI_SHOTS:
+/// at 1400 x 860, 1600 x 1000 and 1024 x 700, the simulation's Checks for the pump cover on the
+/// VF-2 (what it was checked against), the vise into the table (the fix offered) and the UMC-750
+/// crash plan (the machine collision, the setup to edit). Nothing to do without FORGE_UI_SHOTS.
+#[test]
+fn the_machine_checks_review_shots() {
+    let Ok(dir) = std::env::var("FORGE_UI_SHOTS") else { return };
+    let at = "at: (-381, -211.6, -471.885)";
+    type Edit = Box<dyn Fn(String) -> String>;
+    let docs: [(&str, &str, &str, Edit); 3] = [
+        ("checked-against", "pump_cover.fg", "pump_cover_cam.fg", Box::new(|s| s)),
+        ("seat-fix", "pump_cover.fg", "pump_cover_cam.fg", Box::new(move |s: String| s.replace(at, "at: (-381, -211.6, -476.885)"))),
+        ("collision", "sensor_mount.fg", "sensor_mount_crash_cam.fg", Box::new(|s| s)),
+    ];
+    for (w, hgt) in [(1400.0, 860.0), (1600.0, 1000.0), (1024.0, 700.0)] {
+        for (name, part, plan, edit) in &docs {
+            let ex = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/machined"));
+            let d = std::env::temp_dir().join(format!("fg-cam-ui-{}-shots-{name}-{w}", std::process::id()));
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::copy(ex.join(part), d.join(part)).unwrap();
+            let file = d.join(plan);
+            std::fs::write(&file, edit(std::fs::read_to_string(ex.join(plan)).unwrap())).unwrap();
+            let mut h = match Headless::new((w, hgt), 1.0) {
+                Ok(h) => h,
+                Err(e) => {
+                    eprintln!("skipped: {e}");
+                    return;
+                }
+            };
+            h.step();
+            h.gui.open(file.to_str().unwrap());
+            settle(&mut h);
+            sim_ready(&mut h);
+            assert!(h.click("tool:Checks"));
+            let keep = |h: &mut Headless, name: &str| {
+                for _ in 0..12 {
+                    h.step();
+                }
+                let png = h.png().unwrap();
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(std::path::Path::new(&dir).join(format!("native-machines-{name}-{w}x{hgt}.png")), png)
+                    .unwrap();
+            };
+            keep(&mut h, name);
+            if *name == "collision" {
+                tap(&mut h, "camsim:fix:show:0");
+                keep(&mut h, "collision-on-the-machine");
+            }
+        }
     }
 }

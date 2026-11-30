@@ -304,10 +304,13 @@ fn shipped_any(machine: &str) -> Option<PathBuf> {
     })
 }
 
-/// A built-in machine's shipped index (models.toml, plain text in every clone: no mesh needed),
-/// where forgecad ships models of it.
+include!(concat!(env!("OUT_DIR"), "/indexes.rs"));
+
+/// A built-in machine's shipped index (its models.toml, built into forgecad: the same on every
+/// platform, meshes downloaded or not), where forgecad ships models of it.
 pub fn shipped_index(machine: &str) -> Option<Vec<Model>> {
-    load_in(&shipped_any(machine)?).ok()
+    let (_, text) = INDEXES.iter().find(|(m, _)| *m == machine)?;
+    parse(text).ok()
 }
 
 /// A built-in machine's own models folder, where forgecad ships one and it is downloaded.

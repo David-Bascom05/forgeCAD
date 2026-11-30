@@ -1067,7 +1067,17 @@ fn verdict(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::Theme) {
     let cam = &st.sim.cam;
     let refused = cam.ops.iter().filter(|o| o.status != "built").count();
     let plural = |n: usize| if n == 1 { "" } else { "s" };
-    let (c, s) = if !cam.ok && !cam.errors.is_empty() {
+    // every problem the machine's: the document runs, and the machine refuses its program
+    let machine = |c: &str| c == "MachineCollision" || c == "WorkholdingOffTable";
+    let by_machine = !cam.errors.is_empty()
+        && (0..cam.errors.len()).all(|i| cam.error_codes.iter().any(|(k, c)| *k == i && machine(c)));
+    let (c, s) = if !cam.ok && by_machine {
+        let n = cam.errors.len();
+        (
+            t.error,
+            format!("Not certified: the machine refuses the program ({n} problem{})", plural(n)),
+        )
+    } else if !cam.ok && !cam.errors.is_empty() {
         let n = cam.errors.len();
         (
             t.error,
@@ -2083,11 +2093,19 @@ fn machine_lines(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::Theme)
         if !n.contacts.is_empty() {
             let hit: Vec<String> = n.contacts.iter().map(|(b, w)| format!("{w} into the {b}")).collect();
             ui.label(egui::RichText::new(format!("Machine collision: {}", hit.join("; "))).size(11.0).color(t.error));
-            let r = ui.button(format!("Edit setup {}", n.setup));
-            st.places.push((format!("camsim:fix:edit:{k}"), r.rect));
-            if r.clicked() {
-                st.request = Some(SimRequest::EditSetup(n.setup.clone()));
-            }
+            ui.horizontal(|ui| {
+                // the posted code on the machine, at the contact: its bodies drawn hit
+                let r = ui.button("Show on the machine");
+                st.places.push((format!("camsim:fix:show:{k}"), r.rect));
+                if r.clicked() {
+                    show_on_machine(st, &n.setup);
+                }
+                let r = ui.button(format!("Edit setup {}", n.setup));
+                st.places.push((format!("camsim:fix:edit:{k}"), r.rect));
+                if r.clicked() {
+                    st.request = Some(SimRequest::EditSetup(n.setup.clone()));
+                }
+            });
         }
         if let Some(at) = n.fix_at {
             let f = |x: f64| {
@@ -2112,5 +2130,23 @@ pub fn machine_chip(n: &forge_cam_lang::sim::MachineNote) -> String {
         0 => base,
         1 => format!("{base} \u{b7} 1 known gap"),
         g => format!("{base} \u{b7} {g} known gaps"),
+    }
+}
+
+/// The posted code of `setup` played on its machine, at its first machine collision (picked, so
+/// its bodies are drawn hit and the Checks list opens to it).
+pub fn show_on_machine(st: &mut CamSimUi, setup: &str) {
+    let Some(i) = st.sim.setups.iter().position(|s| s.name == setup) else { return };
+    let Some(m) = st.sim.machines.iter().position(|m| m.as_ref().is_ok_and(|mv| mv.setup == i)) else {
+        return;
+    };
+    if st.sim.set_source(Some(m)).is_err() {
+        return;
+    }
+    if let Some(k) = st.sim.markers.iter().position(|x| x.rule == "machine_collision") {
+        let t = st.sim.markers[k].t;
+        st.jump(t);
+        st.issue = Some(k);
+        st.issue_new = true;
     }
 }
