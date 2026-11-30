@@ -4,33 +4,17 @@
 use forge_agent::json::Json;
 use std::path::{Path, PathBuf};
 
-/// The extensions a model file goes by: the same as `import()` finds beside a part.
-pub const MODEL_EXTS: &[&str] = &[
-    "step", "stp", "brep", "igs", "iges", "x_t", "x_b", "xmt_txt", "xmt_bin",
-];
-
 pub fn is_model_name(p: &Path) -> bool {
-    p.extension()
+    p.file_name()
         .and_then(|x| x.to_str())
-        .is_some_and(|x| MODEL_EXTS.contains(&x.to_ascii_lowercase().as_str()))
+        .is_some_and(forge_import::model::is_model_name)
 }
 
-/// A file's solids, or why there are none: the reader's refusals as they are.
+/// A file's solids, or why there are none: the shared importer's (forge_import::model).
 fn read(src: &Path) -> Result<forge_step::Imported, String> {
-    let name = src.display();
+    let name = src.display().to_string();
     let data = std::fs::read(src).map_err(|e| format!("{name}: {e}"))?;
-    let imp =
-        forge_step::import(&data, &forge_step::Limits::default()).map_err(|e| format!("{name}: {e}"))?;
-    if imp.solids.is_empty() {
-        let why: Vec<String> = imp
-            .refusals
-            .iter()
-            .take(3)
-            .map(|r| format!("{} #{}: {}", r.kind, r.entity, r.why))
-            .collect();
-        return Err(format!("{name}: no solid it reads ({})", why.join("; ")));
-    }
-    Ok(imp)
+    forge_import::model::read(&name, &data)
 }
 
 fn report(imp: &forge_step::Imported) -> Vec<(&'static str, Json)> {
@@ -61,23 +45,7 @@ pub fn import(src: &Path, dir: &Path) -> Result<(Json, String), String> {
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or("a file name is needed")?;
-    if file.contains('"') || file.contains('\\') {
-        return Err(format!("{file}: a name a part file can quote is needed"));
-    }
-    let stem: String = file
-        .split('.')
-        .next()
-        .unwrap_or("part")
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let stem = if stem.is_empty() { "part".to_string() } else { stem };
+    let part_name = forge_import::model::part_name(file)?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let beside: PathBuf = dir.join(file);
     let same = match (std::fs::canonicalize(src), std::fs::canonicalize(&beside)) {
@@ -92,19 +60,11 @@ pub fn import(src: &Path, dir: &Path) -> Result<(Json, String), String> {
         }
         std::fs::copy(src, &beside).map_err(|e| format!("{}: {e}", beside.display()))?;
     }
-    let part = dir.join(format!("{stem}.fg"));
+    let part = dir.join(&part_name);
     if there(&part) {
         return Err(format!("{}: there already; not overwritten", part.display()));
     }
-    let text = format!(
-        "# {file}: {} solid(s){}\nbody = import(\"{file}\")\n",
-        imp.solids.len(),
-        if imp.system.is_empty() {
-            String::new()
-        } else {
-            format!(" from {}", imp.system)
-        }
-    );
+    let text = forge_import::model::part_text(file, &imp);
     std::fs::write(&part, text).map_err(|e| format!("{}: {e}", part.display()))?;
     let mut f = vec![
         ("ok", true.into()),
