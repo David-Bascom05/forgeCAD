@@ -41,7 +41,7 @@ fn a_vise_with_no_clamp_force_is_not_checked() {
 #[test]
 fn a_weak_clamp_does_not_hold_and_refuses_the_op() {
     // a project's vise, the stand-in's sizes and a clamp of 100 N (20 N held at μ 0.1)
-    let d = std::env::temp_dir().join(format!("fg-holding-{}", std::process::id()));
+    let d = forge_dirs::temp_dir().join(format!("fg-holding-{}", forge_dirs::process_id()));
     std::fs::create_dir_all(d.join("cam/workholding")).unwrap();
     std::fs::copy(dir().join("flange.fg"), d.join("flange.fg")).unwrap();
     std::fs::write(
