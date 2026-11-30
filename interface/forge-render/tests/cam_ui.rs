@@ -270,7 +270,22 @@ fn nc_programs_post_export_and_go_stale() {
         assert!(k < 4, "the Quality tab never opened");
     }
     shot(&mut h, "cam-quality-tab");
-    tap(&mut h, "cam:dock:programs");
+    // the Programs tab likewise: its click can be taken by a frame laying the column out again,
+    // and then its sheet (`cam:programs:allow`) never comes
+    let programs = |g: &Gui| g.shell.cam.as_ref().is_some_and(|w| w.programs_open);
+    for k in 0.. {
+        tap(&mut h, "cam:dock:programs");
+        for _ in 0..20 {
+            if programs(&h.gui) {
+                break;
+            }
+            h.step();
+        }
+        if programs(&h.gui) {
+            break;
+        }
+        assert!(k < 4, "the Programs tab never opened");
+    }
     h.step();
     h.step();
     tap(&mut h, "cam:programs:allow");
