@@ -314,7 +314,8 @@ impl Gui {
                         .file_stem()
                         .map_or_else(|| o.file.clone(), |s| s.to_string_lossy().into_owned());
                     if names[k].is_none() {
-                        names[k] = Some(stem);
+                        // a person's words for it: `upper_arm` reads `upper arm`
+                        names[k] = Some(stem.replace('_', " "));
                         groups[k] = path
                             .parent()
                             .and_then(|d| d.file_name())
@@ -339,6 +340,13 @@ impl Gui {
             let mats_of: Vec<Option<forge_material::Material>> = own
                 .iter()
                 .map(|n| n.as_deref().and_then(|n| libs.find(n).map(|m| m.1.clone())))
+                .collect();
+            let library = forge_material::Libraries::cached(None);
+            st.own_colour = mats_of.iter().map(|m| m.as_ref().map(|m| m.colour)).collect();
+            st.own_project = own
+                .iter()
+                .zip(&mats_of)
+                .map(|(n, m)| m.is_some() && n.as_deref().is_some_and(|n| library.find(n).is_none()))
                 .collect();
             st.own = own;
             st.names = names

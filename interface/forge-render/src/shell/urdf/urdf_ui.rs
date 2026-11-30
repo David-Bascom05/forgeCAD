@@ -546,6 +546,19 @@ const VALUE_W: f32 = 120.0;
 /// The browser's rows.
 const ROW_H: f32 = 22.0;
 const INDENT: f32 = 16.0;
+/// Past this depth the tree steps in less, so a deep chain's names keep their room.
+const DEEP: usize = 6;
+const DEEP_INDENT: f32 = 8.0;
+
+/// How far in the tree steps from depth `d` to the next.
+fn step(d: usize) -> f32 {
+    if d < DEEP { INDENT } else { DEEP_INDENT }
+}
+
+/// Where depth `d`'s rows start, from the tree's left edge.
+fn indent(d: usize) -> f32 {
+    (0..d).map(step).sum()
+}
 
 /// One of the browser's rows.
 struct TreeRow {
@@ -629,44 +642,68 @@ impl Shell {
                             let line = Stroke::new(1.0, t.line);
                             for (d, &o) in open.iter().enumerate().skip(1) {
                                 if o {
-                                    let x = x0 + (d - 1) as f32 * INDENT + 4.0;
+                                    let x = x0 + indent(d - 1) + 4.0;
                                     pt.vline(x, rr.y_range(), line);
                                 }
                             }
                             if row.depth > 0 {
-                                let x = x0 + (row.depth - 1) as f32 * INDENT + 4.0;
+                                let x = x0 + indent(row.depth - 1) + 4.0;
                                 let bottom = if row.more { rr.bottom() } else { rr.center().y };
                                 pt.vline(x, rr.top()..=bottom, line);
-                                pt.hline(x..=x + INDENT - 6.0, rr.center().y, line);
+                                pt.hline(x..=x + step(row.depth - 1) - 6.0, rr.center().y, line);
                             }
-                            let ix = x0 + row.depth as f32 * INDENT;
+                            let ix = x0 + indent(row.depth);
                             icons::draw(pt, pos2(ix, rr.top() + 3.0), 16.0, row.icon, 1.3, t.ink);
-                            let mut right_x = rr.right() - 10.0;
-                            if !row.right.is_empty() {
-                                let g = pt.layout_no_wrap(row.right.clone(), sans(11.0), t.ink2);
-                                pt.galley(
-                                    pos2(right_x - g.size().x, rr.center().y - g.size().y / 2.0),
-                                    g.clone(),
-                                    t.ink2,
-                                );
-                                right_x -= g.size().x + 8.0;
-                            }
-                            if let Some(b) = row.badge {
-                                let g = pt.layout_no_wrap(b.to_string(), sans(10.0), t.ink2);
-                                let pill = egui::Rect::from_min_size(
-                                    pos2(right_x - g.size().x - 10.0, rr.center().y - 8.0),
-                                    vec2(g.size().x + 10.0, 16.0),
-                                );
-                                pt.rect_filled(pill, 8.0, t.ink2.gamma_multiply(0.14));
-                                pt.galley(
-                                    pos2(pill.left() + 5.0, pill.center().y - g.size().y / 2.0),
-                                    g,
-                                    t.ink2,
-                                );
-                                right_x = pill.left() - 6.0;
-                            }
+                            // the name whole first: the kind or mass, then the badge, give way to it
+                            // (on hover then), never drawn over it (docs/ux/STANDARD.md §5)
                             let name_x = ix + 22.0;
-                            let room = (right_x - name_x).max(20.0);
+                            let name_w = pt.layout_no_wrap(row.name.clone(), sans(12.0), t.ink).size().x;
+                            let rg = (!row.right.is_empty())
+                                .then(|| pt.layout_no_wrap(row.right.clone(), sans(11.0), t.ink2));
+                            let bg = row.badge.map(|b| pt.layout_no_wrap(b.to_string(), sans(10.0), t.ink2));
+                            let right_w = rg.as_ref().map_or(0.0, |g| g.size().x + 8.0);
+                            let badge_w = bg.as_ref().map_or(0.0, |g| g.size().x + 16.0);
+                            let end = rr.right() - 10.0;
+                            let fits = |w: f32| name_x + name_w + 8.0 + w <= end;
+                            let (show_right, show_badge) = if fits(right_w + badge_w) {
+                                (true, true)
+                            } else if fits(badge_w) {
+                                (false, true)
+                            } else {
+                                (false, false)
+                            };
+                            let mut hidden: Vec<String> = vec![];
+                            let mut right_x = end;
+                            match rg {
+                                Some(g) if show_right => {
+                                    pt.galley(
+                                        pos2(right_x - g.size().x, rr.center().y - g.size().y / 2.0),
+                                        g.clone(),
+                                        t.ink2,
+                                    );
+                                    right_x -= g.size().x + 8.0;
+                                }
+                                Some(_) => hidden.push(row.right.clone()),
+                                None => {}
+                            }
+                            match (bg, row.badge) {
+                                (Some(g), _) if show_badge => {
+                                    let pill = egui::Rect::from_min_size(
+                                        pos2(right_x - g.size().x - 10.0, rr.center().y - 8.0),
+                                        vec2(g.size().x + 10.0, 16.0),
+                                    );
+                                    pt.rect_filled(pill, 8.0, t.ink2.gamma_multiply(0.14));
+                                    pt.galley(
+                                        pos2(pill.left() + 5.0, pill.center().y - g.size().y / 2.0),
+                                        g,
+                                        t.ink2,
+                                    );
+                                    right_x = pill.left() - 6.0;
+                                }
+                                (Some(_), Some(b)) => hidden.push(b.to_string()),
+                                _ => {}
+                            }
+                            let room = (right_x - name_x).max(0.0);
                             let job = egui::text::LayoutJob {
                                 wrap: egui::text::TextWrapping::truncate_at_width(room),
                                 ..egui::text::LayoutJob::simple_singleline(
@@ -679,7 +716,16 @@ impl Shell {
                             let cut = g.elided;
                             ui.painter()
                                 .galley(pos2(name_x, rr.center().y - g.size().y / 2.0), g, t.ink);
-                            let resp = if cut { resp.on_hover_text(&row.name) } else { resp };
+                            let resp = if cut || !hidden.is_empty() {
+                                let mut tip = row.name.clone();
+                                for h in &hidden {
+                                    tip.push_str(" · ");
+                                    tip.push_str(h);
+                                }
+                                resp.on_hover_text(tip)
+                            } else {
+                                resp
+                            };
                             if resp.clicked() {
                                 p.sel = if on { None } else { Some(row.sel.clone()) };
                             }
@@ -1344,12 +1390,15 @@ impl Shell {
                                 {
                                     p.draft.insert(dk.clone(), 0.0);
                                 }
-                                ui.add_space(6.0);
-                                ui.label(RichText::new("unknown").font(sans(12.0)).italics().color(t.ink2));
+                                ui.add_space(4.0);
+                                ui.label(RichText::new("unknown ·").font(sans(12.0)).italics().color(t.ink2));
                             }
                         });
                         ui.horizontal(|ui| {
-                            badge(ui, t, &prov);
+                            // an unknown says so once, in the value's own column (STANDARD §6)
+                            if written.is_some() || dirty {
+                                badge(ui, t, &prov);
+                            }
                             if dirty {
                                 if ui
                                     .small_button("Set")
