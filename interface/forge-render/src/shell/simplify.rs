@@ -1111,7 +1111,7 @@ fn features(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, sys: System, places: &
                 String::new()
             };
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
-            let resp = ui.interact(r, ui.id().with(("simplify-detail", n)), Sense::click());
+            let resp = ui.interact(r, ui.scope_id().with(("simplify-detail", n)), Sense::click());
             if resp.hovered() || p.hover == Some(*k) {
                 ui.painter().rect_filled(r, theme::R1, t.hover);
             }
