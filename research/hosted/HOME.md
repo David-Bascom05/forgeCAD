@@ -8,7 +8,8 @@ before agents (phase 3). It ships in **two PRs**:
 - **H2:** Organization and teams, and Settings (App, Project, Server). The server's web console
   becomes the same code.
 
-The layout and the done-when criteria are the UX lead's (§9 quotes their rules). The file
+The layout and the done-when criteria are the UX lead's (§9 quotes their rules; they gave their
+OK on 2026-11-30 with the changes folded in here). The file
 operations' API is the gaps worker's (§3.4), which they checked on 2026-11-30. This file is the agreement between the three.
 
 ## 1. What exists today (survey of the P5 tip)
@@ -65,6 +66,8 @@ operations' API is the gaps worker's (§3.4), which they checked on 2026-11-30. 
   Manage's Settings button opens Home › Settings on the scope it was asked for.
 - **Out:** open a file (double-click or Enter), or click any document's tab. A document that is
   already open gets focus; a second copy never opens.
+- **Unsaved state is never hidden:** a document with unsaved changes keeps its dirty dot on its
+  own tab while Home is shown.
 - **Kept:** the last section and folder (in `settings.toml`, `[home]`).
 - **Narrow (≤ 850 px):** the nav becomes a chip row at the top, and Documents' left column becomes
   a "Places" chip.
@@ -81,7 +84,10 @@ its window goes. Place keys: `home:tab`, `home:nav:{documents|account|org|settin
 ### 3.1 Places (left column)
 
 - **This computer** (desktop only):
-  - Recent: the last 50 opened, kept in `[home] recent`, per user and machine;
+  - Recent: the last 50 opened, kept in `[home] recent`, per user and machine. It holds served
+    documents as well as local ones, each row showing its place ("acme › pump"). An entry that is
+    gone or unreachable reads as such ("Not found", "acme is offline") instead of opening an
+    error;
   - the added folders (`[home] folders`);
   - "Add folder…".
 - **One entry per server** in `remotes.toml`, showing its state (Synced, Offline, or Sign in).
@@ -98,7 +104,7 @@ its window goes. Place keys: `home:tab`, `home:nav:{documents|account|org|settin
   - A grid tile: thumbnail and name, with the badges in the corner.
 - **Types and icons:** part, assembly, drawing, schematic, PCB, symbol library, sheet metal (a part
   with `sheet`), CAM, robot (URDF), DWG, and folder. FEA shows as its part with a thermo mark when
-  an environment file sits beside it. The type comes from one new module, owned by
+  an environment file sits beside it; the mark's hover says "Part with a thermal study". The type comes from one new module, owned by
   Home and used by files.rs and the Where Used panel too:
   - `forge_lang::doc_kind(src) -> DocKind` reads the first non-comment word only. It never
     parses or evaluates, so a listing of 1 000 files parses no program.
@@ -111,6 +117,11 @@ its window goes. Place keys: `home:tab`, `home:nav:{documents|account|org|settin
 - **Search** looks in the current place, with a "Search everywhere" chip. It matches names only,
   case-insensitively and by words.
 - **Empty state:** `ux::empty_state`, "No documents here yet", with New and Open.
+- **Keyboard:**
+  - the arrows move the selection, and Enter opens;
+  - Backspace goes up a folder;
+  - the Delete key opens the same confirmation as the menu;
+  - Ctrl+F focuses search.
 
 ### 3.3 Thumbnails (client-made, no server compute)
 
@@ -119,6 +130,14 @@ its window goes. Place keys: `home:tab`, `home:nav:{documents|account|org|settin
 - **Where it is kept:**
   - local: `<project>/.forgecad/thumbs/<path>.png`, with the text hash in a sidecar;
   - served: `PUT /api/thumbs?path=` uploads it with the hash the save committed.
+- **What each type gets:**
+  - parts, assemblies and sheet metal: the ¾ view;
+  - PCBs: the board outline and copper, top view, drawn 2D;
+  - schematics, drawings and DWGs: the first sheet's frame and lines, drawn 2D;
+  - robots: their links' meshes in the ¾ view;
+  - CAM: its part's view with a toolpath mark;
+  - symbol libraries and anything that fails to draw: the type icon, drawn on a tile of the same
+    size and style on purpose, so a grid never shows a blank or broken tile.
 - **Shown when** its hash matches the file's. Otherwise the type icon shows, and the thumbnail is
   redrawn the next time the file is opened.
 - **Server:** it stores thumbnails in `.forgecad/server/thumbs/` and serves them to anyone who can
@@ -135,7 +154,9 @@ New (with the type list of today's File menu), Open, New folder, Copy, and Delet
   user ("frame.fg line 3: `base = part("plate.fg")`") with their count. "Delete anyway" is a
   separate red button and never the default.
 - **Rename/Move, Pack and Go, and Where used** are their PR C's dialogs, in a slot on each row's
-  menu. Until C lands, each slot shows off with "Coming with file moves (PR C)", never hidden.
+  menu. Until C lands, each slot is shown off with "Not in this version yet: renaming and moving files
+  is coming" (or the Pack and Go and Where used equivalent), never hidden. The PR reference
+  lives in a code comment, not the UI.
 - **Their API** (forge-lang `src/files.rs`, branch `claude/repo-review-mbdrlj-gaps-files`):
   - Trees and listing:
     - `trait Tree { list(dir) -> Vec<Entry>; read(path) -> Option<Vec<u8>> }`, with `TreeMut`
@@ -167,7 +188,8 @@ New (with the type list of today's File menu), Open, New folder, Copy, and Delet
   - **As the backstop:** its `TreeMut` returns `FileError::Refused`, so a race between the check
     and the write still refuses whole.
   - A file open in a room is changed through the room's own ops, never under it. Delete and move
-    of an open document are refused: "plate.fg is open by bo: close it first".
+    of an open document are refused: "bo has plate.fg open. Ask them to close it, or try again
+    once they have." With more people: "bo and 2 others have plate.fg open. …".
 
 ### 3.5 Server API added (H1)
 
@@ -185,7 +207,7 @@ New (with the type list of today's File menu), Open, New folder, Copy, and Delet
 |---|---|---|
 | Profile: name (fixed), display name | `GET /api/me` | `display` on the account; `POST /api/me {display}` |
 | Change password | `POST /api/password` | none |
-| Passkeys: list, add, remove | `/api/passkeys*` | none. The desktop has no WebAuthn, so **Add** opens the server's sign-in page in the system browser, and remove is native. Web adds in place. |
+| Passkeys: list, add, remove | `/api/passkeys*` | none. The desktop has no WebAuthn, so **Add** opens the server's page in the system browser; a line under the button says so ("Opens acme's sign-in page in your browser"). The list refreshes when the app gets focus back. Remove is native. Web adds in place. |
 | Device tokens: mint, list, revoke | `/api/accounts/NAME/tokens*` | minting is the account's own (the console allows it; the API gate is checked) |
 | Active sessions: list, sign out one | tokens of kind `session` | the session's client and address and its last use are shown. "This one" is marked. |
 | Sign out (here) | `POST /api/signout` | the app also forgets the token in `remotes.toml` |
@@ -199,7 +221,8 @@ New (with the type list of today's File menu), Open, New folder, Copy, and Delet
   - a list with role, teams, last sign-in, and Enabled;
   - add; enable or disable (the last owner is protected); make a reset code.
 - **Invites (new):** an admin makes an invite: a name, a role, optional teams and grants. The
-  answer is a one-time link, the same code machinery as reset codes. Accepting sets the password,
+  answer is a one-time link, the same code machinery as reset codes. The link is shown once,
+  with Copy, as for tokens, and says when it expires in local time ("Expires 7 Dec, 17:00 CET"). Accepting sets the password,
   or adds a passkey on the web. An invite lists as pending until used, and it expires.
 - **Teams:** add, members, remove.
 - **Grants:** a tree of the project's folders, with grants, revoke, and restrict, as in the
@@ -211,8 +234,13 @@ New (with the type list of today's File menu), Open, New folder, Copy, and Delet
   - times in local time, with the zone written;
   - the chain status shown.
 - **One implementation:** Organization is egui code in forge-render. The web build of the app is
-  the console. The server serves the app's wasm build at `/console/` when it is given `--web DIR`,
-  and opens it on Home › Organization. Today's JS screens go. What stays is a thin, script-light
+  the console. The server serves the app's wasm build at `/console/` and opens it on
+  Home › Organization.
+- **Constraint (UX lead):** a default deploy must still give admins a graphical admin, as the
+  console does today. So the server's package ships the web build next to the binary
+  (`deploy/` installs it), and the server serves `/console/` from there by default. `--web DIR`
+  only points it elsewhere, and `--no-web` turns it off. The JS screens are removed in the same
+  PR, and not before. A stock server is never left with only the CLI. See Q2. Today's JS screens go. What stays is a thin, script-light
   page at `/` with three things:
   - sign in;
   - reset with a code;
@@ -231,6 +259,8 @@ One page with a segmented control at the top: **App · Project · Server**.
   "This server".
 - A search box finds settings across all scopes and jumps to the scope.
 - Saving says what changed and where it applies.
+- Nothing saves silently on a typo: a bad value stays in its field with the reason under it, as a
+  `value_row` does today.
 
 ### 6.1 App
 
@@ -331,7 +361,10 @@ The UX lead's rules hold throughout:
   - delete of a used file lists the user;
   - a server folder shows the lock, shared and presence badges, and reads Offline when the server
     stops;
-  - grid and list are both shot.
+  - grid and list are both shot, the grid with a thumbnail of every type;
+  - Recent shows a served entry with its place, and a missing one reads "Not found";
+  - the keyboard works: the arrows, Enter, Backspace, the Delete key and Ctrl+F;
+  - an open document's dirty dot stays on its tab while Home is shown.
 - **Account:**
   - change the display name;
   - add and remove a passkey (with the software authenticator; a real browser is noted as not
@@ -339,10 +372,12 @@ The UX lead's rules hold throughout:
   - make a device token, shown once, and revoke it;
   - list sessions and sign another out;
   - sign out here;
-  - every refusal is worded.
+  - every refusal is worded;
+  - on desktop, Add passkey says it opens the browser, and the list shows the new passkey on
+    return without a reload.
 - **Organization:**
-  - invite → accept → set role → add to team → grant on a folder → effective permissions explain
-    why;
+  - invite (link shown once, with its expiry in local time) → accept → set role → add to team →
+    grant on a folder → effective permissions explain why;
   - restricted folders show as in the console shot;
   - the audit log filters, with local times and the zone written;
   - a non-admin has no Organization, and a test proves it;
@@ -352,14 +387,17 @@ The UX lead's rules hold throughout:
   - every row has a scope note;
   - search jumps to the right scope;
   - Server is hidden from non-admins;
+  - a bad value stays in its field with the reason, and nothing is saved;
   - saving says what changed and where.
 
 ## 10. Decisions (the master, 2026-11-30; the owner said to do what's best and may overrule)
 
 - **Q1.** Yes: the web shows the browser-storage (OPFS) projects as "This browser", so no one's
   files are stranded.
-- **Q2.** Yes: the console is the app's wasm build, one implementation. `--web DIR` is off by
-  default.
+- **Q2.** Yes: the console is the app's wasm build, one implementation. The master said `--web`
+  is off by default. The UX lead's constraint (§5) asks that a stock server still has a graphical
+  admin, so the packaged web build is served at `/console/` by default, with `--no-web` to turn
+  it off. This is put back to the master to confirm.
 - **Q3.** Yes: Add passkey on desktop opens the system browser. No new crates.
 - **Q4.** Yes: release is allowed to anyone with editor by default ("allowed by default no
   nonsense"). Admins-only is a per-project opt-in in `.forgecad/project.toml`.
