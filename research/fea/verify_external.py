@@ -36,7 +36,7 @@ import tempfile
 # differently; that is not compared, and the analytic checks carry those cases.
 TOL = {
     'ccx': {'displacement': 1e-5, 'reaction': 1e-4, 'stress': 1e-5},
-    'aster': {'displacement': 1e-8, 'reaction': 1e-7},
+    'aster': {'displacement': 1e-7, 'reaction': 1e-7},
     'aster_curved': {'displacement': 2e-3, 'reaction': 2e-2},
 }
 

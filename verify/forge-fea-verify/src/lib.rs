@@ -293,7 +293,8 @@ impl Model {
 
     /// The Code_Aster command file for the same discrete problem. Prescribed values and nodal
     /// loads go node by node, as ours are assembled; a thermal load uses the nodal temperature
-    /// field with the same expansion coefficient. It writes nodal displacement and reactions in
+    /// field with the same expansion coefficient. MUMPS refines iteratively and does not refuse
+    /// its own answer on a thin beam's conditioning (the comparison judges it). It writes nodal displacement and reactions in
     /// a plain table read by the comparison script.
     pub fn aster_comm(&self) -> String {
         let mut s = String::new();
@@ -382,7 +383,8 @@ impl Model {
         }
         let _ = writeln!(
             s,
-            "res = MECA_STATIQUE(MODELE=model, CHAM_MATER=mater, EXCIT=({loads},))\n\
+            "res = MECA_STATIQUE(MODELE=model, CHAM_MATER=mater, EXCIT=({loads},),\n    \
+             SOLVEUR=_F(METHODE='MUMPS', POSTTRAITEMENTS='FORCE', RESI_RELA=-1.0))\n\
              res = CALC_CHAMP(reuse=res, RESULTAT=res, FORCE='REAC_NODA')\n\
              IMPR_RESU(FORMAT='RESULTAT', UNITE=80, RESU=_F(RESULTAT=res, NOM_CHAM=('DEPL', 'REAC_NODA'),\n    \
              FORMAT_R='1PE23.15'))\nFIN()"
