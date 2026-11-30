@@ -82,6 +82,7 @@ fn join(url: &str, k: usize) -> Peer {
         name: "e2e".into(),
         url: url.into(),
         token: TOKENS[k].1.into(),
+        ca: None,
     };
     let waker: forge_remote::Waker = Arc::new(move || {
         let _ = tx.lock().unwrap().send(());

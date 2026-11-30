@@ -142,6 +142,7 @@ fn load_soak_holds_memory_and_latency() {
         name: "load".into(),
         url: format!("ws://127.0.0.1:{port}/sync"),
         token: token(u),
+        ca: None,
     };
     let mut apps: Vec<App> = vec![];
     for d in 0..docs {

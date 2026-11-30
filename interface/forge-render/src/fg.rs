@@ -1613,6 +1613,14 @@ pub enum HarnessPiece {
     Stripe(usize, usize),
 }
 
+/// What a dropped or failed connection says on the status line.
+fn closed_words(why: &str) -> String {
+    match why.strip_prefix("can't connect: ") {
+        Some(rest) => format!("Can't connect to the server (trying again): {rest}"),
+        None => format!("Server: {why} (reconnecting)"),
+    }
+}
+
 /// Refused edits kept for the refusal list (the oldest go first past this).
 pub const REFUSED_KEPT: usize = 100;
 
@@ -2296,9 +2304,7 @@ impl Session {
                 forge_sync::Event::Stopped(why) => {
                     return self.pause_sync(format!("Not synced: the server refused this part: {why}"));
                 }
-                forge_sync::Event::Closed(why) => {
-                    self.sync_note = Some(format!("Server: {why} (reconnecting)"))
-                }
+                forge_sync::Event::Closed(why) => self.sync_note = Some(closed_words(&why)),
                 forge_sync::Event::Said(why) => self.sync_note = Some(format!("Server: {why}")),
                 _ => {}
             }
@@ -2352,9 +2358,7 @@ impl Session {
                 forge_sync::Event::Versioned { name, .. } => {
                     self.sync_note = Some(format!("Version {name} written"));
                 }
-                forge_sync::Event::Closed(why) => {
-                    self.sync_note = Some(format!("Server: {why} (reconnecting)"));
-                }
+                forge_sync::Event::Closed(why) => self.sync_note = Some(closed_words(&why)),
                 forge_sync::Event::Said(why) => self.sync_note = Some(format!("Server: {why}")),
                 // refused for good (a bad token, another kernel, a quarantined document): edits
                 // would only queue; syncing pauses and says why
@@ -2808,6 +2812,7 @@ fn closing_before_the_next_poll_keeps_the_offline_edit() {
         name: "offline".into(),
         url: "ws://127.0.0.1:1/sync".into(),
         token: "test-token".into(),
+        ca: None,
     };
     let link = forge_remote::Session::start(&remote, "part.fg", None).unwrap();
     link.local(Op::Rename { from: "w".into(), to: "width".into() }, "shared width = 40\n".into()).unwrap();

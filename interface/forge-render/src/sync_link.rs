@@ -148,6 +148,7 @@ pub fn open(
             root.display()
         )));
     }
+    crate::tls::install();
     let remote = match forge_remote::remote(&root)? {
         Ok(r) => r,
         Err(e) => return Some(Err(e)),

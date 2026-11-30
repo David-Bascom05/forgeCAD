@@ -24,11 +24,127 @@ use std::time::{Duration, Instant};
 pub struct Remote {
     /// The remote's name, as the project's `.forgecad/remote.toml` names it.
     pub name: String,
-    /// `ws://HOST:PORT/PATH`: a loopback host, unless the user's entry says `insecure_lan`
-    /// (phase 1 has no TLS: a token sent elsewhere would cross the network in clear).
+    /// `wss://HOST[:PORT]/PATH` (TLS, through the proxy in front of the server), or
+    /// `ws://HOST:PORT/PATH` for a loopback host only, unless the user's entry says
+    /// `insecure_lan` (a token sent elsewhere in clear).
     pub url: String,
-    /// The dev token (phase 1): the user's file holds it, or a `FORGECAD_*` variable it names.
+    /// The user's token (a device token, or a signed-in session's): the user's file holds it,
+    /// or a `FORGECAD_*` variable it names.
     pub token: String,
+    /// A CA certificate file (PEM) the server's TLS certificate is checked against besides the
+    /// public roots: a self-hosted server with its own CA (`ca = "/path/ca.pem"`).
+    pub ca: Option<std::path::PathBuf>,
+}
+
+/// A TLS connection, as the host's TLS makes one of a TCP connection: forge-remote has no TLS
+/// of its own (no third-party crates in the hosted crates, docs/dependencies.md); the desktop
+/// app gives one ([`set_tls`]).
+pub trait Duplex: std::io::Read + std::io::Write + Send {}
+impl<T: std::io::Read + std::io::Write + Send> Duplex for T {}
+
+/// Makes a TLS client connection over `tcp` to the server named `name`, checking its certificate
+/// (against `ca` too, if given); the handshake done.
+pub type Tls =
+    Arc<dyn Fn(&str, Option<&Path>, TcpStream) -> std::io::Result<Box<dyn Duplex>> + Send + Sync>;
+
+static TLS: Mutex<Option<Tls>> = Mutex::new(None);
+
+/// The host's TLS, for `wss://` remotes (None: `wss://` is refused, with why).
+pub fn set_tls(t: Option<Tls>) {
+    *TLS.lock().unwrap_or_else(|e| e.into_inner()) = t;
+}
+
+fn tls() -> std::io::Result<Tls> {
+    TLS.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .ok_or_else(|| std::io::Error::other("wss:// needs TLS, and this program has none"))
+}
+
+/// A `wss://` server reached as a plain local socket: a TLS connection to `addr` (the host's
+/// TLS), pumped to a private loopback pair, so the WebSocket runs over a `TcpStream` as for
+/// `ws://`. Shutting the returned socket down ends the TLS connection.
+fn tls_tunnel(addr: std::net::SocketAddr, name: &str, ca: Option<&Path>, timeout: Duration) -> std::io::Result<TcpStream> {
+    let tcp = TcpStream::connect_timeout(&addr, timeout)?;
+    tcp.set_read_timeout(Some(timeout))?;
+    tcp.set_write_timeout(Some(timeout))?;
+    let raw = tcp.try_clone()?;
+    let secure = tls()?(name, ca, tcp)?;
+    // from here the pump polls both sides: a short read wait on the TLS side
+    raw.set_read_timeout(Some(PUMP_WAIT))?;
+    let l = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let near = TcpStream::connect(l.local_addr()?)?;
+    let (far, peer) = l.accept()?;
+    drop(l);
+    if peer != near.local_addr()? {
+        return Err(std::io::Error::other("another program took the local end of the TLS tunnel"));
+    }
+    far.set_nonblocking(true)?;
+    std::thread::Builder::new()
+        .name("forge-remote tls".into())
+        .spawn(move || pump(secure, far, raw))?;
+    Ok(near)
+}
+
+/// How long the TLS pump waits on the server before looking at the local side again.
+const PUMP_WAIT: Duration = Duration::from_millis(20);
+
+fn pump(mut secure: Box<dyn Duplex>, mut far: TcpStream, raw: TcpStream) {
+    use std::io::{ErrorKind, Read, Write};
+    let mut buf = vec![0u8; 1 << 16];
+    'run: loop {
+        // the local side's bytes (never blocks)
+        loop {
+            match far.read(&mut buf) {
+                Ok(0) => break 'run,
+                Ok(n) => {
+                    if secure.write_all(&buf[..n]).and_then(|_| secure.flush()).is_err() {
+                        break 'run;
+                    }
+                }
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(_) => break 'run,
+            }
+        }
+        // the server's (waits at most PUMP_WAIT)
+        match secure.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                let sent = far
+                    .set_nonblocking(false)
+                    .and_then(|_| far.write_all(&buf[..n]))
+                    .and_then(|_| far.set_nonblocking(true));
+                if sent.is_err() {
+                    break;
+                }
+            }
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => {}
+            Err(_) => break,
+        }
+    }
+    let _ = far.shutdown(Shutdown::Both);
+    let _ = raw.shutdown(Shutdown::Both);
+}
+
+/// A connection to the remote's server: TLS through the host's [`set_tls`] for `wss://`,
+/// plain TCP for `ws://`.
+fn dial(url: &str, ca: Option<&Path>, address: std::net::SocketAddr, timeout: Duration) -> std::io::Result<TcpStream> {
+    if url.starts_with("wss://") {
+        let (host, _) = split_url(url).map_err(std::io::Error::other)?;
+        tls_tunnel(address, host_name(&host), ca, timeout)
+    } else {
+        TcpStream::connect_timeout(&address, timeout)
+    }
+}
+
+/// The name in `host:port` (brackets off an IPv6 address).
+fn host_name(host: &str) -> &str {
+    let bare = match host.rsplit_once(':') {
+        Some((h, p)) if p.bytes().all(|b| b.is_ascii_digit()) => h,
+        _ => host,
+    };
+    bare.trim_start_matches('[').trim_end_matches(']')
 }
 
 /// The project's remote, if it is SERVED: None for a LOCAL project (no `.forgecad/remote.toml`),
@@ -139,19 +255,16 @@ pub fn resolve_for(project: &str, user: &str, at: Option<&Path>) -> Result<Remot
     let url = e.get("url").ok_or(format!("[remote.{name}]: no url"))?.clone();
     let (host, _) = split_url(&url)?;
     let insecure = e.get("insecure_lan").is_some_and(|v| v == "true");
-    let bare = host
-        .rsplit_once(':')
-        .map_or(host.as_str(), |x| x.0)
-        .trim_start_matches('[')
-        .trim_end_matches(']');
+    let bare = host_name(&host);
     let loopback = bare.eq_ignore_ascii_case("localhost")
         || bare.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
-    if !loopback && !insecure {
+    if url.starts_with("ws://") && !loopback && !insecure {
         return Err(format!(
-            "[remote.{name}]: {host} is not this machine, and phase 1 has no TLS: the token would cross the network \
-             in clear (insecure_lan = true to send it anyway)"
+            "[remote.{name}]: {host} is not this machine: use wss:// (the server's TLS address), or the \
+             token would cross the network in clear (insecure_lan = true to send it anyway)"
         ));
     }
+    let ca = e.get("ca").map(std::path::PathBuf::from);
     // the user's trust in a remote is for their own projects: an entry names the folders it
     // serves, and a project elsewhere naming it is refused (by default: no list, no project)
     let list = e.get("projects").ok_or(format!(
@@ -187,16 +300,27 @@ pub fn resolve_for(project: &str, user: &str, at: Option<&Path>) -> Result<Remot
             ));
         }
     };
-    Ok(Remote { name, url, token })
+    Ok(Remote { name, url, token, ca })
 }
 
-/// (host:port, /path) of a ws:// URL.
+/// (host:port, /path) of a `ws://` or `wss://` URL (`wss://` without a port: 443).
 fn split_url(url: &str) -> Result<(String, String), String> {
-    let rest = url.strip_prefix("ws://").ok_or("ws:// only")?;
+    let (rest, tls) = match (url.strip_prefix("wss://"), url.strip_prefix("ws://")) {
+        (Some(r), _) => (r, true),
+        (None, Some(r)) => (r, false),
+        _ => return Err("the url is wss://HOST/sync (or ws:// to this machine)".into()),
+    };
     let (host, path) = rest
         .split_once('/')
         .map_or((rest, "/".to_string()), |(h, p)| (h, format!("/{p}")));
-    Ok((host.to_string(), path))
+    if host.is_empty() {
+        return Err("the url names no host".into());
+    }
+    let has_port = host
+        .rsplit_once(':')
+        .is_some_and(|(_, p)| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    let host = if tls && !has_port { format!("{host}:443") } else { host.to_string() };
+    Ok((host, path))
 }
 
 /// A part this client may not read, as the server sends it for an assembly that places it
@@ -221,9 +345,17 @@ pub fn http_get(remote: &Remote, path: &str) -> Result<(u16, String), String> {
         .map_err(|e| format!("{host}: {e}"))?
         .next()
         .ok_or_else(|| format!("{host}: no address"))?;
-    let mut s = TcpStream::connect_timeout(&address, HANDSHAKE_TIMEOUT).map_err(|e| format!("{host}: {e}"))?;
-    let _ = s.set_read_timeout(Some(Duration::from_secs(120)));
-    let _ = s.set_write_timeout(Some(HANDSHAKE_TIMEOUT));
+    let tcp = TcpStream::connect_timeout(&address, HANDSHAKE_TIMEOUT).map_err(|e| format!("{host}: {e}"))?;
+    let _ = tcp.set_read_timeout(Some(Duration::from_secs(120)));
+    let _ = tcp.set_write_timeout(Some(HANDSHAKE_TIMEOUT));
+    // one request, one answer: TLS straight over the socket (no tunnel)
+    let mut s: Box<dyn Duplex> = if remote.url.starts_with("wss://") {
+        tls()
+            .and_then(|t| t(host_name(&host), remote.ca.as_deref(), tcp))
+            .map_err(|e| format!("{host}: {e}"))?
+    } else {
+        Box::new(tcp)
+    };
     let req = format!(
         "GET {path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n",
         remote.token
@@ -470,6 +602,7 @@ impl Session {
         ping: Duration,
     ) -> Result<Session, String> {
         let (addr, path) = split_url(&remote.url)?;
+        let (url, ca) = (remote.url.clone(), remote.ca.clone());
         let shared = Arc::new(Mutex::new(Shared {
             client: client.unwrap_or_else(|| Client::new(doc, &client_id(), &remote.token)),
             events: vec![],
@@ -486,7 +619,7 @@ impl Session {
         let (s2, stop2) = (shared.clone(), stop.clone());
         std::thread::Builder::new()
             .name(format!("forge-remote {doc}"))
-            .spawn(move || run(&addr, &path, &s2, &stop2, waker))
+            .spawn(move || run((&addr, &path), (&url, ca.as_deref()), &s2, &stop2, waker))
             .map_err(|e| e.to_string())?;
         // the pinger: a quiet client pings by the clock, never from inside a read
         let (s3, stop3) = (shared.clone(), stop.clone());
@@ -633,7 +766,13 @@ impl Drop for Session {
     }
 }
 
-fn run(addr: &str, path: &str, shared: &Mutex<Shared>, stop: &AtomicBool, waker: Option<Waker>) {
+fn run(
+    (addr, path): (&str, &str),
+    (url, ca): (&str, Option<&Path>),
+    shared: &Mutex<Shared>,
+    stop: &AtomicBool,
+    waker: Option<Waker>,
+) {
     let lock = || shared.lock().unwrap_or_else(|e| e.into_inner());
     let wake = || {
         if let Some(w) = &waker {
@@ -641,6 +780,8 @@ fn run(addr: &str, path: &str, shared: &Mutex<Shared>, stop: &AtomicBool, waker:
         }
     };
     let mut backoff = Duration::from_millis(50);
+    // the last connection failure said to the app (said once, until a connection succeeds)
+    let mut said: Option<String> = None;
     while !stop.load(Ordering::SeqCst) {
         let connect = || -> std::io::Result<_> {
             let started = Instant::now();
@@ -653,7 +794,7 @@ fn run(addr: &str, path: &str, shared: &Mutex<Shared>, stop: &AtomicBool, waker:
                 if left.is_zero() {
                     return Err(std::io::ErrorKind::TimedOut.into());
                 }
-                let socket = match TcpStream::connect_timeout(&address, left) {
+                let socket = match dial(url, ca, address, left) {
                     Ok(socket) => socket,
                     Err(error) => {
                         last = error;
@@ -680,13 +821,38 @@ fn run(addr: &str, path: &str, shared: &Mutex<Shared>, stop: &AtomicBool, waker:
             }
             Err(last)
         };
-        let Ok((mut r, mut w)) = connect() else {
-            lock().disconnect();
-            if !stop.load(Ordering::SeqCst) {
-                std::thread::sleep(backoff);
-                backoff = (backoff * 2).min(Duration::from_secs(5));
+        let (mut r, mut w) = match connect() {
+            Ok(x) => {
+                said = None;
+                x
             }
-            continue;
+            Err(e) => {
+                // a reason worth saying (a certificate not trusted, a TLS failure), once per reason:
+                // a refused or timed-out connection is just "offline"
+                let why = e.to_string();
+                let plain = matches!(
+                    e.kind(),
+                    std::io::ErrorKind::ConnectionRefused
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::Interrupted
+                        | std::io::ErrorKind::AddrNotAvailable
+                        | std::io::ErrorKind::ConnectionReset
+                        | std::io::ErrorKind::ConnectionAborted
+                        | std::io::ErrorKind::UnexpectedEof
+                );
+                if !plain && said.as_deref() != Some(why.as_str()) {
+                    lock().events.push(Event::Closed(format!("can't connect: {why}")));
+                    said = Some(why);
+                    wake();
+                }
+                lock().disconnect();
+                if !stop.load(Ordering::SeqCst) {
+                    std::thread::sleep(backoff);
+                    backoff = (backoff * 2).min(Duration::from_secs(5));
+                }
+                continue;
+            }
         };
         let (send, receive) = sync_channel(OUTBOX_CAPACITY);
         let Ok(writer) = std::thread::Builder::new()
@@ -848,6 +1014,7 @@ mod tests {
             name: "stalled".into(),
             url: format!("ws://{}/sync", listener.local_addr().unwrap()),
             token: "test".into(),
+            ca: None,
         };
         let session = Session::start(&remote, "p.fg", None).unwrap();
         let (mut socket, _) = listener.accept().unwrap();
@@ -871,6 +1038,7 @@ mod tests {
             name: "offline".into(),
             url: "ws://127.0.0.1:1/sync".into(),
             token: "test".into(),
+            ca: None,
         };
         let session = Session::start(&remote, "p.fg", None).unwrap();
         // Install a queue whose receiver deliberately makes no progress. A
@@ -929,6 +1097,7 @@ mod tests {
             name: "t".into(),
             url: format!("ws://{at}/sync"),
             token: "x".into(),
+            ca: None,
         };
         let s = Session::start_with(&remote, "p.fg", None, Duration::from_millis(300)).unwrap();
         let t0 = Instant::now();
