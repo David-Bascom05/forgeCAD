@@ -103,10 +103,12 @@ async function checkSupply(browser, base) {
         fc.app_open(path);
       }, mv);
       const anchor = "electronics:anchor:U1.VDD";
-      // this document's own anchor, not the last one's at the same place: its name first, then
-      // two frames of it drawn before the click
-      const st = await t.until(page, s => s.name === "supply-" + mv + ".fg" && s.places.some(p => p.name === anchor), anchor);
-      await t.frames(page, st, 2);
+      // this document's own anchor: its name first, then two frames of it drawn (an idle page
+      // draws only when asked; a click before its first frame mapped onto the old layout)
+      await t.until(page, s => s.name === "supply-" + mv + ".fg" && s.places.some(p => p.name === anchor), anchor);
+      await page.evaluate(async () => {
+        for (let i = 0; i < 2; i++) await window.forgecad.pixels();
+      });
       await page.evaluate(id => window.forgecad.fc.app_click(id, 0, false), anchor);
       const result = "electronics:voltage:main/U1.VDD:main/J1.P1:" + fits;
       await t.until(page, s => s.places.some(p => p.name === result), result, 20000);
@@ -126,7 +128,10 @@ async function newBoard(browser, base) {
     const click = id => page.evaluate(id => window.forgecad.fc.app_click(id, 0, false), id);
     const type = text => page.evaluate(text => window.forgecad.fc.app_type(text, false), text);
     const shown = id => t.until(page, s => s.places.some(p => p.name === id), id, 30000);
-    const press = async id => { await shown(id); await click(id); };
+    // a frame drawn first: an idle page draws only when asked, and a click before it lands on
+    // the layout of the frame before
+    const drawn = () => page.evaluate(() => window.forgecad.pixels());
+    const press = async id => { await shown(id); await drawn(); await click(id); };
     // a field takes the keys the frame after its click: then the text, then a frame to take it
     const fill = async (id, text) => {
       await press(id);
