@@ -90,7 +90,10 @@ fn outside_zones(m: &MachineDef, q0: &[f64], q1: &[f64]) -> Vec<(f64, f64)> {
 
 /// The sweep of one machine: (machine, body, body, Hit|Near) for each pair that meets, the first
 /// contact of each pair, on the envelopes, with the pose where it meets.
-fn sweep(m: &MachineDef) -> Vec<((String, String, String, String), Vec<f64>)> {
+/// (machine, body, body, Hit or Near).
+type Found = (String, String, String, String);
+
+fn sweep(m: &MachineDef) -> Vec<(Found, Vec<f64>)> {
     let mut found = Vec::new();
     let home: Vec<f64> = m.joints.iter().map(|j| j.home).collect();
     let chain = |l: &str| m.chain(l).unwrap_or_default();
