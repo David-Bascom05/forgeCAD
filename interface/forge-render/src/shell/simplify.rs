@@ -533,6 +533,7 @@ impl Shell {
                     });
                 ui.add_space(S2);
                 preview_line(ui, &t, &p, sys, places);
+                legend(ui, &t, places);
                 ui.add_space(S2);
                 ui.horizontal(|ui| {
                     let can = p.ready().is_some() && !p.busy && !p.writing && !p.unsaved;
@@ -1077,6 +1078,33 @@ fn output(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, places: &mut Places) {
             .on_hover_text("A plain part: it never updates from the source");
         places.push(("simplify:break".into(), c.rect));
     }
+}
+
+/// The view's colours in words, one row: what each swatch means.
+fn legend(ui: &mut Ui, t: &theme::Theme, places: &mut Places) {
+    let r = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = S1;
+            let excluded = Color32::from_rgb(0x4A, 0x4F, 0x57);
+            for (k, (word, c)) in [
+                ("Removed", t.warn),
+                ("Kept", t.success),
+                ("Refused", t.error),
+                ("Excluded", excluded),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if k > 0 {
+                    ui.add_space(S2);
+                }
+                let (sw, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+                ui.painter().rect_filled(sw, 2.0, c);
+                ui.label(RichText::new(word).font(theme::caption()).color(t.ink2));
+            }
+        })
+        .response;
+    places.push(("simplify:legend".into(), r.rect));
 }
 
 fn preview_line(ui: &mut Ui, t: &theme::Theme, p: &Panel, sys: System, places: &mut Places) {

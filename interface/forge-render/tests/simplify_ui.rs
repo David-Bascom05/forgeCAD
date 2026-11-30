@@ -149,6 +149,10 @@ fn simplify_previews_keeps_a_click_writes_the_clis_document_and_updates_from_its
         walls,
         "the removed hole's faces are tinted"
     );
+    assert!(
+        h.gui.shell.place("simplify:legend").is_some(),
+        "the colours' legend"
+    );
     shot(&mut h, "simplify-1-holes");
     // the details list: hover lights it, a click keeps it
     assert!(h.gui.shell.place("simplify:detail:0").is_some());
