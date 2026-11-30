@@ -50,6 +50,7 @@ editor socket writes and handshakes cancellable", and others).
 2. M5, the web lows, the P3 wording, forge-det over hosted's hashes, a nightly soak job, the
    end-to-end check, and research/hosted/PHASE2-QUESTIONS.md.
 
-The Lean model (`lean/Rebase.lean`, `lean/Merge.lean`): no Lean toolchain in this container and
-`lean.yml` does not cover research/hosted/lean, so it lands as research text, unbuilt, and is
-marked so (see the PR).
+The Lean model (`lean/Rebase.lean`, `lean/Merge.lean`) checks on the ForgeLang core model
+(research/forge-lang/lean, v4.36.0-rc2): `lake build ForgeLang.RenameDefs ForgeLang.Ren
+ForgeLang.Edits`, then `lake env lean` on each file, with no errors, no `sorry`, no `axiom`, no
+`native_decide`. lean.yml now runs that check on every pull request.

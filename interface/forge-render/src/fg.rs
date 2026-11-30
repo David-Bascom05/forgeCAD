@@ -2456,7 +2456,7 @@ impl Session {
         match forge_sync::check_edit(edit) {
             Ok(()) => false,
             Err(r) => {
-                self.sync_note = Some(format!("Not made: this edit is too big to share ({})", r.text()));
+                self.sync_note = Some(format!("Not made: this edit is too big to share: {}", r.text()));
                 true
             }
         }
