@@ -44,8 +44,13 @@ impl Server {
     }
 
     fn spawn(args: &[&str]) -> Server {
+        Server::spawn_env(args, &[])
+    }
+
+    fn spawn_env(args: &[&str], env: &[(&str, &std::path::Path)]) -> Server {
         let mut child = Command::new(env!("CARGO_BIN_EXE_forgecad"))
             .args(args)
+            .envs(env.iter().map(|(k, v)| (*k, *v)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -1012,8 +1017,7 @@ fn pcb_and_schematic_handoff_share_fitted_attributes_and_active_signal_contracts
 /// The `ik` tool: `query F ik`'s request with typed arguments, and its reply, the same.
 #[test]
 fn the_ik_tool_answers_as_query_ik_does() {
-    // the repo's two-joint arm, served read-only (its parts use ForgeCAD's own materials: a
-    // session kept to its root reads no project library)
+    // the repo's two-joint arm, served read-only
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/urdf")
         .canonicalize()
@@ -1125,4 +1129,136 @@ fn the_ik_tool_answers_as_query_ik_does() {
     );
     assert!(err, "{r}");
     assert!(r.to_string().contains("NoChain"), "{r}");
+}
+
+/// A material library for the fence tests: one material only it names.
+const FENCE_LIB: &str = "[[material]]
+name = \"Fence test alloy\"
+family = \"aluminium\"
+density = 2700
+youngs = 68.9
+poisson = 0.33
+yield = 276
+uts = 310
+cte = 23.6
+colour = \"#808890\"
+source = \"a test's\"
+";
+
+/// The plate made of the material only `FENCE_LIB` names.
+fn fenced_plate() -> String {
+    format!("{PLATE}properties(material: \"Fence test alloy\")\n")
+}
+
+/// `build` over a fresh read-only MCP session kept to `root`: ok, and the first error's kind.
+fn mcp_build(
+    root: &std::path::Path,
+    file: &std::path::Path,
+    env: &[(&str, &std::path::Path)],
+) -> (bool, String) {
+    let mut m = Server::spawn_env(&["mcp", "--root", root.to_str().unwrap()], env);
+    m.ask(
+        "initialize",
+        Json::obj(vec![("protocolVersion", "2025-06-18".into())]),
+    );
+    let (_, r, _) = m.tool("build", vec![("file", file.to_str().unwrap().into())]);
+    let kind = arr(&r, "errors")
+        .first()
+        .map(|e| s(e, "kind"))
+        .unwrap_or_default();
+    (r.get("ok") == Some(&Json::Bool(true)), kind)
+}
+
+/// A session kept to its root reads the project's material library inside it, as the CLI does:
+/// the showcase arm builds, and its tool point solves, over MCP.
+#[test]
+fn a_projects_material_library_in_the_root_is_read_over_mcp() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/urdf/desk_arm")
+        .canonicalize()
+        .unwrap();
+    let (ok, kind) = mcp_build(&dir, &dir.join("base.fg"), &[]);
+    assert!(ok, "the base, of the project's anodised alloy: {kind}");
+    let arm = dir.join("desk_arm.urdf.fg");
+    let f = arm.to_str().unwrap();
+    let mut m = Server::reading("mcp", &dir);
+    m.ask(
+        "initialize",
+        Json::obj(vec![("protocolVersion", "2025-06-18".into())]),
+    );
+    let (err, r, _) = m.tool("build", vec![("file", f.into())]);
+    assert!(!err && r.get("ok") == Some(&Json::Bool(true)), "{r}");
+    let target = Json::Arr(vec![200.0.into(), 100.0.into(), 250.0.into()]);
+    let (err, r, _) = m.tool(
+        "ik",
+        vec![("file", f.into()), ("link", "tool0".into()), ("target", target)],
+    );
+    assert!(!err, "{r}");
+    assert_eq!(r.get("reachable"), Some(&Json::Bool(true)), "{r}");
+}
+
+/// The fence still holds for libraries: a library file or folder linked out of the root, and the
+/// user's library (outside it), are not read; the same file inside the root is.
+#[cfg(unix)]
+#[test]
+fn a_material_library_outside_the_root_is_still_refused() {
+    use std::os::unix::fs::symlink;
+    let outside = scratch("mat-outside");
+    std::fs::write(outside.join("lib.toml"), FENCE_LIB).unwrap();
+
+    // inside the root: read
+    let root = scratch("mat-inside");
+    std::fs::create_dir_all(root.join("materials")).unwrap();
+    std::fs::write(root.join("materials/lib.toml"), FENCE_LIB).unwrap();
+    std::fs::write(root.join("plate.fg"), fenced_plate()).unwrap();
+    let (ok, kind) = mcp_build(&root, &root.join("plate.fg"), &[]);
+    assert!(ok, "a library in the root is read: {kind}");
+
+    // a library file linked out of the root: refused
+    let root = scratch("mat-filelink");
+    std::fs::create_dir_all(root.join("materials")).unwrap();
+    symlink(outside.join("lib.toml"), root.join("materials/lib.toml")).unwrap();
+    std::fs::write(root.join("plate.fg"), fenced_plate()).unwrap();
+    let (ok, kind) = mcp_build(&root, &root.join("plate.fg"), &[]);
+    assert!(!ok && kind == "UnknownMaterial", "a file linked out: {ok} {kind}");
+
+    // the library folder linked out of the root: refused
+    let root = scratch("mat-dirlink");
+    symlink(&outside, root.join("materials")).unwrap();
+    std::fs::write(root.join("plate.fg"), fenced_plate()).unwrap();
+    let (ok, kind) = mcp_build(&root, &root.join("plate.fg"), &[]);
+    assert!(
+        !ok && kind == "UnknownMaterial",
+        "a folder linked out: {ok} {kind}"
+    );
+
+    // the user's library is outside every root: never read by a fenced session, though the CLI
+    // (no fence) reads it
+    let config = scratch("mat-config");
+    std::fs::create_dir_all(config.join("forgecad/materials")).unwrap();
+    std::fs::write(config.join("forgecad/materials/lib.toml"), FENCE_LIB).unwrap();
+    let root = scratch("mat-user");
+    std::fs::write(root.join("plate.fg"), fenced_plate()).unwrap();
+    let env = [("XDG_CONFIG_HOME", config.as_path())];
+    let (ok, kind) = mcp_build(&root, &root.join("plate.fg"), &env);
+    assert!(
+        !ok && kind == "UnknownMaterial",
+        "the user's library: {ok} {kind}"
+    );
+    let cli = Command::new(env!("CARGO_BIN_EXE_forgecad"))
+        .args(["build", root.join("plate.fg").to_str().unwrap(), "--json"])
+        .env("XDG_CONFIG_HOME", &config)
+        .output()
+        .unwrap();
+    assert!(cli.status.success(), "{}", String::from_utf8_lossy(&cli.stdout));
+    for d in [
+        "mat-outside",
+        "mat-inside",
+        "mat-filelink",
+        "mat-dirlink",
+        "mat-config",
+        "mat-user",
+    ] {
+        let _ = std::fs::remove_dir_all(scratch(d));
+    }
 }

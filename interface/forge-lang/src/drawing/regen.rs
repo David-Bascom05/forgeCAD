@@ -2866,14 +2866,9 @@ fn make_with(
                     let name = material
                         .clone()
                         .or_else(|| m.sheet.as_ref().map(|s| s.0.clone()).filter(|n| !n.is_empty()));
-                    let libs = match root {
-                        // a session kept to its root reads no library file
-                        Some(_) => std::sync::Arc::new(forge_material::Libraries::builtin()),
-                        None => {
-                            crate::deps::materials(Some(&ctx.dir));
-                            forge_material::Libraries::cached(Some(&ctx.dir))
-                        }
-                    };
+                    // a session kept to its root reads its project's library inside it only
+                    crate::deps::materials_fenced(Some(&ctx.dir), root);
+                    let libs = forge_material::Libraries::cached_fenced(Some(&ctx.dir), root);
                     let found = name
                         .as_deref()
                         .and_then(|n| libs.find(n))
