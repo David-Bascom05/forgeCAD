@@ -44,7 +44,10 @@ fn texts(d: &Drawing) -> Vec<String> {
 
 /// The table's row whose first cell is `tag`: the texts that follow it on the page.
 fn row(t: &[String], tag: &str, n: usize) -> Vec<String> {
-    let k = t.iter().rposition(|x| x == tag).unwrap_or_else(|| panic!("no {tag} in {t:?}"));
+    let k = t
+        .iter()
+        .rposition(|x| x == tag)
+        .unwrap_or_else(|| panic!("no {tag} in {t:?}"));
     t[k..k + n].to_vec()
 }
 
@@ -72,7 +75,10 @@ fn a_hole_table_in_inches() {
         &dir("tables_holes_in"),
     );
     assert!(d.ok(), "{:?}", d.errors);
-    assert_eq!(row(&texts(&d), "A1", 4), ["A1", ".787", ".787", "\u{2300}.315 THRU"]);
+    assert_eq!(
+        row(&texts(&d), "A1", 4),
+        ["A1", ".787", ".787", "\u{2300}.315 THRU"]
+    );
 }
 
 #[test]
@@ -97,34 +103,52 @@ fn a_bend_table_tables_a_flat_patterns_bends() {
         &dir("tables_bends_none"),
     );
     assert!(!d.ok());
-    assert!(format!("{:?}", d.errors).contains("no bends to table"), "{:?}", d.errors);
+    assert!(
+        format!("{:?}", d.errors).contains("no bends to table"),
+        "{:?}",
+        d.errors
+    );
 }
 
 #[test]
 fn a_rev_table_tables_its_rows_and_refuses_a_bad_one() {
     let base = "drawing\nm = part(\"plate.fg\")\ns = sheet(\"A3\")\n";
     let d = regen::make(
-        &format!("{base}revs = rev_table(rows: [(\"A\", \"2026-11-01\", \"First release\", \"DB\"), (\"B\", \"2026-11-20\", \"Hole moved\", \"DB\")])\n"),
+        &format!(
+            "{base}revs = rev_table(rows: [(\"A\", \"2026-11-01\", \"First release\", \"DB\"), (\"B\", \"2026-11-20\", \"Hole moved\", \"DB\")])\n"
+        ),
         &dir("tables_revs"),
     );
     assert!(d.ok(), "{:?}", d.errors);
     let t = texts(&d);
     assert_eq!(row(&t, "B", 4), ["B", "2026-11-20", "Hole moved", "DB"]);
-    let bad = regen::make(&format!("{base}revs = rev_table(rows: [(\"A\", \"x\")])\n"), &dir("tables_revs_bad"));
+    let bad = regen::make(
+        &format!("{base}revs = rev_table(rows: [(\"A\", \"x\")])\n"),
+        &dir("tables_revs_bad"),
+    );
     assert!(!bad.ok());
     let both = regen::make(
         &format!("{base}revs = rev_table(rows: [(\"A\", \"d\", \"x\", \"y\")], from: \"history\")\n"),
         &dir("tables_revs_both"),
     );
-    assert!(format!("{:?}", both.errors).contains("not both"), "{:?}", both.errors);
+    assert!(
+        format!("{:?}", both.errors).contains("not both"),
+        "{:?}",
+        both.errors
+    );
     // the file's releases: a folder with no history has none, an empty table
-    let h = regen::make(&format!("{base}revs = rev_table(from: \"history\")\n"), &dir("tables_revs_hist"));
+    let h = regen::make(
+        &format!("{base}revs = rev_table(from: \"history\")\n"),
+        &dir("tables_revs_hist"),
+    );
     assert!(h.ok(), "{:?}", h.errors);
 }
 
 #[test]
 fn a_title_block_of_the_drawings_own_fills_its_fields() {
-    let part = "properties(part_number: \"PL-7\", description: \"Plate\", vendor: \"Acme\")\n".to_string() + PLATE;
+    let part =
+        "properties(part_number: \"PL-7\", description: \"Plate\", vendor: \"Acme\", material: \"6061-T6\")\n"
+            .to_string() + PLATE;
     let d = dir("tables_title");
     std::fs::write(d.join("plate.fg"), part).unwrap();
     let src = "drawing\nm = part(\"plate.fg\")\ntb = title_block([(0, 0, 100, 12, \"TITLE\", \"{title}\"), (100, 0, 40, 12, \"PART\", \"{iprop.part_number}\"), (0, 12, 140, 8, \"SUPPLIER\", \"made by {iprop.vendor}\")])\ns = sheet(\"A3\", title_block: tb)\ntop = base_view(m, sheet: s, dir: \"top\", at: (120, 150))\n";
@@ -134,14 +158,28 @@ fn a_title_block_of_the_drawings_own_fills_its_fields() {
     assert!(t.contains(&"PL-7".to_string()), "{t:?}");
     assert!(t.contains(&"made by Acme".to_string()), "{t:?}");
     assert!(t.contains(&"SUPPLIER".to_string()), "{t:?}");
+    // {title} is the part's description when the drawing gives none
+    assert!(t.contains(&"PLATE".to_string()), "{t:?}");
     // the ANSI block's labels are gone
     assert!(!t.contains(&"DWG NO".to_string()), "{t:?}");
     // without one, the ANSI block as before
     let plain = regen::make(&src.replace(", title_block: tb", ""), &d);
-    assert!(texts(&plain).contains(&"DWG NO".to_string()));
+    let pt = texts(&plain);
+    assert!(pt.contains(&"DWG NO".to_string()));
+    // its number and material from the part's iProperties, not the file's name
+    assert!(
+        pt.contains(&"PL-7".to_string()) && pt.contains(&"6061-T6".to_string()),
+        "{pt:?}"
+    );
     // a sheet's title_block that isn't one, or a malformed cell, is refused
     let bad = regen::make(&src.replace("title_block: tb", "title_block: m"), &d);
     assert!(!bad.ok());
-    let bad = regen::make(&src.replace("(0, 0, 100, 12, \"TITLE\", \"{title}\")", "(0, 0, -1, 12, \"T\", \"x\")"), &d);
+    let bad = regen::make(
+        &src.replace(
+            "(0, 0, 100, 12, \"TITLE\", \"{title}\")",
+            "(0, 0, -1, 12, \"T\", \"x\")",
+        ),
+        &d,
+    );
     assert!(!bad.ok());
 }

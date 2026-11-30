@@ -1129,6 +1129,8 @@ fn state_json(g: &Gui, canvas: Json) -> String {
                             || n.starts_with("status:")
                             // a part's forms and its Parameters dialog's rows and fields
                             || n.starts_with("fg:")
+                            // an assembly's dialogs (Bill of Materials, Explode, Cut)
+                            || n.starts_with("asm:")
                     })
                     .map(|(n, r)| {
                         Json::obj(vec![

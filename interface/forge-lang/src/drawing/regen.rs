@@ -179,7 +179,10 @@ impl Drawing {
     /// Page `k` as a DXF in its sheet's units.
     pub fn page_dxf(&self, k: usize) -> Option<String> {
         let p = self.pages.get(k)?;
-        Some(forge_draw::dxf::dxf_units(p, self.page_units(k) == doc::Units::In))
+        Some(forge_draw::dxf::dxf_units(
+            p,
+            self.page_units(k) == doc::Units::In,
+        ))
     }
 }
 
@@ -730,7 +733,9 @@ impl Ctx {
                 {
                     let had: Vec<&str> = mo.explodes.iter().map(|v| v.name.as_str()).collect();
                     let why = if had.is_empty() {
-                        format!("{model} has no exploded view {n:?} (it saves none); drawn by the automatic one")
+                        format!(
+                            "{model} has no exploded view {n:?} (it saves none); drawn by the automatic one"
+                        )
                     } else {
                         format!(
                             "{model} has no exploded view {n:?}: it has {}; drawn by the automatic one",
@@ -1534,11 +1539,17 @@ fn hole_rows(v: &ViewOut) -> Vec<HoleRow> {
     for (body, pose, _) in &v.insts {
         for h in forge_agent::features::holes(body) {
             let axis = pose.vec_to_world(h.axis);
-            if axis.normalize().is_none_or(|a| a.get().dot(toward).abs() < 1.0 - 1e-6) {
+            if axis
+                .normalize()
+                .is_none_or(|a| a.get().dot(toward).abs() < 1.0 - 1e-6)
+            {
                 continue;
             }
             let c = v.view.project(pose.point_to_world(h.centre));
-            if found.iter().any(|f| f.0.distance(c) < 1e-6 && (f.1 - h.radius).abs() < 1e-6) {
+            if found
+                .iter()
+                .any(|f| f.0.distance(c) < 1e-6 && (f.1 - h.radius).abs() < 1e-6)
+            {
                 continue;
             }
             found.push((c, h.radius, (!h.thru).then_some(h.depth)));
@@ -1553,10 +1564,11 @@ fn hole_rows(v: &ViewOut) -> Vec<HoleRow> {
     });
     let mut sizes: Vec<(f64, Option<f64>)> = vec![];
     for f in &found {
-        if !sizes
-            .iter()
-            .any(|s| (s.0 - f.1).abs() < 1e-6 && s.1.zip(f.2).is_none_or(|(a, b)| (a - b).abs() < 1e-6) && s.1.is_some() == f.2.is_some())
-        {
+        if !sizes.iter().any(|s| {
+            (s.0 - f.1).abs() < 1e-6
+                && s.1.zip(f.2).is_none_or(|(a, b)| (a - b).abs() < 1e-6)
+                && s.1.is_some() == f.2.is_some()
+        }) {
             sizes.push((f.1, f.2));
         }
     }
@@ -1568,7 +1580,11 @@ fn hole_rows(v: &ViewOut) -> Vec<HoleRow> {
             .iter()
             .filter(|f| (f.1 - s.0).abs() < 1e-6 && f.2.is_some() == s.1.is_some())
             .collect();
-        these.sort_by(|a, b| (a.0.x, a.0.y).partial_cmp(&(b.0.x, b.0.y)).unwrap_or(std::cmp::Ordering::Equal));
+        these.sort_by(|a, b| {
+            (a.0.x, a.0.y)
+                .partial_cmp(&(b.0.x, b.0.y))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         for (j, f) in these.iter().enumerate() {
             out.push(HoleRow {
                 tag: format!("{letter}{}", j + 1),
@@ -1584,7 +1600,15 @@ fn hole_rows(v: &ViewOut) -> Vec<HoleRow> {
 }
 
 /// A table's item: where it is on its sheet (`corner` its lower right, `w` by `h`).
-fn table_out(item: &Item, sheet: usize, kind: &'static str, corner: Point2, w: f64, h: f64, view: Option<String>) -> ItemOut {
+fn table_out(
+    item: &Item,
+    sheet: usize,
+    kind: &'static str,
+    corner: Point2,
+    w: f64,
+    h: f64,
+    view: Option<String>,
+) -> ItemOut {
     ItemOut {
         dir: None,
         fos: false,
@@ -2570,7 +2594,11 @@ fn tol_text(
         None => base,
         Some(doc::TolSpec::Symmetric(t)) => format!("{base} \u{b1}{}", num(*t, places.max(2))),
         Some(doc::TolSpec::Deviation(hi, lo)) => {
-            format!("{base}{s}{}{u}{}", signed(*hi, places, units), signed(*lo, places, units))
+            format!(
+                "{base}{s}{}{u}{}",
+                signed(*hi, places, units),
+                signed(*lo, places, units)
+            )
         }
         Some(doc::TolSpec::Limits(hi, lo)) => {
             let p = places.max(3);
@@ -2913,6 +2941,13 @@ fn own_cells(
     )
 }
 
+/// A file's name without its folder or extension.
+fn stem(file: &str) -> Option<String> {
+    Path::new(file)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+}
+
 fn defaults(ctx: &Ctx, f: &mut forge_draw::sheet::Fields, sheet: usize, n_sheets: usize) {
     let first_view = ctx
         .views
@@ -2927,6 +2962,16 @@ fn defaults(ctx: &Ctx, f: &mut forge_draw::sheet::Fields, sheet: usize, n_sheets
                 .first()
                 .map(|b| (b.2.clone(), b.3.clone()))
                 .unwrap_or_default();
+            // the part's own iProperties when the parts list has none
+            let own = |k: &str| mo.props.get(k).map(str::to_string);
+            let num = own("part_number")
+                .filter(|_| num.is_empty() || Some(&num) == stem(&mo.file).as_ref())
+                .unwrap_or(num);
+            let desc = if desc.is_empty() {
+                own("description").unwrap_or_default()
+            } else {
+                desc
+            };
             if f.number.is_empty() {
                 f.number = num;
             }
@@ -2939,6 +2984,7 @@ fn defaults(ctx: &Ctx, f: &mut forge_draw::sheet::Fields, sheet: usize, n_sheets
                     .as_ref()
                     .map(|m| m.name.clone())
                     .or(mo.material.clone())
+                    .or(mo.props.material.clone())
                     .unwrap_or_default();
                 f.material = match &mo.sheet {
                     Some((_, t)) => format!("{} t{}", name.to_uppercase(), number(*t, 2)),
@@ -3433,9 +3479,14 @@ fn make_with(
                 });
             }
             ItemKind::HoleTable { view, at } => {
-                let Some(v) = ctx.views.iter().find(|x| &x.id == view) else { continue };
+                let Some(v) = ctx.views.iter().find(|x| &x.id == view) else {
+                    continue;
+                };
                 let k = v.sheet;
-                let (units, dual) = ctx.sheets.get(k).map_or((doc::Units::Mm, false), |s| (s.1.units, s.1.dual));
+                let (units, dual) = ctx
+                    .sheets
+                    .get(k)
+                    .map_or((doc::Units::Mm, false), |s| (s.1.units, s.1.dual));
                 let rows = hole_rows(v);
                 // tags beside each hole, on the sheet
                 for r in &rows {
@@ -3463,10 +3514,20 @@ fn make_with(
                 let widths = [14.0, 24.0, 24.0, 44.0];
                 let corner = at.unwrap_or(Point2::new(v.hi.x + 6.0 + widths.iter().sum::<f64>(), v.lo.y));
                 let h = annot::table(&mut pages[k], corner, &["TAG", "X", "Y", "SIZE"], &widths, &cells);
-                items.push(table_out(item, k, "hole_table", corner, widths.iter().sum(), h, Some(view.clone())));
+                items.push(table_out(
+                    item,
+                    k,
+                    "hole_table",
+                    corner,
+                    widths.iter().sum(),
+                    h,
+                    Some(view.clone()),
+                ));
             }
             ItemKind::BendTable { view, at } => {
-                let Some(v) = ctx.views.iter().find(|x| &x.id == view) else { continue };
+                let Some(v) = ctx.views.iter().find(|x| &x.id == view) else {
+                    continue;
+                };
                 let k = v.sheet;
                 let mo = &ctx.models[v.model];
                 let Some(pat) = mo.patterns.first() else {
@@ -3474,13 +3535,18 @@ fn make_with(
                         Problem::BadValue {
                             func: "bend_table",
                             arg: "view".into(),
-                            why: format!("{view} is not a flat view of sheet metal: it has no bends to table"),
+                            why: format!(
+                                "{view} is not a flat view of sheet metal: it has no bends to table"
+                            ),
                         },
                         item.span,
                     ));
                     continue;
                 };
-                let (units, dual) = ctx.sheets.get(k).map_or((doc::Units::Mm, false), |s| (s.1.units, s.1.dual));
+                let (units, dual) = ctx
+                    .sheets
+                    .get(k)
+                    .map_or((doc::Units::Mm, false), |s| (s.1.units, s.1.dual));
                 let t = mo.sheet.as_ref().map(|s| s.1);
                 let mut cells = vec![];
                 for (i, b) in pat.bends.iter().enumerate() {
@@ -3515,7 +3581,15 @@ fn make_with(
                     &widths,
                     &cells,
                 );
-                items.push(table_out(item, k, "bend_table", corner, widths.iter().sum(), h, Some(view.clone())));
+                items.push(table_out(
+                    item,
+                    k,
+                    "bend_table",
+                    corner,
+                    widths.iter().sum(),
+                    h,
+                    Some(view.clone()),
+                ));
             }
             ItemKind::RevTable {
                 sheet,
@@ -3543,7 +3617,13 @@ fn make_with(
                 let tw: f64 = widths.iter().sum();
                 let n = cells.len() as f64 + 1.0;
                 let corner = at.unwrap_or(Point2::new(i1.x, i1.y - 6.0 * n));
-                let h = annot::table(&mut pages[k], corner, &["REV", "DATE", "DESCRIPTION", "BY"], &widths, &cells);
+                let h = annot::table(
+                    &mut pages[k],
+                    corner,
+                    &["REV", "DATE", "DESCRIPTION", "BY"],
+                    &widths,
+                    &cells,
+                );
                 items.push(table_out(item, k, "rev_table", corner, tw, h, None));
             }
             ItemKind::PartsList { sheet, view, at } => {

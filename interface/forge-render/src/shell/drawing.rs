@@ -955,7 +955,9 @@ impl DrawingEnv {
                         kind: "PDF",
                         ext: "pdf",
                         bytes: forge_draw::pdf::pdf(&d.pages),
-                        dir: std::path::Path::new(&self.path).parent().map(std::path::Path::to_path_buf),
+                        dir: std::path::Path::new(&self.path)
+                            .parent()
+                            .map(std::path::Path::to_path_buf),
                         print: c == DwgCmd::Print,
                     });
                 }
@@ -968,11 +970,11 @@ impl DrawingEnv {
             DwgCmd::TitleBlock => {
                 let sheet = self.sheet_id();
                 let has = self.doc().items.iter().any(|i| {
-                    i.id == sheet
-                        && matches!(&i.kind, ItemKind::Sheet(sd) if sd.title_block.is_some())
+                    i.id == sheet && matches!(&i.kind, ItemKind::Sheet(sd) if sd.title_block.is_some())
                 });
                 if has {
-                    self.message = format!("{sheet} has a title block of its own: edit its cells in the text");
+                    self.message =
+                        format!("{sheet} has a title block of its own: edit its cells in the text");
                     return;
                 }
                 let id = self.fresh("tb");
@@ -1075,7 +1077,9 @@ impl DrawingEnv {
                 let bytes = if ext == "dwg" {
                     forge_draw::dwg::dwg(p)
                 } else {
-                    d.page_dxf(k).unwrap_or_else(|| forge_draw::dxf::dxf(p)).into_bytes()
+                    d.page_dxf(k)
+                        .unwrap_or_else(|| forge_draw::dxf::dxf(p))
+                        .into_bytes()
                 };
                 last = forge_dirs::fs::write(&out, bytes).map(|_| out);
             }
@@ -1113,7 +1117,10 @@ impl DrawingEnv {
                     self.message = "The drawing has no sheet metal model to flatten".into();
                     return;
                 };
-                self.add("flat", format!("flat_view({model}, sheet: {sheet}, at: {})", pt(q)));
+                self.add(
+                    "flat",
+                    format!("flat_view({model}, sheet: {sheet}, at: {})", pt(q)),
+                );
                 self.cancel();
             }
             BaseView => {
@@ -1168,7 +1175,10 @@ impl DrawingEnv {
                 self.cancel();
             }
             RevTable => {
-                self.add("revs", format!("rev_table(from: \"history\", sheet: {sheet}, at: {})", pt(q)));
+                self.add(
+                    "revs",
+                    format!("rev_table(from: \"history\", sheet: {sheet}, at: {})", pt(q)),
+                );
                 self.message = "Its rows are the model's releases: write rows: [(rev, date, description, by), ..] for your own".into();
                 self.cancel();
             }
@@ -1738,7 +1748,11 @@ impl Shell {
                     vec![(Break, "dwgbreak"), (Crop, "dwgcrop")],
                     vec![(BreakOut, "dwgbreakout")],
                 ),
-                ("Sheets", vec![(NewSheet, "sheet")], vec![(TitleBlock, "partslist")]),
+                (
+                    "Sheets",
+                    vec![(NewSheet, "sheet")],
+                    vec![(TitleBlock, "partslist")],
+                ),
             ],
             1 => vec![
                 (
@@ -1963,7 +1977,10 @@ impl Shell {
             }
             // the app's type has no ⌀: Ø stands for it, as Inventor's does
             let shown = txt.text.replace('\u{2300}', "\u{d8}");
-            let g = ui.fonts_mut(|f| f.layout_no_wrap(shown, sans(size), pen_colour(txt.pen)));
+            // the paper's size at this zoom, never the UI's least: a raised size would sit below
+            // its baseline and over the lines around it
+            let font = egui::FontId::new(size, egui::FontFamily::Proportional);
+            let g = ui.fonts_mut(|f| f.layout_no_wrap(shown, font, pen_colour(txt.pen)));
             let w = g.size().x;
             let ang = -(txt.angle as f32).to_radians();
             let dir = vec2(ang.cos(), ang.sin());
