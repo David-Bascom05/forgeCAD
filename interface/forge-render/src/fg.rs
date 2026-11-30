@@ -2177,6 +2177,27 @@ impl Session {
         self.sync.is_some() || self.sync_wait.is_some()
     }
 
+    /// Syncs a paused served part again (after a sign-in): its link opened afresh, attached once
+    /// the server's text is seen to match the file's.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn resync(&mut self) -> Result<(), String> {
+        let Some(path) = self.path.clone() else { return Ok(()) };
+        let Some(link) = crate::sync_link::open(&path, self.part_waker.clone(), None).transpose()? else {
+            return Ok(());
+        };
+        self.sync_file = crate::sync_link::SyncFile::open(std::path::Path::new(&path), &self.src);
+        if let Some(why) = self.sync_file.as_ref().and_then(|f| f.paused.clone()) {
+            // a hand edit still holds the part LOCAL
+            self.sync_file = None;
+            return Err(why);
+        }
+        self.sync_paused = None;
+        self.sync = None;
+        self.sync_wait = Some(link);
+        self.sync_note = Some("Syncing with the server".into());
+        Ok(())
+    }
+
     /// True while a served part's connection is down: edits are taken and wait to be sent.
     pub fn offline(&self) -> bool {
         self.sync.as_ref().is_some_and(|l| !l.connected())

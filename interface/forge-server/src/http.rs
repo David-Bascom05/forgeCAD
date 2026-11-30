@@ -183,14 +183,19 @@ fn err(code: u16, why: &str) -> Reply {
     }
 }
 
-/// A sign-in's answer: the token (the desktop keeps it) and the session cookie (a browser).
-fn signed_in(token: String, p: &Principal) -> Reply {
-    let mut rep = ok(Json::obj(vec![
-        ("token", token.as_str().into()),
+/// A sign-in's answer: the session cookie (a browser), and the token in the body only for a
+/// program that is not a browser (no `Origin`: the desktop keeps it). A page's script never sees
+/// the token, so the cookie's HttpOnly holds.
+fn signed_in(token: String, p: &Principal, browser: bool) -> Reply {
+    let mut fields = vec![
         ("name", p.name.as_str().into()),
         ("role", p.role.word().into()),
         ("expires_in", (SESSION_SECS as f64).into()),
-    ]));
+    ];
+    if !browser {
+        fields.insert(0, ("token", token.as_str().into()));
+    }
+    let mut rep = ok(Json::obj(fields));
     rep.cookie = Some(format!(
         "{COOKIE}={token}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={SESSION_SECS}"
     ));
@@ -317,16 +322,7 @@ fn handle(r: &mut std::io::BufReader<TcpStream>, q: &forge_ws::Request, api: &Ap
                     auth_err(e)
                 })?;
             audit(api, &p.name, "signin", &p.name, &format!("password {}", api.addr));
-            let mut rep = ok(Json::obj(vec![
-                ("token", token.as_str().into()),
-                ("name", p.name.as_str().into()),
-                ("role", p.role.word().into()),
-                ("expires_in", (SESSION_SECS as f64).into()),
-            ]));
-            rep.cookie = Some(format!(
-                "{COOKIE}={token}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={SESSION_SECS}"
-            ));
-            Ok(rep)
+            Ok(signed_in(token, &p, q.header("origin").is_some()))
         }
         ("POST", ["signout"]) => {
             let p = who()?;
@@ -598,7 +594,7 @@ fn handle(r: &mut std::io::BufReader<TcpStream>, q: &forge_ws::Request, api: &Ap
                 .accounts
                 .session_for(&a, &s("client").unwrap_or_else(|| "browser".into()))
                 .map_err(auth_err)?;
-            Ok(signed_in(token, &p))
+            Ok(signed_in(token, &p, q.header("origin").is_some()))
         }
         ("GET", ["files"]) => {
             let p = who()?;

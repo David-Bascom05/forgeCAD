@@ -338,6 +338,11 @@ const MAX_HTTP: usize = 64 << 20;
 /// `GET path` on the remote's server, with the user's token: (status, body). The server's API
 /// answers once and closes (forge-ws `respond`).
 pub fn http_get(remote: &Remote, path: &str) -> Result<(u16, String), String> {
+    http(remote, "GET", path, None)
+}
+
+/// One API request on the remote's server (with the remote's token, if any): (status, body).
+fn http(remote: &Remote, method: &str, path: &str, body: Option<&str>) -> Result<(u16, String), String> {
     use std::io::{Read, Write};
     let (host, _) = split_url(&remote.url)?;
     let address = host
@@ -356,10 +361,18 @@ pub fn http_get(remote: &Remote, path: &str) -> Result<(u16, String), String> {
     } else {
         Box::new(tcp)
     };
-    let req = format!(
-        "GET {path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n",
-        remote.token
-    );
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n");
+    if !remote.token.is_empty() {
+        req.push_str(&format!("Authorization: Bearer {}\r\n", remote.token));
+    }
+    if let Some(b) = body {
+        req.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            b.len()
+        ));
+    }
+    req.push_str("\r\n");
+    req.push_str(body.unwrap_or(""));
     s.write_all(req.as_bytes()).map_err(|e| format!("{host}: {e}"))?;
     let mut got = vec![];
     s.take(MAX_HTTP as u64 + 1)
@@ -415,6 +428,139 @@ pub fn fetch_part(remote: &Remote, doc: &str, part: &str) -> Result<FetchedPart,
         part: part_built,
         can_open: matches!(j.get("can_open"), Some(forge_sync::wire::Json::Bool(true))),
     })
+}
+
+/// A server's sync address from what a person types: `forge.example.com`,
+/// `https://forge.example.com`, `wss://forge.example.com/sync`, or `http://localhost:8080` (plain
+/// only for this machine; [`resolve_for`] says so for another).
+pub fn sync_url(typed: &str) -> Result<String, String> {
+    let t = typed.trim().trim_end_matches('/');
+    if t.is_empty() {
+        return Err("type the server's address (for example forge.example.com)".into());
+    }
+    if t.chars().any(|c| c.is_whitespace() || c == '"') {
+        return Err("a server's address has no spaces or quotes".into());
+    }
+    let (scheme, rest) = match t.split_once("://") {
+        Some(("https" | "wss", r)) => ("wss", r),
+        Some(("http" | "ws", r)) => ("ws", r),
+        Some((other, _)) => return Err(format!("{other}:// is not a server's address: use https://")),
+        None => ("wss", t),
+    };
+    let host = rest.split('/').next().unwrap_or_default();
+    if host.is_empty() {
+        return Err("the address names no host".into());
+    }
+    Ok(format!("{scheme}://{host}/sync"))
+}
+
+/// Signs in to the server at `url` (a [`sync_url`]) with a name and password: the session token
+/// (it lasts `expires_in` seconds) and the account's name as the server has it.
+pub fn sign_in(url: &str, ca: Option<&Path>, name: &str, password: &str) -> Result<(String, u64), String> {
+    use forge_sync::wire::{Json, write};
+    let r = Remote {
+        name: String::new(),
+        url: url.into(),
+        token: String::new(),
+        ca: ca.map(Path::to_path_buf),
+    };
+    let body = write(&Json::obj(vec![
+        ("name", name.into()),
+        ("password", password.into()),
+        ("client", "desktop".into()),
+    ]));
+    let (status, text) = http(&r, "POST", "/api/signin", Some(&body))?;
+    let j = forge_sync::wire::read(&text).map_err(|_| format!("the server's answer ({status}) is not JSON"))?;
+    if status != 200 {
+        return Err(j
+            .get("error")
+            .and_then(|v| v.str())
+            .unwrap_or("the server refused the sign-in")
+            .to_string());
+    }
+    let token = j
+        .get("token")
+        .and_then(|v| v.str())
+        .ok_or("the server sent no token")?
+        .to_string();
+    let secs = j.get("expires_in").and_then(|v| v.num()).unwrap_or(0.0) as u64;
+    Ok((token, secs))
+}
+
+/// Writes the user's remote `name` (in [`user_file`]): its address, token and CA, and the
+/// project folder `project` added to the folders it serves. Other remotes and lines are kept;
+/// the file is the user's alone (0600 where that means something).
+pub fn remember(name: &str, url: &str, token: &str, ca: Option<&Path>, project: &Path) -> Result<(), String> {
+    let file = user_file().ok_or("no configuration folder for remotes.toml")?;
+    let bad = |v: &str| v.contains('"') || v.contains('\n') || v.contains('\r');
+    let project = std::fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
+    let proj = project.to_string_lossy().into_owned();
+    let ca_s = ca.map(|c| c.to_string_lossy().into_owned());
+    if [name, url, token, &proj].iter().any(|v| bad(v)) || ca_s.as_deref().is_some_and(bad) || name.contains(']') {
+        return Err("a quote or line break cannot be kept in remotes.toml".into());
+    }
+    let old = std::fs::read_to_string(&file).unwrap_or_default();
+    // the folders the entry served before, and this one
+    let mut projects: Vec<String> = sections(&old)
+        .ok()
+        .and_then(|ss| ss.into_iter().find(|(h, _)| *h == format!("remote.{name}")))
+        .and_then(|(_, m)| m.get("projects").cloned())
+        .map(|l| l.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect())
+        .unwrap_or_default();
+    if !projects.contains(&proj) {
+        projects.push(proj);
+    }
+    // every line but the old entry's
+    let head = format!("[remote.{name}]");
+    let mut out = String::new();
+    let mut skipping = false;
+    for line in old.lines() {
+        let l = line.trim();
+        if l.starts_with('[') {
+            skipping = l == head;
+        }
+        if !skipping {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    if !out.is_empty() && !out.ends_with("\n\n") {
+        out.push('\n');
+    }
+    out.push_str(&format!("{head}\nurl = \"{url}\"\ntoken = \"{token}\"\n"));
+    if let Some(c) = ca_s {
+        out.push_str(&format!("ca = \"{c}\"\n"));
+    }
+    out.push_str(&format!("projects = \"{}\"\n", projects.join(", ")));
+    if let Some(d) = file.parent() {
+        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
+    let tmp = file.with_extension("toml.tmp");
+    {
+        use std::io::Write;
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            o.mode(0o600);
+        }
+        let mut f = o.open(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        f.write_all(out.as_bytes()).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    }
+    std::fs::rename(&tmp, &file).map_err(|e| format!("{}: {e}", file.display()))
+}
+
+/// Whether a refusal or a remote's error is one a sign-in fixes (no credentials for the remote,
+/// or a token the server no longer takes).
+pub fn wants_sign_in(why: &str) -> bool {
+    why.contains("sign in:") || why.contains("which is not in your remotes.toml") || why.contains("no token")
+}
+
+/// The remote a project names in its `.forgecad/remote.toml`, if it names one.
+pub fn project_remote(project: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(project.join(".forgecad").join("remote.toml")).ok()?;
+    sections(&text).ok()?.first()?.1.get("remote").cloned()
 }
 
 /// A fresh client id (a connection's ops are deduplicated by it across reconnects).
@@ -1114,5 +1260,34 @@ mod tests {
             waited < Duration::from_millis(1500),
             "a ping within the interval: {waited:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod address_tests {
+    use super::*;
+
+    #[test]
+    fn a_typed_address_becomes_the_sync_url() {
+        assert_eq!(sync_url("forge.example.com").unwrap(), "wss://forge.example.com/sync");
+        assert_eq!(sync_url(" https://forge.example.com/ ").unwrap(), "wss://forge.example.com/sync");
+        assert_eq!(sync_url("wss://forge.example.com:8443/sync").unwrap(), "wss://forge.example.com:8443/sync");
+        assert_eq!(sync_url("http://127.0.0.1:8080").unwrap(), "ws://127.0.0.1:8080/sync");
+        assert!(sync_url("").is_err());
+        assert!(sync_url("ftp://x").is_err());
+        assert!(sync_url("a b").is_err());
+        assert_eq!(split_url("wss://h.example/sync").unwrap(), ("h.example:443".into(), "/sync".into()));
+        assert_eq!(host_name("[::1]:8443"), "::1");
+        assert_eq!(host_name("h.example:443"), "h.example");
+    }
+
+    #[test]
+    fn what_a_sign_in_fixes() {
+        assert!(wants_sign_in("sign in: a valid token is needed (this one is unknown, revoked or expired)"));
+        assert!(wants_sign_in(
+            "x/remote.toml: this project is served by the remote \"acme\", which is not in your remotes.toml: add .."
+        ));
+        assert!(!wants_sign_in("protocol 4: this server speaks 5"));
+        assert!(!wants_sign_in("you do not have access to this part"));
     }
 }

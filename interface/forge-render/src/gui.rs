@@ -191,6 +191,9 @@ pub struct Gui {
     /// When the status line last took a sync note (a collaborator's version, a refusal): a build
     /// summary does not write over it for a few seconds (it came right after and hid it).
     sync_note_at: Option<crate::plat::Instant>,
+    /// A sign-in being made (shell/signin.rs): its answer, off the UI thread.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    signin_job: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     /// A photo of the view on its way back from the GPU (`gui_record.rs`).
     photo: Option<gui_record::PhotoJob>,
     /// A recording under way (`gui_record.rs`).
@@ -368,6 +371,7 @@ impl Gui {
         warm_shell.out.clear();
         Gui {
             sync_note_at: None,
+            signin_job: None,
             audit_shapes: None,
             photo: None,
             recording: None,
@@ -1460,6 +1464,7 @@ impl Gui {
         let t0 = now_ms();
         let mut times = Times::default();
         self.target_px = size;
+        self.signin_poll();
         if let Some(why) = self.gpu_failed.lock().expect("no panics while held").as_ref() {
             self.shell.status = format!("GPU error: {}", why.lines().next().unwrap_or(""));
             self.view = None;
@@ -2480,8 +2485,68 @@ impl Gui {
                 true
             }
             Err(why) => {
+                // a served project with no sign-in for its server (or one it no longer takes):
+                // the Sign in window, the part opened once signed in
+                #[cfg(not(target_arch = "wasm32"))]
+                if forge_remote::wants_sign_in(&why)
+                    && self.shell.signin.is_none()
+                    && let Some(f) = crate::shell::signin::SignInForm::for_part(path, &why)
+                {
+                    self.shell.status = format!("Sign in to {} to open {}", f.remote, name_of(path));
+                    self.shell.signin = Some(f);
+                    return false;
+                }
                 self.shell.status = why;
                 false
+            }
+        }
+    }
+
+    /// A sign-in the Sign in window sent: made off the UI thread; once made, the part it was for
+    /// opens (or syncs again).
+    fn signin_poll(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Some(f) = &mut self.shell.signin
+                && f.submitted
+                && self.signin_job.is_none()
+            {
+                f.submitted = false;
+                let form = f.clone();
+                let (tx, rx) = std::sync::mpsc::channel();
+                let waker = self.waker.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(crate::shell::signin::run(&form));
+                    waker();
+                });
+                self.signin_job = Some(rx);
+            }
+            let Some(rx) = &self.signin_job else { return };
+            let Ok(got) = rx.try_recv() else { return };
+            self.signin_job = None;
+            match got {
+                Ok(()) => {
+                    let f = self.shell.signin.take();
+                    let remote = f.as_ref().map(|f| f.remote.clone()).unwrap_or_default();
+                    self.shell.status = format!("Signed in to {remote}");
+                    self.sync_note_at = Some(crate::plat::Instant::now());
+                    if let Some(path) = f.and_then(|f| f.retry) {
+                        match &mut self.fg {
+                            Some(s) if s.path.as_deref() == Some(path.as_str()) => {
+                                if let Err(why) = s.resync() {
+                                    self.shell.status = why;
+                                }
+                            }
+                            _ => self.shell.open_paths.push(path),
+                        }
+                    }
+                }
+                Err(why) => {
+                    if let Some(f) = &mut self.shell.signin {
+                        f.busy = false;
+                        f.error = Some(why);
+                    }
+                }
             }
         }
     }

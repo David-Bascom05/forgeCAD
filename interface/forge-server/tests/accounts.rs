@@ -130,6 +130,17 @@ fn the_api(addr: &str) {
     );
     assert_eq!(r.code, 200, "{}", forge_sync::wire::write(&r.body));
     let tok = s(&r.body, "token").to_string();
+    // a browser (it sends Origin) gets the cookie only: its script never sees the token
+    let page = http(
+        addr,
+        "POST",
+        "/api/signin",
+        &[("Origin", &format!("http://{addr}"))],
+        Some(&format!(r#"{{"name":"ada","password":"{PW}"}}"#)),
+    );
+    assert_eq!(page.code, 200);
+    assert!(page.body.get("token").is_none(), "no token in a page's answer");
+    assert!(page.head.contains("Set-Cookie: __Host-forgecad_session=") && page.head.contains("HttpOnly"));
     assert!(
         r.head.contains("Set-Cookie: __Host-forgecad_session=")
             && r.head.contains("HttpOnly")
