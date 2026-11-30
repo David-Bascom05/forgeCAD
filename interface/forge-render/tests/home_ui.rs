@@ -348,7 +348,7 @@ fn the_keys_work_and_off_actions_say_why() {
         h.step();
     }
     assert_eq!(h.gui.shell.home.docs.selected, Some(1));
-    // the Delete key: the confirmation, its Delete off with why; Esc closes only it
+    // the Delete key: the confirmation; Esc closes only it
     h.key(Key::Delete);
     h.step();
     h.step();
@@ -411,20 +411,63 @@ fn narrow_home_is_a_chip_row() {
     h.key(Key::Escape);
     h.step();
     assert!(!h.gui.shell.home.docs.places_open);
+    // an import's tray at 480 px
+    let d = scratch("narrow");
+    let src = scratch("narrow-src");
+    std::fs::write(src.join("jig.fg"), PLATE).unwrap();
+    std::fs::write(src.join("notes.docx"), b"x").unwrap();
+    h.gui
+        .shell
+        .home
+        .docs
+        .folders
+        .push(d.to_string_lossy().into_owned());
+    h.gui
+        .shell
+        .home
+        .docs
+        .go(forge_render::shell::home::documents::Place::Folder(
+            d.to_string_lossy().into_owned(),
+        ));
+    h.gui
+        .shell
+        .home_import(vec![src.join("jig.fg"), src.join("notes.docx")], d.clone());
+    assert!(h.until(finished));
+    wait(&mut h, "listed", |g| listed(g, "jig.fg"));
+    shot(&mut h, "home-narrow-import");
     assert!(h.click("home:nav:account"));
     h.step();
     assert_eq!(h.gui.shell.home.section, Section::Account);
     shot(&mut h, "home-narrow-account");
+    let _ = std::fs::remove_dir_all(&d);
+    let _ = std::fs::remove_dir_all(&src);
 }
 
-#[test]
-fn account_lists_sessions_and_tokens_mints_once_revokes_and_signs_out_here() {
+/// A server with sharing: ana (a member) edits acme, its purchased/ folder restricted (her grant
+/// made there), frame.fg shared with bo too; ana signed in twice, the first kept in remotes.toml
+/// with a local clone of the server's folder.
+struct Served {
+    server: forge_server::Handle,
+    url: String,
+    srv: PathBuf,
+    clone: PathBuf,
+    user: PathBuf,
+    token: String,
+    owner: forge_remote::Remote,
+}
+
+const PW: &str = "a long walk by the harbour";
+
+fn served(tag: &str) -> Served {
     use forge_server::accounts::{Accounts, FileDb, SiteRole};
-    const PW: &str = "a long walk by the harbour";
+    use forge_server::sharing::{FileShareDb, Sharing};
     let pid = std::process::id();
-    let srv = std::env::temp_dir().join(format!("fg-home-srv-{pid}"));
+    let srv = std::env::temp_dir().join(format!("fg-home-srv-{tag}-{pid}"));
     let _ = std::fs::remove_dir_all(&srv);
-    std::fs::create_dir_all(&srv).unwrap();
+    std::fs::create_dir_all(srv.join("acme/purchased")).unwrap();
+    for f in ["acme/frame.fg", "acme/purchased/bolt.fg"] {
+        std::fs::write(srv.join(f), PLATE).unwrap();
+    }
     let acc = Accounts::new(Box::new(
         FileDb::open(srv.join(".forgecad/server/accounts.json")).unwrap(),
     ));
@@ -432,40 +475,137 @@ fn account_lists_sessions_and_tokens_mints_once_revokes_and_signs_out_here() {
     let (_, own) = acc
         .sign_in("owner", "correct horse battery staple", "127.0.0.1", "test")
         .unwrap();
-    // an admin: the server lets owners and admins mint device tokens
-    acc.create(&own, "ana", SiteRole::Admin, Some(PW)).unwrap();
+    acc.create(&own, "ana", SiteRole::Member, Some(PW)).unwrap();
+    acc.create(&own, "bo", SiteRole::Member, Some("green kettle on the stove"))
+        .unwrap();
     let mut c = forge_server::Config::new(srv.clone(), vec![]);
     c.accounts = Some(Arc::new(acc));
+    c.sharing = Some(Arc::new(
+        Sharing::open(Box::new(FileShareDb::new(srv.join(".forgecad/server")))).unwrap(),
+    ));
     let server = forge_server::start_on(std::net::TcpListener::bind("127.0.0.1:0").unwrap(), c).unwrap();
     let url = format!("ws://{}/sync", server.addr);
-    // signed in here, and once more elsewhere (another session to sign out)
-    let user = std::env::temp_dir().join(format!("fg-home-remotes-{pid}/remotes.toml"));
+    let owner = forge_remote::Remote {
+        name: "acme".into(),
+        url: url.clone(),
+        token: forge_remote::sign_in(&url, None, "owner", "correct horse battery staple")
+            .unwrap()
+            .0,
+        ca: None,
+    };
+    for body in [
+        r#"{"scope":"acme","name":"ana","role":"editor"}"#,
+        r#"{"scope":"acme/frame.fg","name":"bo","role":"viewer"}"#,
+        r#"{"scope":"acme/purchased"}"#,
+        r#"{"scope":"acme/purchased","name":"ana","role":"editor"}"#,
+    ] {
+        let path = if body.contains("role") {
+            "/api/sharing/grants"
+        } else {
+            "/api/sharing/restrict"
+        };
+        let (st, why) = forge_remote::http_send(&owner, "POST", path, Some(body)).unwrap();
+        assert_eq!(st, 200, "{body}: {why}");
+    }
+    // ana's clone of the served folder, kept for her in remotes.toml
+    let clone = scratch(&format!("clone-{tag}"));
+    std::fs::create_dir_all(clone.join(".forgecad")).unwrap();
+    std::fs::create_dir_all(clone.join("acme")).unwrap();
+    std::fs::write(clone.join("acme/frame.fg"), PLATE).unwrap();
+    std::fs::write(clone.join(".forgecad/remote.toml"), "remote = \"acme\"\n").unwrap();
+    let user = std::env::temp_dir().join(format!("fg-home-remotes-{tag}-{pid}/remotes.toml"));
     let _ = std::fs::remove_dir_all(user.parent().unwrap());
     forge_remote::set_user_file(Some(user.clone()));
     let (token, _) = forge_remote::sign_in(&url, None, "ana", PW).unwrap();
-    let project = scratch("served");
-    forge_remote::remember("acme", &url, &token, None, &project).unwrap();
+    forge_remote::remember("acme", &url, &token, None, &clone).unwrap();
     forge_remote::sign_in(&url, None, "ana", PW).unwrap();
+    Served {
+        server,
+        url,
+        srv,
+        clone,
+        user,
+        token,
+        owner,
+    }
+}
 
+#[test]
+fn account_and_a_server_place() {
+    let s = served("acct");
     let Some(mut h) = app((1400.0, 860.0)) else {
-        server.stop();
+        s.server.stop();
         return;
     };
     // the where row: acme, signed in
     assert!(h.placed("home:where:acme").is_some());
+
+    // the server's place: its projects, then acme's documents with their badges
+    let a_thumb = s.clone.join("acme/frame.fg");
+    forge_render::home_thumb::make(a_thumb.to_str().unwrap(), PLATE).unwrap();
+    forge_render::home_thumb::upload(a_thumb.to_str().unwrap(), PLATE);
+    let bo = forge_remote::Remote {
+        name: "acme".into(),
+        url: s.url.clone(),
+        token: forge_remote::sign_in(&s.url, None, "bo", "green kettle on the stove")
+            .unwrap()
+            .0,
+        ca: None,
+    };
+    let _bo_here = forge_remote::Session::start(&bo, "acme/frame.fg", None).unwrap();
+    assert!(h.click("docs:place:server:acme"));
+    wait(&mut h, "acme listed", |g| listed(g, "acme"));
+    h.gui.shell.home.docs.dir = Some("acme".into());
+    wait(&mut h, "acme's documents with their badges", |g| {
+        listed(g, "frame.fg")
+            && g.shell
+                .home
+                .docs
+                .entries
+                .iter()
+                .any(|e| e.name == "frame.fg" && e.badges.here >= 1)
+    });
+    let docs = &h.gui.shell.home.docs;
+    let frame = docs.entries.iter().find(|e| e.name == "frame.fg").unwrap();
+    assert!(frame.badges.shared, "shared with bo");
+    assert!(frame.thumb.is_some(), "the thumbnail the save sent");
+    let purchased = docs.entries.iter().find(|e| e.name == "purchased").unwrap();
+    assert_eq!(purchased.badges.restricted_at.as_deref(), Some("acme/purchased"));
+    h.step();
+    assert!(h.placed("docs:lock:purchased").is_some(), "the lock badge");
+    shot(&mut h, "home-server");
+    assert!(h.click("docs:view:grid"));
+    h.step();
+    shot(&mut h, "home-server-grid");
+    assert!(h.click("docs:view:list"));
+    // a server place's file operations and Import: off, with why
+    assert!(h.gui.shell.docs_op_why("delete").is_some());
+
+    // Account
     assert!(h.click("home:nav:account"));
     wait(&mut h, "the account loaded", |g| g.shell.home.account.loaded);
     let a = &h.gui.shell.home.account;
     assert_eq!(a.name, "ana");
+    assert!(!a.version.is_empty(), "the server's version");
     assert_eq!(a.sessions().count(), 2, "{:?}", a.tokens);
     assert_eq!(a.sessions().filter(|s| s.this).count(), 1, "this one marked");
     assert!(
-        h.placed("account:display").is_some(),
-        "display name: shown, off with why"
+        a.sessions()
+            .all(|s| s.client.as_deref() == Some("desktop") && s.address.is_some()),
+        "{:?}",
+        a.tokens
     );
-    assert!(h.placed("account:password:change").is_some());
+    // the display name, saved
+    assert!(h.click("account:display"));
+    h.step();
+    h.text("Ana B");
+    h.step();
+    assert!(h.click("account:display:save"));
+    wait(&mut h, "the display name kept", |g| {
+        g.shell.home.account.display == "Ana B"
+    });
 
-    // a device token: made, shown once with Copy, then gone from sight
+    // a member's own device token: made, shown once with Copy, then gone from sight
     assert!(h.click("account:token:label"));
     h.step();
     h.text("build server");
@@ -489,7 +629,6 @@ fn account_lists_sessions_and_tokens_mints_once_revokes_and_signs_out_here() {
     wait(&mut h, "the token listed", |g| {
         g.shell.home.account.devices().count() == 1
     });
-    // revoked
     let id = h.gui.shell.home.account.devices().next().unwrap().id;
     assert!(h.click(&format!("account:token:revoke:{id}")));
     wait(&mut h, "the token revoked", |g| {
@@ -509,7 +648,7 @@ fn account_lists_sessions_and_tokens_mints_once_revokes_and_signs_out_here() {
     assert!(h.click("account:passkey:add"));
     h.step();
     let opened = forge_render::plat::OPENED_URL.lock().unwrap().clone();
-    assert_eq!(opened, Some(format!("http://{}/", server.addr)));
+    assert_eq!(opened, Some(format!("http://{}/", s.server.addr)));
     h.step();
     shot(&mut h, "home-account");
     // a refusal, worded: the wrong current password
@@ -525,12 +664,37 @@ fn account_lists_sessions_and_tokens_mints_once_revokes_and_signs_out_here() {
     let e = h.gui.shell.home.account.error.clone().unwrap();
     assert!(e.ends_with('.') && e.starts_with(char::is_alphabetic), "{e}");
 
-    // sign out here: the server ends the session, remotes.toml forgets the token
+    // the server stops: its place reads Offline
+    assert!(h.click("home:nav:documents"));
+    h.step();
+    let _ = &s.owner;
+    drop(_bo_here);
+    s.server.stop();
+    h.gui.shell.home.docs.rescan();
+    wait(&mut h, "offline", |g| {
+        g.shell.home.docs.offline.is_some() && !g.shell.home.docs.scanning
+    });
+    h.step();
+    shot(&mut h, "home-server-offline");
+    assert!(
+        h.gui
+            .shell
+            .home
+            .docs
+            .offline
+            .as_deref()
+            .unwrap()
+            .contains("offline")
+    );
+
+    // sign out here: the token forgotten even with the server gone
+    assert!(h.click("home:nav:account"));
+    wait(&mut h, "the page asked again", |g| !g.shell.home.account.busy);
     assert!(h.click("account:signout"));
     wait(&mut h, "signed out", |g| {
         !g.shell.home.account.loaded && !g.shell.home.account.busy
     });
-    let kept = std::fs::read_to_string(&user).unwrap();
+    let kept = std::fs::read_to_string(&s.user).unwrap();
     assert!(kept.contains("[remote.acme]"), "{kept}");
     assert!(!kept.contains("token"), "the token forgotten: {kept}");
     h.step();
@@ -539,23 +703,372 @@ fn account_lists_sessions_and_tokens_mints_once_revokes_and_signs_out_here() {
         h.placed("home:where:signin:acme").is_some(),
         "the where row says Sign in"
     );
-    assert!(
-        forge_remote::http_get(
-            &forge_remote::Remote {
-                name: "acme".into(),
-                url: url.clone(),
-                token,
-                ca: None
-            },
-            "/api/me"
-        )
-        .unwrap()
-        .0 == 401,
-        "the session ended on the server"
-    );
-    server.stop();
+    let _ = &s.token;
     forge_remote::set_user_file(None);
-    let _ = std::fs::remove_dir_all(&srv);
-    let _ = std::fs::remove_dir_all(user.parent().unwrap());
-    let _ = std::fs::remove_dir_all(&project);
+    let _ = std::fs::remove_dir_all(&s.srv);
+    let _ = std::fs::remove_dir_all(s.user.parent().unwrap());
+    let _ = std::fs::remove_dir_all(&s.clone);
+}
+
+/// A zip of stored members (no CRC: the readers do not check one).
+fn zip(members: &[(&str, &[u8])]) -> Vec<u8> {
+    let (mut out, mut dir) = (vec![], vec![]);
+    let le16 = |v: &mut Vec<u8>, x: usize| v.extend_from_slice(&(x as u16).to_le_bytes());
+    let le32 = |v: &mut Vec<u8>, x: usize| v.extend_from_slice(&(x as u32).to_le_bytes());
+    for (name, data) in members {
+        let off = out.len();
+        le32(&mut out, 0x0403_4b50);
+        out.extend_from_slice(&[20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        le32(&mut out, data.len());
+        le32(&mut out, data.len());
+        le16(&mut out, name.len());
+        le16(&mut out, 0);
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(data);
+        le32(&mut dir, 0x0201_4b50);
+        dir.extend_from_slice(&[20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        le32(&mut dir, data.len());
+        le32(&mut dir, data.len());
+        le16(&mut dir, name.len());
+        dir.extend_from_slice(&[0; 12]);
+        le32(&mut dir, off);
+        dir.extend_from_slice(name.as_bytes());
+    }
+    let at = out.len();
+    out.extend_from_slice(&dir);
+    le32(&mut out, 0x0605_4b50);
+    out.extend_from_slice(&[0; 4]);
+    le16(&mut out, members.len());
+    le16(&mut out, members.len());
+    le32(&mut out, dir.len());
+    le32(&mut out, at);
+    le16(&mut out, 0);
+    out
+}
+
+/// One straight edge: the pad's stored shape (forge-import's tests' own).
+const EDGE: &str = "DBRep_DrawableShape\n\nCASCADE Topology V1, (c) Matra-Datavision\nLocations 0\nCurve2ds 0\nCurves 1\n1 0 -20 10 1 0 0\nPolygon3D 0\nPolygonOnTriangulations 0\nSurfaces 0\nTriangulations 0\n\nTShapes 3\nVe\n1e-07\n-30 -20 10\n0 0\n\n0101101\n*\nVe\n1e-07\n30 -20 10\n0 0\n\n0101101\n*\nEd\n 1e-07 1 1 0\n1  1 0 -30 30\n0\n\n0101000\n+3 0 -2 0 *\n\n+1 0\n";
+
+/// A FreeCAD object: name, type, properties.
+type Obj = (&'static str, &'static str, Vec<(&'static str, String)>);
+
+/// A FreeCAD file of two bodies: a pad of a 60 by 40 rectangle that builds, and one whose tip
+/// is a feature this reader does not translate.
+fn fcstd() -> Vec<u8> {
+    let line = |a: (f64, f64), b: (f64, f64)| {
+        format!(
+            "<Geometry type=\"Part::GeomLineSegment\"><LineSegment StartX=\"{}\" StartY=\"{}\" StartZ=\"0\" EndX=\"{}\" EndY=\"{}\" EndZ=\"0\"/><Construction value=\"0\"/></Geometry>",
+            a.0, a.1, b.0, b.1
+        )
+    };
+    let rect = format!(
+        "<GeometryList count=\"4\">{}{}{}{}</GeometryList>",
+        line((-30.0, -20.0), (30.0, -20.0)),
+        line((30.0, -20.0), (30.0, 20.0)),
+        line((30.0, 20.0), (-30.0, 20.0)),
+        line((-30.0, 20.0), (-30.0, -20.0))
+    );
+    let place = "<PropertyPlacement Px=\"0\" Py=\"0\" Pz=\"0\" Q0=\"0\" Q1=\"0\" Q2=\"0\" Q3=\"1\" A=\"0\" Ox=\"0\" Oy=\"0\" Oz=\"1\"/>";
+    let objs: Vec<Obj> = vec![
+        (
+            "Body",
+            "PartDesign::Body",
+            vec![
+                ("Tip", "<Link value=\"Pad\"/>".into()),
+                (
+                    "Group",
+                    "<LinkList count=\"2\"><Link value=\"Sketch\"/><Link value=\"Pad\"/></LinkList>".into(),
+                ),
+            ],
+        ),
+        (
+            "Sketch",
+            "Sketcher::SketchObject",
+            vec![("Placement", place.into()), ("Geometry", rect)],
+        ),
+        (
+            "Pad",
+            "PartDesign::Pad",
+            vec![
+                ("BaseFeature", "<Link value=\"\"/>".into()),
+                ("Profile", "<LinkSub value=\"Sketch\"/>".into()),
+                ("Length", "<Float value=\"10\"/>".into()),
+                ("Type", "<Integer value=\"0\"/>".into()),
+                ("Shape", "<Part file=\"PadShape.brp\"/>".into()),
+            ],
+        ),
+        (
+            "Body001",
+            "PartDesign::Body",
+            vec![
+                ("Tip", "<Link value=\"Weird\"/>".into()),
+                (
+                    "Group",
+                    "<LinkList count=\"1\"><Link value=\"Weird\"/></LinkList>".into(),
+                ),
+            ],
+        ),
+        ("Weird", "PartDesign::Thickness", vec![]),
+    ];
+    let types: String = objs
+        .iter()
+        .map(|(n, t, _)| format!("<Object type=\"{t}\" name=\"{n}\"/>"))
+        .collect();
+    let data: String = objs
+        .iter()
+        .map(|(n, _, p)| {
+            let ps: String = p
+                .iter()
+                .map(|(k, v)| format!("<Property name=\"{k}\" type=\"x\">{v}</Property>"))
+                .collect();
+            format!(
+                "<Object name=\"{n}\"><Properties Count=\"{}\">{ps}</Properties></Object>",
+                p.len()
+            )
+        })
+        .collect();
+    let doc = format!(
+        "<?xml version='1.0' encoding='utf-8'?>\n<Document SchemaVersion=\"4\" FileVersion=\"1\"><Objects Count=\"{0}\">{types}</Objects><ObjectData Count=\"{0}\">{data}</ObjectData></Document>\n",
+        objs.len()
+    );
+    zip(&[
+        ("Document.xml", doc.as_bytes()),
+        ("PadShape.brp", EDGE.as_bytes()),
+    ])
+}
+
+fn finished(g: &Gui) -> bool {
+    let im = &g.shell.home.docs.import;
+    !im.rows.is_empty() && !im.running()
+}
+
+fn state(h: &Headless, name: &str) -> forge_render::shell::home::import::State {
+    h.gui
+        .shell
+        .home
+        .docs
+        .import
+        .rows
+        .iter()
+        .rev()
+        .find(|r| r.name == name || r.target == name)
+        .unwrap_or_else(|| panic!("no row {name}"))
+        .state()
+}
+
+#[test]
+fn import_picks_drops_keeps_both_cancels_and_refuses_in_words() {
+    use forge_render::shell::home::import::State;
+    let Some(mut h) = app((1400.0, 860.0)) else { return };
+    let d = scratch("import");
+    let src = scratch("import-src");
+    std::fs::create_dir_all(d.join("fixtures")).unwrap();
+    // a STEP of the plate, as another system would write it
+    let (step, _) = forge_lang::asm::part_as_step(PLATE, None).unwrap();
+    std::fs::write(src.join("frame.step"), step.as_bytes()).unwrap();
+    std::fs::write(src.join("pump.FCStd"), fcstd()).unwrap();
+    std::fs::write(src.join("evil.zip"), zip(&[("../evil.fg", PLATE.as_bytes())])).unwrap();
+    std::fs::write(
+        src.join("kit.zip"),
+        zip(&[("kit/a.fg", PLATE.as_bytes()), ("kit/b.dxf", b"0\nEOF\n")]),
+    )
+    .unwrap();
+    std::fs::write(src.join("notes.docx"), b"PK not really").unwrap();
+    std::fs::write(src.join("jig.fg"), PLATE).unwrap();
+    h.gui
+        .shell
+        .home
+        .docs
+        .folders
+        .push(d.to_string_lossy().into_owned());
+    h.step();
+    assert!(h.click(&format!(
+        "docs:place:folder:{}",
+        d.file_name().unwrap().to_string_lossy()
+    )));
+    wait(&mut h, "the folder", |g| listed(g, "fixtures"));
+    assert!(h.gui.shell.place("docs:import").is_some());
+
+    // pick → result with Open: the part made beside the kept STEP
+    let pick = |n: &str| src.join(n);
+    h.gui
+        .shell
+        .home_import(vec![pick("frame.step"), pick("jig.fg")], d.clone());
+    assert!(h.until(finished), "{}", h.gui.shell.home.docs.import.summary());
+    assert!(d.join("frame.step").exists() && d.join("frame.fg").exists());
+    assert!(
+        std::fs::read_to_string(d.join("frame.fg"))
+            .unwrap()
+            .contains("body = import(\"frame.step\")")
+    );
+    assert_eq!(
+        h.gui.shell.home.docs.import.summary(),
+        "2 parts made, originals kept beside them"
+    );
+    h.step();
+    assert!(h.placed("import:open:frame.fg").is_some(), "Open beside it");
+    shot(&mut h, "home-import");
+    // the tray folded away: the next result waits in the status bar's chip
+    assert!(h.click("import:tray"));
+    h.step();
+    // a clash: refused with Keep both, which brings it in as frame-2.step
+    h.gui.shell.home_import(vec![pick("frame.step")], d.clone());
+    assert!(h.until(finished));
+    h.step();
+    assert!(h.placed("import:chip").is_some(), "the status chip");
+    shot(&mut h, "home-import-chip");
+    assert!(h.click("import:chip"));
+    h.step();
+    assert!(h.gui.shell.home.docs.import.open, "the chip opens the tray");
+    match state(&h, "frame.step") {
+        State::Refused { why, keep_both } => {
+            assert!(why.contains("a file of that name is already here"), "{why}");
+            assert_eq!(keep_both.as_deref(), Some("frame-2.step"));
+        }
+        s => panic!("{s:?}"),
+    }
+    h.step();
+    assert!(h.click("import:keep_both:frame.step"));
+    h.step();
+    assert!(h.until(finished));
+    assert!(d.join("frame-2.step").exists() && d.join("frame-2.fg").exists());
+    // a drop on a folder row: it goes in there, the highlight saying so first
+    let row = h.placed("docs:row:fixtures").unwrap();
+    h.move_to(row.center().x, row.center().y);
+    h.hover_files(&[&pick("jig.fg")]);
+    h.step();
+    assert!(
+        h.gui
+            .shell
+            .place("docs:drop")
+            .is_some_and(|r| r.contains(row.center())),
+        "the highlight on the row"
+    );
+    h.drop_files(&[&pick("jig.fg")]);
+    h.step();
+    h.step();
+    assert!(h.until(finished));
+    assert!(d.join("fixtures/jig.fg").exists());
+    // a drop on the listing: the folder shown
+    let list = h.gui.shell.home.docs.listing_rect.unwrap();
+    h.move_to(list.center().x, list.bottom() - 10.0);
+    h.drop_files(&[
+        &pick("kit.zip"),
+        &pick("notes.docx"),
+        &pick("evil.zip"),
+        &pick("pump.FCStd"),
+    ]);
+    h.step();
+    h.step();
+    assert!(h.until(finished));
+    assert!(d.join("kit/a.fg").exists() && d.join("kit/b.dxf").exists() && d.join("kit.zip").exists());
+    match state(&h, "notes.docx") {
+        State::Refused { why, .. } => {
+            assert!(
+                why.starts_with("notes.docx: ForgeCAD can't read .docx. It imports .fg, STEP"),
+                "{why}"
+            )
+        }
+        s => panic!("{s:?}"),
+    }
+    match state(&h, "evil.zip") {
+        State::Refused { why, .. } => assert!(why.contains("climbs out of the project"), "{why}"),
+        s => panic!("{s:?}"),
+    }
+    assert!(!d.join("evil.zip").exists() && !d.parent().unwrap().join("evil.fg").exists());
+    match state(&h, "pump.FCStd") {
+        State::Made { made, fold, .. } => {
+            assert_eq!(made.len(), 1, "{fold:?}");
+            assert!(
+                fold.iter().any(|f| f.starts_with("Body001 didn't build")),
+                "{fold:?}"
+            );
+        }
+        s => panic!("{s:?}"),
+    }
+    assert!(d.join("pump.FCStd").exists(), "the original kept");
+    h.step();
+    shot(&mut h, "home-import-result");
+    // Cancel leaves nothing: cancelled before its turn, the folder is as it was
+    let before: Vec<_> = std::fs::read_dir(&d)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    std::fs::write(src.join("late.fg"), PLATE).unwrap();
+    h.gui.shell.home_import(vec![pick("late.fg")], d.clone());
+    h.gui.shell.home.docs.import.cancel_all();
+    assert!(h.until(finished));
+    assert_eq!(state(&h, "late.fg"), State::Cancelled);
+    let after: Vec<_> = std::fs::read_dir(&d)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(before.len(), after.len(), "nothing left behind");
+    // Open from the result opens the part
+    assert!(h.click("import:open:frame.fg"));
+    wait(&mut h, "frame.fg open", built);
+    assert!(!h.gui.shell.home_active());
+    let _ = std::fs::remove_dir_all(&d);
+    let _ = std::fs::remove_dir_all(&src);
+}
+
+#[test]
+fn new_folder_copy_and_delete_with_its_users_named() {
+    let Some(mut h) = app((1400.0, 860.0)) else { return };
+    let d = scratch("ops");
+    std::fs::write(d.join("plate.fg"), PLATE).unwrap();
+    std::fs::write(
+        d.join("frame.fg"),
+        "assembly\n\nbase = part(\"plate.fg\", ground: true)\n",
+    )
+    .unwrap();
+    h.gui
+        .shell
+        .home
+        .docs
+        .folders
+        .push(d.to_string_lossy().into_owned());
+    h.step();
+    assert!(h.click(&format!(
+        "docs:place:folder:{}",
+        d.file_name().unwrap().to_string_lossy()
+    )));
+    wait(&mut h, "listed", |g| listed(g, "plate.fg"));
+    // New folder
+    assert!(h.click("docs:new_folder"));
+    h.step();
+    assert!(h.placed("docs:folder:name").is_some());
+    h.text("jigs");
+    h.step();
+    assert!(h.click("docs:folder:make"));
+    wait(&mut h, "the folder listed", |g| listed(g, "jigs"));
+    assert!(d.join("jigs").is_dir());
+    // Copy
+    assert!(h.click("docs:row:plate.fg"));
+    h.step();
+    assert!(h.click("docs:copy"));
+    wait(&mut h, "the copy", |g| listed(g, "plate copy.fg"));
+    // Delete of a used file names its user, and the red button says so
+    assert!(h.click("docs:row:plate.fg"));
+    h.step();
+    assert!(h.click("docs:delete"));
+    h.step();
+    let c = h.gui.shell.home.docs.confirm.as_ref().expect("the confirmation");
+    assert_eq!(c.users(), ["frame.fg"]);
+    let w = &c.plan.as_ref().unwrap().warnings[0];
+    assert_eq!((w.file.as_str(), w.line), ("frame.fg", 3));
+    assert!(h.placed("docs:confirm:delete").is_some());
+    shot(&mut h, "home-delete-users");
+    assert!(h.click("docs:confirm:delete"));
+    h.step();
+    wait(&mut h, "deleted", |g| {
+        !g.shell.home.docs.scanning && !g.shell.home.docs.entries.iter().any(|e| e.name == "plate.fg")
+    });
+    assert!(!d.join("plate.fg").exists() && d.join("frame.fg").exists());
+    assert!(
+        h.gui.shell.status.starts_with("Deleted plate.fg"),
+        "{}",
+        h.gui.shell.status
+    );
+    let _ = std::fs::remove_dir_all(&d);
 }
