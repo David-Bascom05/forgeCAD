@@ -222,7 +222,7 @@ impl Gui {
 
     /// The flat pattern as DXF, its lines on the layers chosen. Returns where it went.
     pub fn sheet_write_dxf(&mut self, c: &crate::shell::sheet::DxfChoice) -> Result<String, String> {
-        let refused = self.export_refused();
+        let refused = self.export_gate();
         let got = (|| -> Result<String, String> {
             // a failed build's or an invalid solid's sheets make no flat pattern
             if let Some(why) = refused {

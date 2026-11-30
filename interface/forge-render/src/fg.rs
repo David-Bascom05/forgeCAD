@@ -632,6 +632,40 @@ pub fn rows(run: &Run, src: &str) -> (Vec<FeatRow>, Vec<ParamRow>, Vec<Issue>) {
         }
     };
     let mut issues: Vec<Issue> = run.errors.iter().map(|e| issue(e, Severity::Error)).collect();
+    // a part that built but is no valid solid is a failed build: an error, on the feature that
+    // made the body, which every export refuses (research/kernel-audit/export-integrity.md)
+    if let Some(m) = run.measure.as_ref().filter(|m| m.problems > 0) {
+        let first = m.invalid.first();
+        let feat = first.and_then(|p| run.feats.iter().find(|f| f.id == p.body));
+        let (line, col) = feat.map_or((0, 0), |f| {
+            let (l, c, ..) = f.span.lines(src);
+            (l, c)
+        });
+        let what = first.map_or(String::new(), |p| {
+            let at = if p.at.is_empty() {
+                String::new()
+            } else {
+                format!(" (at {})", p.at.join("; "))
+            };
+            format!(": first {} on {}: {}{at}", p.kind, p.body, p.reason)
+        });
+        issues.push(Issue {
+            severity: Severity::Error,
+            kind: "InvalidSolid".into(),
+            text: format!(
+                "the part is not a valid solid ({} check problem{}){what}; it will not export",
+                m.problems,
+                if m.problems == 1 { "" } else { "s" }
+            ),
+            line,
+            col,
+            fixes: vec![],
+            feature: feat.map(|f| f.id.clone()),
+            asm: None,
+            stale: false,
+            detail: None,
+        });
+    }
     for w in &run.warnings {
         let (kind, span, text) = match w {
             Warning::Lint(e) => {

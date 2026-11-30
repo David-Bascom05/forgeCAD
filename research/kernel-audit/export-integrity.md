@@ -78,7 +78,7 @@ partway removes the files it already wrote.
 | `meshfile::export` | Refused only when there was no body. | `export::gate` first. |
 | `export::step` (also used by `fg run --step` and releases) | Refused only when there was no body. | `export::gate` first. |
 | `release` (`release.rs::exports`, the app's Versions panel and agents) | Refused on errors; an invalid solid released. Files written atomically per file. | Invalid solids are now refused too, through `export::step`. |
-| drawings: model load (`drawing/regen.rs`) | Failed when the part did not build. | Also fails on an invalid solid, so `Drawing::ok()` is false. |
+| drawings: model load (`drawing/regen.rs`) | Failed when the part did not build. | Also fails on an invalid solid, so `Drawing::ok()` is false. A drawing builds its model for its shape, with expects and checks off by design (they are the part's own report), so a failed `expect` alone does not stop a drawing; a failed feature or an invalid solid (checked on the body, the part being unmeasured) does. |
 | `fg run --dxf/--dwg` (dev binary) | **Wrote the flat pattern after a failed build.** | Gated, exit 1. |
 | `fg run --step` | Wrote when there was a body. | Gated, through `export::step`. |
 | `fg run` drawing `--pdf/--svg/--dxf/--dwg` | **Wrote the sheets even when the drawing had errors.** | No sheet written when `!d.ok()`. |
@@ -89,6 +89,18 @@ partway removes the files it already wrote.
 The app keeps the last build's word in `Gui.last_built`: `ok`, and a `measure` that holds the
 check problems. `Gui::export_refused()` reads it and gives "Not exported: the part did not build:
 …" or "Not exported: the part is not a valid solid (N check problems): …".
+
+The refusal is shown in the app, not only said in the status bar:
+
+- `Gui::export_gate` and `Gui::show_refusal` open the **Issues window** on the failed feature's
+  error, with its fixes as buttons (`fg:fix:I:J`). Clicking a fix edits the part, and it builds.
+- The host's File > Export reply goes through `Gui::export_said`, on the desktop and in the page:
+  a refusal opens the window too. Nothing then says "Exported" or "Wrote".
+- An invalid solid is now an error issue of its own (`InvalidSolid`, on the feature that made the
+  body). The view's "Build failed" banner and the Issues window show it like any failed build.
+- The robot and drawing workspaces say the refusal in their own message lines: "not exported:
+  NotBuilt: … (round failed)", "Not exported: …". A robot's source part has its Issues window in
+  the part's own tab.
 
 | path | before | after |
 |---|---|---|
@@ -227,8 +239,18 @@ One for each exporter: a failed or invalid build is refused and nothing is writt
 - `kernel/forge-dirs/tests/write_atomic.rs`: replaced whole with nothing left beside it; a failed
   write leaves no file and no temporary file.
 
-The app's gates (`export_refused`, the drawing's `ok()`) read the same verdicts. They are covered
-through forge-lang's tests and forge-render's own suite.
+- `interface/forge-render/tests/export_refusals.rs`, the app headless (run under Mesa's lavapipe
+  here; without an adapter each test says so and stops):
+  - File > Export STL, 3MF and OBJ on the crossing-bores part: refused, no file, status "Not
+    exported", the Issues window up on the round's error. Its fix button is clicked, and the part
+    builds valid;
+  - Write DXF and DWG of a failed sheet part;
+  - the weldments cut list's Export;
+  - the thermoform's mould STEP, STL, trim DXF and thickness CSV;
+  - a drawing's Export PDF, DXF and DWG of a part whose feature failed;
+  - a robot's Export URDF when its source assembly failed.
+
+  The CAM NC dialog's refusal (uncertified) has its own test in `tests/cam_ui.rs`.
 
 ## Gates
 

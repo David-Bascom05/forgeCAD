@@ -322,8 +322,14 @@ impl Shell {
             // supported on this platform"); there the project's, kept where the project is
             let refused = self.fg.as_ref().and_then(|f| f.cutlist_refused.clone());
             self.status = match refused {
-                // a failed build's or an invalid solid's cut list is not written
-                Some(why) => why,
+                // a failed build's or an invalid solid's cut list is not written: the Issues
+                // window up on why, its fixes there
+                Some(why) => {
+                    if let Some(f) = &mut self.fg {
+                        f.issues_list = true;
+                    }
+                    why
+                }
                 None => match forge_dirs::fs::write_atomic(&to, list.csv()) {
                     Ok(()) => format!("Cut list written to {}", to.display()),
                     Err(e) => format!("Couldn't write {}: {e}", to.display()),

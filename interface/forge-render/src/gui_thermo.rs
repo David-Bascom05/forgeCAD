@@ -148,6 +148,9 @@ impl Gui {
         }
         let Some(p) = &mut self.shell.fg else { return };
         if let Some((id, e)) = p.thermo.want_export.take() {
+            if self.export_refused().is_some() {
+                self.show_refusal();
+            }
             let said = self.thermo_export(&id, e);
             if let Some(p) = &mut self.shell.fg {
                 p.thermo.said = Some(said.clone());

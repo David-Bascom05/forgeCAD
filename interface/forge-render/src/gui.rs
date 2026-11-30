@@ -2445,6 +2445,31 @@ impl Gui {
     pub(crate) fn export_refused(&self) -> Option<String> {
         refused_of(self.last_built.as_ref())
     }
+
+    /// `export_refused`, and when it refuses, the Issues window opened on the failed feature's
+    /// error (or the invalid solid's), its fixes as buttons there: the refusal is shown, not
+    /// only said.
+    pub fn export_gate(&mut self) -> Option<String> {
+        let why = self.export_refused()?;
+        self.show_refusal();
+        Some(why)
+    }
+
+    /// The Issues window up, for a refused export.
+    pub fn show_refusal(&mut self) {
+        if let Some(fg) = &mut self.shell.fg {
+            fg.issues_list = true;
+        }
+    }
+
+    /// What the host's export said (File > Export STL/3MF/OBJ, run off the window's thread): in
+    /// the status bar, and a refusal ("Not exported: ..") shown with the Issues window.
+    pub fn export_said(&mut self, said: String) {
+        if said.starts_with("Not exported") {
+            self.show_refusal();
+        }
+        self.shell.status = said;
+    }
 }
 
 /// `Gui::export_refused` of a build's word.
