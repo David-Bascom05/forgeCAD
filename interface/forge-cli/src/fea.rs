@@ -379,6 +379,14 @@ fn report_domain(
     writeln!(report, "reaction N {:?}", field.reaction).unwrap();
     writeln!(report, "moment imbalance N mm {:?}", field.moment_error).unwrap();
     writeln!(report, "free residual N {:.6e}", field.free_residual_n).unwrap();
+    if let Some(s) = field.iterative {
+        writeln!(
+            report,
+            "solver p-multigrid CG: {} iterations, relative residual {:.1e}, linear level {} nodes",
+            s.iterations, s.relative_residual, s.coarse_nodes
+        )
+        .unwrap();
+    }
     if let Some((centre, samples)) = domain.probe {
         if study.domain == "revolved_quarter" {
             let mut radial = 0.;

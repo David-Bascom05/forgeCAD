@@ -158,7 +158,7 @@ async function shot(p, name, [w, h]) {
       fs.writeFileSync(study, fs.readFileSync(path.join(general, "blind_pocket_study.fg"), "utf8"));
       p = await open();
       await t.until(p, (s) => s.ready, "application ready", 120000);
-      await state(p, "solid meshed", (s) => place(s, "sample"));
+      await state(p, "solid meshed, saying how it solves", (s) => place(s, "sample") && place(s, "solver"));
       assert.equal(await live(), signature(study));
       await press(p, "sample", "a face picked", (s) => place(s, "size-face"));
       await shot(p, "face-size-offered", size);

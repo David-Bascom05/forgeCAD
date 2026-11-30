@@ -45,6 +45,8 @@ pub struct ResultField {
     /// Axial normal stress at the element centre in the applied force direction.
     pub axial_mpa: Vec<f64>,
     pub free_residual_n: f64,
+    /// How the iterative solve went; none when the whole stiffness was factored.
+    pub iterative: Option<pmg::Stats>,
 }
 
 fn derivatives(l: [f64; 4]) -> [Vec3; 10] {
@@ -501,10 +503,15 @@ impl<'mesh> PreparedModel<'mesh> {
         let area = weights.area;
         let n = mesh.points.len();
         let loads = nodal.iter().map(|v| [v.x, v.y, v.z]).collect::<Vec<_>>();
+        let mut iterative = None;
         let disp = match factor {
             Factor::Fixed(factor) => factor.solve(&loads),
             Factor::Tied(factor) => factor.solve(&loads),
-            Factor::Iterative(levels) => Some(levels.solve(k, &loads)?.0),
+            Factor::Iterative(levels) => {
+                let (x, stats) = levels.solve(k, &loads)?;
+                iterative = Some(stats);
+                Some(x)
+            }
         }
         .ok_or("stiffness is not positive definite; check restraints and mesh")?;
         let mut tie_balance = 0.;
@@ -607,6 +614,7 @@ impl<'mesh> PreparedModel<'mesh> {
             stress,
             axial_mpa,
             free_residual_n,
+            iterative,
         })
     }
 }

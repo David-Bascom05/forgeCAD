@@ -216,7 +216,10 @@ fn sizes_here_and_on_a_cad_edge_are_written_and_mesh_as_saved() {
         for _ in 0..4 {
             h.step();
         }
-        assert!(h.gui.shell.place("fea:control-2").is_none(), "an empty edge size was written");
+        assert!(
+            h.gui.shell.place("fea:control-2").is_none(),
+            "an empty edge size was written"
+        );
         shot(&mut h, "edge-size-offered", size);
         click(&mut h, "fea:edge-size");
         h.text("0.5");
@@ -267,6 +270,8 @@ fn a_solid_face_size_is_written_from_a_picked_face_and_meshes_as_saved() {
             "{}",
             h.gui.shell.status
         );
+        // the sheet says how the solve will run
+        assert!(h.gui.shell.place("fea:solver").is_some());
         // pick a face on the part, then Size this face at the default (half size_mm)
         click(&mut h, "fea:sample");
         assert!(
@@ -293,4 +298,29 @@ fn a_solid_face_size_is_written_from_a_picked_face_and_meshes_as_saved() {
         shot(&mut h, "face-size-listed", size);
         fs::remove_dir_all(dir).unwrap();
     }
+}
+
+#[test]
+fn a_large_solid_says_it_solves_iteratively() {
+    const POCKET: &str = include_str!("../../../examples/structural/general_solid/blind_pocket.fg");
+    const SOLID: &str = include_str!("../../../examples/structural/general_solid/blind_pocket_study.fg");
+    let size = (1400., 860.);
+    let Ok(mut h) = Headless::new(size, 1.) else {
+        eprintln!("no GPU adapter: skipped");
+        return;
+    };
+    let dir = forge_dirs::temp_dir().join(format!("forge-fea-large-{}", forge_dirs::process_id()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("blind_pocket.fg"), POCKET).unwrap();
+    let path = dir.join("study.fg");
+    // 2.5 mm: about 78000 Tet10 and 330000 unknowns, past the iterative threshold
+    fs::write(&path, SOLID.replace("size_mm = 8", "size_mm = 2.5")).unwrap();
+    h.gui.open(path.to_str().unwrap());
+    assert!(
+        h.until(|g| g.fea_mesh_signature().is_some() && g.shell.place("fea:solver").is_some()),
+        "{}",
+        h.gui.shell.status
+    );
+    shot(&mut h, "solver-iterative", size);
+    fs::remove_dir_all(dir).unwrap();
 }

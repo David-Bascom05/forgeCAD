@@ -240,6 +240,16 @@ pub enum Method {
 /// Past this many free unknowns the automatic choice solves iteratively.
 pub const ITERATIVE_ABOVE: usize = 60_000;
 
+/// How a model with `unknowns` free unknowns solves, in words for a person: past
+/// [`ITERATIVE_ABOVE`] (and with no tied nodes) by conjugate gradients, else by a factor.
+pub fn solve_method(unknowns: usize, tied: bool) -> &'static str {
+    if unknowns > ITERATIVE_ABOVE && !tied {
+        "iteratively (p-multigrid CG)"
+    } else {
+        "directly (sparse Cholesky)"
+    }
+}
+
 /// Assemble, constrain and solve. Prescribed values enter as K_fp u_p moved to the right side;
 /// reactions come from the original assembled equations.
 pub fn solve(p: &Problem) -> Result<Solution, String> {

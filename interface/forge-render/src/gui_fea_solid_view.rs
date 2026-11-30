@@ -348,6 +348,22 @@ pub(super) fn show(
                         mesh.cells.len()
                     ));
                     ui.label(format!("{} exterior faces", p.inspection.boundary.len()));
+                    // how the solve will run: the free unknowns, and the method that size takes
+                    let (unknowns, tied) = match &p.domain.restraints {
+                        Some((free, tied)) => (
+                            free.iter().map(|m| m.count_ones() as usize).sum::<usize>(),
+                            !tied.is_empty(),
+                        ),
+                        None => (
+                            3 * (mesh.points.len() - mesh.fixed.len().min(mesh.points.len())),
+                            false,
+                        ),
+                    };
+                    let r = ui.label(format!(
+                        "{unknowns} unknowns · solves {}",
+                        forge_fea_lang::solve_method(unknowns, tied)
+                    ));
+                    note(places, "solver", r.rect);
                     ui.horizontal_wrapped(|ui| {
                         for (key, text, v) in [
                             ("iso", "Iso", View::Iso),
