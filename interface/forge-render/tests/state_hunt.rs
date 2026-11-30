@@ -1,0 +1,286 @@
+//! The state hunt's harness (research/ui-audit/state-hunt.md): the view's transient state and
+//! what its buttons say, snapshotted side by side, before and after each round trip through a
+//! mode (an environment, another document). What the design set comes back as it was; what an
+//! environment shows is its own; no button says other than what is drawn. Waits are on state.
+
+use forge_render::gui::{Gui, Headless};
+use forge_render::nav::NavTool;
+use forge_render::shell::Action;
+use forge_render::shell::env::EnvId;
+use forge_render::shell::inspect::InspectCmd;
+use forge_render::shell::settings::KeyCmd;
+use std::path::PathBuf;
+
+fn scratch(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("fg-hunt-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+const SHEET: &str = "shared t = 2\nshared r = 2\nshared k = ratio(0.4)\n\
+sketch plan(on: xy) {\n  outline = rect(corner: (0, 0), size: (120, 60))\n}\n\
+base = sheet(plan, t: t, r: r, bend: kfactor(k))\n\
+up = flange(base.edge(plan.outline[1]), height: 30)\n\
+down = flange(base.edge(plan.outline[3]), height: 20)\n";
+
+const PLATE: &str = "shared t = 6\nsketch plan(on: xy) {\n  outline = rect(corner: (0, 0), size: (60, 40))\n}\n\
+plate = extrude(plan, t)\n";
+
+fn settled(g: &Gui) -> bool {
+    g.view.is_some() && g.fg.as_ref().is_some_and(|s| s.done == s.seq) && !g.loading()
+}
+
+fn headless() -> Option<Headless> {
+    match Headless::new((1400.0, 860.0), 1.0) {
+        Ok(mut h) => {
+            h.step();
+            Some(h)
+        }
+        Err(e) => {
+            eprintln!("skipped: {e}");
+            None
+        }
+    }
+}
+
+fn open(h: &mut Headless, dir: &str, name: &str, text: &str) -> PathBuf {
+    let f = scratch(dir).join(format!("{name}.fg"));
+    std::fs::write(&f, text).unwrap();
+    h.gui.open(f.to_str().unwrap());
+    assert!(h.until(settled), "{name} never built: {}", h.gui.shell.status);
+    f
+}
+
+/// Each piece of transient view state: what the UI says of it and what the view does.
+#[derive(Clone, Debug, PartialEq)]
+struct Snap {
+    section_drawn: bool,
+    section_view_button: bool,
+    section_inspect_button: bool,
+    explode: f32,
+    measure_open: bool,
+    style_said: forge_render::render::VisualStyle,
+    style_drawn: forge_render::render::VisualStyle,
+    parallel_said: bool,
+    parallel_drawn: bool,
+    tool_said: NavTool,
+    tool_used: NavTool,
+    ao_said: bool,
+    ao_drawn: bool,
+    geometry: u64,
+    tints: Vec<[u32; 4]>,
+}
+
+fn snap(h: &mut Headless) -> Snap {
+    let view_button = h.gui.shell.tool_on(3, "Section").unwrap_or(false);
+    let inspect_button = h.gui.shell.tool_on(2, "Section").unwrap_or(false);
+    let g = &h.gui;
+    let v = g.view.as_ref().expect("a view");
+    Snap {
+        section_drawn: v.renderer.section.is_some(),
+        section_view_button: view_button,
+        section_inspect_button: inspect_button,
+        explode: v.nav.explode_to,
+        measure_open: g.shell.inspect.measure.is_some(),
+        style_said: g.shell.view.style,
+        style_drawn: v.renderer.style,
+        parallel_said: g.shell.view.parallel,
+        parallel_drawn: v.nav.camera.parallel,
+        tool_said: g.shell.view.tool,
+        tool_used: v.nav.tool,
+        ao_said: g.shell.settings.ambient_shadows,
+        ao_drawn: v.renderer.ao && v.renderer.look.ambient_shadows,
+        geometry: v.renderer.geometry(),
+        tints: v.scene.placements.iter().map(|p| p.tint.map(f32::to_bits)).collect(),
+    }
+}
+
+/// No indicator disagrees with what the view does.
+fn honest(s: &Snap, why: &str) {
+    assert_eq!(s.section_drawn, s.section_view_button || s.section_inspect_button, "{why}: section {s:?}");
+    assert_eq!(s.style_said, s.style_drawn, "{why}: style");
+    assert_eq!(s.parallel_said, s.parallel_drawn, "{why}: projection");
+    assert_eq!(s.tool_said, s.tool_used, "{why}: nav tool");
+    assert_eq!(s.ao_said, s.ao_drawn, "{why}: ambient shadows");
+}
+
+fn act(h: &mut Headless, a: Action) {
+    h.gui.shell.out.push(a);
+    h.step();
+}
+
+fn enter(h: &mut Headless, id: EnvId) {
+    act(h, Action::EnterEnv(id));
+    assert!(
+        h.until(|g| g.shell.env == Some(id)),
+        "never in {id:?}: {}",
+        h.gui.shell.status
+    );
+}
+
+fn finish(h: &mut Headless) {
+    act(h, Action::ExitEnv);
+    assert!(h.until(|g| g.shell.env.is_none()), "never out: {}", h.gui.shell.status);
+}
+
+/// Steps until the snapshot (less what an environment may change: the camera is not in it)
+/// is `want`, or says how it differs.
+fn until_snap(h: &mut Headless, want: &Snap, why: &str) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        h.step();
+        let s = snap(h);
+        if s == *want {
+            return;
+        }
+        assert!(std::time::Instant::now() < end, "{why}:\n  was {want:?}\n  now {s:?}");
+    }
+}
+
+/// The design with every piece of view state set away from its default.
+fn set_everything(h: &mut Headless) {
+    act(h, Action::Section);
+    act(h, Action::Inspect(InspectCmd::Measure));
+    act(h, Action::Parallel(false));
+    act(h, Action::Tool(NavTool::Pan));
+    act(h, Action::VisualStyle(forge_render::render::VisualStyle::Wireframe));
+    h.gui.view.as_mut().unwrap().nav.explode_to = 1.0;
+    assert!(h.until(|g| g.view.as_ref().is_some_and(|v| v.renderer.section.is_some())));
+}
+
+#[test]
+fn every_environment_round_trip_gives_the_design_back() {
+    let Some(mut h) = headless() else { return };
+    open(&mut h, "rt", "sheet", SHEET);
+    set_everything(&mut h);
+    let before = snap(&mut h);
+    honest(&before, "the design");
+    for id in [EnvId::Thermoform, EnvId::RenderStudio, EnvId::FlatPattern, EnvId::BendSim] {
+        enter(&mut h, id);
+        h.until(|g| g.view.as_ref().is_some_and(|v| v.renderer.section.is_none()));
+        let s = snap(&mut h);
+        honest(&s, &format!("in {id:?}"));
+        assert!(!s.section_drawn && s.explode == 0.0 && !s.measure_open, "{id:?} took the design's: {s:?}");
+        finish(&mut h);
+        until_snap(&mut h, &before, &format!("back from {id:?}"));
+    }
+    // the Machine Builder shows a machine in the view; Finish gives the part back
+    enter(&mut h, EnvId::MachineBuilder);
+    assert!(h.until(|g| g.view.as_ref().is_some_and(|v| v.renderer.geometry() != before.geometry)));
+    honest(&snap(&mut h), "in the Machine Builder");
+    finish(&mut h);
+    until_snap(&mut h, &before, "back from the Machine Builder");
+}
+
+#[test]
+fn a_document_switch_keeps_each_ones_state_and_the_buttons_follow() {
+    let Some(mut h) = headless() else { return };
+    open(&mut h, "docs", "a", PLATE);
+    set_everything(&mut h);
+    let a = snap(&mut h);
+    open(&mut h, "docs", "b", PLATE);
+    let b = snap(&mut h);
+    honest(&b, "b, fresh");
+    assert!(!b.section_drawn && b.explode == 0.0, "{b:?}");
+    h.gui.activate(0);
+    until_snap(&mut h, &a, "back to a");
+    h.gui.activate(1);
+    h.until(settled);
+    let b2 = snap(&mut h);
+    honest(&b2, "back to b");
+}
+
+#[test]
+fn esc_on_the_explode_dialog_puts_the_parts_back() {
+    let Some(mut h) = headless() else { return };
+    let d = scratch("esc");
+    std::fs::write(d.join("p.fg"), PLATE).unwrap();
+    let asm = d.join("two.fg");
+    std::fs::write(
+        &asm,
+        "assembly\n\na = part(\"p.fg\", ground: true)\nb = part(\"p.fg\", ground: true, at: pose(at: (0, 0, 10)))\n",
+    )
+    .unwrap();
+    h.gui.open(asm.to_str().unwrap());
+    assert!(h.until(|g| settled(g) && g.fg_asm.is_some()), "{}", h.gui.shell.status);
+    {
+        let x = h.gui.shell.fg.as_mut().unwrap().asm.as_mut().unwrap();
+        x.explode_open = true;
+        x.explode = 1.0;
+    }
+    h.step();
+    assert_eq!(h.gui.shell.tool_on(3, "Explode"), Some(true));
+    h.key(egui::Key::Escape);
+    h.step();
+    let x = h.gui.shell.fg.as_ref().unwrap().asm.as_ref().unwrap();
+    assert!(!x.explode_open && x.explode == 0.0, "the button says off: so must the parts");
+    assert_eq!(h.gui.shell.tool_on(3, "Explode"), Some(false));
+    // E in an assembly is the Explode button: the button says so
+    let a = h.gui.key_command(KeyCmd::Explode).expect("the assembly's Explode");
+    act(&mut h, a);
+    assert_eq!(h.gui.shell.tool_on(3, "Explode"), Some(true));
+    assert_eq!(h.gui.view.as_ref().unwrap().nav.explode_to, 0.0, "not a second explode beside it");
+}
+
+#[test]
+fn the_ambient_shadows_key_is_the_setting() {
+    let Some(mut h) = headless() else { return };
+    open(&mut h, "ao", "p", PLATE);
+    let was = h.gui.shell.settings.ambient_shadows;
+    h.gui.key_command(KeyCmd::Ao);
+    h.step();
+    let s = snap(&mut h);
+    assert_eq!(s.ao_said, !was);
+    honest(&s, "after the key");
+    h.gui.key_command(KeyCmd::Ao);
+    h.step();
+    assert_eq!(h.gui.shell.settings.ambient_shadows, was);
+}
+
+#[test]
+fn pastel_reaches_a_document_switched_to() {
+    let Some(mut h) = headless() else { return };
+    open(&mut h, "pastel", "a", PLATE);
+    open(&mut h, "pastel", "b", PLATE);
+    let grey = snap(&mut h).tints;
+    act(&mut h, Action::PartColours(!h.gui.shell.view.pastel));
+    let b = snap(&mut h).tints;
+    assert_ne!(b, grey, "b recoloured");
+    h.gui.activate(0);
+    h.step();
+    assert_eq!(snap(&mut h).tints, b, "a, switched to, as the setting has it now");
+}
+
+#[test]
+fn the_machine_builder_gives_each_document_its_own_part_back() {
+    let Some(mut h) = headless() else { return };
+    open(&mut h, "mb", "a", PLATE);
+    let a = snap(&mut h).geometry;
+    open(&mut h, "mb", "b", SHEET);
+    let b = snap(&mut h).geometry;
+    h.gui.activate(0);
+    h.step();
+    enter(&mut h, EnvId::MachineBuilder);
+    assert!(h.until(|g| g.view.as_ref().is_some_and(|v| v.renderer.geometry() != a)));
+    // the builder is the window's: it follows to b, and a keeps its part
+    h.gui.activate(1);
+    assert!(h.until(|g| g.shell.env == Some(EnvId::MachineBuilder)));
+    assert!(h.until(|g| g.view.as_ref().is_some_and(|v| v.renderer.geometry() != b)));
+    finish(&mut h);
+    assert!(h.until(|g| g.view.as_ref().is_some_and(|v| v.renderer.geometry() == b)), "b's part back");
+    h.gui.activate(0);
+    assert!(h.until(|g| g.view.as_ref().is_some_and(|v| v.renderer.geometry() == a)), "a's own part, not b's");
+}
+
+#[test]
+fn no_environment_over_an_open_sketch_or_dialog() {
+    let Some(mut h) = headless() else { return };
+    open(&mut h, "sk", "p", PLATE);
+    h.gui.fg_open_tool("fillet");
+    assert!(h.until(|g| g.shell.fg.as_ref().is_some_and(|f| f.tool.is_some())));
+    act(&mut h, Action::EnterEnv(EnvId::RenderStudio));
+    h.step();
+    assert_eq!(h.gui.shell.env, None, "refused");
+    assert!(h.gui.shell.status.contains("dialog"), "{}", h.gui.shell.status);
+    assert!(h.gui.shell.env_why_off("Render Studio").is_some(), "its tile is off, saying why");
+}
