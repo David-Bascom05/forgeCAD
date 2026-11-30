@@ -69,8 +69,8 @@ fn the_default_is_flat_with_every_part_multiplied_out() {
     let r = run_in(&d, TOP);
     assert!(r.ok(), "{:?}", errors(&r));
     let a = r.asm.as_ref().unwrap();
-    assert_eq!(a.bom_spec, bom::Spec::default());
-    let t = bom::table(a, &a.bom_spec);
+    assert_eq!(a.more.bom_spec, bom::Spec::default());
+    let t = bom::table(a, &a.more.bom_spec);
     assert_eq!(
         t.headings,
         ["Item", "Qty", "Part Number", "Description", "Material", "Mass (kg)", "File"]
@@ -98,10 +98,10 @@ fn top_level_counts_a_subassembly_as_one_line() {
     let r = run_in(&d, &src);
     assert!(r.ok(), "{:?}", errors(&r));
     let a = r.asm.as_ref().unwrap();
-    assert_eq!(a.bom_spec.level, Level::Top);
-    assert_eq!(a.bom_spec.id.as_deref(), Some("bill"));
+    assert_eq!(a.more.bom_spec.level, Level::Top);
+    assert_eq!(a.more.bom_spec.id.as_deref(), Some("bill"));
     assert_eq!(
-        a.bom_spec.columns,
+        a.more.bom_spec.columns,
         [
             Column::Item,
             Column::Qty,
@@ -110,7 +110,7 @@ fn top_level_counts_a_subassembly_as_one_line() {
             Column::Custom("Finish".into())
         ]
     );
-    let t = bom::table(a, &a.bom_spec);
+    let t = bom::table(a, &a.more.bom_spec);
     assert_eq!(t.headings, ["Item", "Qty", "File", "Vendor", "Finish"]);
     let rows = texts(&t);
     let by = |f: &str| rows.iter().find(|r| r[2] == f).cloned().unwrap();
@@ -121,7 +121,7 @@ fn top_level_counts_a_subassembly_as_one_line() {
     assert_eq!(rows.len(), 3, "{rows:?}");
     // the spec as the app writes it reads back the same
     assert_eq!(
-        a.bom_spec.text(),
+        a.more.bom_spec.text(),
         "bom(columns: [\"item\", \"qty\", \"file\", \"vendor\", \"custom.Finish\"], level: \"top\")"
     );
 }
@@ -151,7 +151,7 @@ fn it_exports_as_csv_and_as_a_workbook() {
     let d = project("files");
     let r = run_in(&d, TOP);
     let a = r.asm.as_ref().unwrap();
-    let t = bom::table(a, &a.bom_spec);
+    let t = bom::table(a, &a.more.bom_spec);
     let csv = bom::csv(&t);
     let mut lines = csv.split("\r\n");
     assert_eq!(

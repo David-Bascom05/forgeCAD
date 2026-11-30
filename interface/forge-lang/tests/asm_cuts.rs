@@ -57,7 +57,7 @@ fn the_tool_comes_out_of_what_it_goes_through_only() {
     let r = run_in(&d, TOP);
     assert!(r.ok(), "{:?}", r.errors.iter().map(|e| e.text()).collect::<Vec<_>>());
     let a = r.asm.as_ref().unwrap();
-    assert_eq!(a.cuts, [("notch".to_string(), vec!["a".to_string()])]);
+    assert_eq!(a.more.cuts, [("notch".to_string(), vec!["a".to_string()])]);
     let body = |occ: &str| {
         let k = a.occurrences.iter().position(|o| o.0 == occ).unwrap();
         a.parts[a.occ_part[k].unwrap()].clone()

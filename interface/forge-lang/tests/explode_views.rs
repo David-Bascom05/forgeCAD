@@ -51,7 +51,7 @@ fn a_view_is_read_with_its_steps_and_written_back() {
     let d = project("read");
     let r = run_in(&d, TOP);
     assert!(r.ok(), "{:?}", r.errors.iter().map(|e| e.text()).collect::<Vec<_>>());
-    let v = &r.asm.as_ref().unwrap().explodes;
+    let v = &r.asm.as_ref().unwrap().more.explodes;
     assert_eq!(v.len(), 1);
     assert_eq!(v[0].name, "service");
     assert_eq!(v[0].steps.len(), 2);

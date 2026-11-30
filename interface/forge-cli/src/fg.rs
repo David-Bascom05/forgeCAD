@@ -1115,7 +1115,7 @@ impl Session {
         let Some(out) = run.asm.as_ref() else {
             return Err(format!("{} is a part: a bill of materials is an assembly's", a.file));
         };
-        let mut spec = out.bom_spec.clone();
+        let mut spec = out.more.bom_spec.clone();
         for w in &a.words[1..] {
             match w.as_str() {
                 "csv" => xlsx = false,

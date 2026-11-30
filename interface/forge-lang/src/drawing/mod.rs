@@ -46,7 +46,7 @@ impl Model {
         let a = run.asm.as_ref()?;
         let mut m = Model {
             grounded: a.grounded.clone(),
-            explodes: a.explodes.clone(),
+            explodes: a.more.explodes.clone(),
             ..Model::default()
         };
         for (k, (path, file, pose)) in a.occurrences.iter().enumerate() {

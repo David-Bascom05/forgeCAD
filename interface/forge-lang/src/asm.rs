@@ -284,12 +284,27 @@ pub struct Doc {
     pub variants: BTreeMap<String, Variant>,
     /// The document's wire harnesses, as written (`harness.rs`).
     pub harnesses: Vec<crate::harness::HarnessDef>,
+    /// Its BOM's spec, exploded views and cuts, when it has any: boxed, so a part's evaluation
+    /// carries a pointer for them.
+    pub more: Option<Box<DocMore>>,
+}
+
+/// What an assembly document says beyond its parts and links.
+#[derive(Clone, Debug, Default)]
+pub struct DocMore {
     /// Its bill of materials' columns and level (`bom(..)`), if it says.
     pub bom: Option<crate::bom::Spec>,
     /// Its saved exploded views (`NAME = explode((OCC, DIR, D), ..)`).
     pub explodes: Vec<crate::explode::View>,
     /// Its cuts (`NAME = cut(TOOL, through: [..])`), in order.
     pub cuts: Vec<CutDef>,
+}
+
+impl Doc {
+    /// Its `more`, made where it has none yet.
+    pub fn more(&mut self) -> &mut DocMore {
+        self.more.get_or_insert_with(Default::default)
+    }
 }
 
 /// An assembly cut: the tool occurrence's solid taken out of each occurrence it goes through (and
@@ -1147,7 +1162,7 @@ fn asm_call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
             }
             let id = ev.take_id(name, span)?;
             ev.record(&id, "cut", span, vec![]);
-            doc(ev).cuts.push(CutDef {
+            doc(ev).more().cuts.push(CutDef {
                 id: id.clone(),
                 tool,
                 through,
@@ -1203,7 +1218,7 @@ fn asm_call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
                     arg: "step",
                 });
             }
-            doc(ev).explodes.push(crate::explode::View { name: id.clone(), steps });
+            doc(ev).more().explodes.push(crate::explode::View { name: id.clone(), steps });
             Ok(asm(AsmVal::Item(id)))
         }
         "bom" => {
@@ -1253,10 +1268,10 @@ fn asm_call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
                     o => return Err(wrong(a.span("level"), "a BOM's level", Ty::Str, o)),
                 };
             }
-            if doc(ev).bom.is_some() {
+            if doc(ev).more().bom.is_some() {
                 return Err(bad(span, "a second bom(..): a document has one".into()));
             }
-            doc(ev).bom = Some(spec);
+            doc(ev).more().bom = Some(spec);
             Ok(Value::Bool(true))
         }
         // `ground(X)`: an occurrence, or a body of this document, held where it is written
@@ -3546,6 +3561,17 @@ pub struct AsmOut {
     pub occ_anchors: Vec<Option<Arc<crate::anchors::Anchors>>>,
     /// The document's wire harnesses, routed on the solved assembly.
     pub harnesses: Vec<crate::harness::HarnessOut>,
+    /// The BOM's spec, the saved exploded views and the cuts made: boxed, so a run carries a
+    /// pointer for them.
+    pub more: Box<AsmMore>,
+    /// With `Options::kin`: the bodies, joints and relations as solved, for an export.
+    pub kin: Option<crate::kin::Kin>,
+}
+
+/// What an assembly run gives beyond its solve: the BOM's spec, its saved exploded views, its
+/// cuts and the occurrences each cut.
+#[derive(Clone, Debug, Default)]
+pub struct AsmMore {
     /// The bill of materials' columns and level the document asks for (`bom(..)`), else the
     /// default's.
     pub bom_spec: crate::bom::Spec,
@@ -3553,8 +3579,6 @@ pub struct AsmOut {
     pub explodes: Vec<crate::explode::View>,
     /// Each assembly cut, and the occurrences it cut (by path).
     pub cuts: Vec<(String, Vec<String>)>,
-    /// With `Options::kin`: the bodies, joints and relations as solved, for an export.
-    pub kin: Option<crate::kin::Kin>,
 }
 
 /// A part or subassembly occurrence, as a browser lists it.
@@ -4677,10 +4701,11 @@ pub fn finish(
         }
     }
     out.bom = bom.into_iter().collect();
-    out.bom_spec = d.bom.clone().unwrap_or_default();
-    out.explodes = d.explodes.clone();
+    let more = d.more.as_deref().cloned().unwrap_or_default();
+    out.more.bom_spec = more.bom.clone().unwrap_or_default();
+    out.more.explodes = more.explodes.clone();
     // the assembly's cuts: each tool's posed solid out of the occurrences it goes through
-    for c in &d.cuts {
+    for c in &more.cuts {
         let Some(t) = out.occurrences.iter().position(|o| o.0 == c.tool) else { continue };
         let Some(tp) = out.occ_part.get(t).copied().flatten() else { continue };
         let (tool_body, tool_pose) = (out.parts[tp].clone(), out.occurrences[t].2);
@@ -4716,9 +4741,9 @@ pub fn finish(
                 }),
             }
         }
-        out.cuts.push((c.id.clone(), cut));
+        out.more.cuts.push((c.id.clone(), cut));
     }
-    if !d.cuts.is_empty() {
+    if !more.cuts.is_empty() {
         out.draw = (0..out.occurrences.len())
             .filter_map(|k| out.occ_part[k].map(|p| (out.parts[p].clone(), out.occurrences[k].2)))
             .collect();
