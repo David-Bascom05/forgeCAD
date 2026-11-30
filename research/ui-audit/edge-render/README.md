@@ -17,6 +17,11 @@ framing), and `forge-render PART --shot --dist D` for the zooms and styles.
 | `native-shaded-hidden.png` | Shaded with Hidden Edges: hidden edges stay dashed and faint |
 | `native-crank.png` | a bench part (crank): fillets, bosses, tangent edges |
 | `native-app-1x-full.png`, `native-app-2x-full.png` | the whole window after, at 1x and 2x |
+| `web-1x-iso-detail.png`, `web-app-1x-full.png` | the browser build (Chromium, software WebGPU), the same view |
+
+The web shots come from `node web/tests/edge_render.cjs OUT` with `FORGE_WEB_SHOTS=DIR`, at a
+pixel ratio of 1 only: the headless page draws offscreen, sizing its frame by the ratio but laying
+the app out at 1, so its 2x frame is a 1x app in one corner (the native shots cover 2x).
 
 ## Causes and fixes (interface/forge-render)
 
@@ -59,3 +64,16 @@ orbit) on lavapipe, a CPU rasteriser, so these are upper bounds for a real GPU:
 The shader changes cost about 3 % on the CPU rasteriser. The finer level choice draws about 9 %
 more triangles and segments on the stress assembly, and nothing more on flat parts. GPU memory is
 the same: every level was already uploaded, and the choice only picks which one is drawn.
+
+## Tests
+
+- `tests/pick.rs` caught the pick pass reading a biased depth back as the point it hit (1.1 mm
+  off), so the pick's faces stay unbiased.
+- `tests/measure.rs` (`the_two_selections_are_marked_each_in_its_own_colour`) looked at the
+  second selection's colour at a pixel one away from the first selection's outline, which marks
+  draw over everything. With the circle in finer segments the outline crossed it. The test now
+  looks toward the back of the boss's top; what it asserts is unchanged.
+- `web/tests/edge_render.cjs` is new: the check part in the browser build, drawn with edges, and
+  its shot.
+- No pinned render shot changed. The kernel, `tess.rs` and the export paths are untouched, so
+  kernel output and STL/3MF are bit-identical.
