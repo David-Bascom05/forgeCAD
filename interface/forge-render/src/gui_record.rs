@@ -813,6 +813,7 @@ impl Gui {
             f.out.push(crate::shell::fg::FgAct::Apply(op));
         }
         self.shell.capture.path = Some(id.clone());
+        self.shell.capture.strip = true;
         self.shell.status = format!("Camera path {id} added: move the view, then Add Key Here");
         Ok(())
     }

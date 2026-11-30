@@ -311,7 +311,7 @@ fn looks_ui(ui: &mut Ui, s: &Shell, st: &mut StudioUi, lib: &Appearances) {
                 } else {
                     format!("{n} in the document")
                 })
-                .small()
+                .font(super::theme::caption())
                 .color(t.ink2),
             );
         });
@@ -319,7 +319,7 @@ fn looks_ui(ui: &mut Ui, s: &Shell, st: &mut StudioUi, lib: &Appearances) {
     if looks.is_empty() {
         ui.label(
             RichText::new("None: choose an appearance, Paint Faces, and click faces in the view")
-                .small()
+                .font(super::theme::caption())
                 .color(t.ink2),
         );
         return;
@@ -366,7 +366,11 @@ fn looks_ui(ui: &mut Ui, s: &Shell, st: &mut StudioUi, lib: &Appearances) {
         if r.clicked() {
             st.look_sel = if on { None } else { Some(l.id.clone()) };
         }
-        ui.label(RichText::new(format!("{what} · {faces}")).small().color(t.ink2));
+        ui.label(
+            RichText::new(format!("{what} · {faces}"))
+                .font(super::theme::caption())
+                .color(t.ink2),
+        );
         if let Some(a) = &l.appearance
             && lib.find(a).is_none()
         {
@@ -374,7 +378,7 @@ fn looks_ui(ui: &mut Ui, s: &Shell, st: &mut StudioUi, lib: &Appearances) {
                 RichText::new(format!(
                     "\"{a}\" is not in the appearance library: its faces keep the part's"
                 ))
-                .small()
+                .font(super::theme::caption())
                 .color(t.warn),
             );
         }
@@ -390,7 +394,7 @@ fn looks_ui(ui: &mut Ui, s: &Shell, st: &mut StudioUi, lib: &Appearances) {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Appearance").small().color(t.ink2));
+                    field(ui, &t, "Appearance");
                     let shown = l.appearance.clone().unwrap_or_else(|| "the part's".into());
                     egui::ComboBox::from_id_salt(("look-appearance", &l.id))
                         .selected_text(shown)
@@ -406,7 +410,7 @@ fn looks_ui(ui: &mut Ui, s: &Shell, st: &mut StudioUi, lib: &Appearances) {
                         });
                 });
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Colour").small().color(t.ink2));
+                    field(ui, &t, "Colour");
                     let mut c = l
                         .colour
                         .map_or([200u8, 200, 200], |c| c.map(|v| (v * 255.0).round() as u8));
@@ -421,19 +425,42 @@ fn looks_ui(ui: &mut Ui, s: &Shell, st: &mut StudioUi, lib: &Appearances) {
                         );
                     }
                 });
+                // Roughness: its value, then the slider between its named ends on a line of its own
+                let mut r = l.rough.unwrap_or(0.5) as f32;
+                let mut done = false;
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Roughness").small().color(t.ink2));
-                    let mut r = l.rough.unwrap_or(0.5) as f32;
-                    let s = ui.add(egui::Slider::new(&mut r, 0.0..=1.0).fixed_decimals(2));
-                    if s.drag_stopped() || (s.changed() && !s.dragged()) {
-                        set(st, &l.id, "rough", format!("{r:.2}"));
-                    }
+                    field(ui, &t, "Roughness");
+                    let d = ui
+                        .add(
+                            egui::DragValue::new(&mut r)
+                                .range(0.0..=1.0)
+                                .speed(0.01)
+                                .fixed_decimals(2),
+                        )
+                        .on_hover_text("0 is a mirror gloss, 1 fully matte");
+                    done |= d.drag_stopped() || (d.changed() && !d.dragged());
                 });
+                ui.horizontal(|ui| {
+                    let end = |ui: &mut Ui, w: &str| {
+                        ui.label(RichText::new(w).font(super::theme::caption()).color(t.ink2))
+                    };
+                    end(ui, "Glossy");
+                    ui.spacing_mut().slider_width = (ui.available_width() - 44.0).max(60.0);
+                    let s = ui
+                        .add(egui::Slider::new(&mut r, 0.0..=1.0).show_value(false))
+                        .on_hover_text(format!("Roughness {r:.2}: 0 is a mirror gloss, 1 fully matte"));
+                    end(ui, "Matte");
+                    done |= s.drag_stopped() || (s.changed() && !s.dragged());
+                });
+                if done {
+                    set(st, &l.id, "rough", format!("{r:.2}"));
+                }
                 ui.horizontal(|ui| {
                     let mut m = l.metal.unwrap_or(false);
                     if ui.checkbox(&mut m, "Metal").changed() {
                         set(st, &l.id, "metal", m.to_string());
                     }
+                    ui.add_space(12.0);
                     let mut c = l.coat.unwrap_or(false);
                     if ui.checkbox(&mut c, "Clear coat").changed() {
                         set(st, &l.id, "coat", c.to_string());
@@ -441,8 +468,11 @@ fn looks_ui(ui: &mut Ui, s: &Shell, st: &mut StudioUi, lib: &Appearances) {
                 });
                 ui.separator();
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Texture").small().color(t.ink2));
-                    let name = l.texture.as_ref().map_or("none".to_string(), |x| x.file.clone());
+                    field(ui, &t, "Texture");
+                    let name = l
+                        .texture
+                        .as_ref()
+                        .map_or("No texture".to_string(), |x| x.file.clone());
                     ui.add_space(4.0);
                     ui.label(RichText::new(name).color(t.ink));
                     ui.add_space(6.0);
@@ -464,7 +494,7 @@ fn looks_ui(ui: &mut Ui, s: &Shell, st: &mut StudioUi, lib: &Appearances) {
                 });
                 if let Some(tx) = &l.texture {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Map").small().color(t.ink2));
+                        field(ui, &t, "Map");
                         for m in forge_lang::look::TEX_MAPS {
                             if ui.selectable_label(tx.map == *m, *m).clicked() && tx.map != *m {
                                 set(st, &l.id, "map", format!("{m:?}"));
@@ -472,7 +502,7 @@ fn looks_ui(ui: &mut Ui, s: &Shell, st: &mut StudioUi, lib: &Appearances) {
                         }
                     });
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Repeat every").small().color(t.ink2));
+                        field(ui, &t, "Repeat every");
                         let mut v = tx.scale as f32;
                         let d = ui.add(egui::DragValue::new(&mut v).range(0.1..=10000.0).suffix(" mm"));
                         if d.drag_stopped() || (d.changed() && !d.dragged()) {
@@ -492,6 +522,15 @@ fn looks_ui(ui: &mut Ui, s: &Shell, st: &mut StudioUi, lib: &Appearances) {
                 });
             });
     }
+}
+
+/// A look's field name, in a column so the controls line up.
+fn field(ui: &mut Ui, t: &super::theme::Theme, name: &str) {
+    let at = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(vec2(86.0, 18.0), at, |ui| {
+        ui.set_min_width(86.0);
+        ui.label(RichText::new(name).font(super::theme::small()).color(t.ink2));
+    });
 }
 
 /// A picked image's name for the document: as it is when beside the part (or under its folder),

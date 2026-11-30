@@ -5,7 +5,7 @@
 //   the page's filesystem: the looks drawn (frames differ from the plate without them)
 // - a look's row double-clicked opens Render Studio with that look chosen in Looks
 // - a `lights(..)` statement changes the view's light
-// - examples/demo/camera_tour.fg: its path's row double-clicked opens the Capture settings
+// - examples/demo/camera_tour.fg: its path's row double-clicked opens its preview, a strip at the view's foot
 // $FORGE_WEB_SHOTS keeps the pictures (web-looks-*.png, web-lights-*.png, web-campath-*.png).
 //   node web/tests/looks.cjs OUT   (OUT: web/build.sh's output)
 const assert = require("node:assert/strict");
@@ -73,7 +73,7 @@ function changed(a, b) {
       await c.evaluate(() => window.forgecad.fc.app_click("fg:row:tour", 0, true));
       for (let k = 0; k < 3; k++) await t.pixels(c);
       const dlg = await t.pixels(c);
-      console.log(`ok - ${size}: the path's Capture settings (${t.shot(`web-campath-capture-${size}.png`, dlg)})`);
+      console.log(`ok - ${size}: the path's preview strip (${t.shot(`web-campath-preview-${size}.png`, dlg)})`);
       t.check(c);
       await c.close();
     }

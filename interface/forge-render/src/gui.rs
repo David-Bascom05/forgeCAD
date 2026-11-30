@@ -3458,7 +3458,7 @@ impl Gui {
         }
         if kind == "camera_path" {
             let c = &mut self.shell.capture;
-            (c.settings_open, c.preview_t, c.preview_seek) = (true, 0.0, true);
+            (c.settings_open, c.strip, c.preview_t, c.preview_seek) = (true, true, 0.0, true);
             c.path = Some(id.to_string());
             return;
         }

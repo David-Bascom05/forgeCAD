@@ -1359,7 +1359,10 @@ path.
 
 In the app, Capture Settings › Camera chooses Turntable or a path:
 
-- The transport and the scrubber preview the path in the view.
+- A path chosen (or its browser row double-clicked) is previewed in the view from a strip at the
+  view's foot: the transport, a scrubber, the time, its keys and Done (or Esc), which brings the
+  settings back. The settings window steps aside so the view is clear. Preview Path opens the
+  strip again.
 - Add Key Here writes the view's camera as a key at the preview's time (one `SetArg` of `keys`,
   every other key kept as written). A key within 1 ms of that time is replaced.
 - New Path adds `cameraN = camera_path(..)` with the view as its first key.

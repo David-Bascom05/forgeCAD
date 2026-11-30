@@ -1,6 +1,6 @@
 //! Camera paths in the app (`camera_path`, gui_record.rs, shell/capture.rs), headless:
 //! - a recording follows the path: as many frames as its seconds at the rate, the same twice
-//! - the preview puts the view where the path is
+//! - the preview puts the view where the path is, from a strip at the view's foot (Done, Esc)
 //! - Add Key Here writes the view's camera into the path's keys as one edit
 //! - New Path adds a path
 //!
@@ -163,6 +163,27 @@ fn the_preview_puts_the_view_on_the_path() {
     h.gui.fg_edit_feature("tour");
     assert!(h.gui.shell.capture.settings_open);
     assert_eq!(h.gui.shell.capture.path.as_deref(), Some("tour"));
+    // the preview is a strip at the view's foot, not the settings window over the view
+    assert!(h.gui.shell.capture.strip);
+    for _ in 0..3 {
+        h.step();
+    }
+    let place = |h: &Headless, n: &str| h.gui.shell.places.iter().find(|p| p.0 == n).map(|p| p.1);
+    let strip = place(&h, "capture:strip").expect("the strip");
+    let v = h.gui.shell.view_rect;
+    assert!(place(&h, "capture:settings").is_none(), "the window is hidden");
+    assert!(strip.bottom() <= v.bottom() && strip.top() > v.center().y + v.height() * 0.3);
+    // Done: the settings again; choosing the path again opens the strip; Esc steps back
+    assert!(h.click("capture:done"));
+    h.step();
+    assert!(!h.gui.shell.capture.strip && h.gui.shell.capture.settings_open);
+    h.step();
+    assert!(place(&h, "capture:settings").is_some());
+    h.gui.fg_edit_feature("tour");
+    h.step();
+    h.key(egui::Key::Escape);
+    h.step();
+    assert!(!h.gui.shell.capture.strip && h.gui.shell.capture.settings_open);
 }
 
 #[test]
@@ -215,8 +236,7 @@ fn shots_of_camera_paths() {
         std::fs::write(format!("{out}/campath-turntable-{w}.png"), h.png().unwrap()).unwrap();
         let c = &mut h.gui.shell.capture;
         c.path = Some("tour".into());
-        c.preview_t = 0.6;
-        c.preview_seek = true;
+        (c.strip, c.preview_t, c.preview_seek) = (true, 0.6, true);
         for _ in 0..20 {
             h.step();
             std::thread::sleep(std::time::Duration::from_millis(20));

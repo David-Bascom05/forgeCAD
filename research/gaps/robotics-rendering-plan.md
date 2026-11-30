@@ -91,7 +91,9 @@ Every item below was checked against the code at that sha. Line references are t
   - The MP4 (ffmpeg as a process, or WebCodecs), PNG frames and zip sinks are the existing ones.
 - **The app:**
   - Capture Settings › Camera chooses Turntable or a path.
-  - The `ux::transport` row and a scrubber preview it in the view.
+  - The `ux::transport` row and a scrubber preview it in the view, from a strip docked at the
+    view's foot in place of the settings window (UX review: the preview must not cover what it
+    previews). Done or Esc brings the settings back.
   - Add Key Here writes the view as a key at the preview's time: one `SetArg keys`, every other
     key kept as written.
   - New Path adds `cameraN = camera_path(..)`.
