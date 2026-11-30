@@ -15,6 +15,12 @@ on:
     paths: ["verify/forge-cam/**", "kernel/forge-cam*/**", "kernel/forge-tooling/**", "kernel/forge-post/**", "kernel/forge-machine/**", "interface/forge-cam-lang/**", "examples/machined/**", ".github/workflows/forge-cam.yml"]
   workflow_dispatch:
 
+# A new push to a pull request cancels that pull request's runs still queued or running for its
+# older commits; pushes to main are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # the posted programs kept in the repository (examples/machined/*_cam.nc) are what their
   # documents post now: a change that moves one (feeds, a post, a path) re-blesses it in its own
