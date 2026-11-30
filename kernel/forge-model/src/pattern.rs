@@ -668,12 +668,6 @@ fn scaled_surface(m: &Scale, s: &Surface) -> Result<Surface, PatternError> {
 
 /// A copy of `b` moved by `m`, every name passed through `rename`. A reflection turns the
 /// solid inside out, so its loops are walked the other way.
-/// `b` moved rigidly by `f` (its own space into `f`'s), its names kept: a part where an
-/// assembly places it.
-pub fn posed(b: &Body, f: &Frame) -> Result<Body, PatternError> {
-    moved(b, &Motion::Rigid(*f), |n| n)
-}
-
 pub(crate) fn moved<M: Xform>(b: &Body, m: &M, rename: impl Fn(Name) -> Name) -> Result<Body, PatternError> {
     let mut out = Body::new();
     out.joins = b.joins.renamed(&rename);

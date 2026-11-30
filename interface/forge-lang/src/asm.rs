@@ -4693,7 +4693,9 @@ pub fn finish(
             let Some(p) = out.occ_part.get(k).copied().flatten() else { continue };
             // the tool in the part's own space
             let rel = out.occurrences[k].2.inverse().compose(&tool_pose);
-            let made = forge_model::pattern::posed(&tool_body, &rel)
+            // every face of the tool moved rigidly: the tool where the part sees it
+            let faces: Vec<forge_topo::Name> = tool_body.face_ids().map(|f| tool_body.face(f).name).collect();
+            let made = forge_ops::direct::move_faces(&tool_body, &faces, &rel, &[])
                 .map_err(|e| format!("{e:?}"))
                 .and_then(|tool| {
                     forge_bool::boolean(&out.parts[p], &tool, forge_bool::Op::Subtract, 0xC07_0000 + k as u64)
