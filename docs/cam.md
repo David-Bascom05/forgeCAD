@@ -22,6 +22,13 @@ text, read back, and the path the text means is **certified** against the exact 
   warning with the same fix. The tool against the stock and the vise is the exact checks' above,
   not this one's. A `grbl` program (tool lengths set by hand) is not played, and the reply says so;
   so does one whose check outruns its budget (the moves left unchecked, named).
+  The reply says, per placed setup (`machines[]` in JSON, a line under the certification in text,
+  the Setups chip and the simulation's Checks in the app), what the machine was checked against:
+  its record's bodies, or on a machine with a maker's model its measured bodies, with the known
+  regions of the real machine they leave out (the shipped index's ledger: "known uncontained
+  machine regions: head (up to 9.3 mm outside), ..."). A plan whose tool, holder or workholding
+  comes near one of those regions gets a warning: not checked, look at it in the simulation.
+  The app offers the fixes: the work offset that seats the workholding, the setup's dialog.
 - **machine_limit** (G5, runtime): every spindle speed (S) the posted text commands within the
   machine's `rpm` range, and every feed (F) at most its `max_feed`, as read back from the text
   (decided exactly: the posted integers against the limits scaled in outward-rounded arithmetic).
@@ -396,6 +403,11 @@ the control's variables and writes no offset), and the inspection's nominal and 
 A machine record with a maker's model (kernel/forge-machine/data/models, research/machines/
 model-sources.md) is checked as its bodies' measured parts, built into forgecad; the meshes the
 app draws it with are Git LFS, out of normal clones (`forgecad machine model fetch MACHINE`).
+Where a mesh reaches outside its checked body, the index (`models.toml`, plain text in every
+clone) records how far and where (`uncontained`, `outside`; `forgecad machine model ledger`), and
+certification names it. Making the meshes themselves the collision geometry is the next step:
+`forgecad machine model sag` measures how far a body's real surface may lie from its mesh
+against the maker's file (research/machines/STATUS.md).
 Certification is the same with or without them; without them the reply warns that they are not
 downloaded and the simulation draws the parts. Haas Tooling's vises (`haas-vise-05-0404`, 6 in;
 `haas-vise-05-0405`, 4 in) are checked as their models compiled (kernel/forge-workholding/data/check).

@@ -329,6 +329,11 @@ impl Shell {
                 let cert = match &w.run {
                     _ if w.running.is_some() => ("generating…".to_string(), t.accent),
                     Some(run) => match cert_of(run.ok, &run.certification) {
+                        // on a maker's measured bodies that leave regions of the real machine
+                        // out: certified, saying so (the regions on hover)
+                        Cert::Certified if machine_gaps(run) > 0 => {
+                            (format!("certified \u{b7} {} known machine gaps", machine_gaps(run)), t.ink2)
+                        }
                         Cert::Certified => ("certified".into(), t.success),
                         // not a failure: a rule this run does not decide (G4's leftover not
                         // computed; G5's travel by span only until a setup is placed)
@@ -346,6 +351,14 @@ impl Shell {
                 {
                     ui.interact(r, ui.scope_id().with("cam-cert"), Sense::hover())
                         .on_hover_text(unchecked_words(g));
+                }
+                if let Some(run) = &w.run
+                    && let Some(cam) = &run.cam
+                    && machine_gaps(run) > 0
+                {
+                    let words: Vec<String> = cam.machines.iter().map(|m| format!("{}: {}", m.setup, m.words())).collect();
+                    ui.interact(r, ui.scope_id().with("cam-cert-gaps"), Sense::hover())
+                        .on_hover_text(words.join("\n"));
                 }
                 let head = ui.painter().text(
                     pos2(r.left() + 32.0, r.center().y),
@@ -4186,6 +4199,12 @@ fn docked_foot(
             foot(ui, t, key, apply, places)
         })
         .inner
+}
+
+/// The known regions of the real machines a run's setups were not checked against (each setup's
+/// machine note's gaps, summed): what "certified" does not cover.
+pub fn machine_gaps(run: &super::run::Run) -> usize {
+    run.cam.as_ref().map_or(0, |c| c.machines.iter().map(|m| m.gaps.len()).sum())
 }
 
 /// A run's certification as the Setups header and the Checks panel read it: refused only when

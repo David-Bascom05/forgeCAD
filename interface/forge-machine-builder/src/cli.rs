@@ -43,6 +43,7 @@ forgecad machine model list|check MACHINE [--json]\n       \
 forgecad machine model remove MACHINE FILE\n       \
 forgecad machine model fetch MACHINE   (forgecad's own models of it, where a clone left them in Git LFS)\n       \
 forgecad machine model ship MACHINE DIR --source TEXT [--cell MM]   (its split models decimated into DIR, for forgecad's own library; display-only bodies 3x coarser)\n       \
+forgecad machine model ledger MACHINE DIR   (where each checked body's shipped mesh in DIR reaches outside it: `uncontained`, `outside`)\n       \
 forgecad machine model sag MACHINE DIR [--step MM]   (how far each body's real surface may lie from DIR's shipped meshes, measured against its split models; written as `sag`)\n       \
 forgecad machine model split MACHINE FILE BODY|-..   (one per part, largest first; - drops it)\n       \
 forgecad machine model split MACHINE FILE PART=BODY..   (by name: the first PART in a part's name gives it BODY; - or no rule drops it)";
@@ -630,6 +631,21 @@ pub fn model(env: &Env, argv: &[String]) -> Out {
                             "{:.2} MB in {to}\n",
                             files.iter().map(|x| x.1).sum::<u64>() as f64 / 1e6
                         )))
+                        .collect(),
+                    err: String::new(),
+                },
+                Err(e) => fail(1, e),
+            }
+        }
+        "ledger" => {
+            // where each checked body's shipped mesh reaches outside it, into DIR's index
+            let Some(to) = argv.get(2) else { return usage() };
+            match mf::ledger(&def, Path::new(to)) {
+                Ok(rows) => Out {
+                    code: 0,
+                    out: rows
+                        .iter()
+                        .map(|(b, w, n)| format!("{b}: up to {w} mm outside its checked body, {n} regions\n"))
                         .collect(),
                     err: String::new(),
                 },

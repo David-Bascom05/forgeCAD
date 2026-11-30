@@ -1469,6 +1469,9 @@ pub struct SetupView<'a> {
 }
 
 pub struct Cam {
+    /// Per placed setup on a machine forge-machine defines, what its machine check took
+    /// (sim::MachineNote): the geometry, and what of the real machine it does not hold.
+    pub machines: Vec<sim::MachineNote>,
     pub leftover: Vec<Leftover>,
     pub leftover_done: bool,
     pub ok: bool,
@@ -2604,6 +2607,7 @@ fn run_shared(src: &str, dir: &Path, lib: std::sync::Arc<Library>) -> Cam {
         ok: true,
         errors: vec![],
         error_codes: vec![],
+        machines: vec![],
         warnings: vec![],
         parts: vec![],
         tools: vec![],
@@ -2769,6 +2773,7 @@ impl Cam {
             ok: true,
             errors: vec![],
             error_codes: vec![],
+            machines: vec![],
             warnings: vec![],
             parts: vec![],
             tools: vec![],
@@ -11577,6 +11582,33 @@ impl Cam {
             ("ops", Json::Arr(ops)),
             ("blocking", Json::Arr(blocking)),
             ("fixes", Json::Arr(fixes)),
+            (
+                "machines",
+                Json::Arr(
+                    self.machines
+                        .iter()
+                        .map(|m| {
+                            Json::obj(vec![
+                                ("setup", Json::Str(m.setup.clone())),
+                                ("machine", Json::Str(m.machine.clone())),
+                                ("checked_against", Json::Str(m.against.clone())),
+                                (
+                                    "uncontained",
+                                    Json::Arr(
+                                        m.gaps
+                                            .iter()
+                                            .map(|(b, mm)| {
+                                                Json::obj(vec![("body", Json::Str(b.clone())), ("mm", Json::Num(*mm))])
+                                            })
+                                            .collect(),
+                                    ),
+                                ),
+                                ("words", Json::Str(m.words())),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
             ("suggestions", Json::Arr(suggestions)),
             ("programs", Json::Arr(programs)),
             (

@@ -62,6 +62,38 @@ fn certifies_against(file: &str, machine: &str) {
         .filter(|c| own.contains(&c.a.as_str()) || own.contains(&c.b.as_str()))
         .collect();
     assert!(machine_contacts.is_empty(), "{file}: {machine_contacts:?}");
+    // what it was checked against, and what of the real machine that leaves out: the shipped
+    // index's ledger, named (never a bare "certified")
+    assert_eq!(cam.machines.len(), 1, "{file}");
+    let n = &cam.machines[0];
+    assert_eq!(
+        (n.machine.as_str(), n.against.as_str()),
+        (machine, "measured bodies")
+    );
+    let ledger: Vec<String> = forge_machine_builder::models::shipped_index(machine)
+        .unwrap()
+        .iter()
+        .filter(|m| m.uncontained.is_some())
+        .filter_map(|m| m.body.clone())
+        .collect();
+    assert_eq!(
+        n.gaps.iter().map(|g| g.0.clone()).collect::<Vec<_>>(),
+        ledger,
+        "{file}"
+    );
+    assert!(
+        !ledger.is_empty() && n.words().contains("known uncontained machine regions"),
+        "{}",
+        n.words()
+    );
+    // none of the plan near a known gap
+    assert!(
+        !cam.warnings
+            .iter()
+            .any(|w| w.contains("known uncontained region")),
+        "{file}: {:?}",
+        cam.warnings
+    );
     // the meshes: drawing only, their absence said
     let said = cam.warnings.iter().any(|w| w.contains("are not downloaded"));
     assert_eq!(said, meshes_missing(machine), "{file}: {:?}", cam.warnings);
@@ -96,18 +128,22 @@ fn corpus_guard_the_crash_plan_is_refused_and_its_correction_certifies() {
     for op in &cam.ops {
         assert_eq!(op.status, "built", "{}: {:?}", op.name, op.refusal);
     }
-    let i = cam
+    // the vise's drive end, and its base, into the right-hand trunnion support
+    let refusals: Vec<&String> = cam
         .error_codes
         .iter()
-        .find(|(_, c)| c == "MachineCollision")
-        .map(|(i, _)| *i)
-        .expect("a MachineCollision");
-    let e = &cam.errors[i];
-    assert!(
-        e.contains("drive") && e.contains("support-r") && e.contains("haas-umc-750"),
-        "{e}"
-    );
-    assert!(e.contains("fix:") && e.contains("across:"), "{e}");
+        .filter(|(_, c)| c == "MachineCollision")
+        .map(|(i, _)| &cam.errors[*i])
+        .collect();
+    assert!(refusals.len() >= 2, "{refusals:?}");
+    for part in ["drive", "base"] {
+        let e = refusals
+            .iter()
+            .find(|e| e.contains(&format!(" {part}")))
+            .unwrap_or_else(|| panic!("the vise's {part}: {refusals:?}"));
+        assert!(e.contains("support-r") && e.contains("haas-umc-750"), "{e}");
+        assert!(e.contains("fix:") && e.contains("across:"), "{e}");
+    }
     let p = &cam.programs[0];
     assert_eq!(p.code.as_deref(), Some("MachineCollision"));
     assert!(p.error.is_some());

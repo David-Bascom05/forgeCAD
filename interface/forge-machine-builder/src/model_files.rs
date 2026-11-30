@@ -550,12 +550,79 @@ pub fn write_shipped(to_dir: &Path, shipped: &[Model]) -> Result<(), String> {
         .collect();
     let text = format!(
         "# forgecad's own models of this machine, drawn in place of its bodies: written by `forgecad\n\
-         # machine model ship`; a user's attached models win. A model with a `sag` (how far the\n\
-         # body's real surface may lie from the mesh, measured by `forgecad machine model sag`\n\
-         # against the maker's model) is that body's collision geometry, grown by it, where the mesh\n\
-         # is downloaded; its record's part is the envelope that holds it.\n\n{body}"
+         # machine model ship`; a user's attached models win. Collisions use the bodies' own parts,\n\
+         # not these meshes; `uncontained` and `outside` say where a mesh reaches outside its\n\
+         # checked body (`forgecad machine model ledger`): named by certification, and work or a\n\
+         # tool near one is warned of.\n\n{body}"
     );
     forge_dirs::fs::write(to_dir.join(models::INDEX), text).map_err(|e| format!("{}: {e}", to_dir.display()))
+}
+
+/// The cell size of a ledger's outside regions (mm).
+pub const OUTSIDE_CELL: f64 = 200.0;
+
+/// Where each collision-checked body's shipped mesh in `shipped_dir` reaches outside that body's
+/// envelope (`outside`, beyond models::TOL): how far (rounded up to 0.1 mm), and the regions,
+/// the box of the triangles reaching out in each OUTSIDE_CELL cell of the base frame at home.
+/// Written into the index (`uncontained`, `outside`); a model inside its body has neither.
+pub fn ledger(def: &MachineDef, shipped_dir: &Path) -> Result<Vec<(String, f64, usize)>, String> {
+    let mut shipped = models::load_in(shipped_dir)?;
+    let mut out = Vec::new();
+    for m in shipped.iter_mut() {
+        m.uncontained = None;
+        m.outside.clear();
+        let Some(b) = m.body.as_deref() else { continue };
+        let Some(body) = def.bodies.iter().find(|x| x.name == b && x.check) else {
+            continue;
+        };
+        let d = Piece::join(&read_file(&shipped_dir.join(&m.file))?);
+        let pos: Vec<V3> = d.pos.iter().map(|p| m.place(*p)).collect();
+        let far = |x: V3| {
+            body.prims
+                .iter()
+                .map(|p| models::outside_prim(p, x))
+                .fold(f64::INFINITY, f64::min)
+        };
+        let dist: Vec<f64> = pos.iter().map(|p| far(*p)).collect();
+        let worst = dist.iter().copied().fold(0.0f64, f64::max);
+        if worst <= models::TOL {
+            continue;
+        }
+        let mut cells: std::collections::BTreeMap<[i64; 3], [f64; 6]> = Default::default();
+        for t in &d.tri {
+            if !t.iter().any(|&i| dist[i as usize] > models::TOL) {
+                continue;
+            }
+            let c: V3 = [0, 1, 2].map(|k| t.iter().map(|&i| pos[i as usize][k]).sum::<f64>() / 3.0);
+            let key = c.map(|x| (x / OUTSIDE_CELL).floor() as i64);
+            let e = cells.entry(key).or_insert([
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+            ]);
+            for &i in t {
+                let p = pos[i as usize];
+                for k in 0..3 {
+                    e[k] = e[k].min(p[k]);
+                    e[k + 3] = e[k + 3].max(p[k]);
+                }
+            }
+        }
+        // outward to 0.1 mm
+        let down = |x: f64| (x * 10.0).floor() / 10.0;
+        let up = |x: f64| (x * 10.0).ceil() / 10.0;
+        m.uncontained = Some(up(worst));
+        m.outside = cells
+            .values()
+            .map(|e| [down(e[0]), down(e[1]), down(e[2]), up(e[3]), up(e[4]), up(e[5])])
+            .collect();
+        out.push((b.to_string(), up(worst), m.outside.len()));
+    }
+    write_shipped(shipped_dir, &shipped)?;
+    Ok(out)
 }
 
 /// The distance from `p` to triangle `t`.

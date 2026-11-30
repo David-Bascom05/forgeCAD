@@ -91,41 +91,10 @@ fn every_shipped_index_is_complete() {
     }
 }
 
-/// How far each collision-checked body's drawn model reaches outside that body (mm, rounded up),
-/// where it does: the parts of Haas's model the record's checked geometry does not hold. Heads:
-/// Haas's head model is the whole Z casting and spindle (drive keys below the nose face); the
-/// records check the housing over the nose. The VF-2's saddle model carries the X way covers; its
-/// base and the UMC-750's the castings round the work zone. Pinned so that it can only shrink
-/// (research/machines/STATUS.md lists them as follow-ups); a model or record change that grows one
-/// fails here.
-const OUTSIDE_CHECKED: &[(&str, &str, f64)] = &[
-    ("haas-dm-1", "head.stl", 466.4),
-    ("haas-dm-2", "head.stl", 466.4),
-    ("haas-dt-2", "head.stl", 466.4),
-    ("haas-mini-mill", "head.stl", 372.9),
-    ("haas-tm-1", "head.stl", 373.4),
-    ("haas-tm-2", "head.stl", 373.4),
-    ("haas-umc-750", "base.stl", 1300.3),
-    ("haas-umc-750", "column.stl", 0.5),
-    ("haas-umc-750", "cradle.stl", 48.3),
-    ("haas-umc-750", "head.stl", 9.0),
-    ("haas-umc-750", "platter.stl", 33.4),
-    ("haas-umc-750", "support-r.stl", 30.7),
-    ("haas-vf-1", "head.stl", 846.0),
-    ("haas-vf-2", "base.stl", 196.3),
-    ("haas-vf-2", "column.stl", 52.6),
-    ("haas-vf-2", "head.stl", 9.4),
-    ("haas-vf-2", "saddle.stl", 693.0),
-    ("haas-vf-2yt", "head.stl", 698.7),
-    ("haas-vf-3", "head.stl", 839.9),
-    ("haas-vf-4", "head.stl", 856.0),
-    ("haas-vf-5-40", "head.stl", 10.8),
-];
-
 /// Where the meshes are here, each is drawn where its body is checked: the part mount's body
 /// (table, platter) is drawn with its top on the mount's datum, the plane work is checked resting
 /// on, and inside its checked body; every other collision-checked body's model is inside its body
-/// or reaches out no further than OUTSIDE_CHECKED; display-only bodies (enclosures, castings drawn,
+/// or reaches out no further than its index's ledger says (`uncontained`, recomputed here); display-only bodies (enclosures, castings drawn,
 /// `check = false`) are reported, never failures. Where the meshes are not here, the machine
 /// reports them not downloaded with the fetch command: the clear fallback.
 #[test]
@@ -187,19 +156,41 @@ fn every_shipped_model_is_drawn_where_its_body_is_checked() {
             }
         }
     }
-    for (n, f, w) in &found {
-        println!("{n} {f}: up to {w:.2} mm outside its checked body");
-        match OUTSIDE_CHECKED.iter().find(|(a, b, _)| a == n && b == f) {
-            Some((.., most)) if w <= most => {}
-            Some((.., most)) => bad.push(format!(
-                "{n} {f}: {w:.2} mm outside its checked body, pinned {most}"
-            )),
-            None => bad.push(format!("{n} {f}: {w:.2} mm outside its checked body, not pinned")),
+    // the index's ledger (`uncontained`, `outside`: named by certification, and warned of near a
+    // plan) is what the meshes give: recomputed in a copy, the same
+    for (_, name, d) in shipped() {
+        if missing.contains(&name) {
+            continue;
         }
+        let def = forge_machine::library::builtin_named(&name).unwrap();
+        let tmp = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("fg-ledger-{name}"));
+        std::fs::create_dir_all(&tmp).unwrap();
+        for e in std::fs::read_dir(&d).unwrap() {
+            let e = e.unwrap();
+            std::fs::copy(e.path(), tmp.join(e.file_name())).unwrap();
+        }
+        model_files::ledger(&def, &tmp).unwrap();
+        let (got, have) = (models::load_in(&tmp).unwrap(), models::load_in(&d).unwrap());
+        if got != have {
+            bad.push(format!(
+                "{name}: its ledger is stale: `forgecad machine model ledger {name} {}`",
+                d.display()
+            ));
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
     }
-    for (n, f, _) in OUTSIDE_CHECKED {
-        if !missing.iter().any(|m| m == n) && !found.iter().any(|(a, b, _)| a == n && b == f) {
-            bad.push(format!("{n} {f}: pinned, now inside its checked body (unpin it)"));
+    // every body whose mesh reaches outside it is in the ledger, how far no less than found
+    for (n, f, w) in &found {
+        let m = models::load_in(&root().join("haas").join(n))
+            .unwrap()
+            .into_iter()
+            .find(|m| &m.file == f)
+            .unwrap();
+        match m.uncontained {
+            Some(u) if u >= *w => {}
+            u => bad.push(format!(
+                "{n} {f}: {w:.2} mm outside its checked body, the ledger says {u:?}"
+            )),
         }
     }
     assert!(bad.is_empty(), "drawn against checked:\n{}", bad.join("\n"));

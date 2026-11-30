@@ -107,3 +107,36 @@ part's mesh that it cannot prove clear is "not proven clear, by up to N mm", and
 refuses it as it refuses any unproven check. The crash example's contact is of that kind: its
 drive box overlaps the support's real part by up to 58 mm.
 
+
+### Honest certification, and the meshes as collision geometry (next)
+
+The owner asked that the realistic models be the collision geometry. Where this stands:
+
+- What certification collides against today: each checked body's `.fg` part, the box Haas's
+  model was measured to, compiled to its exact faces (`real_trees`). Nothing comes from the
+  meshes. Those parts do not hold everything Haas's model has, so certification now says so:
+  per placed setup, "checked against `haas-vf-2`'s measured bodies; known uncontained machine
+  regions (...): base (up to 197 mm outside), column (53), head (9.3), saddle (693)". This is
+  in the CLI text, in JSON `machines[]`, in the app's Setups chip ("certified · 4 known machine
+  gaps", the regions on hover) and in the simulation's Checks. The regions are each shipped
+  index's ledger (`uncontained`, `outside`: `forgecad machine model ledger`; plain text, so known
+  without the meshes). A plan whose tool, holder or workholding comes near one is warned of.
+- The app offers the fixes: "Seat the workholding on the table (at: ...)" applies the offset
+  that seats it, and "Edit setup" opens the setup on a machine collision. GUI tests:
+  forge-render tests/cam_ui.rs (`a_real_machine_plan_says_what_it_was_checked_against`,
+  `a_vise_into_the_table_offers_the_offset_that_seats_it`,
+  `a_machine_collision_is_shown_with_its_bodies_and_the_setup_to_edit`), on lavapipe.
+- Found on the way: the vise's own `base` piece was read as the machine's `base` (contacts carry
+  names only), so the crash plan's vise base into the trunnion support was reported as the
+  machine's own possible contact (a warning). The workholding's pieces are now named by device
+  (`haas-vise-05-0404 base`), and that contact correctly refuses the plan too.
+- The meshes as collision geometry are the follow-up PR. `forgecad machine model sag` (with
+  `tools/machines/import_haas.py --sag` on the archives of the haas-3d-models branch, never
+  committed) measures how far each body's real surface may lie from its mesh. Its first result,
+  the VF-2 at a 20 mm step: table, column and saddle within the step, base 57 mm, head 854 mm.
+  The shipped meshes were cut before main's STEP reader learned to place more assembly uses,
+  so they miss real parts of Haas's machines. The follow-up re-ships all 13 machines with
+  today's reader, measures the sag on them, builds multi-box envelopes that hold mesh plus sag
+  (one hull box would engulf the UMC-750's work zone), and takes the meshes as host-supplied
+  data in the collision check (so native = wasm). Then it re-pins, re-checks every example and
+  lists what flips, with why.

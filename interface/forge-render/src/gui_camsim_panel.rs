@@ -134,6 +134,20 @@ pub struct CamSimUi {
     pub stop_at_markers: bool,
     /// The wall clock at the last tick while playing, ms.
     pub last_ms: Option<f64>,
+    /// What the panel asks of the workspace (a fix's edit to the document, a setup's dialog),
+    /// taken by the host after drawing.
+    pub request: Option<SimRequest>,
+    /// The panel's clickable places this frame (`camsim:fix:…`), handed to the shell's.
+    pub places: Vec<(String, Rect)>,
+}
+
+/// A request from the simulation's panel to the Manufacture workspace.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SimRequest {
+    /// Setup NAME's work offset set to this (`forge_cam_lang::sim::with_at` on the document).
+    Seat(String, [f64; 3]),
+    /// Setup NAME's dialog.
+    EditSetup(String),
 }
 
 impl CamSimUi {
@@ -182,6 +196,8 @@ impl CamSimUi {
             stock_mesh: vec![],
             stop_at_markers: true,
             last_ms: None,
+            request: None,
+            places: vec![],
         }
     }
 
@@ -449,8 +465,25 @@ impl Shell {
             ui.set_width(r.width());
             camsim_panel(ui, &mut st, &t, r.width());
         });
+        self.take_sim_requests(&mut st);
         self.camsim = Some(st);
         true
+    }
+
+    /// The panel's places into the shell's, and its request carried out on the workspace.
+    fn take_sim_requests(&mut self, st: &mut CamSimUi) {
+        self.places.append(&mut st.places);
+        let (Some(req), Some(w)) = (st.request.take(), self.cam.as_mut()) else {
+            return;
+        };
+        match req {
+            SimRequest::Seat(setup, at) => {
+                if let Some(text) = forge_cam_lang::sim::with_at(&w.text, &setup, at) {
+                    w.command(crate::shell::cam::Cmd::Text(text));
+                }
+            }
+            SimRequest::EditSetup(name) => w.command(crate::shell::cam::Cmd::Edit(name)),
+        }
     }
 
     /// The part of view `v` the simulation's panel (right) and timeline (bottom) leave free, for
@@ -534,6 +567,7 @@ impl Shell {
                         });
                 });
             self.view_blocks.push(r.response.rect);
+            self.take_sim_requests(&mut st);
         }
         // the markers in the view: a ring at each, clickable
         if let Some((cam, size)) = self.camera {
@@ -1111,6 +1145,7 @@ fn verdict(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::Theme) {
     if cam.errors.len() > shown && ui.link(format!("{} more", cam.errors.len() - shown)).clicked() {
         st.all_errors = true;
     }
+    machine_lines(ui, st, t);
 }
 
 /// A run's error as (where, what): "line 7: `x` is not …" is ("Line 7", "`x` is not …"), the
@@ -2032,5 +2067,50 @@ pub fn duration(secs: f64) -> String {
     } else {
         let h = (s / 3600.0).floor();
         format!("{h:.0} h {:02.0} min", ((s - 3600.0 * h) / 60.0).floor())
+    }
+}
+
+/// Each placed setup's machine check: what it was checked against (a maker's measured bodies, and
+/// how many known regions of the real machine they leave out, named on hover), the machine
+/// bodies a contact refused it on, and the fixes: the work offset that seats the workholding on
+/// the table (applied to the document), the setup's dialog.
+fn machine_lines(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::Theme) {
+    let notes = st.sim.cam.machines.clone();
+    for (k, n) in notes.iter().enumerate() {
+        let words = machine_chip(n);
+        let c = if n.gaps.is_empty() { t.ink2 } else { t.warn };
+        ui.label(egui::RichText::new(&words).size(11.0).color(c)).on_hover_text(n.words());
+        if !n.contacts.is_empty() {
+            let hit: Vec<String> = n.contacts.iter().map(|(b, w)| format!("{w} into the {b}")).collect();
+            ui.label(egui::RichText::new(format!("Machine collision: {}", hit.join("; "))).size(11.0).color(t.error));
+            let r = ui.button(format!("Edit setup {}", n.setup));
+            st.places.push((format!("camsim:fix:edit:{k}"), r.rect));
+            if r.clicked() {
+                st.request = Some(SimRequest::EditSetup(n.setup.clone()));
+            }
+        }
+        if let Some(at) = n.fix_at {
+            let f = |x: f64| {
+                let s = format!("{x:.3}");
+                s.trim_end_matches('0').trim_end_matches('.').to_string()
+            };
+            let label = format!("Seat the workholding on the table (at: {}, {}, {})", f(at[0]), f(at[1]), f(at[2]));
+            let r = ui.button(label);
+            st.places.push((format!("camsim:fix:seat:{k}"), r.rect));
+            if r.clicked() {
+                st.request = Some(SimRequest::Seat(n.setup.clone(), at));
+            }
+        }
+    }
+}
+
+/// A machine note's short words, for the verdict and the Setups chip: "Checked against haas-vf-2's
+/// measured bodies · 4 known gaps".
+pub fn machine_chip(n: &forge_cam_lang::sim::MachineNote) -> String {
+    let base = format!("Checked against {}'s {}", n.machine, n.against);
+    match n.gaps.len() {
+        0 => base,
+        1 => format!("{base} \u{b7} 1 known gap"),
+        g => format!("{base} \u{b7} {g} known gaps"),
     }
 }

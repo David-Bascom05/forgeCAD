@@ -1217,3 +1217,126 @@ fn an_adaptive_op_shows_what_clear_would_take() {
     assert!(words.starts_with('\u{2265}'), "{words}");
     shot(&mut h, "cam-adaptive-vs-clear");
 }
+
+/// A real-machine example and its part, copied to a directory of the test's own; `edit` changes
+/// the plan's text first.
+fn open_real(
+    tag: &str,
+    part: &str,
+    plan: &str,
+    edit: &dyn Fn(String) -> String,
+) -> Option<(Headless, std::path::PathBuf)> {
+    let ex = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/machined"));
+    let dir = std::env::temp_dir().join(format!("fg-cam-ui-{}-{tag}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(ex.join(part), dir.join(part)).unwrap();
+    let file = dir.join(plan);
+    std::fs::write(&file, edit(std::fs::read_to_string(ex.join(plan)).unwrap())).unwrap();
+    headless_open(&file)
+}
+
+/// Frames until the simulation is built for the run shown.
+fn sim_ready(h: &mut Headless) {
+    let t0 = std::time::Instant::now();
+    while h.gui.shell.camsim.is_none() && t0.elapsed().as_secs() < 120 {
+        h.until(|g| g.shell.camsim.is_some());
+    }
+    assert!(h.gui.shell.camsim.is_some(), "no simulation");
+}
+
+/// The pump cover on the Haas VF-2: certified, and the app says against what: the Setups chip
+/// counts the known regions of Haas's model the measured bodies leave out (each named on its
+/// hover), and the simulation's Checks verdict says the same.
+#[test]
+fn a_real_machine_plan_says_what_it_was_checked_against() {
+    let Some((mut h, _)) = open_real("vf2-gaps", "pump_cover.fg", "pump_cover_cam.fg", &|s| s) else {
+        return;
+    };
+    let w = h.gui.shell.cam.as_ref().unwrap();
+    let run = w.run.as_ref().unwrap();
+    assert_eq!(run.certification, "full");
+    let cam = run.cam.as_ref().unwrap();
+    assert_eq!(cam.machines.len(), 1);
+    let n = &cam.machines[0];
+    assert_eq!((n.machine.as_str(), n.against.as_str()), ("haas-vf-2", "measured bodies"));
+    let gaps = forge_render::shell::cam::machine_gaps(run);
+    assert_eq!(gaps, n.gaps.len());
+    assert!(gaps >= 4, "{:?}", n.gaps);
+    assert!(
+        n.words().contains("known uncontained machine regions") && n.words().contains("head"),
+        "{}",
+        n.words()
+    );
+    assert_eq!(
+        forge_render::gui_camsim_panel::machine_chip(n),
+        format!("Checked against haas-vf-2's measured bodies \u{b7} {gaps} known gaps")
+    );
+    assert!(h.placed("cam:certification").is_some());
+    sim_ready(&mut h);
+    assert!(h.click("tool:Checks"));
+    shot(&mut h, "cam-real-machine-checked-against");
+}
+
+/// The vise 5 mm into the VF-2's table: refused, and the simulation's Checks offer the fix;
+/// clicked, the document's work offset is the one that seats it, and the plan certifies.
+#[test]
+fn a_vise_into_the_table_offers_the_offset_that_seats_it() {
+    let at = "at: (-381, -211.6, -471.885)";
+    let sunk = |s: String| s.replace(at, "at: (-381, -211.6, -476.885)");
+    let Some((mut h, _)) = open_real("vf2-seat", "pump_cover.fg", "pump_cover_cam.fg", &sunk) else {
+        return;
+    };
+    {
+        let run = h.gui.shell.cam.as_ref().unwrap().run.as_ref().unwrap();
+        assert_eq!(run.certification, "refused");
+        let n = &run.cam.as_ref().unwrap().machines[0];
+        assert_eq!(n.fix_at, Some([-381.0, -211.6, -471.885]));
+    }
+    sim_ready(&mut h);
+    assert!(h.click("tool:Checks"));
+    shot(&mut h, "cam-real-machine-seat-fix");
+    tap(&mut h, "camsim:fix:seat:0");
+    let t0 = std::time::Instant::now();
+    while !text(&h).contains(at) {
+        assert!(t0.elapsed().as_secs() < 30, "never applied: {}", text(&h));
+        h.step();
+    }
+    settle(&mut h);
+    let run = h.gui.shell.cam.as_ref().unwrap().run.as_ref().unwrap();
+    assert_eq!(run.certification, "full", "{:?}", run.errors);
+}
+
+/// The sensor mount's crash plan on the UMC-750: refused by the machine; the simulation's posted
+/// code names the contact with the trunnion support (its body drawn hit), and its Checks offer
+/// the setup's dialog.
+#[test]
+fn a_machine_collision_is_shown_with_its_bodies_and_the_setup_to_edit() {
+    let Some((mut h, _)) = open_real("umc-crash", "sensor_mount.fg", "sensor_mount_crash_cam.fg", &|s| s) else {
+        return;
+    };
+    {
+        let run = h.gui.shell.cam.as_ref().unwrap().run.as_ref().unwrap();
+        assert_eq!(run.certification, "refused");
+        let n = &run.cam.as_ref().unwrap().machines[0];
+        assert!(n.contacts.iter().any(|(b, w)| b == "support-r" && w.contains("drive")), "{:?}", n.contacts);
+    }
+    sim_ready(&mut h);
+    {
+        let st = h.gui.shell.camsim.as_ref().unwrap();
+        let mv = st.sim.machines[0].as_ref().expect("the UMC-750 runs it");
+        let m = mv
+            .markers
+            .iter()
+            .find(|m| m.rule == "machine_collision")
+            .expect("a machine collision marker");
+        assert!(m.text.contains("support-r"), "{}", m.text);
+    }
+    assert!(h.click("tool:Checks"));
+    shot(&mut h, "cam-real-machine-collision");
+    tap(&mut h, "camsim:fix:edit:0");
+    let t0 = std::time::Instant::now();
+    while h.gui.shell.cam.as_ref().unwrap().setup_dlg.is_none() {
+        assert!(t0.elapsed().as_secs() < 30, "the setup's dialog never opened");
+        h.step();
+    }
+}

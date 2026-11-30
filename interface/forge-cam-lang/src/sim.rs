@@ -350,9 +350,11 @@ impl Cam {
         let mut work = vec![];
         if let Some(f) = &s.fixture {
             for (name, a, b) in f.boxes() {
+                // named by the device (its name, then the piece's): a vise's `base` is not
+                // the machine's
                 work.push(collide::part_body(
                     &setup,
-                    &name,
+                    &format!("{} {name}", f.name),
                     &[forge_machine::def::Prim::Box {
                         min: mv(a),
                         max: mv(b),
@@ -509,6 +511,89 @@ fn holding_bodies(f: &forge_cam::fixture::Fixture) -> Vec<HoldingBody> {
         .collect()
 }
 
+/// What a placed setup's machine check took (`Cam::machines`): the machine, the geometry its
+/// bodies were checked as, and what of the maker's model of the machine that geometry does not
+/// hold (the shipped index's ledger: each checked body the model reaches outside of, how far).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MachineNote {
+    pub setup: String,
+    pub machine: String,
+    /// "measured bodies" (a record whose bodies are measured on a maker's model) or "its
+    /// record's bodies".
+    pub against: String,
+    /// (body, mm): where the maker's model reaches outside the checked body, and how far.
+    pub gaps: Vec<(String, f64)>,
+    /// The work offset that seats its workholding on the table, where `at:` does not
+    /// (WorkholdingOffTable, or the warning above the table): the fix, as `with_at` applies it.
+    pub fix_at: Option<[f64; 3]>,
+    /// The machine's bodies a contact refused the program on (MachineCollision), and what met
+    /// them: (machine body, what), each pair once.
+    pub contacts: Vec<(String, String)>,
+}
+
+/// `src` with setup `setup`'s work offset set to `at` (its `at: (..)` replaced, or added after
+/// its `tol:`/last argument where it has none): the fix a MachineNote offers. None where the
+/// setup's statement is not found.
+pub fn with_at(src: &str, setup: &str, at: [f64; 3]) -> Option<String> {
+    let new = format!("at: ({}, {}, {})", mm(at[0]), mm(at[1]), mm(at[2]));
+    let mut out = String::with_capacity(src.len() + 32);
+    let mut done = false;
+    for line in src.split_inclusive('\n') {
+        let head = line.trim_start();
+        let is_setup = !done
+            && head.starts_with(setup)
+            && head[setup.len()..].trim_start().starts_with('=')
+            && head.contains("setup(");
+        if !is_setup {
+            out.push_str(line);
+            continue;
+        }
+        done = true;
+        if let Some(i) = line.find("at: (") {
+            let j = i + line[i..].find(')')? + 1;
+            out.push_str(&line[..i]);
+            out.push_str(&new);
+            out.push_str(&line[j..]);
+        } else {
+            // before the statement's closing parenthesis
+            let j = line.rfind(')')?;
+            out.push_str(&line[..j]);
+            out.push_str(&format!(", {new}"));
+            out.push_str(&line[j..]);
+        }
+    }
+    done.then_some(out)
+}
+
+impl MachineNote {
+    /// For a person: what certified this setup on its machine, and what that does not cover.
+    pub fn words(&self) -> String {
+        if self.gaps.is_empty() {
+            return format!("checked against `{}`'s {}", self.machine, self.against);
+        }
+        let g: Vec<String> = self
+            .gaps
+            .iter()
+            .map(|(b, mm)| format!("{b} (up to {} mm outside)", mm_up(*mm)))
+            .collect();
+        format!(
+            "checked against `{}`'s {}; known uncontained machine regions (the maker's model reaches outside the checked bodies there, unchecked): {}",
+            self.machine,
+            self.against,
+            g.join(", ")
+        )
+    }
+}
+
+/// A length for a note: whole mm from 10 up, else one decimal.
+fn mm_up(x: f64) -> String {
+    if x >= 10.0 {
+        format!("{}", x.ceil())
+    } else {
+        format!("{:.1}", (x * 10.0).ceil() / 10.0)
+    }
+}
+
 /// How far a workholding device's base may sit off the table (the part mount's datum) before a
 /// placed setup is refused, mm (the simulation's marker uses the same: forge-render camsim).
 pub const SEAT_TOL: f64 = 0.01;
@@ -578,6 +663,29 @@ impl Cam {
             };
             let name = self.setups[si].name.clone();
             let mut refusals = Vec::new();
+            // what it was checked against, and what of the maker's model it does not hold
+            let index = forge_machine_builder::models::shipped_index(&run.def.name).unwrap_or_default();
+            let mut gaps: Vec<(String, f64, Vec<[f64; 6]>)> = Vec::new();
+            for m in &index {
+                if let (Some(b), Some(mm)) = (&m.body, m.uncontained) {
+                    gaps.push((b.clone(), mm, m.outside.clone()));
+                }
+            }
+            self.machines.push(MachineNote {
+                setup: name.clone(),
+                machine: run.def.name.clone(),
+                against: if index.is_empty() {
+                    "record's bodies".into()
+                } else {
+                    "measured bodies".into()
+                },
+                gaps: gaps.iter().map(|(b, mm, _)| (b.clone(), *mm)).collect(),
+                fix_at: None,
+                contacts: vec![],
+            });
+            for w in gap_warnings(&run, &name, &gaps) {
+                self.warnings.push(w);
+            }
             if let Some(g) = run.contacts.cut_short {
                 let line = run.tl.segments.get(g).map_or(0, |x| x.line);
                 self.warnings.push(format!(
@@ -596,6 +704,10 @@ impl Cam {
                     mm(at[1]),
                     mm(at[2] - g)
                 );
+                if let Some(n) = self.machines.last_mut() {
+                    // to the 0.001 mm the fix is written with
+                    n.fix_at = Some([at[0], at[1], ((at[2] - g) * 1000.0).round() / 1000.0]);
+                }
                 if g < 0.0 {
                     refusals.push((
                         "WorkholdingOffTable",
@@ -647,6 +759,9 @@ impl Cam {
                 };
                 let g = &run.tl.segments[c.segment];
                 let is_work = what.as_str() == "stock (as given)" || run.work.iter().any(|w| &w.name == what);
+                if let Some(n) = self.machines.last_mut() {
+                    n.contacts.push((body.clone(), what.clone()));
+                }
                 let tip = g.tool.filter(|_| !is_work).and_then(|t| run.tip(&g.at(at_s), t));
                 let place = tip.map_or(String::new(), |p| {
                     format!(
@@ -688,4 +803,104 @@ impl Cam {
             }
         }
     }
+}
+
+/// The run's tool and workholding against the regions of the maker's model its checked bodies
+/// do not hold (`gaps`: body, how far, boxes in the base frame at home): each region a body on
+/// its body's link, checked against what is not the machine's; a contact is a warning (near a
+/// known gap, not checked), never a refusal or a pass of it.
+fn gap_warnings(run: &MachineRun, setup: &str, gaps: &[(String, f64, Vec<[f64; 6]>)]) -> Vec<String> {
+    use forge_machine::collide::{self, CBody, Role, Verdict};
+    use forge_machine::def::Prim;
+    let mut work = run.work.clone();
+    let mut names = Vec::new();
+    for (b, _, boxes) in gaps {
+        let Some(body) = run.def.bodies.iter().find(|x| &x.name == b) else {
+            continue;
+        };
+        if boxes.is_empty() {
+            continue;
+        }
+        let name = format!("{b} (the maker's model outside it)");
+        names.push((name.clone(), b.clone()));
+        let bx: Vec<([f64; 3], [f64; 3])> = boxes
+            .iter()
+            .map(|x| ([x[0], x[1], x[2]], [x[3], x[4], x[5]]))
+            .collect();
+        // a tree over the boxes (the check's box-volume tree, not each box against each piece),
+        // a corner of each for the probes, each box's faces for the inside test
+        let probes: Vec<[f64; 3]> = bx.iter().map(|(lo, _)| *lo).collect();
+        let mut tris = Vec::new();
+        for (lo, hi) in &bx {
+            let c = |i: usize| [0, 1, 2].map(|k| if i >> k & 1 == 1 { hi[k] } else { lo[k] });
+            for f in [
+                [0, 1, 3, 2],
+                [4, 6, 7, 5],
+                [0, 4, 5, 1],
+                [2, 3, 7, 6],
+                [0, 2, 6, 4],
+                [1, 5, 7, 3],
+            ] {
+                tris.push([c(f[0]), c(f[1]), c(f[2])]);
+                tris.push([c(f[0]), c(f[2]), c(f[3])]);
+            }
+        }
+        let tree = forge_machine::mesh::Tree::new(bx.clone(), probes, tris)
+            .ok()
+            .map(std::sync::Arc::new);
+        // its envelope: the boxes' hull (it holds them, as a body's envelope holds its part)
+        let lo = [0, 1, 2].map(|k| bx.iter().map(|b| b.0[k]).fold(f64::INFINITY, f64::min));
+        let hi = [0, 1, 2].map(|k| bx.iter().map(|b| b.1[k]).fold(f64::NEG_INFINITY, f64::max));
+        work.push(CBody {
+            name,
+            link: run.def.joint_index(&body.link),
+            prims: vec![Prim::Box { min: lo, max: hi }],
+            ignore: vec![],
+            role: Role::Machine,
+            clearance: None,
+            passes_stock: false,
+            tree,
+            superset: true,
+        });
+    }
+    if names.is_empty() {
+        return vec![];
+    }
+    let gap = |c: &CBody| names.iter().any(|(n, _)| *n == c.name);
+    let keep =
+        |a: &CBody, b: &CBody| (gap(a) && b.role != Role::Machine) || (gap(b) && a.role != Role::Machine);
+    let pairs = collide::Pairs {
+        keep: &keep,
+        first_only: true,
+        max_spans: Some(MACHINE_SPANS),
+    };
+    let setup_m = run.setup();
+    // no machine bodies of its own here: only the regions, the tools and the workholding
+    let mut bare = run.def.clone();
+    bare.bodies.clear();
+    let s2 = forge_machine::sim::Setup {
+        def: &bare,
+        ..setup_m
+    };
+    let rep = collide::check_pairs(&s2, &run.tl, &work, &collide::Trees::new(), &pairs);
+    let mut out = Vec::new();
+    for c in &rep.contacts {
+        if matches!(c.verdict, Verdict::Clear) {
+            continue;
+        }
+        let is_gap = |n: &str| names.iter().any(|(x, _)| x == n);
+        let (g, what) = if is_gap(&c.a) { (&c.a, &c.b) } else { (&c.b, &c.a) };
+        let body = names
+            .iter()
+            .find(|(n, _)| n == g)
+            .map_or(g.as_str(), |(_, b)| b.as_str());
+        out.push(format!(
+            "setup `{setup}`: line {} of program `{}`: the {what} comes near where `{}`'s real {body} reaches outside its checked body (a known uncontained region, not checked): look at it in the simulation",
+            c.line, run.program, run.def.name
+        ));
+    }
+    if rep.cut_short.is_some() {
+        out.push(format!("setup `{setup}`: the check near the known uncontained regions of `{}` spent its budget: not finished", run.def.name));
+    }
+    out
 }

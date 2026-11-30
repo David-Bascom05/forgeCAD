@@ -1,6 +1,8 @@
-# forgecad's own models of this machine, drawn in place of its bodies (display only: collisions
-# use the bodies' own parts, never these meshes): written by `forgecad machine model ship`; a
-# user's attached models win.
+# forgecad's own models of this machine, drawn in place of its bodies: written by `forgecad
+# machine model ship`; a user's attached models win. Collisions use the bodies' own parts,
+# not these meshes; `uncontained` and `outside` say where a mesh reaches outside its
+# checked body (`forgecad machine model ledger`): named by certification, and work or a
+# tool near one is warned of.
 
 [[model]]
 body = "base"
@@ -25,6 +27,8 @@ from = "Haas Automation solid model VF-5_40_SS_TR_STEP__3_2022.step (haascnc.com
 scale = 1
 rotate = [90, 0, 0]
 offset = [635, 1079.9349975585938, -440.1058044433594]
+uncontained = 10.7
+outside = [598.2, 316.1, 731.3, 601.1, 344.4, 744.1, 599, 293.2, 731.3, 672.8, 367.4, 792.8]
 
 [[model]]
 body = "table"
