@@ -153,7 +153,11 @@ impl Gui {
         views.last_camera = Some(v.nav.camera);
         // the buttons that show the view's state read the view (the one value), each frame
         self.shell.view.section = v.nav.section.is_some();
-        self.shell.view.parallel = v.nav.camera.parallel;
+        // a sketch is drawn by a parallel lens for its own while it is open (sketch-ortho): the
+        // projection shown stays the user's own choice, given back to the view after it closes
+        if self.shell.sketch.is_none() && v.sketch_return.is_none() {
+            self.shell.view.parallel = v.nav.camera.parallel;
+        }
         self.shell.view.tool = v.nav.tool;
     }
 }
