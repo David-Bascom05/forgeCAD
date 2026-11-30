@@ -3915,9 +3915,9 @@ const FACE_BIAS_SLOPE: f32 = 4.0;
 /// nearly edge on (a small hole's bore, far off) would otherwise go back behind the far end of the
 /// hole and show the edge there through it.
 const FACE_BIAS_MOST: f32 = 5e-5;
-/// A level's chord may be this many pixels on screen (research/render). Half a pixel: at a whole
-/// one a small hole's crisp edge showed its corners (research/ui-audit/edge-render).
-pub const LOD_PX: f32 = 0.5;
+/// A level's chord may be this many pixels on screen (research/render). Three quarters: at a whole
+/// one a boss's crisp rim showed its corners (research/ui-audit/edge-render).
+pub const LOD_PX: f32 = 0.75;
 
 /// The background's picture, if any: what reads it, and its size in pixels (0: none).
 struct BackImage {
