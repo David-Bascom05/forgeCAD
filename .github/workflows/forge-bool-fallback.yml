@@ -13,10 +13,14 @@ on:
     paths:
       - "verify/forge-bool-fallback/**"
       - ".github/workflows/forge-bool-fallback.yml"
+      # the Lake cache key (lake-cache.py)
+      - "tools/ci/lake-cache.py"
   pull_request:
     paths:
       - "verify/forge-bool-fallback/**"
       - ".github/workflows/forge-bool-fallback.yml"
+      # the Lake cache key (lake-cache.py)
+      - "tools/ci/lake-cache.py"
   workflow_dispatch:
 
 # A new push to a pull request cancels that pull request's runs still queued or running for its
