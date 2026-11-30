@@ -178,6 +178,7 @@ fn families() -> Vec<(&'static str, Vec<String>, Model)> {
         ("assembly-kinds", owned(asm::KINDS), Model::Own),
         ("harness", owned(harness::BUILTINS), Model::Own),
         ("drawing", owned(drawing::doc::FUNCTIONS), Model::Closed),
+        ("space", owned(space::NAMES), Model::Closed),
         (
             "cam",
             arms(CAM, "fn call(&mut self, name: &str, f: &str"),
@@ -226,6 +227,7 @@ const FAMILY_CONSTS: &[&str] = &[
     "interface/forge-lang/src/asm.rs::KINDS",
     "interface/forge-lang/src/harness.rs::BUILTINS",
     "interface/forge-lang/src/drawing/doc.rs::FUNCTIONS",
+    "interface/forge-lang/src/space.rs::NAMES",
     "interface/forge-lang/src/syntax.rs::KEYWORDS",
     "interface/forge-lang/src/schematic/mod.rs::HEADERS",
     "interface/forge-bend-lang/src/lib.rs::NAMES",

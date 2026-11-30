@@ -167,5 +167,24 @@ theorem space_bound {α : Type} (B : List Name) (ρ : List (Name × α)) (v : α
     (hρ : ρ.lookup "space" = some v) : Builtins.resolve B ρ "space" = .bound v := by
   simp [Builtins.resolve, hρ]
 
+/-! ## `scale`: a built-in added to the `wired` family
+
+`scale(of:, by:, about:)` joins the part's namespace. `Builtins.extend_conservative` with the
+family `["scale"]`: the only documents it can change are those binding `scale` (now
+`ShadowsBuiltin`; lang_coverage::shadow_families_bound_nowhere finds none), and it lexes as an
+identifier. -/
+
+def scaleFamily : List Name := ["scale"]
+
+theorem scale_conservative {α : Type} (B : List Name) (binds : List Name) (ρ : List (Name × α))
+    (h : ∀ x ∈ binds, x ∉ scaleFamily) :
+    Builtins.shadows (B ++ scaleFamily) binds = Builtins.shadows B binds ∧
+      (∀ x v, ρ.lookup x = some v → Builtins.resolve (B ++ scaleFamily) ρ x = Builtins.resolve B ρ x) ∧
+      (∀ x, x ∉ scaleFamily → Builtins.resolve (B ++ scaleFamily) ρ x = Builtins.resolve B ρ x) :=
+  Builtins.extend_conservative B scaleFamily binds ρ h
+
+theorem scale_not_keyword : ∀ n ∈ scaleFamily, Builtins.codes n ∉ LL1.Impl.keywords := by
+  decide
+
 end Extension
 end ForgeLang

@@ -223,6 +223,8 @@ open ForgeLang ForgeLang.Counter
 #print axioms Extension.method_extend
 #print axioms Extension.space_unbound
 #print axioms Extension.space_bound
+#print axioms Extension.scale_conservative
+#print axioms Extension.scale_not_keyword
 #print axioms liftLiteral_at
 #print axioms Builtins.extend_unrefused
 #print axioms Builtins.unrefused_new

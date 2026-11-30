@@ -549,7 +549,14 @@ split(by: WORKPLANE | FACE | PLANE | LINE | ARC | CIRCLE, keep: "both"|"plus"|"m
 splitface(faces: FACES, by: ..)       faces split where the cutter crosses them
 copybody(of: BODY, moves: [MOTION..])    movebody(of: BODIES, moves: [MOTION..])
 MOTION: slide(along: DIR, by: d) | spin(about: AXIS, by: A) | place(on: PLANE)
+scale(of: BODIES, by: k | (kx, ky, kz), about: P)   about the origin unless P ((x, y, z) or a point)
 ```
+
+`scale` keeps every face its kind and its name, so later features find them. One factor scales
+everything. Factors along the part's x, y, z (a stretch) keep planes and lines, and a cylinder,
+cone or torus only about an axis it stretches along or scales evenly across. A stretch that would
+squash a round face is refused (`Build`, saying which), and every factor is more than 0
+(`BadValue`).
 
 `keep: true` leaves the tools. A split keeping both makes the cutter's normal side a new body; a
 sketch line, arc or circle cuts swept along its plane's normal. `intersect` with `tools:` joins
