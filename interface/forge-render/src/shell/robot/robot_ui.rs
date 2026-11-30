@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 /// What the panel asks of the host, in order.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RobotAct {
-    /// An edit of the robot document's text.
+    /// An edit of the URDF setup's text (the setup written first if it is not yet).
     Edit(Edit),
     /// A joint's argument written in the source assembly (`SetArg`), then the robot's override
     /// of it reset.
@@ -28,8 +28,16 @@ pub enum RobotAct {
     },
     /// The robot document's text as it was before the last edit.
     Undo,
-    /// The URDF written beside the robot document.
+    /// The URDF written beside the setup, as `forgecad export F urdf` writes it.
     Export,
+    /// The setup written as it stands (the first save of one never written; Ctrl+S).
+    Save,
+    /// A setup of the first convention (`arm_robot.fg`) renamed to the one now (`arm.urdf.fg`).
+    Rename,
+    /// Another of the assembly's setups, by its file.
+    Pick(String),
+    /// A new setup of the assembly: `arm.NAME.urdf.fg`, made on its first save.
+    NewSetup,
 }
 
 /// A change to the robot's tree, on the selected link or joint.
@@ -67,9 +75,9 @@ impl TreeOp {
     pub fn tip(self) -> &'static str {
         match self {
             TreeOp::MakeRoot => "the tree hung from this link",
-            TreeOp::Drop => "out of the robot: no visual, collision or mass",
+            TreeOp::Drop => "out of the URDF: no visual, collision or mass",
             TreeOp::Merge => "one link with its parent (across a fixed joint)",
-            TreeOp::Freeze => "a fixed joint in the robot, at its value now",
+            TreeOp::Freeze => "a fixed joint in the URDF, at its value now",
             TreeOp::Frame => "a tool or sensor frame on this link",
             TreeOp::Hull => "its collision the convex hull of its meshes",
         }
@@ -85,8 +93,16 @@ pub enum Sel {
 /// A robot document open in the workspace, and the panel's state.
 #[derive(Default)]
 pub struct RobotPanel {
-    /// The robot document and the source it shows.
+    /// The URDF setup and the source it shows.
     pub file: String,
+    /// A setup not yet written: its text, written on its first save (an edit, Ctrl+S, Export),
+    /// so a person never makes or names the file themselves.
+    pub pending: Option<String>,
+    /// The assembly's setups (the default first), for the picker: their files.
+    pub setups: Vec<String>,
+    /// Where the sheet's buttons were this frame, by name (`robot:limit:override`, ..): the
+    /// shell's places for the tests' clicks.
+    pub hits: Vec<(String, egui::Rect)>,
     pub source: Option<String>,
     pub name: String,
     pub view: Option<RobotView>,
@@ -246,7 +262,7 @@ impl RobotPanel {
 
     /// The edit a tree operation is on the selection, or why it can't be.
     pub fn tree_edit(&self, op: TreeOp) -> Result<Edit, String> {
-        let view = self.view.as_ref().ok_or("the robot is not built yet")?;
+        let view = self.view.as_ref().ok_or("the URDF is not built yet")?;
         if op == TreeOp::Freeze {
             let Some(Sel::Joint(n)) = &self.sel else {
                 return Err("select a joint".into());
@@ -368,14 +384,17 @@ fn badge(ui: &mut Ui, t: &Theme, b: &Prov) {
             ux::badge(
                 ui,
                 t,
-                &ux::Source::User(format!("The robot's override; the assembly has {}.", pretty(was))),
+                &ux::Source::User(format!(
+                    "The URDF setup's override; the assembly has {}.",
+                    pretty(was)
+                )),
             );
         }
         Prov::Yours(None) => {
             ux::badge(
                 ui,
                 t,
-                &ux::Source::User("The robot's own value: the assembly has none.".into()),
+                &ux::Source::User("The URDF setup's own value: the assembly has none.".into()),
             );
         }
         Prov::Unknown => {
@@ -550,12 +569,12 @@ impl Shell {
             child.painter(),
             pos2(head.left() + 10.0, head.top() + 6.0),
             16.0,
-            "jrevolute",
+            "urdf",
             1.5,
             t.ink,
         );
         let title = if p.name.is_empty() {
-            "Robot".to_string()
+            "URDF".to_string()
         } else {
             p.name.clone()
         };
@@ -674,11 +693,7 @@ impl Shell {
                 child.horizontal(|ui| {
                     ui.add_space(12.0);
                     ui.spinner();
-                    ui.label(
-                        RichText::new("Building the robot…")
-                            .font(sans(12.0))
-                            .color(t.ink2),
-                    );
+                    ui.label(RichText::new("Building the URDF…").font(sans(12.0)).color(t.ink2));
                 });
             }
         }
@@ -705,11 +720,12 @@ impl Shell {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 // the robot: its name, what it is linked to
                 let title = if p.name.is_empty() {
-                    "Robot".to_string()
+                    "URDF".to_string()
                 } else {
                     p.name.clone()
                 };
                 ui.label(RichText::new(title).font(medium(15.0)).color(t.ink));
+                Self::robot_setup_row(ui, &t, &mut p);
                 let doc = std::path::Path::new(&p.file)
                     .file_name()
                     .map_or_else(|| p.file.clone(), |n| n.to_string_lossy().into_owned());
@@ -731,11 +747,7 @@ impl Shell {
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.label(
-                                RichText::new("Building the robot…")
-                                    .font(sans(12.0))
-                                    .color(t.ink2),
-                            );
+                            ui.label(RichText::new("Building the URDF…").font(sans(12.0)).color(t.ink2));
                         });
                     }
                     Some(view) => {
@@ -754,13 +766,14 @@ impl Shell {
                 }
             });
         self.places.push(("robot:sheet".into(), r));
+        self.places.append(&mut p.hits);
         p.side_drawn = false;
         self.robot = Some(p);
     }
 
-    /// The Robot environment is up (the framework's active one): its tab, browser and sheet.
+    /// The URDF environment is up (the framework's active one): its tab, browser and sheet.
     pub fn robot_on(&self) -> bool {
-        self.env == Some(crate::shell::env::EnvId::Robot) && self.robot.as_ref().is_some_and(|p| p.open)
+        self.env == Some(crate::shell::env::EnvId::Urdf) && self.robot.as_ref().is_some_and(|p| p.open)
     }
 
     /// Its properties panel's width (the Environment trait's `properties_width`): docked right
@@ -773,7 +786,7 @@ impl Shell {
     pub fn robot_status(&self) -> Option<String> {
         let p = self.robot.as_ref().filter(|p| p.open)?;
         let name = if p.name.is_empty() {
-            "robot"
+            "urdf"
         } else {
             p.name.as_str()
         };
@@ -796,8 +809,13 @@ impl Shell {
             .source
             .as_ref()
             .map_or_else(|| " · unlinked".to_string(), |s| format!(" · linked to {s}"));
+        let unsaved = if p.pending.is_some() {
+            " · not saved yet"
+        } else {
+            ""
+        };
         Some(format!(
-            "Robot · {name} · {what}{src}{state} · Finish Robot returns to the assembly"
+            "URDF · {name} · {what}{src}{state}{unsaved} · Finish URDF returns to the assembly"
         ))
     }
 
@@ -822,6 +840,76 @@ impl Shell {
         false
     }
 
+    /// Which of the assembly's setups this is (a picker when it has more than one, the default
+    /// first), one not yet written said so, and one of the first convention's name offered the
+    /// name setups go by now.
+    fn robot_setup_row(ui: &mut Ui, t: &Theme, p: &mut RobotPanel) {
+        let base = |f: &str| {
+            std::path::Path::new(f)
+                .file_name()
+                .map_or_else(|| f.to_string(), |n| n.to_string_lossy().into_owned())
+        };
+        let cur = base(&p.file);
+        if p.setups.len() > 1 {
+            let default = p.source.as_deref().map(forge_lang::robot::default_setup);
+            let label = |f: &str| {
+                let n = base(f);
+                if default.as_deref() == Some(n.as_str()) {
+                    format!("{n} (default)")
+                } else {
+                    n
+                }
+            };
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Setup").font(sans(11.0)).color(t.ink2));
+                let r = egui::ComboBox::from_id_salt("urdf-setup")
+                    .selected_text(label(&p.file))
+                    .width(ui.available_width() - 8.0)
+                    .show_ui(ui, |ui| {
+                        for f in p.setups.clone() {
+                            if ui.selectable_label(f == p.file, label(&f)).clicked() && f != p.file {
+                                p.out.push(RobotAct::Pick(f.clone()));
+                            }
+                        }
+                    });
+                r.response
+                    .on_hover_text("this assembly's URDF setups: the default first");
+            });
+        }
+        if p.pending.is_some() {
+            ui.label(
+                RichText::new(format!("New setup: {cur} is written on the first change or Save"))
+                    .font(sans(11.0))
+                    .color(t.ink2),
+            );
+        }
+        if let Some(new) = forge_lang::robot::renamed(&cur) {
+            egui::Frame::new()
+                .fill(t.accent.gamma_multiply(0.10))
+                .corner_radius(4.0)
+                .inner_margin(8.0)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new(format!(
+                            "URDF setups are now named {new}. {cur} still opens and exports as it did."
+                        ))
+                        .font(sans(11.0))
+                        .color(t.ink),
+                    );
+                    if ui
+                        .button(format!("Rename to {new}"))
+                        .on_hover_text(
+                            "the file renamed beside its assembly; its URDF is named by the new name",
+                        )
+                        .clicked()
+                    {
+                        p.out.push(RobotAct::Rename);
+                    }
+                });
+        }
+    }
+
     /// The export's refusal, inline: conflicts as sentences each with its two answers, any other
     /// refusal in its words with its fixes.
     fn robot_problems(ui: &mut Ui, t: &Theme, p: &mut RobotPanel) {
@@ -834,7 +922,7 @@ impl Shell {
                     .split_once('(')
                     .map_or(c.what.as_str(), |(_, x)| x.trim_end_matches(')'));
                 let sentence = format!(
-                    "{} {} changed in {src} from {} to {}. The robot overrides it with {}.",
+                    "{} {} changed in {src} from {} to {}. The URDF setup overrides it with {}.",
                     cap(name),
                     c.field,
                     pretty(&c.was),
@@ -849,7 +937,7 @@ impl Shell {
                         ui.set_width(ui.available_width());
                         ui.label(RichText::new(sentence).font(sans(12.0)).color(t.ink))
                             .on_hover_text(format!(
-                                "line {} of the robot document: {} {}",
+                                "line {} of the URDF setup: {} {}",
                                 c.line, c.what, c.field
                             ));
                         ui.horizontal(|ui| {
@@ -1129,12 +1217,12 @@ impl Shell {
                     {
                         p.draft.insert(hi_key.clone(), hi);
                     }
-                    if ui
+                    let apply = ui
                         .add_enabled(lo <= hi, egui::Button::new("Apply"))
-                        .on_hover_text("the robot's own limits; the assembly keeps its")
-                        .on_disabled_hover_text("lower above upper")
-                        .clicked()
-                    {
+                        .on_hover_text("this setup's own limits; the assembly keeps its")
+                        .on_disabled_hover_text("lower above upper");
+                    p.hits.push(("robot:limit:apply".into(), apply.rect));
+                    if apply.clicked() {
                         let was = j.limit.map(|_| txt(lo0, hi0));
                         p.set_joint(j, "limit", txt(lo, hi), was);
                         p.draft.remove(&lo_key);
@@ -1145,11 +1233,13 @@ impl Shell {
                         p.draft.remove(&hi_key);
                     }
                 });
-            } else if ui
-                .button(if over.is_some() { "Edit…" } else { "Override…" })
-                .on_hover_text("the robot's own limits; the assembly keeps its")
-                .clicked()
-            {
+            } else if {
+                let b = ui
+                    .button(if over.is_some() { "Edit…" } else { "Override…" })
+                    .on_hover_text("this setup's own limits; the assembly keeps its");
+                p.hits.push(("robot:limit:override".into(), b.rect));
+                b.clicked()
+            } {
                 p.draft.insert(lo_key.clone(), lo0);
                 p.draft.insert(hi_key.clone(), hi0);
             }
@@ -1159,7 +1249,7 @@ impl Shell {
                 ui.horizontal(|ui| {
                     if ui
                         .button("Use source")
-                        .on_hover_text("drop the robot's limits")
+                        .on_hover_text("drop this setup's limits")
                         .clicked()
                     {
                         p.out.push(RobotAct::Edit(Edit::Reset {
@@ -1173,7 +1263,7 @@ impl Shell {
                         && ui
                             .button("Apply to assembly")
                             .on_hover_text(
-                                "write these limits in the source assembly, and drop the robot's override",
+                                "write these limits in the source assembly, and drop this setup's override",
                             )
                             .clicked()
                     {
@@ -1252,7 +1342,7 @@ impl Shell {
                             } else {
                                 if ui
                                     .small_button("Set…")
-                                    .on_hover_text("give the robot's own value")
+                                    .on_hover_text("give this setup's own value")
                                     .clicked()
                                 {
                                     p.draft.insert(dk.clone(), 0.0);
@@ -1266,7 +1356,7 @@ impl Shell {
                             if dirty {
                                 if ui
                                     .small_button("Set")
-                                    .on_hover_text("the robot's own value")
+                                    .on_hover_text("this setup's own value")
                                     .clicked()
                                 {
                                     p.set_joint(j, field, format!("{v}"), None);
@@ -1399,7 +1489,7 @@ impl Shell {
                 }
                 if ui
                     .button("Override")
-                    .on_hover_text("the robot's own mass; the assembly keeps its")
+                    .on_hover_text("this setup's own mass; the assembly keeps its")
                     .clicked()
                 {
                     p.out.push(RobotAct::Edit(Edit::Set {

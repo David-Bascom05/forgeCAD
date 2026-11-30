@@ -1,17 +1,17 @@
-//! The Robot environment's wrapper: when it may be entered, into and out of it, its tab. Its
+//! The URDF environment's wrapper: when it may be entered, into and out of it, its tab. Its
 //! content — ribbon, browser, sheet, what it draws over the view, commands — is `shell/robot/`
 //! (research/export/urdf-editor.md §6); this file only delegates.
 
 use super::super::ribbon::Group;
 use super::super::{Action, Shell, robot as content};
-use super::{Entered, EnvId, Environment, ROBOT_TAB};
+use super::{Entered, EnvId, Environment, URDF_TAB};
 use egui::{Rect, Ui};
 
 pub(super) struct Robot;
 
 impl Environment for Robot {
     fn id(&self) -> EnvId {
-        EnvId::Robot
+        EnvId::Urdf
     }
 
     fn available(&self, s: &Shell) -> Result<(), String> {
@@ -28,11 +28,11 @@ impl Environment for Robot {
     }
 
     fn tabs(&self) -> &'static [(usize, &'static str)] {
-        &[(ROBOT_TAB, "Robot")]
+        &[(URDF_TAB, "URDF")]
     }
 
     fn groups(&self, s: &Shell, _tab: usize) -> Vec<Group> {
-        content::groups(s, &|c| Action::Env(EnvId::Robot, c))
+        content::groups(s, &|c| Action::Env(EnvId::Urdf, c))
     }
 
     fn browser(&self, s: &mut Shell, ui: &mut Ui, r: Rect) -> bool {

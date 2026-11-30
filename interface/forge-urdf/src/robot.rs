@@ -1,9 +1,11 @@
-//! The `robot` document: a URDF robot linked to an assembly or part, with explicit, persistent
+//! The URDF setup: a URDF robot linked to an assembly or part, with explicit, persistent
 //! overrides on top (research/export/urdf-editor.md). Its first statement is the bare name
-//! `robot`; the rest are the language's own statements, read by the same parser:
+//! `urdf` (`robot`, its first spelling, is read the same); the rest are the language's own
+//! statements, read by the same parser. An assembly `arm.fg`'s default setup is `arm.urdf.fg`
+//! beside it (`forge_lang::robot::default_setup`):
 //!
 //! ```text
-//! robot
+//! urdf
 //! shared eff = 20
 //! src = source("arm2.fg")
 //! root(src.base)
@@ -523,7 +525,7 @@ pub fn read(src: &str, dir: Option<&Path>) -> Result<Robot, Vec<RobotError>> {
     if !is_robot(src) {
         return Err(vec![RobotError {
             line: 1,
-            message: "a robot document starts with the bare name `robot`".into(),
+            message: "a URDF setup starts with the bare name `urdf` (or `robot`, as first spelled)".into(),
         }]);
     }
     let rd = Reader { dir };

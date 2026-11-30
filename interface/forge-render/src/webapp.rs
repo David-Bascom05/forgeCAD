@@ -878,7 +878,8 @@ fn num(x: f64) -> Json {
 
 /// What the page (and the tests) read of the app: the open document, its last build's word,
 /// exact (the volume's bits too, to compare with a native build's).
-/// The Robot environment as the tests wait on it: up, built, the view fitted, what is selected.
+/// The URDF environment as the tests wait on it: up, built, the view fitted, what is selected,
+/// its setup's file and whether it is written yet.
 fn robot_json(g: &Gui) -> Json {
     let Some(p) = &g.shell.robot else {
         return Json::Null;
@@ -897,6 +898,9 @@ fn robot_json(g: &Gui) -> Json {
             p.error.as_ref().map_or(Json::Null, |e| e.1.clone().into()),
         ),
         ("sel", sel),
+        ("file", p.file.clone().into()),
+        ("pending", p.pending.is_some().into()),
+        ("said", p.said.clone().into()),
     ])
 }
 
@@ -1058,6 +1062,8 @@ fn state_json(g: &Gui, canvas: Json) -> String {
             }),
         ),
         ("cam", cam_json(g)),
+        ("urdf", robot_json(g)),
+        // its first name, kept for pages and scripts that read it
         ("robot", robot_json(g)),
         // a pick of the view in flight (the host draws on until it is answered)
         ("pick_busy", g.pick_busy().into()),
@@ -1096,6 +1102,8 @@ fn state_json(g: &Gui, canvas: Json) -> String {
                             || n.starts_with("tab:")
                             || n.starts_with("tool:")
                             || n.starts_with("robot:")
+                            || n.starts_with("asm:row:")
+                            || n.starts_with("asm:menu:")
                             || n.starts_with("electronics:")
                             || n.starts_with("measure:")
                             || n.starts_with("side:")

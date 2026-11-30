@@ -4,9 +4,32 @@ David: "urdf also needs a full editor so that you can mess w joint and everythin
 be linked to the assembly or part, but not to the point I can't change or simplify the URDF."
 Builds on the exporter (research/export/urdf.md, `forge_urdf`; the crate `interface/forge-urdf`, kept out of forge-lang so the language's code generation, which the speed gate counts, is untouched).
 
+## 0. Names (since the rename from "Robot")
+What was the Robot environment and the `robot` document is now the **URDF** environment and the
+**URDF setup**: a setup document of its assembly, as CAM's `_cam.fg` is its part's.
+- The setup's first statement is `urdf`; `robot`, its first spelling, is read the same forever
+  (`forge_lang::robot::is_robot`) and never written. Lang coverage, COVERAGE.md and the Lean model
+  (`Families.headers`, `LL1.Documents.urdf_doc_accepted`) carry both.
+- Its file is `<assembly>.urdf.fg` beside the assembly (`arm.fg` → `arm.urdf.fg`); more setups of
+  one assembly are `<assembly>.<name>.urdf.fg` (New URDF Setup names them `setupN`). An older
+  `<assembly>_robot.fg` is still the assembly's setup, listed last, opens and exports byte for byte
+  as before (its robot name stays `arm2_robot`); the environment offers to rename it.
+- The robot name and the folder written: `arm.urdf.fg` → `arm`, `arm_urdf/` (the same folder
+  `forgecad export arm.fg urdf` writes). `forge_urdf::setup` holds the naming and the one export
+  path the CLI (`export F urdf`, `build`) and the app (the view, Export URDF) share.
+- In the app: the setups are listed under their assembly in its browser (a URDF icon, "URDF ·
+  default" on the default), never as parts; **New URDF Setup** is on the assembly's top row's
+  context menu and in the environment's ribbon (Setup group), not in File › New; opening a setup
+  enters the URDF environment on its assembly; entering the environment on an assembly with no
+  setup makes one that is written on its first save (a change, Save or Ctrl+S, Export), so no one
+  makes or names the file by hand; with several, the sheet's Setup picker lists them, the default
+  first.
+- The environment's key is `urdf` (`?env=urdf`, `--env urdf`, the agent's `environment` tool);
+  `robot` still enters it, the reply noting that it is deprecated.
+
 ## 1. Principles
-- **Text is the source of truth.** A robot is a `.fg` document of its own (a `robot`
-  document, as CAM's is a `machining` document), read by the same parser. The editor only ever
+- **Text is the source of truth.** A robot is a `.fg` document of its own (a URDF setup, first
+  `urdf`, as CAM's is a `machining` document), read by the same parser. The editor only ever
   sends edit ops (`SetArg`, `AddFeature`, `DeleteFeature`, ...) to it, one undo step each; the
   agent tools and the CLI do the same. Nothing lives only in the UI.
 - **Linked, not locked.** The robot document names a source (an assembly or a part). Geometry,
@@ -94,8 +117,8 @@ The editor shows these in a banner and the validation panel; `build` returns the
 is applied or dropped until the user picks a fix.
 
 ## 6. The editor (forge-render, native and browser)
-A **Robot** workspace (beside Design/Assembly/Manufacture), opened on a robot document or made
-from an assembly ("New robot from this assembly" writes `robot` + `source(..)`).
+The **URDF** environment (first called Robot; §0), opened on a URDF setup or entered on an
+assembly (New URDF Setup makes one, written `urdf` + `source(..)` on its first save).
 - **Tree** (left): root first; links with their joints between, icons by type; drag a link onto
   another to merge, context menu: rename, make root, drop, add frame. Dummy links shown dimmed.
 - **Joint panel**: type, parent/child, origin frame (xyz, rpy), axis, limits lower/upper,

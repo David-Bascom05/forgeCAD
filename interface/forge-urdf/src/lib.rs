@@ -157,7 +157,7 @@ pub enum UrdfError {
     },
     Mass(String),
     Mesh(String),
-    /// A robot document's statement that cannot apply.
+    /// A URDF setup's statement that cannot apply (its kind stays `Robot`, as scripts read it).
     Robot(String),
     /// Overrides whose recorded source value (`*_was`) the source no longer has: each needs a
     /// choice (keep, reset), none is applied or dropped silently.
@@ -231,7 +231,7 @@ impl UrdfError {
                 .iter()
                 .map(|c| {
                     format!(
-                        "line {}: {}'s {} in the source went from {} to {}; the robot overrides it to {}",
+                        "line {}: {}'s {} in the source went from {} to {}; the URDF setup overrides it to {}",
                         c.line, c.what, c.field, c.was, c.now, c.set
                     )
                 })
@@ -3196,6 +3196,7 @@ fn view_of(links: &[Wl], joints: &[Wj], root: &str, o: &Options) -> RobotView {
 
 pub mod import;
 pub mod robot;
+pub mod setup;
 
 #[cfg(test)]
 mod tests {

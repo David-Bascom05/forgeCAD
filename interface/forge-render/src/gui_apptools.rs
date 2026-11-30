@@ -204,9 +204,20 @@ impl Gui {
                 if ask.is_empty() {
                     return Reply::ok(env_json(&self.shell).to_string());
                 }
+                // an old name still enters, the reply saying what it is called now
+                let note = crate::shell::env::EnvId::deprecated(&ask);
                 match self.env_named(&ask) {
-                    Ok(_) => Reply::ok(env_json(&self.shell).to_string()),
-                    Err(e) => Reply::err(e),
+                    Ok(_) => {
+                        let mut j = env_json(&self.shell);
+                        if let (Some(n), Json::Obj(fs)) = (note, &mut j) {
+                            fs.push(("note".into(), Json::Str(n.into())));
+                        }
+                        Reply::ok(j.to_string())
+                    }
+                    Err(e) => Reply::err(match note {
+                        Some(n) => format!("{e} (note: {n})"),
+                        None => e,
+                    }),
                 }
             }
             "tree" => self.app_tree(s(a, "filter"), b(a, "relationships").unwrap_or(false)),

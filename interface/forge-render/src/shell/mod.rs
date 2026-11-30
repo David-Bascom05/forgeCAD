@@ -203,6 +203,9 @@ pub enum Action {
     /// Into an environment (`env/`), from its tile, a deep link or the agent; out of the one in
     /// (its Finish); one of its own ribbon commands.
     EnterEnv(env::EnvId),
+    /// A new URDF setup of the open assembly (`arm.urdf.fg`, or `arm.NAME.urdf.fg` beside
+    /// another), the URDF environment entered on it; written on its first save.
+    NewUrdfSetup,
     ExitEnv,
     Env(env::EnvId, u16),
     /// Photo, Record and their settings (`capture.rs`), on every environment's ribbon.

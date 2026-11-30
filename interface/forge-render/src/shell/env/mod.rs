@@ -26,8 +26,8 @@ pub const BENDSIM_TAB: usize = 21;
 /// The Machine Builder's (Manufacture's is `CAM_TAB`, 11).
 pub const MACHINE_TAB: usize = 12;
 pub const RENDER_TAB: usize = 22;
-/// The Robot environment's (`robot.rs`), in the slot kept for it.
-pub const ROBOT_TAB: usize = 13;
+/// The URDF environment's (`robot.rs`), in the slot kept for it.
+pub const URDF_TAB: usize = 13;
 
 /// Every environment, known or still to land.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -37,7 +37,8 @@ pub enum EnvId {
     Thermoform,
     FlatPattern,
     BendSim,
-    Robot,
+    /// URDF: a URDF setup of an assembly (`robot.rs` here, content `shell/robot/`).
+    Urdf,
     RenderStudio,
     Drawing,
     Simulation,
@@ -51,7 +52,7 @@ impl EnvId {
         EnvId::Thermoform,
         EnvId::FlatPattern,
         EnvId::BendSim,
-        EnvId::Robot,
+        EnvId::Urdf,
         EnvId::RenderStudio,
         EnvId::Drawing,
         EnvId::Simulation,
@@ -65,7 +66,7 @@ impl EnvId {
             EnvId::Thermoform => "Thermoform",
             EnvId::FlatPattern => "Flat Pattern",
             EnvId::BendSim => "Bend Simulation",
-            EnvId::Robot => "Robot",
+            EnvId::Urdf => "URDF",
             EnvId::RenderStudio => "Render Studio",
             EnvId::Drawing => "Drawing",
             EnvId::Simulation => "Simulation",
@@ -80,7 +81,7 @@ impl EnvId {
             EnvId::Thermoform => "thermoform",
             EnvId::FlatPattern => "flat-pattern",
             EnvId::BendSim => "bendsim",
-            EnvId::Robot => "robot",
+            EnvId::Urdf => "urdf",
             EnvId::RenderStudio => "render",
             EnvId::Drawing => "drawing",
             EnvId::Simulation => "simulation",
@@ -98,7 +99,8 @@ impl EnvId {
         let want = norm(s);
         let alias = match want.as_str() {
             "cam" => Some(EnvId::Manufacture),
-            "urdf" => Some(EnvId::Robot),
+            // the URDF environment's first name (`deprecated`)
+            "robot" | "robotics" => Some(EnvId::Urdf),
             "thermoforming" => Some(EnvId::Thermoform),
             "flat" => Some(EnvId::FlatPattern),
             "bendsimulation" => Some(EnvId::BendSim),
@@ -112,6 +114,18 @@ impl EnvId {
         })
     }
 
+    /// A note when `s` names an environment by a name it no longer goes by: `robot` is now
+    /// `urdf` (scripts and links that say `robot` still enter it).
+    pub fn deprecated(s: &str) -> Option<&'static str> {
+        let w: String = s
+            .chars()
+            .filter(|c| !matches!(c, ' ' | '-' | '_'))
+            .flat_map(char::to_lowercase)
+            .collect();
+        matches!(w.as_str(), "robot" | "robotics")
+            .then_some("`robot` is now `urdf` (the URDF environment); `robot` still works but is deprecated")
+    }
+
     pub fn icon(self) -> &'static str {
         match self {
             EnvId::Manufacture => "hole",
@@ -119,7 +133,7 @@ impl EnvId {
             EnvId::Thermoform => "thicken",
             EnvId::FlatPattern => "flatpattern",
             EnvId::BendSim => "bendtable",
-            EnvId::Robot => "jrevolute",
+            EnvId::Urdf => "urdf",
             EnvId::RenderStudio => "sun",
             EnvId::Drawing => "file",
             EnvId::Simulation => "measure",
@@ -131,7 +145,7 @@ impl EnvId {
         match self {
             EnvId::Manufacture | EnvId::MachineBuilder => "Manufacture",
             EnvId::Thermoform | EnvId::FlatPattern | EnvId::BendSim => "Forming",
-            EnvId::Robot => "Robotics",
+            EnvId::Urdf => "URDF",
             EnvId::RenderStudio => "Visualize",
             EnvId::Drawing => "Document",
             EnvId::Simulation => "Analysis",
@@ -458,6 +472,11 @@ impl Shell {
         {
             return Some(w);
         }
+        if self.env == Some(EnvId::Urdf)
+            && let Some(w) = super::robot::why_off(self, name)
+        {
+            return Some(w);
+        }
         let id = EnvId::ALL.into_iter().find(|e| e.name() == name)?;
         id.imp().available(self).err()
     }
@@ -502,7 +521,7 @@ fn finish_word(id: EnvId) -> &'static str {
         EnvId::Thermoform => "Finish Thermoform",
         EnvId::FlatPattern => "Finish Flat Pattern",
         EnvId::BendSim => "Finish Bend Simulation",
-        EnvId::Robot => "Finish Robot",
+        EnvId::Urdf => "Finish URDF",
         EnvId::RenderStudio => "Finish Render Studio",
         EnvId::Drawing => "Finish Drawing",
         EnvId::Simulation => "Finish Simulation",
@@ -548,6 +567,13 @@ mod tests {
         assert_eq!(EnvId::parse("CAM"), Some(EnvId::Manufacture));
         assert_eq!(EnvId::parse("bend_sim"), Some(EnvId::BendSim));
         assert_eq!(EnvId::parse("nope"), None);
+        // the URDF environment by its first name too, said to be deprecated
+        assert_eq!(EnvId::parse("robot"), Some(EnvId::Urdf));
+        assert_eq!(EnvId::parse("Robotics"), Some(EnvId::Urdf));
+        assert_eq!(EnvId::Urdf.key(), "urdf");
+        assert_eq!(EnvId::Urdf.name(), "URDF");
+        assert!(EnvId::deprecated("robot").is_some());
+        assert!(EnvId::deprecated("urdf").is_none());
     }
 
     #[test]

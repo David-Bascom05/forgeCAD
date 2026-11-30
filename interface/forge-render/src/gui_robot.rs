@@ -1,47 +1,52 @@
-//! The host's side of the Robot workspace (shell/robot_ui.rs): a robot document opens its
-//! source assembly as the document (all of its views and tools as they are) with the robot's
-//! panel beside it; the robot's export runs on each solve of the source; and each frame the
-//! panel's joint values are put on the parts through the robot's own forward kinematics
-//! (`RobotView::place`), so what a robot document overrides (a freeze, a re-root, a joint's
-//! axis) shows, which the assembly's solver knows nothing of.
+//! The host's side of the URDF environment (shell/robot/): a URDF setup opens its source
+//! assembly as the document (all of its views and tools as they are) with the setup's panel
+//! beside it; the setup's export runs on each solve of the source; and each frame the panel's
+//! joint values are put on the parts through the URDF's own forward kinematics
+//! (`RobotView::place`), so what a setup overrides (a freeze, a re-root, a joint's axis) shows,
+//! which the assembly's solver knows nothing of. Its export is `forgecad export F urdf`'s own
+//! (`forge_urdf::setup::export`), so the two write the same files.
 
 use super::Gui;
 use crate::origin::WorldVert;
 use crate::shell::robot::{RobotAct, RobotPanel};
 use forge_urdf::{self as urdf, Exported, UrdfError};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-/// The robot document's export, as the panel shows it: the source built with its structure, the
-/// overrides on top, unknown effort and velocity left as placeholders (a view, not a file).
-pub fn robot_export(file: &str) -> Result<Result<Exported, UrdfError>, String> {
-    let text = forge_dirs::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
-    let dir = Path::new(file).parent().map(Path::to_path_buf);
-    let r = forge_urdf::robot::read(&text, dir.as_deref())
-        .map_err(|es| es.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))?;
-    let name = Path::new(file)
-        .file_stem()
-        .map_or_else(|| "robot".into(), |s| s.to_string_lossy().into_owned());
+/// The app's way of reading a file for the export: through its filesystem.
+fn read_file(p: &Path) -> Result<(PathBuf, String), String> {
+    forge_dirs::fs::read_to_string(p)
+        .map(|t| (p.to_path_buf(), t))
+        .map_err(|e| format!("{}: {e}", p.display()))
+}
+
+/// The setup's text: as it is on disk, or, not written yet, as it will be.
+fn setup_text(file: &str, pending: Option<&str>) -> Result<String, String> {
+    match pending {
+        Some(t) => Ok(t.to_string()),
+        None => forge_dirs::fs::read_to_string(file).map_err(|e| format!("{file}: {e}")),
+    }
+}
+
+/// A setup's URDF by `forgecad export F urdf`'s path: `placeholder` leaves unknown effort and
+/// velocity as placeholders (the panel's view), else refuses on them (a file to write).
+pub fn setup_export(
+    file: &str,
+    pending: Option<&str>,
+    placeholder: bool,
+) -> Result<Result<Exported, UrdfError>, String> {
+    let text = setup_text(file, pending)?;
+    let name = urdf::setup::name_of(file, &text);
     let o = urdf::Options {
-        placeholder: true,
+        placeholder,
         ..urdf::Options::default()
     };
-    let e = match &r.source_path {
-        None => urdf::export_unlinked(&name, &o, &r),
-        Some(sp) => {
-            let stext = forge_dirs::fs::read_to_string(sp).map_err(|e| format!("{}: {e}", sp.display()))?;
-            let sdir = sp.parent().map(Path::to_path_buf);
-            let opts = forge_lang::Options {
-                dir: sdir.clone(),
-                render: true,
-                kin: true,
-                overlap: false,
-                ..forge_lang::Options::default()
-            };
-            let run = forge_lang::run(&stext, opts, Default::default()).0;
-            urdf::export_robot(&run, &name, sdir.as_deref(), &o, Some(&r))
-        }
-    };
-    Ok(e)
+    urdf::setup::export(Path::new(file), &text, &name, &o, None, &mut read_file)
+}
+
+/// The setup's export, as the panel shows it: the source built with its structure, the
+/// overrides on top, unknown effort and velocity left as placeholders (a view, not a file).
+pub fn robot_export(file: &str) -> Result<Result<Exported, UrdfError>, String> {
+    setup_export(file, None, true)
 }
 
 fn f3(p: forge_math::Point3) -> [f32; 3] {
@@ -165,7 +170,7 @@ impl Gui {
         }
     }
 
-    /// Opens a robot document: its source as the document, its panel beside it.
+    /// Opens a URDF setup: its source as the document, its panel beside it, the environment on.
     pub(super) fn open_robot(&mut self, path: &str) -> bool {
         let text = match forge_dirs::fs::read_to_string(path) {
             Ok(t) => t,
@@ -184,26 +189,116 @@ impl Gui {
         };
         let mut panel = RobotPanel::new(path);
         panel.source = r.source.clone();
-        if let Some(sp) = &r.source_path
-            && !self.open_fg(&sp.to_string_lossy())
-        {
-            return false;
+        if let Some(sp) = &r.source_path {
+            if !self.open_fg(&sp.to_string_lossy()) {
+                return false;
+            }
+            panel.setups = crate::shell::robot::setups_of(&sp.to_string_lossy());
         }
         self.robot_reload(&mut panel);
         self.shell.robot = Some(panel);
         // into the environment: its tab, browser and sheet; the view framed once the parts are placed
-        let _ = self.shell.enter_env(crate::shell::env::EnvId::Robot);
+        let _ = self.shell.enter_env(crate::shell::env::EnvId::Urdf);
         true
     }
 
     fn robot_reload(&mut self, panel: &mut RobotPanel) {
         panel.stale = false;
         let t = crate::viewer::now_ms();
-        match robot_export(&panel.file) {
+        match setup_export(&panel.file, panel.pending.as_deref(), true) {
             Ok(r) => panel.load(r),
-            Err(why) => panel.error = Some(("Robot".into(), why, vec![])),
+            Err(why) => panel.error = Some(("URDF".into(), why, vec![])),
         }
-        eprintln!("forge-app: robot export in {:.0} ms", crate::viewer::now_ms() - t);
+        eprintln!("forge-app: URDF export in {:.0} ms", crate::viewer::now_ms() - t);
+    }
+
+    /// A setup not yet written, written (its first save): the file a person never made by hand.
+    fn setup_save(&mut self, p: &mut RobotPanel) -> Result<(), String> {
+        let Some(t) = p.pending.take() else {
+            return Ok(());
+        };
+        if let Err(e) = forge_dirs::fs::write(&p.file, &t) {
+            p.pending = Some(t);
+            return Err(format!("{}: {e}", p.file));
+        }
+        self.setups_changed(p);
+        Ok(())
+    }
+
+    /// The assembly's setups listed again: the panel's picker and the browser's rows.
+    fn setups_changed(&mut self, p: &mut RobotPanel) {
+        if let Some(f) = &mut self.shell.fg {
+            if let Some(a) = &mut f.asm {
+                a.urdf_for.clear();
+            }
+            if !f.path.is_empty() {
+                let mut list = crate::shell::robot::setups_of(&f.path);
+                if !list.contains(&p.file) {
+                    list.push(p.file.clone());
+                }
+                p.setups = list;
+            }
+        }
+    }
+
+    /// Another setup of the assembly in the environment: the panel swapped where it is linked to
+    /// the assembly open, else opened as any setup is.
+    fn setup_pick(&mut self, file: &str) {
+        let same = forge_dirs::fs::read_to_string(file).ok().and_then(|t| {
+            let dir = Path::new(file).parent().map(Path::to_path_buf);
+            forge_urdf::robot::read(&t, dir.as_deref()).ok()
+        });
+        let open = self.shell.fg.as_ref().map(|f| PathBuf::from(&f.path));
+        match same {
+            Some(r) if r.source_path.is_some() && r.source_path == open => {
+                let mut panel = RobotPanel::new(file);
+                panel.source = r.source.clone();
+                panel.setups = self
+                    .shell
+                    .robot
+                    .as_ref()
+                    .map(|p| p.setups.clone())
+                    .unwrap_or_default();
+                self.robot_reload(&mut panel);
+                self.shell.robot = Some(panel);
+                let _ = self.shell.enter_env(crate::shell::env::EnvId::Urdf);
+            }
+            _ => {
+                let _ = self.open_robot(file);
+            }
+        }
+    }
+
+    /// New URDF Setup (the assembly's browser, the environment's ribbon): one more setup of the
+    /// assembly open, the environment on it, written on its first save.
+    pub(super) fn urdf_new_setup(&mut self) {
+        let Some(path) = self
+            .shell
+            .fg
+            .as_ref()
+            .map(|f| f.path.clone())
+            .filter(|p| !p.is_empty())
+        else {
+            self.shell.status =
+                "New URDF Setup: save the assembly first: its setup is a file beside it".into();
+            return;
+        };
+        match crate::shell::robot::new_setup(&path) {
+            Ok(mut panel) => {
+                self.robot_reload(&mut panel);
+                panel.said = format!(
+                    "new setup {}: written on its first change or Save",
+                    base(&panel.file)
+                );
+                self.shell.robot = Some(panel);
+                if self.shell.env == Some(crate::shell::env::EnvId::Urdf) {
+                    let _ = self.shell.enter_env(crate::shell::env::EnvId::Urdf);
+                } else {
+                    self.env_enter(crate::shell::env::EnvId::Urdf);
+                }
+            }
+            Err(why) => self.shell.status = format!("New URDF Setup: {why}"),
+        }
     }
 
     /// The source solved again: the robot's export again (next frame), the parts placed again.
@@ -223,7 +318,33 @@ impl Gui {
         let acts = std::mem::take(&mut p.out);
         let mut reload = false;
         for a in acts {
+            // every act but a pick, a new setup and Undo saves: a setup not yet written is first
+            if !matches!(a, RobotAct::Pick(_) | RobotAct::NewSetup | RobotAct::Undo)
+                && let Err(why) = self.setup_save(&mut p)
+            {
+                p.said = why;
+                continue;
+            }
             match a {
+                RobotAct::Save => p.said = format!("saved {}", base(&p.file)),
+                RobotAct::Rename => match setup_rename(&mut p) {
+                    Ok(said) => {
+                        p.said = said;
+                        self.setups_changed(&mut p);
+                        reload = true;
+                    }
+                    Err(why) => p.said = why,
+                },
+                RobotAct::Pick(f) => {
+                    self.shell.robot = Some(p);
+                    self.setup_pick(&f);
+                    return;
+                }
+                RobotAct::NewSetup => {
+                    self.shell.robot = Some(p);
+                    self.urdf_new_setup();
+                    return;
+                }
                 RobotAct::Edit(e) => match robot_edit(&p.file, &e) {
                     Ok(before) => {
                         p.undo.push(before);
@@ -380,7 +501,7 @@ impl Gui {
     }
 }
 
-/// An edit of the robot document on disk: the text before it, for Undo.
+/// An edit of the URDF setup on disk: the text before it, for Undo.
 pub fn robot_edit(file: &str, e: &forge_urdf::robot::Edit) -> Result<String, String> {
     let before = forge_dirs::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
     let after = forge_urdf::robot::edit(&before, e)?;
@@ -388,48 +509,18 @@ pub fn robot_edit(file: &str, e: &forge_urdf::robot::Edit) -> Result<String, Str
     Ok(before)
 }
 
-/// The robot's URDF written beside its document, in NAME_urdf/ (the export's refusal said
-/// instead: unknown effort and velocity are not written as placeholders here).
+/// The setup's URDF written beside it, as `forgecad export F urdf` writes it: the same export
+/// (`setup_export`) into the same folder (`forge_urdf::setup::out_dir`), the same files byte for
+/// byte. Unknown effort and velocity refuse here as there (not written as placeholders).
 pub fn robot_write(file: &str) -> String {
-    let text = match forge_dirs::fs::read_to_string(file) {
-        Ok(t) => t,
-        Err(e) => return e.to_string(),
+    let e = match setup_export(file, None, false) {
+        Ok(Ok(e)) => e,
+        Ok(Err(e)) => return format!("not exported: {}: {}", e.kind(), e.text()),
+        Err(e) => return e,
     };
-    let dir = Path::new(file).parent().map(Path::to_path_buf);
-    let r = match forge_urdf::robot::read(&text, dir.as_deref()) {
-        Ok(r) => r,
-        Err(es) => return es.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "),
-    };
-    let name = Path::new(file)
-        .file_stem()
-        .map_or_else(|| "robot".into(), |s| s.to_string_lossy().into_owned());
-    let o = urdf::Options::default();
-    let e = match &r.source_path {
-        None => urdf::export_unlinked(&name, &o, &r),
-        Some(sp) => {
-            let Ok(stext) = forge_dirs::fs::read_to_string(sp) else {
-                return format!("{}: cannot read", sp.display());
-            };
-            let sdir = sp.parent().map(Path::to_path_buf);
-            let opts = forge_lang::Options {
-                dir: sdir.clone(),
-                render: true,
-                kin: true,
-                overlap: false,
-                ..forge_lang::Options::default()
-            };
-            let run = forge_lang::run(&stext, opts, Default::default()).0;
-            urdf::export_robot(&run, &name, sdir.as_deref(), &o, Some(&r))
-        }
-    };
-    let e = match e {
-        Ok(e) => e,
-        Err(e) => return format!("not exported: {}: {}", e.kind(), e.text()),
-    };
-    let out = dir.unwrap_or_default().join(format!("{name}_urdf"));
-    let mut files = vec![(out.join(format!("{}.urdf", e.name)), e.urdf.into_bytes())];
-    files.extend(e.meshes.into_iter().map(|(n, b)| (out.join(n), b)));
-    for (p, b) in files {
+    let out = PathBuf::from(urdf::setup::out_dir(file));
+    for (n, b) in e.files() {
+        let p = out.join(n);
         if let Some(d) = p.parent()
             && let Err(e) = forge_dirs::fs::create_dir_all(d)
         {
@@ -440,6 +531,28 @@ pub fn robot_write(file: &str) -> String {
         }
     }
     format!("wrote {}", out.display())
+}
+
+fn base(file: &str) -> String {
+    Path::new(file)
+        .file_name()
+        .map_or_else(|| file.to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+/// A setup of the first convention's name renamed to the name now (`arm2_robot.fg` →
+/// `arm2.urdf.fg`), beside it; refused where that name is taken.
+fn setup_rename(p: &mut RobotPanel) -> Result<String, String> {
+    let from = Path::new(&p.file);
+    let new = forge_lang::robot::renamed(&base(&p.file)).ok_or("already named as setups are")?;
+    let to = from.with_file_name(&new);
+    if forge_dirs::fs::exists(&to) {
+        return Err(format!("{new} is there already: not renamed"));
+    }
+    forge_dirs::fs::rename(from, &to).map_err(|e| format!("{}: {e}", from.display()))?;
+    let old = base(&p.file);
+    p.file = to.to_string_lossy().into_owned();
+    p.undo.clear();
+    Ok(format!("renamed {old} to {new}"))
 }
 
 /// An axis arrow from `at` along unit `d`, `len` long: its tip, and its head's two barbs.

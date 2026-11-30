@@ -24,7 +24,7 @@ axioms: `lake build`, `lake env lean CheckAxioms.lean` (standard axioms only, no
   family here, is `lang_coverage::shadow_families_bound_nowhere` (every `.fg` that is not a
   machining document or drawing; files already refused with `ShadowsBuiltin` for that name are
   counted, not failed: `research/kernel-audit/audit2/ell.fg` binds `cut`).
-* **Closed** (`machining` documents: forge-cam-lang, forge-turn-lang; `bending` documents: forge-bend-lang; `robot` documents,
+* **Closed** (`machining` documents: forge-cam-lang, forge-turn-lang; `bending` documents: forge-bend-lang; URDF setups (`urdf`, or `robot` as first spelled),
   forge-urdf `robot.rs`, the words forge-lang `robot.rs`'s, which add bare statement calls from a table of their own): a call's head is looked up
   among the built-ins only, a read among the bindings only; no refusal for binding a built-in's
   name (`drill = drill(..)` is fine). `Families.run_ext_accepted`: adding match arms changes no
@@ -80,7 +80,8 @@ documents in `examples/machined/` included. Headers that are names add no syntax
 | header | `drawing` | | forge-lang `drawing::doc::declared` (and the `drawing` keyword's statement) | `LL1.Unified.accept_drawing_header`, `LL1.Unified.accept_drawing_empty` (on the unified prototype grammar; on `Impl` by `LL1.Impl.grammar_ll1` and parse_diff); semantics `Families.drawing_conservative` |
 | header | `assembly` | | forge-render `is_assembly` (optional first line; an assembly is a file with components or joints) | `LL1.Documents.assembly_header_accepted`, `Families.families_not_keywords`. Semantics: GAP (assembly namespace, see `assembly`) |
 | header | `bending` | | forge-bend-lang `is_bending` (first statement the bare name) | `LL1.Documents.bending_doc_accepted`, `Families.families_not_keywords`; semantics `Families.bending_conservative` |
-| header | `robot` | | forge-lang `robot::is_robot` (first statement the bare name) | `LL1.Documents.robot_doc_accepted` (its own example lexes and parses), `Families.families_not_keywords`; semantics `Families.robot_conservative`; the grammar is the one parse_diff checks on every file |
+| header | `urdf` | | forge-lang `robot::is_robot` (first statement the bare name; the URDF setup's canonical header, written by the app and the CLI) | `LL1.Documents.urdf_doc_accepted` (its own example lexes and parses), `Families.families_not_keywords`; semantics `Families.robot_conservative` (one reader for both headers); the grammar is the one parse_diff checks on every file |
+| header | `robot` | | forge-lang `robot::is_robot` (first statement the bare name; `urdf`'s first spelling, read the same and never written) | `LL1.Documents.robot_doc_accepted` (its own example lexes and parses), `Families.families_not_keywords`; semantics `Families.robot_conservative`; the grammar is the one parse_diff checks on every file |
 | keywords | `syntax::KEYWORDS` | `shared`, `param`, `fn`, `for`, `in`, `if`, `else`, `return`, `expect`, `and`, `or`, `not`, `true`, `false`, `sketch`, `path`, `at`, `component`, `drawing`, `harness` | `interface/forge-lang/src/syntax.rs` (`RESERVED`: `at`, a keyword that texts used as a name) | `LL1.Impl.grammar_ll1`, `LL1.Impl.impl_unambiguous`, `LL1.Impl.source_to_tree`, `LL1.Impl.impl_roundtrip`, `LL1.Driver.rd_eq_run`, `LL1.Lex.word_maximal`, `LL1.Lex.lex_lossless`, `LL1.LexUnits.in_keyword_after_number` |
 
 ## Arguments

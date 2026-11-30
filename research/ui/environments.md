@@ -83,7 +83,7 @@ with its reason, as the ribbon does — no buttons that pretend):
 | **Flat Pattern** | part's sheet | on main: migrate (today's flat_env) |
 | **Bend Simulation** (press brake) | part's sheet, `query bendsim` | on main: migrate (window → env, sim drawn in the view) |
 | **Machine Builder** (+ the shared tool / workholding library builder) | machine definition files | MACHINE-BUILDER branch; adapter spec §5 |
-| **Robot (URDF)** | `robot` document | URDF worker, planned; adapter spec §5 |
+| **URDF** (first called Robot; key `urdf`, `robot` still enters it) | its assembly's URDF setup (`arm.urdf.fg`; `urdf` first, `robot` read too) | on main (research/export/urdf-editor.md §0, §6) |
 | **Render Studio** | the document's look (+ a scene file later) | new: shell slot + the existing look/ground/shadow switches and Capture; content by another worker |
 | **Drawing** | `.fgdwg` document | stays a document kind (own tab in the strip, own File > New Drawing); its tile = New Drawing from this part |
 | **Simulation** (FEA / motion) | — | drawn off: "not yet: no structural or motion solver in the kernel" |

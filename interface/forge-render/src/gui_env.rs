@@ -107,8 +107,13 @@ impl Gui {
             return;
         }
         self.env_asked = None;
-        if let Err(why) = self.env_named(&name) {
-            self.shell.status = format!("--env {name}: {why}");
+        match self.env_named(&name) {
+            Err(why) => self.shell.status = format!("--env {name}: {why}"),
+            Ok(_) => {
+                if let Some(n) = EnvId::deprecated(&name) {
+                    self.shell.status = format!("--env {name}: {n}");
+                }
+            }
         }
     }
 }

@@ -1,5 +1,10 @@
 # Robot workspace: screenshots
 
+> Since renamed: the **URDF** environment, its document a URDF setup (`arm.urdf.fg`,
+> research/export/urdf-editor.md §0). The pictures below are kept as they were taken; the
+> environment's current set (the same test, its shots named `0N-urdf-*`) and its before/after
+> are in research/ui-audit/urdf/.
+
 From `interface/forge-render/tests/robot_ui.rs`, headless (1600×1000 at 1×, dark theme, Mesa
 lavapipe in the cloud VM):
 

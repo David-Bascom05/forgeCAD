@@ -1,5 +1,5 @@
-//! The Robot workspace (research/export/urdf-editor.md §6) in the app, headless: a robot document
-//! opens its source assembly with the Robot panel; driving joints moves the parts as the robot's
+//! The URDF environment (research/export/urdf-editor.md §6) in the app, headless: a URDF setup
+//! opens its source assembly in the URDF environment; driving joints moves the parts as the robot's
 //! own forward kinematics says (the panel's values held within limits, a frozen joint not
 //! driven); selecting a joint shows its values. `FORGE_UI_SHOTS=DIR` writes the pictures
 //! (research/export/urdf-ui/); without an adapter the test says so and stops.
@@ -92,15 +92,15 @@ fn a_robot_opens_with_its_panel_and_its_joints_move_the_parts() {
     let view = p.view.as_ref().expect("the view");
     assert_eq!(view.root, "base");
     // the environment entered: its tab, and the view fitted to the robot
-    assert_eq!(h.gui.shell.env, Some(forge_render::shell::env::EnvId::Robot));
-    assert_eq!(h.gui.shell.tab, forge_render::shell::env::ROBOT_TAB);
+    assert_eq!(h.gui.shell.env, Some(forge_render::shell::env::EnvId::Urdf));
+    assert_eq!(h.gui.shell.tab, forge_render::shell::env::URDF_TAB);
     assert!(p.framed, "the view is fitted to the robot on entering");
     assert!(
         p.q.is_empty(),
         "nothing moved the joints: the sliders only show them"
     );
     assert!(view.joints.iter().any(|j| j.name == "elbow"));
-    shot(&mut h, "01-robot-open");
+    shot(&mut h, "01-urdf-open");
 
     let before = rows(&h, "fore");
     let p = h.gui.shell.robot.as_mut().expect("panel");
@@ -126,11 +126,11 @@ fn a_robot_opens_with_its_panel_and_its_joints_move_the_parts() {
             assert!((after[i][j] - want[i][j]).abs() < 1e-3, "rows {i}{j}");
         }
     }
-    shot(&mut h, "02-robot-driven-joint");
+    shot(&mut h, "02-urdf-driven-joint");
 
     let p = h.gui.shell.robot.as_mut().expect("panel");
     p.sel = Some(Sel::Link("forearm".into()));
-    shot(&mut h, "03-robot-link");
+    shot(&mut h, "03-urdf-link");
     let p = h.gui.shell.robot.as_mut().expect("panel");
     p.home();
     for _ in 0..4 {
@@ -198,7 +198,7 @@ fn the_panel_edits_the_robot_document_and_the_source() {
         .find(|j| j.name == "shoulder")
         .unwrap();
     assert!((sh.limit.unwrap().1 - 45f64.to_radians()).abs() < 1e-12);
-    shot(&mut h, "04-robot-override-limits");
+    shot(&mut h, "04-urdf-override-limits");
 
     // undo: the document as it was
     h.gui
@@ -225,7 +225,7 @@ fn the_panel_edits_the_robot_document_and_the_source() {
     assert_eq!(p.conflicts.len(), 1, "{:?}", p.error);
     assert_eq!(p.conflicts[0].now, "(-135deg, 120deg)");
     let c = p.conflicts[0].clone();
-    shot(&mut h, "05-robot-conflict");
+    shot(&mut h, "05-urdf-conflict");
     h.gui
         .shell
         .robot
@@ -394,5 +394,246 @@ fn the_tree_is_edited_from_the_panel() {
         }
     }
     h.gui.shell.robot.as_mut().unwrap().sel = Some(Sel::Link("upper".into()));
-    shot(&mut h, "06-robot-tree-edited");
+    shot(&mut h, "06-urdf-tree-edited");
+}
+
+/// Every file under `dir`, by its path there, with its bytes.
+fn tree(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    fn walk(root: &Path, d: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+        for e in std::fs::read_dir(d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(root, &p, out);
+            } else {
+                let rel = p.strip_prefix(root).unwrap().to_string_lossy().into_owned();
+                out.push((rel, std::fs::read(&p).unwrap()));
+            }
+        }
+    }
+    let mut out = vec![];
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+/// What `forgecad export F urdf` writes for `file`: its export (`forge_urdf::setup::export`, the
+/// CLI's own call, with its defaults) as the files its folder gets.
+fn cli_files(file: &Path) -> Vec<(String, Vec<u8>)> {
+    let text = std::fs::read_to_string(file).unwrap();
+    let name = forge_urdf::setup::name_of(&file.to_string_lossy(), &text);
+    let mut read = |p: &Path| {
+        std::fs::read_to_string(p)
+            .map(|t| (p.to_path_buf(), t))
+            .map_err(|e| e.to_string())
+    };
+    let e = forge_urdf::setup::export(
+        file,
+        &text,
+        &name,
+        &forge_urdf::Options::default(),
+        None,
+        &mut read,
+    )
+    .expect("read")
+    .expect("exported");
+    let mut out: Vec<(String, Vec<u8>)> = e.files().into_iter().map(|(n, b)| (n, b.to_vec())).collect();
+    out.sort();
+    out
+}
+
+fn app_settle(h: &mut Headless) {
+    let t = std::time::Instant::now();
+    while t.elapsed().as_secs_f64() < 60.0 {
+        if h.until(|g| g.view.is_some() && g.fg.as_ref().is_some_and(|s| s.done == s.seq)) {
+            break;
+        }
+    }
+    for _ in 0..6 {
+        h.step();
+    }
+}
+
+#[test]
+fn a_new_urdf_setup_from_the_assembly_saves_reopens_and_exports_as_the_cli() {
+    use forge_render::shell::Action;
+    use forge_render::shell::env::{EnvId, URDF_TAB};
+    use forge_render::shell::robot::RobotAct;
+    let Ok(mut h) = Headless::new((1600.0, 1000.0), 1.0) else {
+        eprintln!("skipped: no adapter");
+        return;
+    };
+    h.step();
+    let dir = copy("new").parent().unwrap().to_path_buf();
+    // the example's old robot document aside: this assembly has no setup of its own yet
+    std::fs::remove_file(dir.join("arm2_robot.fg")).unwrap();
+    let asm = dir.join("arm2.fg");
+    h.gui.open(asm.to_str().unwrap());
+    app_settle(&mut h);
+    shot(&mut h, "07-assembly-browser");
+    h.gui.shell.tab = forge_render::shell::env::ENV_TAB;
+    shot(&mut h, "08-environments-tab");
+    h.gui.shell.tab = forge_render::shell::ASM_TAB;
+
+    // New URDF Setup, from the assembly's context menu: in the environment, nothing written yet
+    h.gui.shell.out.push(Action::NewUrdfSetup);
+    settle(&mut h);
+    let setup = dir.join("arm2.urdf.fg");
+    assert_eq!(h.gui.shell.env, Some(EnvId::Urdf));
+    assert_eq!(h.gui.shell.tab, URDF_TAB);
+    let p = h.gui.shell.robot.as_ref().expect("the setup's panel");
+    assert_eq!(Path::new(&p.file), setup);
+    assert!(
+        p.pending.is_some() && !setup.exists(),
+        "written on its first save only"
+    );
+    assert!(p.error.is_none(), "{:?}", p.error);
+    assert!(
+        h.gui
+            .shell
+            .robot_status()
+            .is_some_and(|l| l.starts_with("URDF · "))
+    );
+    shot(&mut h, "09-urdf-new-setup");
+
+    // a joint limit set: the first save writes the setup, `urdf` first
+    let p = h.gui.shell.robot.as_mut().unwrap();
+    let shoulder = p
+        .view
+        .as_ref()
+        .unwrap()
+        .joints
+        .iter()
+        .find(|j| j.name == "shoulder")
+        .unwrap()
+        .clone();
+    p.set_joint(
+        &shoulder,
+        "limit",
+        "(-45deg, 45deg)".into(),
+        Some("(-170deg, 170deg)".into()),
+    );
+    settle_panel(&mut h);
+    let text = robot_text(&setup);
+    assert!(
+        forge_lang::robot::is_robot(&text) && text.contains("\nurdf\n"),
+        "{text}"
+    );
+    assert!(text.contains("src = source(\"arm2.fg\")"), "{text}");
+    assert!(
+        text.contains("joint(src.shoulder, limit: (-45deg, 45deg)"),
+        "{text}"
+    );
+    assert!(h.gui.shell.robot.as_ref().unwrap().pending.is_none());
+    // efforts and velocities, so the URDF can be written whole
+    h.gui
+        .shell
+        .robot
+        .as_mut()
+        .unwrap()
+        .out
+        .push(RobotAct::Edit(forge_urdf::robot::Edit::Add {
+            text: "actuation(effort: 5, velocity: 1)".into(),
+        }));
+    settle_panel(&mut h);
+    // Save, then out and back in by opening the file: the same setup, the limit kept
+    h.gui.shell.out.push(Action::Fg(forge_render::shell::FgCmd::Save));
+    settle_panel(&mut h);
+    h.gui.shell.out.push(Action::ExitEnv);
+    settle_panel(&mut h);
+    assert_eq!(h.gui.shell.env, None);
+    // the browser lists the setup under the assembly
+    let rows = &h.gui.shell.fg.as_ref().unwrap().asm.as_ref().unwrap().tree.nodes;
+    assert!(
+        rows.iter()
+            .any(|n| n.kind == forge_render::shell::fgasm::NodeKind::UrdfSetup && n.label == "arm2.urdf.fg"),
+        "the setup nested under its assembly"
+    );
+    shot(&mut h, "10-assembly-browser-with-setup");
+    h.gui.open(setup.to_str().unwrap());
+    settle(&mut h);
+    assert_eq!(
+        h.gui.shell.env,
+        Some(EnvId::Urdf),
+        "opening a setup enters the URDF environment"
+    );
+    let p = h.gui.shell.robot.as_ref().expect("panel");
+    assert!(p.error.is_none(), "{:?}", p.error);
+    let sh = p
+        .view
+        .as_ref()
+        .unwrap()
+        .joints
+        .iter()
+        .find(|j| j.name == "shoulder")
+        .unwrap();
+    assert!((sh.limit.unwrap().1 - 45f64.to_radians()).abs() < 1e-12);
+    assert_eq!(p.name, "arm2", "named by its assembly");
+
+    // Export URDF: the CLI's folder, the CLI's files
+    h.gui.shell.robot.as_mut().unwrap().out.push(RobotAct::Export);
+    settle_panel(&mut h);
+    let said = h.gui.shell.robot.as_ref().unwrap().said.clone();
+    let out = dir.join("arm2_urdf");
+    assert!(out.is_dir(), "{said}");
+    assert_eq!(
+        tree(&out),
+        cli_files(&setup),
+        "the environment's export is the CLI's"
+    );
+
+    // a second setup, picked between
+    h.gui.shell.robot.as_mut().unwrap().out.push(RobotAct::NewSetup);
+    settle(&mut h);
+    let p = h.gui.shell.robot.as_ref().unwrap();
+    assert!(p.file.ends_with("arm2.setup2.urdf.fg"), "{}", p.file);
+    assert_eq!(
+        p.setups.first().map(Path::new),
+        Some(setup.as_path()),
+        "the default first"
+    );
+    let first = p.setups[0].clone();
+    h.gui
+        .shell
+        .robot
+        .as_mut()
+        .unwrap()
+        .out
+        .push(RobotAct::Pick(first));
+    settle(&mut h);
+    assert_eq!(Path::new(&h.gui.shell.robot.as_ref().unwrap().file), setup);
+    assert!(
+        !dir.join("arm2.setup2.urdf.fg").exists(),
+        "never saved: never written"
+    );
+}
+
+#[test]
+fn an_old_robot_document_still_opens_and_exports_as_it_did() {
+    use forge_render::shell::robot::RobotAct;
+    let Ok(mut h) = Headless::new((1600.0, 1000.0), 1.0) else {
+        eprintln!("skipped: no adapter");
+        return;
+    };
+    h.step();
+    let file = copy("old");
+    let before = robot_text(&file);
+    h.gui.open(file.to_str().unwrap());
+    settle(&mut h);
+    assert_eq!(h.gui.shell.env, Some(forge_render::shell::env::EnvId::Urdf));
+    let p = h.gui.shell.robot.as_ref().expect("panel");
+    assert!(p.error.is_none(), "{:?}", p.error);
+    assert_eq!(p.name, "arm2_robot", "named as it always was");
+    shot(&mut h, "11-urdf-old-document");
+    h.gui.shell.robot.as_mut().unwrap().out.push(RobotAct::Export);
+    settle_panel(&mut h);
+    let out = file.parent().unwrap().join("arm2_robot_urdf");
+    assert_eq!(tree(&out), cli_files(&file), "the same files as the CLI's");
+    assert_eq!(robot_text(&file), before, "opening and exporting changes nothing");
+    // renamed when asked: the name setups go by now
+    h.gui.shell.robot.as_mut().unwrap().out.push(RobotAct::Rename);
+    settle_panel(&mut h);
+    let new = file.with_file_name("arm2.urdf.fg");
+    assert!(new.exists() && !file.exists());
+    assert_eq!(robot_text(&new), before);
+    assert_eq!(h.gui.shell.robot.as_ref().unwrap().name, "arm2");
 }

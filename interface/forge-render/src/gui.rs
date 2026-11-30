@@ -535,7 +535,7 @@ impl Gui {
             }
             return true;
         }
-        // a robot document: its source with the Robot panel
+        // a URDF setup: its source in the URDF environment
         if path.ends_with(".fg")
             && forge_dirs::fs::read_to_string(path).is_ok_and(|s| forge_lang::robot::is_robot(&s))
         {
@@ -1053,6 +1053,15 @@ impl Gui {
         self.versions_frame();
         let mut host = Vec::new();
         for a in std::mem::take(&mut self.shell.out) {
+            // Save (Ctrl+S) in the URDF environment writes a setup not yet written too, then the
+            // document as ever
+            if a == Action::Fg(crate::shell::FgCmd::Save)
+                && self.shell.robot_on()
+                && let Some(p) = &mut self.shell.robot
+                && p.pending.is_some()
+            {
+                p.out.push(crate::shell::robot::RobotAct::Save);
+            }
             let a = match a {
                 Action::Key(k) => match self.key_command(k) {
                     Some(a) => a,
@@ -1069,6 +1078,10 @@ impl Gui {
                 }
                 Action::EnterEnv(id) => {
                     self.env_enter(id);
+                    continue;
+                }
+                Action::NewUrdfSetup => {
+                    self.urdf_new_setup();
                     continue;
                 }
                 Action::ExitEnv => {

@@ -463,7 +463,7 @@ built-in nests in an expression: `eval` has no call, so its table is empty). -/
 def bendStmt : List Name :=
   ["part", "press", "tooling", "station", "bend", "setup_sheet", "program"]
 
-/-- forge-lang's robot document (`robot.rs`): `x = f(..)`'s arms (`source`, `link`, `joint`,
+/-- forge-lang's URDF setup document (`robot.rs`; header `urdf`, or `robot` as first spelled): `x = f(..)`'s arms (`source`, `link`, `joint`,
 `frame`), falling through to the value built-ins. -/
 def robotAssign : List Name := ["source", "link", "joint", "frame"]
 
@@ -482,7 +482,7 @@ def schematicFns : List Name :=
    "note", "flow", "diff_pair", "bus", "fulfill", "waiver", "erc_rule", "variant", "function", "strap_table", "attribute_type", "annotation"]
 
 /-- The document headers that are names, not keywords (`drawing` and `harness` are keywords). -/
-def headers : List Name := ["machining", "assembly", "robot", "bending", "schematic", "symbol_library"]
+def headers : List Name := ["machining", "assembly", "urdf", "robot", "bending", "schematic", "symbol_library"]
 
 /-- A table of a family: each of its names with what it does. -/
 def tab {β : Type} (names : List Name) (impl : Name → β) : List (Name × β) :=

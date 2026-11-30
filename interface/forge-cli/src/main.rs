@@ -1,8 +1,8 @@
 mod agent_bridge;
 mod fg;
 mod model;
-mod simplify;
 mod serve;
+mod simplify;
 mod web;
 
 use fg::{Args, COMMANDS};
@@ -846,7 +846,7 @@ fn command(cmd: &str, argv: &[String]) -> ExitCode {
             && a.words.first().is_some_and(|w| w == "urdf")
             && !out.as_deref().is_some_and(|o| o.ends_with(".zip"))
         {
-            let dir = out.unwrap_or_else(|| format!("{stem}_urdf"));
+            let dir = out.unwrap_or_else(|| forge_urdf::setup::out_dir(&a.file));
             if let Err(e) = unpack(png, Path::new(&dir)) {
                 eprintln!("writing {dir}: {e}");
                 return ExitCode::FAILURE;
@@ -886,7 +886,7 @@ fn command(cmd: &str, argv: &[String]) -> ExitCode {
     }
 }
 
-/// `import ROBOT.urdf [-o DIR]`: the URDF as an unlinked robot document, DIR/ROBOT_robot.fg, its
+/// `import ROBOT.urdf [-o DIR]`: the URDF as an unlinked URDF setup, DIR/ROBOT_robot.fg, its
 /// meshes referenced where they are.
 fn import_urdf(path: &Path, dir: &Path, json: bool) -> ExitCode {
     let stem = path

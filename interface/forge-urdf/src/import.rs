@@ -1,4 +1,4 @@
-//! A URDF file as an unlinked robot document (`forgecad import ROBOT.urdf`), for editing robots
+//! A URDF file as an unlinked URDF setup (`forgecad import ROBOT.urdf`), for editing robots
 //! made elsewhere. Every link, inertial, visual and collision (mesh, box, cylinder, sphere),
 //! joint (type, origin, axis, limits, effort, velocity, dynamics, mimic) and simple transmission
 //! is written as the document's own statements, in the URDF's order; meshes are referenced where
@@ -342,11 +342,11 @@ pub fn import(xml: &str, urdf_dir: &Path, doc_dir: &Path) -> Result<Imported, St
     let mut s = String::new();
     let _ = writeln!(
         s,
-        "# Imported from URDF robot {} by forgecad import: an unlinked robot (research/export/urdf-editor.md).",
+        "# Imported from URDF robot {} by forgecad import: an unlinked URDF setup (research/export/urdf-editor.md).",
         robot.attr("name").unwrap_or("?")
     );
     let _ = writeln!(s, "# Units: mm, kg, kg mm², radians.");
-    let _ = writeln!(s, "robot\n\nsrc = source(none)\ncollisions(\"mesh\")\n");
+    let _ = writeln!(s, "urdf\n\nsrc = source(none)\ncollisions(\"mesh\")\n");
     // named materials at the top
     let mut colours: BTreeMap<String, [f64; 3]> = BTreeMap::new();
     for m in robot.all("material") {
