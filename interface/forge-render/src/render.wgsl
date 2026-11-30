@@ -61,6 +61,11 @@ struct Globals {
     image: vec4f,
     // the sun's view of the scene, for objects' shadows
     light_vp: mat4x4f,
+    // an analysis shown on the faces: x 0 none, 1 zebra, 2 draft, 3 curvature; y draft's angle
+    // (radians); z curvature's scale (1 / the radius shown at full colour); w zebra's stripes
+    analysis: vec4f,
+    // draft's pull direction (unit, world)
+    pull: vec4f,
 }
 struct Placement {
     r0: vec4f,
@@ -127,9 +132,61 @@ fn look_of(w: f32) -> Look {
     return Look(f32(k & 1u), f32(k >> 2u) / 1000.0, f32((k >> 1u) & 1u));
 }
 
+// zebra: black and white bands of a striped sky in the reflection, so a kink in them is a kink in
+// the surface's tangent and a bend one in its curvature
+fn zebra(n: vec3f, v: vec3f) -> vec4f {
+    let r = reflect(-v, n);
+    let a = asin(clamp(r.z, -1.0, 1.0));
+    let s = fract(a / 3.14159265 * g.analysis.w);
+    let band = smoothstep(0.46, 0.5, s) - smoothstep(0.96, 1.0, s);
+    let lit = 0.75 + 0.25 * max(dot(n, v), 0.0);
+    return vec4f(vec3f(mix(0.08, 0.95, band) * lit), 1.0);
+}
+
+// draft: a face leaning to the pull by at least the angle green, from it red, between (too little
+// draft either way) yellow
+fn draft_colour(n: vec3f, v: vec3f) -> vec4f {
+    let s = dot(n, normalize(g.pull.xyz));
+    let lim = sin(g.analysis.y);
+    var c = vec3f(0.93, 0.78, 0.20);
+    if s >= lim {
+        c = vec3f(0.30, 0.72, 0.38);
+    } else if s <= -lim {
+        c = vec3f(0.85, 0.32, 0.30);
+    }
+    let lit = 0.55 + 0.45 * max(dot(n, v), 0.0);
+    return vec4f(c * lit, 1.0);
+}
+
+// curvature: how fast the normal turns across the pixel, along the surface (the mesh's normals,
+// so a chord's error shows): convex red, concave blue, flat grey; full colour at a radius of
+// 1 / scale or less
+fn curvature(in: Shaded) -> vec4f {
+    let n = normalize(in.n);
+    let v = normalize(g.eye.xyz - in.p);
+    let px = dpdx(in.p);
+    let py = dpdy(in.p);
+    let nx = dpdx(n);
+    let ny = dpdy(n);
+    let kx = dot(nx, px) / max(dot(px, px), 1e-12);
+    let ky = dot(ny, py) / max(dot(py, py), 1e-12);
+    let t = clamp(0.5 * (kx + ky) / max(g.analysis.z, 1e-9), -1.0, 1.0);
+    let grey = vec3f(0.62);
+    var c = mix(grey, vec3f(0.86, 0.22, 0.18), max(t, 0.0));
+    c = mix(c, vec3f(0.20, 0.40, 0.90), max(-t, 0.0));
+    let lit = 0.6 + 0.4 * max(dot(n, v), 0.0);
+    return vec4f(c * lit, 1.0);
+}
+
 fn shade(in: Shaded) -> vec4f {
     let n = normalize(in.n);
     let v = normalize(g.eye.xyz - in.p);
+    if g.analysis.x > 0.5 && g.analysis.x < 1.5 {
+        return zebra(n, v);
+    }
+    if g.analysis.x > 1.5 && g.analysis.x < 2.5 {
+        return draft_colour(n, v);
+    }
     let nv = max(dot(n, v), 0.0);
     var base = in.tint.rgb;
     let look = look_of(in.tint.a);
@@ -286,6 +343,11 @@ fn illustrate(n: vec3f, v: vec3f, base: vec3f) -> vec4f {
 
 @fragment
 fn surface_fs(in: Shaded) -> @location(0) vec4f {
+    // derivatives here, where every fragment of a face runs them alike
+    let k = curvature(in);
+    if g.analysis.x > 2.5 {
+        return k;
+    }
     return shade(in);
 }
 

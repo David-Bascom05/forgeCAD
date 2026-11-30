@@ -36,8 +36,6 @@ pub mod gui_docs;
 mod gui_env;
 #[path = "gui_explode.rs"]
 mod gui_explode;
-#[path = "gui_record.rs"]
-pub mod gui_record;
 #[path = "gui_fgmarks.rs"]
 mod gui_fgmarks;
 #[path = "gui_inspect.rs"]
@@ -48,6 +46,8 @@ pub mod gui_machine;
 pub mod gui_markup;
 #[path = "gui_overlay.rs"]
 mod gui_overlay;
+#[path = "gui_record.rs"]
+pub mod gui_record;
 #[path = "gui_robot.rs"]
 pub mod gui_robot;
 #[path = "gui_sheet.rs"]
@@ -673,6 +673,11 @@ impl Gui {
         let light = 0.2126 * x + 0.7152 * y + 0.0722 * z > 0.25;
         r.cube_palette = if light { viewcube::LIGHT } else { viewcube::DARK };
         r.style = self.shell.view.style;
+        r.analysis = self
+            .shell
+            .inspect
+            .analysis
+            .map_or(crate::render::Analysis::None, |a| a.render());
     }
 
     /// The viewport's size in device pixels, at least one.
@@ -1099,7 +1104,11 @@ impl Gui {
                     // Turn on history (a Create there failed with its words never shown)
                     let kept = self.vers_kept();
                     if !kept && matches!(c, VersionsCmd::Create | VersionsCmd::Release) {
-                        let what = if matches!(c, VersionsCmd::Create) { "Create Version" } else { "Release" };
+                        let what = if matches!(c, VersionsCmd::Create) {
+                            "Create Version"
+                        } else {
+                            "Release"
+                        };
                         self.shell.status =
                             format!("{what}: this folder keeps no history. Turn it on in Versions first");
                     }
@@ -1111,7 +1120,9 @@ impl Gui {
                     match c {
                         VersionsCmd::Show => {}
                         VersionsCmd::Create if kept => v.dialog = Some((String::new(), String::new())),
-                        VersionsCmd::Release if kept => v.release = Some((String::new(), String::new(), false)),
+                        VersionsCmd::Release if kept => {
+                            v.release = Some((String::new(), String::new(), false))
+                        }
                         VersionsCmd::Create | VersionsCmd::Release => {}
                         VersionsCmd::UpdateAll => v.out.push(VersionsAct::Update(None)),
                         // the newest version against the working copy
@@ -1269,16 +1280,16 @@ impl Gui {
                             match d.text() {
                                 Some(text) => {
                                     if let Some(p) = self.shell.fg.as_mut() {
-                                        p.out.push(crate::shell::fg::FgAct::Apply(forge_lang::error::Op::AddFeature {
-                                            before: None,
-                                            text,
-                                        }));
+                                        p.out.push(crate::shell::fg::FgAct::Apply(
+                                            forge_lang::error::Op::AddFeature { before: None, text },
+                                        ));
                                     }
                                     self.shell.status = format!("3D sketch {} written", d.id);
                                     self.apply_fg();
                                 }
                                 None => {
-                                    self.shell.status = "A 3D sketch needs a line: place two points at least".into();
+                                    self.shell.status =
+                                        "A 3D sketch needs a line: place two points at least".into();
                                     self.shell.space_draw = Some(d);
                                 }
                             }
@@ -1644,9 +1655,18 @@ impl Gui {
             v.nav.scale = self.pixels_per_point;
         }
         if let Some(mut v) = self.view.take() {
-            let was = (v.renderer.back_colour, v.renderer.look.clone());
+            let was = (
+                v.renderer.back_colour,
+                v.renderer.look.clone(),
+                v.renderer.analysis,
+            );
             self.theme_view(&mut v.renderer);
-            v.dirty |= was != (v.renderer.back_colour, v.renderer.look.clone());
+            v.dirty |= was
+                != (
+                    v.renderer.back_colour,
+                    v.renderer.look.clone(),
+                    v.renderer.analysis,
+                );
             // the background's picture, read when its file changes
             let s = &self.shell.settings;
             let want =
@@ -3452,8 +3472,9 @@ impl Gui {
             return;
         }
         if kind == "sketch3d" {
-            self.shell.status =
-                format!("{id} is a 3D sketch: its rows are changed in the part's .fg text (or by the agent); 3D Sketch draws a new one");
+            self.shell.status = format!(
+                "{id} is a 3D sketch: its rows are changed in the part's .fg text (or by the agent); 3D Sketch draws a new one"
+            );
             return;
         }
         if crate::shell::sheet::is_sheet_kind(&kind) {
@@ -3817,9 +3838,7 @@ impl Gui {
             self.shell.status = format!("{} is read-only here: {why}", o.id);
             return;
         }
-        let got = o
-            .write_back(&m.rows, m.kept())
-            .map_err(|e| e.text());
+        let got = o.write_back(&m.rows, m.kept()).map_err(|e| e.text());
         let got = got.and_then(|ops| {
             if ops.is_empty() {
                 return Ok(());
