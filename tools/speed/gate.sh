@@ -360,12 +360,18 @@ status=0
 strict=0
 if [ "$counter" = callgrind ] && [ "$exact" = 1 ]; then strict=1; fi
 synthetic=" torture plate shaft housing coplanar patterns mixed hole-grid tour upto upto-flat "
+# A line the baseline lacks is a new benchmark: shown as NEW, not judged (it fails only if it could
+# not be counted). A baseline line missing now fails: a benchmark cannot be dropped quietly.
 awk -v strict="$strict" -v syn="$synthetic" 'NR==FNR{b[$1" "$2]=$3;next}
-  {k=$1" "$2; o=b[k]; d=(o>0&&$3!="FAIL")?($3-o)*100/o:0
+  {k=$1" "$2; seen[k]=1
+   if(!(k in b)){f=($3=="FAIL")?"  FAIL":""; if($3=="FAIL")bad=1
+     printf "%-9s %-6s %14s  NEW (candidate, not judged)%s\n",$1,$2,$3,f; next}
+   o=b[k]; d=(o>0&&$3!="FAIL")?($3-o)*100/o:0
    diag=(index(syn, " "$1" ")==0 && ($2=="seq"||$2=="nary1"))
    over=diag ? d>0.5 : (strict ? (o>0&&$3!="FAIL"&&$3>o) : d>0.5)
    f=($3=="FAIL"||over)?"  REGRESSED":(diag?"  (diagnostic)":""); if($3=="FAIL"||over)bad=1
-   printf "%-9s %-6s %14s  base %14s  %+6.2f%%%s\n",$1,$2,$3,o,d,f}END{exit bad}' "${1:-$baseline}" "$now" || status=1
+   printf "%-9s %-6s %14s  base %14s  %+6.2f%%%s\n",$1,$2,$3,o,d,f}
+  END{for(k in b)if(!(k in seen)){printf "%s MISSING  base %s  REMOVED\n",k,b[k]; bad=1}; exit bad}' "${1:-$baseline}" "$now" || status=1
 rm -f "$now"
 if diff "$dir/bits.txt" "$bitsnow" > /dev/null; then echo "bits: identical"; else
   echo "bits: CHANGED"; diff "$dir/bits.txt" "$bitsnow" | grep '^[<>]' || true; status=$((status | 2)); fi
