@@ -72,3 +72,26 @@ fn an_index_point_whose_links_cross_the_part_is_refused() {
     assert_eq!(cam.certification(), "refused");
     assert!(cam.program_text().is_none());
 }
+
+#[test]
+fn the_first_tool_comes_to_the_index_point_and_the_region_beyond_it_is_clear() {
+    let d = dir();
+    let src = std::fs::read_to_string(d.join("hub_turn.fg")).unwrap();
+    let cam = forge_turn_lang::run(&src, &d);
+    let t = cam.program_text().unwrap();
+    // from the home: to the index point first, then across and in
+    let first = t.lines().find(|l| l.contains("G00")).unwrap();
+    assert!(first.ends_with("G00 X70. Z3."), "{t}");
+    // an index point inside the bar's radius and behind its front: the tools between it and the
+    // home would sweep the bar's front corner; refused before anything is posted
+    let bad = src.replace("index: (70, 3)", "index: (40, 0.5)");
+    let cam = forge_turn_lang::run(&bad, &d);
+    assert!(!cam.ok && cam.program_text().is_none());
+    assert!(
+        cam.errors
+            .iter()
+            .any(|e| e.contains("IndexNotClear") && e.contains("SetArg index")),
+        "{:?}",
+        cam.errors
+    );
+}

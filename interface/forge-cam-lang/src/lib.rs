@@ -2553,6 +2553,47 @@ fn surf3d(kind: &str) -> bool {
     )
 }
 
+/// An op's numbers, before any is used: none may be infinite or NaN (a NaN passes every
+/// comparison it meets), and the steps, feeds and speeds are more than 0 (a step of 0 once
+/// asked for an endless list of passes and aborted the run; a feed or speed of 0 or less is no
+/// cut a control makes). Refused, typed (`BadValue`), with the fix.
+fn check_op_numbers(a: &BTreeMap<String, V>) -> Result<(), String> {
+    const POSITIVE: [&str; 18] = [
+        "step",
+        "down",
+        "stepover",
+        "finish_step",
+        "step_length",
+        "f",
+        "feed",
+        "fz",
+        "chip",
+        "rpm",
+        "vc",
+        "link_feed",
+        "plunge_feed",
+        "ramp_feed",
+        "lead_in_feed",
+        "min_feed",
+        "max_feed",
+        "pitch",
+    ];
+    for (k, v) in a {
+        let V::Num(x) = v else { continue };
+        if !x.is_finite() {
+            return Err(format!(
+                "BadValue: `{k}: {x}` is not a finite number. SetArg {k}: a number"
+            ));
+        }
+        if POSITIVE.contains(&k.as_str()) && *x <= 0.0 {
+            return Err(format!(
+                "BadValue: `{k}: {x}` must be more than 0. SetArg {k}: a value over 0, or leave it out for the default"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// A 3-axis op's step-down: `step:`, or its old name `down:` (both given is refused by op()).
 fn step_down(a: &BTreeMap<String, V>, default: f64) -> Result<f64, String> {
     if a.contains_key("step") {
@@ -3385,6 +3426,29 @@ fn setup_records(
         at = b;
     }
     Ok(())
+}
+
+/// A rapid from `from` to `to` as the posted legs (each a Rec::Rapid's end, the last `to`). Wholly
+/// at or above `zs` (`Cam::safe_z`) it is one move: clear in any axis order. Below it, one axis at
+/// a time, so a control's dog-leg G00 (each axis at its own rate) moves along the same lines that
+/// are certified: up first, then X, then Y; or X, then Y, then down.
+pub fn rapid_legs(from: [f64; 3], to: [f64; 3], zs: f64) -> Vec<[f64; 3]> {
+    if from[2] >= zs && to[2] >= zs {
+        return vec![to];
+    }
+    let z = from[2].max(to[2]);
+    let mut out: Vec<[f64; 3]> = vec![];
+    let mut at = from;
+    for p in [[from[0], from[1], z], [to[0], from[1], z], [to[0], to[1], z], to] {
+        if p != at {
+            out.push(p);
+            at = p;
+        }
+    }
+    if out.is_empty() {
+        out.push(to);
+    }
+    out
 }
 
 /// z-level's default floor over a bare support: one posting step above it (0.0001 in, the
@@ -6768,6 +6832,7 @@ impl Cam {
         } else {
             a
         };
+        check_op_numbers(a)?;
         // G8's vise record, read (and cached) before the setup is borrowed
         let vise = match self.setups[su].vise.clone() {
             Some(n) => {
@@ -11531,6 +11596,56 @@ impl Cam {
         sum
     }
 
+    /// The height above which a tool tip (every tool body's lowest point) keeps the setup's
+    /// clearance from everything a move is checked against: the part, the stock and the fixture
+    /// (or the support), each face with its μ, plus room. A rapid wholly at or above it is clear
+    /// in any axis order (Heights.lean `apart_of_heights`), so a control's dog-leg G00 there is
+    /// safe; below it a rapid is posted one axis at a time.
+    fn safe_z(&self, su: usize) -> f64 {
+        use forge_cam_geom::ival::Ival;
+        let s = &self.setups[su];
+        let ffaces = s.ffaces.get_or_init(|| match &s.fixture {
+            Some(f) => f.faces(),
+            None => vec![support_face(&s.stock)],
+        });
+        let mut top = s.stock.max[2];
+        for f in self.parts[s.part].faces.iter().chain(ffaces.iter()) {
+            top = top.max(Ival::pt(f.bbox[2].hi).add(Ival::pt(f.mu)).hi);
+        }
+        Ival::pt(top).add(Ival::pt(s.clearance)).add(Ival::pt(1e-3)).hi
+    }
+
+    /// The clear height of each setup the ops run in is above everything a tool must miss
+    /// (`safe_z`): every path is entered from above at it, from a tool change's Z home or the last
+    /// path's end at or above it, in whatever order the control moves the axes (the hypothesis of
+    /// apart_of_heights). Refused, typed (`LowClear`) with the fix, after the ops' own checks.
+    fn clear_heights(&self, op_ids: &[usize]) -> Result<(), (&'static str, String)> {
+        let mut order: Vec<usize> = vec![];
+        for &oi in op_ids {
+            let su = self.ops[oi].setup;
+            if !order.contains(&su) {
+                order.push(su);
+            }
+        }
+        for &su in &order {
+            let (c, zs) = (self.setups[su].heights.clear, self.safe_z(su));
+            if c.partial_cmp(&zs).is_none_or(|o| o.is_lt()) {
+                let top = self.setups[su].stock.max[2];
+                return Err((
+                    "LowClear",
+                    format!(
+                        "Setup `{}`'s clear height (z = {}) is not above everything a tool must miss (the part, the stock and the workholding reach z = {}, with the clearance): a tool coming down from a tool change, or between paths, could meet them. SetArg clear: {} (mm above the stock's top)",
+                        self.setups[su].name,
+                        mm(c),
+                        mm(zs - self.setups[su].clearance),
+                        mm((zs - top).ceil().max(1.0))
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// A program of several setups (its ops' setups, in the order they run) runs each in its
     /// own work offset with a program stop before each but the first: refused, typed with the
     /// fix, where the setups share an offset or the dialect has no offsets or no stop.
@@ -11704,6 +11819,8 @@ impl Cam {
         let macros = d.template("probe_move").is_empty() && !d.template("probe_surface").is_empty();
         // posting errors found while writing the records (a probe move the macros cannot say)
         let mut refused: Option<String> = None;
+        // a canned cycle traversing between holes under `safe_z` (refused after the checks)
+        let mut low_cycle: Option<String> = None;
         let mut current_tool: Option<u32> = None;
         // where the last path left the tool, in the part's frame
         let mut last: Option<(usize, [f64; 3])> = None;
@@ -11821,6 +11938,14 @@ impl Cam {
                     // the op's own, else the program's, else the path's
                     recs.push(Rec::Coolant(op.coolant.or(opts.coolant).unwrap_or(p.coolant)));
                 }
+                // in from above: to the clear height over the start (the move from the tool change
+                // or the last path, at or above it, is clear by heights), then down to the start,
+                // a move of this path, checked
+                let clear = s.heights.clear;
+                let zs = self.safe_z(op.setup);
+                if p.start[2] < clear {
+                    recs.push(Rec::Rapid(w([p.start[0], p.start[1], clear])));
+                }
                 recs.push(Rec::Rapid(w(p.start)));
                 let mut cur = p.start;
                 if t.probe && macros {
@@ -11837,7 +11962,9 @@ impl Cam {
                         let from = cur;
                         match *m {
                             PMove::Rapid { to } => {
-                                recs.push(Rec::Rapid(w(to)));
+                                for l in rapid_legs(cur, to, zs) {
+                                    recs.push(Rec::Rapid(w(l)));
+                                }
                                 cur = to;
                             }
                             PMove::Line { to, f, .. } => {
@@ -11874,6 +12001,11 @@ impl Cam {
                                 ));
                             }
                         }
+                    }
+                    // out to the clear height, a move of this path (checked), before Z home
+                    if cur[2] < clear {
+                        cur = [cur[0], cur[1], clear];
+                        recs.push(Rec::Rapid(w(cur)));
                     }
                     recs.push(Rec::ProbeOn(false));
                     recs.push(Rec::Home);
@@ -11965,13 +12097,20 @@ impl Cam {
                         cur = from;
                         continue;
                     }
-                    recs.push(match *m {
+                    let rec = match *m {
                         // the control searches as far as the overtravel past the contact
                         PMove::Probe { to, f, over, .. } => Rec::Probe {
                             to: w(probe_end(from, to, over)),
                             f,
                         },
-                        PMove::Rapid { to } => Rec::Rapid(w(to)),
+                        PMove::Rapid { to } => {
+                            let legs = rapid_legs(from, to, zs);
+                            let (last, before) = legs.split_last().expect("a rapid has an end");
+                            for l in before {
+                                recs.push(Rec::Rapid(w(*l)));
+                            }
+                            Rec::Rapid(w(*last))
+                        }
                         PMove::Line { to, f, .. } => Rec::Line(w(to), f),
                         PMove::Arc { to, c, cw, f } => Rec::Arc {
                             to: w(to),
@@ -11988,17 +12127,30 @@ impl Cam {
                             q,
                             dwell,
                             f,
-                        } => Rec::Cycle {
-                            kind,
-                            holes: vec![[holes[0] - o[0], holes[1] - o[1]]],
-                            z: z - o[2],
-                            r: r - o[2],
-                            clear: clear - o[2],
-                            q,
-                            dwell,
-                            f,
-                        },
-                    });
+                        } => {
+                            // the control traverses between holes at the cycle's clear height
+                            // in its own axis order: above everything, or not posted
+                            if clear.partial_cmp(&zs).is_none_or(|o| o.is_lt()) {
+                                low_cycle.get_or_insert(format!(
+                                    "op `{}`: its cycle traverses between holes at z = {}, below what a tool must miss (z = {}): SetArg retract: higher (a dog-leg traverse there is not checked)",
+                                    op.name,
+                                    mm(clear),
+                                    mm(zs)
+                                ));
+                            }
+                            Rec::Cycle {
+                                kind,
+                                holes: vec![[holes[0] - o[0], holes[1] - o[1]]],
+                                z: z - o[2],
+                                r: r - o[2],
+                                clear: clear - o[2],
+                                q,
+                                dwell,
+                                f,
+                            }
+                        }
+                    };
+                    recs.push(rec);
                 }
                 // where this path leaves the tool (the part's frame)
                 let mut at = p.start;
@@ -12012,6 +12164,12 @@ impl Cam {
                         }
                         PMove::Cycle { holes, clear, .. } => at = [holes[0], holes[1], clear],
                     }
+                }
+                // every path ends at or above the clear height, the way up a move of this path
+                // (checked): the next path, or a tool change's Z home, starts from above
+                if at[2] < clear {
+                    at = [at[0], at[1], clear];
+                    recs.push(Rec::Rapid(w(at)));
                 }
                 last = Some((op.setup, at));
                 spans.push((oi, pi, start, recs.len()));
@@ -12538,6 +12696,18 @@ impl Cam {
             .filter(|o| setups.contains(&o.setup) && o.status != "built")
             .map(|o| o.name.as_str())
             .collect();
+        if refused.is_empty() {
+            // the moves between paths (and a cycle's between holes) are clear in any axis
+            // order only above everything: refused, with the fix, where they are not
+            let low = self
+                .clear_heights(&po.ops)
+                .and_then(|()| low_cycle.map_or(Ok(()), |e| Err(("LowClear", e))));
+            if let Err((c, e)) = low {
+                po.code = Some(c.into());
+                po.error = Some(e);
+                po.text = None;
+            }
+        }
         if !refused.is_empty() {
             po.code = Some("NotReleased".into());
             po.error = Some(format!(

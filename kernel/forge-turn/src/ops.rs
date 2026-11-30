@@ -128,6 +128,13 @@ impl Setup {
                 )));
             }
         }
+        // the bar (a NaN radius passes the comparisons below)
+        if !(self.bar_r.is_finite() && self.bar_r > 0.0 && self.bar_front.is_finite()) {
+            return Err(SetupError::Bad(format!(
+                "the bar (radius {}, front {}): a finite radius over 0 and a finite front",
+                self.bar_r, self.bar_front
+            )));
+        }
         let hb = self.part.bbox;
         if hb[2] > self.bar_r {
             return Err(SetupError::Bad(format!(

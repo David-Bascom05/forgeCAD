@@ -32,6 +32,23 @@ struct Params {
 @group(0) @binding(5) var<storage, read> env: array<f32>;
 @group(0) @binding(6) var<storage, read_write> accum: array<vec4f>;
 @group(0) @binding(7) var<storage, read_write> aov: array<vec4f>;
+// the decals (decal.rs): each triangle's bits (`MASK_W` a row), the records as render.wgsl has
+// them (in the part's own frame), the images
+struct Decal {
+    o: vec4f,
+    x: vec4f,
+    y: vec4f,
+    z: vec4f,
+    size: vec4f,
+    look: vec4f,
+}
+struct Decals {
+    d: array<Decal, 16>,
+}
+@group(1) @binding(0) var decal_mask: texture_2d<u32>;
+@group(1) @binding(1) var<uniform> decals: Decals;
+@group(1) @binding(2) var decal_image: texture_2d_array<f32>;
+@group(1) @binding(3) var decal_smooth: sampler;
 
 const PI: f32 = 3.14159265358979;
 const ALPHA_MIN: f32 = 1.0e-3;
@@ -339,6 +356,48 @@ fn material(k: u32) -> Mat {
     let b = materials[k * 4u + 1u];
     let c = materials[k * 4u + 2u];
     return Mat(a.xyz, a.w, b.xyz, b.w, c.x, c.y, c.z, c.w);
+}
+
+// as render.wgsl's decal_uv
+fn decal_uv(d: Decal, p: vec3f) -> vec2f {
+    let q = p - d.o.xyz;
+    var s = dot(q, d.x.xyz);
+    var t = dot(q, d.y.xyz);
+    if d.o.w > 0.5 {
+        var a = atan2(t, s) - d.y.w;
+        a = a - 6.2831853 * round(a / 6.2831853);
+        s = a * d.x.w;
+        t = dot(q, d.z.xyz) - d.z.w;
+    }
+    let rs = d.size.z * s + d.size.w * t;
+    let rt = -d.size.w * s + d.size.z * t;
+    var u = rs / d.size.x + 0.5;
+    let v = 0.5 - rt / d.size.y;
+    if d.look.y > 0.5 {
+        u = 1.0 - u;
+    }
+    return vec2f(u, v);
+}
+
+// the decals on a hit, in order, laid into its base colour: ink is a dielectric, opaque
+fn with_decals(m: Mat, bits: u32, p: vec3f, n: vec3f) -> Mat {
+    var out = m;
+    for (var k = 0u; k < 16u; k += 1u) {
+        if (bits & (1u << k)) == 0u {
+            continue;
+        }
+        let d = decals.d[k];
+        let uv = decal_uv(d, p);
+        if uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || (d.o.w < 0.5 && dot(n, d.z.xyz) <= 0.0) {
+            continue;
+        }
+        let c = textureSampleLevel(decal_image, decal_smooth, uv, i32(d.look.z), 0.0);
+        let a = c.a * d.look.x;
+        out.base = mix(out.base, c.rgb, a);
+        out.metal = out.metal * (1.0 - a);
+        out.transmission = out.transmission * (1.0 - a);
+    }
+    return out;
 }
 
 fn alpha_of(rough: f32) -> f32 {
@@ -764,6 +823,12 @@ fn trace_main(@builtin(global_invocation_id) id: vec3u) {
             n = to_world_normal(i, nl);
             ng = to_world_normal(i, cross(t1.xyz, t2.xyz));
             mat = material(bitcast<u32>(row3(i, 3u).y));
+            let bits = textureLoad(decal_mask, vec2u(k % 4096u, k / 4096u), 0).x;
+            if bits != 0u {
+                let ph = vec4f(p, 1.0);
+                let lp = vec3f(dot(row3(i, 0u), ph), dot(row3(i, 1u), ph), dot(row3(i, 2u), ph));
+                mat = with_decals(mat, bits, lp, nl);
+            }
         }
         if bounce > 0u {
             mat.rough = max(mat.rough, blur);

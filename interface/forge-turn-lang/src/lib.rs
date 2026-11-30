@@ -234,13 +234,31 @@ impl TurnCam {
                 };
                 let a = self.named_args(args, env)?;
                 match fname.as_str() {
-                    "chuck" => V::Chuck(Chuck {
-                        z_face: num(&a, "face", None)?,
-                        grip: num(&a, "grip", None)?,
-                        jaw_height: num(&a, "jaw", None)?,
-                        body_r: num(&a, "body_r", Some(80.0))?,
-                        body_len: num(&a, "body_len", Some(60.0))?,
-                    }),
+                    "chuck" => {
+                        // the chuck is an obstacle the checks keep clear of: its sizes are over 0
+                        // (a negative jaw made a chuck smaller than the jaws), its face finite
+                        let pos = |k: &str, d: Option<f64>| -> Result<f64, String> {
+                            let v = num(&a, k, d)?;
+                            if v.is_finite() && v > 0.0 {
+                                Ok(v)
+                            } else {
+                                Err(format!(
+                                    "BadValue: chuck(.., {k}: {v}) must be a length over 0 mm. SetArg {k}: the chuck's own"
+                                ))
+                            }
+                        };
+                        let face = num(&a, "face", None)?;
+                        if !face.is_finite() {
+                            return Err(format!("BadValue: chuck(face: {face}) is not a finite number"));
+                        }
+                        V::Chuck(Chuck {
+                            z_face: face,
+                            grip: pos("grip", None)?,
+                            jaw_height: pos("jaw", None)?,
+                            body_r: pos("body_r", Some(80.0))?,
+                            body_len: pos("body_len", Some(60.0))?,
+                        })
+                    }
                     x => return Err(format!("`{x}(..)` inside an argument: only chuck(..) is")),
                 }
             }
@@ -561,6 +579,27 @@ impl TurnCam {
                 });
                 Ok(V::Op(me.paths.len() - 1))
             };
+        // an op's numbers: none infinite or NaN, the steps, feeds and counts over 0
+        if f.starts_with("turn_") || f.starts_with("bore_") || f == "part_off" {
+            for (k, v) in a {
+                let V::Num(x) = v else { continue };
+                if !x.is_finite() {
+                    return Err(format!(
+                        "BadValue: `{k}: {x}` is not a finite number. SetArg {k}: a number"
+                    ));
+                }
+                if matches!(k.as_str(), "step" | "pitch" | "passes" | "d") && *x <= 0.0 {
+                    return Err(format!(
+                        "BadValue: `{k}: {x}` must be more than 0. SetArg {k}: a value over 0"
+                    ));
+                }
+                if k == "peck" && *x < 0.0 {
+                    return Err(format!(
+                        "BadValue: `peck: {x}` is at least 0 (0: no pecks). SetArg peck: 0"
+                    ));
+                }
+            }
+        }
         match f {
             "part" => {
                 let file = text(a, "#0", None)?;
@@ -808,10 +847,19 @@ impl TurnCam {
                     _ => return Err("units: \"mm\" or \"inch\"".into()),
                 };
                 // the turret's index point between ops: `index: (X diameter, Z)` of the
-                // programmed point, by default 2 mm outside the bar and 2 mm before its front
+                // programmed point, by default 2 mm outside the bar and before its front by 2 mm or
+                // by the tools' reach behind their tips (post::default_index)
                 let s = &self.setups[si].1;
                 let index = match a.get("index") {
-                    None => [s.bar_r + 2.0, s.bar_front + 2.0],
+                    None => {
+                        let tools: Vec<&forge_turn::insert::TurnTool> = self
+                            .paths
+                            .iter()
+                            .filter(|p| p.1 == si)
+                            .map(|p| &p.2.tool)
+                            .collect();
+                        post::default_index(s, &tools)
+                    }
                     Some(V::Tuple(t)) => match t.as_slice() {
                         [V::Num(x), V::Num(z)] if x.is_finite() && z.is_finite() && *x >= 0.0 => {
                             [0.5 * x, *z]
@@ -873,6 +921,27 @@ impl TurnCam {
                     .map_err(|e| format!("{e:?}"))?;
                 let (text, motions) = post::round_trip(&q, &d)?;
                 let posted = post::posted_moves(&motions, &job, &d);
+                // the first tool from the home to the index point, the last back: through the
+                // region beyond the index point, which must be clear; and the home (the travel's
+                // far end on both axes, when the setup is placed) beyond the index point
+                for op in [job.first(), job.last()].into_iter().flatten() {
+                    post::home_clear(s, &op.tool, index)
+                        .map_err(|e| format!("IndexNotClear: {e}. SetArg index: (X, Z) farther out and in front"))?;
+                    if let (Some(m), Some(pl)) = (&s.machine, &s.place)
+                        && let (Some(x), Some(z)) = (m.x, m.z)
+                        && let Some((_, off)) = pl.tools.iter().find(|(t, _)| *t == op.t)
+                        && (index[0] + off[0] > x[1] || index[1] + pl.z0 + off[1] > z[1])
+                    {
+                        return Err(format!(
+                            "IndexNotClear: the index point (X{} Z{}) is beyond the machine's home for T{} (travel X {:?} Z {:?}): the tool would not come to it from home along one axis at a time out of the work. SetArg index: within the travel",
+                            2.0 * index[0],
+                            index[1],
+                            op.t,
+                            x,
+                            z
+                        ));
+                    }
+                }
                 let rep = certify_memo(s, &job, &posted, self.exact)?;
                 Ok((text, rep))
             });
@@ -1264,7 +1333,24 @@ fn run_with(src: &str, dir: &Path, exact: bool, lib: std::sync::Arc<forge_toolin
         })();
         if let Err(e) = r {
             cam.ok = false;
-            cam.errors.push(e);
+            // the statement by its line, name and built-in, as a milling document's errors are
+            // (the app reads which field a refusal is about from it)
+            let who = match &st.kind {
+                StmtKind::Assign { name, value } => match &value.kind {
+                    ExprKind::Call(f, _) => match &f.kind {
+                        ExprKind::Name(fname) => format!(", `{name}` ({fname})"),
+                        _ => format!(", `{name}`"),
+                    },
+                    _ => format!(", `{name}`"),
+                },
+                _ => String::new(),
+            };
+            let line = src[..(st.span.lo as usize).min(src.len())]
+                .bytes()
+                .filter(|b| *b == b'\n')
+                .count()
+                + 1;
+            cam.errors.push(format!("line {line}{who}: {e}"));
         }
     }
     if cam.programs.is_empty() && cam.ok {
