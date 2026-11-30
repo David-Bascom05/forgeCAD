@@ -14,9 +14,9 @@ The same four scenes as research/ui-audit/machines (PR #109), now checked on Haa
   command that gets its meshes.
 - web-machines-*: the web page, which ships no meshes, so the envelopes, as above.
 
- in
-interface/forge-render (lavapipe); 
-on . Each at 1400 x 860, 1600 x 1000 and 1024 x 700.
+`FORGE_UI_SHOTS=DIR cargo test --release --test cam_ui -- the_machine_checks_review_shots` in
+interface/forge-render (lavapipe); `FORGE_WEB_SHOTS=DIR node web/tests/machines_shots.cjs OUT`
+on `NO_MESHES=1 sh web/build.sh OUT`. Each at 1400 x 860, 1600 x 1000 and 1024 x 700.
 
 | shot | document | shows |
 |---|---|---|
