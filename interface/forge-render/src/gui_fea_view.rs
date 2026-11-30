@@ -719,6 +719,19 @@ pub(super) fn controls_json(controls: &[forge_fea_lang::mesh_control::Status]) -
 pub(super) const PANEL_W: f32 = 340.;
 
 /// A hint or legend at the theme's caption size (§10: nothing under 11 px).
+/// A count with its thousands grouped: "335,565".
+pub(super) fn grouped(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
 pub(super) fn caption(ui: &mut Ui, text: &str) {
     ui.label(egui::RichText::new(text).font(crate::shell::theme::caption()));
 }
@@ -931,8 +944,8 @@ pub(super) fn show(
                 if let Some(p) = p {
                     ui.label(format!(
                         "{} nodes · {} S3 elements",
-                        p.mesh.points.len(),
-                        p.mesh.triangles.len()
+                        grouped(p.mesh.points.len()),
+                        grouped(p.mesh.triangles.len())
                     ));
                     ui.label(format!("Sheet {}", p.sheet));
                     ui.separator();
@@ -1527,6 +1540,20 @@ mod tests {
         let new = Raster::new(old.size, old.panned_center(delta, rect), old.scale);
         let world = [13., 21., 2.];
         assert!((new.screen(world, rect) - old.screen(world, rect.translate(delta))).length() < 1e-4);
+    }
+
+    #[test]
+    fn counts_group_their_thousands() {
+        for (n, text) in [
+            (0, "0"),
+            (999, "999"),
+            (1000, "1,000"),
+            (78425, "78,425"),
+            (335565, "335,565"),
+            (1234567, "1,234,567"),
+        ] {
+            assert_eq!(super::grouped(n), text);
+        }
     }
 
     #[test]

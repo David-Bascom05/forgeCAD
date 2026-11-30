@@ -342,12 +342,13 @@ pub(super) fn show(
                 if let Some(doc) = doc {
                     let p = &doc.preview;
                     let mesh = &p.domain.mesh;
+                    let grouped = super::gui_fea_view::grouped;
                     ui.label(format!(
                         "{} nodes · {} Tet10 elements",
-                        mesh.points.len(),
-                        mesh.cells.len()
+                        grouped(mesh.points.len()),
+                        grouped(mesh.cells.len())
                     ));
-                    ui.label(format!("{} exterior faces", p.inspection.boundary.len()));
+                    ui.label(format!("{} exterior faces", grouped(p.inspection.boundary.len())));
                     // how the solve will run: the free unknowns, and the method that size takes
                     let (unknowns, tied) = match &p.domain.restraints {
                         Some((free, tied)) => (
@@ -360,7 +361,8 @@ pub(super) fn show(
                         ),
                     };
                     let r = ui.label(format!(
-                        "{unknowns} unknowns · solves {}",
+                        "{} unknowns · solves {}",
+                        grouped(unknowns),
                         forge_fea_lang::solve_method(unknowns, tied)
                     ));
                     note(places, "solver", r.rect);

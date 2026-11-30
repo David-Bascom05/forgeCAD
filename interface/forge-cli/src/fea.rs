@@ -382,8 +382,8 @@ fn report_domain(
     if let Some(s) = field.iterative {
         writeln!(
             report,
-            "solver p-multigrid CG: {} iterations, relative residual {:.1e}, linear level {} nodes",
-            s.iterations, s.relative_residual, s.coarse_nodes
+            "solver p-multigrid CG: {} iterations, relative residual {:.1e}",
+            s.iterations, s.relative_residual
         )
         .unwrap();
     }

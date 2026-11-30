@@ -429,10 +429,12 @@ impl Session {
     }
 
     fn publish_shell(&mut self, preview: Preview) {
-        self.status = preview
-            .quality_issue
-            .clone()
-            .unwrap_or_else(|| format!("Shell mesh ready · {} elements", preview.mesh.triangles.len()));
+        self.status = preview.quality_issue.clone().unwrap_or_else(|| {
+            format!(
+                "Shell mesh ready · {} elements",
+                super::gui_fea_view::grouped(preview.mesh.triangles.len())
+            )
+        });
         self.pending = false;
         self.preview = Some(preview);
     }
@@ -497,7 +499,10 @@ impl Session {
                                         Some((id, before)) => {
                                             format!("Split Tet10 {} · {before} → {count} elements", id + 1)
                                         }
-                                        None => format!("Solid mesh ready · {count} Tet10 elements"),
+                                        None => format!(
+                                            "Solid mesh ready · {} Tet10 elements",
+                                            super::gui_fea_view::grouped(count)
+                                        ),
                                     };
                                     if let Some(issue) = &doc.preview.quality_issue {
                                         self.status.push_str(&format!(" · {issue}"));

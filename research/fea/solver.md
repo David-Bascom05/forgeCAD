@@ -52,6 +52,6 @@ The reactions balance the 528 N load, and the free residual is 3e-10.
 - **Iteration count on poorly shaped meshes.** It is higher than on the NAFEMS meshes: 63
   against about 20.
 
-**Editor:** the solid sheet says how a study will solve, for example "335565 unknowns · solves
+**Editor:** the solid sheet says how a study will solve, for example "335,565 unknowns · solves
 iteratively (p-multigrid CG)". A solve's report adds a "solver p-multigrid CG" line with its
 iterations and residual.
