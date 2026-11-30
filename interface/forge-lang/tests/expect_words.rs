@@ -32,7 +32,10 @@ fn counts_say_none_one_and_many() {
     );
     assert_eq!(words("faces", Eq, 12.0, 0.0, 11.0), "expected 12 faces, found 11");
     assert_eq!(words("bodies", Eq, 1.0, 0.0, 2.0), "expected 1 body, found 2");
-    assert_eq!(words("holes", Ge, 4.0, 0.0, 3.0), "expected at least 4 holes, found 3");
+    assert_eq!(
+        words("holes", Ge, 4.0, 0.0, 3.0),
+        "expected at least 4 holes, found 3"
+    );
 }
 
 #[test]
@@ -41,21 +44,42 @@ fn amounts_say_their_unit_and_comparison() {
         words("clearance", Ge, 2.0, 0.0, 1.4),
         "expected clearance at least 2 mm, found 1.4 mm"
     );
-    assert_eq!(words("clearance", Gt, 2.0, 0.0, 2.0), "expected clearance over 2 mm, found 2 mm");
-    assert_eq!(words("gap", Le, 0.5, 0.0, 0.7), "expected gap at most 0.5 mm, found 0.7 mm");
-    assert_eq!(words("distance", Lt, 10.0, 0.0, 12.0), "expected distance under 10 mm, found 12 mm");
-    assert_eq!(words("x", Eq, 10.0, 0.0, 9.8), "expected x of 10 mm, found 9.8 mm");
+    assert_eq!(
+        words("clearance", Gt, 2.0, 0.0, 2.0),
+        "expected clearance over 2 mm, found 2 mm"
+    );
+    assert_eq!(
+        words("gap", Le, 0.5, 0.0, 0.7),
+        "expected gap at most 0.5 mm, found 0.7 mm"
+    );
+    assert_eq!(
+        words("distance", Lt, 10.0, 0.0, 12.0),
+        "expected distance under 10 mm, found 12 mm"
+    );
+    assert_eq!(
+        words("x", Eq, 10.0, 0.0, 9.8),
+        "expected x of 10 mm, found 9.8 mm"
+    );
     assert_eq!(
         words("volume", Eq, 11966.0, 12.0, 11800.0),
         "expected volume of 11966 mm³ ± 12 mm³, found 11800 mm³"
     );
-    assert_eq!(words("area", Ge, 100.0, 0.0, 90.0), "expected area at least 100 mm², found 90 mm²");
+    assert_eq!(
+        words("area", Ge, 100.0, 0.0, 90.0),
+        "expected area at least 100 mm², found 90 mm²"
+    );
     assert_eq!(
         words("interference", Eq, 0.0, 0.0, 3.5),
         "expected interference volume of 0 mm³, found 3.5 mm³"
     );
-    assert_eq!(words("axis_angle", Le, 1.0, 0.0, 2.5), "expected axis angle at most 1°, found 2.5°");
-    assert_eq!(words("valid", Eq, 1.0, 0.0, 0.0), "expected a valid solid, found an invalid one");
+    assert_eq!(
+        words("axis_angle", Le, 1.0, 0.0, 2.5),
+        "expected axis angle at most 1°, found 2.5°"
+    );
+    assert_eq!(
+        words("valid", Eq, 1.0, 0.0, 0.0),
+        "expected a valid solid, found an invalid one"
+    );
 }
 
 #[test]
@@ -65,7 +89,10 @@ fn an_angle_limit_is_said_in_degrees() {
         words_in("value", Eq, r(-20.0), r(0.5), r(-18.0), true),
         "expected value of -20° ± 0.5°, found -18°"
     );
-    assert_eq!(raw_in("value", Eq, r(-20.0), r(0.5), true), "value = -20deg +- 0.5deg");
+    assert_eq!(
+        raw_in("value", Eq, r(-20.0), r(0.5), true),
+        "value = -20deg +- 0.5deg"
+    );
 }
 
 #[test]
@@ -96,7 +123,10 @@ fn a_part_says_its_failed_expect_in_words() {
     let details: Vec<Option<String>> = failed.iter().map(|e| e.detail()).collect();
     assert_eq!(
         details,
-        [Some("expect faces = 7".to_string()), Some("expect volume = 400 +- 1".to_string())]
+        [
+            Some("expect faces = 7".to_string()),
+            Some("expect volume = 400 +- 1".to_string())
+        ]
     );
 }
 
@@ -117,7 +147,12 @@ fn an_assembly_says_its_failed_expect_in_words() {
     };
     let (r, _) = forge_lang::run(src, opts, Default::default());
     let failed: Vec<_> = r.errors.iter().filter(|e| e.kind() == "ExpectFailed").collect();
-    assert_eq!(failed.len(), 1, "{:?}", r.errors.iter().map(|e| e.text()).collect::<Vec<_>>());
+    assert_eq!(
+        failed.len(),
+        1,
+        "{:?}",
+        r.errors.iter().map(|e| e.text()).collect::<Vec<_>>()
+    );
     assert_eq!(failed[0].text(), "expected no interferences, found 1");
     assert_eq!(failed[0].detail().as_deref(), Some("expect interferences = 0"));
 }

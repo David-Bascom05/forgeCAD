@@ -23,7 +23,9 @@ static FONTS: Cache<forge_font::Font> = Mutex::new(None);
 static SOLIDS: Cache<Body> = Mutex::new(None);
 
 const FONT_KINDS: &[&str] = &["ttf", "otf"];
-pub(crate) const SOLID_KINDS: &[&str] = &["step", "stp", "brep", "igs", "iges", "x_t", "x_b", "xmt_txt", "xmt_bin"];
+pub(crate) const SOLID_KINDS: &[&str] = &[
+    "step", "stp", "brep", "igs", "iges", "x_t", "x_b", "xmt_txt", "xmt_bin",
+];
 /// The most a file may be: larger ones are refused unread.
 /// Largest media asset that a Forge document can reopen.
 pub const MAX_ASSET_BYTES: u64 = 64 << 20;
@@ -95,7 +97,9 @@ fn cached<T>(
     // a refusal says nothing of what the file holds
     let data = crate::deps::read_plain(&path, MAX_ASSET_BYTES).map_err(|r| match r {
         crate::deps::Refused::NotPlain => FileProblem::WrongKind,
-        crate::deps::Refused::TooBig(_) => FileProblem::Unreadable(format!("larger than {} MB", MAX_ASSET_BYTES >> 20)),
+        crate::deps::Refused::TooBig(_) => {
+            FileProblem::Unreadable(format!("larger than {} MB", MAX_ASSET_BYTES >> 20))
+        }
         crate::deps::Refused::Io(_) => FileProblem::Unreadable("could not be read".into()),
     })?;
     if let Ok(c) = cache.lock()
@@ -256,16 +260,15 @@ pub fn solid(dir: Option<&Path>, root: Option<&Path>, file: &str, span: Span) ->
             return Err(FileProblem::WrongKind);
         }
         // the reader's words would quote the file: only how far it got
-        let imp = forge_step::import(data, &forge_step::Limits::default())
-            .map_err(|_| {
-                let kind = match ext.as_str() {
-                    "step" | "stp" => "STEP",
-                    "igs" | "iges" => "IGES",
-                    "brep" => "BREP",
-                    _ => "Parasolid",
-                };
-                FileProblem::Unreadable(format!("couldn't be read as a {kind} model"))
-            })?;
+        let imp = forge_step::import(data, &forge_step::Limits::default()).map_err(|_| {
+            let kind = match ext.as_str() {
+                "step" | "stp" => "STEP",
+                "igs" | "iges" => "IGES",
+                "brep" => "BREP",
+                _ => "Parasolid",
+            };
+            FileProblem::Unreadable(format!("couldn't be read as a {kind} model"))
+        })?;
         if imp.solids.is_empty() {
             return Err(FileProblem::Unreadable("no solid this reads".into()));
         }
