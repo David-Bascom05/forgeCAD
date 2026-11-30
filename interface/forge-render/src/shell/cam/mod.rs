@@ -249,6 +249,8 @@ pub struct PartInfo {
     pub file: String,
     pub holes: Vec<forge_cam_lang::holes::HoleInfo>,
     pub sketches: Vec<String>,
+    /// The part's source, for what a picked chain of its edges is.
+    pub src: String,
 }
 
 /// An adaptive op's comparison with clear: (op, the run's text it was measured on, clear's bound
@@ -321,6 +323,11 @@ pub struct CamWs {
     pub undo: Vec<String>,
     pub redo: Vec<String>,
     pub parts: Vec<PartInfo>,
+    /// The last chain described in the op dialog: its text, and whether it is a closed loop
+    /// with its words (`chain_words`).
+    pub chain_said: Option<(String, (bool, String))>,
+    /// The chain whose edges are drawn: its text, and its edges as polylines in the part's frame.
+    pub chain_drawn: Option<(String, Vec<Vec<[f64; 3]>>)>,
     /// Said to the user (an edit refused, a file written).
     pub said: Option<String>,
     /// `said` as last put in the shell's status (it is put there once, when it changes).
@@ -423,6 +430,8 @@ impl CamWs {
             undo: vec![],
             redo: vec![],
             parts: vec![],
+            chain_said: None,
+            chain_drawn: None,
             said_shown: None,
             col_label: String::new(),
             sheet_was: false,
@@ -486,6 +495,7 @@ impl CamWs {
                     ..forge_lang::Options::default()
                 };
                 info.holes = forge_cam_lang::holes::hole_view(&src, opts);
+                info.src = src.clone();
                 if let Ok(prog) = forge_lang::syntax::parse(&src) {
                     for st in &prog {
                         if let forge_lang::syntax::StmtKind::Block {
@@ -709,6 +719,44 @@ impl CamWs {
             hs.len(),
             if hs.len() == 1 { "" } else { "s" }
         )
+    }
+
+    /// A chain's text (`chain(f, "@e1 @e2")`) in words: how many edges, and a closed loop at
+    /// its height, or what is missing ("not a closed loop yet: open at (0, 0) and (60, 0)").
+    /// Worked out once per text (the part is built again for it).
+    pub fn chain_words(&mut self, val: &str) -> (bool, String) {
+        if let Some((k, said)) = &self.chain_said
+            && k == val
+        {
+            return said.clone();
+        }
+        let inner = val.find('"').map_or("", |q| val[q + 1..].split('"').next().unwrap_or(""));
+        let said = match self.parts.first() {
+            Some(p) if !p.src.is_empty() => forge_cam_lang::chain_words(&p.src, &self.dir, inner),
+            _ => (false, "the part is not read".to_string()),
+        };
+        self.chain_said = Some((val.to_string(), said.clone()));
+        said
+    }
+
+    /// The op dialog's chain of edges as polylines in the part's frame, with the setup it is
+    /// cut in: drawn in the view while the dialog is up. Worked out once per chain.
+    pub fn chain_lines(&mut self) -> Option<(String, &[Vec<[f64; 3]>])> {
+        let d = self.op_dlg.as_ref()?;
+        let val = d.get("chain").to_string();
+        if val.trim().is_empty() {
+            return None;
+        }
+        let setup = d.setup.clone();
+        if self.chain_drawn.as_ref().is_none_or(|(k, _)| *k != val) {
+            let inner = val.find('"').map_or("", |q| val[q + 1..].split('"').next().unwrap_or(""));
+            let lines = match self.parts.first() {
+                Some(p) if !p.src.is_empty() => forge_cam_lang::chain_lines(&p.src, &self.dir, inner),
+                _ => vec![],
+            };
+            self.chain_drawn = Some((val, lines));
+        }
+        self.chain_drawn.as_ref().map(|(_, l)| (setup, l.as_slice()))
     }
 
     /// The setup in focus, else the last.

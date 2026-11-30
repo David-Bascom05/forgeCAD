@@ -1454,6 +1454,12 @@ fn a_contours_chain_is_picked_in_the_view() {
     let d = h.gui.shell.cam.as_ref().unwrap().op_dlg.as_ref().unwrap();
     assert_eq!(d.get("chain"), format!("chain(f, \"{handle}\")"), "{}", h.gui.shell.status);
     assert!(h.gui.shell.status.contains("joined"), "{}", h.gui.shell.status);
+    // the dialog says what the chain is: a closed loop, at its height
+    let val = d.get("chain").to_string();
+    assert_eq!(
+        h.gui.shell.cam.as_mut().unwrap().chain_words(&val),
+        (true, "1 edge \u{b7} closed loop at z = 12 mm".to_string())
+    );
     shot(&mut h, "cam-contour-chain");
     // picked again: it leaves the chain
     pick(&mut h);

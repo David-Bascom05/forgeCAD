@@ -40,6 +40,7 @@ per_doc!(
         inspector: gui_inspect::Inspector,
         fg_previewed: Option<String>,
         fg_marks_was: (Vec<u32>, Vec<crate::render::FaceColour>),
+        cam_chain_marks: (String, Vec<u32>),
         fg_then: Option<&'static str>,
     ],
     app [

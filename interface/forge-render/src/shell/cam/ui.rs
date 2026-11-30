@@ -1515,14 +1515,17 @@ fn op_dialog(
                     Kind::Chain => {
                         // the picked edges' handles; the chain written as `chain(PART, "..")`
                         let handles = super::chain_handles(&val);
-                        let shown = match handles.len() {
-                            0 => format!("none ({})", f.default),
-                            1 => "1 edge".to_string(),
-                            n => format!("{n} edges"),
+                        // what the chain is, in words under the label (a handle is a code: on hover)
+                        let (shown, ink) = if val.trim().is_empty() {
+                            (format!("None: the contour follows {}", f.default), t.ink2)
+                        } else {
+                            let (closed, words) = w.chain_words(&val);
+                            let words = if closed { words } else { format!("{words}. Pick more edges to close it; an open chain is not cut.") };
+                            (words, if closed { t.ink } else { t.warn })
                         };
-                        fact(ui, t, f.label, &shown, DLG_W, if handles.is_empty() { t.ink2 } else { t.ink });
+                        let r = chain_fact(ui, t, f.label, &shown, DLG_W.min(ui.available_width()), ink);
                         if !handles.is_empty() {
-                            note(ui, &handles.join(" "), DLG_W, t.ink2);
+                            r.on_hover_text(format!("Edge handles: {}", handles.join(" ")));
                             ui.horizontal(|ui| {
                                 ui.add_space(146.0);
                                 if button(ui, t, "Clear Chain", false, "cam:op:chain-clear".into(), places) {
@@ -1846,6 +1849,23 @@ fn setup_dialog(
                     let mut spin = get(d, "spin");
                     arg_choice(ui, t, "Turned about it", &mut spin, &spins, "cam:setup:spin", places);
                     set(d, "spin", spin);
+                    // an orientation not applied yet: the browser's ticks are for the setup as it stands
+                    let was = |k: &str| {
+                        d.id.as_ref()
+                            .and_then(|id| w.stmt(id))
+                            .and_then(|s| s.arg(k))
+                            .unwrap_or("")
+                            .trim()
+                            .to_string()
+                    };
+                    if d.id.is_some() && (get(d, "up").trim() != was("up") || get(d, "spin").trim() != was("spin")) {
+                        note(
+                            ui,
+                            "The checks run again for this orientation when you press OK; until then the ticks are for the setup as it stands.",
+                            DLG_W,
+                            t.warn,
+                        );
+                    }
                     note(
                         ui,
                         "The part's axis named points up the spindle; the part is rotated exactly and checked as in any setup. Continuing from an earlier setup onto a side, the stock is carried as its box.",
@@ -4284,6 +4304,18 @@ fn machine_words(id: &str) -> String {
 /// draws over its label (docs/ux/STANDARD.md §5).
 fn fact(ui: &mut Ui, t: &Theme, k: &str, v: &str, w: f32, ink: Color32) {
     fact_r(ui, t, k, v, w, ink);
+}
+
+/// A label with its value as a sentence under it, wrapped inside the row (never past its edge).
+fn chain_fact(ui: &mut Ui, t: &Theme, k: &str, v: &str, w: f32, ink: Color32) -> egui::Response {
+    let pad = 14.0;
+    let kg = ui.painter().layout_no_wrap(k.to_string(), sans(12.0), t.ink2);
+    let (r, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
+    ui.painter().galley(pos2(r.left() + pad, r.center().y - kg.size().y * 0.5), kg, t.ink2);
+    let wg = ui.painter().layout(v.to_string(), sans(12.0), ink, w - 2.0 * pad);
+    let (r, resp) = ui.allocate_exact_size(vec2(w, wg.size().y + 6.0), Sense::hover());
+    ui.painter().galley(pos2(r.left() + pad, r.top() + 2.0), wg, ink);
+    resp
 }
 
 /// `fact` whose value is a sentence: in the body font, wrapped under its label when long.

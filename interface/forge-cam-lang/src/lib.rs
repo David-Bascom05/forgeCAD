@@ -1855,111 +1855,11 @@ impl Cam {
     /// be lines and arcs of circles in one horizontal plane, joined end to end into one closed
     /// loop; it is turned counter-clockwise.
     fn model_chain(&self, i: usize, text: &str) -> Result<V, String> {
-        use forge_agent::select::{self, Ent};
-        use forge_geom::curve::Curve;
         let p = &self.parts[i];
         if p.turn_of.is_some() || p.pose_of.is_some() {
             return Err("chain(..): of the part as modelled, not turned over".into());
         }
-        let words: Vec<&str> = text.split_whitespace().collect();
-        let by_handle = !words.is_empty() && words.iter().all(|w| w.starts_with('@'));
-        let ask = text.replace('\'', "\"");
-        let opts = forge_lang::Options {
-            dir: Some(p.pdir.clone()),
-            asks: if by_handle { vec![] } else { vec![ask] },
-            ..Default::default()
-        };
-        let (run, _) = forge_lang::run(&p.src, opts, Default::default());
-        let body = run.body.as_ref().ok_or("chain(..): the part did not build")?;
-        let mut ids = vec![];
-        if by_handle {
-            let hs = select::handles(body);
-            for w in &words {
-                let e = body
-                    .edge_ids()
-                    .find(|&e| hs.get(&select::name(body, Ent::Edge(e))).is_some_and(|h| h == w))
-                    .ok_or_else(|| format!("chain(..): `{w}` is not an edge of the part"))?;
-                if !ids.contains(&e) {
-                    ids.push(e);
-                }
-            }
-        } else {
-            match run.asked.first().map(|(_, a)| a) {
-                Some(forge_lang::anchors::Asked::Edges(names)) => {
-                    for n in names {
-                        if let Some(e) = body.edge_ids().find(|&e| body.edge(e).name == *n)
-                            && !ids.contains(&e)
-                        {
-                            ids.push(e);
-                        }
-                    }
-                }
-                Some(forge_lang::anchors::Asked::Nothing) | None => {
-                    return Err(format!("chain(..): `{text}` is not in the part"));
-                }
-                Some(_) => {
-                    return Err(format!("chain(..): `{text}` is not edges; {CHAIN_USE}"));
-                }
-            }
-        }
-        if ids.is_empty() {
-            return Err(format!("chain(..): `{text}` names no edge"));
-        }
-        // each edge a segment in the plane, with its height
-        let mut segs = vec![];
-        let mut z0: Option<f64> = None;
-        for &id in &ids {
-            let e = body.edge(id);
-            let (a, b) = (body.vertex(e.start).point, body.vertex(e.end).point);
-            let mut zs = vec![a.z, b.z];
-            let sg = match &e.curve {
-                Curve::Line(_) => Seg::Line {
-                    a: p2(a.x, a.y),
-                    b: p2(b.x, b.y),
-                },
-                Curve::Circle(c) => {
-                    let n = c.frame.z().get();
-                    if !(n.x == 0.0 && n.y == 0.0 && n.z.abs() == 1.0) {
-                        return Err(format!(
-                            "chain(..): an arc of the chain is not horizontal (its axis {:.3}, {:.3}, {:.3}): a chain lies in one horizontal plane",
-                            n.x, n.y, n.z
-                        ));
-                    }
-                    zs.push(c.frame.origin.z);
-                    Seg::Arc {
-                        a: p2(a.x, a.y),
-                        b: p2(b.x, b.y),
-                        c: p2(c.frame.origin.x, c.frame.origin.y),
-                        // an edge runs the way its circle's angle grows: about the circle's z
-                        ccw: n.z > 0.0,
-                    }
-                }
-                _ => {
-                    return Err(
-                        "chain(..): a chain takes lines and arcs of circles; one of its edges is another curve"
-                            .into(),
-                    );
-                }
-            };
-            for z in zs {
-                let z0 = *z0.get_or_insert(z);
-                if (z - z0).abs() > 1e-6 {
-                    return Err(format!(
-                        "chain(..): its edges are not at one height (z = {} and {} mm): a chain lies in one horizontal plane",
-                        mm(z0),
-                        mm(z)
-                    ));
-                }
-            }
-            segs.push(sg);
-        }
-        let z = z0.unwrap_or(0.0);
-        let lp = chain_loop(segs)?;
-        let lp = if forge_cam::leads::area(&lp.segs) < 0.0 {
-            lp.reversed()
-        } else {
-            lp
-        };
+        let (lp, z, _) = chain_of(&p.src, &p.pdir, text)?;
         Ok(V::Chain {
             part: i,
             z,
@@ -9853,7 +9753,7 @@ impl Words for forge_cam::section::SectionError {
     fn words(&self) -> String {
         match self {
             forge_cam::section::SectionError::NotPrism { face } => format!(
-                "the part's face {face} is not straight-sided (a wall along z) there, so a 2.5D op cannot cut it: use a 3D op (zlevel) for that height"
+                "the part's face {face} is not straight-sided (a wall along z) there, so a 2.5D op cannot cut it: use a 3D op for that height: Waterline (`waterline`) or 3D Rough (`zlevel`)"
             ),
             forge_cam::section::SectionError::Open { at } => format!(
                 "the part's section there does not close into loops (it is open near ({}, {}))",
@@ -10681,6 +10581,212 @@ fn thread_params(a: &BTreeMap<String, V>) -> Result<ThreadParams, String> {
 /// loops directly inside an outer one), as a region. An island standing in a hole (a loop two
 /// deep, counter-clockwise like an outline) is neither: taken as an outline it made the region
 /// refused (a sense at the wrong depth), and a hole in such an island is not the part's hole.
+/// A chain of a part's edges (its source `src`, read beside `pdir`) joined into one closed loop,
+/// counter-clockwise: the loop, its height and how many edges it has. `text` is the part's own
+/// expression for them (`edges(of: boss)`, a `'` standing for a `"`), asked on the finished
+/// part, or the edges' handles (`@e1f2 @e3a4`, as picked in the viewport or listed by `query`).
+/// They must be lines and arcs of circles in one horizontal plane, joined end to end.
+fn chain_of(src: &str, pdir: &Path, text: &str) -> Result<(Loop, f64, usize), String> {
+    use forge_agent::select::{self, Ent};
+    use forge_geom::curve::Curve;
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let by_handle = !words.is_empty() && words.iter().all(|w| w.starts_with('@'));
+    let ask = text.replace('\'', "\"");
+    let opts = forge_lang::Options {
+        dir: Some(pdir.to_path_buf()),
+        asks: if by_handle { vec![] } else { vec![ask] },
+        ..Default::default()
+    };
+    let (run, _) = forge_lang::run(src, opts, Default::default());
+    let body = run.body.as_ref().ok_or("chain(..): the part did not build")?;
+    let mut ids = vec![];
+    if by_handle {
+        let hs = select::handles(body);
+        for w in &words {
+            let e = body
+                .edge_ids()
+                .find(|&e| hs.get(&select::name(body, Ent::Edge(e))).is_some_and(|h| h == w))
+                .ok_or_else(|| format!("chain(..): `{w}` is not an edge of the part"))?;
+            if !ids.contains(&e) {
+                ids.push(e);
+            }
+        }
+    } else {
+        match run.asked.first().map(|(_, a)| a) {
+            Some(forge_lang::anchors::Asked::Edges(names)) => {
+                for n in names {
+                    if let Some(e) = body.edge_ids().find(|&e| body.edge(e).name == *n)
+                        && !ids.contains(&e)
+                    {
+                        ids.push(e);
+                    }
+                }
+            }
+            Some(forge_lang::anchors::Asked::Nothing) | None => {
+                return Err(format!("chain(..): `{text}` is not in the part"));
+            }
+            Some(_) => {
+                return Err(format!("chain(..): `{text}` is not edges; {CHAIN_USE}"));
+            }
+        }
+    }
+    if ids.is_empty() {
+        return Err(format!("chain(..): `{text}` names no edge"));
+    }
+    // each edge a segment in the plane, with its height
+    let mut segs = vec![];
+    let mut z0: Option<f64> = None;
+    for &id in &ids {
+        let e = body.edge(id);
+        let (a, b) = (body.vertex(e.start).point, body.vertex(e.end).point);
+        let mut zs = vec![a.z, b.z];
+        let sg = match &e.curve {
+            Curve::Line(_) => Seg::Line {
+                a: p2(a.x, a.y),
+                b: p2(b.x, b.y),
+            },
+            Curve::Circle(c) => {
+                let n = c.frame.z().get();
+                if !(n.x == 0.0 && n.y == 0.0 && n.z.abs() == 1.0) {
+                    return Err(format!(
+                        "chain(..): an arc of the chain is not horizontal (its axis {:.3}, {:.3}, {:.3}): a chain lies in one horizontal plane",
+                        n.x, n.y, n.z
+                    ));
+                }
+                zs.push(c.frame.origin.z);
+                Seg::Arc {
+                    a: p2(a.x, a.y),
+                    b: p2(b.x, b.y),
+                    c: p2(c.frame.origin.x, c.frame.origin.y),
+                    // an edge runs the way its circle's angle grows: about the circle's z
+                    ccw: n.z > 0.0,
+                }
+            }
+            _ => {
+                return Err(
+                    "chain(..): a chain takes lines and arcs of circles; one of its edges is another curve"
+                        .into(),
+                );
+            }
+        };
+        for z in zs {
+            let z0 = *z0.get_or_insert(z);
+            if (z - z0).abs() > 1e-6 {
+                return Err(format!(
+                    "chain(..): its edges are not at one height (z = {} and {} mm): a chain lies in one horizontal plane",
+                    mm(z0),
+                    mm(z)
+                ));
+            }
+        }
+        segs.push(sg);
+    }
+    let z = z0.unwrap_or(0.0);
+    let lp = chain_loop(segs)?;
+    let lp = if forge_cam::leads::area(&lp.segs) < 0.0 {
+        lp.reversed()
+    } else {
+        lp
+    };
+    let n = ids.len();
+    Ok((lp, z, n))
+}
+
+/// The edges a chain's handles name (`@e1f2 @e3a4`), each as a polyline in the part's frame, to
+/// draw them where they were picked (an arc in steps of at most 1/64 of a turn). An expression,
+/// or a handle the part does not have, draws nothing.
+pub fn chain_lines(src: &str, pdir: &Path, text: &str) -> Vec<Vec<[f64; 3]>> {
+    use forge_agent::select::{self, Ent};
+    use forge_geom::curve::Curve;
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if words.is_empty() || !words.iter().all(|w| w.starts_with('@')) {
+        return vec![];
+    }
+    let opts = forge_lang::Options {
+        dir: Some(pdir.to_path_buf()),
+        ..Default::default()
+    };
+    let (run, _) = forge_lang::run(src, opts, Default::default());
+    let Some(body) = run.body.as_ref() else {
+        return vec![];
+    };
+    let hs = select::handles(body);
+    let mut out = vec![];
+    for e in body.edge_ids() {
+        if !hs.get(&select::name(body, Ent::Edge(e))).is_some_and(|h| words.contains(&h.as_str())) {
+            continue;
+        }
+        let ed = body.edge(e);
+        let (a, b) = (body.vertex(ed.start).point, body.vertex(ed.end).point);
+        match &ed.curve {
+            Curve::Circle(c) => {
+                let (o, x, y) = (c.frame.origin, c.frame.x().get(), c.frame.y().get());
+                let ang = |p: forge_math::Point3| {
+                    let d = p - o;
+                    (d.dot(y)).atan2(d.dot(x))
+                };
+                let t0 = ang(a);
+                let mut sweep = ang(b) - t0;
+                if sweep <= 1e-12 {
+                    sweep += std::f64::consts::TAU;
+                }
+                let n = ((sweep / std::f64::consts::TAU * 64.0).ceil() as usize).max(2);
+                out.push(
+                    (0..=n)
+                        .map(|k| {
+                            let t = t0 + sweep * k as f64 / n as f64;
+                            let p = o + x * (c.radius * t.cos()) + y * (c.radius * t.sin());
+                            [p.x, p.y, p.z]
+                        })
+                        .collect(),
+                );
+            }
+            _ => out.push(vec![[a.x, a.y, a.z], [b.x, b.y, b.z]]),
+        }
+    }
+    out
+}
+
+/// A picked chain in words, for the op dialog: "4 edges · closed loop at z = 18 mm", or while
+/// it cannot be cut, how many edges and what is missing ("1 edge · not a closed loop yet: open
+/// at (0, 0) and (60, 0)"). The bool: the chain is a closed loop a contour can follow.
+pub fn chain_words(src: &str, pdir: &Path, text: &str) -> (bool, String) {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let n = words.len();
+    let edges = |n: usize| {
+        if n == 1 {
+            "1 edge".to_string()
+        } else {
+            format!("{n} edges")
+        }
+    };
+    // an expression (`edges(of: boss)`) names a number of edges only the part knows
+    let count = |n: usize| {
+        if words.iter().all(|w| w.starts_with('@')) {
+            edges(n)
+        } else {
+            "the chain".to_string()
+        }
+    };
+    match chain_of(src, pdir, text) {
+        Ok((_, z, n)) => (
+            true,
+            format!("{} \u{b7} closed loop at z = {} mm", edges(n), mm(z)),
+        ),
+        Err(e) => {
+            let why = e.trim_start_matches("chain(..): ");
+            let why = why.strip_prefix("the chain ").unwrap_or(why);
+            let open = why.starts_with("is open");
+            let why = if open {
+                format!("not a closed loop yet: {}", why.trim_start_matches("is "))
+            } else {
+                why.to_string()
+            };
+            (false, format!("{} \u{b7} {why}", count(n)))
+        }
+    }
+}
+
 /// How `chain` is written.
 const CHAIN_USE: &str = "chain(PART, \"EDGES\"): the part's edges as one closed loop, as the part's own expression (`edges(of: boss)`, with ' for a quote) or their handles (`@e1f2 @e3a4`)";
 

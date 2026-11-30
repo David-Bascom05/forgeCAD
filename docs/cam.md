@@ -475,6 +475,11 @@ document's run, the reply above.
   part's box plus offsets, or a fixed box), heights; a new setup comes with its `program(..)`.
 - **2D** and **Drilling**: one dialog per op built-in, with Tool, Geometry, Heights, Passes and
   Linking tabs; a hole or sketch is chosen from the part's history or picked in the view.
+  A contour's Edge chain takes the part's edges picked in the view (picked again, an edge
+  leaves it): the chain is drawn where it was picked, and the dialog says what it is ("1 edge ·
+  closed loop at z = 12 mm") or what is missing while it is open.
+- **Setup ▸ Part orientation**: the axis that points up the spindle and the quarter turn about
+  it (`up:`, `spin:`); a lathe setup's **Continue from** makes it a second operation (`from:`).
 - **The browser**: setups, their ops and programs, each certified, refused, not posted, stale
   (edited since it was generated) or suppressed; right-click to edit, move, suppress or delete.
   The selected op's tool, feeds, path and certificate show below it, and its failed checks:

@@ -1129,6 +1129,10 @@ fn state_json(g: &Gui, canvas: Json) -> String {
 /// `checks`, `generate`, `close` (every window).
 fn cam_words(g: &mut Gui, words: &str) -> Result<(), String> {
     use crate::shell::cam::Cmd;
+    // an edge of the part picked for the op dialog's chain, by its description (`query`'s)
+    if let Some(d) = words.strip_prefix("pick-edge ") {
+        return g.cam_pick_edge(d).map(|_| ());
+    }
     let w = g.shell.cam.as_mut().ok_or("no machining document open")?;
     let (verb, rest) = words.split_once(' ').unwrap_or((words, ""));
     match verb {

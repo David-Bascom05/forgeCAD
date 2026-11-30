@@ -310,6 +310,58 @@ impl Gui {
 
 /// The simulation's triangles for this frame: opaque ones returned, translucent ones added to
 /// `world`.
+/// Polylines in the part's frame (a CAM op dialog's chain of edges) drawn over the simulation in
+/// a setup's frame (turned over or posed as its part is), in the chosen colour.
+pub fn part_lines(
+    st: &CamSimUi,
+    cam: &crate::camera::Camera,
+    size: (u32, u32),
+    setup: &str,
+    lines: &[Vec<[f64; 3]>],
+    c: [f32; 4],
+    world: &mut Vec<WorldVert>,
+    behind: &mut Vec<WorldVert>,
+) {
+    let Some(s) = st.sim.setups.iter().find(|s| s.name == setup) else {
+        return;
+    };
+    let (forward, _, _) = cam.axes();
+    let px = cam.dist * (cam.fovy * 0.5).tan() * 2.0 / size.1.max(1) as f32;
+    let eye = Eye {
+        at: cam.eye(),
+        forward,
+        parallel: cam.parallel,
+        mm_px: if cam.parallel { px } else { px / cam.dist.max(1e-6) },
+    };
+    let map = |p: [f64; 3]| -> [f32; 3] {
+        let q = match (s.turned, s.pose) {
+            (Some(h), _) => [p[0], -p[1], h - p[2]],
+            (None, Some(r)) => forge_cam::pose::apply(&r, p),
+            _ => p,
+        };
+        let q = q.map(|x| x as f32);
+        // lifted two pixels toward the eye: drawn over the face it lies on, not into it
+        let d = if eye.parallel {
+            eye.forward
+        } else {
+            let v = [q[0] - eye.at[0], q[1] - eye.at[1], q[2] - eye.at[2]];
+            let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-6);
+            v.map(|x| x / l)
+        };
+        let k = 2.0 * eye.mm_px * if eye.parallel { 1.0 } else { (q[0] - eye.at[0]).hypot(q[1] - eye.at[1]).hypot(q[2] - eye.at[2]) };
+        [q[0] - d[0] * k, q[1] - d[1] * k, q[2] - d[2] * k]
+    };
+    // where the stock or a body covers it, seen dimly through
+    let dim = [c[0], c[1], c[2], c[3] * 0.45];
+    for l in lines {
+        for w in l.windows(2) {
+            let (a, b) = (map(w[0]), map(w[1]));
+            draw::ribbon(&eye, a, b, 4.0, c, world);
+            draw::ribbon(&eye, a, b, 4.0, dim, behind);
+        }
+    }
+}
+
 pub fn geometry(
     st: &mut CamSimUi,
     cam: &crate::camera::Camera,
