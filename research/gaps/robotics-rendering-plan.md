@@ -149,52 +149,54 @@ Every item below was checked against the code at that sha. Line references are t
   recording, which is the view's own renderer, follows paths. The Studio's turntable still
   writes PNG frames turning about z.
 
-### 3. Per-face looks (`-looks`) — size L, after the decal PR
+### 3 and 4. Per-face looks and textures — size L. Built, stacked on the decal branch.
 
-- **In the document:**
-
-  ```
-  red  = look("Anodized, red", on: base.end)
-  grip = look(colour: "#202020", rough: 0.8, on: faces(of: boss, shape: "cyl"))
-  ```
-
-- **What it takes:**
-  - a named appearance from `appearances.toml`
-  - and/or overrides: colour, metal, rough, coat, opacity
-  - `on:` takes faces, bodies or a feature
-- **Order and stability:**
-  - A later look wins, and a look wins over the part's material look.
-  - The faces are bound by kernel name through the decal's `facebind`, so the look follows a face
-    through edits.
-  - A face that is gone gives the warning `LookFacesGone`.
-- **The raster renderer** writes a per-face material id into the face stream we already have (a
-  `Uint32` at location 3 is used for picking today), and looks it up in a small material table.
-  - A part with no `look` binds the default table, so the cost is unchanged.
-- **The tracer** gets a per-triangle material id in the decal's `R32Uint` texture: the same bits
-  extended, with no new storage buffer.
-- **Export:** 3MF `basematerials` per triangle, behind `export F 3mf looks`, and off by default.
-  Then today's bytes are unchanged.
-- **The app:** the Studio brush writes `look(..)` for a face when Alt is held, else for the part,
-  so session looks become document looks.
-
-### 4. Textures (`-textures`) — size L, after the looks area
-
-- **In the document:** `look(texture: "oak.jpg", map: "box"|"planar"|"uv"|"cylinder", scale: 50,
-  rotate:, offset:, on: ..)`.
-- **Assets:**
-  - Files are found and fenced by `media::find`, and their bytes are hashed into the run's deps.
-  - The `.fg` holds a path relative to the part, so the image is referenced, never embedded.
-  - The app copies a picked file beside the part, as decals do.
-  - Size and kind are capped, the image is read for its header only, and an unreadable image is a
-    `File` warning.
-- **Mapping:**
-  - planar and cylinder: the decal's maths, repeated
-  - box: triplanar from the world point and normal in the body frame, blended
-  - uv: the face's own surface parameters (`forge-topo/src/uv.rs`), sent as a second vertex stream
-    only for meshes that have a uv-mapped look
-- **The shared code:** `imagetex.rs`, with the decal's layers, mips and decode cache.
-- **Export:** 3MF texture extension: not now. OBJ `.mtl` with `map_Kd` and UVs, behind
-  `export F obj looks`.
+- **In the document** (help forge, "Looks"): `name = look([APPEARANCE], on: FACES, colour:,
+  metal:, rough:, coat:, texture:, map: planar|cylinder|box|uv, scale:, rotate:, along:)`.
+  - Built on the decal's face binding (`faces_in`, `face_named`): faces are kept by kernel name
+    and found again after the build.
+  - `LookFacesGone` and `LookMap` ride the decal's notes.
+  - The texture is found, fenced and hashed as a decal's image is. It is referenced, never
+    embedded.
+  - A texture's placement is worked out after the build from the faces' own surfaces:
+    - planar (the face's plane, or `along:`)
+    - cylinder (its axis)
+    - box (triplanar in the part's frame)
+    - uv (each face by its surface: plane, cylinder, sphere; freeform boxed)
+- **Drawn as decal records, the same pipeline.**
+  - The record grew from six vec4s to eight: a paint (linear colour) and a material override
+    (metal, roughness, coat; flags: repeats, has image, is a look). Map modes 2 (sphere) and 3
+    (box) were added.
+  - Looks come first in the records, decals after them.
+  - Raster `decal_fs`:
+    - a look repaints its whole faces through `shade()`
+    - a repeating image is sampled with the unwrapped uv's gradients, so there is no seam at the
+      repeat
+    - a box map is three planes blended by the normal
+  - A decal over a look gets the look under it (`draws_of`: the instance's code carries it), so
+    ink blends into the look and not the part's grey.
+  - The tracer's `with_decals` applies the looks to the hit's material (base, metal, roughness,
+    coat), then the decals.
+  - A part without looks or decals draws nothing more: no pass, no binding.
+- **Not built:**
+  - A per-face UV vertex stream for freeform faces: those are boxed.
+  - 3MF or OBJ colour export of looks: STEP, STL, 3MF and OBJ are unchanged, as for decals.
+- **The app:** Render Studio.
+  - The Appearance brush has Paint › Parts (this session, as before) or Faces. Faces writes
+    `look(brush, on: ANCHOR)`: that look's `on:` extended (`look::on_with`), else a new `lookN`.
+    A face with no stable name is refused, as the 3D Model tools refuse it.
+  - The Looks fold lists the document's looks (swatch, appearance or texture, faces, a library
+    miss said).
+  - The one chosen has Appearance, Colour, Roughness, Metal, Clear coat, Texture (Choose… copies
+    a picked image beside the part), Map, Repeat every and Remove look. Each one is a typed edit.
+- **Tests:**
+  - forge-lang `tests/looks.rs` and its unit tests: binding and following, each map's placement,
+    LookMap, faces gone, each refusal, bits unchanged, JSON, no lint, the image an input,
+    `on_with`
+  - forge-render `tests/looks.rs` on lavapipe: the records, the decal's look beneath, red, brass
+    and checker drawn where they belong and nowhere else, the same pixels without, Studio's Looks
+    and Paint Faces writing the document
+  - the decal and Studio golden tests unchanged
 
 ### 5. IK (`-ik`) — size L, after the URDF PR
 

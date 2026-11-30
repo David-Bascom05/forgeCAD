@@ -192,6 +192,11 @@ pub struct StudioUi {
     /// style Save Lights to Document writes.
     pub doc_lights: Option<forge_lang::lights::DocLights>,
     pub doc_style: String,
+    /// The brush paints faces (written as `look(..)` in the document), not whole parts.
+    pub paint_faces: bool,
+    /// The document's look chosen in Looks, and the edits its controls asked, for the shell.
+    pub look_sel: Option<String>,
+    pub look_ops: Vec<forge_lang::error::Op>,
     pub asks: Vec<Ask>,
     /// What the GUI says: samples in the view, the queue's state.
     pub samples: u32,
@@ -245,6 +250,9 @@ impl Default for StudioUi {
             version: 0,
             doc_lights: None,
             doc_style: String::new(),
+            paint_faces: false,
+            look_sel: None,
+            look_ops: Vec::new(),
             asks: Vec::new(),
             samples: 0,
             traced: 0,
@@ -569,6 +577,11 @@ pub(super) fn browser(s: &mut Shell, ui: &mut Ui, r: Rect) -> bool {
         });
     if (st.looks.clone(), st.light, st.hdri.clone()) != before {
         st.version += 1;
+    }
+    if let Some(f) = &mut s.fg {
+        for op in std::mem::take(&mut st.look_ops) {
+            f.out.push(super::fg::FgAct::Apply(op));
+        }
     }
     if save && let Some(f) = &mut s.fg {
         let word = light_word(st.light, &st.hdri);

@@ -1219,6 +1219,50 @@ offset failed: a round tighter than t, or walls meeting), `ThermoSize` (a size n
 finite, or out of all proportion to the shape), `UnknownMaterial` (fixes: the shop's materials),
 `NotAWall` and `WallNotUniform` (fix: from "outer"), `WallNotT` (fix: the wall's t), `NotABody`.
 
+## Looks
+
+```
+red   = look(on: base.end, colour: "#B02020", rough: 0.4)
+brass = look("Brass", on: faces(of: boss))
+sides = look(on: faces(of: base, normal: X), texture: "checker.png", map: "box", scale: 8)
+```
+
+An appearance for faces of the part. It is a named top-level statement that makes no solid,
+appearance only like `decal`: the build, the measures and every export are unchanged by it, and
+its numbers are not linted.
+
+- **Faces.** `on:` takes faces, in the selection language. They are kept by their kernel names and
+  found again in the finished part, so a look follows its faces through every edit that keeps
+  them.
+- **Appearance.** The first argument (or `appearance:`) is a name in the appearance library: the
+  project's `materials/appearances.toml`, the user's, then ForgeCAD's. A name not there is drawn
+  as the part's, and Render Studio's Looks says so.
+- **Changes to it.** `colour: "#RRGGBB"`, `metal: true|false`, `rough:` 0 to 1, `coat:
+  true|false`.
+- **Texture.** `texture:` is a PNG or JPEG, found and fenced beside the part as a decal's image is.
+  It is referenced, never embedded, and its bytes are an input of the run. The image multiplies
+  the base colour and repeats every `scale:` mm (default 50), turned by `rotate:`.
+- **`map:`** is how the texture is laid on the faces:
+  - `"planar"`: projected along the first face's normal, or `along:`
+  - `"cylinder"`: wrapped round the faces' cylinder, arc length true
+  - `"box"`: triplanar, the part's x, y and z planes blended by the normal
+  - `"uv"` (the default): each face by its own surface: a plane's frame, a cylinder's angle and
+    height, a sphere's latitude and longitude, anything else boxed
+- **Stacking.** A later look is over an earlier one on a face they share, and decals are over
+  looks (a decal's ink blends into the look under it).
+
+Warnings, on the statement: `LookFacesGone` (none of its faces is left), `LookMap` (`map:
+"cylinder"` on faces that are not one cylinder; boxed instead; fix `SetArg map "box"`).
+Errors: `MissingArg` (no faces, or nothing to change), `BadValue`, `Conflict` (a texture's
+placement with no texture), `UnknownWord`, `File`, `WrongType`. `fg build --json` lists them
+(`looks`).
+
+In the app, Render Studio's Appearance brush has Paint › Faces: a face clicked is written as a
+look of the brush's appearance (that look's `on:` extended, else a new `lookN`). Looks lists the
+document's looks; the one chosen has Appearance, Colour, Roughness, Metal, Clear coat, Texture
+(Choose… copies an image picked elsewhere beside the part), Map and Repeat every, each one
+`SetArg`, and Remove look. The viewport and Render Studio's path tracer both draw them.
+
 ## Lights
 
 ```

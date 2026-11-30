@@ -16,8 +16,12 @@ use std::sync::{Arc, Mutex};
 pub const SIDE: u32 = 1024;
 /// The most decals one view draws (the records' uniform array).
 pub const MAX_DECALS: usize = 16;
-/// Floats in a record: six vec4.
-pub const RECORD: usize = 24;
+/// Floats in a record: eight vec4 (a decal's six, then a look's paint and material).
+pub const RECORD: usize = 32;
+/// A record's flags (its last float): it repeats, it has an image, it is a look (its whole faces).
+pub const TILE: u32 = 1;
+pub const HAS_IMAGE: u32 = 2;
+pub const LOOK: u32 = 4;
 /// The most images kept decoded between builds.
 const KEPT: usize = 32;
 
@@ -36,7 +40,10 @@ pub struct DecalDraw {
     pub faces: Vec<u32>,
     /// What the shader reads, its layer left to the upload.
     pub record: [f32; RECORD],
-    pub image: Arc<DecalImage>,
+    /// Its image (a look of colour alone has none).
+    pub image: Option<Arc<DecalImage>>,
+    /// A look (`look.rs`): drawn under the decals, its whole faces.
+    pub look: bool,
 }
 
 /// The decals of a part, in stacking order (later over earlier), and a key that changes with
@@ -261,6 +268,15 @@ pub fn record(d: &DecalOut) -> [f32; RECORD] {
         if d.mirror { 1.0 } else { 0.0 },
         0.0,
         0.0,
+        // no paint, the material kept, an image
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        -1.0,
+        -1.0,
+        -1.0,
+        HAS_IMAGE as f32,
     ]
 }
 
@@ -297,11 +313,176 @@ pub fn of_run(decals: &[DecalOut]) -> Vec<DecalDraw> {
                 id: d.id.clone(),
                 faces: d.faces.clone(),
                 record: record(d),
-                image,
+                image: Some(image),
+                look: false,
             })
         })
         .take(MAX_DECALS)
         .collect()
+}
+
+/// A look's paint (linear colour, or none) and material (metal, roughness, coat; -1 kept), from
+/// its appearance (by name in `lib`) changed by what it gives.
+pub fn paint_of(
+    l: &forge_lang::look::LookOut,
+    lib: &crate::studio::appearance::Appearances,
+) -> ([f32; 4], [f32; 3]) {
+    let srgb = |v: f64| crate::studio::appearance::srgb_to_linear((v.clamp(0.0, 1.0) * 255.0).round() as u8);
+    let from = l
+        .appearance
+        .as_deref()
+        .and_then(|n| lib.find(n))
+        .map(|a| a.bsdf_for(None));
+    let mut paint = from.map_or([0.0; 4], |b| [b.base.x, b.base.y, b.base.z, 1.0]);
+    let mut mat = from.map_or([-1.0; 3], |b| {
+        [b.metal, b.rough, if b.coat > 0.0 { 1.0 } else { 0.0 }]
+    });
+    if let Some(c) = l.colour {
+        paint = [srgb(c[0]), srgb(c[1]), srgb(c[2]), 1.0];
+    }
+    if let Some(m) = l.metal {
+        mat[0] = if m { 1.0 } else { 0.0 };
+    }
+    if let Some(r) = l.rough {
+        mat[1] = r as f32;
+    }
+    if let Some(c) = l.coat {
+        mat[2] = if c { 1.0 } else { 0.0 };
+    }
+    (paint, mat)
+}
+
+/// A look's records: one per placement of its texture (or one for its faces, with none).
+pub fn look_records(
+    l: &forge_lang::look::LookOut,
+    lib: &crate::studio::appearance::Appearances,
+) -> Vec<DecalDraw> {
+    use forge_lang::look::TexMap;
+    let (paint, mat) = paint_of(l, lib);
+    let image = l
+        .texture
+        .as_ref()
+        .and_then(|t| image_of(t.path.as_deref()?, t.hash));
+    let c = |v: f64| v as f32;
+    let one = |faces: Vec<u32>,
+               mode: f32,
+               radius: f32,
+               f: &forge_math::Frame,
+               scale: f64,
+               rotate: f64,
+               tiled: bool| {
+        let (o, x, y, z) = (f.origin, f.x().get(), f.y().get(), f.z().get());
+        let flags = LOOK | if image.is_some() { HAS_IMAGE } else { 0 } | if tiled { TILE } else { 0 };
+        DecalDraw {
+            id: l.id.clone(),
+            faces,
+            record: [
+                c(o.x),
+                c(o.y),
+                c(o.z),
+                mode,
+                c(x.x),
+                c(x.y),
+                c(x.z),
+                radius,
+                c(y.x),
+                c(y.y),
+                c(y.z),
+                0.0,
+                c(z.x),
+                c(z.y),
+                c(z.z),
+                0.0,
+                c(scale),
+                c(scale),
+                c(forge_math::dmath::cos(rotate)),
+                c(forge_math::dmath::sin(rotate)),
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                paint[0],
+                paint[1],
+                paint[2],
+                paint[3],
+                mat[0],
+                mat[1],
+                mat[2],
+                flags as f32,
+            ],
+            image: image.clone(),
+            look: true,
+        }
+    };
+    match (&l.texture, image.is_some()) {
+        (Some(t), true) => t
+            .places
+            .iter()
+            .map(|p| {
+                let (mode, radius) = match p.map {
+                    TexMap::Planar => (0.0, 0.0),
+                    TexMap::Cylinder { radius } => (1.0, radius as f32),
+                    TexMap::Sphere { radius } => (2.0, radius as f32),
+                    TexMap::Box => (3.0, 0.0),
+                };
+                one(p.faces.clone(), mode, radius, &p.frame, t.scale, t.rotate, true)
+            })
+            .collect(),
+        _ => vec![one(
+            l.faces.clone(),
+            0.0,
+            0.0,
+            &forge_math::Frame::WORLD,
+            1.0,
+            0.0,
+            false,
+        )],
+    }
+}
+
+/// A run's looks and decals as the view draws them: the looks first (later over earlier), then
+/// the decals over them; the first `MAX_DECALS` records.
+pub fn of_run_all(
+    looks: &[forge_lang::look::LookOut],
+    decals: &[DecalOut],
+    lib: &crate::studio::appearance::Appearances,
+) -> Vec<DecalDraw> {
+    let mut list: Vec<DecalDraw> = looks
+        .iter()
+        .filter(|l| !l.faces.is_empty())
+        .flat_map(|l| look_records(l, lib))
+        .collect();
+    list.extend(of_run(decals));
+    list.truncate(MAX_DECALS);
+    list
+}
+
+/// What the view draws of a list: each record's faces, a decal's split by the look under them
+/// (the latest look on each face), as (faces, code): the record's index, and the look's + 1 above
+/// bit 8 (0: none), so the decal's ink blends into the look and not the part's own colour.
+pub fn draws_of(list: &[DecalDraw]) -> Vec<(Vec<u32>, u32)> {
+    let mut out = vec![];
+    for (k, d) in list.iter().enumerate() {
+        if d.look {
+            out.push((d.faces.clone(), k as u32));
+            continue;
+        }
+        let mut groups: Vec<(u32, Vec<u32>)> = vec![];
+        for &f in &d.faces {
+            let under = list[..k]
+                .iter()
+                .rposition(|x| x.look && x.faces.contains(&f))
+                .map_or(0, |j| j as u32 + 1);
+            match groups.iter_mut().find(|g| g.0 == under) {
+                Some(g) => g.1.push(f),
+                None => groups.push((under, vec![f])),
+            }
+        }
+        for (under, faces) in groups {
+            out.push((faces, k as u32 | (under << 8)));
+        }
+    }
+    out
 }
 
 /// A key of what decals draw: their records, faces and images.
@@ -310,7 +491,7 @@ pub fn key_of(list: &[DecalDraw]) -> u64 {
     for d in list {
         b.extend(d.record.iter().flat_map(|x| x.to_le_bytes()));
         b.extend(d.faces.iter().flat_map(|x| x.to_le_bytes()));
-        b.extend(d.image.hash.to_le_bytes());
+        b.extend(d.image.as_ref().map_or(0, |i| i.hash).to_le_bytes());
     }
     // never 0, which is "none"
     (forge_math::hash::hash128(&b) as u64) | 1
@@ -330,8 +511,8 @@ pub struct Gpu {
     /// The array texture, its layers' image hashes, and its bind group.
     texture: Option<(wgpu::Texture, Vec<u128>, wgpu::BindGroup)>,
     pub key: u64,
-    /// Each decal's faces and the part they are of.
-    pub draws: Vec<(u32, Vec<u32>)>,
+    /// Each draw: the part, its faces, and its code (`draws_of`: the record, the look under it).
+    pub draws: Vec<(u32, Vec<u32>, u32)>,
 }
 
 /// The records' bytes: `MAX_DECALS` records.
@@ -421,7 +602,10 @@ impl Gpu {
             return;
         }
         self.key = key;
-        self.draws = decals.list.iter().map(|d| (part, d.faces.clone())).collect();
+        self.draws = draws_of(&decals.list)
+            .into_iter()
+            .map(|(faces, code)| (part, faces, code))
+            .collect();
         if decals.list.is_empty() {
             return;
         }
@@ -460,9 +644,9 @@ impl Gpu {
 /// The images' hashes, one layer each, in the order first used.
 pub fn layers_of(list: &[DecalDraw]) -> Vec<u128> {
     let mut hashes: Vec<u128> = vec![];
-    for d in list {
-        if !hashes.contains(&d.image.hash) {
-            hashes.push(d.image.hash);
+    for i in list.iter().filter_map(|d| d.image.as_ref()) {
+        if !hashes.contains(&i.hash) {
+            hashes.push(i.hash);
         }
     }
     hashes
@@ -474,7 +658,11 @@ pub fn records_bytes(list: &[DecalDraw], hashes: &[u128]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(RECORDS_BYTES as usize);
     for d in list.iter().take(MAX_DECALS) {
         let mut r = d.record;
-        r[22] = hashes.iter().position(|h| *h == d.image.hash).unwrap_or(0) as f32;
+        r[22] = d
+            .image
+            .as_ref()
+            .and_then(|i| hashes.iter().position(|h| *h == i.hash))
+            .unwrap_or(0) as f32;
         bytes.extend(r.iter().flat_map(|x| x.to_le_bytes()));
     }
     bytes.resize(RECORDS_BYTES as usize, 0);
@@ -488,8 +676,9 @@ pub fn upload_layers(
     list: &[DecalDraw],
     hashes: &[u128],
 ) -> wgpu::Texture {
-    let levels = list.first().map_or(1, |d| d.image.levels.len() as u32);
-    let side = if list.is_empty() { 1 } else { SIDE };
+    let first = list.iter().find_map(|d| d.image.as_ref());
+    let levels = first.map_or(1, |i| i.levels.len() as u32);
+    let side = if first.is_none() { 1 } else { SIDE };
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("decal images"),
         size: wgpu::Extent3d {
@@ -505,7 +694,11 @@ pub fn upload_layers(
         view_formats: &[],
     });
     for (layer, h) in hashes.iter().enumerate() {
-        let Some(img) = list.iter().find(|d| d.image.hash == *h).map(|d| &d.image) else {
+        let Some(img) = list
+            .iter()
+            .filter_map(|d| d.image.as_ref())
+            .find(|i| i.hash == *h)
+        else {
             continue;
         };
         for (m, bytes) in img.levels.iter().enumerate() {

@@ -214,6 +214,8 @@ pub struct Built {
     pub thermos: Vec<(crate::shell::thermo::ThermoRow, crate::thermo_view::Gfx)>,
     /// The document's camera paths, when this build read them (None: unchanged).
     pub campaths: Option<Vec<forge_lang::campath::CamPath>>,
+    /// The document's looks on faces (`look(..)`), when this build read them.
+    pub looks: Option<Vec<forge_lang::look::LookOut>>,
     /// The document's lights, when this build read them (the outer None: unchanged).
     pub lights: Option<Option<forge_lang::lights::DocLights>>,
     /// The first build's renderer and scene: pipelines are dear, made here and never in a frame.
@@ -1274,6 +1276,7 @@ impl Worker {
                 sheets: vec![],
                 thermos: vec![],
                 campaths: Some(run.campaths.clone()),
+                looks: Some(run.looks.clone()),
                 lights: Some(run.lights.clone()),
                 view,
                 anchors,
@@ -1375,6 +1378,7 @@ impl Worker {
                 sheets: vec![],
                 thermos: vec![],
                 campaths: None,
+                looks: None,
                 lights: None,
                 view,
                 anchors: None,
@@ -1518,6 +1522,7 @@ impl Worker {
                 sheets,
                 thermos: thermo_views(&run),
                 campaths: Some(run.campaths.clone()),
+                looks: Some(run.looks.clone()),
                 lights: Some(run.lights.clone()),
                 view,
                 anchors,
@@ -1536,7 +1541,14 @@ impl Worker {
                 checked: checks,
                 cutlist: Some(crate::shell::weld_ui::CutList::of(&run.welds)),
                 decals: Some({
-                    let list = crate::decal::of_run(&run.decals);
+                    // the looks under the decals: their appearances from the project's library,
+                    // then ForgeCAD's (read only when the part has a look)
+                    let list = if run.looks.is_empty() {
+                        crate::decal::of_run(&run.decals)
+                    } else {
+                        let (lib, _) = crate::studio::appearance::Appearances::load(self.dir.as_deref());
+                        crate::decal::of_run_all(&run.looks, &run.decals, &lib)
+                    };
                     crate::decal::Decals {
                         key: if list.is_empty() {
                             0

@@ -2813,6 +2813,9 @@ impl Gui {
                 if let Some(c) = b.campaths {
                     p.campaths = c;
                 }
+                if let Some(l) = b.looks {
+                    p.looks = l;
+                }
                 if let Some(l) = b.lights {
                     p.lights = l;
                 }

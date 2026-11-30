@@ -496,10 +496,103 @@ pub fn resolve(specs: &[LookSpec], body: Option<&Body>) -> (Vec<LookOut>, Vec<Wa
     (outs, notes)
 }
 
+/// The text of the keyword argument `key` of the call at `call` (its source), as written: None
+/// when the call has none.
+fn arg_text<'a>(call: &'a str, key: &str) -> Option<&'a str> {
+    let b = call.as_bytes();
+    let (mut depth, mut i, mut q) = (0i32, 0usize, false);
+    while i < b.len() {
+        let c = b[i];
+        if q {
+            q = c != b'"';
+            i += 1;
+            continue;
+        }
+        match c {
+            b'"' => q = true,
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            _ if depth == 1
+                && call[i..].starts_with(key)
+                && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_')) =>
+            {
+                let rest = call[i + key.len()..].trim_start();
+                if let Some(v) = rest.strip_prefix(':') {
+                    let start = call.len() - v.len();
+                    let (mut d, mut q2) = (0i32, false);
+                    for (k, ch) in call[start..].char_indices() {
+                        if q2 {
+                            q2 = ch != '"';
+                            continue;
+                        }
+                        match ch {
+                            '"' => q2 = true,
+                            '(' | '[' | '{' => d += 1,
+                            ')' | ']' | '}' if d == 0 => return Some(call[start..start + k].trim()),
+                            ')' | ']' | '}' => d -= 1,
+                            ',' if d == 0 => return Some(call[start..start + k].trim()),
+                            _ => {}
+                        }
+                    }
+                    return Some(call[start..].trim());
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The `on:` text of `look` with the face `anchor` added (` + anchor`), every face it had kept
+/// as written; Err when it already has it or its `on:` cannot be read. `src` is the document.
+pub fn on_with(src: &str, look: &LookOut, anchor: &str) -> Result<String, String> {
+    let call = src
+        .get(look.span.lo as usize..look.span.hi as usize)
+        .ok_or("the look's text is not in the document")?;
+    let on = arg_text(call, "on").ok_or("the look has no on:")?;
+    if on.split('+').any(|p| p.trim() == anchor) {
+        return Err(format!("{} already has {anchor}", look.id));
+    }
+    Ok(format!("{on} + {anchor}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use forge_math::Point3;
+
+    #[test]
+    fn a_face_is_added_to_on_as_written() {
+        let src = "red = look(\"Brass\", on: base.end + boss.side, colour: \"#FF0000\")";
+        let l = LookOut {
+            id: "red".into(),
+            span: Span::new(6, src.len()),
+            names: vec![],
+            faces: vec![],
+            appearance: None,
+            colour: None,
+            metal: None,
+            rough: None,
+            coat: None,
+            texture: None,
+            reads: vec![],
+        };
+        assert_eq!(
+            on_with(src, &l, "boss.end").unwrap(),
+            "base.end + boss.side + boss.end"
+        );
+        assert!(on_with(src, &l, "base.end").is_err());
+        let src = "red = look(on: faces(of: boss, shape: \"cyl\"), rough: 0.2)";
+        let l = LookOut {
+            span: Span::new(6, src.len()),
+            ..l
+        };
+        assert_eq!(
+            on_with(src, &l, "base.end").unwrap(),
+            "faces(of: boss, shape: \"cyl\") + base.end"
+        );
+    }
 
     #[test]
     fn colours_read_as_hex() {

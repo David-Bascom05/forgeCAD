@@ -2123,14 +2123,15 @@ impl Renderer {
         self.decals.key
     }
 
-    /// The (placement, decal) pairs a frame draws, written for it: none without decals.
+    /// The (placement, draw) pairs a frame draws (the instance buffer holds each draw's code):
+    /// none without decals.
     fn decal_instances(&self, scene: &Scene) -> Vec<[u32; 2]> {
         let mut out = vec![];
         if self.decals.binds().is_none() {
             return out;
         }
         let live = self.live_part();
-        for (k, (part, _)) in self.decals.draws.iter().enumerate() {
+        for (k, (part, _, _)) in self.decals.draws.iter().enumerate() {
             if Some(*part) == live {
                 continue;
             }
@@ -2158,7 +2159,7 @@ impl Renderer {
         pass.set_vertex_buffer(1, self.decals.instances.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
         for (k, [placement, decal]) in pairs.iter().enumerate() {
-            let Some((part, faces)) = self.decals.draws.get(*decal as usize) else {
+            let Some((part, faces, _)) = self.decals.draws.get(*decal as usize) else {
                 continue;
             };
             let Some(lod) = scene.lod_on_screen(*placement) else {
@@ -3217,7 +3218,12 @@ impl Renderer {
             self.queue.write_buffer(
                 &self.decals.instances,
                 0,
-                &crate::decal::instance_bytes(&decal_pairs),
+                &crate::decal::instance_bytes(
+                    &decal_pairs
+                        .iter()
+                        .map(|[pl, k]| [*pl, self.decals.draws.get(*k as usize).map_or(0, |d| d.2)])
+                        .collect::<Vec<_>>(),
+                ),
             );
         }
 
