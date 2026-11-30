@@ -491,6 +491,10 @@ impl Editor {
             self.rev.board.tracks.len(),
         )
     }
+    /// The board's nets, and the footprints its libraries offer to place, counted.
+    pub fn offered(&self) -> (usize, usize) {
+        (self.rev.board.nets.len(), self.rev.board.layout.footprints.len())
+    }
     /// The properties column shows the design-rule findings.
     pub fn checks_shown(&self) -> bool {
         self.panel == Inspector::Checks

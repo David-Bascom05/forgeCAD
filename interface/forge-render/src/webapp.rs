@@ -1034,7 +1034,10 @@ fn state_json(g: &Gui, canvas: Json) -> String {
             "pcb",
             g.shell.pcb.as_ref().map_or(Json::Null, |e| {
                 let (footprints, tracks) = e.counts();
+                let (nets, offered) = e.offered();
                 Json::obj(vec![
+                    ("nets", num(nets as f64)),
+                    ("offered", num(offered as f64)),
                     ("footprints", num(footprints as f64)),
                     ("tracks", num(tracks as f64)),
                     ("checks", e.checks_shown().into()),

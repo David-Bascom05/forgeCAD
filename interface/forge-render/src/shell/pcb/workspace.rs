@@ -255,14 +255,27 @@ impl Editor {
                 if self.rev.checks.is_empty() {
                     ui.colored_label(t.success, "No findings");
                 }
+                // in words: the rule ("Unrouted net", not UnroutedNet), pads by reference and
+                // number, nets by name; the raw finding on hover
+                let mut chosen = None;
                 for (rule, id, detail) in &self.rev.checks {
-                    if ui
-                        .selectable_label(self.selected == *id, format!("{rule} · {id}"))
-                        .clicked()
-                    {
-                        self.selected = id.clone();
+                    let resp = ui
+                        .selectable_label(
+                            self.selected == *id,
+                            format!("{} · {}", rule_words(rule), self.words(id)),
+                        )
+                        .on_hover_text(format!("{rule} · {id} · {detail}"));
+                    if resp.clicked() {
+                        chosen = Some(id.clone());
                     }
-                    ui.small(detail);
+                    ui.label(
+                        egui::RichText::new(self.words(detail))
+                            .font(crate::shell::theme::small())
+                            .color(t.ink2),
+                    );
+                }
+                if let Some(id) = chosen {
+                    self.selected = id;
                 }
             }
             Inspector::Stack => {
@@ -443,6 +456,47 @@ impl Editor {
                 }
             }
         }
+    }
+}
+/// A rule's name in words: `UnroutedNet` → "Unrouted net", `min_width` → "Min width".
+fn rule_words(rule: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in rule.chars().enumerate() {
+        if c == '_' {
+            out.push(' ');
+        } else if c.is_uppercase() && i > 0 {
+            out.push(' ');
+            out.extend(c.to_lowercase());
+        } else if i == 0 {
+            out.extend(c.to_uppercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+impl Editor {
+    /// A finding's ids in words: a pad `part1.2` → "R1 pad 2", a footprint by its reference, a
+    /// net by its name; anything else as it is.
+    fn words(&self, text: &str) -> String {
+        let b = &self.rev.board;
+        text.split(' ')
+            .map(|w| {
+                let (core, tail) = w.split_at(w.trim_end_matches([',', ';', ':']).len());
+                let said = if let Some(p) = b.layout.pads.get(core) {
+                    let r = b.layout.placements.get(&p.placement).map_or(&*p.placement, |x| &x.reference);
+                    format!("{r} pad {}", p.number)
+                } else if let Some(p) = b.layout.placements.get(core) {
+                    p.reference.clone()
+                } else if let Some(n) = b.nets.get(core) {
+                    n.name.clone()
+                } else {
+                    core.to_owned()
+                };
+                format!("{said}{tail}")
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 impl Shell {

@@ -124,6 +124,13 @@ async function newBoard(browser, base) {
     const type = text => page.evaluate(text => window.forgecad.fc.app_type(text, false), text);
     const shown = id => t.until(page, s => s.places.some(p => p.name === id), id, 30000);
     const press = async id => { await shown(id); await click(id); };
+    // a field takes the keys the frame after its click: then the text, then a frame to take it
+    const fill = async (id, text) => {
+      await press(id);
+      await t.frames(page, await page.evaluate(() => window.forgecad.state()), 2);
+      await type(text);
+      await t.frames(page, await page.evaluate(() => window.forgecad.state()), 2);
+    };
     await t.fileMenuItem(page, "New PCB");
     await t.until(page, s => s.pcb, "a new board", 30000);
     await page.evaluate(() => {
@@ -134,16 +141,15 @@ async function newBoard(browser, base) {
     });
     await t.until(page, s => s.name === "board.fg", "saved as board.fg");
     await press("tool:Place Footprint");
-    await press("pcb:library-path");
-    await type("footprints/filter-bank.fg");
+    await fill("pcb:library-path", "footprints/filter-bank.fg");
     await press("pcb:link");
-    await press("pcb:new-net");
-    await type("VIN");
+    await t.until(page, s => s.pcb && s.pcb.offered > 0, "the library linked", 30000);
+    await fill("pcb:new-net", "VIN");
     await press("pcb:add-net");
+    await t.until(page, s => s.pcb && s.pcb.nets > 0, "the net added", 30000);
     await press("pcb:package");
     await press("pcb:footprint:lib1.chip0805");
-    await press("pcb:reference");
-    await type("R1");
+    await fill("pcb:reference", "R1");
     for (const pad of ["1", "2"]) {
       await press("pcb:pad:" + pad);
       const st = await t.until(page, s => s.places.some(p => p.name.startsWith("pcb:pad-net:" + pad + ":")), "nets for pad " + pad);
@@ -179,6 +185,8 @@ async function newBoard(browser, base) {
   }
 }
 async function run(browser, base) {
+  // ELECTRONICS_ONLY=board: the New PCB loop alone
+  if (process.env.ELECTRONICS_ONLY === "board") return newBoard(browser, base);
   await capture(browser, base, 1600, 1000, "sensor-interface", "electronics:component:U1", "schematic");
   await capture(browser, base, 1400, 860, "analog-symbols", "electronics:schpin:VDD", "symbol");
   await capture(browser, base, 1024, 700, "sensor-interface", "electronics:component:C2", "compact");
@@ -186,7 +194,27 @@ async function run(browser, base) {
   await newBoard(browser, base);
 }
 module.exports = run;
+// The page from a URL, or a build's folder (CI: target/web) served here as static files.
+function serveStatic(root) {
+  const http = require("node:http"), fs = require("node:fs"), path = require("node:path");
+  const types = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm", ".txt": "text/plain" };
+  return new Promise(ok => {
+    const s = http.createServer((q, r) => {
+      const u = decodeURIComponent(new URL(q.url, "http://x").pathname);
+      const f = path.join(root, u === "/" ? "index.html" : u);
+      if (!f.startsWith(root) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) {
+        r.writeHead(404);
+        return r.end();
+      }
+      r.writeHead(200, { "content-type": types[path.extname(f)] ?? "application/octet-stream" });
+      fs.createReadStream(f).pipe(r);
+    });
+    s.listen(0, () => ok({ url: `http://127.0.0.1:${s.address().port}`, close: () => s.close() }));
+  });
+}
 if (require.main === module) (async () => {
+  const arg = process.argv[2];
+  const served = /^https?:/.test(arg) ? { url: arg, close() {} } : await serveStatic(require("node:path").resolve(arg));
   const browser = await t.browser();
-  try { await run(browser, process.argv[2]); } finally { await browser.close(); }
+  try { await run(browser, served.url); } finally { await browser.close(); served.close(); }
 })().catch(e => {console.error(e); process.exitCode = 1;});
