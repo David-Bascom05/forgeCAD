@@ -180,9 +180,15 @@ type Made = HashMap<(u64, u64, u8), Vec<(Region, Region, Result<Vec<OLoop>, Offs
 /// leftover. Bounded: emptied when full.
 static MADE: Mutex<Option<Made>> = Mutex::new(None);
 const MADE_MAX: usize = 512;
+const MADE_LOOPS: usize = 64;
 
 /// The boolean of two valid regions (their loops with the region on the left), as loops.
 pub fn boolean(a: &Region, b: &Region, op: Op) -> Result<Vec<OLoop>, OffsetError> {
+    // a region of many loops of lines (a copper pour) is made anew: such a boolean is seldom
+    // asked twice, and keeping it would hash and copy the whole region each time
+    if a.loops.len() >= MADE_LOOPS && region::lines_only(a) {
+        return boolean_anew(a, b, op);
+    }
     let key = (region::content_hash(a), region::content_hash(b), op as u8);
     let known = MADE.lock().ok().and_then(|g| {
         g.as_ref()?

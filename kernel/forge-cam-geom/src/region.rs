@@ -881,22 +881,33 @@ static MEMO: Mutex<Option<Memo>> = Mutex::new(None);
 const MEMO_MAX: usize = 1 << 17;
 
 fn loop_hash(l: &Loop) -> u64 {
-    let mut h = std::hash::DefaultHasher::new();
-    l.segs.len().hash(&mut h);
-    for sg in &l.segs {
-        match *sg {
+    // (a word at a time, Fx's mix: the memo compares each hit's loop whole, so a collision costs
+    // a comparison, never a verdict)
+    let mix = |h: u64, w: u64| (h.rotate_left(5) ^ w).wrapping_mul(0x517c_c1b7_2722_0a95);
+    let mut h = mix(0, l.segs.len() as u64);
+    let mut i = 0;
+    while i < l.segs.len() {
+        match l.segs[i] {
             Seg::Line { a, b } => {
-                0u8.hash(&mut h);
-                [a.x, a.y, b.x, b.y].map(f64::to_bits).hash(&mut h);
+                h = mix(h, 0);
+                h = mix(h, a.x.to_bits());
+                h = mix(h, a.y.to_bits());
+                h = mix(h, b.x.to_bits());
+                h = mix(h, b.y.to_bits());
             }
             Seg::Arc { a, b, c, ccw } => {
-                1u8.hash(&mut h);
-                [a.x, a.y, b.x, b.y, c.x, c.y].map(f64::to_bits).hash(&mut h);
-                ccw.hash(&mut h);
+                h = mix(h, 1 + u64::from(ccw));
+                h = mix(h, a.x.to_bits());
+                h = mix(h, a.y.to_bits());
+                h = mix(h, b.x.to_bits());
+                h = mix(h, b.y.to_bits());
+                h = mix(h, c.x.to_bits());
+                h = mix(h, c.y.to_bits());
             }
         }
+        i += 1;
     }
-    h.finish()
+    h
 }
 
 /// Whether the region passes every check of validate_anew (after `exact`), from the memo's
