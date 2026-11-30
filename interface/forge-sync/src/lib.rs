@@ -469,8 +469,10 @@ pub fn validate_edit(
     Ok((text, now, inv))
 }
 
-/// The wire protocol's version: a client of another version is refused at Hello.
-pub const PROTOCOL: u32 = 3;
+/// The wire protocol's version: a client of another version is refused at Hello. 4: a group is
+/// rebased op by op (was: refused once another author had edited), so a client's optimistic view
+/// of it is the server's only between builds of the same version.
+pub const PROTOCOL: u32 = 4;
 
 /// This build's kernel: the pinned toolchain and the hash of the kernel's and the language's
 /// sources (build.rs). Geometry is bit-identical only between equal kernels, so a room holds one.

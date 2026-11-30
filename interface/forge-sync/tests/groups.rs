@@ -87,12 +87,6 @@ impl Hub {
         }
     }
 
-    fn all(&mut self) {
-        for k in 0..self.clients.len() {
-            self.pump(k);
-        }
-    }
-
     fn converged(&self) -> &str {
         let head = self.room.seq.head();
         for (k, c) in self.clients.iter().enumerate() {
