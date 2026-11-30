@@ -59,6 +59,20 @@ the design, go through Thermoform, Render Studio, Flat Pattern, Bend Simulation 
 Builder, then through a second document and back. The snapshot must come back identical, and be
 honest in each mode on the way.
 
+Each fix was reverted on its own to check that the harness catches it. Every one of them made a
+test fail:
+
+| Fix reverted | Test that failed |
+|---|---|
+| Esc resets the explode | `esc_on_the_explode_dialog_puts_the_parts_back` |
+| the Machine Builder gives the view back before a document swap | `the_machine_builder_gives_each_document_its_own_part_back` |
+| the ambient-shadows key is the setting | `the_ambient_shadows_key_is_the_setting` |
+| no environment over a sketch or dialog | `no_environment_over_an_open_sketch_or_dialog` |
+| projection and navigation tool read from the view | `a_document_switch_keeps_each_ones_state_and_the_buttons_follow` |
+| Pastel recolours a document switched to | `pastel_reaches_a_document_switched_to` |
+| Render Studio's tints given back before a document swap | `render_studio_left_through_a_document_switch_gives_the_colours_back` |
+| the design's camera given back on Finish | `finish_gives_the_design_its_camera_back` |
+
 ## Findings
 
 | # | State | Repro | Expected | Actual (before) | Sev | Status |

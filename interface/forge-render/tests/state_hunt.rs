@@ -428,3 +428,64 @@ fn shots_for_ux_lead() {
         );
     }
 }
+
+#[test]
+fn finish_gives_the_design_its_camera_back() {
+    let Some(mut h) = headless() else { return };
+    open(&mut h, "cam", "p", PLATE);
+    // the design looked at from straight above, unlike any environment's framing
+    let mut c = h.gui.view.as_ref().unwrap().nav.camera;
+    c.yaw = 0.3;
+    c.pitch = 80f32.to_radians();
+    h.gui.view.as_mut().unwrap().nav.camera = c;
+    h.step();
+    let want = h.gui.view.as_ref().unwrap().nav.camera;
+    let near = |g: &Gui| {
+        let k = g.view.as_ref().unwrap().nav.camera;
+        (k.yaw - want.yaw).abs() < 1e-3 && (k.pitch - want.pitch).abs() < 1e-3
+    };
+    for id in [EnvId::Thermoform, EnvId::RenderStudio, EnvId::MachineBuilder] {
+        enter(&mut h, id);
+        // the environment frames its subject from its own view (STANDARD §2)
+        assert!(h.until(|g| !near(g)), "{id:?} framed its subject");
+        finish(&mut h);
+        assert!(h.until(near), "back from {id:?}: the design's camera");
+    }
+}
+
+#[test]
+fn render_studio_left_through_a_document_switch_gives_the_colours_back() {
+    let Some(mut h) = headless() else { return };
+    open(&mut h, "studio", "a", PLATE);
+    let a = snap(&mut h).tints;
+    enter(&mut h, EnvId::RenderStudio);
+    assert!(
+        h.until(|g| g.view.as_ref().is_some_and(|v| v
+            .scene
+            .placements
+            .iter()
+            .map(|p| p.tint.map(f32::to_bits))
+            .collect::<Vec<_>>()
+            != a)),
+        "the Studio's looks on the view"
+    );
+    // away to another document and back, still in the Studio, then Finish
+    open(&mut h, "studio", "b", PLATE);
+    h.gui.activate(0);
+    assert!(h.until(|g| g.shell.env == Some(EnvId::RenderStudio)));
+    for _ in 0..10 {
+        h.step();
+    }
+    finish(&mut h);
+    assert!(
+        h.until(|g| g.view.as_ref().is_some_and(|v| v
+            .scene
+            .placements
+            .iter()
+            .map(|p| p.tint.map(f32::to_bits))
+            .collect::<Vec<_>>()
+            == a)),
+        "the design's own colours back: {:?} vs {a:?}",
+        snap(&mut h).tints
+    );
+}
