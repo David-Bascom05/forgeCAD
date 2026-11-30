@@ -3194,6 +3194,7 @@ fn view_of(links: &[Wl], joints: &[Wj], root: &str, o: &Options) -> RobotView {
     }
 }
 
+pub mod ik;
 pub mod import;
 pub mod robot;
 
