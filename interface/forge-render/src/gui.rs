@@ -1532,6 +1532,23 @@ impl Gui {
         let mut output = self.ctx.run_ui(raw, |ui| {
             shell.ui(ui);
             if let Some(session) = fea.as_mut() {
+                // the ribbon's study commands, pressed in the view drawn now
+                let mut keys = Vec::new();
+                shell.out.retain(|a| match a {
+                    Action::Fea(key) => {
+                        keys.push(*key);
+                        false
+                    }
+                    _ => true,
+                });
+                shell.fea_tools.kind = if session.is_solid_assembly() || session.is_assembly() {
+                    crate::shell::fea_ribbon::Kind::Assembly
+                } else if session.is_solid() {
+                    crate::shell::fea_ribbon::Kind::Solid
+                } else {
+                    crate::shell::fea_ribbon::Kind::Shell
+                };
+                gui_fea_view::press(ui.ctx(), shell.fea_tools.kind, keys);
                 fea_action = if session.is_solid_assembly() {
                     gui_fea_assembly_view::solids::show(ui, shell.view_rect, session, &mut shell.places)
                 } else if session.is_assembly() {
@@ -1541,6 +1558,7 @@ impl Gui {
                 } else {
                     gui_fea_view::show(ui, shell.view_rect, session, &mut shell.places)
                 };
+                shell.fea_tools.state = gui_fea_view::reported(ui.ctx());
             }
         });
         if let Some(a) = &mut self.audit_shapes {

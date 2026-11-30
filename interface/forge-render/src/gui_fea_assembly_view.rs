@@ -670,6 +670,9 @@ pub(super) struct Inspector {
     query_error: Option<String>,
     framed: Option<FramedOccurrence>,
     drag_origin: Option<Pos2>,
+    /// Fit Assembly asked for the whole extent; until then the view opens on the first
+    /// occurrence (STANDARD rule 0.3: frame the subject, not four specks in an empty view).
+    whole: bool,
 }
 impl Inspector {
     fn sync(&mut self, rev: u64, s: Option<&AssemblyPreview>) {
@@ -683,6 +686,7 @@ impl Inspector {
         self.rims.clear();
         self.center = None;
         self.zoom = 1.;
+        self.whole = false;
         self.drag_origin = None;
         self.query_error = None;
         if let Some(s) = s {
@@ -820,6 +824,13 @@ pub(super) fn show(
             ui.ctx().request_repaint();
         } else {
             i.restore_frame(s, size);
+            if i.center.is_none()
+                && i.framed.is_none()
+                && !i.whole
+                && let Some(first) = s.occurrences.first()
+            {
+                i.frame_bounds(first, size);
+            }
             old = (i.view, i.center, i.zoom);
             let camera = Camera {
                 size,
@@ -853,6 +864,20 @@ pub(super) fn show(
                     Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
                     Color32::WHITE,
                 );
+                // what the view leaves out says so (STANDARD §7)
+                if s.unassigned + s.reference > 0 {
+                    let mut left_out = format!("Unassigned parts aren't drawn ({})", s.unassigned);
+                    if s.reference > 0 {
+                        left_out.push_str(&format!(" · nor reference parts ({})", s.reference));
+                    }
+                    paint.text(
+                        canvas.left_top() + Vec2::new(12., 10.),
+                        egui::Align2::LEFT_TOP,
+                        left_out,
+                        crate::shell::theme::small(),
+                        Color32::from_gray(200),
+                    );
+                }
                 if response.clicked()
                     && let Some(pos) = response.interact_pointer_pos()
                 {
@@ -959,9 +984,9 @@ pub(super) fn show(
                     }
                     ui.horizontal_wrapped(|ui| {
                         for (key, label, view) in VIEWS {
-                            let r = ui.selectable_label(i.view == view, label);
-                            note(places, key, r.rect);
-                            if r.clicked() && i.view != view {
+                            if super::gui_fea_view::toggle(ui, places, key, label, i.view == view)
+                                && i.view != view
+                            {
                                 i.view = view;
                                 i.index.reset_poses();
                                 i.zoom = 1.;
@@ -982,6 +1007,7 @@ pub(super) fn show(
                             i.framed = None;
                             i.center = None;
                             i.zoom = 1.;
+                            i.whole = true;
                         }
                     });
                     super::gui_fea_view::caption(ui, "Click to inspect · Drag to pan");

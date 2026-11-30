@@ -351,9 +351,9 @@ pub(super) fn show(
                             ("xz", "XZ", View::Xz),
                             ("yz", "YZ", View::Yz),
                         ] {
-                            let b = ui.selectable_label(state.view == v, text);
-                            note(places, key, b.rect);
-                            if b.clicked() && state.view != v {
+                            if super::gui_fea_view::toggle(ui, places, key, text, state.view == v)
+                                && state.view != v
+                            {
                                 state.view = v;
                                 state.projection = None;
                                 state.center = None;
@@ -385,7 +385,10 @@ pub(super) fn show(
                         }
                     });
                     if state.node_mode {
-                        super::gui_fea_view::caption(ui, "Click a face to select its nearest displayed node.");
+                        super::gui_fea_view::caption(
+                            ui,
+                            "Click a face to select its nearest displayed node.",
+                        );
                     }
                     ui.horizontal(|ui| {
                         let input = ui.add(

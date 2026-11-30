@@ -201,9 +201,9 @@ pub(in super::super) fn show(
                 }
                 ui.horizontal_wrapped(|ui| {
                     for (key, label, view) in VIEWS {
-                        let b = ui.selectable_label(i.view == view, label);
-                        note(places, key, b.rect);
-                        if b.clicked() && view != i.view {
+                        if super::super::gui_fea_view::toggle(ui, places, key, label, i.view == view)
+                            && view != i.view
+                        {
                             i.view = view;
                             i.index.reset_poses();
                             i.picture = None;

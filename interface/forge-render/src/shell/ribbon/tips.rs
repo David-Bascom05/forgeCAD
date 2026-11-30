@@ -103,6 +103,11 @@ fn why(s: &Shell, scope: &str, name: &str) -> String {
     if let Some(w) = why_off(name) {
         return w.to_string();
     }
+    if s.fea_open
+        && let Some(w) = super::super::fea_ribbon::why_off(name)
+    {
+        return w.to_string();
+    }
     if scope == "env"
         && let Some(w) = s.env_why_off(name)
     {
@@ -215,6 +220,8 @@ impl Shell {
             (description, Some(key.name().into()))
         } else if let Some(Action::Pcb(cmd)) = tool.action {
             (cmd.tip(), None)
+        } else if let Some(Action::Fea(key)) = tool.action {
+            (super::super::fea_ribbon::tip(key), None)
         } else {
             (line, key_of(self, key))
         };

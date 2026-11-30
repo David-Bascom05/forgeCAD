@@ -1,10 +1,12 @@
 //! Orthographic shell inspection. The same depth sample supplies the visible
 //! colour and element ID, including where a fold obscures another sheet wall.
 use super::gui_fea::Session;
+use crate::shell::fea_ribbon::{Kind, RIBBON_KEYS, SOLID_KEYS, owns};
 use egui::{Color32, ColorImage, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use forge_agent::json::Json;
 use forge_fea_lang::{EdgeSplit, EdgeSwap, Preview};
 use forge_math::Point3;
+use std::collections::BTreeMap;
 
 pub(super) enum Action {
     SetHoleSize(f64),
@@ -362,7 +364,13 @@ impl Raster {
         let id = self.ids[y * self.size[0] + x];
         (id > 0).then_some(id as usize)
     }
-    pub(super) fn draw(&mut self, ctx: &egui::Context, triangles: &[[u32; 3]], qualities: &[f64], pr: &Projection) {
+    pub(super) fn draw(
+        &mut self,
+        ctx: &egui::Context,
+        triangles: &[[u32; 3]],
+        qualities: &[f64],
+        pr: &Projection,
+    ) {
         if self.texture.is_some() {
             return;
         }
@@ -501,6 +509,9 @@ pub(super) fn note(places: &mut Vec<(String, Rect)>, key: &str, r: Rect) {
     places.push((format!("fea:{key}"), r));
 }
 
+/// A study command. One the ribbon owns (`fea_ribbon::RIBBON_KEYS`) is not drawn here: the
+/// view only reports whether it can run, and runs it when the ribbon pressed it this frame.
+/// Others are buttons in the sheet, and the ribbon may press them too (Apply Mesh Size).
 pub(super) fn control(
     ui: &mut Ui,
     places: &mut Vec<(String, Rect)>,
@@ -508,9 +519,90 @@ pub(super) fn control(
     label: &str,
     enabled: bool,
 ) -> bool {
+    report(ui, key, enabled, false);
+    let pressed = pressed(ui, key) && enabled;
+    if owns(kind(ui), key) {
+        return pressed;
+    }
     let r = ui.add_enabled(enabled, egui::Button::new(label));
     note(places, key, r.rect);
+    r.clicked() || pressed
+}
+
+/// A view-direction choice (Iso, XY ..): a ribbon toggle, `on` when it is the current view.
+pub(super) fn toggle(
+    ui: &mut Ui,
+    places: &mut Vec<(String, Rect)>,
+    key: &str,
+    label: &str,
+    on: bool,
+) -> bool {
+    report(ui, key, true, on);
+    if owns(kind(ui), key) {
+        return pressed(ui, key);
+    }
+    let r = ui.selectable_label(on, label);
+    note(places, key, r.rect);
     r.clicked()
+}
+
+fn press_id() -> egui::Id {
+    egui::Id::unique("fea-ribbon-press")
+}
+
+fn state_id() -> egui::Id {
+    egui::Id::unique("fea-ribbon-state")
+}
+
+fn kind_id() -> egui::Id {
+    egui::Id::unique("fea-ribbon-kind")
+}
+
+fn kind(ui: &Ui) -> Kind {
+    ui.ctx()
+        .data(|d| d.get_temp::<Kind>(kind_id()))
+        .unwrap_or_default()
+}
+
+/// Press ribbon commands in the study view drawn next (the host, from `Action::Fea`).
+pub(super) fn press(ctx: &egui::Context, kind: Kind, keys: Vec<&'static str>) {
+    ctx.data_mut(|d| {
+        d.insert_temp(kind_id(), kind);
+        d.insert_temp(press_id(), keys);
+        d.insert_temp(state_id(), BTreeMap::<&'static str, (bool, bool)>::new());
+    });
+}
+
+/// What the view said of each ribbon command this frame; presses not taken are dropped.
+pub(super) fn reported(ctx: &egui::Context) -> BTreeMap<&'static str, (bool, bool)> {
+    ctx.data_mut(|d| {
+        d.remove_temp::<Vec<&'static str>>(press_id());
+        d.remove_temp::<BTreeMap<&'static str, (bool, bool)>>(state_id())
+            .unwrap_or_default()
+    })
+}
+
+fn pressed(ui: &Ui, key: &str) -> bool {
+    ui.ctx().data_mut(|d| {
+        let keys = d.get_temp_mut_or_default::<Vec<&'static str>>(press_id());
+        let at = keys.iter().position(|k| *k == key);
+        at.map(|i| keys.remove(i)).is_some()
+    })
+}
+
+fn report(ui: &Ui, key: &str, enabled: bool, on: bool) {
+    let Some(&key) = RIBBON_KEYS
+        .iter()
+        .chain(SOLID_KEYS)
+        .chain(&["apply"])
+        .find(|k| **k == key)
+    else {
+        return;
+    };
+    ui.ctx().data_mut(|d| {
+        d.get_temp_mut_or_default::<BTreeMap<&'static str, (bool, bool)>>(state_id())
+            .insert(key, (enabled, on));
+    });
 }
 
 /// The docked property sheet's width (docs/ux/STANDARD.md §1: 320–380 px).
@@ -723,9 +815,7 @@ pub(super) fn show(
                             ("xz", "XZ", View::Xz),
                             ("yz", "YZ", View::Yz),
                         ] {
-                            let r = ui.selectable_label(state.view == view, label);
-                            note(places, key, r.rect);
-                            if r.clicked() && state.view != view {
+                            if toggle(ui, places, key, label, state.view == view) && state.view != view {
                                 state.view = view;
                                 state.projection = None;
                                 state.center = None;

@@ -28,6 +28,7 @@ mod dwgdoc_edit_ui;
 mod dwgdoc_ui;
 pub mod dwgprops;
 pub mod electronics;
+pub mod fea_ribbon;
 pub(crate) mod empty;
 pub mod env;
 pub mod fg;
@@ -156,6 +157,8 @@ pub enum Action {
     NewElectronics(bool),
     NewPcb,
     Pcb(pcb::Command),
+    /// A structural study's ribbon command, by its view key (`worst`, `iso` ..).
+    Fea(&'static str),
     AttachDatasheet,
     Electronics(electronics::Tool),
     Open,
@@ -357,6 +360,8 @@ pub struct Shell {
     pub name: String,
     pub status: String,
     pub fea_open: bool,
+    /// The open study's kind and what its view said of each ribbon command last frame.
+    pub fea_tools: fea_ribbon::Tools,
     /// The status line's two layers: what a standing state last wrote there (`state_status`),
     /// and a command's own words over it, with when they came. An event is never written over
     /// by a state the next frame: it shows ~4 s or until the next press, then the state is back.
@@ -493,6 +498,7 @@ impl Default for Shell {
             status_shown: String::new(),
             status: String::new(),
             fea_open: false,
+            fea_tools: fea_ribbon::Tools::default(),
             status_state: String::new(),
             status_event: None,
             view: ViewState::default(),
@@ -843,7 +849,11 @@ impl Shell {
             return;
         }
         if self.fea_open {
-            let top = s.top() + TITLE_H + TABS_H;
+            // a study has two tabs; any other number (a part's, left over) is the study's
+            if self.tab != fea_ribbon::MANAGE_TAB {
+                self.tab = fea_ribbon::STUDY_TAB;
+            }
+            let top = s.top() + TITLE_H + TABS_H + RIBBON_H;
             let bottom = (s.bottom() - DOCS_H - STATUS_H).max(top);
             self.view_rect = Rect::from_min_max(pos2(s.left(), top), pos2(s.right(), bottom));
             self.view_owned = true;
@@ -851,6 +861,7 @@ impl Shell {
             self.title_bar(ui, s.width());
             self.shortcuts(&ctx);
             self.tabs_row(ui, s.width());
+            self.ribbon(ui, s.width());
             self.docs_and_status(ui, s, bottom);
             self.resize_edges(ui, s);
             self.menus(&ctx);
@@ -1188,16 +1199,6 @@ impl Shell {
         if resp.clicked() {
             self.file_menu = !self.file_menu;
         }
-        if self.fea_open {
-            p.text(
-                pos2(72.0, y + TABS_H * 0.5),
-                Align2::LEFT_CENTER,
-                "Structural study",
-                semi(13.0),
-                t.ink,
-            );
-            return;
-        }
         let mut x = 66.0;
         let drawing = self.drawing.is_some();
         let dwg = self.dwgdoc.is_some();
@@ -1220,6 +1221,7 @@ impl Shell {
                 continue;
             }
             let name: String = match k {
+                k if self.fea_open => if k == fea_ribbon::MANAGE_TAB { "Manage" } else { "Structural Study" }.into(),
                 k if self.pcb.is_some() => ["PCB Layout", "Inspect", "View"][k].into(),
                 k if self.electronics.is_some() => {
                     electronics::tab_name(self.electronics.as_ref().unwrap().library(), k).to_owned()
@@ -1376,6 +1378,10 @@ impl Shell {
     /// In an environment, its own tabs then Inspect, View and Manage; else the design's, then
     /// Environments (Thermoform, Flat Pattern and the rest are entered from there).
     pub fn tab_order(&self) -> Vec<usize> {
+        // a structural study: its own tab, then Manage as a part has (Save, Open, Settings)
+        if self.fea_open {
+            return vec![fea_ribbon::STUDY_TAB, fea_ribbon::MANAGE_TAB];
+        }
         if self.pcb.is_some() {
             return vec![0, 1, 2];
         }

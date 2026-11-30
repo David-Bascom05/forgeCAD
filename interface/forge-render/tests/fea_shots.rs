@@ -33,7 +33,12 @@ fn open(study: &Path, size: (f32, f32), ready: impl Fn(&forge_render::gui::Gui) 
     };
     h.step();
     h.gui.open(study.to_str().unwrap());
-    assert!(h.until(&ready), "{} never meshed: {}", study.display(), h.gui.shell.status);
+    assert!(
+        h.until(&ready),
+        "{} never meshed: {}",
+        study.display(),
+        h.gui.shell.status
+    );
     Some(h)
 }
 
