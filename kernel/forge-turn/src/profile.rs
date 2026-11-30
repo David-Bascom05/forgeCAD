@@ -63,7 +63,12 @@ pub fn flip_z(r: &Region, zf: f64) -> Region {
                     .rev()
                     .map(|sg| match *sg {
                         Seg::Line { a, b } => Seg::Line { a: m(b), b: m(a) },
-                        Seg::Arc { a, b, c, ccw } => Seg::Arc { a: m(b), b: m(a), c: m(c), ccw },
+                        Seg::Arc { a, b, c, ccw } => Seg::Arc {
+                            a: m(b),
+                            b: m(a),
+                            c: m(c),
+                            ccw,
+                        },
                     })
                     .collect(),
             })

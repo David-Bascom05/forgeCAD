@@ -277,18 +277,35 @@ impl TurnCam {
         k: usize,
         pi: usize,
         chuck: &forge_turn::ops::Chuck,
-    ) -> Result<(forge_turn::profile::HalfProfile, forge_cam_geom::region::Region, f64), String> {
+    ) -> Result<
+        (
+            forge_turn::profile::HalfProfile,
+            forge_cam_geom::region::Region,
+            f64,
+        ),
+        String,
+    > {
         use forge_cam_geom::boolean::{Op, boolean, region_of};
         if self.setup_part[k] != pi {
             return Err("from: a lathe setup of the same part".into());
         }
         let (name, s1) = &self.setups[k];
         if s1.start.is_some() {
-            return Err(format!("from: `{name}` is itself a second operation: a third is not taken yet"));
+            return Err(format!(
+                "from: `{name}` is itself a second operation: a third is not taken yet"
+            ));
         }
-        let job: Vec<forge_turn::ops::OpPath> =
-            self.paths.iter().filter(|p| p.1 == k).map(|p| p.2.clone()).collect();
-        let Some(cut) = job.iter().rev().find(|p| p.tool.kind == forge_turn::insert::Kind::Part) else {
+        let job: Vec<forge_turn::ops::OpPath> = self
+            .paths
+            .iter()
+            .filter(|p| p.1 == k)
+            .map(|p| p.2.clone())
+            .collect();
+        let Some(cut) = job
+            .iter()
+            .rev()
+            .find(|p| p.tool.kind == forge_turn::insert::Kind::Part)
+        else {
             return Err(format!(
                 "from: `{name}` does not part the piece off: end it with part_off(..) so the second operation has the piece to grip"
             ));
@@ -298,18 +315,29 @@ impl TurnCam {
         // the exact stock (booleans): the columns may stand a sliver proud of a turned diameter
         let rep = forge_turn::ops::certify(s1, &job, None)?;
         if !rep.ok() {
-            return Err(format!("from: `{name}` is refused, so what it leaves is not known"));
+            return Err(format!(
+                "from: `{name}` is refused, so what it leaves is not known"
+            ));
         }
-        let end = rep.stock_end.ok_or("from: the first operation's stock is not known")?;
+        let end = rep
+            .stock_end
+            .ok_or("from: the first operation's stock is not known")?;
         let big = s1.bar_r + 10.0;
         let piece_box = forge_cam_geom::region::Region {
             loops: vec![forge_turn::profile::rect(0.0, zc, big, s1.bar_front + 10.0)],
         };
-        let piece = region_of(&boolean(&end, &piece_box, Op::Inter).map_err(|e| format!("the piece: {e:?}"))?);
-        let (grown, _) = forge_cam_geom::offset::offset(&piece, -0.001).map_err(|e| format!("the piece: {e:?}"))?;
+        let piece =
+            region_of(&boolean(&end, &piece_box, Op::Inter).map_err(|e| format!("the piece: {e:?}"))?);
+        let (grown, _) =
+            forge_cam_geom::offset::offset(&piece, -0.001).map_err(|e| format!("the piece: {e:?}"))?;
         // the axis stays the axis: what the growing put past it is cut back
         let right = forge_cam_geom::region::Region {
-            loops: vec![forge_turn::profile::rect(0.0, zc - 1.0, big + 1.0, s1.bar_front + 11.0)],
+            loops: vec![forge_turn::profile::rect(
+                0.0,
+                zc - 1.0,
+                big + 1.0,
+                s1.bar_front + 11.0,
+            )],
         };
         let piece = region_of(
             &boolean(&region_of(&grown), &right, Op::Inter).map_err(|e| format!("the piece: {e:?}"))?,
@@ -319,7 +347,12 @@ impl TurnCam {
         let start = forge_turn::profile::flip_z(&piece, zf);
         // the jaws close on the widest of the piece in their band
         let band = forge_cam_geom::region::Region {
-            loops: vec![forge_turn::profile::rect(0.0, chuck.z_face - chuck.grip, big + 1.0, chuck.z_face)],
+            loops: vec![forge_turn::profile::rect(
+                0.0,
+                chuck.z_face - chuck.grip,
+                big + 1.0,
+                chuck.z_face,
+            )],
         };
         let held = region_of(&boolean(&start, &band, Op::Inter).map_err(|e| format!("the grip: {e:?}"))?);
         if held.loops.is_empty() {
@@ -603,11 +636,15 @@ impl TurnCam {
                 // a second operation: the part turned end for end, the stock what the first left
                 // of it once parted off (its exact stock grown by 1 µm, from the blade's far side
                 // on), the jaws on a diameter turned there
-                let second = match a.get("from") {
-                    None => None,
-                    Some(V::Setup(k)) => Some(self.second_op(*k, *pi, &chuck)?),
-                    Some(_) => return Err("from: SETUP (the lathe setup this one continues, the part turned end for end)".into()),
-                };
+                let second =
+                    match a.get("from") {
+                        None => None,
+                        Some(V::Setup(k)) => Some(self.second_op(*k, *pi, &chuck)?),
+                        Some(_) => return Err(
+                            "from: SETUP (the lathe setup this one continues, the part turned end for end)"
+                                .into(),
+                        ),
+                    };
                 let (part, bar_r, bar_front, start, grip_r) = match second {
                     Some((part, start, grip_r)) => {
                         let bb = bbox_of(&start);

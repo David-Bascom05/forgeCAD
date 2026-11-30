@@ -183,7 +183,10 @@ impl Setup {
             loops: vec![rect(gr, z0 - 1.0, self.bar_r + 2.0, z1 + 1.0)],
         };
         let (grown, _) = offset(&self.part.region, -self.tol).map_err(bad)?;
-        for (what, keep) in [("wider than the jaws' grip", wide), ("not turned yet", boolean::region_of(&grown))] {
+        for (what, keep) in [
+            ("wider than the jaws' grip", wide),
+            ("not turned yet", boolean::region_of(&grown)),
+        ] {
             let out = if what.starts_with("wider") {
                 boolean::boolean(&held, &keep, Op::Inter).map_err(bad)?
             } else {
@@ -213,8 +216,14 @@ pub fn seg_box(sg: &Seg) -> ([f64; 2], [f64; 2]) {
             .add(Ival::pt(a.y).sub(Ival::pt(c.y)).sqr())
             .sqrt()
             .hi;
-        lo = [lo[0].min(Ival::pt(c.x).sub(Ival::pt(r)).lo), lo[1].min(Ival::pt(c.y).sub(Ival::pt(r)).lo)];
-        hi = [hi[0].max(Ival::pt(c.x).add(Ival::pt(r)).hi), hi[1].max(Ival::pt(c.y).add(Ival::pt(r)).hi)];
+        lo = [
+            lo[0].min(Ival::pt(c.x).sub(Ival::pt(r)).lo),
+            lo[1].min(Ival::pt(c.y).sub(Ival::pt(r)).lo),
+        ];
+        hi = [
+            hi[0].max(Ival::pt(c.x).add(Ival::pt(r)).hi),
+            hi[1].max(Ival::pt(c.y).add(Ival::pt(r)).hi),
+        ];
     }
     (lo, hi)
 }

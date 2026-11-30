@@ -22,7 +22,10 @@ fn a_kurt_dx6_holds_the_flange() {
     let top = cam.ops.iter().find(|o| o.name == "top").unwrap();
     assert_ne!(top.status, "refused", "{:?} {:?}", top.refusal, cam.errors);
     let held = top.held.as_deref().unwrap_or_default();
-    assert!(held.starts_with("held: ") && held.contains("30621 N clamp"), "{held}");
+    assert!(
+        held.starts_with("held: ") && held.contains("30621 N clamp"),
+        "{held}"
+    );
 }
 
 #[test]
@@ -32,7 +35,9 @@ fn a_vise_with_no_clamp_force_is_not_checked() {
     let top = cam.ops.iter().find(|o| o.name == "top").unwrap();
     assert_ne!(top.status, "refused", "{:?}", top.refusal);
     assert!(
-        top.held.as_deref().is_some_and(|h| h.starts_with("not checked") && h.contains("clamp force")),
+        top.held
+            .as_deref()
+            .is_some_and(|h| h.starts_with("not checked") && h.contains("clamp force")),
         "{:?}",
         top.held
     );
@@ -50,13 +55,23 @@ fn a_weak_clamp_does_not_hold_and_refuses_the_op() {
     )
     .unwrap();
     let cam = in_vise("weak-vise", &d);
-    assert!(cam.warnings.iter().all(|w| !w.contains("do not read")), "{:?}", cam.warnings);
+    assert!(
+        cam.warnings.iter().all(|w| !w.contains("do not read")),
+        "{:?}",
+        cam.warnings
+    );
     let top = cam.ops.iter().find(|o| o.name == "top").unwrap();
     assert_eq!(top.status, "refused", "{:?} {:?}", top.held, cam.errors);
     assert!(
-        top.refusal.as_deref().is_some_and(|r| r.contains("the part is not held")),
+        top.refusal
+            .as_deref()
+            .is_some_and(|r| r.contains("the part is not held")),
         "{:?}",
         top.refusal
     );
-    assert!(top.fix.as_deref().is_some_and(|f| f.contains("clamp force")), "{:?}", top.fix);
+    assert!(
+        top.fix.as_deref().is_some_and(|f| f.contains("clamp force")),
+        "{:?}",
+        top.fix
+    );
 }

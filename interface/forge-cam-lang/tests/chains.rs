@@ -23,7 +23,10 @@ fn a_contour_follows_the_bosss_base_edge() {
     assert_eq!(cam.certification(), "full");
     // the tool's centre on the circle r = 20 + 5 (the 10 mm tool outside it)
     let t = cam.programs[0].text.as_deref().unwrap();
-    assert!(t.contains("X25.") || t.contains("X-25.") || t.contains("Y25.") || t.contains("Y-25."), "{t}");
+    assert!(
+        t.contains("X25.") || t.contains("X-25.") || t.contains("Y25.") || t.contains("Y-25."),
+        "{t}"
+    );
 }
 
 #[test]
@@ -76,7 +79,9 @@ fn a_chain_that_is_not_one_closed_horizontal_loop_is_refused() {
             "{ROUGH}c = contour(op1, tool: t1, chain: chain(f, \"{text}\"))\n"
         ));
         assert!(
-            cam.errors.iter().any(|e| e.contains("chain(..)") && e.contains(says)),
+            cam.errors
+                .iter()
+                .any(|e| e.contains("chain(..)") && e.contains(says)),
             "{text}: {:?}",
             cam.errors
         );

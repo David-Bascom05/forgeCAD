@@ -1787,24 +1787,23 @@ impl Cam {
         })
     }
 
-    /// G8 for an op of setup su with tool ti: a vise holds the part by friction at both jaws,
+    /// G8 for an op with tool ti in a setup with this vise (its name and record): a vise holds the part by friction at both jaws,
     /// 2 μ F (F its clamp force, the record's), against the peak tangential cutting force at the
     /// op's resolved cut, Fc = 2 M / D (M the torque, D the tool's diameter), with a safety factor:
     /// held when 2 μ F ≥ SF · Fc. μ = 0.1 (dry steel on aluminium or steel is 0.2 or more: half of
     /// it, so a smooth or oily jaw is covered) and SF = 2. What is not known (no clamp force in
     /// the record, no resolved torque) is "not checked", never passed. None: no vise.
     fn holding(
-        &mut self,
-        su: usize,
+        &self,
+        vise: Option<&(String, Option<forge_workholding::Record>)>,
         ti: usize,
         rs: Option<&resolve::Resolved>,
     ) -> Result<Option<(String, Option<(String, String)>)>, String> {
         const MU: f64 = 0.1;
         const SF: f64 = 2.0;
-        let Some(name) = self.setups[su].vise.clone() else {
+        let Some((name, rec)) = vise else {
             return Ok(None);
         };
-        let rec = self.vise_record(&name).ok().flatten();
         let Some(clamp) = rec.as_ref().and_then(|r| r.vals.get("clamp_force").copied()) else {
             return Ok(Some((
                 format!("not checked: `{name}` states no clamp force (add `clamp_force` in N to its record)"),
@@ -1816,7 +1815,10 @@ impl Cam {
             return Ok(Some(("not checked: the cut's torque is not known".into(), None)));
         };
         if !(d > 0.0) {
-            return Ok(Some(("not checked: the tool's diameter is not known".into(), None)));
+            return Ok(Some((
+                "not checked: the tool's diameter is not known".into(),
+                None,
+            )));
         }
         let fc = 2.0 * m / (d / 1000.0);
         let hold = 2.0 * MU * clamp;
@@ -1893,9 +1895,7 @@ impl Cam {
                     return Err(format!("chain(..): `{text}` is not in the part"));
                 }
                 Some(_) => {
-                    return Err(format!(
-                        "chain(..): `{text}` is not edges; {CHAIN_USE}"
-                    ));
+                    return Err(format!("chain(..): `{text}` is not edges; {CHAIN_USE}"));
                 }
             }
         }
@@ -1952,7 +1952,11 @@ impl Cam {
         }
         let z = z0.unwrap_or(0.0);
         let lp = chain_loop(segs)?;
-        let lp = if forge_cam::leads::area(&lp.segs) < 0.0 { lp.reversed() } else { lp };
+        let lp = if forge_cam::leads::area(&lp.segs) < 0.0 {
+            lp.reversed()
+        } else {
+            lp
+        };
         Ok(V::Chain {
             part: i,
             z,
@@ -2271,7 +2275,10 @@ impl Cam {
         }
         let p = &self.parts[i];
         if p.src.is_empty() {
-            return Err(format!("setup(.., up:): `{}` is not a modelled part, so it cannot be posed", p.file));
+            return Err(format!(
+                "setup(.., up:): `{}` is not a modelled part, so it cannot be posed",
+                p.file
+            ));
         }
         let (run, _) = forge_lang::run(
             &p.src,
@@ -4015,7 +4022,9 @@ impl Cam {
                         let deg = get_num(a, "spin", Some(0.0))?;
                         let q = deg / 90.0;
                         if q.fract() != 0.0 {
-                            return Err(format!("spin: {deg}: a whole number of quarter turns (0, 90, 180, 270)"));
+                            return Err(format!(
+                                "spin: {deg}: a whole number of quarter turns (0, 90, 180, 270)"
+                            ));
                         }
                         Some(forge_cam::pose::from_up(up, q as i32))
                     }
@@ -4806,7 +4815,7 @@ impl Cam {
             pdir: Default::default(),
             hold: Some(sj.hold.clone()),
             turn_of: None,
-                    pose_of: None,
+            pose_of: None,
             file: format!("{name} (soft jaws, {})", bl.name),
             faces: sj.part.clone(),
             faces_text: std::sync::OnceLock::new(),
@@ -6847,11 +6856,22 @@ impl Cam {
             _ => return Err(format!("{kind}(SETUP, ..)")),
         };
         let resolved;
-        let a = if a.values().any(|v| matches!(v, V::Height { .. } | V::Chain { .. })) {
+        let a = if a
+            .values()
+            .any(|v| matches!(v, V::Height { .. } | V::Chain { .. }))
+        {
             resolved = self.heights_in(su, a)?;
             &resolved
         } else {
             a
+        };
+        // G8's vise record, read (and cached) before the setup is borrowed
+        let vise = match self.setups[su].vise.clone() {
+            Some(n) => {
+                let rec = self.vise_record(&n).ok().flatten();
+                Some((n, rec))
+            }
+            None => None,
         };
         let s = &self.setups[su];
         let part = &self.parts[s.part];
@@ -7094,7 +7114,7 @@ impl Cam {
                 out.resolved = rs;
                 // G8: the vise holds the part against the cut
                 if out.status != "refused"
-                    && let Some((held, refusal)) = self.holding(su, ti, out.resolved.as_ref())?
+                    && let Some((held, refusal)) = self.holding(vise.as_ref(), ti, out.resolved.as_ref())?
                 {
                     out.held = Some(held);
                     if let Some((why, fix)) = refusal {
@@ -10669,7 +10689,12 @@ fn chain_loop(mut segs: Vec<Seg>) -> Result<Loop, String> {
     let near = |p: P2, q: P2| (p.x - q.x).abs() <= NEAR && (p.y - q.y).abs() <= NEAR;
     let rev = |s: Seg| match s {
         Seg::Line { a, b } => Seg::Line { a: b, b: a },
-        Seg::Arc { a, b, c, ccw } => Seg::Arc { a: b, b: a, c, ccw: !ccw },
+        Seg::Arc { a, b, c, ccw } => Seg::Arc {
+            a: b,
+            b: a,
+            c,
+            ccw: !ccw,
+        },
     };
     let with_start = |s: Seg, p: P2| match s {
         Seg::Line { b, .. } => Seg::Line { a: p, b },
@@ -10701,7 +10726,10 @@ fn chain_loop(mut segs: Vec<Seg>) -> Result<Loop, String> {
                         segs.len()
                     ));
                 }
-                return Err(format!("chain(..): the chain is open at {}: no edge of it continues there", at(end)));
+                return Err(format!(
+                    "chain(..): the chain is open at {}: no edge of it continues there",
+                    at(end)
+                ));
             }
             [k] => {
                 let s = segs.remove(k);
@@ -10713,7 +10741,11 @@ fn chain_loop(mut segs: Vec<Seg>) -> Result<Loop, String> {
     }
     let (end, start) = (out.last().unwrap().end(), out[0].start());
     if !near(end, start) {
-        return Err(format!("chain(..): the chain is open at {} and {}", at(start), at(end)));
+        return Err(format!(
+            "chain(..): the chain is open at {} and {}",
+            at(start),
+            at(end)
+        ));
     }
     // closed exactly: the last segment ends where the first starts
     let last = out.pop().unwrap();
@@ -12588,7 +12620,10 @@ impl Cam {
                     ("kind", Json::Str(o.kind.into())),
                     ("setup", Json::Str(self.setups[o.setup].name.clone())),
                     ("status", Json::Str(o.status.into())),
-                    ("held", o.held.as_ref().map_or(Json::Null, |h| Json::Str(h.clone()))),
+                    (
+                        "held",
+                        o.held.as_ref().map_or(Json::Null, |h| Json::Str(h.clone())),
+                    ),
                     ("tool", tool.unwrap_or(Json::Null)),
                     (
                         "plan",

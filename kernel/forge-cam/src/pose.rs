@@ -52,7 +52,8 @@ pub fn inverse(r: &Rot) -> Rot {
 
 /// Whether `r` is a signed permutation with determinant +1.
 pub fn is_rotation(r: &Rot) -> bool {
-    let perm = (0..3).all(|i| r[i].iter().filter(|&&x| x != 0).count() == 1 && r[i].iter().all(|&x| x.abs() <= 1))
+    let perm = (0..3)
+        .all(|i| r[i].iter().filter(|&&x| x != 0).count() == 1 && r[i].iter().all(|&x| x.abs() <= 1))
         && (0..3).all(|j| (0..3).filter(|&i| r[i][j] != 0).count() == 1);
     let det = r[0][0] as i32 * (r[1][1] as i32 * r[2][2] as i32 - r[1][2] as i32 * r[2][1] as i32)
         - r[0][1] as i32 * (r[1][0] as i32 * r[2][2] as i32 - r[1][2] as i32 * r[2][0] as i32)
@@ -168,10 +169,22 @@ mod tests {
         let sq = Region {
             loops: vec![Loop {
                 segs: vec![
-                    Seg::Line { a: p2(0.0, 0.0), b: p2(2.0, 0.0) },
-                    Seg::Line { a: p2(2.0, 0.0), b: p2(2.0, 1.0) },
-                    Seg::Line { a: p2(2.0, 1.0), b: p2(0.0, 1.0) },
-                    Seg::Line { a: p2(0.0, 1.0), b: p2(0.0, 0.0) },
+                    Seg::Line {
+                        a: p2(0.0, 0.0),
+                        b: p2(2.0, 0.0),
+                    },
+                    Seg::Line {
+                        a: p2(2.0, 0.0),
+                        b: p2(2.0, 1.0),
+                    },
+                    Seg::Line {
+                        a: p2(2.0, 1.0),
+                        b: p2(0.0, 1.0),
+                    },
+                    Seg::Line {
+                        a: p2(0.0, 1.0),
+                        b: p2(0.0, 0.0),
+                    },
                 ],
             }],
         };
