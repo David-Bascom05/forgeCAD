@@ -117,8 +117,12 @@ async function click(p, key) {
 
     fs.writeFileSync(part, cad.replace("shared t = 14", "shared t = 16"));
     p = await open();
-    await wait(p, "stale selected cell refused", f => /stale Tet10 split/.test(f.error ?? f.status) && !f.elements && !f.selected_element);
-    assert.equal(await liveSignature(p), null);
+    // the split is an anchored mesh control: on the thicker part it reattaches or says why not,
+    // the study still meshes, and the browser shows what native forgecad makes of the same text
+    const followed = await wait(p, "the split follows the revised CAD", f => !f.pending && !f.error && f.elements > 0
+      && f.controls?.length === 1 && f.controls[0].kind === "split" && f.controls[0].detail && !f.selected_element);
+    assert.equal(await liveSignature(p), signature(study));
+    assert.ok(followed.fea.controls[0].detail.length > 0);
     assert.equal(read(study), saved);
     t.check(p);
     await p.close();
@@ -148,7 +152,7 @@ async function click(p, key) {
     await click(p, "open-study");
     await wait(p, "picked bracket study opened", f => f.kind === "solid" && f.path === "/project/member.fg" && f.elements === base.elements);
     t.check(p);
-    console.log(`ok - browser bracket sizing, isolation, Tet10 ${selected} split, undo/redo, persistence, stale CAD, quality, named cases and posed assembly picking`);
+    console.log(`ok - browser bracket sizing, isolation, Tet10 ${selected} split, undo/redo, persistence, a CAD change followed, quality, named cases and posed assembly picking`);
   } finally {
     await browser?.close();
     server?.proc.kill();
