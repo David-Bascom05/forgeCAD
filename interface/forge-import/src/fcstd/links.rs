@@ -299,7 +299,7 @@ fn internal(s: &str) -> bool {
 #[derive(Default)]
 pub(super) struct Lk {
     /// `shared NAME = ..` lines, each after what it reads.
-    pub shared: Vec<String>,
+    pub shared: Vec<(String, String)>,
     pub decl: HashMap<Src, W>,
     pub busy: HashSet<Src>,
     pub links: Vec<Link>,
@@ -308,6 +308,28 @@ pub(super) struct Lk {
     pub lits: Vec<(String, String)>,
     /// Off: every number as it is (the translation tried again without links).
     pub off: bool,
+}
+
+impl Lk {
+    /// Which shared params the program reads: those a feature reads, and what those read. One
+    /// declared for a link that then kept its number is left out (it would be unused).
+    pub fn used(&self, blocks: &[String]) -> Vec<bool> {
+        let reads = |text: &str, name: &str| {
+            text.match_indices(name).any(|(i, _)| {
+                let before = text[..i].chars().next_back();
+                let after = text[i + name.len()..].chars().next();
+                let word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
+                !word(before) && !word(after)
+            })
+        };
+        let mut used = vec![false; self.shared.len()];
+        for i in (0..self.shared.len()).rev() {
+            let name = &self.shared[i].0;
+            used[i] = blocks.iter().any(|b| reads(b, name))
+                || (i + 1..self.shared.len()).any(|j| used[j] && reads(self.shared[j].1.split('\n').nth(1).unwrap_or(""), name));
+        }
+        used
+    }
 }
 
 struct Res<'t, 'd, 'a, 'i, 'c> {
@@ -479,9 +501,8 @@ impl<'d, 'a, 'i> Tr<'d, 'a, 'i> {
             }
         };
         let name = self.shared_name(src);
-        self.lk
-            .shared
-            .push(format!("# {}\nshared {name} = {text}\n", self.src_text(src)));
+        let line = format!("# {}\nshared {name} = {text}\n", self.src_text(src));
+        self.lk.shared.push((name.clone(), line));
         if expr {
             self.lk.links.push(Link {
                 param: name.clone(),

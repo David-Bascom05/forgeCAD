@@ -1622,7 +1622,9 @@ impl Tr<'_, '_, '_> {
     /// The program so far: the world plane, the shared params, the features.
     fn program(&self) -> String {
         let mut s = String::from(PRELUDE);
-        for b in self.lk.shared.iter().chain(&self.blocks) {
+        let used = self.lk.used(&self.blocks);
+        let shared = self.lk.shared.iter().zip(&used).filter(|x| *x.1).map(|x| &x.0.1);
+        for b in shared.chain(&self.blocks) {
             s += b;
         }
         s
@@ -3776,7 +3778,11 @@ fn body_of(doc: &Doc, b: &str) -> Body {
             }
         });
         out.names = t.named.clone();
-        out.links = t.lk.links.clone();
+        // a shared param left out is no link
+        let used = t.lk.used(&t.blocks);
+        let dropped: Vec<&str> =
+            t.lk.shared.iter().zip(&used).filter(|x| !*x.1).map(|x| x.0.0.as_str()).collect();
+        out.links = t.lk.links.iter().filter(|l| !dropped.contains(&l.param.as_str())).cloned().collect();
         out.warnings = t.lk.warnings.clone();
         out.hints = t.hints();
         if !matches!(r, Some(Fail::Unsupported(_) | Fail::Unresolved(_) | Fail::Bug(_))) {
