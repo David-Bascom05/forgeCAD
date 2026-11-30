@@ -174,14 +174,25 @@ On this branch head, with CalculiX 2.21 and native vs WASI builds, every script 
 
 ## Determinism
 
-forge-fea-verify's report, decks and field files are byte-identical across:
+forge-fea-verify's report, decks and field files are byte-identical in two comparisons:
 
-- native x86-64;
-- wasm32-wasip1 under Node;
-- FORGECAD_THREADS=1 and the default.
+- **One thread vs N threads:** FORGECAD_THREADS=1 against the default, on the reporting meshes.
+  The general solve's factorization is single-threaded, so thread count cannot change its
+  order of operations.
+- **Native x86-64 vs wasm32-wasip1 under Node:** on the quick meshes.
 
-The general solve's factorization is single-threaded, so thread count cannot change its order of
-operations. The workflow checks all three every run.
+The wasm comparison stops at the quick meshes because two reporting meshes need larger direct
+factors than a 32-bit heap allows:
+
+| Case | Factor panel | wasm32 |
+| --- | ---: | --- |
+| LE10 | 1.15 GB | allocation refused |
+| LE11 | 2.80 GB | past wasm32's address space |
+
+In both cases the solve reports an allocation refusal with the panel size. It does not pass for
+a singular matrix. Phase 2's iterative solver is to lift this.
+
+The workflow checks both comparisons every run.
 
 ## What verification found open
 

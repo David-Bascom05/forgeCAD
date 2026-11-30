@@ -298,7 +298,13 @@ pub fn solve(p: &Problem) -> Result<Solution, String> {
         .collect::<Vec<[f64; 3]>>();
     let xyz = p.points.iter().map(|q| [q.x, q.y, q.z]).collect::<Vec<_>>();
     let plan = FixedPlan::spatial(&k, &xyz, &free).ok_or(crate::BAD_FACTOR)?;
-    let factor = plan.factor(&k).ok_or(crate::BAD_FACTOR)?;
+    // An allocation refusal (a wasm32 heap, say) says so, with the size, rather than passing
+    // for an unrestrained or singular matrix.
+    let bytes = plan.numeric_panel_bytes();
+    let factor = plan
+        .try_factor(&k)
+        .map_err(|err| format!("could not allocate sparse factor storage ({bytes}-byte panel): {err}"))?
+        .ok_or(crate::BAD_FACTOR)?;
     let mut disp = factor.solve(&rhs).ok_or(crate::BAD_FACTOR)?;
     for (d, u) in disp.iter_mut().zip(&up) {
         for c in 0..3 {

@@ -9,8 +9,8 @@
 #              LE1, LE10, LE11; MacNeal-Harder straight, curved and twisted beams and the
 #              thick-walled cylinder (nu 0.49, 0.499, 0.4999). Targets, tolerances and sources:
 #              verify/forge-fea-verify/src/cases.rs, research/fea/verification.md
-#   identity   the verify outputs (report, decks, fields) byte-identical native vs wasm32-wasip1
-#              and at FORGECAD_THREADS=1 vs the default
+#   identity   the verify outputs (report, decks, fields) byte-identical at FORGECAD_THREADS=1 vs
+#              the default, and native vs wasm32-wasip1 on the quick meshes
 #   cli        the forgecad fea CLI's exported decks solved in CalculiX, plus its native = WASI
 #              mesh signatures, decks and fields (research/fea/*_parity.py, solid_ccx.py)
 name: fea verify
@@ -75,13 +75,17 @@ jobs:
         run: |
           mkdir -p out
           target/release/forge-fea-verify --out out | tee out/cases.txt
-      - name: identical at one thread and as wasm
+      # wasm32 compares on the quick meshes: the LE10 and LE11 reporting meshes need 1.1 and
+      # 2.8 GB direct-factor panels, past a 32-bit heap (the iterative solver is to lift this)
+      - name: identical at one thread, and as wasm on the quick meshes
         shell: bash
         run: |
           FORGECAD_THREADS=1 target/release/forge-fea-verify --out out1 > /dev/null
+          diff -r -x cases.txt out out1 && echo "out = out1, byte for byte"
+          target/release/forge-fea-verify --quick --out outq | tee outq.txt
           node --no-turbo-fast-api-calls tools/wasi-run.mjs target/wasm32-wasip1/release/forge-fea-verify.wasm \
-            --out "$PWD/outw" > /dev/null
-          for d in out1 outw; do diff -r -x cases.txt out "$d" && echo "out = $d, byte for byte"; done
+            --quick --out "$PWD/outqw" > outqw.txt
+          diff -r outq outqw && diff outq.txt outqw.txt && echo "quick native = quick wasm, byte for byte"
       - name: CalculiX and Code_Aster on the same discrete problems
         run: |
           python3 research/fea/verify_external.py out --ccx ccx --aster-image "$ASTER_IMAGE" \

@@ -38,8 +38,9 @@ Phase 1 is the prototype (`prototype/fea-prism`) merged with main and held to ev
 - **Code_Aster 17.4.22:** agrees to 1e-11 or better on straight-sided cells, including ν 0.4999.
   On curved cells it differs by its own TETRA10 quadrature: 1e-7 to 6e-4, shrinking with
   refinement.
-- **Identity:** native and wasm32-wasip1 give byte-identical verification outputs, as do one
-  and N threads.
+- **Identity:** one and N threads give byte-identical verification outputs. So do native and
+  wasm32-wasip1 on the quick meshes; the LE10 and LE11 reporting meshes need direct factors past
+  a 32-bit heap.
 - **CLI decks:** `solid_ccx.py`, `general_solid_parity.py` and `shell_patch.py` pass on the
   merged branch with CalculiX 2.21. forgecad's native and WASI meshes, decks and fields are
   byte-identical.
