@@ -299,8 +299,8 @@ impl Session {
                     }
                     return Ok(r);
                 }
-                if cmd == "build" && forge_lang::robot::is_robot(&src) {
-                    return self.build_robot(a);
+                if cmd == "build" && forge_lang::urdf::is_setup(&src) {
+                    return self.build_setup(a);
                 }
                 let run = self.run_src(&path, &src, cmd == "build");
                 Ok(Self::report(&run, &src))
@@ -1169,9 +1169,7 @@ impl Session {
         use forge_urdf as urdf;
         let o = urdf::Options::parse(&a.words)?;
         let (path, src) = self.read(&a.file)?;
-        let name = Path::new(&a.file)
-            .file_stem()
-            .map_or_else(|| "part".into(), |n| n.to_string_lossy().into_owned());
+        let name = forge_urdf::setup::name_of(&a.file, &src);
         let r = self.urdf_of(&path, &src, &name, &o)?;
         Ok(match r {
             Ok(e) => Reply {
@@ -1189,9 +1187,9 @@ impl Session {
         })
     }
 
-    /// A part, an assembly or a robot document (`forge_lang::robot`) as URDF: a robot document's
-    /// source is built and its overrides applied. The outer error is the session's (a file it
-    /// cannot read), the inner the export's typed refusal.
+    /// A part, an assembly or a URDF setup (`forge_lang::urdf`) as URDF, by the path the app's
+    /// URDF environment takes too (`forge_urdf::setup::export`). The outer error is the
+    /// session's (a file it cannot read), the inner the export's typed refusal.
     fn urdf_of(
         &mut self,
         path: &Path,
@@ -1199,43 +1197,14 @@ impl Session {
         name: &str,
         o: &forge_urdf::Options,
     ) -> Result<Result<forge_urdf::Exported, forge_urdf::UrdfError>, String> {
-        use forge_urdf::{self as urdf, robot};
-        let doc_dir = path.parent().map(Path::to_path_buf);
-        let (robot, src_path, src_text) = if robot::is_robot(src) {
-            let r = match robot::read(src, doc_dir.as_deref()) {
-                Ok(r) => r,
-                Err(es) => {
-                    let t: Vec<String> = es.iter().map(ToString::to_string).collect();
-                    return Ok(Err(urdf::UrdfError::Robot(t.join("; "))));
-                }
-            };
-            let Some(sp) = r.source_path.clone() else {
-                return Ok(urdf::export_unlinked(name, o, &r));
-            };
-            let (sp, text) = self.read(&sp.to_string_lossy())?;
-            (Some(r), sp, text)
-        } else {
-            (None, path.to_path_buf(), src.to_string())
-        };
-        let dir = src_path.parent().map(Path::to_path_buf);
-        let opts = Options {
-            dir: dir.clone(),
-            root: self.root.clone(),
-            render: true,
-            kin: true,
-            overlap: false,
-            ..Options::default()
-        };
-        let run = forge_lang::run(&src_text, opts, Default::default()).0;
-        Ok(urdf::export_robot(&run, name, dir.as_deref(), o, robot.as_ref()))
+        let root = self.root.clone();
+        forge_urdf::setup::export(path, src, name, o, root, &mut |p| self.read(&p.to_string_lossy()))
     }
 
-    /// `build` of a robot document: the export's report, no file.
-    fn build_robot(&mut self, a: &Args) -> Result<Reply, String> {
+    /// `build` of a URDF setup: the export's report, no file.
+    fn build_setup(&mut self, a: &Args) -> Result<Reply, String> {
         let (path, src) = self.read(&a.file)?;
-        let name = Path::new(&a.file)
-            .file_stem()
-            .map_or_else(|| "robot".into(), |n| n.to_string_lossy().into_owned());
+        let name = forge_urdf::setup::name_of(&a.file, &src);
         // a build reports what is missing without refusing on it
         let o = forge_urdf::Options {
             placeholder: true,

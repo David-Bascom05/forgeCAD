@@ -584,7 +584,7 @@ fn the_examples_export() {
             "unified/hinged_box.fg",
             vec!["urdf", "effort", "2", "velocity", "1"],
         ),
-        ("robot/arm2.fg", vec!["urdf", "effort", "5", "velocity", "1"]),
+        ("urdf/arm2.fg", vec!["urdf", "effort", "5", "velocity", "1"]),
     ] {
         let p = root.join(file);
         let src = std::fs::read_to_string(&p).expect("the example");

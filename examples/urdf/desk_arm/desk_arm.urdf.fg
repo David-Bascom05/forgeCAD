@@ -1,0 +1,29 @@
+# The desk arm's URDF setup: linked to desk_arm.fg, with what its URDF needs on top: each axis's
+# torque and speed (N m and rad/s; the fingers' N and m/s), the joints' damping, the gearboxes,
+# and the tool's frame between the fingers (`forgecad export desk_arm.urdf.fg urdf`).
+urdf
+
+shared heavy = 12
+shared medium = 6
+shared light = 2
+shared slow = 1.6
+shared fast = 3.2
+shared damp = 0.2
+shared grip_force = 20
+shared grip_speed = 0.05
+shared ratio_big = 100
+shared ratio_small = 50
+shared tcp = 74
+src = source("desk_arm.fg")
+
+actuation(effort: light, velocity: fast)
+joint(src.waist, effort: heavy, velocity: slow, damping: damp)
+joint(src.shoulder, effort: heavy, velocity: slow, damping: damp)
+joint(src.elbow, effort: medium, velocity: slow, damping: damp)
+joint(src.jaw_l, effort: grip_force, velocity: grip_speed)
+joint(src.jaw_r, effort: grip_force, velocity: grip_speed)
+transmission(src.waist, actuator: "m1", reduction: ratio_big)
+transmission(src.shoulder, actuator: "m2", reduction: ratio_big)
+transmission(src.elbow, actuator: "m3", reduction: ratio_small)
+gripper = link(src.tool)
+tool0 = frame(on: gripper, at: pose(at: (0, 0, tcp)))
