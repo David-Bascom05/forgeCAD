@@ -415,6 +415,9 @@ pub struct Eval<'s> {
     pub measured_now: bool,
     /// Params whose definitions measure the part: `SetParam` would cut them off it.
     pub measured: BTreeSet<ParamKey>,
+    /// Names the chosen configuration's `suppress:` took out of the build, with all that reads
+    /// them (`configs::skips`).
+    pub state_skipped: BTreeSet<String>,
     /// Measure the part's volume after every feature.
     pub volumes: bool,
     /// Run the slow checks (a thermoform's wall simulation, what changed nothing, a sketch's
@@ -576,6 +579,7 @@ impl<'s> Eval<'s> {
             props: Default::default(),
             measured_now: false,
             measured: BTreeSet::new(),
+            state_skipped: BTreeSet::new(),
             comps: vec![],
             comp_path: String::new(),
             total: Default::default(),
@@ -1206,6 +1210,16 @@ impl<'s> Eval<'s> {
     }
 
     pub fn stmt(&mut self, s: &Stmt) -> R<()> {
+        // the chosen configuration suppresses it, or it reads what that suppressed
+        if self
+            .props
+            .configs
+            .as_ref()
+            .is_some_and(|t| !t.suppress().is_empty())
+            && crate::configs::skips(self, s)
+        {
+            return Ok(());
+        }
         // loops in loops can ask for any number of statements, and each feature is kept
         let n = self.total.steps.get() + 1;
         self.total.steps.set(n);

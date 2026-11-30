@@ -22,6 +22,38 @@ Every item carries the same obligations:
   Existing parts must stay bit-identical (`tools/speed/bits.txt`) and existing sketches must solve
   the same.
 
+## Status (PR A: sketcher, part modelling, params and inspection)
+
+Batched by the owner into three PRs: A (areas 1–3), B (4–5), C (6–7, without 7f/7g, which wait
+for the owner). PR A, from `claude/repo-review-mbdrlj-gaps-sketcher-3d`:
+
+| # | Done as | Tests |
+|---|---|---|
+| 1a | `construction:` on every curve and shape; the Construction tool flips the chosen | `sketch_construction.rs`, GUI `sketch_gaps.rs` |
+| 1b | Trim on lines, arcs, circles, rect and polygon sides, written back as rows | `tools.rs` tests, GUI |
+| 1c | Live drag with the solver, minimal rows on release, freedom shown | `drag_all` test, GUI |
+| 1d | `S.region(at: P)`: a face of the planar arrangement | `sketch_regions.rs`, GUI |
+| 1e | `sketch S(on: space)`: points, lines, arcs, splines and 3D constraints; 3D Sketch tool (design: `sketch3d.md`) | `sketch_space.rs`, GUI |
+| 2a | `scale(of:, by: k \| (kx, ky, kz), about:)`, kinds kept, typed refusal; Scale tool (Bodies) | `scale.rs`, GUI `model_tools_gaps.rs` |
+| 2b | `shell(.., walls: [(FACES, t), ..])`; Shell form's Thicker Faces | `shell_walls.rs`, GUI |
+| 2c | `sweep(.., corners: "miter" \| "round")`; Sweep form's Corners | `sweep_corners.rs`, GUI |
+| 2d | a flat face as a loft profile; `tangent: true`; Loft form's Start/End Face, Tangent | `loft_faces.rs`, GUI |
+| 2e | `configs(default:, ROW: {..})` with model states (`suppress:`, `instances:`), `--config`/`--state`, `part(F, config:)`, `F.fg#ROW`; Parameters dialog's Configuration picker (design: `configurations.md`) | `configs.rs`, GUI |
+| 3a | Parameters dialog: equations (`SetParamText`), New, Rename, Make shared | `param_text.rs`, GUI `params_gaps.rs` |
+| 3b | `.distance(B)`, `.angle(B)`, `.radius`, `.area`, `.length`; `MeasuredParam` | `measured.rs` |
+| 3c | Inspect › Analysis: Zebra, Draft, Curvature | GUI `analysis_views.rs` |
+
+Each language extension has its Lean entry (`Extension.lean`, `COVERAGE.md`).
+
+Follow-ups, not in PR A:
+- 1e: a finished 3D sketch is not drawn in the view outside its tool, nor reopened for drawing
+  (edit its text); members on 3D sketches; its overlay draws over the solid without depth.
+- 2a: per-axis scale of a sphere or a curved face off the axes is refused (typed).
+- 2d: tangent to faces that lean off square (drafted or chamfered rims) is refused (typed).
+- 2e: a configuration picker on an assembly occurrence; a family table as CSV (with PR B's BOM writer).
+- 3c: curvature is from the view's mesh (approximate); exact curvature from the surfaces'
+  derivatives at the tessellation's points is a follow-up.
+
 Paths below are abbreviated:
 
 | Short | Path |

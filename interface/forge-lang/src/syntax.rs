@@ -2166,7 +2166,8 @@ pub fn walk_expr<'s>(e: &'s Expr, f: &mut dyn FnMut(&'s Expr)) {
     }
 }
 
-fn walk_exprs<'s>(stmts: &'s [Stmt], f: &mut dyn FnMut(&'s Expr)) {
+/// Every expression of `stmts`, nested statements' too.
+pub fn walk_exprs<'s>(stmts: &'s [Stmt], f: &mut dyn FnMut(&'s Expr)) {
     let expr = walk_expr;
     walk(stmts, &mut |s| match &s.kind {
         StmtKind::Shared { value, .. }

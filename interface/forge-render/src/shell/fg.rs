@@ -417,6 +417,8 @@ pub struct FgPanel {
     pub dirty: bool,
     pub feats: Vec<FeatRow>,
     pub params: Vec<ParamRow>,
+    /// The part family's table: its rows, the one built (the Parameters dialog's picker).
+    pub configs: Option<forge_lang::configs::Table>,
     pub issues: Vec<Issue>,
     /// The part's measures and the rebuild's times, in a line.
     pub summary: String,
@@ -1519,6 +1521,28 @@ impl Shell {
                     .font(sans(11.0))
                     .color(t.ink2),
                 );
+                // a part family: the configuration built, chosen here
+                if let Some(table) = fg.configs.clone() {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Configuration").font(medium(12.0)).color(t.ink));
+                        let r = egui::ComboBox::from_id_salt("fg-config")
+                            .selected_text(&table.chosen)
+                            .width(160.0)
+                            .show_ui(ui, |ui| {
+                                for (k, row) in table.rows.iter().enumerate() {
+                                    let r = ui.selectable_label(*row == table.chosen, row);
+                                    places.push((format!("fg:config:{k}"), r.rect));
+                                    if r.clicked() && *row != table.chosen {
+                                        match forge_lang::configs::choose_op(&fg.source, row) {
+                                            Ok(op) => out.push(FgAct::Apply(op)),
+                                            Err(e) => fg.refused = Some(e.to_string()),
+                                        }
+                                    }
+                                }
+                            });
+                        places.push(("fg:config".into(), r.response.rect));
+                    });
+                }
                 ui.add_space(4.0);
                 let params = fg.params.clone();
                 egui::ScrollArea::vertical()

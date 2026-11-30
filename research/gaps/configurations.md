@@ -30,6 +30,20 @@ shared W = size.W
 - `query F configs` lists the rows, each row's values and the one built (`Props::configs`,
   carried to `Run::props`).
 
+## Model states (Simplify's needs, one mechanism)
+
+A row carries a state through reserved keys (`configs::STATE_KEYS`):
+
+- `suppress: ["id", ..]`: when the row is built, those statements are out, with every later
+  statement reading what they bind (the Suppress op's closure, applied as the evaluator goes:
+  `configs::skips`). Statements before the table are not affected.
+- `instances: {occ: "suppressed" | "hidden"}` in an assembly: suppressed is the occurrence's
+  `suppressed: true`; hidden is listed (`Table::hidden`) for a view and for Simplify's `exclude`.
+- `--state NAME` is `--config NAME`; `"F.fg#NAME"` splits with `configs::source`, and the source
+  is read as `choose(text, NAME)`, so a digest of that text changes with the state.
+- `configs::choose_op(src, row)` is the choice as a typed op (`SetParamText` on a shared table,
+  `SetArg` on an assigned one): the Parameters dialog's Configuration picker sends it.
+
 ## Why not the block in PLAN.md
 
 PLAN.md sketched a `configs NAME { .. }` block with a column header. The grammar is LL(1) and
@@ -39,7 +53,7 @@ keyed-map literal already writes a table row. The built-in adds one name, proved
 
 ## Not yet
 
-- The app: a configuration dropdown in the Parameters dialog and on an occurrence (with 3a).
+- The app: the dropdown on an occurrence (the Parameters dialog has one).
 - A family table as CSV: comes with the BOM export's CSV writer (PR B).
 - Editing a row's value with `SetParam` (the values are literals inside the call, not params):
   for now an edit of the text; a `SetConfigValue` op would follow `SetArg`.

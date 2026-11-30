@@ -25,6 +25,11 @@ pub fn param_label(kind: &str, name: &str) -> &'static str {
         "d" => "Distance",
         "r" => "Radius",
         "t" => "Thickness",
+        "t2" => "Thicker Wall",
+        "k" if kind == "scale" => "Scale",
+        "kx" => "Scale X",
+        "ky" => "Scale Y",
+        "kz" => "Scale Z",
         "ang" => "Angle",
         "n" => "Count",
         "step" => "Spacing",
@@ -124,6 +129,7 @@ pub fn title(kind: &str) -> &'static str {
         "facefillet" => "Face Fillet",
         "movebody" => "Move Bodies",
         "copybody" => "Copy Bodies",
+        "scale" => "Scale Bodies",
         "plane" => "Work Plane",
         "axis" => "Work Axis",
         "point" => "Work Point",
@@ -963,7 +969,9 @@ pub fn offer_lists(t: &mut FgTool, dir: Option<&std::path::Path>) {
     t.offer("font", beside(&["ttf", "otf"]));
     t.offer(
         "file",
-        beside(&["step", "stp", "brep", "igs", "iges", "x_t", "x_b", "xmt_txt", "xmt_bin"]),
+        beside(&[
+            "step", "stp", "brep", "igs", "iges", "x_t", "x_b", "xmt_txt", "xmt_bin",
+        ]),
     );
     t.offer("screw", screws.clone());
     t.offer("spec", screws);

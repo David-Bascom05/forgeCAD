@@ -2665,6 +2665,7 @@ impl Gui {
                 p.assembly = b.asm.is_some();
                 p.feats = b.feats;
                 p.params = b.params;
+                p.configs = b.configs;
                 p.issues = b.issues;
                 if let Some(u) = &b.undrawn {
                     p.undrawn = u.clone();

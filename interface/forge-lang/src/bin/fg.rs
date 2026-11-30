@@ -252,7 +252,7 @@ fn run_file(file: &str, args: &[String], build: bool) -> ExitCode {
         }
     };
     // a configuration of a part family: its table's default set to it
-    let src = match opt(args, "--config") {
+    let src = match opt(args, "--config").or(opt(args, "--state")) {
         None => src,
         Some(row) => match forge_lang::configs::choose(&src, row) {
             Ok(s) => s,

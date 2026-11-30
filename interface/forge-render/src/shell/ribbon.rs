@@ -449,6 +449,7 @@ fn groups(s: &Shell) -> Vec<Group> {
                 vec![
                     fg_new("Move", "movebody", "movebody"),
                     fg_new("Copy", "copybody", "copybody"),
+                    fg_new("Scale", "scale", "scale"),
                 ],
             ),
         ]

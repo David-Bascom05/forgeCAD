@@ -1069,6 +1069,8 @@ fn asm_call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
                 (a.flag("ground")?, a.flag("reference")?, a.flag("suppressed")?);
             let auto = source == Source::Inline && a.opt("ground").is_none();
             let id = ev.take_id(name, span)?;
+            // the configuration's state suppresses this occurrence
+            let suppressed = suppressed || crate::configs::instance_state(ev, &id) == Some("suppressed");
             ev.record(
                 &id,
                 if name == "part" { "instance" } else { "subassembly" },
@@ -1460,6 +1462,7 @@ fn std_part(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
     };
     let (ground, reference, suppressed) = (a.flag("ground")?, a.flag("reference")?, a.flag("suppressed")?);
     let id = ev.take_id("part", span)?;
+    let suppressed = suppressed || crate::configs::instance_state(ev, &id) == Some("suppressed");
     crate::stdparts::check(&spec, at).map_err(|err| Located {
         err,
         id: Some(id.clone()),

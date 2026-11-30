@@ -8,14 +8,77 @@ use crate::error::Error;
 use crate::eval::{Eval, R, Value};
 use crate::syntax::{Arg, ExprKind, Span, StmtKind};
 
+/// Row keys that are a model state, not values: features taken out of the build, and assembly
+/// occurrences suppressed or hidden.
+pub const STATE_KEYS: &[&str] = &["suppress", "instances"];
+
 /// A part's table of configurations: its rows' names in order, and the one it was built as.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Table {
     pub rows: Vec<String>,
     pub chosen: String,
-    /// Each row's values, by key, as text (a BOM's or a family table's columns).
+    /// Each row's values, by key, as text (a BOM's or a family table's columns); state keys apart.
     pub values: Vec<Vec<(String, String)>>,
+    /// Each row's model state: the ids its `suppress:` takes out, and its `instances:`
+    /// (occurrence id, "suppressed" or "hidden").
+    pub suppressed: Vec<Vec<String>>,
+    pub instances: Vec<Vec<(String, String)>>,
     pub span: Span,
+}
+
+impl Table {
+    fn at(&self) -> usize {
+        self.rows.iter().position(|r| *r == self.chosen).unwrap_or(0)
+    }
+    /// What the chosen row's `suppress:` takes out.
+    pub fn suppress(&self) -> &[String] {
+        &self.suppressed[self.at()]
+    }
+    /// The chosen row's hidden occurrences (a view's or Simplify's exclusions).
+    pub fn hidden(&self) -> Vec<String> {
+        self.instances[self.at()]
+            .iter()
+            .filter(|i| i.1 == "hidden")
+            .map(|i| i.0.clone())
+            .collect()
+    }
+}
+
+/// What the chosen configuration's `instances:` says of occurrence `id`.
+pub fn instance_state<'a>(ev: &'a Eval, id: &str) -> Option<&'a str> {
+    let t = ev.props.configs.as_ref()?;
+    t.instances[t.at()]
+        .iter()
+        .find(|i| i.0 == id)
+        .map(|i| i.1.as_str())
+}
+
+/// Whether statement `s` is out of the build in the chosen state: it binds an id `suppress:`
+/// names, or reads a name taken out (the Suppress op's closure); what it binds is then out too.
+pub fn skips(ev: &mut Eval, s: &crate::syntax::Stmt) -> bool {
+    let out: Vec<String> = ev
+        .props
+        .configs
+        .as_ref()
+        .map_or(vec![], |t| t.suppress().to_vec());
+    let binds = crate::edit::bound(std::slice::from_ref(s));
+    let mut take = binds.iter().any(|b| out.contains(b));
+    if let StmtKind::Param { owner, .. } = &s.kind {
+        take |= owner
+            .first()
+            .is_some_and(|o| out.contains(&o.name) || ev.state_skipped.contains(&o.name));
+    }
+    if !take && !ev.state_skipped.is_empty() {
+        crate::syntax::walk_exprs(std::slice::from_ref(s), &mut |e| {
+            if let ExprKind::Name(n) = &e.kind {
+                take |= ev.state_skipped.contains(n);
+            }
+        });
+    }
+    if take {
+        ev.state_skipped.extend(binds);
+    }
+    take
 }
 
 /// `configs(default: ROW, ROW: {..}, ..)`.
@@ -85,10 +148,68 @@ pub fn configs(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
     }
     let keys = |v: &Value| -> Vec<String> {
         match v {
-            Value::Map(m) => m.iter().map(|(k, _)| k.to_string()).collect(),
+            Value::Map(m) => m
+                .iter()
+                .map(|(k, _)| k.to_string())
+                .filter(|k| !STATE_KEYS.contains(&k.as_str()))
+                .collect(),
             _ => vec![],
         }
     };
+    // each row's state: `suppress: ["id", ..]`, `instances: {occ: "suppressed" | "hidden"}`
+    let mut suppressed = vec![];
+    let mut instances = vec![];
+    for (name, sp, v) in &rows {
+        let Value::Map(m) = v else {
+            unreachable!("checked a map")
+        };
+        let get = |k: &str| m.iter().find(|x| x.0.to_string() == k).map(|x| x.1.clone());
+        let bad = |why: String| Error::Configs { span: *sp, why };
+        let mut sup = vec![];
+        match get("suppress") {
+            None => {}
+            Some(Value::List(xs)) => {
+                for x in xs.iter() {
+                    let Value::Str(id) = x else {
+                        return Err(bad(format!(
+                            "row {name}'s suppress: lists ids as strings: [\"boss\", ..]"
+                        )));
+                    };
+                    sup.push(id.to_string());
+                }
+            }
+            Some(_) => {
+                return Err(bad(format!(
+                    "row {name}'s suppress: is a list of ids: [\"boss\", ..]"
+                )));
+            }
+        }
+        let mut ins = vec![];
+        match get("instances") {
+            None => {}
+            Some(Value::Map(xs)) => {
+                for (k, x) in xs.iter() {
+                    match x {
+                        Value::Str(w) if matches!(&**w, "suppressed" | "hidden") => {
+                            ins.push((k.to_string(), w.to_string()))
+                        }
+                        _ => {
+                            return Err(bad(format!(
+                                "row {name}'s instances: says \"suppressed\" or \"hidden\" of each occurrence"
+                            )));
+                        }
+                    }
+                }
+            }
+            Some(_) => {
+                return Err(bad(format!(
+                    "row {name}'s instances: is a map: {{occ: \"suppressed\" | \"hidden\"}}"
+                )));
+            }
+        }
+        suppressed.push(sup);
+        instances.push(ins);
+    }
     let first = keys(&rows[0].2);
     for (name, sp, v) in &rows[1..] {
         let ks = keys(v);
@@ -121,7 +242,11 @@ pub fn configs(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
     let values = rows
         .iter()
         .map(|r| match &r.2 {
-            Value::Map(m) => m.iter().map(|(k, v)| (k.to_string(), text(v))).collect(),
+            Value::Map(m) => m
+                .iter()
+                .filter(|(k, _)| !STATE_KEYS.contains(&k.to_string().as_str()))
+                .map(|(k, v)| (k.to_string(), text(v)))
+                .collect(),
             _ => vec![],
         })
         .collect();
@@ -129,6 +254,8 @@ pub fn configs(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
         rows: rows.iter().map(|r| r.0.clone()).collect(),
         chosen,
         values,
+        suppressed,
+        instances,
         span,
     });
     Ok(rows.swap_remove(k).2)
@@ -172,6 +299,43 @@ pub fn choose(src: &str, row: &str) -> Result<String, ChooseError> {
     }
     let (lo, hi) = (at.lo as usize, at.hi as usize);
     Ok(format!("{}{:?}{}", &src[..lo], row, &src[hi..]))
+}
+
+/// Choosing row `row` of `src`'s table as a typed op: the table's statement's right side written
+/// with it (`SetParamText` for `shared T = configs(..)`), or its `default:` set (`SetArg` for
+/// `T = configs(..)`).
+pub fn choose_op(src: &str, row: &str) -> Result<crate::error::Op, ChooseError> {
+    use crate::error::{Op, ParamKey};
+    let chosen = choose(src, row)?;
+    let prog = crate::syntax::parse(&chosen).map_err(|_| ChooseError::Unparsed)?;
+    let is_table = |e: &crate::syntax::Expr| matches!(&e.kind, ExprKind::Call(f, _) if matches!(&f.kind, ExprKind::Name(n) if n == "configs"));
+    for s in &prog {
+        match &s.kind {
+            StmtKind::Shared { name, value } if is_table(value) => {
+                return Ok(Op::SetParamText {
+                    param: ParamKey::shared(name),
+                    text: chosen[value.span.lo as usize..value.span.hi as usize].to_string(),
+                });
+            }
+            StmtKind::Assign { name, value } if is_table(value) => {
+                return Ok(Op::SetArg {
+                    id: name.clone(),
+                    arg: "default".into(),
+                    text: format!("{row:?}"),
+                });
+            }
+            _ => {}
+        }
+    }
+    Err(ChooseError::NoTable)
+}
+
+/// A source named with its configuration, `"plate.fg#large"`: the file and the row.
+pub fn source(named: &str) -> (&str, Option<&str>) {
+    match named.rsplit_once('#') {
+        Some((f, row)) if !f.is_empty() && !row.is_empty() => (f, Some(row)),
+        _ => (named, None),
+    }
 }
 
 /// Why a configuration could not be chosen.

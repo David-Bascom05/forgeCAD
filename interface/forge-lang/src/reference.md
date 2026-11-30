@@ -114,6 +114,13 @@ of its own (`F|config:large`, its own BOM line; with `with:` too is `NotWith`). 
 `UnknownConfig` (its rows listed); rows of different keys, a row named twice, or a second table
 are `Configs`. `query F configs` lists the rows, their values and the one built.
 
+A row is also a **model state** through two keys that are no values: `suppress: ["boss", ..]`
+takes those statements out of the build when the row is built, and every later statement that
+reads what they bind (the Suppress op's closure; only statements after the table); in an
+assembly, `instances: {occ: "suppressed" | "hidden"}` suppresses an occurrence (as
+`suppressed: true`) or hides it (listed for views and Simplify). `--state ROW` is `--config
+ROW`; a derived document names a state as `"F.fg#ROW"` (`configs::source`).
+
 Inside feature F's statement (its sketch rows, its call's body), a bare name finds F's own param
 first (an instance's own, `F[2].x`, before `F.x`), then names bound in scope, then shared params.
 
