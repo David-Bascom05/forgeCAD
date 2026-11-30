@@ -70,11 +70,21 @@ impl Ids {
     /// The first of `tries` that is a name, made free: a reserved one takes a `_` (`fillet_`),
     /// a taken one a count (`pad_2`, `pad_3`). `tries` ends with a word that is always a name.
     pub fn claim(&mut self, tries: &[&str]) -> String {
+        self.claim_avoiding(tries, &|_| false)
+    }
+
+    /// As `claim`, treating names `also` holds as reserved too.
+    pub fn claim_avoiding(&mut self, tries: &[&str], also: &dyn Fn(&str) -> bool) -> String {
+        let bad = |s: &str| reserved(s) || also(s);
         let base = tries.iter().find_map(|t| ident(t)).unwrap_or_else(|| "f".into());
-        let base = if reserved(&base) { format!("{base}_") } else { base };
+        let base = if bad(&base) { format!("{base}_") } else { base };
         let mut out = base.clone();
         let mut k = 1;
-        while self.taken.contains(&out) || reserved(&out) {
+        // a count makes any name free of `also`'s pattern in a few tries; past that, a plain word
+        while self.taken.contains(&out) || bad(&out) {
+            if k > 1000 {
+                return self.claim_avoiding(&["value"], &|_| false);
+            }
             k += 1;
             out = if base.ends_with('_') {
                 format!("{base}{k}")
@@ -120,5 +130,9 @@ mod tests {
         assert_eq!(ids.claim(&["sketch"]), "sketch_");
         assert_eq!(ids.claim(&["§", "Pocket001"]), "pocket001");
         assert_eq!(ids.claim(&["§", "pocket"]), "pocket");
+        // a pattern that holds every count still ends
+        assert_eq!(ids.claim_avoiding(&["l2"], &|s| s.starts_with('l')), "value");
+        let digits = |s: &str| s.ends_with(|c: char| c.is_ascii_digit());
+        assert_eq!(ids.claim_avoiding(&["l2"], &digits), "l2_");
     }
 }

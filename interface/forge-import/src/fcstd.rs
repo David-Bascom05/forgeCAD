@@ -14,6 +14,11 @@ use roxmltree::Node;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
+mod links;
+use crate::fcexpr::D;
+use crate::names::Ids;
+use links::Src;
+
 /// A stored edge's samples lie this close to ours (mm).
 const TOL: f64 = 2e-3;
 
@@ -159,6 +164,8 @@ struct Doc<'a, 'i> {
     /// Each stored shape's volume, by file, for files without bodies.
     volumes: Option<HashMap<String, Option<f64>>>,
     bodied: std::cell::OnceCell<HashSet<String>>,
+    /// Its expressions and what they read, read once.
+    rel: std::cell::OnceCell<links::Rel>,
 }
 
 type Placement = (V3, (f64, f64, f64, f64));
@@ -1245,6 +1252,9 @@ struct Placed {
     on: String,
     d: Option<String>,
     frame: forge_math::Frame,
+    /// The normal as written, and the distance along it.
+    tip: V3,
+    v: f64,
 }
 
 impl Placed {
@@ -1263,6 +1273,8 @@ struct Sk {
     rows: Vec<String>,
     /// Further params: a spline's degree, knots and weights.
     more: Vec<(String, String)>,
+    /// Circles whose radius the file relates or names: by curve, the param and its value.
+    rads: HashMap<usize, Vec<(String, String)>>,
 }
 
 impl Sk {
@@ -1332,7 +1344,18 @@ impl Sk {
     fn lp(&mut self, a: &Arrangement, lp: &[(usize, bool)], to: &dyn Fn(V2) -> V2, turn: f64) {
         if lp.len() == 1 && a.pieces[lp[0].0].kind == Kind::Circle {
             let p = &a.pieces[lp[0].0];
-            let (c, r) = (self.p(to(p.c)), self.r(p.r));
+            let c = self.p(to(p.c));
+            let r = match self.rads.get(&p.ent).cloned() {
+                Some(defs) => {
+                    for (n, v) in &defs {
+                        if !self.more.iter().any(|m| m.0 == *n) {
+                            self.more.push((n.clone(), v.clone()));
+                        }
+                    }
+                    defs.last().map_or(String::new(), |d| d.0.clone())
+                }
+                None => self.r(p.r),
+            };
             self.row("c", format!("circle({c}, {r})"));
             return;
         }
@@ -1527,12 +1550,63 @@ struct Tr<'d, 'a, 'i> {
     /// Features made, for fresh ids.
     made: usize,
     chain_rest: Vec<String>,
-    /// The feature ids written so far (`t3`, `m4x0`; not their `x1`, `_sk` kin), for `fresh`.
-    taken: HashSet<String>,
+    /// Every id the program binds, each once.
+    ids: Ids,
+    /// The ids made from the file's objects, and those objects.
+    named: Vec<crate::Named>,
+    /// The file's relations as written so far.
+    lk: links::Lk,
+    /// The FreeCAD properties the next profile's params are (`d` Length, `back` Length2, `a` Angle).
+    srcs: Vec<(&'static str, Src)>,
+    /// The ends of extrudes so far, by FreeCAD object: where a sketch on its face lies.
+    ends: HashMap<String, End>,
+    /// Features stepped whole.
+    done: usize,
+    /// The feature it stopped at.
+    at: Option<String>,
+    /// `named` said in comments so far, and the statements after the last step.
+    said: usize,
+    mark: usize,
+}
+
+/// Where an extrude's far face lies: along its plane's written normal `tip`, at `v`, as the
+/// program writes it (`pad_sketch.d + pad.d`).
+#[derive(Clone)]
+struct End {
+    tip: V3,
+    v: f64,
+    text: String,
 }
 
 fn unsupported<T>(s: impl Into<String>) -> Result<T, Fail> {
     Err(Fail::Unsupported(s.into()))
+}
+
+/// An extrude's one length, where it has one.
+fn ext_len(e: &Ext) -> Option<f64> {
+    match e {
+        Ext::D(l) | Ext::Sym(l) => Some(*l),
+        _ => None,
+    }
+}
+
+/// An expression bracketed where it is a sum, for a sum of it.
+fn paren(t: &str) -> String {
+    if t.contains(" + ") || t.contains(" - ") {
+        format!("({t})")
+    } else {
+        t.into()
+    }
+}
+
+/// `base + term` (or `- term`), or the term alone where there is no base.
+fn plus(base: Option<&str>, term: &str, sign: f64) -> String {
+    match (base, sign < 0.0) {
+        (Some(b), false) => format!("{b} + {term}"),
+        (Some(b), true) => format!("{b} - {term}"),
+        (None, false) => term.into(),
+        (None, true) => format!("-{term}"),
+    }
 }
 
 /// Several ids as one value: a name, or a list of them.
@@ -1545,21 +1619,12 @@ fn ids(labels: &str) -> String {
 }
 
 impl Tr<'_, '_, '_> {
-    /// `id`, or with a suffix where a statement already has it: a Forge id is bound once, and a
-    /// feature stepped again (a chain two bodies of a Part tree share) makes its statements anew.
-    fn fresh(&self, id: String) -> String {
-        let (mut out, mut k) = (id.clone(), 0);
-        while self.taken.contains(&out) {
-            k += 1;
-            out = format!("{id}r{k}");
-        }
-        out
-    }
-
-    /// The program so far.
+    /// The program so far: the world plane, the shared params, the features.
     fn program(&self) -> String {
         let mut s = String::from(PRELUDE);
-        for b in &self.blocks {
+        let used = self.lk.used(&self.blocks);
+        let shared = self.lk.shared.iter().zip(&used).filter(|x| *x.1).map(|x| &x.0.1);
+        for b in shared.chain(&self.blocks) {
             s += b;
         }
         s
@@ -1575,7 +1640,7 @@ impl Tr<'_, '_, '_> {
         if let Some(n) = self.points.get(&key) {
             return format!("{n}.p");
         }
-        let n = format!("q{}", self.points.len());
+        let n = self.ids.claim(&[&format!("q{}", self.points.len())]);
         let mut b = format!("param {n}.q = ({x}, {y})\n");
         let on = if z == "0" {
             "ref".to_string()
@@ -1625,12 +1690,39 @@ impl Tr<'_, '_, '_> {
             on: if moved { format!("offset({base}, d)") } else { base },
             d: moved.then_some(dt),
             frame,
+            tip,
+            v: dv,
         })
     }
 
-    /// The id of a statement this feature makes: `t3`, then `t3x1`, `t3x2` for its others.
-    fn id(lab: &str, k: usize) -> String {
-        if k == 0 { lab.into() } else { format!("{lab}x{k}") }
+    /// The id of a statement this feature makes: `pad`, then `pad_2`, `pad_3` for its others.
+    fn id(&mut self, lab: &str, k: usize) -> String {
+        if k == 0 {
+            lab.into()
+        } else {
+            self.ids.claim(&[&format!("{lab}_{}", k + 1)])
+        }
+    }
+
+    /// The id of the sketch a feature's profile `sk` (an object of the file, or none) is written as.
+    fn sketch_id(&mut self, sk: Option<&str>, lab: &str, k: usize) -> String {
+        match sk {
+            Some(sk) if !sk.is_empty() && self.doc.types.contains_key(sk) => {
+                if k == 0 {
+                    self.claim_obj(sk, "sketch")
+                } else {
+                    let first = self
+                        .named
+                        .iter()
+                        .rev()
+                        .find(|n| n.name == sk)
+                        .map(|n| n.forge.clone());
+                    let base = first.unwrap_or_else(|| format!("{lab}_sk"));
+                    self.ids.claim(&[&format!("{base}_{}", k + 1)])
+                }
+            }
+            _ => self.ids.claim(&[&format!("{lab}_sk")]),
+        }
     }
 
     fn profile_ents(&mut self, sk: &str, fr: &Frame) -> Result<Vec<Ent>, Fail> {
@@ -1734,6 +1826,10 @@ impl Tr<'_, '_, '_> {
         // the sketch's points in the world, and where a revolve's axis lies
         let (mut world_of, mut normal): (Box<dyn Fn(V2) -> V3>, V3) =
             (Box::new(move |q: V2| fr.world(q.0, q.1)), fr.n);
+        // the profile where its sketch lies (not turned back, nor moved to a cut's far end)
+        let mut plain = true;
+        // a pocket's two lengths, cut as one
+        let mut two_sum = None;
         let mut axis = None;
         if let Make::Revolve {
             at, dir, angle, sym, ..
@@ -1744,6 +1840,7 @@ impl Tr<'_, '_, '_> {
                 return bug("a revolve about a zero axis");
             };
             if *sym {
+                plain = false;
                 // symmetric about the sketch's plane: the sketch turned back half the angle first
                 let half = -angle.unwrap_or(360.0) * py::PI / 360.0;
                 world_of = Box::new(move |q: V2| turned(fr.world(q.0, q.1), o, k, half));
@@ -1772,6 +1869,8 @@ impl Tr<'_, '_, '_> {
             // Forge's two-sided extent runs a cut's way only as lengths along the normal, which the
             // kernel refuses: the same prism, cut from where its back end lies
             world_of = Box::new(move |q: V2| add(fr.world(q.0, q.1), travel, -b));
+            plain = false;
+            two_sum = Some((f, b));
             make = Make::Extrude {
                 cut: true,
                 ext: Ext::D(f + b),
@@ -1796,9 +1895,11 @@ impl Tr<'_, '_, '_> {
         {
             let w0 = (w.0 * from, w.1 * from, w.2 * from);
             world_of = Box::new(move |q: V2| add(fr.world(q.0, q.1), w0, 1.0));
+            plain = false;
             slant = Some((w.0 * (to - from), w.1 * (to - from), w.2 * (to - from)));
         }
-        let at = self.plane(n, world_of((0.0, 0.0)))?;
+        let mut at = self.plane(n, world_of((0.0, 0.0)))?;
+        let on_face = if plain { self.attach_d(&sk, &at) } else { None };
         let along = match &make {
             Make::Extrude {
                 ext: Ext::AlongThru { w, .. },
@@ -1811,11 +1912,36 @@ impl Tr<'_, '_, '_> {
             None => None,
         };
         let turn = if dot(n, normal) < 0.0 { -1.0 } else { 1.0 };
+        let rads = if plain {
+            self.circle_radii(&sk, &ents)
+        } else {
+            HashMap::new()
+        };
+        let srcs = std::mem::take(&mut self.srcs);
         let mut out = vec![];
+        let mut first: Option<(String, String)> = None;
+        let sk_obj = (d.ty(&sk) == Some("Sketcher::SketchObject")).then_some(sk.as_str());
         for (k, prof) in a.merged(&regs)?.into_iter().enumerate() {
-            let id = Self::id(lab, k);
+            let id = self.id(lab, k);
+            let skid = self.sketch_id(sk_obj, lab, k);
+            // a sketch on a face lies where that face does; a region after the first, where the first
+            match (&first, &on_face) {
+                (Some((_, s0)), _) if at.d.is_some() => at.d = Some(format!("{s0}.d")),
+                (None, Some(t)) => {
+                    at.d = Some(t.0.clone());
+                    self.lk.links.push(crate::Link {
+                        param: format!("{skid}.d"),
+                        forge: t.0.clone(),
+                        source: t.1.clone(),
+                    });
+                }
+                _ => {}
+            }
             let to = |q: V2| at.uv(world_of(q));
-            let mut s = Sk::default();
+            let mut s = Sk {
+                rads: rads.clone(),
+                ..Sk::default()
+            };
             for lp in &prof {
                 s.lp(&a, lp, &to, turn);
                 // a spline the arrangement cut, or one not clamped, is written as a polyline
@@ -1839,9 +1965,8 @@ impl Tr<'_, '_, '_> {
                 self.bodies = 1;
                 self.body = Some(id.clone());
             }
-            let skid = format!("{id}_sk");
             let mut b = s.block(&skid, &at);
-            let mut params = vec![];
+            let mut params: Vec<(&str, String)> = vec![];
             let mut opts = String::new();
             let call = match &make {
                 Make::Extrude { ext, .. } => {
@@ -1877,11 +2002,12 @@ impl Tr<'_, '_, '_> {
                             for lp in &prof {
                                 s2.lp(&a, lp, &to2, turn);
                             }
-                            b += &s2.block(&format!("{id}_end"), at2);
+                            let end = self.ids.claim(&[&format!("{skid}_end")]);
+                            b += &s2.block(&end, at2);
                             if cut {
                                 opts += ", cut: true";
                             }
-                            format!("loft([{skid}, {id}_end]")
+                            format!("loft([{skid}, {end}]")
                         }
                         _ => format!("{}({skid}, {e}", if cut { "cut" } else { "extrude" }),
                     }
@@ -1912,11 +2038,76 @@ impl Tr<'_, '_, '_> {
             if new {
                 opts += ", new: true";
             }
-            for (k, v) in params {
-                b += &format!("param {id}.{k} = {v}\n");
+            for (key, v) in params {
+                let t = match (&first, two_sum) {
+                    (Some((f, _)), _) => {
+                        // one feature's several regions: one length
+                        let t = format!("{f}.{key}");
+                        self.lk.links.push(crate::Link {
+                            param: format!("{id}.{key}"),
+                            forge: t.clone(),
+                            source: format!("{}: one feature's regions", d.label(name)),
+                        });
+                        t
+                    }
+                    (None, Some((f, r))) if key == "d" => {
+                        let ps = |k: &str| srcs.iter().find(|x| x.0 == k).map(|x| x.1.clone());
+                        let tf = ps("d")
+                            .map_or(num(f), |x| self.val_src(x, D::Len, f, &format!("{id}.d"), num(f)));
+                        let tb = ps("back").map_or(num(r), |x| {
+                            self.val_src(x, D::Len, r, &format!("{id}.back"), num(r))
+                        });
+                        if tf == num(f) && tb == num(r) {
+                            v
+                        } else {
+                            format!("{} + {}", paren(&tf), paren(&tb))
+                        }
+                    }
+                    (None, _) => match srcs.iter().find(|x| x.0 == key) {
+                        Some((_, src)) => {
+                            let (want, x) = if v.ends_with("deg") {
+                                (D::Ang, back(v.trim_end_matches("deg")))
+                            } else {
+                                (D::Len, back(&v))
+                            };
+                            self.val_src(src.clone(), want, x, &format!("{id}.{key}"), v)
+                        }
+                        None => v,
+                    },
+                };
+                b += &format!("param {id}.{key} = {t}\n");
             }
             b += &format!("{id} = {call}{opts})\n");
             self.blocks.push(b);
+            // where its far face lies, for a sketch put on it
+            if k == 0
+                && plain
+                && let Make::Extrude { ext, .. } = &make
+                && let Some(l) = ext_len(ext)
+            {
+                let base = at.d.as_ref().map(|_| format!("{skid}.d"));
+                let (v, t) = match (ext, cut) {
+                    (Ext::D(_), false) => (at.v + l, plus(base.as_deref(), &format!("{id}.d"), 1.0)),
+                    (Ext::D(_), true) => (at.v - l, plus(base.as_deref(), &format!("{id}.d"), -1.0)),
+                    (Ext::Sym(_), false) => {
+                        (at.v + l / 2.0, plus(base.as_deref(), &format!("{id}.d / 2"), 1.0))
+                    }
+                    _ => (f64::NAN, String::new()),
+                };
+                if v.is_finite() {
+                    self.ends.insert(
+                        name.to_string(),
+                        End {
+                            tip: at.tip,
+                            v,
+                            text: t,
+                        },
+                    );
+                }
+            }
+            if first.is_none() {
+                first = Some((id.clone(), skid.clone()));
+            }
             out.push(id);
         }
         Ok(out)
@@ -1967,6 +2158,7 @@ impl Tr<'_, '_, '_> {
             },
             s => return unsupported(format!("a pad or pocket of side type {s}")),
         };
+        let mut scaled = false;
         if d.boolean(name, "UseCustomVector")? {
             // the direction is stored as used, a pocket's too: only Reversed turns it. Length runs
             // along it unless AlongSketchNormal
@@ -1982,8 +2174,9 @@ impl Tr<'_, '_, '_> {
             }
             down = (c < 0.0) != rev;
             z = if down { neg(n) } else { n };
-            if !d.boolean(name, "AlongSketchNormal")? {
+            if !d.boolean(name, "AlongSketchNormal")? && c.abs() != 1.0 {
                 (l, l2) = (l * c.abs(), l2 * c.abs());
+                scaled = true;
             }
             if (c.abs() - 1.0).abs() > 1e-12 {
                 // Forge's extrude runs square to its sketch: walls along a slant are a ruled loft
@@ -2020,6 +2213,12 @@ impl Tr<'_, '_, '_> {
             2 => Ext::Next,
             _ => return unsupported(format!("a pad or pocket of type {t}")),
         };
+        if !scaled {
+            self.srcs = vec![
+                ("d", Src::Prop(name.into(), "Length".into())),
+                ("back", Src::Prop(name.into(), "Length2".into())),
+            ];
+        }
         self.profile(name, lab, Make::Extrude { cut, ext, travel: z }, None)
     }
 
@@ -2063,6 +2262,7 @@ impl Tr<'_, '_, '_> {
         if d.integer(name, "SideType", 0)? == 1 {
             return unsupported("a revolve of two sides");
         }
+        self.srcs = vec![("a", Src::Prop(name.into(), "Angle".into()))];
         self.profile(name, lab, make, None)
     }
 
@@ -2158,6 +2358,7 @@ impl Tr<'_, '_, '_> {
             angle: (!whole).then_some(ang),
             sym: !whole && d.boolean(name, "Symmetric")?,
         };
+        self.srcs = vec![("a", Src::Prop(name.into(), "Angle".into()))];
         self.profile(name, lab, make, Some(&sk))
     }
 
@@ -2184,7 +2385,9 @@ impl Tr<'_, '_, '_> {
         let mut v = d.vec_prop(name, "Dir")?;
         let mut lv = dot(v, v).sqrt();
         let (mut fwd, mut rev, mut sym) = (lv, 0.0, false);
+        let mut stored = false;
         if d.prop(name, "LengthFwd")?.is_some() {
+            stored = true;
             match d.integer(name, "DirMode", 0)? {
                 0 => {}
                 2 => (v, lv) = (n, 1.0),
@@ -2197,6 +2400,7 @@ impl Tr<'_, '_, '_> {
             );
             if fwd.abs() < 1e-12 && rev.abs() < 1e-12 {
                 fwd = lv;
+                stored = false;
             }
             if d.boolean(name, "Reversed")? {
                 v = neg(v);
@@ -2224,6 +2428,12 @@ impl Tr<'_, '_, '_> {
         } else {
             Ext::D(fwd)
         };
+        if stored && c.abs() == 1.0 {
+            self.srcs = vec![
+                ("d", Src::Prop(name.into(), "LengthFwd".into())),
+                ("back", Src::Prop(name.into(), "LengthRev".into())),
+            ];
+        }
         self.profile(
             name,
             lab,
@@ -2283,7 +2493,7 @@ impl Tr<'_, '_, '_> {
                 _ => "add",
             };
             let base = labs.pop().expect("two or more");
-            let id = format!("join{}", self.made);
+            let id = self.claim_obj(name, "join");
             self.made += 1;
             self.blocks.push(format!(
                 "{id} = combine({base}, tools: {}, op: \"{word}\")\n",
@@ -2308,7 +2518,7 @@ impl Tr<'_, '_, '_> {
             return Ok(head);
         }
         self.tree += 1;
-        let lab = format!("p{}", self.tree);
+        let lab = self.claim_obj(name, "solid");
         let new = self.tree > 1;
         let ls = match t {
             "Part::Revolution" => {
@@ -2335,10 +2545,10 @@ impl Tr<'_, '_, '_> {
                 let fr = Frame::new(d.placement(name)?);
                 let c = self.point(fr.o);
                 let opt = if new { ", new: true" } else { "" };
-                self.blocks.push(format!(
-                    "param {lab}.r = {}\n{lab} = ball({c}, r{opt})\n",
-                    num(d.flt(name, "Radius", 0.0)?)
-                ));
+                let r = d.flt(name, "Radius", 0.0)?;
+                let tr = self.val(name, "Radius", D::Len, r, &format!("{lab}.r"), num(r));
+                self.blocks
+                    .push(format!("param {lab}.r = {tr}\n{lab} = ball({c}, r{opt})\n"));
                 self.bodies = 1;
                 vec![lab.clone()]
             }
@@ -2375,9 +2585,11 @@ impl Tr<'_, '_, '_> {
             let (c, r) = (s.p(at.uv(fr.o)), s.r(d.flt(name, "Radius", 0.0)?));
             s.row("c", format!("circle({c}, {r})"));
         }
-        let skid = format!("{lab}_sk");
+        let skid = self.ids.claim(&[&format!("{lab}_sk")]);
         let mut b = s.block(&skid, &at);
-        b += &format!("param {lab}.d = {}\n", num(d.flt(name, "Height", 0.0)?));
+        let h = d.flt(name, "Height", 0.0)?;
+        let th = self.val(name, "Height", D::Len, h, &format!("{lab}.d"), num(h));
+        b += &format!("param {lab}.d = {th}\n");
         let opt = if new { ", new: true" } else { "" };
         b += &format!(
             "{lab} = {}({skid}, d{opt})\n",
@@ -2519,11 +2731,9 @@ impl Tr<'_, '_, '_> {
         feats.sort();
         feats.dedup();
         let (sel, params) = self.state.select(&want, &feats)?;
-        let mut b = format!(
-            "param {lab}.{} = {}\n",
-            if chamfer { "d" } else { "r" },
-            num(size)
-        );
+        let (key, prop) = if chamfer { ("d", "Size") } else { ("r", "Radius") };
+        let t = self.val(name, prop, D::Len, size, &format!("{lab}.{key}"), num(size));
+        let mut b = format!("param {lab}.{key} = {t}\n");
         for (k, v) in params {
             b += &format!("param {lab}.{k} = {}\n", num(v));
         }
@@ -2616,9 +2826,10 @@ impl Tr<'_, '_, '_> {
         } else {
             ", out: true"
         };
+        let v = d.flt(name, "Value", 0.0)?;
+        let t = self.val(name, "Value", D::Len, v, &format!("{lab}.t"), num(v));
         self.blocks.push(format!(
-            "param {lab}.t = {}\n{lab} = shell(t, open: {sel}{out})\n",
-            num(d.flt(name, "Value", 0.0)?)
+            "param {lab}.t = {t}\n{lab} = shell(t, open: {sel}{out})\n"
         ));
         Ok(vec![lab.into()])
     }
@@ -2694,7 +2905,16 @@ impl Tr<'_, '_, '_> {
         feats.dedup();
         let sel = self.state.select_faces(&want, &feats)?;
         let at = self.plane(n, pl.at)?;
-        let mut b = format!("param {lab}.a = {}deg\n", num(d.flt(name, "Angle", 0.0)?));
+        let a = d.flt(name, "Angle", 0.0)?;
+        let t = self.val(
+            name,
+            "Angle",
+            D::Ang,
+            a,
+            &format!("{lab}.a"),
+            format!("{}deg", num(a)),
+        );
+        let mut b = format!("param {lab}.a = {t}\n");
         if let Some(dd) = &at.d {
             b += &format!("param {lab}.d = {dd}\n");
         }
@@ -2768,10 +2988,26 @@ impl Tr<'_, '_, '_> {
                 a = neg(a);
             }
             let (p, q) = (self.point(o), self.point(add(o, a, 1.0)));
+            let n = d.integer(name, "Occurrences", 0)?;
+            let tn = self.val(
+                name,
+                "Occurrences",
+                D::Count,
+                n as f64,
+                &format!("{lab}.n"),
+                format!("count({n})"),
+            );
+            let ang = d.flt(name, "Angle", 360.0)?;
+            let ta = self.val(
+                name,
+                "Angle",
+                D::Ang,
+                ang,
+                &format!("{lab}.a"),
+                format!("{}deg", num(ang)),
+            );
             return Ok(format!(
-                "param {lab}.n = count({})\nparam {lab}.a = {}deg\n{lab} = pattern(of: {of}, layout: circ(about: axis({p}, {q}), n: n, over: a))\n",
-                d.integer(name, "Occurrences", 0)?,
-                num(d.flt(name, "Angle", 360.0)?)
+                "param {lab}.n = {tn}\nparam {lab}.a = {ta}\n{lab} = pattern(of: {of}, layout: circ(about: axis({p}, {q}), n: n, over: a))\n"
             ));
         }
         if t == "PartDesign::LinearPattern" {
@@ -2780,11 +3016,28 @@ impl Tr<'_, '_, '_> {
                 a = neg(a);
             }
             let n = d.integer(name, "Occurrences", 0)?;
-            let step = d.flt(name, "Length", 0.0)? / (n - 1).max(1) as f64;
+            let len = d.flt(name, "Length", 0.0)?;
+            let step = len / (n - 1).max(1) as f64;
             let along = self.dir(a)?;
-            return Ok(format!(
-                "param {lab}.n = count({n})\nparam {lab}.step = {}\n{lab} = pattern(of: {of}, layout: lin(along: {along}, n: n, step: step))\n",
+            let tn = self.val(
+                name,
+                "Occurrences",
+                D::Count,
+                n as f64,
+                &format!("{lab}.n"),
+                format!("count({n})"),
+            );
+            let tl = self.val(name, "Length", D::Len, len, &format!("{lab}.step"), num(len));
+            // the pattern's whole length, a step between each two of its copies
+            let ts = if tl == num(len) && tn == format!("count({n})") {
                 num(step)
+            } else if tn == format!("count({n})") {
+                format!("{} / {}", paren(&tl), (n - 1).max(1))
+            } else {
+                format!("{} / (n - 1)", paren(&tl))
+            };
+            return Ok(format!(
+                "param {lab}.n = {tn}\nparam {lab}.step = {ts}\n{lab} = pattern(of: {of}, layout: lin(along: {along}, n: n, step: step))\n"
             ));
         }
         let (r, subs) = (d.link(name, "MirrorPlane")?, d.subs(name, "MirrorPlane")?);
@@ -2867,43 +3120,57 @@ impl Tr<'_, '_, '_> {
             neg(fr.n)
         };
         let t = d.integer(name, "DepthType", 0)?;
-        let mut params = vec![("d".to_string(), num(d.flt(name, "Diameter", 0.0)?))];
+        let hp = |me: &mut Self, prop: &str, key: &str, want: D| -> Result<String, Fail> {
+            let v = me.doc.flt(name, prop, 0.0)?;
+            let lit = if want == D::Ang {
+                format!("{}deg", num(v))
+            } else {
+                num(v)
+            };
+            Ok(me.val(name, prop, want, v, &format!("{lab}.{key}"), lit))
+        };
+        let mut params = vec![("d".to_string(), hp(self, "Diameter", "d", D::Len)?)];
         let mut args = vec!["d: d".to_string()];
         match t {
             1 => args.push("depth: thru".into()),
             0 => {
-                params.push(("depth".into(), num(d.flt(name, "Depth", 0.0)?)));
+                params.push(("depth".into(), hp(self, "Depth", "depth", D::Len)?));
                 args.push("depth: depth".into());
             }
             _ => return unsupported("a hole up to a face"),
         }
         if d.integer(name, "HoleCutType", 0)? != 0 {
-            params.push(("seat_d".into(), num(d.flt(name, "HoleCutDiameter", 0.0)?)));
+            params.push(("seat_d".into(), hp(self, "HoleCutDiameter", "seat_d", D::Len)?));
             if d.flt(name, "HoleCutDepth", 0.0)? > 0.0 {
-                params.push(("seat_depth".into(), num(d.flt(name, "HoleCutDepth", 0.0)?)));
+                params.push((
+                    "seat_depth".into(),
+                    hp(self, "HoleCutDepth", "seat_depth", D::Len)?,
+                ));
                 args.push("cbore: (seat_d, seat_depth)".into());
             } else {
-                let a = d.flt(name, "HoleCutCountersinkAngle", 0.0)?;
-                params.push(("seat_a".into(), format!("{}deg", num(a))));
+                params.push((
+                    "seat_a".into(),
+                    hp(self, "HoleCutCountersinkAngle", "seat_a", D::Ang)?,
+                ));
                 args.push("csink: (seat_d, seat_a)".into());
             }
         }
         if t == 0 && d.integer(name, "DrillPoint", 0)? == 1 {
-            let a = d.flt(name, "DrillPointAngle", 0.0)?;
-            params.push(("point".into(), format!("{}deg", num(a))));
+            params.push(("point".into(), hp(self, "DrillPointAngle", "point", D::Ang)?));
             args.push("point: point".into());
         }
         let at = self.plane(neg(z), fr.o)?;
         let mut s = Sk::default();
         let mut pts = vec![];
+        let skid = self.sketch_id(Some(&sk), lab, 0);
         for e in &ents {
             let Shape::Circle { center, .. } = e.shape else {
                 unreachable!("circles only")
             };
             let q = s.p(at.uv(fr.world(center.0, center.1)));
-            pts.push(format!("{lab}_sk.{}", s.row("h", format!("pt({q}[0], {q}[1])"))));
+            pts.push(format!("{skid}.{}", s.row("h", format!("pt({q}[0], {q}[1])"))));
         }
-        let mut b = s.block(&format!("{lab}_sk"), &at);
+        let mut b = s.block(&skid, &at);
         for (k, v) in params {
             b += &format!("param {lab}.{k} = {v}\n");
         }
@@ -2961,7 +3228,11 @@ impl Tr<'_, '_, '_> {
         }
         self.chain_rest = chain.to_vec();
         for name in chain {
-            self.step(name)?;
+            if let Err(e) = self.step(name) {
+                self.at = Some(name.clone());
+                return Err(e);
+            }
+            self.done += 1;
         }
         // the whole program, built: a body that stops says so
         let src = self.program();
@@ -2969,9 +3240,42 @@ impl Tr<'_, '_, '_> {
     }
 
     fn step(&mut self, name: &str) -> Result<(), Fail> {
+        let (blocks, mark) = (self.blocks.len(), self.mark);
+        self.step_one(name)?;
+        // each statement's source, said above it: a step's own names above its own statements
+        // (after those of the chains it steps through, a Part tree's)
+        let at = if self.mark != mark { self.mark } else { blocks };
+        if at < self.blocks.len() && self.said < self.named.len() {
+            let said: Vec<String> = self.named[self.said..]
+                .iter()
+                .map(|n| {
+                    let l = n.label.replace(['\n', '\r'], " ");
+                    if l == n.name {
+                        format!("{} = {}", n.forge, n.name)
+                    } else {
+                        format!("{} = {} \"{l}\"", n.forge, n.name)
+                    }
+                })
+                .collect();
+            let b = &mut self.blocks[at];
+            *b = format!("# FreeCAD {}\n{b}", said.join(", "));
+            self.said = self.named.len();
+        }
+        self.mark = self.blocks.len();
+        Ok(())
+    }
+
+    fn step_one(&mut self, name: &str) -> Result<(), Fail> {
         let d = self.doc;
         let t = d.ty(name).unwrap_or("").to_string();
-        let lab = self.fresh(format!("t{}", self.labels.len()));
+        let lab =
+            if t == "PartDesign::FeatureBase" || t == "PartDesign::MultiTransform" || t.starts_with("Part::")
+            {
+                String::new()
+            } else {
+                let role = crate::names::ident(last_word(&t)).unwrap_or_else(|| "feature".into());
+                self.claim_obj(name, &role)
+            };
         if t == "PartDesign::FeatureBase" {
             // stands for its BaseFeature, which the chain has already built, moved by its own placement
             // (measured: a chain of clones composes them, and the base feature's own placement plays no part)
@@ -2987,7 +3291,7 @@ impl Tr<'_, '_, '_> {
             let Some(body) = self.body.clone() else {
                 return bug("a clone of no body");
             };
-            let id = format!("m{}", self.made);
+            let id = self.claim_obj(name, "moved");
             self.made += 1;
             let (mut ps, mut moves) = (String::new(), vec![]);
             if sn >= 1e-12 {
@@ -3046,8 +3350,7 @@ impl Tr<'_, '_, '_> {
                         let w = mt.map_or("None", last_word);
                         return unsupported(format!("a multi-transform with {w}"));
                     }
-                    let id = self.fresh(format!("m{}x{k}", self.labels.len()));
-                    self.taken.insert(id.clone());
+                    let id = self.claim_obj(m, &format!("pattern{k}"));
                     let b = self.transform(m, mt.unwrap_or(""), &src, &id)?;
                     self.blocks.push(b);
                     src += &format!(" {id}");
@@ -3079,7 +3382,6 @@ impl Tr<'_, '_, '_> {
         } else {
             // a feature of several statements (regions that do not touch): a pattern of it needs them all
             self.labels.insert(name.into(), ls.join(" "));
-            self.taken.insert(lab);
         }
         Ok(())
     }
@@ -3157,6 +3459,7 @@ fn with_doc<R>(data: &[u8], f: impl FnOnce(&mut Doc) -> Result<R, Fail>) -> Resu
         props,
         volumes: None,
         bodied: Default::default(),
+        rel: Default::default(),
     };
     f(&mut doc).map_err(|f| f.why().to_string())
 }
@@ -3179,6 +3482,7 @@ pub struct BodyInfo {
 /// The file's bodies, in `translate`'s order, read but not translated: quick.
 pub fn bodies(data: &[u8]) -> Result<Vec<BodyInfo>, String> {
     with_doc(data, |doc| {
+        load_volumes(doc)?;
         let doc = &*doc;
         Ok(body_names(doc)?
             .into_iter()
@@ -3215,6 +3519,7 @@ pub fn stem(file_name: &str) -> String {
 pub fn import(file_name: &str, data: &[u8], only: Option<&[String]>) -> Result<Imported, String> {
     let stem = stem(file_name);
     with_doc(data, |doc| {
+        load_volumes(doc)?;
         let all = body_names(doc)?;
         let names = part_files(
             &stem,
@@ -3366,8 +3671,11 @@ fn body_names(doc: &Doc) -> Result<Vec<String>, Fail> {
     Ok(bodies)
 }
 
-/// Every body translated, or those `keep` marks (one flag a body, in `body_names`'s order).
-fn file_bodies(doc: &mut Doc, keep: Option<&[bool]>) -> Result<Vec<Body>, Fail> {
+/// Older files' stored volumes, read once: which features make a body's chain depends on them.
+fn load_volumes(doc: &mut Doc) -> Result<(), Fail> {
+    if doc.volumes.is_some() {
+        return Ok(());
+    }
     let solid = |doc: &Doc, n: &String| is(SOLID, doc.ty(n));
     let mut legacy = vec![];
     for n in doc.names.iter().filter(|n| solid(doc, n)) {
@@ -3400,6 +3708,12 @@ fn file_bodies(doc: &mut Doc, keep: Option<&[bool]>) -> Result<Vec<Body>, Fail> 
             doc.volumes = Some(vols);
         }
     }
+    Ok(())
+}
+
+/// Every body translated, or those `keep` marks (one flag a body, in `body_names`'s order).
+fn file_bodies(doc: &mut Doc, keep: Option<&[bool]>) -> Result<Vec<Body>, Fail> {
+    load_volumes(doc)?;
     let doc = &*doc;
     let bodies = body_names(doc)?;
     Ok(bodies
@@ -3426,6 +3740,77 @@ fn body_of(doc: &Doc, b: &str) -> Body {
         label: doc.label(b),
         ..Body::default()
     };
+    let (mut tr, mut r) = attempt(doc, b, &mut out, false);
+    // a translation the file's relations made fail is tried again with every number as it is
+    if r.is_some()
+        && tr
+            .as_ref()
+            .is_some_and(|t| !t.lk.links.is_empty() || !t.lk.shared.is_empty())
+    {
+        let mut again = out.clone();
+        let (t2, r2) = attempt(doc, b, &mut again, true);
+        let rank = |r: &Option<Fail>| match r {
+            None => 0,
+            Some(Fail::Stop(_)) => 1,
+            _ => 2,
+        };
+        if rank(&r2) < rank(&r) {
+            let why = r.as_ref().map_or(String::new(), |f| f.why().to_string());
+            (tr, r) = (t2, r2);
+            out = again;
+            if let Some(t) = tr.as_mut() {
+                t.lk.warnings.insert(
+                    0,
+                    format!("the file's relations would not build ({why}): every number written as it is"),
+                );
+            }
+        }
+    }
+    if let Some(t) = tr {
+        out.approx = t.approx;
+        out.done = t.done;
+        out.at = t.at.as_ref().map(|n| {
+            let l = doc.label(n);
+            if l == *n {
+                n.clone()
+            } else {
+                format!("{n} \"{l}\"")
+            }
+        });
+        out.names = t.named.clone();
+        // a shared param left out is no link
+        let used = t.lk.used(&t.blocks);
+        let dropped: Vec<&str> =
+            t.lk.shared.iter().zip(&used).filter(|x| !*x.1).map(|x| x.0.0.as_str()).collect();
+        out.links = t.lk.links.iter().filter(|l| !dropped.contains(&l.param.as_str())).cloned().collect();
+        out.warnings = t.lk.warnings.clone();
+        out.hints = t.hints();
+        if !matches!(r, Some(Fail::Unsupported(_) | Fail::Unresolved(_) | Fail::Bug(_))) {
+            let mut head = format!("# FreeCAD body {}: {}\n", out.name, out.features.join(", "));
+            if out.label != out.name {
+                head += &format!("# its label: {}\n", out.label.replace(['\n', '\r'], " "));
+            }
+            if t.approx {
+                head += "# its splines read as fine polylines\n";
+            }
+            if let Some(Fail::Stop(why)) = &r {
+                head += &format!("# stops: {why}\n");
+            }
+            out.fg = Some(head + &t.program());
+        }
+    }
+    out.fail = r;
+    out
+}
+
+/// One translation of the body (`off`: no relations, every number as it is): the translator as far
+/// as it got, and why it stopped.
+fn attempt<'d, 'a, 'i>(
+    doc: &'d Doc<'a, 'i>,
+    b: &str,
+    out: &mut Body,
+    off: bool,
+) -> (Option<Tr<'d, 'a, 'i>>, Option<Fail>) {
     let mut tr = None;
     let r = (|| -> Result<(), Fail> {
         let chain = chain_of(doc, b)?;
@@ -3527,24 +3912,20 @@ fn body_of(doc: &Doc, b: &str) -> Body {
             tree: 0,
             made: 0,
             chain_rest: vec![],
-            taken: HashSet::new(),
+            ids: Ids::with(&["ref"]),
+            named: vec![],
+            lk: links::Lk {
+                off,
+                ..Default::default()
+            },
+            srcs: vec![],
+            ends: HashMap::new(),
+            done: 0,
+            at: None,
+            said: 0,
+            mark: 0,
         });
         t.run(&chain)
     })();
-    let r = r.err();
-    if let Some(t) = tr {
-        out.approx = t.approx;
-        if !matches!(r, Some(Fail::Unsupported(_) | Fail::Unresolved(_) | Fail::Bug(_))) {
-            let mut head = format!("# FreeCAD body {}: {}\n", out.name, out.features.join(", "));
-            if t.approx {
-                head += "# its splines read as fine polylines\n";
-            }
-            if let Some(Fail::Stop(why)) = &r {
-                head += &format!("# stops: {why}\n");
-            }
-            out.fg = Some(head + &t.program());
-        }
-    }
-    out.fail = r;
-    out
+    (tr, r.err())
 }

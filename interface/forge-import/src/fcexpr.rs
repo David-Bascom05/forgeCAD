@@ -657,7 +657,7 @@ pub fn write(e: &Ex, res: &mut dyn Resolve) -> Result<W, String> {
                         v: a.q.v.abs(),
                         ..a.q
                     };
-                    Ok(call(f, &[a.clone()], a.d, q))
+                    Ok(call(f, std::slice::from_ref(&a), a.d, q))
                 }
                 "min" | "max" if ws.len() >= 2 => {
                     let mut d = ws[0].d;
