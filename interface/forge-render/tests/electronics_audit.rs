@@ -43,7 +43,11 @@ fn audit_every_electronics_example() {
             };
             h.gui.open(f.to_str().unwrap());
             h.step();
-            let rel = f.strip_prefix(base()).unwrap().to_string_lossy().replace(['/', '.'], "-");
+            let rel = f
+                .strip_prefix(base())
+                .unwrap()
+                .to_string_lossy()
+                .replace(['/', '.'], "-");
             eprintln!(
                 "{rel} @{tag}: pcb={} sch={} fg={} status={}",
                 h.gui.shell.pcb.is_some(),
@@ -77,7 +81,8 @@ fn audit_states() {
     assert!(h.click("file-menu:New Schematic"));
     assert!(h.until(|g| g.shell.electronics.is_some()));
     shot(&mut h, "state-04-new-schematic");
-    h.gui.open(base().join("analog/sensor-interface.fg").to_str().unwrap());
+    h.gui
+        .open(base().join("analog/sensor-interface.fg").to_str().unwrap());
     h.step();
     shot(&mut h, "state-05-schematic");
     for tab in ["Draw", "Inspect", "View", "Manage", "Schematic"] {
@@ -87,7 +92,8 @@ fn audit_states() {
             shot(&mut h, &format!("state-06-schematic-tab-{tab}"));
         }
     }
-    h.gui.open(base().join("fan-controller/fan-controller.fg").to_str().unwrap());
+    h.gui
+        .open(base().join("fan-controller/fan-controller.fg").to_str().unwrap());
     h.step();
     shot(&mut h, "state-07-board");
     for tab in ["Inspect", "View", "Manage", "PCB Layout"] {
@@ -127,10 +133,12 @@ fn audit_narrow() {
     let Ok(mut h) = Headless::new((480., 800.), 1.) else {
         return;
     };
-    h.gui.open(base().join("fan-controller/fan-controller.fg").to_str().unwrap());
+    h.gui
+        .open(base().join("fan-controller/fan-controller.fg").to_str().unwrap());
     h.step();
     shot(&mut h, "narrow-board");
-    h.gui.open(base().join("analog/sensor-interface.fg").to_str().unwrap());
+    h.gui
+        .open(base().join("analog/sensor-interface.fg").to_str().unwrap());
     h.step();
     shot(&mut h, "narrow-schematic");
     if h.click("electronics:component:U1") {
@@ -139,7 +147,8 @@ fn audit_narrow() {
     let Ok(mut h) = Headless::new((1024., 700.), 1.) else {
         return;
     };
-    h.gui.open(base().join("fan-controller/fan-controller.fg").to_str().unwrap());
+    h.gui
+        .open(base().join("fan-controller/fan-controller.fg").to_str().unwrap());
     h.step();
     shot(&mut h, "1024-board");
 }

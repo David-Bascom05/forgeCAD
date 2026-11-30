@@ -38,6 +38,7 @@ control, or a lie; P2 = missing words, units or reasons; P3 = polish.
 | 14 | 480 px title bar | The file name overlaps the undo button (shell-wide) | P3 | §10 | `before/narrow-board.png` |
 | 15 | 480 px status bar | "147 nets · …": the counts are cut, with no hover | P3 | §5 | `before/narrow-board.png` |
 | 16 | Route Track | The track being drawn isn't drawn until it's finished (the status bar says "2 points") | P3 | §9 selection visible | `before/state-10-board-routing.png` |
-| 17 | New PCB | The new board is a bare 50 × 30 mm outline with no footprint library or schematic: Place Footprint has nothing to offer, and nothing says so or offers Link | P2 | §7 empty | `before/state-02-new-pcb.png` |
+| 17 | New PCB | ~~Place Footprint on a new board offers nothing, with no word.~~ **Withdrawn on checking:** the Place form says "Link a footprint library to place parts" beside a Link field | — | — | `before/state-02-new-pcb.png` |
+| 18 | File menu over a board or schematic | Found while fixing: Esc doesn't close the menu. The board's and schematic's tool keys took Esc first (as Select) | P1 | §9 Esc closes a popover | (test: `electronics_shell.rs`) |
 
-Counts: P1 4, P2 9, P3 4.
+Counts: P1 5, P2 9, P3 4 (17 withdrawn).

@@ -32,6 +32,8 @@ mod gui_cam;
 pub mod gui_camsim;
 #[path = "gui_docs.rs"]
 pub mod gui_docs;
+#[path = "gui_eda.rs"]
+mod gui_eda;
 #[path = "gui_env.rs"]
 mod gui_env;
 #[path = "gui_explode.rs"]
@@ -493,6 +495,14 @@ impl Gui {
         if path.ends_with(".fg")
             && let Ok(src) = forge_dirs::fs::read_to_string(path)
         {
+            // a footprint library has no editor yet: said, not opened as an empty part
+            if forge_lang::pcb::is_document(&src) && !forge_lang::pcb::is_board(&src) {
+                self.shell.status = format!(
+                    "{} is a footprint library: the app can't show or edit one yet. Open a board that uses it, or edit its text",
+                    name_of(path)
+                );
+                return false;
+            }
             if forge_lang::pcb::is_board(&src) {
                 return match crate::shell::pcb::Editor::open(Some(path), src) {
                     Ok(e) => {
@@ -1149,6 +1159,8 @@ impl Gui {
                     self.new_typed_document(crate::shell::docs::DocKind::Pcb);
                     continue;
                 }
+                // Manage's links; the exports go on to the host's file dialog or download
+                Action::Eda(c) if self.eda(c) => continue,
                 Action::Undo | Action::Redo if self.shell.pcb.is_some() => {
                     self.shell.pcb.as_mut().unwrap().step(a == Action::Redo);
                     self.sync_tab();

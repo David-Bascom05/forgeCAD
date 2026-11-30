@@ -231,6 +231,9 @@ fn groups(s: &Shell) -> Vec<Group> {
         small,
         icons: vec![],
     };
+    if super::eda::active(s) && s.tab == super::eda::MANAGE_TAB {
+        return super::eda::manage_groups(s);
+    }
     if let Some(editor) = &s.pcb {
         return editor.groups(s.tab);
     }

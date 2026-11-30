@@ -136,14 +136,87 @@ impl Editor {
             });
         }
     }
-    pub(super) fn add_net_ui(&mut self, ui: &mut Ui) {
+    /// The browser: the board's layers or its footprints, one switch above them.
+    fn browser_ui(&mut self, ui: &mut Ui, t: &Theme, places: &mut Vec<(String, Rect)>) {
         ui.horizontal(|ui| {
-            ui.add(
+            for (name, on) in [("Layers", false), ("Footprints", true)] {
+                let resp = ui.selectable_label(self.footprints_shown == on, name);
+                places.push((format!("pcb:browser:{name}"), resp.rect));
+                if resp.clicked() {
+                    self.footprints_shown = on;
+                }
+            }
+        });
+        if self.footprints_shown {
+            self.footprints_ui(ui, t, places);
+        } else {
+            self.layers_ui(ui, t, places);
+        }
+    }
+    /// The placed footprints: reference, then the footprint's name (its library alias on hover).
+    fn footprints_ui(&mut self, ui: &mut Ui, t: &Theme, places: &mut Vec<(String, Rect)>) {
+        let board = &self.rev.board;
+        ui.add(egui::TextEdit::singleline(&mut self.find_footprint).hint_text("Find footprint"));
+        let find = self.find_footprint.trim().to_ascii_lowercase();
+        let shown: Vec<_> = board
+            .layout
+            .placements
+            .iter()
+            .filter(|(_, p)| {
+                find.is_empty()
+                    || p.reference.to_ascii_lowercase().contains(&find)
+                    || p.footprint.to_ascii_lowercase().contains(&find)
+            })
+            .collect();
+        if board.layout.placements.is_empty() {
+            if ux::empty_state(
+                ui,
+                t,
+                "No footprints placed",
+                "Place one from the board's footprint library",
+                &["Place Footprint"],
+                places,
+            )
+            .is_some()
+            {
+                self.command(Command::Place);
+            }
+            return;
+        }
+        if shown.is_empty() {
+            ui.weak("No footprint matches");
+        }
+        let mut chosen = None;
+        for (id, p) in shown {
+            let name = p.footprint.rsplit('.').next().unwrap_or(&p.footprint);
+            ui.horizontal(|ui| {
+                let resp = ui
+                    .selectable_label(self.selected == *id, egui::RichText::new(&p.reference).strong())
+                    .on_hover_text(format!("{} · {}", p.reference, p.footprint));
+                places.push((format!("pcb:component:{id}"), resp.rect));
+                if resp.clicked() {
+                    chosen = Some(id.clone());
+                }
+                ui.weak(format!("{name} · {}", p.pose.side.name()))
+                    .on_hover_text(&p.footprint);
+            });
+        }
+        if let Some(id) = chosen {
+            self.selected = id;
+            self.panel = Inspector::Properties;
+        }
+    }
+    pub(super) fn add_net_ui(&mut self, ui: &mut Ui, places: &mut Vec<(String, Rect)>) {
+        ui.horizontal(|ui| {
+            let field = ui.add(
                 egui::TextEdit::singleline(&mut self.net_name)
                     .desired_width(95.)
                     .hint_text("New net"),
             );
-            if ui.button("Add").clicked() && !self.net_name.trim().is_empty() {
+            places.push(("pcb:new-net".into(), field.rect));
+            let add = ui.button("Add");
+            places.push(("pcb:add-net".into(), add.rect));
+            if add.clicked() && !self.net_name.trim().is_empty() {
                 let id = self.next_id("net");
                 let name = forge_lang::props::quote(self.net_name.trim());
                 if self.edit(vec![Op::AddFeature {
@@ -255,13 +328,13 @@ impl Editor {
             Inspector::Properties => {
                 if self.mode == Command::Place {
                     sheet.section(ui, "Place footprint");
-                    self.placement_form(ui);
+                    self.placement_form(ui, places);
                 }
                 if self.mode == Command::Route {
                     sheet.section(ui, "Route track");
                     ui.horizontal(|ui| {
                         ui.label("Net");
-                        egui::ComboBox::from_id_salt("pcb-net")
+                        let combo = egui::ComboBox::from_id_salt("pcb-net")
                             .selected_text(
                                 self.rev
                                     .board
@@ -272,9 +345,11 @@ impl Editor {
                             )
                             .show_ui(ui, |ui| {
                                 for (id, n) in &self.rev.board.nets {
-                                    ui.selectable_value(&mut self.net, id.clone(), &n.name);
+                                    let item = ui.selectable_value(&mut self.net, id.clone(), &n.name);
+                                    places.push((format!("pcb:net:{id}"), item.rect));
                                 }
                             });
+                        places.push(("pcb:route-net".into(), combo.response.rect));
                     });
                     ui.horizontal(|ui| {
                         ui.label("Width");
@@ -285,7 +360,7 @@ impl Editor {
                                 .suffix(" mm"),
                         );
                     });
-                    self.add_net_ui(ui);
+                    self.add_net_ui(ui, places);
                     if ui
                         .add_enabled(self.draft.len() >= 2, egui::Button::new("Finish track"))
                         .clicked()
@@ -355,20 +430,6 @@ impl Editor {
                         sheet.text(ui, "drill", &format!("{} mm", mm(v.drill_nm)), None);
                     }
                 }
-                egui::CollapsingHeader::new("Footprints")
-                    .default_open(self.selected.is_empty())
-                    .show(ui, |ui| {
-                        for (id, p) in &board.layout.placements {
-                            let resp = ui.selectable_label(
-                                self.selected == *id,
-                                format!("{}   {}", p.reference, p.footprint),
-                            );
-                            places.push((format!("pcb:component:{id}"), resp.rect));
-                            if resp.clicked() {
-                                self.selected = id.clone();
-                            }
-                        }
-                    });
             }
         }
     }
@@ -393,7 +454,8 @@ impl Shell {
                 true
             }
         });
-        if !ctx.egui_wants_keyboard_input() {
+        // an open menu has the keys first: Esc closes it (STANDARD §9) rather than the tool
+        if !ctx.egui_wants_keyboard_input() && !self.file_menu {
             for (k, c) in [
                 (egui::Key::Escape, Command::Select),
                 (egui::Key::M, Command::Move),
@@ -434,15 +496,20 @@ impl Shell {
         if left > 0. {
             let area = Rect::from_min_max(pos2(0., top), pos2(left, bottom));
             let mut u = pane(ui, "pcb-browser", area);
-            ux::Sheet::new(&t, ux::System::of_doc("mm"), "").section(&mut u, "Board layers");
             ScrollArea::vertical()
                 .id_salt("pcb-layer-list")
-                .show(&mut u, |ui| e.layers_ui(ui, &t, &mut self.places));
+                .show(&mut u, |ui| e.browser_ui(ui, &t, &mut self.places));
             self.side_splitter(ui, area, r.width());
         }
         let view = Rect::from_min_max(pos2(left, top), pos2(r.width() - right, (bottom - 32.).max(top)));
         self.view_rect = view;
         self.view_owned = true;
+        // spots in the view a page's test clicks by name (it has no pointer of its own)
+        self.places.push(("pcb:view".into(), view));
+        for (name, dx) in [("pcb:view:left", -60.), ("pcb:view:right", 60.)] {
+            let at = view.center() + vec2(dx, 40.);
+            self.places.push((name.into(), Rect::from_center_size(at, vec2(4., 4.))));
+        }
         e.canvas(ui, view, &t, &mut self.places);
         let mut strip = pane(
             ui,
@@ -488,13 +555,34 @@ impl Shell {
                         e.panel = panel
                     }
                 }
-                if narrow && ui.button("Close").clicked() {
-                    e.compact_panel = false;
+                if narrow {
+                    let resp = ui.button("Back to board");
+                    self.places.push(("pcb:back".into(), resp.rect));
+                    if resp.clicked() {
+                        e.compact_panel = false;
+                    }
                 }
             });
-            ScrollArea::vertical()
-                .id_salt("pcb-properties")
-                .show(&mut u, |ui| e.inspector(ui, &t, &mut self.places));
+            ScrollArea::vertical().id_salt("pcb-properties").show(&mut u, |ui| {
+                // a narrow window has no browser column: its layers and footprints are here
+                if narrow {
+                    let open = egui::CollapsingHeader::new("Layers and footprints")
+                        .id_salt("pcb-narrow-browser")
+                        .show(ui, |ui| e.browser_ui(ui, &t, &mut self.places));
+                    self.places
+                        .push(("pcb:narrow-browser".into(), open.header_response.rect));
+                }
+                e.inspector(ui, &t, &mut self.places)
+            });
+        }
+        // too narrow for the column: the board fills the window, the column a chip away
+        if narrow && right == 0. {
+            let r = Rect::from_min_size(view.right_top() + vec2(-100., 5.), vec2(95., 25.));
+            let resp = ui.put(r, egui::Button::new("Properties"));
+            self.places.push(("pcb:properties".into(), resp.rect));
+            if resp.clicked() {
+                e.compact_panel = true;
+            }
         }
         let status = if !e.message.is_empty() {
             e.message.clone()

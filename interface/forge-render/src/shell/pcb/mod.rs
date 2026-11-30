@@ -128,6 +128,9 @@ pub struct Editor {
     mode: Command,
     panel: Inspector,
     compact_panel: bool,
+    /// The browser's list: the board's layers, or its footprints.
+    footprints_shown: bool,
+    find_footprint: String,
     find_layer: String,
     pitch: f64,
     grid: bool,
@@ -184,6 +187,8 @@ impl Editor {
             mode: Command::Select,
             panel: Inspector::Properties,
             compact_panel: false,
+            footprints_shown: false,
+            find_footprint: String::new(),
             find_layer: String::new(),
             pitch: 0.5,
             grid: true,
@@ -426,5 +431,98 @@ impl Editor {
                 self.panel = Inspector::Properties;
             }
         }
+    }
+}
+
+/// What Manage and File ask of a board: its fabrication package, its schematic, its blank as a
+/// part. All read the board as last built; none edits its text.
+impl Editor {
+    /// The fabrication package the CLI's `export F pcb-fab` writes: Gerber per layer, drill,
+    /// bill of materials, placement and the review, zipped. The file count and a word for each
+    /// kind come back with the bytes.
+    pub fn fabrication_zip(&self) -> Result<(Vec<u8>, String), String> {
+        let files = self.rev.board.fabrication_files(None).map_err(|e| e.message)?;
+        let count = |ext: &str| files.keys().filter(|n| n.ends_with(ext)).count();
+        let said = format!(
+            "{} files: {} Gerber, {} drill, BOM and placement",
+            files.len(),
+            count(".gbr"),
+            count(".drl")
+        );
+        let zip = forge_mesh::zip::write(
+            &files
+                .iter()
+                .map(|(n, d)| (n.as_str(), d.as_bytes()))
+                .collect::<Vec<_>>(),
+        )
+        .map_err(|e| e.to_string())?;
+        Ok((zip, said))
+    }
+
+    /// The schematic the board was laid out from (`source = schematic(file: …)`), as a path
+    /// beside the board.
+    pub fn schematic_path(&self) -> Option<String> {
+        let file = &self.rev.board.schematic.as_ref()?.file;
+        let dir = self.path.as_deref().and_then(|p| Path::new(p).parent());
+        Some(match dir {
+            Some(d) if Path::new(file).is_relative() => d.join(file).to_string_lossy().into_owned(),
+            _ => file.clone(),
+        })
+    }
+
+    /// The design-rule findings for the status bar's Issues chip: errors, then the rest.
+    pub fn issue_counts(&self) -> (usize, usize) {
+        let errors = self.rev.checks.iter().filter(|c| c.2.starts_with("error")).count();
+        (errors, self.rev.checks.len() - errors)
+    }
+    /// The board's text as it stands, edits and all.
+    pub fn text(&self) -> &str {
+        &self.src
+    }
+    /// The placed footprints and the tracks, counted.
+    pub fn counts(&self) -> (usize, usize) {
+        (self.rev.board.layout.placements.len(), self.rev.board.tracks.len())
+    }
+    /// The properties column shows the design-rule findings.
+    pub fn checks_shown(&self) -> bool {
+        self.panel == Inspector::Checks
+    }
+    /// The Issues chip's click: the DRC panel.
+    pub fn show_checks(&mut self) {
+        self.panel = Inspector::Checks;
+        self.compact_panel = true;
+    }
+
+    /// The board's total stackup thickness, in mm.
+    pub fn thickness_mm(&self) -> f64 {
+        mm(self.rev.board.layers.iter().map(|l| l.thickness_nm).sum())
+    }
+
+    /// The board's blank as a Forge part: its outline extruded by its stackup thickness, the
+    /// numbers in params. Components aren't drawn: no footprint carries a body, and the part
+    /// says so in its text.
+    pub fn blank_part(&self, board: &str) -> String {
+        let pts = &self.rev.board.outline;
+        let n = |v: i64| {
+            let s = format!("{:.4}", mm(v));
+            let s = s.trim_end_matches('0').trim_end_matches('.');
+            if s == "-0" { "0".to_owned() } else { s.to_owned() }
+        };
+        let mut out = format!(
+            "# The blank of {board}: its board outline extruded by its stackup thickness.\n\
+             # Components are not modelled: the footprints carry no 3D bodies.\n\
+             shared t = {}mm\n",
+            n(self.rev.board.layers.iter().map(|l| l.thickness_nm).sum())
+        );
+        for (i, p) in pts.iter().enumerate() {
+            out.push_str(&format!("shared x{i} = {}mm\nshared y{i} = {}mm\n", n(p[0]), n(p[1])));
+        }
+        out.push_str("\nsketch outline(on: xy) {\n");
+        for i in 0..pts.len() {
+            let j = (i + 1) % pts.len();
+            out.push_str(&format!("  e{i} = line((x{i}, y{i}), (x{j}, y{j}))\n"));
+        }
+        out.push_str("}\nboard = extrude(outline, t)\n");
+        out
     }
 }

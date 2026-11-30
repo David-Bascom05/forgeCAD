@@ -113,11 +113,77 @@ async function checkSupply(browser, base) {
     await page.close();
   }
 }
+// File > New PCB in the page, then the whole loop: place, route, check, save, reopen; the Manage
+// tab and the Issues chip. Every wait is on the app's state.
+async function newBoard(browser, base) {
+  const page = await t.page(browser, base + "/?offscreen=1400x860&storage=memory");
+  try {
+    await t.until(page, s => s.ready, "app ready");
+    await page.evaluate(() => window.forgecad.loaded);
+    const click = id => page.evaluate(id => window.forgecad.fc.app_click(id, 0, false), id);
+    const type = text => page.evaluate(text => window.forgecad.fc.app_type(text, false), text);
+    const shown = id => t.until(page, s => s.places.some(p => p.name === id), id, 30000);
+    const press = async id => { await shown(id); await click(id); };
+    await t.fileMenuItem(page, "New PCB");
+    await t.until(page, s => s.pcb, "a new board", 30000);
+    await page.evaluate(() => {
+      const fc = window.forgecad.fc;
+      const lib = fc.fs_read("/project/examples/electronics/footprints/filter-bank.fg");
+      fc.fs_write("/project/eda/footprints/filter-bank.fg", lib);
+      fc.app_save_as("/project/eda/board.fg");
+    });
+    await t.until(page, s => s.name === "board.fg", "saved as board.fg");
+    await press("tool:Place Footprint");
+    await press("pcb:library-path");
+    await type("footprints/filter-bank.fg");
+    await press("pcb:link");
+    await press("pcb:new-net");
+    await type("VIN");
+    await press("pcb:add-net");
+    await press("pcb:package");
+    await press("pcb:footprint:lib1.chip0805");
+    await press("pcb:reference");
+    await type("R1");
+    for (const pad of ["1", "2"]) {
+      await press("pcb:pad:" + pad);
+      const st = await t.until(page, s => s.places.some(p => p.name.startsWith("pcb:pad-net:" + pad + ":")), "nets for pad " + pad);
+      await click(st.places.find(p => p.name.startsWith("pcb:pad-net:" + pad + ":")).name);
+    }
+    await press("pcb:view");
+    await t.until(page, s => s.pcb && s.pcb.footprints === 1, "R1 placed", 30000);
+    await press("tool:Route Track");
+    await press("pcb:view:left");
+    await press("pcb:view:right");
+    await page.evaluate(() => window.forgecad.fc.app_type("", true));
+    await t.until(page, s => s.pcb && s.pcb.tracks === 1, "a track", 30000);
+    await press("eda:issues");
+    await t.until(page, s => s.pcb && s.pcb.checks, "the checks shown");
+    console.log(t.shot("web-board-checks.png", await t.pixels(page)));
+    await page.evaluate(() => window.forgecad.fc.app_save());
+    await t.until(page, s => s.pcb && !s.pcb.dirty, "saved");
+    // reopened from what was written
+    await page.evaluate(() => {
+      const fc = window.forgecad.fc;
+      fc.fs_write("/project/eda/again.fg", fc.fs_read("/project/eda/board.fg"));
+      fc.app_open("/project/eda/again.fg");
+    });
+    await t.until(page, s => s.name === "again.fg" && s.pcb && s.pcb.footprints === 1 && s.pcb.tracks === 1, "the board reopened");
+    // Manage: the same tabs as a part's, with the board's exports and links
+    await press("tab:Manage");
+    for (const id of ["tool:Save", "tool:Open", "tool:Fabrication Files", "tool:Board as 3D Part", "tool:Settings"]) await shown(id);
+    console.log(t.shot("web-board-manage.png", await t.pixels(page)));
+    await press("tool:Board as 3D Part");
+    await t.until(page, s => !s.pcb && s.name === "again-blank.fg", "the board's blank as a part");
+  } finally {
+    await page.close();
+  }
+}
 async function run(browser, base) {
   await capture(browser, base, 1600, 1000, "sensor-interface", "electronics:component:U1", "schematic");
   await capture(browser, base, 1400, 860, "analog-symbols", "electronics:schpin:VDD", "symbol");
   await capture(browser, base, 1024, 700, "sensor-interface", "electronics:component:C2", "compact");
   await checkSupply(browser, base);
+  await newBoard(browser, base);
 }
 module.exports = run;
 if (require.main === module) (async () => {
