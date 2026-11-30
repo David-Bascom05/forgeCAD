@@ -13,6 +13,7 @@ framing), and `forge-render PART --shot --dist D` for the zooms and styles.
 | `native-1x-iso-detail.png` | the app at 1x, the part's middle at 3x (nearest): the owner's view |
 | `native-2x-iso-detail.png` | the app at 2x (a HiDPI screen), the same region |
 | `native-zoom-near.png` | close: the boss's base rim (a concave edge) was dashed |
+| `native-zoom-mid.png` | at 300 mm, where a coarse level is drawn: the boss's rim and the holes |
 | `native-zoom-far.png`, `native-zoom-far-hole.png` | far: the small holes were blobs; the hole's far rim must not show through its bore |
 | `native-shaded-hidden.png` | Shaded with Hidden Edges: hidden edges stay dashed and faint |
 | `native-crank.png` | a bench part (crank): fillets, bosses, tangent edges |
@@ -39,11 +40,12 @@ the app out at 1, so its 2x frame is a 1x app in one corner (the native shots co
    small hole's short segments these ran together into a blob. An end now runs on only where the
    polyline does not continue from it (`joined` in render.wgsl looks at the neighbouring segment),
    so corners between edges keep their square cap.
-3. **Coarse display tessellation for small circles.** A display level was used once its chord was
-   1 px on screen; the coarser levels allow 45 to 60 degrees per segment, so a 5 mm hole was an
-   octagon and a 12 mm hole an 11-gon about 0.7 px off. `LOD_PX` is now 0.5. This only chooses
-   among the levels already built for display: the kernel's geometry and the STL/3MF export
-   tessellation are not touched.
+3. **Coarse display tessellation for small circles.** The coarser display levels allowed 45 and
+   60 degrees a segment, so a 5 mm hole was an octagon or a hexagon; and a level was used once its
+   chord was 1 px on screen, so a boss's crisp rim showed its corners. The coarse levels now turn
+   at most 30 degrees (`CHORDS` in tess.rs: this adds segments only to small curves, a large one
+   being held by its chord), and `LOD_PX` is 0.75. Display levels only: the finest level (Render
+   Studio's), the kernel's geometry and the STL/3MF export tessellation are not touched.
 4. **Line width ignored the display scale.** The half width was a fixed 0.7 device pixels, half as
    thick to the eye at 2x. `Renderer::line_scale` (the window's pixels per point, set by the app
    each frame) now scales lines and marks.
@@ -53,17 +55,22 @@ Lines were already multisampled (4x) with a feathered alpha edge; the sRGB handl
 ## Cost
 
 `forge-render --stress 4 --bench --size 1280x800` (the 15 bench parts, 1200 frames of a fixed
-orbit) on lavapipe, a CPU rasteriser, so these are upper bounds for a real GPU:
+orbit), main and this branch run alternately on the same machine. The GPU there is lavapipe, a CPU
+rasteriser, so its frame time is mostly software rasterising (research/big-render/README.md) and
+is not the gate; the CPU's share and the work drawn are:
 
-| Build | Frame mean | p99 | Triangles at the slowest frame |
-|---|---|---|---|
-| main | 52.1 ms | 107 ms | 290 k |
-| this branch with `--lod-px 1` (fixes 1, 2, 4 only) | 53.2 to 54.5 ms | 112 ms | 283 k |
-| this branch (`LOD_PX` 0.5) | 62.1 to 64.5 ms | 126 to 131 ms | 309 k |
+| | main | this branch |
+|---|---|---|
+| `cpu submit` p50 / p99 | 0.289 / 0.497 ms, 0.286 / 0.491 ms | 0.298 / 0.493 ms, 0.296 / 0.485 ms |
+| frames over 16.7 ms (CPU) | 0 of 1200 | 0 of 1200 |
+| triangles / segments, same view | 282 768 / 285 036 | 293 320 / 295 186 (+3.7 % / +3.6 %) |
+| lavapipe frame mean | 55.8 to 58.3 ms | 59.6 to 61.6 ms |
 
-The shader changes cost about 3 % on the CPU rasteriser. The finer level choice draws about 9 %
-more triangles and segments on the stress assembly, and nothing more on flat parts. GPU memory is
-the same: every level was already uploaded, and the choice only picks which one is drawn.
+The first version of this branch chose levels at 0.5 px with the old turns: +9 % triangles and
+about +17 % lavapipe frame time for the same look; the turn cap gets it for +3.7 %. The extra
+triangles are GPU load, to be confirmed on real hardware. GPU memory is unchanged: every level
+was already uploaded, the choice only picks which one is drawn (the coarse levels themselves have
+a few more triangles: the check part's 0.25 mm level 280 to 348).
 
 ## Tests
 
