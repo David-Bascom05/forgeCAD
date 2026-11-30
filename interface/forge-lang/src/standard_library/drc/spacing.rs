@@ -130,17 +130,20 @@ pub(super) fn inspect<'a>(board: &'a Board, report: &mut Check<'a>) -> Islands<'
             if a.id == b.id {
                 return;
             }
+            if a.net == b.net {
+                // (already joined: contact would join them again, and nothing else of it is used)
+                let left = root(&mut parents, ids[a.id]);
+                let right = root(&mut parents, ids[b.id]);
+                if left != right && a.shape.near(&b.shape, 0, true) {
+                    parents[right] = left;
+                }
+                return;
+            }
             let gap = process_gap
                 .max(board.class_spacing(a.net.unwrap()))
                 .max(board.class_spacing(b.net.unwrap()));
             let contact = a.shape.near(&b.shape, 0, true);
-            if a.net == b.net {
-                if contact {
-                    let left = root(&mut parents, ids[a.id]);
-                    let right = root(&mut parents, ids[b.id]);
-                    parents[right] = left;
-                }
-            } else if contact || (gap > 0 && a.shape.near(&b.shape, gap, false)) {
+            if contact || (gap > 0 && a.shape.near(&b.shape, gap, false)) {
                 if contact {
                     report.pair(Rule::ShortCircuit, a, b.id, &layer.id);
                 }

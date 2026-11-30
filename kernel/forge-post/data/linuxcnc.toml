@@ -28,6 +28,7 @@ wcs_first = 54
 wcs_count = 6
 arc = "ijk"
 retract_home = ["G53 G0 Z0"]
+program_stop = "M0"
 coolant_flood = "M8"
 coolant_mist = "M7"
 coolant_off = "M9"

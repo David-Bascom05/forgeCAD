@@ -394,7 +394,25 @@ impl FgTool {
                 let mut odd = 0;
                 for (k, p) in t.params.iter_mut().enumerate() {
                     match got.iter().find(|g| g.0 == Hole::Param(k)) {
-                        Some(g) => odd += usize::from(!field(p, &g.1, id, src)),
+                        Some(g) => {
+                            odd += usize::from(!field(p, &g.1, id, src));
+                            // a percentage's field from the ratio written (`ratio(0.8)`: 80)
+                            if super::fgtool::percent(t.kind, p.name)
+                                && let Ok(v) = p
+                                    .text
+                                    .trim()
+                                    .strip_prefix("ratio(")
+                                    .and_then(|x| x.strip_suffix(')'))
+                                    .unwrap_or(&p.text)
+                                    .trim()
+                                    .parse::<f64>()
+                            {
+                                p.text = short(v * 100.0);
+                                if p.expr.take().is_some() {
+                                    odd -= 1;
+                                }
+                            }
+                        }
                         None => {
                             if let Some(d) = defaults.iter().find(|d| d.name == p.name) {
                                 p.text = d.text.clone();
