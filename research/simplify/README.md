@@ -67,7 +67,27 @@ and the volumes are compared.
 
 CADFS_TABLE
 
+## Chamfers (`--chamfers S`, `Rules::chamfer_size`)
+
+**Recognition** (`forge_simplify::chamfers`). A chamfer is a strip on a plane or a cone (a bore's
+or boss's rim) cut across an edge: two of its edges, sharing no vertex (or both closed), run along
+two other faces with creases of the same kind (both convex, or both concave), and each of those
+faces' normals is turned less than a right angle from the strip's. Its size is the chamfer
+distance: how far each of those edges lies from the other face's surface (exact projection), at
+most S. A box's own face, a rib's crown or a slot's floor (supports at right angles or parallel) is
+not a chamfer; nor is a strip whose support is itself a strip. A plane face of three edges, each
+to a chamfer, is a corner between them. Chamfers are grouped by shared edges.
+
+**Healing** (`forge_ops::delete_strips`): `delete_blends` with each strip's two faces given rather
+than found by tangency. Fillets go first, then chamfers, then holes and pockets. Each removal has
+the fillets' checks, and the material must come back on a convex edge and go on a concave one.
+
+**Oracle on .fg parts**, the same harness (`fillet_oracle.py --kind chamfer`), every .fg part with
+a chamfer feature (11), S = 1000: right 5, **differs 0**, refused 5 (some groups refused by name,
+the oracle's solid reached all the same), skipped 1 (heatsink: the variant does not build).
+
 Rerun:
 
     ~/occt-venv/bin/python research/simplify/step_corpus.py target/release/forgecad "--fillets 1000" OUT.jsonl STEP..
     python3 research/simplify/fillet_oracle.py target/release/forgecad 1000 $(git grep -l "fillet(" -- '*.fg')
+    python3 research/simplify/fillet_oracle.py target/release/forgecad 1000 $(git grep -l "chamfer(" -- '*.fg') --kind chamfer

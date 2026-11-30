@@ -13,7 +13,8 @@ part's) and the same number of faces. Counted per part:
   refused  some blend group was refused by name (the part keeps it)
   skipped  the variant without fillets does not build, or the source does not
 
-Usage: fillet_oracle.py FORGECAD R FILE.fg.. [--json OUT]
+Usage: fillet_oracle.py FORGECAD R FILE.fg.. [--json OUT] [--kind chamfer]
+(--kind chamfer: the same for chamfer features and `--chamfers R`.)
 """
 import json, os, re, subprocess, sys, tempfile, time
 
@@ -31,12 +32,15 @@ def volume(exe, path, cwd):
     part = j.get("part") or {}
     return part.get("volume")
 
+KIND = "fillet"
+FLAG = {"fillet": "--fillets", "chamfer": "--chamfers"}
+
 def simplified(exe, src, radius, cwd):
     """Simplify into a scratch document and build it: the result's own volume and face count."""
     d = tempfile.mkdtemp(prefix="oracle-")
     doc = os.path.join(d, "out.fg")
     t = time.time()
-    j, _ = run(exe, ["simplify", "create", src, "--fillets", radius, "-o", doc], cwd)
+    j, _ = run(exe, ["simplify", "create", src, FLAG[KIND], radius, "-o", doc], cwd)
     dt = time.time() - t
     if not j.get("ok"):
         return j, None, dt
@@ -46,7 +50,7 @@ def simplified(exe, src, radius, cwd):
 
 def without_fillets(text):
     lines = text.split("\n")
-    names = [(i, m.group(1)) for i, l in enumerate(lines) if (m := re.match(r"\s*(\w+)\s*=\s*fillet\(", l))]
+    names = [(i, m.group(1)) for i, l in enumerate(lines) if (m := re.match(r"\s*(\w+)\s*=\s*%s\(" % KIND, l))]
     keep = set(range(len(lines)))
     for i, name in names:
         later = "\n".join(lines[i + 1:])
@@ -55,14 +59,17 @@ def without_fillets(text):
     return "\n".join(lines[k] for k in sorted(keep)), len(names)
 
 def main():
+    global KIND
     exe, radius, files = sys.argv[1], sys.argv[2], sys.argv[3:]
+    if "--kind" in files:
+        k = files.index("--kind"); KIND = files[k + 1]; files = files[:k] + files[k + 2:]
     out = None
     if "--json" in files:
         k = files.index("--json"); out = files[k + 1]; files = files[:k] + files[k + 2:]
     rows = []
     for f in files:
         text = open(f).read()
-        if "fillet(" not in text:
+        if KIND + "(" not in text:
             continue
         cwd = os.path.dirname(os.path.abspath(f))
         variant, n = without_fillets(text)
@@ -76,10 +83,10 @@ def main():
                 row["label"] = "skipped"
                 row["why"] = (a.get("error") or b.get("error") or "no result")[:200]
             else:
-                acts = [c for c in a["changes"] if "fillet" in c["action"]]
-                row["removed"] = sum(1 for c in acts if c["action"] == "remove fillet")
-                row["refused"] = [c["why"] for c in acts if c["action"] == "refuse fillet"]
-                row["kept"] = sum(1 for c in acts if c["action"] == "keep fillet")
+                acts = [c for c in a["changes"] if KIND in c["action"]]
+                row["removed"] = sum(1 for c in acts if c["action"] == "remove " + KIND)
+                row["refused"] = [c["why"] for c in acts if c["action"] == "refuse " + KIND]
+                row["kept"] = sum(1 for c in acts if c["action"] == "keep " + KIND)
                 row["result"] = (ra, rb)
                 close = abs(ra[0] - rb[0]) <= 1e-6 * max(1.0, abs(rb[0])) + 0.051
                 if row["refused"]:

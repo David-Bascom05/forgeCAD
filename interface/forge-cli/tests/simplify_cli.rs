@@ -550,3 +550,56 @@ fn fillets_up_to_a_radius_are_removed_before_holes() {
     assert!((a - b).abs() <= 1e-6 * b, "{a} {b}");
     fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn chamfers_up_to_a_size_are_removed() {
+    let d = scratch("chamfers");
+    let cut =
+        format!("{PLATE}param edge.size = 1\nedge = chamfer(edges(of: plate.end, shape: \"line\"), size)\n");
+    fs::write(d.join("source.fg"), cut).unwrap();
+    fs::write(d.join("sharp.fg"), PLATE).unwrap();
+    assert!(
+        actions(&ok(
+            &d,
+            &["simplify", "preview", "source.fg", "--chamfers", "0.5"]
+        ))
+        .is_empty()
+    );
+    let made = ok(
+        &d,
+        &[
+            "simplify",
+            "create",
+            "source.fg",
+            "--chamfers",
+            "1",
+            "-o",
+            "plain.fg",
+        ],
+    );
+    assert_eq!(
+        actions(&made),
+        vec![("remove chamfer".to_string(), 1.0)],
+        "{made}"
+    );
+    let sharp = ok(&d, &["simplify", "create", "sharp.fg", "-o", "copy.fg"]);
+    assert_eq!(made.get("faces"), sharp.get("faces"));
+    let volume = |j: &Json| {
+        j.get("part")
+            .and_then(|p| p.get("volume"))
+            .and_then(Json::num)
+            .unwrap()
+    };
+    assert_eq!(
+        volume(&ok(&d, &["build", "plain.fg"])),
+        volume(&ok(&d, &["build", "copy.fg"]))
+    );
+    let text = fs::read_to_string(d.join("plain.fg")).unwrap();
+    assert!(
+        text.contains(r#""chamfer_size":"1""#) && !text.contains("fillet_radius"),
+        "{text}"
+    );
+    ok(&d, &["simplify", "refresh", "plain.fg"]);
+    assert_eq!(text, fs::read_to_string(d.join("plain.fg")).unwrap());
+    fs::remove_dir_all(d).unwrap();
+}

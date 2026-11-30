@@ -685,6 +685,13 @@ pub fn delete_faces(body: &Body, faces: &[Name]) -> R<Body> {
 /// shared edges go, and the vertices on them meet. A blend whose springs are not two single
 /// edges, or a gap that does not close into a valid solid, is refused, naming the face.
 pub fn delete_blends(body: &Body, faces: &[Name]) -> R<Body> {
+    delete_strips(body, faces, &[])
+}
+
+/// `delete_blends`, where the faces named in `supports` (a chamfer, any strip not tangent to
+/// what it joins) take as springs their edges to the two support faces given, not their tangent
+/// edges. The supports must be kept faces.
+pub fn delete_strips(body: &Body, faces: &[Name], supports: &[(Name, [Name; 2])]) -> R<Body> {
     let base = body.compact();
     let mut gone = vec![false; base.faces.len()];
     for &n in faces {
@@ -717,9 +724,17 @@ pub fn delete_blends(body: &Body, faces: &[Name]) -> R<Body> {
         es.retain(|&e| seen.insert(e));
         let mut sides = Vec::new();
         let mut ends = Vec::new();
+        let given = supports
+            .iter()
+            .find(|(n, _)| *n == base.face(f).name)
+            .map(|(_, s)| s);
+        let spring = |e: EdgeId, g: FaceId| match given {
+            Some(s) => s.contains(&base.face(g).name),
+            None => tangent(&base, e),
+        };
         for &e in &es {
             match other(e, f) {
-                Some(g) if !gone[g.index()] && tangent(&base, e) => sides.push(e),
+                Some(g) if !gone[g.index()] && spring(e, g) => sides.push(e),
                 Some(_) => ends.push(e),
                 // a seam, used both ways by the face itself: it goes as an end does
                 None if base.edge(e).coedges.len() == 2 => ends.push(e),

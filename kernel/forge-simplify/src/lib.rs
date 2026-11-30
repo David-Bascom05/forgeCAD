@@ -1,6 +1,6 @@
 //! Recognize removable geometric details on a finished solid. The result is a set of
 //! named faces for the direct-edit healer, independent of the source's modeling history.
-use forge_geom::{CurveGeom, Cylinder, Surface};
+use forge_geom::{CurveGeom, Cylinder, Surface, SurfaceGeom};
 use forge_math::tol;
 use forge_topo::{Body, EdgeId, FaceId, LoopId, Name};
 use std::collections::BTreeSet;
@@ -422,6 +422,165 @@ fn full_round(body: &Body, id: FaceId, springs: &[EdgeId]) -> bool {
         .any(|a| normals.iter().any(|b| a.dot(*b) <= -1.0 + tol::ANGULAR.sqrt()))
 }
 
+/// A connected set of chamfers: flat or conical strips cut across an edge between two faces,
+/// and the corner faces where three of them meet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChamferGroup {
+    /// The largest chamfer distance in the group: how far a strip's edge lies from the other face
+    /// it was cut between.
+    pub size: f64,
+    pub faces: Vec<Name>,
+    /// Each strip and the two faces it was cut between (a corner face has none).
+    pub strips: Vec<(Name, [Name; 2])>,
+    /// Whether the chamfers cut convex edges (material comes back when they go) or concave ones.
+    pub convex: bool,
+}
+
+/// How faces meet along an edge at its middle: tangent (None), convex (Some(true)) or concave.
+fn crease(body: &Body, edge: EdgeId) -> Option<bool> {
+    let e = body.edge(edge);
+    let [c1, c2] = e.coedges[..] else { return None };
+    let d = e.curve.deriv(e.range.mid());
+    let n1 = body.face_normal_at(body.coedge_face(c1), d.p)?;
+    let n2 = body.face_normal_at(body.coedge_face(c2), d.p)?;
+    if n1.cross(n2).length() <= tol::ANGULAR {
+        return None;
+    }
+    // a face lies to the left of its coedges seen from outside
+    let along = if body.coedge(c1).forward { d.d1 } else { -d.d1 };
+    Some(n1.cross(along).dot(n2.get()) <= 0.0)
+}
+
+/// How far the edge's points lie from a face's surface, at most.
+fn off(body: &Body, edge: EdgeId, face: FaceId) -> f64 {
+    let s = &body.face(face).surface;
+    body.edge_points(edge, 8)
+        .into_iter()
+        .map(|p| p.distance(s.eval(s.project(p))))
+        .fold(0.0, f64::max)
+}
+
+/// A strip on a plane or cone between two faces it was cut across: its two sides (edges to two
+/// other faces, creased alike, sharing no vertex unless closed), each face's normal turned less
+/// than a right angle from the strip's, and the chamfer distance. The pair with the least
+/// distance, where there is a choice.
+fn chamfer_strip(body: &Body, id: FaceId) -> Option<([FaceId; 2], f64, bool)> {
+    let face = body.face(id);
+    if !matches!(face.surface, Surface::Plane(_) | Surface::Cone(_)) {
+        return None;
+    }
+    let mut es: Vec<EdgeId> = face_edges(body, id).collect();
+    es.sort_unstable();
+    es.dedup();
+    if es.len() > 4 {
+        return None;
+    }
+    let mut best: Option<([FaceId; 2], f64, bool)> = None;
+    for (i, &a) in es.iter().enumerate() {
+        for &b in &es[i + 1..] {
+            let (Some(fa), Some(fb)) = (other_face(body, a, id), other_face(body, b, id)) else {
+                continue;
+            };
+            let (ea, eb) = (body.edge(a), body.edge(b));
+            let closed = ea.start == ea.end && eb.start == eb.end;
+            let touch = [ea.start, ea.end].iter().any(|v| *v == eb.start || *v == eb.end);
+            if fa == fb || (touch && !closed) {
+                continue;
+            }
+            let (Some(ca), Some(cb)) = (crease(body, a), crease(body, b)) else {
+                continue;
+            };
+            if ca != cb || !turned_less(body, id, a, fa) || !turned_less(body, id, b, fb) {
+                continue;
+            }
+            let size = off(body, a, fb).max(off(body, b, fa));
+            if best.is_none_or(|(_, s, _)| size < s) {
+                best = Some(([fa, fb], size, ca));
+            }
+        }
+    }
+    best
+}
+
+/// Whether, at the edge's middle, `support`'s normal is less than a right angle from `face`'s.
+fn turned_less(body: &Body, face: FaceId, edge: EdgeId, support: FaceId) -> bool {
+    let e = body.edge(edge);
+    let p = e.curve.eval(e.range.mid());
+    match (body.face_normal_at(face, p), body.face_normal_at(support, p)) {
+        (Some(a), Some(b)) => a.dot(b.get()) > tol::ANGULAR,
+        _ => false,
+    }
+}
+
+/// Find chamfers of at most `limit`: strips on a plane or cone cut across an edge, and the
+/// three-sided corners between them, in connected groups. Faces in `except` are never chamfers.
+pub fn chamfers(body: &Body, limit: f64, except: &BTreeSet<Name>) -> Vec<ChamferGroup> {
+    let mut strip: Vec<Option<([FaceId; 2], f64, bool)>> = vec![None; body.faces.len()];
+    for id in body.face_ids().filter(|&f| !except.contains(&body.face(f).name)) {
+        strip[id.index()] = chamfer_strip(body, id).filter(|&(_, size, _)| size <= limit);
+    }
+    // a strip whose support is another strip is not cut between two faces
+    let ids: Vec<FaceId> = body.face_ids().collect();
+    for &id in &ids {
+        if let Some((s, _, _)) = strip[id.index()]
+            && s.iter().any(|g| strip[g.index()].is_some())
+        {
+            strip[id.index()] = None;
+        }
+    }
+    let mut corner = vec![false; body.faces.len()];
+    for &id in &ids {
+        let face = body.face(id);
+        let es: Vec<EdgeId> = face_edges(body, id).collect();
+        corner[id.index()] = strip[id.index()].is_none()
+            && !except.contains(&face.name)
+            && matches!(face.surface, Surface::Plane(_))
+            && face.loops.len() == 1
+            && es.len() == 3
+            && es
+                .iter()
+                .all(|&e| other_face(body, e, id).is_some_and(|g| strip[g.index()].is_some()));
+    }
+    let member = |f: FaceId| strip[f.index()].is_some() || corner[f.index()];
+    let mut seen = vec![false; body.faces.len()];
+    let mut groups = Vec::new();
+    for &start in &ids {
+        if !member(start) || seen[start.index()] {
+            continue;
+        }
+        seen[start.index()] = true;
+        let mut todo = vec![start];
+        let (mut faces, mut strips) = (BTreeSet::new(), Vec::new());
+        let (mut size, mut convex) = (0.0f64, true);
+        while let Some(f) = todo.pop() {
+            faces.insert(body.face(f).name);
+            if let Some(([a, b], s, c)) = strip[f.index()] {
+                size = size.max(s);
+                convex &= c;
+                strips.push((body.face(f).name, [body.face(a).name, body.face(b).name]));
+            }
+            for e in face_edges(body, f) {
+                if let Some(g) = other_face(body, e, f)
+                    && member(g)
+                    && !seen[g.index()]
+                {
+                    seen[g.index()] = true;
+                    todo.push(g);
+                }
+            }
+        }
+        strips.sort_unstable();
+        groups.push(ChamferGroup {
+            size,
+            faces: faces.into_iter().collect(),
+            strips,
+            convex,
+        });
+    }
+    groups.sort_by(|a, b| a.faces.cmp(&b.faces));
+    groups
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -539,5 +698,28 @@ mod tests {
         let corners = blends(&b, 100.0);
         assert_eq!(corners.len(), 4);
         assert!(corners.iter().all(|g| g.radius == 2.0 && g.supports.len() == 4));
+    }
+
+    #[test]
+    fn chamfers_are_found_with_the_faces_they_cut_between() {
+        use forge_ops::{ChamferSize, chamfer};
+        let b = plate(vec![Profile::rectangle(Point2::ORIGIN, 20.0, 10.0, 0)]);
+        assert!(chamfers(&b, 100.0, &BTreeSet::new()).is_empty());
+        let all: Vec<Name> = b.edge_ids().map(|e| b.edge(e).name).collect();
+        let c = chamfer(&b, &all, ChamferSize::Equal(1.5), 2).unwrap();
+        let groups = chamfers(&c, 2.0, &BTreeSet::new());
+        // twelve strips and eight corners, one group, back to the box
+        assert_eq!(groups.len(), 1);
+        assert_eq!((groups[0].faces.len(), groups[0].strips.len()), (20, 12));
+        assert!(groups[0].convex && (groups[0].size - 1.5).abs() < 1e-9);
+        assert!(chamfers(&c, 1.0, &BTreeSet::new()).is_empty());
+        let faces = &groups[0].faces;
+        let healed = forge_ops::delete_strips(&c, faces, &groups[0].strips).unwrap();
+        assert_eq!(healed.face_ids().count(), 6);
+        let v = forge_topo::mass::mass(&healed).unwrap().volume;
+        assert!((v - 1600.0).abs() < 1e-9, "{v}");
+        // nor is a box's own face, nor a slot's floor
+        let slotted = plate(vec![Profile::rectangle(Point2::ORIGIN, 40.0, 20.0, 0), slot()]);
+        assert!(chamfers(&slotted, 100.0, &BTreeSet::new()).is_empty());
     }
 }

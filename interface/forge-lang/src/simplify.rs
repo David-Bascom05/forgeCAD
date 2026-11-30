@@ -3,7 +3,7 @@
 use crate::{Options, deps, drawing::Model, kept};
 use forge_math::{Frame, Point2, Point3, Vec3, hash::hash128};
 use forge_ops::{Profile, delete_faces, extrude};
-use forge_simplify::{BlendGroup, blends_except, planar_details, through_bores};
+use forge_simplify::{BlendGroup, ChamferGroup, blends_except, chamfers, planar_details, through_bores};
 use forge_topo::{Body, Name, extent::exact_box};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -14,6 +14,8 @@ pub struct Rules {
     pub hole_diameter: Option<f64>,
     /// Rounds and fillets (and the corner patches between them) of at most this radius.
     pub fillet_radius: Option<f64>,
+    /// Chamfers (and the corners between them) of at most this distance.
+    pub chamfer_size: Option<f64>,
     pub pocket_diagonal: Option<f64>,
     pub boss_diagonal: Option<f64>,
     pub component_diagonal: Option<f64>,
@@ -303,6 +305,7 @@ fn validate(source: &Source, rules: &Rules) -> Result<(), String> {
     for limit in [
         rules.hole_diameter,
         rules.fillet_radius,
+        rules.chamfer_size,
         rules.pocket_diagonal,
         rules.boss_diagonal,
         rules.component_diagonal,
@@ -414,6 +417,14 @@ pub fn build(source: &Source, rules: &Rules) -> Result<ResultModel, String> {
                     remove_blends(body, id, limit, &held, &mut result.changes)?
                 }
                 _ => None,
+            };
+            let rounded = match rules.chamfer_size {
+                Some(limit) if !rules.keep.contains(id) => {
+                    let held: BTreeSet<Name> = protect.union(&remove).copied().collect();
+                    let from = rounded.as_ref().unwrap_or(body);
+                    remove_chamfers(from, id, limit, &held, &mut result.changes)?.or(rounded)
+                }
+                _ => rounded,
             };
             let body = rounded.as_ref().unwrap_or(body);
             if !rules.keep.contains(id)
@@ -552,7 +563,7 @@ pub fn remove_blends(
         let stuck = same.as_ref().is_some_and(|(_, n)| *n >= 3);
         if !stuck
             && let Ok(healed) = forge_ops::delete_blends(from, &all)
-            && let Ok(volumes) = verify_each(from, &healed, &todo, &mut tried)
+            && let Ok(volumes) = verify_each(from, &healed, &faces_of(&todo), &mut tried)
         {
             for (group, volume) in todo.into_iter().zip(volumes) {
                 changes.push(removed(id, group, volume));
@@ -582,7 +593,7 @@ pub fn remove_blends(
                 .map_err(|e| format!("{e:?}"))
                 .and_then(|healed| {
                     let mut tried = mass.clone();
-                    let volume = verify_each(from, &healed, std::slice::from_ref(&group), &mut tried)?;
+                    let volume = verify_each(from, &healed, &[group.faces.as_slice()], &mut tried)?;
                     Ok((healed, volume[0], tried))
                 });
             match healed {
@@ -632,6 +643,115 @@ pub fn remove_blends(
     Ok(current)
 }
 
+/// Remove every chamfer group of at most `limit` that touches no face in `held`: all at once
+/// where that heals, else group by group, each refused by name when its gap does not close, the
+/// result fails its checks, or material goes the wrong way (a chamfer on a convex edge gives
+/// material back). Returns the healed body, if any group went.
+pub fn remove_chamfers(
+    body: &Body,
+    id: &str,
+    limit: f64,
+    held: &BTreeSet<Name>,
+    changes: &mut Vec<Change>,
+) -> Result<Option<Body>, String> {
+    let mut todo: Vec<ChamferGroup> = Vec::new();
+    for group in chamfers(body, limit, &BTreeSet::new()) {
+        let touches = group
+            .faces
+            .iter()
+            .chain(group.strips.iter().flat_map(|(_, s)| s))
+            .any(|n| held.contains(n));
+        if touches {
+            changes.push(Change {
+                part: id.into(),
+                action: "keep chamfer",
+                faces: group.faces,
+                size: Some(group.size),
+                volume: None,
+                why: Some("a kept or picked face is part of it".into()),
+            });
+        } else {
+            todo.push(group);
+        }
+    }
+    if todo.is_empty() {
+        return Ok(None);
+    }
+    let heal =
+        |from: &Body, groups: &[ChamferGroup], mass: &mut Mass| -> Result<(Body, Vec<Option<f64>>), String> {
+            let faces: Vec<Name> = groups.iter().flat_map(|g| g.faces.iter().copied()).collect();
+            let strips: Vec<(Name, [Name; 2])> =
+                groups.iter().flat_map(|g| g.strips.iter().copied()).collect();
+            let healed = forge_ops::delete_strips(from, &faces, &strips).map_err(|e| format!("{e:?}"))?;
+            let details: Vec<&[Name]> = groups.iter().map(|g| g.faces.as_slice()).collect();
+            let volumes = verify_each(from, &healed, &details, mass)?;
+            for (g, v) in groups.iter().zip(&volumes) {
+                if v.is_some_and(|v| (v > 0.0) != g.convex) {
+                    return Err(format!("material went the wrong way: {v:?} mm3"));
+                }
+            }
+            Ok((healed, volumes))
+        };
+    let mut mass: Mass = forge_topo::mass::mass(body).ok();
+    let mut tried = mass.clone();
+    if let Ok((healed, volumes)) = heal(body, &todo, &mut tried) {
+        for (group, volume) in todo.into_iter().zip(volumes) {
+            changes.push(chamfer_change(id, "remove chamfer", group, volume, None));
+        }
+        return Ok(Some(healed));
+    }
+    let mut current: Option<Body> = None;
+    let mut same: Option<(String, usize)> = None;
+    for group in todo {
+        if let Some((why, n)) = &same
+            && *n >= 3
+        {
+            let why = format!("not tried: {n} groups before it failed alike: {why}");
+            changes.push(chamfer_change(id, "refuse chamfer", group, None, Some(why)));
+            continue;
+        }
+        let from = current.as_ref().unwrap_or(body);
+        let mut tried = mass.clone();
+        match heal(from, std::slice::from_ref(&group), &mut tried) {
+            Ok((healed, volumes)) => {
+                same = None;
+                changes.push(chamfer_change(id, "remove chamfer", group, volumes[0], None));
+                current = Some(healed);
+                mass = tried;
+            }
+            Err(why) => {
+                same = match same.take() {
+                    Some((last, n)) if last == why => Some((last, n + 1)),
+                    _ => Some((why.clone(), 1)),
+                };
+                changes.push(chamfer_change(id, "refuse chamfer", group, None, Some(why)));
+            }
+        }
+    }
+    Ok(current)
+}
+
+fn chamfer_change(
+    id: &str,
+    action: &'static str,
+    group: ChamferGroup,
+    volume: Option<f64>,
+    why: Option<String>,
+) -> Change {
+    Change {
+        part: id.into(),
+        action,
+        faces: group.faces,
+        size: Some(group.size),
+        volume,
+        why,
+    }
+}
+
+fn faces_of(groups: &[BlendGroup]) -> Vec<&[Name]> {
+    groups.iter().map(|g| g.faces.as_slice()).collect()
+}
+
 fn removed(id: &str, group: BlendGroup, volume: Option<f64>) -> Change {
     Change {
         part: id.into(),
@@ -672,7 +792,7 @@ fn region(body: &Body, faces: &[Name]) -> BTreeSet<Name> {
 pub(crate) fn verify_each(
     before: &Body,
     after: &Body,
-    details: &[BlendGroup],
+    details: &[&[Name]],
     mass: &mut Mass,
 ) -> Result<Vec<Option<f64>>, String> {
     if after.face_ids().next().is_none() {
@@ -681,8 +801,8 @@ pub(crate) fn verify_each(
     if let Some(problem) = forge_topo::check(after).first() {
         return Err(problem.reason());
     }
-    let regions: Vec<BTreeSet<Name>> = details.iter().map(|d| region(before, &d.faces)).collect();
-    let gone: BTreeSet<Name> = details.iter().flat_map(|d| d.faces.iter().copied()).collect();
+    let regions: Vec<BTreeSet<Name>> = details.iter().map(|d| region(before, d)).collect();
+    let gone: BTreeSet<Name> = details.iter().flat_map(|d| d.iter().copied()).collect();
     let near: BTreeSet<Name> = regions.iter().flatten().copied().collect();
     for f in before.face_ids() {
         let name = before.face(f).name;

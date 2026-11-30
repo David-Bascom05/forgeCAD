@@ -103,3 +103,49 @@ fn rounds_mitres_balls_and_rings_come_off_exactly() {
 const DIGEST_BOSS: u64 = 0xa26213c62625799a;
 const DIGEST_TOP: u64 = 0xf29ec3cfa97e295e;
 const DIGEST_ALL: u64 = 0x1e3ff10da277af3e;
+
+#[test]
+fn chamfers_come_off_exactly() {
+    use forge_lang::simplify::remove_chamfers;
+    // every edge of the box, and a bore's rim (a cone)
+    let cases = [
+        (
+            "edge = chamfer(edges(of: base), 1.5)",
+            20,
+            432.0,
+            DIGEST_CHAMFERED,
+        ),
+        (
+            "sketch h(on: base.end) {\n  p = pt(30, 15)\n}\nbore = hole(at: h.p, d: 8, depth: thru)\nrim = chamfer(edges(of: base.end, shape: \"circle\"), 1)",
+            1,
+            std::f64::consts::PI * (4.0 + 1.0 / 3.0),
+            DIGEST_RIM,
+        ),
+    ];
+    for (line, gone, added, bits) in cases {
+        let cut = body(&format!("{BOX}{line}\n"));
+        let mut changes = Vec::new();
+        let healed = remove_chamfers(&cut, "part", 2.0, &BTreeSet::new(), &mut changes)
+            .unwrap()
+            .unwrap();
+        assert_eq!(changes.len(), 1, "{line}");
+        assert_eq!(
+            (changes[0].action, changes[0].faces.len()),
+            ("remove chamfer", gone)
+        );
+        let v = changes[0].volume.unwrap();
+        assert!((v - added).abs() < 1e-9 * 18000.0, "{line}: {v} {added}");
+        assert_eq!(digest(&healed), bits, "{line}: {:#x}", digest(&healed));
+    }
+    // a limit below their size keeps them
+    let cut = body(&format!("{BOX}edge = chamfer(edges(of: base), 1.5)\n"));
+    let mut changes = Vec::new();
+    assert!(
+        remove_chamfers(&cut, "part", 1.0, &BTreeSet::new(), &mut changes)
+            .unwrap()
+            .is_none()
+    );
+}
+
+const DIGEST_CHAMFERED: u64 = 0x6a40507765a79744;
+const DIGEST_RIM: u64 = 0x4fbe968f4c6ecb34;
