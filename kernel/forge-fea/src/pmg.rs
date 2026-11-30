@@ -11,8 +11,8 @@ use forge_thermo::sparse::{Blocks, FixedFactor, FixedPlan};
 pub const TOLERANCE: f64 = 1e-11;
 const MAX_ITERATIONS: usize = 500;
 /// Chebyshev degree and the band of D⁻¹A it damps, as fractions of its largest eigenvalue.
-const DEGREE: usize = 3;
-const BAND: (f64, f64) = (0.12, 1.1);
+const DEGREE: usize = 4;
+const BAND: (f64, f64) = (0.06, 1.1);
 
 type V = [f64; 3];
 
@@ -24,8 +24,7 @@ pub struct Stats {
     pub coarse_nodes: usize,
 }
 
-pub(crate) struct Pmg<'a> {
-    k: &'a Blocks,
+pub(crate) struct Pmg {
     free: Vec<[bool; 3]>,
     dinv: Vec<[f64; 9]>,
     band: (f64, f64),
@@ -68,13 +67,20 @@ fn apply(b: &[f64; 9], v: V) -> V {
     ]
 }
 
+/// Rows per piece of work. Fixed, so every sum has the same order on any thread count.
+const CHUNK: usize = 2048;
+
 fn dot(a: &[V], b: &[V]) -> f64 {
-    // a fixed order, whatever the thread count
-    let mut s = 0.;
-    for (x, y) in a.iter().zip(b) {
-        s += x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
-    }
-    s
+    let pieces = a.len().div_ceil(CHUNK);
+    let parts = forge_math::par::map(pieces, |c| {
+        let r = c * CHUNK..((c + 1) * CHUNK).min(a.len());
+        let mut s = 0.;
+        for (x, y) in a[r.clone()].iter().zip(&b[r]) {
+            s += x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
+        }
+        s
+    });
+    parts.into_iter().fold(0., |s, p| s + p)
 }
 
 fn axpy(y: &mut [V], a: f64, x: &[V]) {
@@ -85,16 +91,11 @@ fn axpy(y: &mut [V], a: f64, x: &[V]) {
     }
 }
 
-impl<'a> Pmg<'a> {
+impl Pmg {
     /// Build the levels for `k` on the Tet10 `cells` with the free-DOF bit mask `free`. None
     /// when the mesh is not a conforming Tet10 (a node both corner and midside), or the coarse
     /// level will not factor: the caller then solves directly.
-    pub(crate) fn new(
-        k: &'a Blocks,
-        cells: &[[usize; 10]],
-        points: &[[f64; 3]],
-        free: &[u8],
-    ) -> Option<Self> {
+    pub(crate) fn new(k: &Blocks, cells: &[[usize; 10]], points: &[[f64; 3]], free: &[u8]) -> Option<Self> {
         let n = free.len();
         let free: Vec<[bool; 3]> = free
             .iter()
@@ -179,7 +180,6 @@ impl<'a> Pmg<'a> {
             dinv.push(inv);
         }
         let mut pmg = Self {
-            k,
             free,
             dinv,
             band: (0., 0.),
@@ -187,25 +187,32 @@ impl<'a> Pmg<'a> {
             coarse_nodes: corners.len(),
             factor,
         };
-        let lmax = pmg.largest_eigenvalue();
+        let lmax = pmg.largest_eigenvalue(k);
         pmg.band = (BAND.0 * lmax, BAND.1 * lmax);
         Some(pmg)
     }
 
-    /// y = M K M x: the free rows and columns of the stiffness.
-    fn product(&self, x: &[V], y: &mut [V]) {
-        for (i, yi) in y.iter_mut().enumerate() {
-            let mut s = [0.; 3];
-            for (slot, j) in self.k.row(i) {
-                let b = &self.k.val[slot];
-                let xj = x[j];
-                for r in 0..3 {
-                    s[r] += b[r * 3] * xj[0] + b[r * 3 + 1] * xj[1] + b[r * 3 + 2] * xj[2];
-                }
-            }
-            for c in 0..3 {
-                yi[c] = if self.free[i][c] { s[c] } else { 0. };
-            }
+    /// y = M K M x: the free rows and columns of the stiffness, rows in fixed pieces across
+    /// threads, each row summed in its own order.
+    fn product(&self, k: &Blocks, x: &[V], y: &mut [V]) {
+        let n = y.len();
+        let parts = forge_math::par::map(n.div_ceil(CHUNK), |c| {
+            (c * CHUNK..((c + 1) * CHUNK).min(n))
+                .map(|i| {
+                    let mut s = [0.; 3];
+                    for (slot, j) in k.row(i) {
+                        let b = &k.val[slot];
+                        let xj = x[j];
+                        for r in 0..3 {
+                            s[r] += b[r * 3] * xj[0] + b[r * 3 + 1] * xj[1] + b[r * 3 + 2] * xj[2];
+                        }
+                    }
+                    std::array::from_fn(|c| if self.free[i][c] { s[c] } else { 0. })
+                })
+                .collect::<Vec<V>>()
+        });
+        for (c, part) in parts.into_iter().enumerate() {
+            y[c * CHUNK..c * CHUNK + part.len()].copy_from_slice(&part);
         }
     }
 
@@ -216,7 +223,7 @@ impl<'a> Pmg<'a> {
     }
 
     /// The largest eigenvalue of D⁻¹ K by power iteration from a fixed start.
-    fn largest_eigenvalue(&self) -> f64 {
+    fn largest_eigenvalue(&self, k: &Blocks) -> f64 {
         let n = self.free.len();
         let mut x: Vec<V> = (0..n)
             .map(|i| {
@@ -236,7 +243,7 @@ impl<'a> Pmg<'a> {
         let (mut ax, mut y) = (vec![[0.; 3]; n], vec![[0.; 3]; n]);
         let mut lambda = 0.;
         for _ in 0..30 {
-            self.product(&x, &mut ax);
+            self.product(k, &x, &mut ax);
             self.jacobi(&ax, &mut y);
             let norm = dot(&y, &y).sqrt();
             if !(norm.is_finite() && norm > 0.) {
@@ -251,7 +258,7 @@ impl<'a> Pmg<'a> {
     }
 
     /// Chebyshev smoothing of K x = b from x over the band, D⁻¹ preconditioned.
-    fn smooth(&self, b: &[V], x: &mut [V]) {
+    fn smooth(&self, k: &Blocks, b: &[V], x: &mut [V]) {
         let n = b.len();
         let (lo, hi) = self.band;
         let theta = (hi + lo) / 2.;
@@ -260,7 +267,7 @@ impl<'a> Pmg<'a> {
         let mut rho = 1. / sigma;
         let mut r = vec![[0.; 3]; n];
         let mut ax = vec![[0.; 3]; n];
-        self.product(x, &mut ax);
+        self.product(k, x, &mut ax);
         for ((r, b), a) in r.iter_mut().zip(b).zip(&ax) {
             *r = std::array::from_fn(|c| b[c] - a[c]);
         }
@@ -270,12 +277,12 @@ impl<'a> Pmg<'a> {
             *v = v.map(|e| e / theta);
         }
         let mut z = vec![[0.; 3]; n];
-        for k in 0..DEGREE {
+        for step in 0..DEGREE {
             axpy(x, 1., &d);
-            if k + 1 == DEGREE {
+            if step + 1 == DEGREE {
                 break;
             }
-            self.product(&d, &mut ax);
+            self.product(k, &d, &mut ax);
             axpy(&mut r, -1., &ax);
             let next = 1. / (2. * sigma - rho);
             self.jacobi(&r, &mut z);
@@ -289,12 +296,12 @@ impl<'a> Pmg<'a> {
     }
 
     /// One V-cycle: smooth, correct on the linear level exactly, smooth again.
-    fn precondition(&self, r: &[V], z: &mut [V]) {
+    fn precondition(&self, k: &Blocks, r: &[V], z: &mut [V]) {
         let n = r.len();
         z.iter_mut().for_each(|v| *v = [0.; 3]);
-        self.smooth(r, z);
+        self.smooth(k, r, z);
         let mut res = vec![[0.; 3]; n];
-        self.product(z, &mut res);
+        self.product(k, z, &mut res);
         for (q, r) in res.iter_mut().zip(r) {
             *q = std::array::from_fn(|c| r[c] - q[c]);
         }
@@ -320,11 +327,11 @@ impl<'a> Pmg<'a> {
                 }
             }
         }
-        self.smooth(r, z);
+        self.smooth(k, r, z);
     }
 
     /// Solve M K M x = M b by preconditioned conjugate gradients from x = 0.
-    pub(crate) fn solve(&self, b: &[V]) -> Result<(Vec<V>, Stats), String> {
+    pub(crate) fn solve(&self, k: &Blocks, b: &[V]) -> Result<(Vec<V>, Stats), String> {
         let n = b.len();
         let b: Vec<V> = b
             .iter()
@@ -343,12 +350,12 @@ impl<'a> Pmg<'a> {
         }
         let mut r = b.clone();
         let mut z = vec![[0.; 3]; n];
-        self.precondition(&r, &mut z);
+        self.precondition(k, &r, &mut z);
         let mut p = z.clone();
         let mut rz = dot(&r, &z);
         let mut ap = vec![[0.; 3]; n];
         for it in 1..=MAX_ITERATIONS {
-            self.product(&p, &mut ap);
+            self.product(k, &p, &mut ap);
             let pap = dot(&p, &ap);
             if !(pap.is_finite() && pap > 0.) {
                 return Err("stiffness is not positive definite; check restraints and mesh".into());
@@ -360,7 +367,7 @@ impl<'a> Pmg<'a> {
             if rel <= TOLERANCE {
                 return Ok((x, stats(it, rel)));
             }
-            self.precondition(&r, &mut z);
+            self.precondition(k, &r, &mut z);
             let next = dot(&r, &z);
             let beta = next / rz;
             rz = next;

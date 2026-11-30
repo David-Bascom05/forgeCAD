@@ -1,7 +1,7 @@
 //! Small-strain, isotropic Tet10 elasticity. Lengths in mm, forces in N, stresses in MPa.
 mod bond;
-pub mod pmg;
 pub mod general;
+pub mod pmg;
 pub use bond::{BondedPair, bonded_pair};
 mod inspection;
 mod surface_clearance;
@@ -252,6 +252,20 @@ pub fn traction_weights(x: [Vec3; 6]) -> (f64, [f64; 6]) {
 enum Factor {
     Fixed(FixedFactor),
     Tied(tied::TiedFactor),
+    /// Conjugate gradients with the p-multigrid preconditioner: past
+    /// [`general::ITERATIVE_ABOVE`] free unknowns with no tied nodes.
+    Iterative(Box<pmg::Pmg>),
+}
+
+/// The iterative solver's levels, when this problem takes it: untied, conforming Tet10, past
+/// the size where a whole-matrix factor costs more than conjugate gradients.
+fn iterative(k: &Blocks, mesh: &Mesh, free: &[u8], tied: &[bool]) -> Option<Factor> {
+    let unknowns = free.iter().map(|m| m.count_ones() as usize).sum::<usize>();
+    if unknowns <= general::ITERATIVE_ABOVE || tied.iter().any(|&on| on) {
+        return None;
+    }
+    let xyz = mesh.points.iter().map(|p| [p.x, p.y, p.z]).collect::<Vec<_>>();
+    pmg::Pmg::new(k, &mesh.cells, &xyz, free).map(|p| Factor::Iterative(Box::new(p)))
 }
 
 fn fixed_mask(mesh: &Mesh) -> Result<Vec<u8>, String> {
@@ -440,7 +454,9 @@ impl<'mesh> PreparedModel<'mesh> {
         let mut k = stiffness_blocks(mesh);
         let volume = assemble_stiffness(mesh, &mut k, *lambda, *mu, None)?;
         let xy = mesh.points.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>();
-        let factor = if mesh.cells.len() > 12_000 {
+        let factor = if let Some(factor) = iterative(&k, mesh, mask, tied) {
+            factor
+        } else if mesh.cells.len() > 12_000 {
             // Large general meshes can have very different symbolic fill at the same cell count.
             let free = tied::effective_mask(mask, tied);
             let plan = structural_plan(&k, mesh, &free)?;
@@ -488,6 +504,7 @@ impl<'mesh> PreparedModel<'mesh> {
         let disp = match factor {
             Factor::Fixed(factor) => factor.solve(&loads),
             Factor::Tied(factor) => factor.solve(&loads),
+            Factor::Iterative(levels) => Some(levels.solve(k, &loads)?.0),
         }
         .ok_or("stiffness is not positive definite; check restraints and mesh")?;
         let mut tie_balance = 0.;
@@ -666,7 +683,8 @@ fn assemble_stiffness(
 /// factors fresh numeric values before replacing the current prepared operator.
 pub struct MaterialModel<'mesh> {
     prepared: PreparedModel<'mesh>,
-    plan: FixedPlan,
+    /// The symbolic factor, kept for material edits; none when the problem solves iteratively.
+    plan: Option<FixedPlan>,
 }
 
 impl<'mesh> MaterialModel<'mesh> {
@@ -698,8 +716,14 @@ impl<'mesh> MaterialModel<'mesh> {
         let mut k = stiffness_blocks(domain.mesh);
         let volume = assemble_stiffness(domain.mesh, &mut k, domain.lambda, domain.mu, None)?;
         let free = tied::effective_mask(&domain.mask, &domain.tied);
-        let plan = structural_plan(&k, domain.mesh, &free)?;
-        let factor = Self::numeric_factor(&plan, &k, &domain.tied)?;
+        let (plan, factor) = match iterative(&k, domain.mesh, &free, &domain.tied) {
+            Some(factor) => (None, factor),
+            None => {
+                let plan = structural_plan(&k, domain.mesh, &free)?;
+                let factor = Self::numeric_factor(&plan, &k, &domain.tied)?;
+                (Some(plan), factor)
+            }
+        };
         Ok(Self {
             prepared: PreparedModel {
                 domain,
@@ -751,7 +775,13 @@ impl<'mesh> MaterialModel<'mesh> {
         // The borrowed mesh cannot change, so the volume and positivity
         // certificate from preparation still apply to these coordinates.
         assemble_stiffness(domain.mesh, &mut k, lambda, mu, Some(self.prepared.volume))?;
-        let factor = Self::numeric_factor(&self.plan, &k, &domain.tied)?;
+        let factor = match self.plan.as_ref() {
+            Some(plan) => Self::numeric_factor(plan, &k, &domain.tied)?,
+            None => {
+                let free = tied::effective_mask(&domain.mask, &domain.tied);
+                iterative(&k, domain.mesh, &free, &domain.tied).ok_or(BAD_FACTOR)?
+            }
+        };
         self.prepared.domain.lambda = lambda;
         self.prepared.domain.mu = mu;
         self.prepared.k = k;

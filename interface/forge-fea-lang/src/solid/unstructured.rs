@@ -13,10 +13,11 @@ use forge_math::{Point3, predicates::orient3d, tol};
 use forge_topo::{Body, EdgeId, FaceId};
 use std::collections::{BTreeMap, BTreeSet};
 
-// The existing solid solve budget permits 4,000 triangular prisms of three tetrahedra each.
-const MAX_CELLS: usize = 12_000;
+// Up to 300,000 Tet10, about 1.3 million unknowns: past 60,000 free unknowns an untied model
+// solves by p-multigrid conjugate gradients (forge_fea::pmg), with no whole-matrix factor.
+const MAX_CELLS: usize = 300_000;
 // Applied only after a valid coarser CAD mesh has been constructed and inspected.
-const MAX_NESTED_CELLS: usize = 24_000;
+const MAX_NESTED_CELLS: usize = 600_000;
 type Edge = (u32, u32);
 type Tet = [u32; 4];
 fn edge(a: u32, b: u32) -> Edge {
@@ -261,7 +262,7 @@ impl Region {
     fn size(&mut self, geo: &Geometry, study: &Study, local: &Sizes) -> Result<(), String> {
         loop {
             if self.cells.len() > self.max_cells {
-                return Err("requested solid mesh exceeds the 12000 tetrahedron solve budget".into());
+                return Err("requested solid mesh exceeds the 300000 tetrahedron solve budget".into());
             }
             let owners = self.owners()?;
             let local_edges = local.edges(&self.facets, geo);
@@ -294,7 +295,7 @@ impl Region {
                     continue;
                 }
                 if self.cells.len() + star.len() > self.max_cells {
-                    return Err("requested solid mesh exceeds the 12000 tetrahedron solve budget".into());
+                    return Err("requested solid mesh exceeds the 300000 tetrahedron solve budget".into());
                 }
                 let p = geo.midpoint(self, e, owners.get(&e).copied())?;
                 let m = self.points.len() as u32;

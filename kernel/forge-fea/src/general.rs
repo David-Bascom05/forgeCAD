@@ -327,7 +327,7 @@ pub fn solve_with(p: &Problem, method: Method) -> Result<(Solution, Option<crate
         let pmg = crate::pmg::Pmg::new(&k, p.cells, &xyz, &free).ok_or(
             "the iterative solver needs a conforming Tet10 mesh with a positive-definite linear level",
         )?;
-        let (x, s) = pmg.solve(&rhs)?;
+        let (x, s) = pmg.solve(&k, &rhs)?;
         stats = Some(s);
         x
     } else {
