@@ -86,7 +86,7 @@ s.listen(0, async () => {
   });
   await run("the section in Parameters", async () => {
     const p = await open(b, "1400x860");
-    await press(p, "tab:3D Model");
+    await press(p, "tab:Manage");
     await press(p, "tool:Parameters");
     await t.until(p, (st) => st.weld?.params, "Parameters up");
     await press(p, "fg:param:sec:size");
@@ -103,6 +103,9 @@ s.listen(0, async () => {
   await run("double clicks", async () => {
     const p = await open(b, "1400x860");
     await press(p, "tab:Weldments");
+    // the tab's frame drawn before the double click: an idle page draws none till asked, and
+    // two frames back to back put the tab's click within egui's double-click time of the row's
+    await t.until(p, (st) => st.tab === 10, "the Weldments tab");
     for (const [row, want] of [
       ["fg:row:fr", (w) => w.edit === "fr"],
       ["fg:row:fr[4]", (w) => w.edit === "fr[4]"],

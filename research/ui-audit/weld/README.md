@@ -2,7 +2,8 @@
 
 Branch `claude/repo-review-mbdrlj-weld-ui`. The owner's three reports from testing weldments
 (examples/weldments/table_frame.fg), each reproduced in `before/` and fixed in `after/`.
-Native shots: tests/weld_ui.rs under Mesa's lavapipe (`FORGE_UI_SHOTS=DIR`). Web shots:
+Shots: `before/` from main (native: a throwaway shot test on origin/main; web: the main build's
+page), `after/` from this branch. Native shots: tests/weld_ui.rs under Mesa's lavapipe (`FORGE_UI_SHOTS=DIR`). Web shots:
 web/tests/weld.cjs, the app's own frame read back (`?offscreen=WxH`), Chromium with SwiftShader
 (`FORGE_WEB_SHOTS=DIR`).
 
@@ -85,3 +86,13 @@ Fix:
   `the_cut_list_shows_every_row_whole_at_1400` and `.._at_480` (every row's, member cell's and
   plate's place inside the panel, the last plate scrolled into sight, no cell cut short).
 - web/tests/weld.cjs: the same four in the browser build.
+
+## The shots
+
+| Report | Before | After |
+|---|---|---|
+| 1 section read-only | before/native-params-1400.png, before/web-params-1400.png (`sec` grey, `ul`, nothing to click) | after/native-weld-4-params-section.png, after/web-weld-params-section.png |
+| 2 double click | (nothing opens: no picture) | after/native-weld-5-member-editor.png, after/web-weld-member-editor.png |
+| 3 cut list | before/native-cutlist-1400.png, before/native-cutlist-480.png, before/web-cutlist-1400.png, before/web-cutlist-480.png, before/native-weld-0-table-frame.png | after/native-weld-6-cutlist-1400.png, after/native-weld-6-cutlist-480.png, after/web-weld-cutlist-1400.png, after/web-weld-cutlist-480.png |
+
+Differences between native and web: none in these screens.

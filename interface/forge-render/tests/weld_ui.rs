@@ -302,6 +302,19 @@ fn the_section_is_picked_in_parameters_and_the_cut_list_follows() {
         h.step();
     }
     assert!(cut_sections(&h).iter().all(|s| s == "SHS 40x40x3"));
+    // what reads it, though it drives no dimension
+    let sec = h
+        .gui
+        .shell
+        .fg
+        .as_ref()
+        .unwrap()
+        .params
+        .iter()
+        .find(|p| p.key.name == "sec")
+        .cloned()
+        .unwrap();
+    assert_eq!(sec.used_by, vec!["fr".to_string()]);
     // the size: a dropdown of the family's sizes, picked
     choose(&mut h, "fg:param:sec:size", "fg:param:sec:size:50x50x3");
     rebuilt(&mut h, "shared sec = \"SHS 50x50x3\"");
