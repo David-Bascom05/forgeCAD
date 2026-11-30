@@ -703,7 +703,9 @@ impl ShareDb for FileShareDb {
     }
 }
 
-#[cfg(test)]
+// files and the clock as a server has them: not all in WASI (the wasm suite runs the workspace
+// there)
+#[cfg(all(test, not(target_os = "wasi")))]
 mod tests {
     use super::*;
     use crate::accounts::TokenKind;
