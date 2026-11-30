@@ -2218,7 +2218,7 @@ fn post_window(ctx: &egui::Context, t: &Theme, v: Rect, w: &mut CamWs, places: &
                 if !text.is_empty() && button(ui, t, "Post", true, "cam:post:write".into(), places) {
                     post_it = Some(id.clone());
                 }
-                if !text.is_empty() && button(ui, t, "Export…", false, "cam:post:export".into(), places) {
+                if !text.is_empty() && button(ui, t, if PAGE { "Export" } else { "Export…" }, false, "cam:post:export".into(), places) {
                     export_it = Some(id.clone());
                 }
                 if button(ui, t, "Setup Sheet", false, "cam:post:sheet".into(), places)
@@ -3242,7 +3242,7 @@ fn programs_window(
                 {
                     cmds.push(Cmd::RepostStale);
                 }
-                if any && button(ui, t, "Export All…", false, "cam:programs:export".into(), places) {
+                if any && button(ui, t, if PAGE { "Export All" } else { "Export All…" }, false, "cam:programs:export".into(), places) {
                     cmds.push(Cmd::ExportNc(None));
                 }
                 // the column's width: the exports on a line of their own
@@ -3250,7 +3250,7 @@ fn programs_window(
                     ui.end_row();
                     ui.add_space(14.0);
                 }
-                if w.run.is_some() && button(ui, t, "Setup Sheet & Tools…", false, "cam:programs:sheet".into(), places) {
+                if w.run.is_some() && button(ui, t, if PAGE { "Setup Sheet & Tools" } else { "Setup Sheet & Tools…" }, false, "cam:programs:sheet".into(), places) {
                     cmds.push(Cmd::ExportSheet);
                 }
                 // the whole document as a release gate (`forgecad cam F certify`): every op, every
@@ -3520,7 +3520,7 @@ fn program_row(
         if ok && button(ui, t, "Post", true, format!("cam:programs:{}:post", p.name), places) {
             cmds.push(Cmd::PostNc(Some(p.name.clone())));
         }
-        if ok && button(ui, t, "Export\u{2026}", false, format!("cam:programs:{}:export", p.name), places) {
+        if ok && button(ui, t, if PAGE { "Export" } else { "Export\u{2026}" }, false, format!("cam:programs:{}:export", p.name), places) {
             cmds.push(Cmd::ExportNc(Some(p.name.clone())));
         }
         if button(ui, t, "Post Process", false, format!("cam:programs:{}:open", p.name), places) {
@@ -4219,6 +4219,9 @@ fn fact_words_r(ui: &mut Ui, t: &Theme, k: &str, v: &str, w: f32, ink: Color32) 
     ui.painter().galley(pos2(r.left() + pad, r.top() + 2.0), wg, ink);
     resp
 }
+
+/// In a page an export downloads at once, with no file dialog: its button has no "…" (as File).
+const PAGE: bool = cfg!(target_arch = "wasm32");
 
 /// `fact`, its response (for a hover).
 fn fact_r(ui: &mut Ui, t: &Theme, k: &str, v: &str, w: f32, ink: Color32) -> egui::Response {
