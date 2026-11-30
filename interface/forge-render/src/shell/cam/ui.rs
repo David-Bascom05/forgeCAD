@@ -2155,7 +2155,7 @@ fn post_window(ctx: &egui::Context, t: &Theme, v: Rect, w: &mut CamWs, places: &
                         "Program",
                         &format!(
                             "{} lines · {}",
-                            grouped(p.lines),
+                            grouped(p.lines as f64),
                             if p.round_trip { "read back exactly" } else { "does not read back" }
                         ),
                         width,
@@ -4217,19 +4217,6 @@ fn fact(ui: &mut Ui, t: &Theme, k: &str, v: &str, w: f32, ink: Color32) {
     fact_r(ui, t, k, v, w, ink);
 }
 
-/// A whole number with its digits grouped by thousands: 24,408.
-fn grouped(n: usize) -> String {
-    let d = n.to_string();
-    let mut out = String::new();
-    for (i, c) in d.chars().enumerate() {
-        if i > 0 && (d.len() - i) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
-}
-
 /// `fact` whose value is a sentence: in the body font, wrapped under its label when long.
 fn fact_words_r(ui: &mut Ui, t: &Theme, k: &str, v: &str, w: f32, ink: Color32) -> egui::Response {
     let pad = 14.0;
@@ -4508,7 +4495,7 @@ fn release_panel(ui: &mut Ui, t: &Theme, w: &CamWs, width: f32, places: &mut Pla
         0 => ("Released · fully certified, no violations".to_string(), t.success),
         3 => ("In part · no violations, but not every check ran".to_string(), t.warn),
         _ => (
-            format!("Refused · {} violation{}", grouped(n), if n == 1 { "" } else { "s" }),
+            format!("Refused · {} violation{}", grouped(n as f64), if n == 1 { "" } else { "s" }),
             t.error,
         ),
     };
@@ -4521,7 +4508,7 @@ fn release_panel(ui: &mut Ui, t: &Theme, w: &CamWs, width: f32, places: &mut Pla
             ui,
             t,
             &format!("Machine run · {prog}"),
-            &format!("{su} · no contact ({} body pairs checked)", grouped(*pairs)),
+            &format!("{su} · no contact ({} body pairs checked)", grouped(*pairs as f64)),
             width,
             t.ink2,
         );
