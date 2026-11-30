@@ -1262,3 +1262,124 @@ fn a_material_library_outside_the_root_is_still_refused() {
         let _ = std::fs::remove_dir_all(scratch(d));
     }
 }
+
+/// A project material with no `colour` is a material all the same (drawn in its family's): it
+/// resolves from the CLI and from a session kept to its root.
+#[test]
+fn a_material_without_a_colour_resolves() {
+    let root = scratch("mat-nocolour");
+    std::fs::create_dir_all(root.join("materials")).unwrap();
+    let lib = FENCE_LIB.replace("colour = \"#808890\"\n", "");
+    assert!(!lib.contains("colour"));
+    std::fs::write(root.join("materials/lib.toml"), lib).unwrap();
+    std::fs::write(root.join("plate.fg"), fenced_plate()).unwrap();
+    let cli = Command::new(env!("CARGO_BIN_EXE_forgecad"))
+        .args(["build", root.join("plate.fg").to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(cli.status.success(), "{}", String::from_utf8_lossy(&cli.stdout));
+    let (ok, kind) = mcp_build(&root, &root.join("plate.fg"), &[]);
+    assert!(ok, "fenced: {kind}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A project's vendor profile, for the fence tests: SendCutSend's, as `fence-shop`.
+fn fence_vendor() -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_forgecad"))
+        .args(["vendor", "export", "sendcutsend"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .replacen("id = \"sendcutsend\"", "id = \"fence-shop\"", 1)
+        .replacen("name = \"SendCutSend\"", "name = \"Fence Shop\"", 1)
+}
+
+/// A sheet held to the project's own vendor.
+const FENCE_SHEET: &str = r#"shared t = 0.063in
+param plan.L = 80
+param plan.W = 50
+param up.h = 20
+sketch plan(on: xy) {
+  outline = rect(corner: (0, 0), size: (L, W))
+}
+base = sheet(plan, t: t, vendor: "fence-shop", material: "5052-H32 aluminum")
+up = flange(base.edge(plan.outline[1]), height: h)
+"#;
+
+/// Vendor profiles keep the materials' fence: the project's inside the root are read by a fenced
+/// session, so its DFM is the CLI's; one linked out of the root, and the user's, are not.
+#[cfg(unix)]
+#[test]
+fn a_projects_vendor_profile_in_the_root_is_read_and_one_outside_is_refused() {
+    use std::os::unix::fs::symlink;
+    let vendor = fence_vendor();
+    let outside = scratch("ven-outside");
+    std::fs::write(outside.join("shop.toml"), &vendor).unwrap();
+
+    // inside the root: read, and the DFM report is the CLI's
+    let root = scratch("ven-inside");
+    std::fs::create_dir_all(root.join("vendors")).unwrap();
+    std::fs::write(root.join("vendors/shop.toml"), &vendor).unwrap();
+    let part = root.join("box.fg");
+    std::fs::write(&part, FENCE_SHEET).unwrap();
+    let (ok, kind) = mcp_build(&root, &part, &[]);
+    assert!(ok, "a vendor in the root is read: {kind}");
+    let mut m = Server::reading("mcp", &root);
+    m.ask(
+        "initialize",
+        Json::obj(vec![("protocolVersion", "2025-06-18".into())]),
+    );
+    let (err, fenced, _) = m.tool(
+        "query",
+        vec![("file", part.to_str().unwrap().into()), ("sel", "dfm".into())],
+    );
+    assert!(!err, "{fenced}");
+    let cli = Command::new(env!("CARGO_BIN_EXE_forgecad"))
+        .args(["query", part.to_str().unwrap(), "dfm", "--json"])
+        .output()
+        .unwrap();
+    let cli = Json::parse(String::from_utf8_lossy(&cli.stdout).trim()).unwrap();
+    assert_eq!(fenced, cli, "MCP and the CLI agree on the DFM");
+    drop(m);
+
+    // a profile linked out of the root, file or folder: refused
+    let root = scratch("ven-filelink");
+    std::fs::create_dir_all(root.join("vendors")).unwrap();
+    symlink(outside.join("shop.toml"), root.join("vendors/shop.toml")).unwrap();
+    std::fs::write(root.join("box.fg"), FENCE_SHEET).unwrap();
+    let (ok, kind) = mcp_build(&root, &root.join("box.fg"), &[]);
+    assert!(!ok && kind == "UnknownVendor", "a file linked out: {ok} {kind}");
+    let root = scratch("ven-dirlink");
+    symlink(&outside, root.join("vendors")).unwrap();
+    std::fs::write(root.join("box.fg"), FENCE_SHEET).unwrap();
+    let (ok, kind) = mcp_build(&root, &root.join("box.fg"), &[]);
+    assert!(!ok && kind == "UnknownVendor", "a folder linked out: {ok} {kind}");
+
+    // the user's profiles: outside every root, read by the CLI only
+    let config = scratch("ven-config");
+    std::fs::create_dir_all(config.join("forgecad/vendors")).unwrap();
+    std::fs::write(config.join("forgecad/vendors/shop.toml"), &vendor).unwrap();
+    let root = scratch("ven-user");
+    std::fs::write(root.join("box.fg"), FENCE_SHEET).unwrap();
+    let env = [("XDG_CONFIG_HOME", config.as_path())];
+    let (ok, kind) = mcp_build(&root, &root.join("box.fg"), &env);
+    assert!(!ok && kind == "UnknownVendor", "the user's: {ok} {kind}");
+    let cli = Command::new(env!("CARGO_BIN_EXE_forgecad"))
+        .args(["build", root.join("box.fg").to_str().unwrap(), "--json"])
+        .env("XDG_CONFIG_HOME", &config)
+        .output()
+        .unwrap();
+    assert!(cli.status.success(), "{}", String::from_utf8_lossy(&cli.stdout));
+    for d in [
+        "ven-outside",
+        "ven-inside",
+        "ven-filelink",
+        "ven-dirlink",
+        "ven-config",
+        "ven-user",
+    ] {
+        let _ = std::fs::remove_dir_all(scratch(d));
+    }
+}

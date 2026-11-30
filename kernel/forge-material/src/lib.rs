@@ -8,7 +8,7 @@
 //! The format, a subset of TOML: `[[material]]` records of `key = value` lines, a value a string,
 //! a number, or a list of strings or of numbers. Keys: `name`, `aliases`, `family`, `density`
 //! (kg/m^3, required), `youngs` (GPa), `poisson`, `yield` and `uts` (MPa), `cte` (1e-6/K),
-//! `colour` (#RRGGBB), `source` (required: it covers every value), `note`, `from` (the material
+//! `colour` (#RRGGBB; left out, its family's: `family_colour`), `source` (required: it covers every value), `note`, `from` (the material
 //! it was made from). For one value: `source_<key>` (its own source) and `kind_<key>` (`cited`,
 //! `user` or `stand-in`). Other tools' values are dotted keys (`thermo.window = [140, 180]`),
 //! kept as written (`Material::extra`), with their own `source_` and `kind_` keys.
@@ -286,6 +286,24 @@ fn colour(s: &str) -> Option<[u8; 3]> {
     Some([b(0)?, b(2)?, b(4)?])
 }
 
+/// The colour a material without one is drawn in: its family's, as ForgeCAD's library has the
+/// family (appearance only), else a neutral grey.
+pub fn family_colour(family: &str) -> [u8; 3] {
+    match family.to_ascii_lowercase().as_str() {
+        "steel" => [0x8C, 0x8F, 0x93],
+        "stainless" => [0xC4, 0xC7, 0xCA],
+        "aluminium" | "aluminum" => [0xB8, 0xBC, 0xC2],
+        "copper" => [0xB8, 0x73, 0x33],
+        "iron" => [0x55, 0x58, 0x5B],
+        "titanium" => [0x8E, 0x8C, 0x88],
+        "nickel" => [0x9A, 0x9C, 0x98],
+        "rubber" => [0x1E, 0x1E, 0x1E],
+        "wood" => [0xC8, 0xA2, 0x7A],
+        "plastic" => [0xE8, 0xE4, 0xD6],
+        _ => [0xA0, 0xA4, 0xA8],
+    }
+}
+
 /// A record's line: where, its key, its value.
 type Line = (usize, String, Value);
 
@@ -313,7 +331,7 @@ fn record(keys: Vec<Line>, at: usize) -> Result<Material, ParseError> {
         Some((_, _, Value::Strs(v))) => v.clone(),
         Some((l, _, _)) => return Err(err(*l, "aliases is a list of text".into())),
     };
-    let col = need("colour", text("colour")?)?;
+    let col = text("colour")?;
     let (mut sources, mut kinds, mut extra) = (vec![], vec![], vec![]);
     const KNOWN: [&str; 13] = [
         "name", "aliases", "family", "density", "youngs", "poisson", "yield", "uts", "cte", "colour",
@@ -353,7 +371,10 @@ fn record(keys: Vec<Line>, at: usize) -> Result<Material, ParseError> {
         yield_mpa: num("yield")?,
         uts: num("uts")?,
         cte: num("cte")?,
-        colour: colour(&col).ok_or(err(at, format!("{name}: colour is #RRGGBB")))?,
+        colour: match &col {
+            Some(c) => colour(c).ok_or(err(at, format!("{name}: colour is #RRGGBB")))?,
+            None => family_colour(&text("family")?.unwrap_or_default()),
+        },
         source: need("source", text("source")?)?,
         sources,
         kinds,
@@ -795,6 +816,15 @@ mod tests {
         assert_eq!(bad("").why, "X has no density");
         assert!(parse(&ok.replace("source = \"a book\"\n", "")).is_err());
         assert!(parse(&format!("{ok}source_colour = \"x\"\n")).is_err());
+        // no colour: the family's, and a material all the same
+        let plain =
+            "[[material]]\nname = \"P\"\nfamily = \"aluminium\"\ndensity = 2700\nsource = \"a book\"\n";
+        let m = parse(plain).expect("a material needs no colour");
+        assert_eq!(m[0].colour, family_colour("aluminium"));
+        let odd = plain.replace("aluminium", "unobtainium");
+        assert_eq!(parse(&odd).unwrap()[0].colour, family_colour(""));
+        // a colour given must still be one
+        assert!(parse(&format!("{plain}colour = \"red\"\n")).is_err());
         assert!(parse(&format!("{ok}kind_youngs = \"guess\"\n")).is_err());
     }
 
