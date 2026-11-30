@@ -984,6 +984,8 @@ pub struct AsmPanel {
     pub bom_edit: Option<forge_lang::bom::Spec>,
     /// Replace Component, open on an occurrence.
     pub replacing: Option<super::asmreplace::ReplaceUi>,
+    /// Assemble > Cut, open.
+    pub cut_form: Option<super::asmcut::CutForm>,
     /// The document's saved exploded views, and the one the Explode window shows (None: the
     /// automatic one).
     pub explode_views: Vec<forge_lang::explode::View>,
@@ -2751,6 +2753,10 @@ impl Shell {
             if a.in_place.is_some() {
                 blocks.extend(Self::in_place_window(ctx, &t, v, a, &mut out, &mut places));
             }
+            if a.cut_form.is_some() {
+                let taken: Vec<String> = fg.feats.iter().map(|f| f.id.clone()).collect();
+                blocks.extend(Self::cut_window(ctx, &t, v, a, &taken, &mut out, &mut places));
+            }
             if a.replacing.is_some() {
                 blocks.extend(Self::replace_window(
                     ctx,
@@ -4136,6 +4142,7 @@ pub fn bom_offer(a: &AsmPanel, xlsx: bool, name: &str, path: Option<&str>) -> su
         ext,
         bytes,
         dir: path.and_then(|p| std::path::Path::new(p).parent().map(std::path::Path::to_path_buf)),
+        print: false,
     }
 }
 

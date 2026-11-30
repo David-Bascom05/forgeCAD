@@ -7,6 +7,7 @@ pub mod agent;
 pub mod agent_settings;
 pub mod asmdrag;
 pub mod asmglyph;
+pub mod asmcut;
 pub mod asmpart;
 pub mod asmreplace;
 pub mod asmtools;
@@ -258,6 +259,8 @@ pub enum FgCmd {
     Parameters,
     Interference,
     Bom,
+    /// Assemble > Cut: an assembly cut's dialog.
+    AsmCut,
     Explode,
     Save,
     /// The assembly's authoring tools (asmtools.rs).
@@ -603,6 +606,14 @@ impl Shell {
             FgCmd::Bom => {
                 if let Some(a) = &mut fg.asm {
                     a.bom_open = !a.bom_open;
+                }
+            }
+            FgCmd::AsmCut => {
+                if let Some(a) = &mut fg.asm {
+                    a.cut_form = match a.cut_form {
+                        Some(_) => None,
+                        None => Some(Default::default()),
+                    };
                 }
             }
             FgCmd::Relationships => {

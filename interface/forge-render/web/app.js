@@ -165,6 +165,30 @@ const problems = [];
 const home = store ? new Mirror(await localBackend("_app"), "/home", fc, (e) => console.error(`forge-app: ${e}`)) : null;
 // a file the app made (a photo, a recording, File > Export STL / 3MF / OBJ), to the downloads
 window.forge_download = (name, bytes) => download(name, new Blob([bytes.slice()]));
+// a drawing's PDF printed: shown in a hidden frame, its print dialog opened; the frame and URL
+// kept until the next print (the dialog reads them after this returns)
+window.forge_print = (name, bytes) => {
+  const url = URL.createObjectURL(new Blob([bytes.slice()], { type: "application/pdf" }));
+  const old = document.getElementById("forge-print");
+  if (old) {
+    URL.revokeObjectURL(old.src);
+    old.remove();
+  }
+  const f = document.createElement("iframe");
+  f.id = "forge-print";
+  f.title = name;
+  f.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0";
+  f.onload = () => {
+    try {
+      f.contentWindow.focus();
+      f.contentWindow.print();
+    } catch {
+      window.open(url, "_blank");
+    }
+  };
+  f.src = url;
+  document.body.appendChild(f);
+};
 
 // MP4 recording (gui_record.rs, record/web.rs): WebCodecs' H.264 encoder, its frames handed back
 // to the app, which writes the MP4 itself (record/mp4.rs). No B-frames, AVCC NAL units, the avcC

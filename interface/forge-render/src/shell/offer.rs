@@ -13,6 +13,8 @@ pub struct Offer {
     pub bytes: Vec<u8>,
     /// The document's folder, where the dialog opens.
     pub dir: Option<std::path::PathBuf>,
+    /// Printed (a PDF, by the system's print service) rather than saved.
+    pub print: bool,
 }
 
 /// Natively: asks where, writes it there, and says what was done (empty when cancelled).
@@ -33,5 +35,27 @@ pub fn save_dialog(o: Offer) -> String {
             }
         }
         None => String::new(),
+    }
+}
+
+/// Natively: the PDF handed to the system's print service (`lp` on Linux and macOS, the shell's
+/// print verb on Windows), and what was done.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn print(o: &Offer) -> String {
+    let file = std::env::temp_dir().join(&o.name);
+    if let Err(e) = std::fs::write(&file, &o.bytes) {
+        return format!("Not printed: {e}");
+    }
+    let run = if cfg!(windows) {
+        std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", "Start-Process", "-Verb", "Print", "-FilePath"])
+            .arg(&file)
+            .spawn()
+    } else {
+        std::process::Command::new("lp").arg(&file).spawn()
+    };
+    match run {
+        Ok(_) => format!("Sent {} to the printer", o.name),
+        Err(e) => format!("Not printed ({e}): {} is saved at {}", o.name, file.display()),
     }
 }

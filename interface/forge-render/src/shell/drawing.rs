@@ -51,7 +51,17 @@ pub enum DwgCmd {
     Balloon,
     AutoBalloon,
     PartsList,
+    /// The sheet's title block made the drawing's own (`title_block`), to edit its cells.
+    TitleBlock,
+    /// A view's holes tagged and tabled (`hole_table`).
+    HoleTable,
+    /// A flat pattern's bends tagged and tabled (`bend_table`).
+    BendTable,
+    /// The revisions table (`rev_table`), from the model's releases.
+    RevTable,
     ExportPdf,
+    /// The sheets as a PDF to the system's print service (the browser's print in the page).
+    Print,
     ExportDxf,
     ExportDwg,
     Fit,
@@ -91,7 +101,12 @@ impl DwgCmd {
             DwgCmd::Balloon => "Balloon",
             DwgCmd::AutoBalloon => "Auto Balloon",
             DwgCmd::PartsList => "Parts List",
+            DwgCmd::TitleBlock => "Title Block",
+            DwgCmd::HoleTable => "Hole Table",
+            DwgCmd::BendTable => "Bend Table",
+            DwgCmd::RevTable => "Revision Table",
             DwgCmd::ExportPdf => "Export PDF",
+            DwgCmd::Print => "Print",
             DwgCmd::ExportDxf => "Export DXF",
             DwgCmd::ExportDwg => "Export DWG",
             DwgCmd::Fit => "Zoom All",
@@ -106,6 +121,9 @@ impl DwgCmd {
         match (self, step) {
             (BaseView, _) => "Click on the sheet to place the base view",
             (FlatView, _) => "Click on the sheet to place the flat pattern",
+            (HoleTable, _) => "Select the view whose holes to table",
+            (BendTable, _) => "Select a flat pattern view",
+            (RevTable, _) => "Click where the revision table's lower right corner goes",
             (Projected | Section | Detail | Auxiliary | Crop | Break | AutoBalloon | CenterMarks, 0) => {
                 "Select a view"
             }
@@ -306,6 +324,8 @@ pub struct DrawingEnv {
     pub selected: Option<String>,
     hover: Option<Pick>,
     pub tool: Option<DwgCmd>,
+    /// A PDF to keep or print, for the shell to hand the host.
+    pub offer: Option<super::offer::Offer>,
     picks: Vec<Pick>,
     pts: Vec<Point2>,
     dlg: Option<Dlg>,
@@ -384,6 +404,7 @@ impl DrawingEnv {
             selected: None,
             hover: None,
             tool: None,
+            offer: None,
             picks: vec![],
             pts: vec![],
             dlg: None,
@@ -642,7 +663,7 @@ impl DrawingEnv {
             .as_ref()?
             .models
             .iter()
-            .find(|m| !m.patterns.is_empty())
+            .find(|m| m.sheet.is_some() || !m.patterns.is_empty())
             .map(|m| m.id.clone())
     }
 
@@ -660,7 +681,7 @@ impl DrawingEnv {
         )
     }
 
-    fn to_screen(&self, q: Point2) -> Pos2 {
+    pub fn to_screen(&self, q: Point2) -> Pos2 {
         pos2(
             self.origin.x + q.x as f32 * self.zoom,
             self.origin.y - q.y as f32 * self.zoom,
@@ -925,8 +946,50 @@ impl DrawingEnv {
         self.pts.clear();
         self.message.clear();
         match c {
-            DwgCmd::ExportPdf | DwgCmd::ExportDxf | DwgCmd::ExportDwg => {
+            DwgCmd::ExportPdf | DwgCmd::Print => {
+                // a file to keep, or to print: the host asks where, or prints it
+                if let Some(d) = &self.made {
+                    let stem = name_of(&self.path).trim_end_matches(".fg").to_string();
+                    self.offer = Some(super::offer::Offer {
+                        name: format!("{stem}.pdf"),
+                        kind: "PDF",
+                        ext: "pdf",
+                        bytes: forge_draw::pdf::pdf(&d.pages),
+                        dir: std::path::Path::new(&self.path).parent().map(std::path::Path::to_path_buf),
+                        print: c == DwgCmd::Print,
+                    });
+                }
+                return;
+            }
+            DwgCmd::ExportDxf | DwgCmd::ExportDwg => {
                 self.export(c);
+                return;
+            }
+            DwgCmd::TitleBlock => {
+                let sheet = self.sheet_id();
+                let has = self.doc().items.iter().any(|i| {
+                    i.id == sheet
+                        && matches!(&i.kind, ItemKind::Sheet(sd) if sd.title_block.is_some())
+                });
+                if has {
+                    self.message = format!("{sheet} has a title block of its own: edit its cells in the text");
+                    return;
+                }
+                let id = self.fresh("tb");
+                self.apply(vec![
+                    DrawOp::AddItem {
+                        text: format!("{id} = title_block({TITLE_CELLS})"),
+                    },
+                    DrawOp::SetArg {
+                        item: sheet.clone(),
+                        arg: "title_block".into(),
+                        value: format!("{id:?}"),
+                    },
+                ]);
+                self.selected = Some(id);
+                self.said = Some(format!(
+                    "{sheet}'s title block is the drawing's own: each cell (x, y, width, height, label, text) takes {{title}}, {{number}}, {{rev}}, {{iprop.KEY}} .."
+                ));
                 return;
             }
             DwgCmd::Update => {
@@ -1084,6 +1147,29 @@ impl DrawingEnv {
                 }
                 call.push(')');
                 self.add("view", call);
+                self.cancel();
+            }
+            HoleTable | BendTable => {
+                let Some(v) = view else { return };
+                let is_flat = self
+                    .made
+                    .as_ref()
+                    .and_then(|d| d.view(&v))
+                    .is_some_and(|x| x.kind == "flat");
+                if tool == BendTable && !is_flat {
+                    self.message = format!("{v} is not a flat pattern view: its bends are in a Flat Pattern");
+                    return;
+                }
+                if tool == HoleTable {
+                    self.add("holes", format!("hole_table({v})"));
+                } else {
+                    self.add("bends", format!("bend_table({v})"));
+                }
+                self.cancel();
+            }
+            RevTable => {
+                self.add("revs", format!("rev_table(from: \"history\", sheet: {sheet}, at: {})", pt(q)));
+                self.message = "Its rows are the model's releases: write rows: [(rev, date, description, by), ..] for your own".into();
                 self.cancel();
             }
             Projected | AutoBalloon | CenterMarks | PartsList if self.picks.is_empty() => {
@@ -1652,7 +1738,7 @@ impl Shell {
                     vec![(Break, "dwgbreak"), (Crop, "dwgcrop")],
                     vec![(BreakOut, "dwgbreakout")],
                 ),
-                ("Sheets", vec![(NewSheet, "sheet")], vec![]),
+                ("Sheets", vec![(NewSheet, "sheet")], vec![(TitleBlock, "partslist")]),
             ],
             1 => vec![
                 (
@@ -1684,7 +1770,12 @@ impl Shell {
                 (
                     "Table",
                     vec![(PartsList, "partslist"), (Balloon, "balloon")],
-                    vec![(AutoBalloon, "autoballoon")],
+                    vec![
+                        (AutoBalloon, "autoballoon"),
+                        (HoleTable, "hole"),
+                        (BendTable, "flatpattern"),
+                        (RevTable, "partslist"),
+                    ],
                 ),
             ],
             2 => vec![("Sketch", vec![(Text, "text"), (LeaderText, "leadertext")], vec![])],
@@ -1695,6 +1786,7 @@ impl Shell {
                         (ExportPdf, "export"),
                         (ExportDxf, "export"),
                         (ExportDwg, "export"),
+                        (Print, "export"),
                     ],
                     vec![],
                 ),
@@ -1738,6 +1830,9 @@ impl Shell {
         if let Some(env) = &mut self.drawing {
             for c in mine {
                 env.start(c);
+            }
+            if let Some(o) = env.offer.take() {
+                self.offer = Some(o);
             }
         }
         self.drawing_canvas(ui, canvas);
@@ -3121,3 +3216,7 @@ impl Shell {
         self.tab = 0;
     }
 }
+
+/// A title block of the drawing's own as the Title Block tool starts it: the ANSI block's
+/// layout, 180 by 36, its cells' text the sheet's fields and the part's iProperties.
+const TITLE_CELLS: &str = "[(0, 24, 135, 12, \"TITLE\", \"{title}\"), (135, 24, 45, 12, \"COMPANY\", \"{company}\"), (0, 12, 110, 12, \"DWG NO\", \"{number}\"), (110, 12, 25, 12, \"REV\", \"{rev}\"), (135, 12, 45, 12, \"SCALE\", \"{scale}\"), (0, 0, 60, 12, \"MATERIAL\", \"{material}\"), (60, 0, 40, 12, \"PART NUMBER\", \"{iprop.part_number}\"), (100, 0, 40, 12, \"DRAWN\", \"{drawn}\"), (140, 0, 40, 12, \"SHEET\", \"{sheet}\")]";

@@ -36,6 +36,9 @@ extern "C" {
     /// The page's: a file handed to the person as a download (a photo, a recording).
     #[wasm_bindgen(js_namespace = window, js_name = forge_download)]
     fn page_download(name: &str, bytes: Uint8Array);
+    /// The page's: a PDF printed by the browser (a hidden frame's print dialog).
+    #[wasm_bindgen(js_namespace = window, js_name = forge_print)]
+    fn page_print(name: &str, bytes: Uint8Array);
     /// The page's: File > Save As, a name asked for.
     #[wasm_bindgen(js_namespace = window, js_name = forge_save_as)]
     fn page_save_as(name: &str);
@@ -528,8 +531,13 @@ impl Host {
         }
         // a file made to keep: the browser's download
         if let Some(o) = self.gui.shell.offer.take() {
-            page_download(&o.name, Uint8Array::from(&o.bytes[..]));
-            self.gui.shell.status = format!("Downloaded {}", o.name);
+            if o.print {
+                page_print(&o.name, Uint8Array::from(&o.bytes[..]));
+                self.gui.shell.status = format!("{}: the browser's print dialog", o.name);
+            } else {
+                page_download(&o.name, Uint8Array::from(&o.bytes[..]));
+                self.gui.shell.status = format!("Downloaded {}", o.name);
+            }
         }
         if let Some(w) = &mut self.gui.shell.cam
             && let Some(x) = w.export.take()

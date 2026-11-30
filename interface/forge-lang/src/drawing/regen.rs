@@ -30,6 +30,8 @@ pub struct ModelOut {
     /// A sheet metal part's material and thickness, and its flat patterns.
     pub sheet: Option<(String, f64)>,
     pub patterns: Vec<forge_sheet::Pattern>,
+    /// The part's iProperties (its `properties(..)`), what a title block's `{iprop.KEY}` reads.
+    pub props: crate::props::Props,
     /// Bill of materials: part file, count, part number, description; in item order.
     pub bom: Vec<(String, usize, String, String)>,
     /// g/cm3, as the drawing gives it: an override of the material's.
@@ -347,6 +349,7 @@ fn load(
             .first()
             .map(|sh| (sh.material.clone().unwrap_or_default(), sh.sheet.gauge.thickness)),
         patterns: run.sheets.iter().filter_map(|sh| sh.pattern().ok()).collect(),
+        props: run.props.clone(),
         bom,
         density: None,
         material: None,
@@ -524,6 +527,8 @@ struct Ctx {
     dir: PathBuf,
     models: Vec<ModelOut>,
     sheets: Vec<(String, doc::SheetDef)>,
+    /// The drawing's own title blocks, by their items.
+    title_blocks: Vec<(String, Vec<(f64, f64, f64, f64, String, String)>)>,
     views: Vec<ViewOut>,
     errors: Vec<DrawError>,
     letters: usize,
@@ -1508,6 +1513,106 @@ fn nearest_refs(model: &Model, v: &ViewOut, at: Point2, want_circle: bool) -> Ve
 struct Annotator<'a> {
     st: Style,
     page: &'a mut Page,
+}
+
+/// One hole of a hole table: its tag, centre in the view, X and Y from the view's lower-left
+/// corner (model mm), diameter, and depth (None: through).
+struct HoleRow {
+    tag: String,
+    at: Point2,
+    x: f64,
+    y: f64,
+    d: f64,
+    depth: Option<f64>,
+}
+
+/// The holes a view looks down: square to it, by size (a letter each, largest first) then
+/// left to right and bottom to top.
+fn hole_rows(v: &ViewOut) -> Vec<HoleRow> {
+    let toward = v.view.toward.get();
+    let mut found: Vec<(Point2, f64, Option<f64>)> = vec![];
+    for (body, pose, _) in &v.insts {
+        for h in forge_agent::features::holes(body) {
+            let axis = pose.vec_to_world(h.axis);
+            if axis.normalize().is_none_or(|a| a.get().dot(toward).abs() < 1.0 - 1e-6) {
+                continue;
+            }
+            let c = v.view.project(pose.point_to_world(h.centre));
+            if found.iter().any(|f| f.0.distance(c) < 1e-6 && (f.1 - h.radius).abs() < 1e-6) {
+                continue;
+            }
+            found.push((c, h.radius, (!h.thru).then_some(h.depth)));
+        }
+    }
+    if found.is_empty() {
+        return vec![];
+    }
+    let (lo_x, lo_y) = v.pieces.iter().fold((f64::MAX, f64::MAX), |(x, y), p| {
+        let (a, b) = (p.geom.start(), p.geom.end());
+        (x.min(a.x).min(b.x), y.min(a.y).min(b.y))
+    });
+    let mut sizes: Vec<(f64, Option<f64>)> = vec![];
+    for f in &found {
+        if !sizes
+            .iter()
+            .any(|s| (s.0 - f.1).abs() < 1e-6 && s.1.zip(f.2).is_none_or(|(a, b)| (a - b).abs() < 1e-6) && s.1.is_some() == f.2.is_some())
+        {
+            sizes.push((f.1, f.2));
+        }
+    }
+    sizes.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut out = vec![];
+    for (i, s) in sizes.iter().enumerate() {
+        let letter = (b'A' + (i % 26) as u8) as char;
+        let mut these: Vec<&(Point2, f64, Option<f64>)> = found
+            .iter()
+            .filter(|f| (f.1 - s.0).abs() < 1e-6 && f.2.is_some() == s.1.is_some())
+            .collect();
+        these.sort_by(|a, b| (a.0.x, a.0.y).partial_cmp(&(b.0.x, b.0.y)).unwrap_or(std::cmp::Ordering::Equal));
+        for (j, f) in these.iter().enumerate() {
+            out.push(HoleRow {
+                tag: format!("{letter}{}", j + 1),
+                at: f.0,
+                x: f.0.x - lo_x,
+                y: f.0.y - lo_y,
+                d: 2.0 * f.1,
+                depth: f.2,
+            });
+        }
+    }
+    out
+}
+
+/// A table's item: where it is on its sheet (`corner` its lower right, `w` by `h`).
+fn table_out(item: &Item, sheet: usize, kind: &'static str, corner: Point2, w: f64, h: f64, view: Option<String>) -> ItemOut {
+    ItemOut {
+        dir: None,
+        fos: false,
+        anchor: Point2::ORIGIN,
+        half: Vec2::ZERO,
+        id: item.id.clone(),
+        sheet,
+        kind,
+        lo: Point2::new(corner.x - w, corner.y),
+        hi: Point2::new(corner.x, corner.y + h),
+        sick: false,
+        value: None,
+        view,
+    }
+}
+
+/// A UNIX time as its UTC date, `YYYY-MM-DD` (Hinnant's civil-from-days).
+fn utc_date(secs: i64) -> String {
+    let z = secs.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
 }
 
 /// A length (mm) as a dimension's units write it at `places`, the other unit after it in
@@ -2734,6 +2839,80 @@ fn unballooned(
 }
 
 /// The model the title block reads: the first model's first base view's.
+/// A sheet's own title block's cells, their fields filled: `{title}`, `{number}`, `{rev}`,
+/// `{size}`, `{material}`, `{scale}`, `{sheet}`, `{drawn}`, `{date}`, `{mass}`, `{company}`,
+/// `{tolerance}`, and `{iprop.KEY}` from the sheet's first model's iProperties (a field key or a
+/// custom property's name); one it has no value for is left empty.
+fn own_cells(
+    ctx: &Ctx,
+    s: &doc::SheetDef,
+    f: &forge_draw::sheet::Fields,
+    sheet: usize,
+) -> Option<Vec<forge_draw::sheet::Cell>> {
+    let id = s.title_block.as_ref()?;
+    let cells = ctx.title_blocks.iter().find(|t| &t.0 == id).map(|t| &t.1)?;
+    let props = ctx
+        .views
+        .iter()
+        .find(|v| v.sheet == sheet)
+        .map(|v| &ctx.models[v.model].props)
+        .or(ctx.models.first().map(|m| &m.props));
+    let field = |key: &str| -> String {
+        match key {
+            "title" => f.title.clone(),
+            "number" => f.number.clone(),
+            "rev" => f.rev.clone(),
+            "size" => f.size.clone(),
+            "material" => f.material.clone(),
+            "scale" => f.scale.clone(),
+            "sheet" => f.sheet.clone(),
+            "drawn" => f.drawn.clone(),
+            "date" => f.date.clone(),
+            "mass" => f.mass.clone(),
+            "company" => f.company.clone(),
+            "tolerance" => f.tolerance.clone(),
+            k => match (k.strip_prefix("iprop."), props) {
+                (Some(p), Some(props)) => props
+                    .get(p)
+                    .map(str::to_string)
+                    .or_else(|| props.custom.iter().find(|c| c.0 == p).map(|c| c.1.clone()))
+                    .unwrap_or_default(),
+                _ => String::new(),
+            },
+        }
+    };
+    let fill = |t: &str| -> String {
+        let mut out = String::new();
+        let mut rest = t;
+        while let Some(a) = rest.find('{') {
+            out.push_str(&rest[..a]);
+            match rest[a..].find('}') {
+                Some(b) => {
+                    out.push_str(&field(&rest[a + 1..a + b]));
+                    rest = &rest[a + b + 1..];
+                }
+                None => {
+                    out.push_str(&rest[a..]);
+                    rest = "";
+                }
+            }
+        }
+        out.push_str(rest);
+        out
+    };
+    Some(
+        cells
+            .iter()
+            .map(|(x, y, w, h, l, t)| forge_draw::sheet::Cell {
+                at: Point2::new(*x, *y),
+                size: Vec2::new(*w, *h),
+                label: l.clone(),
+                text: fill(t),
+            })
+            .collect(),
+    )
+}
+
 fn defaults(ctx: &Ctx, f: &mut forge_draw::sheet::Fields, sheet: usize, n_sheets: usize) {
     let first_view = ctx
         .views
@@ -2867,7 +3046,8 @@ fn sheets_so_far(ctx: &Ctx) -> Vec<Page> {
             };
             let mut f = s.fields.clone();
             defaults(ctx, &mut f, k, n);
-            forge_draw::sheet::format(&mut page, &f, s.third_angle);
+            let own = own_cells(ctx, s, &f, k);
+            forge_draw::sheet::format_with(&mut page, &f, s.third_angle, own.as_deref());
             page
         })
         .collect();
@@ -2913,6 +3093,7 @@ fn make_with(
         dir: dir.to_path_buf(),
         models: vec![],
         sheets: vec![],
+        title_blocks: vec![],
         views: vec![],
         errors: d.errors.clone(),
         letters: 0,
@@ -3008,6 +3189,7 @@ fn make_with(
                 )),
             },
             ItemKind::Sheet(s) => ctx.sheets.push((item.id.clone(), s.clone())),
+            ItemKind::TitleBlock { cells } => ctx.title_blocks.push((item.id.clone(), cells.clone())),
             _ => {}
         }
     }
@@ -3024,6 +3206,7 @@ fn make_with(
                 fields: Default::default(),
                 units: Default::default(),
                 dual: false,
+                title_block: None,
             },
         ));
     }
@@ -3075,7 +3258,21 @@ fn make_with(
     for (k, page) in pages.iter_mut().enumerate() {
         let mut f = ctx.sheets[k].1.fields.clone();
         defaults(&ctx, &mut f, k, n);
-        forge_draw::sheet::format(page, &f, ctx.sheets[k].1.third_angle);
+        let own = own_cells(&ctx, &ctx.sheets[k].1, &f, k);
+        if own.is_none()
+            && let Some(t) = &ctx.sheets[k].1.title_block
+        {
+            ctx.errors.push(warn(
+                Problem::BadValue {
+                    func: "sheet",
+                    arg: "title_block".into(),
+                    why: format!("no title block {t:?} in the drawing: the ANSI block is drawn"),
+                },
+                Span::default(),
+                vec![],
+            ));
+        }
+        forge_draw::sheet::format_with(page, &f, ctx.sheets[k].1.third_angle, own.as_deref());
     }
     let mut items: Vec<ItemOut> = Vec::new();
     for v in &ctx.views {
@@ -3234,6 +3431,120 @@ fn make_with(
                     value: None,
                     view: None,
                 });
+            }
+            ItemKind::HoleTable { view, at } => {
+                let Some(v) = ctx.views.iter().find(|x| &x.id == view) else { continue };
+                let k = v.sheet;
+                let (units, dual) = ctx.sheets.get(k).map_or((doc::Units::Mm, false), |s| (s.1.units, s.1.dual));
+                let rows = hole_rows(v);
+                // tags beside each hole, on the sheet
+                for r in &rows {
+                    let c = v.place.point(r.at);
+                    pages[k].texts.push(forge_draw::page::Text {
+                        at: c + Vec2::new(1.5, 1.5),
+                        h: 2.5,
+                        angle: 0.0,
+                        align: forge_draw::page::Align::Left,
+                        text: r.tag.clone(),
+                        pen: Pen::Thin,
+                    });
+                }
+                let len = |x: f64| len_text(x, units, units.places(), dual);
+                let cells: Vec<Vec<String>> = rows
+                    .iter()
+                    .map(|r| {
+                        let size = match r.depth {
+                            None => format!("\u{2300}{} THRU", len(r.d)),
+                            Some(h) => format!("\u{2300}{} \u{2193}{}", len(r.d), len(h)),
+                        };
+                        vec![r.tag.clone(), len(r.x), len(r.y), size]
+                    })
+                    .collect();
+                let widths = [14.0, 24.0, 24.0, 44.0];
+                let corner = at.unwrap_or(Point2::new(v.hi.x + 6.0 + widths.iter().sum::<f64>(), v.lo.y));
+                let h = annot::table(&mut pages[k], corner, &["TAG", "X", "Y", "SIZE"], &widths, &cells);
+                items.push(table_out(item, k, "hole_table", corner, widths.iter().sum(), h, Some(view.clone())));
+            }
+            ItemKind::BendTable { view, at } => {
+                let Some(v) = ctx.views.iter().find(|x| &x.id == view) else { continue };
+                let k = v.sheet;
+                let mo = &ctx.models[v.model];
+                let Some(pat) = mo.patterns.first() else {
+                    errors.push(fail(
+                        Problem::BadValue {
+                            func: "bend_table",
+                            arg: "view".into(),
+                            why: format!("{view} is not a flat view of sheet metal: it has no bends to table"),
+                        },
+                        item.span,
+                    ));
+                    continue;
+                };
+                let (units, dual) = ctx.sheets.get(k).map_or((doc::Units::Mm, false), |s| (s.1.units, s.1.dual));
+                let t = mo.sheet.as_ref().map(|s| s.1);
+                let mut cells = vec![];
+                for (i, b) in pat.bends.iter().enumerate() {
+                    let tag = format!("B{}", i + 1);
+                    let mid = Point2::new((b.a.x + b.b.x) / 2.0, (b.a.y + b.b.y) / 2.0);
+                    pages[k].texts.push(forge_draw::page::Text {
+                        at: v.place.point(mid) + Vec2::new(1.5, 1.5),
+                        h: 2.5,
+                        angle: 0.0,
+                        align: forge_draw::page::Align::Left,
+                        text: tag.clone(),
+                        pen: Pen::Thin,
+                    });
+                    // the K that makes this allowance: BA = angle (r + K t)
+                    let kf = t
+                        .filter(|t| *t > 0.0 && b.angle.abs() > 1e-9)
+                        .map(|t| (b.allowance / b.angle.abs() - b.radius) / t);
+                    cells.push(vec![
+                        tag,
+                        if b.angle >= 0.0 { "UP" } else { "DOWN" }.to_string(),
+                        format!("{}\u{b0}", number(b.angle.abs().to_degrees(), 1)),
+                        len_text(b.radius, units, units.places(), dual),
+                        kf.map_or_else(|| "-".to_string(), |k| number(k, 3)),
+                    ]);
+                }
+                let widths = [14.0, 18.0, 18.0, 24.0, 14.0];
+                let corner = at.unwrap_or(Point2::new(v.hi.x + 6.0 + widths.iter().sum::<f64>(), v.lo.y));
+                let h = annot::table(
+                    &mut pages[k],
+                    corner,
+                    &["TAG", "DIRECTION", "ANGLE", "RADIUS", "K"],
+                    &widths,
+                    &cells,
+                );
+                items.push(table_out(item, k, "bend_table", corner, widths.iter().sum(), h, Some(view.clone())));
+            }
+            ItemKind::RevTable {
+                sheet,
+                at,
+                rows,
+                history,
+            } => {
+                let k = sheet_of(&ctx, sheet, None);
+                let cells: Vec<Vec<String>> = if *history {
+                    let file = ctx.models.first().map(|m| m.file.clone()).unwrap_or_default();
+                    crate::release::history_of(Path::new(&file))
+                        .into_iter()
+                        .map(|r| {
+                            let date = utc_date(r.time);
+                            vec![r.revision, date, r.reason, r.approver]
+                        })
+                        .collect()
+                } else {
+                    rows.iter().map(|r| r.to_vec()).collect()
+                };
+                let widths = [12.0, 24.0, 70.0, 24.0];
+                let (w, hh) = (pages[k].w, pages[k].h);
+                let (_, i1) = forge_draw::sheet::inside(w, hh);
+                // the top right corner, Y14.35's place for it: the table hangs from the border
+                let tw: f64 = widths.iter().sum();
+                let n = cells.len() as f64 + 1.0;
+                let corner = at.unwrap_or(Point2::new(i1.x, i1.y - 6.0 * n));
+                let h = annot::table(&mut pages[k], corner, &["REV", "DATE", "DESCRIPTION", "BY"], &widths, &cells);
+                items.push(table_out(item, k, "rev_table", corner, tw, h, None));
             }
             ItemKind::PartsList { sheet, view, at } => {
                 let v = view

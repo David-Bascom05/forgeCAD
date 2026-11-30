@@ -82,7 +82,23 @@ pub fn inside(w: f64, h: f64) -> (Point2, Point2) {
 
 /// The border, its zones (numbers right to left along the top and bottom, letters bottom to top
 /// along the sides, as ANSI sheets have them), the title block and the projection symbol.
+/// A cell of a title block of the drawing's own: its lower left corner and size (mm, from the
+/// block's lower left), its label (small, top left) and its text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cell {
+    pub at: Point2,
+    pub size: Vec2,
+    pub label: String,
+    pub text: String,
+}
+
 pub fn format(page: &mut Page, f: &Fields, third_angle: bool) {
+    format_with(page, f, third_angle, None);
+}
+
+/// The border, zones and a title block: the drawing's own cells (lower right, inside the
+/// border), or the ANSI block.
+pub fn format_with(page: &mut Page, f: &Fields, third_angle: bool, cells: Option<&[Cell]>) {
     let (w, h) = (page.w, page.h);
     let (o0, o1) = (Point2::new(MARGIN, MARGIN), Point2::new(w - MARGIN, h - MARGIN));
     let (i0, i1) = inside(w, h);
@@ -132,7 +148,30 @@ pub fn format(page: &mut Page, f: &Fields, third_angle: bool) {
             }
         }
     }
-    title_block(page, f, Point2::new(i1.x - TITLE_W, i0.y), third_angle);
+    match cells {
+        None => title_block(page, f, Point2::new(i1.x - TITLE_W, i0.y), third_angle),
+        Some(cells) => own_block(page, cells, Point2::new(i1.x, i0.y)),
+    }
+}
+
+/// A title block of the drawing's own, its lower right corner at `corner`.
+fn own_block(page: &mut Page, cells: &[Cell], corner: Point2) {
+    let w = cells.iter().map(|c| c.at.x + c.size.x).fold(0.0, f64::max);
+    let at = corner - Vec2::new(w, 0.0);
+    for c in cells {
+        let lo = at + c.at.to_vec();
+        let hi = lo + c.size;
+        rect(page, Pen::Thin, lo, hi);
+        if !c.label.is_empty() {
+            text(page, Point2::new(lo.x + 1.0, hi.y - 2.8), 1.8, Align::Left, &c.label);
+        }
+        if !c.text.is_empty() {
+            let th = (c.size.y * 0.35).clamp(2.0, 5.0);
+            text(page, Point2::new(lo.x + 1.5, lo.y + 1.5), th, Align::Left, &c.text);
+        }
+    }
+    let h = cells.iter().map(|c| c.at.y + c.size.y).fold(0.0, f64::max);
+    rect(page, Pen::Border, at, at + Vec2::new(w, h));
 }
 
 /// The title block's cells, rows from the top (title; number, rev, size; material, scale, sheet;

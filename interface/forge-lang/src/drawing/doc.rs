@@ -287,6 +287,8 @@ pub struct SheetDef {
     /// brackets (`dual: true`).
     pub units: Units,
     pub dual: bool,
+    /// A title block of the drawing's own, by its item (`title_block: tb`); None: the ANSI one.
+    pub title_block: Option<String>,
 }
 
 /// A drawing's dimension units: millimetres, or inches as ASME Y14.5 writes them (3 places
@@ -570,6 +572,30 @@ pub enum ItemKind {
         view: Option<String>,
         at: Option<Point2>,
     },
+    /// A view's holes tagged on it (A1, A2, B1, ..: a letter for each size) and tabled: tag,
+    /// X and Y from the view's lower-left corner, size.
+    HoleTable {
+        view: String,
+        at: Option<Point2>,
+    },
+    /// A flat view's bends tagged on their lines and tabled: tag, direction, angle, inside
+    /// radius, K factor.
+    BendTable {
+        view: String,
+        at: Option<Point2>,
+    },
+    /// A title block's cells: x, y, width, height (mm from its lower left), label, and text
+    /// with `{title}`, `{number}`, .., `{iprop.KEY}` filled in.
+    TitleBlock {
+        cells: Vec<(f64, f64, f64, f64, String, String)>,
+    },
+    /// The revisions: written rows (rev, date, description, by), or the file's releases.
+    RevTable {
+        sheet: Option<String>,
+        at: Option<Point2>,
+        rows: Vec<[String; 4]>,
+        history: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -637,6 +663,10 @@ pub const FUNCTIONS: &[&str] = &[
     "weld",
     "edge",
     "parts_list",
+    "hole_table",
+    "bend_table",
+    "rev_table",
+    "title_block",
     "e",
     "f",
 ];
@@ -1186,6 +1216,21 @@ impl Reader<'_> {
                     fields: f,
                     units: self.units(&mut a, func, span)?.unwrap_or_default(),
                     dual: a.boolean("dual")?.unwrap_or(false),
+                    title_block: match a.get("title_block", None) {
+                        None => None,
+                        Some((Val::Item(t), _))
+                            if self
+                                .doc
+                                .items
+                                .iter()
+                                .any(|i| i.id == t && matches!(i.kind, ItemKind::TitleBlock { .. })) =>
+                        {
+                            Some(t)
+                        }
+                        // by name: a block made further down (what the app writes)
+                        Some((Val::Str(t), _)) => Some(t),
+                        Some((v, s)) => return Err(a.wrong("title_block", "title block", &v, s)),
+                    },
                 })
             }
             "base_view" | "projected" | "section" | "detail" | "flat_view" => {
@@ -1382,6 +1427,96 @@ impl Reader<'_> {
                     sheet: a.item("sheet", None)?,
                     at,
                     text,
+                }
+            }
+            "hole_table" | "bend_table" => {
+                let view = match a.need("view", Some(0))? {
+                    (Val::Item(v), _) if self.doc.view(&v).is_some() => v,
+                    (v, s) => return Err(a.wrong("view", "view", &v, s)),
+                };
+                let at = a.point("at", None)?;
+                if func == "hole_table" {
+                    ItemKind::HoleTable { view, at }
+                } else {
+                    ItemKind::BendTable { view, at }
+                }
+            }
+            "title_block" => {
+                let (v, sp) = a.need("cells", Some(0))?;
+                let want = "[(x, y, width, height, label, text), ..]";
+                let Val::List(rows) = &v else { return Err(a.wrong("cells", want, &v, sp)) };
+                let mut cells = vec![];
+                for r in rows {
+                    let ok = match r {
+                        Val::List(c) if c.len() == 6 => match (&c[0], &c[1], &c[2], &c[3], &c[4], &c[5]) {
+                            (Val::Num(x), Val::Num(y), Val::Num(w), Val::Num(h), Val::Str(l), Val::Str(t))
+                                if *w > 0.0 && *h > 0.0 && *x >= 0.0 && *y >= 0.0 =>
+                            {
+                                Some((*x, *y, *w, *h, l.clone(), t.clone()))
+                            }
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    match ok {
+                        Some(c) => cells.push(c),
+                        None => return Err(a.wrong("cells", want, r, sp)),
+                    }
+                }
+                if cells.is_empty() {
+                    return Err(a.wrong("cells", want, &v, sp));
+                }
+                ItemKind::TitleBlock { cells }
+            }
+            "rev_table" => {
+                let history = match a.string("from", None)?.as_deref() {
+                    None => false,
+                    Some("history") => true,
+                    Some(o) => {
+                        return Err(err(
+                            Problem::BadValue {
+                                func,
+                                arg: "from".into(),
+                                why: format!("`{o}`: \"history\" (the file's releases)"),
+                            },
+                            span,
+                        ));
+                    }
+                };
+                let mut rows = vec![];
+                if let Some((v, sp)) = a.get("rows", None) {
+                    let bad = |a: &Args, v: &Val| a.wrong("rows", "[(rev, date, description, by), ..]", v, sp);
+                    let Val::List(rs) = &v else { return Err(bad(&a, &v)) };
+                    for r in rs {
+                        let Val::List(cells) = r else { return Err(bad(&a, r)) };
+                        let texts: Vec<String> = cells
+                            .iter()
+                            .filter_map(|c| match c {
+                                Val::Str(t) => Some(t.clone()),
+                                _ => None,
+                            })
+                            .collect();
+                        if texts.len() != 4 || cells.len() != 4 {
+                            return Err(bad(&a, r));
+                        }
+                        rows.push([texts[0].clone(), texts[1].clone(), texts[2].clone(), texts[3].clone()]);
+                    }
+                }
+                if history && !rows.is_empty() {
+                    return Err(err(
+                        Problem::BadValue {
+                            func,
+                            arg: "rows".into(),
+                            why: "rows or from: \"history\", not both".into(),
+                        },
+                        span,
+                    ));
+                }
+                ItemKind::RevTable {
+                    sheet: a.item("sheet", None)?,
+                    at: a.point("at", None)?,
+                    rows,
+                    history,
                 }
             }
             "parts_list" => {

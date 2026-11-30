@@ -100,6 +100,12 @@ fn asm_groups(s: &Shell) -> Option<Vec<Group>> {
                         chosen("Pattern", "rect", FgCmd::Pattern, up("pattern")),
                         chosen("Mirror", "mirror", FgCmd::Mirror, up("mirror")),
                         chosen("Copy", "subasm", FgCmd::Copy, up("copy")),
+                        fg(
+                            "Cut",
+                            "combine",
+                            FgCmd::AsmCut,
+                            a.is_some_and(|a| a.cut_form.is_some()),
+                        ),
                     ]
                 },
             ),
@@ -278,7 +284,8 @@ fn groups(s: &Shell) -> Vec<Group> {
         // the Drawing environment's: a tool it has not got is drawn off
         let tool = |(c, icon): (super::drawing::DwgCmd, &'static str)| {
             if c == super::drawing::DwgCmd::BreakOut
-                || (c == super::drawing::DwgCmd::FlatView && env.sheet_model().is_none())
+                || (matches!(c, super::drawing::DwgCmd::FlatView | super::drawing::DwgCmd::BendTable)
+                    && env.sheet_model().is_none())
             {
                 off(c.name(), icon)
             } else {
@@ -626,6 +633,7 @@ fn why_off(name: &str) -> Option<&'static str> {
     Some(match name {
         "Decal" => "not yet: the kernel has no image projection onto faces",
         "Flat Pattern" => "the drawing has no sheet metal model to flatten",
+        "Bend Table" => "the drawing has no sheet metal model: no bends to table",
         "Smooth (G2)" => {
             "not yet: the sketch solver has no curvature tie at a joint (Tangent holds G1 meanwhile)"
         }
