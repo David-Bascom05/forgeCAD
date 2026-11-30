@@ -278,10 +278,7 @@ impl Client {
             text: e.text(),
         });
         Some(checked.and_then(|after| {
-            let id = self.local(op, after).map_err(|e| Refusal::Lang {
-                kind: e.kind().into(),
-                text: e.text(),
-            })?;
+            let id = self.local(op, after).map_err(|e| Refusal::Lang { kind: e.kind().into(), text: e.text() })?;
             self.pending_undo = Some(id);
             Ok(id)
         }))

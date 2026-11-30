@@ -10,13 +10,7 @@
 
 #![forbid(unsafe_code)]
 // The Aeneas style (research/aeneas/STYLE.md) writes some things the long way.
-#![allow(
-    clippy::vec_init_then_push,
-    clippy::redundant_pattern_matching,
-    clippy::len_zero,
-    clippy::manual_unwrap_or_default,
-    clippy::manual_unwrap_or
-)]
+#![allow(clippy::vec_init_then_push, clippy::redundant_pattern_matching, clippy::len_zero, clippy::manual_unwrap_or_default, clippy::manual_unwrap_or)]
 
 /// Which axis (index into a position) is X, Y and Z.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

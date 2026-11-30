@@ -266,6 +266,7 @@ impl Shared {
             self.queue(Outgoing::Messages(messages));
         }
     }
+
 }
 
 /// One document's live connection.
@@ -420,11 +421,7 @@ impl Session {
     }
     /// The app applied and checked `op` on `text()` and got `after` (its edit path, unchanged):
     /// queue and send it. Returns the op's id.
-    pub fn local(
-        &self,
-        op: impl Into<forge_sync::Edit>,
-        after: String,
-    ) -> Result<u64, forge_lang::error::Error> {
+    pub fn local(&self, op: impl Into<forge_sync::Edit>, after: String) -> Result<u64, forge_lang::error::Error> {
         let mut s = self.lock();
         let id = s.client.local(op, after)?;
         s.sent.insert(id, Instant::now());
@@ -552,9 +549,7 @@ fn run(addr: &str, path: &str, shared: &Mutex<Shared>, stop: &AtomicBool, waker:
             .spawn(move || {
                 while let Ok(message) = receive.recv() {
                     let result = match message {
-                        Outgoing::Messages(messages) => {
-                            messages.iter().try_for_each(|message| w.send(&message.text()))
-                        }
+                        Outgoing::Messages(messages) => messages.iter().try_for_each(|message| w.send(&message.text())),
                         Outgoing::Pong(data) => w.pong(&data),
                     };
                     if result.is_err() {

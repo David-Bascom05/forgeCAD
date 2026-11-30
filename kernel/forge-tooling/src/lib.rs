@@ -1143,8 +1143,7 @@ impl Library {
         static BUILT: std::sync::OnceLock<std::sync::Arc<Library>> = std::sync::OnceLock::new();
         BUILT
             .get_or_init(|| {
-                let read =
-                    forge_math::par::map(BUILTIN.len(), |i| Self::parse_file(BUILTIN[i].0, BUILTIN[i].1));
+                let read = forge_math::par::map(BUILTIN.len(), |i| Self::parse_file(BUILTIN[i].0, BUILTIN[i].1));
                 let mut l = Library::default();
                 for t in read {
                     l.add_table(t.expect("the built-in library reads"))

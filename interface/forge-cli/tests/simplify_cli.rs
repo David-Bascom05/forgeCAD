@@ -279,10 +279,7 @@ b = part("source.fg", ground: true, at: pose(at: (separation, 0, 0)))
     assert!(read.stats.incomplete_placements);
     fs::write(d.join("uses.step"), partial).unwrap();
     let (success, reply) = run(&d, &["simplify", "refresh", "linked.fg"]);
-    assert!(
-        !success && reply.to_string().contains("unresolved placements"),
-        "{reply}"
-    );
+    assert!(!success && reply.to_string().contains("unresolved placements"), "{reply}");
     assert_eq!(fs::read(d.join("linked.fg")).unwrap(), saved);
     fs::remove_dir_all(d).unwrap();
 }
