@@ -6,7 +6,7 @@ of the result for its volume. Where details were removed, OCCT (a separate proce
 run under a Python with OCP) reads the same STEP, finds the removed faces by the points the
 preview reports, removes them with BRepAlgoAPI_Defeaturing, and its volume is compared. Labels:
 
-  right     removed, valid, and OCCT agrees on the volume (1e-6, past the report's rounding)
+  right     removed, valid, and OCCT's change in volume is ours (1e-6 of the part's)
   occt-off  removed and valid; OCCT's result is invalid, fails, or differs (inspected by hand)
   refused   something within the limits was refused by name (and nothing was wrong)
   none      nothing within the limits was recognized
@@ -102,6 +102,11 @@ def main():
             row["label"] = "error"; row["why"] = str(pre.get("error"))[:300]
         else:
             ch = [c for c in pre["changes"] if c["action"] not in ("include",)]
+            row["actions"] = {}
+            for c in ch:
+                row["actions"][c["action"]] = row["actions"].get(c["action"], 0) + 1
+            # each changed part's exact change in volume (the report's include entries)
+            row["change"] = sum(c.get("volume_mm3") or 0 for c in pre["changes"] if c["action"] == "include")
             removed = [c for c in ch if c["action"].startswith(("remove", "fill"))]
             refused = [c for c in ch if c["action"].startswith("refuse")]
             row["removed"] = len(removed); row["refused"] = len(refused)
@@ -126,7 +131,7 @@ def main():
                 row.update(o)
                 if ours is None:
                     row["label"] = "error"; row["why"] = str(made.get("error") or built)[:300]
-                elif o.get("occt") == "done" and o.get("valid") and abs(o["volume"] - ours) <= 1e-6 * abs(o["volume0"]) + 1e-6 * abs(ours) + 0.051:
+                elif o.get("occt") == "done" and o.get("valid") and abs((o["volume"] - o["volume0"]) - row["change"]) <= 1e-6 * abs(o["volume0"]) + 1e-6:
                     row["label"] = "right"
                 else:
                     row["label"] = "occt-off"

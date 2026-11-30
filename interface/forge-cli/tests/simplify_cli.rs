@@ -603,3 +603,58 @@ fn chamfers_up_to_a_size_are_removed() {
     assert_eq!(text, fs::read_to_string(d.join("plain.fg")).unwrap());
     fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn hole_kinds_are_filled_by_their_own_rules() {
+    let d = scratch("hole-kinds");
+    let holes = format!(
+        "{PLATE}sketch pts(on: plate.end) {{\n  a = pt(0, 10)\n  b = pt(0, -10)\n}}\nblind = hole(at: pts.a, d: 3, depth: 4)\ncb = hole(at: pts.b, d: 3, depth: thru, cbore: (6, 2))\n"
+    );
+    fs::write(d.join("source.fg"), holes).unwrap();
+    fs::write(d.join("sharp.fg"), PLATE).unwrap();
+    let blind = ok(&d, &["simplify", "preview", "source.fg", "--blind-holes", "3"]);
+    assert_eq!(
+        actions(&blind),
+        vec![("fill blind hole".to_string(), 3.0)],
+        "{blind}"
+    );
+    // the counterbore goes by its largest diameter
+    assert!(
+        actions(&ok(
+            &d,
+            &["simplify", "preview", "source.fg", "--counterbores", "5"]
+        ))
+        .is_empty()
+    );
+    let all = ok(
+        &d,
+        &[
+            "simplify",
+            "create",
+            "source.fg",
+            "--blind-holes",
+            "3",
+            "--counterbores",
+            "6",
+            "-o",
+            "plain.fg",
+        ],
+    );
+    let sharp = ok(&d, &["simplify", "create", "sharp.fg", "-o", "copy.fg"]);
+    assert_eq!(all.get("faces"), sharp.get("faces"));
+    let volume = |j: &Json| {
+        j.get("part")
+            .and_then(|p| p.get("volume"))
+            .and_then(Json::num)
+            .unwrap()
+    };
+    assert_eq!(
+        volume(&ok(&d, &["build", "plain.fg"])),
+        volume(&ok(&d, &["build", "copy.fg"]))
+    );
+    let text = fs::read_to_string(d.join("plain.fg")).unwrap();
+    assert!(text.contains(r#""blind_hole_diameter":"3""#) && text.contains(r#""counterbore_diameter":"6""#));
+    ok(&d, &["simplify", "refresh", "plain.fg"]);
+    assert_eq!(text, fs::read_to_string(d.join("plain.fg")).unwrap());
+    fs::remove_dir_all(d).unwrap();
+}

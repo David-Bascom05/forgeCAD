@@ -581,6 +581,188 @@ pub fn chamfers(body: &Body, limit: f64, except: &BTreeSet<Name>) -> Vec<Chamfer
     groups
 }
 
+/// What a hole is, beyond a plain bore.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoleKind {
+    /// Walls of one diameter, ending in a flat bottom or a drill point, or running through.
+    Plain,
+    /// A wider bore at a mouth, stepped down to the hole by a flat ring (a spotface is a shallow
+    /// one).
+    Counterbore,
+    /// A cone at a mouth.
+    Countersink,
+}
+
+/// How a hole ends inside the part.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bottom {
+    Through,
+    Flat,
+    /// A cone closing to its apex.
+    Point,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hole {
+    pub kind: HoleKind,
+    pub bottom: Bottom,
+    /// The largest diameter anywhere along it: a counterbore's or countersink's mouth.
+    pub diameter: f64,
+    pub faces: Vec<Name>,
+    /// The faces it opens into: one for a blind hole, two through.
+    pub rims: Vec<Name>,
+}
+
+/// A face of a hole about `axis` (a point on it and its direction): a cylinder or cone on the
+/// axis whose normal points in towards the axis (the material is outside), or None.
+fn hole_wall(body: &Body, id: FaceId, axis: (forge_math::Point3, forge_math::UnitVec3)) -> Option<bool> {
+    let face = body.face(id);
+    let (o, z) = match &face.surface {
+        Surface::Cylinder(c) => (c.frame.origin, c.frame.z()),
+        Surface::Cone(c) => (c.frame.origin, c.frame.z()),
+        _ => return None,
+    };
+    if z.cross(axis.1).length() > tol::ANGULAR || axis.1.cross(o - axis.0).length() > tol::LINEAR {
+        return None;
+    }
+    // inward at a point of one of its edges' middles
+    let e = body.edge(face_edges(body, id).next()?);
+    let p = e.curve.eval(e.range.mid());
+    let out = (p - axis.0) - axis.1.get() * axis.1.dot(p - axis.0);
+    let n = body.face_normal_at(id, p)?;
+    Some(n.dot(out) < 0.0 && out.length() > tol::LINEAR)
+        .filter(|&inward| inward)
+        .map(|_| matches!(face.surface, Surface::Cone(_)))
+}
+
+/// Find holes: cavities entered through one inner loop of a face (or two, through) whose walls
+/// are cylinders and cones on one axis facing in, with flat rings across the axis (a counterbore's
+/// step) and a flat bottom or a drill point. Anything else meeting the walls (a cross hole, a
+/// slot) leaves the hole unrecognized.
+pub fn holes(body: &Body) -> Vec<Hole> {
+    let mut seen = vec![false; body.faces.len()];
+    let mut found = Vec::new();
+    for start in body.face_ids() {
+        let Surface::Cylinder(c) = &body.face(start).surface else {
+            continue;
+        };
+        let axis = (c.frame.origin, c.frame.z());
+        if seen[start.index()] || hole_wall(body, start, axis) != Some(false) {
+            continue;
+        }
+        let mut faces = BTreeSet::from([start]);
+        let mut rims: BTreeSet<(FaceId, LoopId)> = BTreeSet::new();
+        let (mut steps, mut flat, mut cones) = (0usize, false, Vec::new());
+        let mut todo = vec![start];
+        let mut ok = true;
+        while let Some(f) = todo.pop() {
+            for e in face_edges(body, f) {
+                let Some(g) = other_face(body, e, f) else { continue };
+                if faces.contains(&g) {
+                    continue;
+                }
+                if let Some(cone) = hole_wall(body, g, axis) {
+                    if cone {
+                        cones.push(g);
+                    }
+                    faces.insert(g);
+                    todo.push(g);
+                    continue;
+                }
+                let face = body.face(g);
+                let Surface::Plane(plane) = &face.surface else {
+                    ok = false;
+                    continue;
+                };
+                if plane.frame.z().cross(axis.1).length() > tol::ANGULAR {
+                    ok = false;
+                    continue;
+                }
+                // its outer loop all hole wall: a bottom or a step; else the hole opens into it
+                let outer = face.loops[0];
+                let walled = body.lp(outer).coedges().all(|c| {
+                    other_face(body, body.coedge(c).edge, g)
+                        .is_some_and(|h| hole_wall(body, h, axis).is_some())
+                });
+                if walled {
+                    if face.loops.len() > 1 {
+                        steps += 1;
+                    } else {
+                        flat = true;
+                    }
+                    faces.insert(g);
+                    todo.push(g);
+                    continue;
+                }
+                let into = face.loops[1..]
+                    .iter()
+                    .copied()
+                    .find(|&l| body.lp(l).coedges().any(|c| body.coedge(c).edge == e));
+                match into {
+                    Some(l) => {
+                        rims.insert((g, l));
+                    }
+                    None => ok = false,
+                }
+            }
+        }
+        faces.iter().for_each(|f| seen[f.index()] = true);
+        let distinct: BTreeSet<FaceId> = rims.iter().map(|&(f, _)| f).collect();
+        // each mouth a whole loop of its face, opening onto the hole alone
+        let whole = rims.iter().all(|&(g, l)| {
+            body.lp(l)
+                .coedges()
+                .all(|c| other_face(body, body.coedge(c).edge, g).is_some_and(|h| faces.contains(&h)))
+        });
+        if !ok || !whole || rims.is_empty() || rims.len() > 2 || distinct.len() != rims.len() {
+            continue;
+        }
+        let through = rims.len() == 2;
+        // a cone closing to a point is a drill point; one meeting a mouth a countersink
+        let mut point = false;
+        let mut sink = false;
+        for &k in &cones {
+            let at_rim = face_edges(body, k).any(|e| edge_faces(body, e).any(|h| distinct.contains(&h)));
+            let edges: BTreeSet<EdgeId> = face_edges(body, k).collect();
+            // its one rim, and at most a seam to the apex
+            let closes = body.face(k).loops.len() == 1 && edges.len() <= 2 && !at_rim;
+            point |= closes;
+            sink |= at_rim;
+        }
+        let bottom = match (through, flat, point) {
+            (true, false, false) => Bottom::Through,
+            (false, true, false) => Bottom::Flat,
+            (false, false, true) => Bottom::Point,
+            _ => continue,
+        };
+        let kind = match (steps, sink) {
+            (0, false) => HoleKind::Plain,
+            (_, false) => HoleKind::Counterbore,
+            (0, true) => HoleKind::Countersink,
+            _ => continue,
+        };
+        let radius = faces
+            .iter()
+            .flat_map(|&f| face_edges(body, f))
+            .flat_map(|e| body.edge_points(e, 8))
+            .map(|p| axis.1.cross(p - axis.0).length())
+            .fold(0.0, f64::max);
+        let mut names: Vec<Name> = faces.iter().map(|&f| body.face(f).name).collect();
+        names.sort_unstable();
+        let mut rim_names: Vec<Name> = distinct.iter().map(|&f| body.face(f).name).collect();
+        rim_names.sort_unstable();
+        found.push(Hole {
+            kind,
+            bottom,
+            diameter: 2.0 * radius,
+            faces: names,
+            rims: rim_names,
+        });
+    }
+    found.sort_by(|a, b| a.faces.cmp(&b.faces));
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -167,14 +167,24 @@ fn array<'a>(
 
 /// Limits added after the first documents, each written only when set.
 fn later_limits(r: &Rules) -> Vec<(&'static str, Option<f64>)> {
-    vec![
-        ("fillet_radius", r.fillet_radius),
-        ("chamfer_size", r.chamfer_size),
-    ]
+    let values = [
+        r.fillet_radius,
+        r.chamfer_size,
+        r.blind_hole_diameter,
+        r.counterbore_diameter,
+        r.countersink_diameter,
+    ];
+    OPTIONAL_LIMITS.iter().copied().zip(values).collect()
 }
 
-/// Limits a document written before they existed leaves out.
-const OPTIONAL_LIMITS: &[&str] = &["fillet_radius", "chamfer_size"];
+/// Limits a document written before they existed leaves out, in `later_limits`' order.
+const OPTIONAL_LIMITS: &[&str] = &[
+    "fillet_radius",
+    "chamfer_size",
+    "blind_hole_diameter",
+    "counterbore_diameter",
+    "countersink_diameter",
+];
 
 fn read_rules(j: &Json) -> Result<Rules, String> {
     let limit = |key| match j.get(key) {
@@ -204,6 +214,9 @@ fn read_rules(j: &Json) -> Result<Rules, String> {
         hole_diameter: limit("hole_diameter")?,
         fillet_radius: limit("fillet_radius")?,
         chamfer_size: limit("chamfer_size")?,
+        blind_hole_diameter: limit("blind_hole_diameter")?,
+        counterbore_diameter: limit("counterbore_diameter")?,
+        countersink_diameter: limit("countersink_diameter")?,
         pocket_diagonal: limit("pocket_diagonal")?,
         boss_diagonal: limit("boss_diagonal")?,
         component_diagonal: limit("component_diagonal")?,
@@ -240,7 +253,8 @@ fn args(args: &[String]) -> Result<Args, String> {
             "--faces" => out.faces = true,
             "--replace-rules" => out.replace_rules = true,
             "-o" => out.out = Some(PathBuf::from(words.next().ok_or("Missing output path")?)),
-            "--holes" | "--fillets" | "--chamfers" | "--pockets" | "--bosses" | "--components" => {
+            "--holes" | "--fillets" | "--chamfers" | "--blind-holes" | "--counterbores"
+            | "--countersinks" | "--pockets" | "--bosses" | "--components" => {
                 let value: f64 = words
                     .next()
                     .ok_or("Missing size limit")?
@@ -253,6 +267,9 @@ fn args(args: &[String]) -> Result<Args, String> {
                     "--holes" => out.rules.hole_diameter = Some(value),
                     "--fillets" => out.rules.fillet_radius = Some(value),
                     "--chamfers" => out.rules.chamfer_size = Some(value),
+                    "--blind-holes" => out.rules.blind_hole_diameter = Some(value),
+                    "--counterbores" => out.rules.counterbore_diameter = Some(value),
+                    "--countersinks" => out.rules.countersink_diameter = Some(value),
                     "--pockets" => out.rules.pocket_diagonal = Some(value),
                     "--bosses" => out.rules.boss_diagonal = Some(value),
                     _ => out.rules.component_diagonal = Some(value),

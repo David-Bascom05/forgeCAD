@@ -3,7 +3,10 @@
 use crate::{Options, deps, drawing::Model, kept};
 use forge_math::{Frame, Point2, Point3, Vec3, hash::hash128};
 use forge_ops::{Profile, delete_faces, extrude};
-use forge_simplify::{BlendGroup, ChamferGroup, blends_except, chamfers, planar_details, through_bores};
+use forge_simplify::{
+    BlendGroup, Bottom, ChamferGroup, Hole, HoleKind, blends_except, chamfers, holes, planar_details,
+    through_bores,
+};
 use forge_topo::{Body, Name, extent::exact_box};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -16,6 +19,11 @@ pub struct Rules {
     pub fillet_radius: Option<f64>,
     /// Chamfers (and the corners between them) of at most this distance.
     pub chamfer_size: Option<f64>,
+    /// Blind holes (flat bottom or drill point), counterbored holes and countersunk holes, each
+    /// by its largest diameter. Plain through bores are `hole_diameter`'s.
+    pub blind_hole_diameter: Option<f64>,
+    pub counterbore_diameter: Option<f64>,
+    pub countersink_diameter: Option<f64>,
     pub pocket_diagonal: Option<f64>,
     pub boss_diagonal: Option<f64>,
     pub component_diagonal: Option<f64>,
@@ -306,6 +314,9 @@ fn validate(source: &Source, rules: &Rules) -> Result<(), String> {
         rules.hole_diameter,
         rules.fillet_radius,
         rules.chamfer_size,
+        rules.blind_hole_diameter,
+        rules.counterbore_diameter,
+        rules.countersink_diameter,
         rules.pocket_diagonal,
         rules.boss_diagonal,
         rules.component_diagonal,
@@ -426,6 +437,18 @@ pub fn build(source: &Source, rules: &Rules) -> Result<ResultModel, String> {
                 }
                 _ => rounded,
             };
+            let hole_rules = [
+                rules.blind_hole_diameter,
+                rules.counterbore_diameter,
+                rules.countersink_diameter,
+            ];
+            let rounded = if rules.keep.contains(id) || hole_rules.iter().all(Option::is_none) {
+                rounded
+            } else {
+                let held: BTreeSet<Name> = protect.union(&remove).copied().collect();
+                let from = rounded.as_ref().unwrap_or(body);
+                remove_holes(from, id, rules, &held, &mut result.changes)?.or(rounded)
+            };
             let body = rounded.as_ref().unwrap_or(body);
             if !rules.keep.contains(id)
                 && let Some(limit) = rules.hole_diameter
@@ -502,12 +525,17 @@ pub fn build(source: &Source, rules: &Rules) -> Result<ResultModel, String> {
         result
             .parts
             .push((id.clone(), forge_asm::check::rigid_copy(shaped, &part.frame)));
+        // the part's whole change in volume, exactly, where it changed
+        let volume = edited.as_ref().and_then(|e| {
+            let v = |b: &Body| forge_topo::mass::mass(b).ok().map(|m| m.volume);
+            Some(v(e)? - v(body)?)
+        });
         result.changes.push(Change {
             part: id.clone(),
             action: "include",
             faces: vec![],
             size: Some(diagonal),
-            volume: None,
+            volume,
             why: None,
         });
     }
@@ -725,6 +753,100 @@ pub fn remove_chamfers(
                     _ => Some((why.clone(), 1)),
                 };
                 changes.push(chamfer_change(id, "refuse chamfer", group, None, Some(why)));
+            }
+        }
+    }
+    Ok(current)
+}
+
+/// The rule a hole falls under, and its action: None for a plain through bore (`hole_diameter`'s).
+fn hole_rule(rules: &Rules, hole: &Hole) -> Option<(Option<f64>, &'static str)> {
+    match (hole.kind, hole.bottom) {
+        (HoleKind::Plain, Bottom::Through) => None,
+        (HoleKind::Plain, _) => Some((rules.blind_hole_diameter, "fill blind hole")),
+        (HoleKind::Counterbore, _) => Some((rules.counterbore_diameter, "fill counterbore")),
+        (HoleKind::Countersink, _) => Some((rules.countersink_diameter, "fill countersink")),
+    }
+}
+
+/// Fill the blind, counterbored and countersunk holes the rules reach, each a whole feature: all
+/// at once where that heals, else one by one, each refused by name when its gap does not close
+/// or the result fails its checks (it must add material). Returns the healed body, if any went.
+pub fn remove_holes(
+    body: &Body,
+    id: &str,
+    rules: &Rules,
+    held: &BTreeSet<Name>,
+    changes: &mut Vec<Change>,
+) -> Result<Option<Body>, String> {
+    let mut todo: Vec<(Hole, &'static str)> = Vec::new();
+    for hole in holes(body) {
+        let Some((Some(limit), action)) = hole_rule(rules, &hole) else {
+            continue;
+        };
+        if hole.diameter > limit {
+            continue;
+        }
+        if hole.faces.iter().chain(&hole.rims).any(|n| held.contains(n)) {
+            changes.push(Change {
+                part: id.into(),
+                action: "keep hole",
+                faces: hole.faces,
+                size: Some(hole.diameter),
+                volume: None,
+                why: Some("a kept or picked face is part of it".into()),
+            });
+        } else {
+            todo.push((hole, action));
+        }
+    }
+    if todo.is_empty() {
+        return Ok(None);
+    }
+    let heal = |from: &Body,
+                holes: &[(Hole, &'static str)],
+                mass: &mut Mass|
+     -> Result<(Body, Vec<Option<f64>>), String> {
+        let faces: Vec<Name> = holes.iter().flat_map(|(h, _)| h.faces.iter().copied()).collect();
+        let healed = delete_faces(from, &faces).map_err(|e| format!("{e:?}"))?;
+        let details: Vec<&[Name]> = holes.iter().map(|(h, _)| h.faces.as_slice()).collect();
+        let volumes = verify_each(from, &healed, &details, mass)?;
+        if let Some(v) = volumes.iter().flatten().find(|v| **v <= 0.0) {
+            return Err(format!("filling took material away: {v} mm3"));
+        }
+        Ok((healed, volumes))
+    };
+    let change = |hole: Hole, action: &'static str, volume: Option<f64>, why: Option<String>| Change {
+        part: id.into(),
+        action,
+        faces: hole.faces,
+        size: Some(hole.diameter),
+        volume,
+        why,
+    };
+    let mut mass: Mass = forge_topo::mass::mass(body).ok();
+    let mut tried = mass.clone();
+    if let Ok((healed, volumes)) = heal(body, &todo, &mut tried) {
+        for ((hole, action), volume) in todo.into_iter().zip(volumes) {
+            changes.push(change(hole, action, volume, None));
+        }
+        return Ok(Some(healed));
+    }
+    let mut current: Option<Body> = None;
+    for (hole, action) in todo {
+        let from = current.as_ref().unwrap_or(body);
+        let mut tried = mass.clone();
+        let one = [(hole, action)];
+        match heal(from, &one, &mut tried) {
+            Ok((healed, volumes)) => {
+                let [(hole, action)] = one;
+                changes.push(change(hole, action, volumes[0], None));
+                current = Some(healed);
+                mass = tried;
+            }
+            Err(why) => {
+                let [(hole, _)] = one;
+                changes.push(change(hole, "refuse hole", None, Some(why)));
             }
         }
     }

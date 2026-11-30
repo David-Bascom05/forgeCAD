@@ -86,8 +86,29 @@ the fillets' checks, and the material must come back on a convex edge and go on 
 a chamfer feature (11), S = 1000: right 5, **differs 0**, refused 5 (some groups refused by name,
 the oracle's solid reached all the same), skipped 1 (heatsink: the variant does not build).
 
+## Holes (`--blind-holes D`, `--counterbores D`, `--countersinks D`)
+
+**Recognition** (`forge_simplify::holes`). From a cylinder facing its axis, flood across the
+faces of the hole: cylinders and cones on the same axis facing in (the material outside), and
+planes across the axis whose outer loop is all hole wall (a flat bottom, or a counterbore's step).
+A plane across the axis that the hole reaches through one of its inner loops is a mouth. Anything
+else meeting the walls (a cross hole, a slot, a wall that is not on the axis) leaves the hole
+unrecognized. A hole has one mouth (blind: a flat bottom, or a cone closing to its apex, the
+drill point) or two (through), each a whole loop of its face opening onto the hole alone. With
+a step it is a counterbore (a spotface is a shallow one), with a cone at a mouth a countersink;
+its size is its largest diameter. Plain through bores stay `--holes`' (`through_bores`).
+
+**Healing**: `delete_faces`, each hole's faces at once: the mouths' loops close over with their
+faces' own surfaces. The fillets' checks, and filling must add material.
+
+**Oracle on .fg parts** (`fillet_oracle.py --kind hole`: every hole rule against the part with
+its `hole(` features, and everything patterned from them, deleted), 39 parts with holes, 1000 mm:
+right 20, **differs 0**, partial 7 (holes left in place, not recognized: holes in curved faces,
+holes meeting other holes), none 4 (threaded and crossing holes), skipped 8.
+
 Rerun:
 
     ~/occt-venv/bin/python research/simplify/step_corpus.py target/release/forgecad "--fillets 1000" OUT.jsonl STEP..
     python3 research/simplify/fillet_oracle.py target/release/forgecad 1000 $(git grep -l "fillet(" -- '*.fg')
     python3 research/simplify/fillet_oracle.py target/release/forgecad 1000 $(git grep -l "chamfer(" -- '*.fg') --kind chamfer
+    python3 research/simplify/fillet_oracle.py target/release/forgecad 1000 $(git grep -l "hole(" -- '*.fg') --kind hole

@@ -23,7 +23,7 @@ OpenCascade) never become build dependencies; run them through `fbuild`.
   fuzz crossover by run length it was measured with.
 - `mass-props/`: exact mass properties' speed choices (corner patches' domain rule, procedural
   edge pieces, swept surfaces' columns, chord-walked pipe spines) and the timing harness.
-- `simplify/`: Simplify's detail removal (fillets, chamfers): recognition, healing, the .fg oracle
+- `simplify/`: Simplify's detail removal (fillets, chamfers, hole kinds): recognition, healing, the .fg oracle
   and the STEP corpus against OCCT's defeaturing.
 - `feature-costs/`: the ranked cost of every feature kind by prefix difference, and the tools.
 - `find-parts/`: discovery methods compared by distinct failures per CPU-hour, the real-parts build rate, the dataset survey.

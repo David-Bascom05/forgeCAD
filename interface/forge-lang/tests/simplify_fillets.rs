@@ -149,3 +149,89 @@ fn chamfers_come_off_exactly() {
 
 const DIGEST_CHAMFERED: u64 = 0x6a40507765a79744;
 const DIGEST_RIM: u64 = 0x4fbe968f4c6ecb34;
+
+#[test]
+fn hole_kinds_are_filled_whole() {
+    use forge_lang::simplify::{Rules, remove_holes};
+    let holes = "sketch top(on: base.end) {\n  a = pt(10, 15)\n  b = pt(25, 15)\n  c = pt(40, 15)\n  d = pt(52, 15)\n}\n\
+flat = hole(at: top.a, d: 5, depth: 8)\npointed = hole(at: top.b, d: 6, depth: 6, point: 118deg)\n\
+cb = hole(at: top.c, d: 5, depth: thru, cbore: (9, 4))\ncs = hole(at: top.d, d: 5, depth: thru, csink: (9, 90deg))\n";
+    let drilled = body(&format!("{BOX}{holes}"));
+    let pi = std::f64::consts::PI;
+    let half = 59.0 * pi / 180.0;
+    let point = 3.0 * forge_math::dmath::cos(half) / forge_math::dmath::sin(half);
+    let cases: [(Rules, &[(&str, f64)]); 3] = [
+        (
+            Rules {
+                blind_hole_diameter: Some(6.0),
+                ..Rules::default()
+            },
+            &[
+                ("fill blind hole", pi * 2.5 * 2.5 * 8.0),
+                ("fill blind hole", pi * 9.0 * (6.0 + point / 3.0)),
+            ],
+        ),
+        (
+            Rules {
+                counterbore_diameter: Some(9.0),
+                ..Rules::default()
+            },
+            &[("fill counterbore", pi * (4.5 * 4.5 * 4.0 + 2.5 * 2.5 * 6.0))],
+        ),
+        (
+            Rules {
+                countersink_diameter: Some(9.0),
+                ..Rules::default()
+            },
+            &[(
+                "fill countersink",
+                pi * (2.5 * 2.5 * 8.0 + 2.0 / 3.0 * (4.5 * 4.5 + 4.5 * 2.5 + 2.5 * 2.5)),
+            )],
+        ),
+    ];
+    let before = forge_topo::mass::mass(&drilled).unwrap().volume;
+    for (rules, want) in cases {
+        let mut changes = Vec::new();
+        let filled = remove_holes(&drilled, "part", &rules, &BTreeSet::new(), &mut changes)
+            .unwrap()
+            .unwrap();
+        let mut got: Vec<&str> = changes.iter().map(|c| c.action).collect();
+        got.sort_unstable();
+        let mut names: Vec<&str> = want.iter().map(|w| w.0).collect();
+        names.sort_unstable();
+        assert_eq!(got, names);
+        // holes on one face share it: their sum is what is known, and what the solid shows
+        let added = forge_topo::mass::mass(&filled).unwrap().volume - before;
+        let expect: f64 = want.iter().map(|w| w.1).sum();
+        assert!((added - expect).abs() < 1e-6, "{got:?}: {added} {expect}");
+        if let [one] = &changes[..] {
+            assert!((one.volume.unwrap() - expect).abs() < 1e-6);
+        }
+    }
+    // all of them at once: back to the box, bit for bit
+    let all = Rules {
+        blind_hole_diameter: Some(6.0),
+        counterbore_diameter: Some(9.0),
+        countersink_diameter: Some(9.0),
+        ..Rules::default()
+    };
+    let mut changes = Vec::new();
+    let filled = remove_holes(&drilled, "part", &all, &BTreeSet::new(), &mut changes)
+        .unwrap()
+        .unwrap();
+    assert_eq!(filled.face_ids().count(), 6);
+    assert!((forge_topo::mass::mass(&filled).unwrap().volume - 18000.0).abs() < 1e-6);
+    assert_eq!(digest(&filled), DIGEST_HOLES, "{:#x}", digest(&filled));
+    // a limit below a hole's largest diameter keeps it
+    let small = Rules {
+        counterbore_diameter: Some(8.0),
+        ..Rules::default()
+    };
+    assert!(
+        remove_holes(&drilled, "part", &small, &BTreeSet::new(), &mut Vec::new())
+            .unwrap()
+            .is_none()
+    );
+}
+
+const DIGEST_HOLES: u64 = 0x3b3759be65b2c40;

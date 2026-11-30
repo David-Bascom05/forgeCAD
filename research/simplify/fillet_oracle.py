@@ -10,6 +10,7 @@ part's) and the same number of faces. Counted per part:
   differs  they differ: either a wrong removal (must be 0, each one inspected) or an oracle that
            does not hold (a later feature, a cut or a shell, acts on the fillet's faces)
   none     nothing was removed and the two differ: the oracle does not hold
+  partial  some removed, the rest left in place unrecognized (more faces, less material)
   refused  some blend group was refused by name (the part keeps it)
   skipped  the variant without fillets does not build, or the source does not
 
@@ -33,14 +34,19 @@ def volume(exe, path, cwd):
     return part.get("volume")
 
 KIND = "fillet"
-FLAG = {"fillet": "--fillets", "chamfer": "--chamfers"}
+FLAG = {
+    "fillet": ["--fillets"],
+    "chamfer": ["--chamfers"],
+    # every hole rule: holes are deleted whole, with what was patterned from them
+    "hole": ["--holes", "--blind-holes", "--counterbores", "--countersinks"],
+}
 
 def simplified(exe, src, radius, cwd):
     """Simplify into a scratch document and build it: the result's own volume and face count."""
     d = tempfile.mkdtemp(prefix="oracle-")
     doc = os.path.join(d, "out.fg")
     t = time.time()
-    j, _ = run(exe, ["simplify", "create", src, FLAG[KIND], radius, "-o", doc], cwd)
+    j, _ = run(exe, ["simplify", "create", src] + [w for f in FLAG[KIND] for w in (f, radius)] + ["-o", doc], cwd)
     dt = time.time() - t
     if not j.get("ok"):
         return j, None, dt
@@ -52,6 +58,14 @@ def without_fillets(text):
     lines = text.split("\n")
     names = [(i, m.group(1)) for i, l in enumerate(lines) if (m := re.match(r"\s*(\w+)\s*=\s*%s\(" % KIND, l))]
     keep = set(range(len(lines)))
+    if KIND == "hole":
+        # holes go whole, and every later line made from them (their patterns), transitively
+        gone = set()
+        for i, l in enumerate(lines):
+            m = re.match(r"\s*(\w+)\s*=", l)
+            if m and (re.match(r"\s*\w+\s*=\s*hole\(", l) or any(re.search(r"\b%s\b" % g, l) for g in gone)):
+                gone.add(m.group(1)); keep.discard(i)
+        return "\n".join(lines[k] for k in sorted(keep)), len(names)
     for i, name in names:
         later = "\n".join(lines[i + 1:])
         if not re.search(r"\b%s\b" % re.escape(name), later):
@@ -83,10 +97,11 @@ def main():
                 row["label"] = "skipped"
                 row["why"] = (a.get("error") or b.get("error") or "no result")[:200]
             else:
-                acts = [c for c in a["changes"] if KIND in c["action"]]
-                row["removed"] = sum(1 for c in acts if c["action"] == "remove " + KIND)
-                row["refused"] = [c["why"] for c in acts if c["action"] == "refuse " + KIND]
-                row["kept"] = sum(1 for c in acts if c["action"] == "keep " + KIND)
+                word = {"hole": ("fill", "hole", "bore", "counter")}.get(KIND, (KIND,))
+                acts = [c for c in a["changes"] if any(w in c["action"] for w in word) and c["action"] != "include"]
+                row["removed"] = sum(1 for c in acts if c["action"].startswith(("remove", "fill")))
+                row["refused"] = [c["why"] for c in acts if c["action"].startswith("refuse")]
+                row["kept"] = sum(1 for c in acts if c["action"].startswith("keep"))
                 row["result"] = (ra, rb)
                 close = abs(ra[0] - rb[0]) <= 1e-6 * max(1.0, abs(rb[0])) + 0.051
                 if row["refused"]:
@@ -95,6 +110,9 @@ def main():
                     row["label"] = "right"
                 elif row["removed"] == 0:
                     row["label"] = "none"
+                elif ra[1] > rb[1] and ra[0] < rb[0]:
+                    # details left in place (not recognized): more faces, less material
+                    row["label"] = "partial"
                 else:
                     row["label"] = "differs"
             rows.append(row)
