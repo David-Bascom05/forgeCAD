@@ -45,7 +45,7 @@ fn every_electronics_example_opens() {
             path.strip_prefix(&root).unwrap().display().to_string(),
         ));
     }
-    times.sort_by(|a, b| b.0.cmp(&a.0));
+    times.sort_by_key(|t| std::cmp::Reverse(t.0));
     for (t, kind, name) in &times {
         println!("{:>9.3} ms  {kind:<9}  {name}", t.as_secs_f64() * 1e3);
     }
