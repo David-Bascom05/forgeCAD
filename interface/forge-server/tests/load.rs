@@ -111,6 +111,13 @@ fn load_soak_holds_memory_and_latency() {
             "30",
         ])
         .args(["--max-conns", &(docs * per_doc + 64).to_string()])
+        // the allocator as deploy/forge-server.service sets it (FORGE_LOAD_MALLOC=0: glibc's
+        // defaults, to compare)
+        .envs(if env("FORGE_LOAD_MALLOC", 1.0) > 0.0 {
+            vec![("MALLOC_ARENA_MAX", "2"), ("MALLOC_TRIM_THRESHOLD_", "1048576")]
+        } else {
+            vec![]
+        })
         .stderr(std::process::Stdio::null());
     for u in 0..USERS {
         c.args(["--user", &format!("u{u}:{}", token(u))]);
