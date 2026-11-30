@@ -58,11 +58,7 @@ impl Undrawn {
             let n = self.faces.len();
             format!(
                 "{part}: {} couldn't be drawn and {} left out of the view. The part itself is unchanged.",
-                if n == 1 {
-                    "1 face".to_string()
-                } else {
-                    format!("{n} faces")
-                },
+                if n == 1 { "1 face".to_string() } else { format!("{n} faces") },
                 if n == 1 { "is" } else { "are" }
             )
         }
@@ -96,10 +92,7 @@ impl Undrawn {
             return None;
         }
         let c = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
-        let r = (0..3)
-            .map(|k| ((hi[k] - lo[k]) / 2.0).ipow(2))
-            .sum::<f64>()
-            .sqrt();
+        let r = (0..3).map(|k| ((hi[k] - lo[k]) / 2.0).ipow(2)).sum::<f64>().sqrt();
         Some((c, r.max(1.0)))
     }
 }
@@ -983,15 +976,8 @@ impl Shell {
                     if users.is_empty() {
                         users.push(reader);
                     }
-                    let them = if users.len() == 1 {
-                        users[0].clone()
-                    } else {
-                        "them".into()
-                    };
-                    Some(format!(
-                        "Used by {}: delete or change {them} first",
-                        listed(&users)
-                    ))
+                    let them = if users.len() == 1 { users[0].clone() } else { "them".into() };
+                    Some(format!("Used by {}: delete or change {them} first", listed(&users)))
                 }
                 Err(e) => Some(e.text()),
             }
@@ -1236,10 +1222,7 @@ impl Shell {
                     resp.context_menu(|ui| {
                         ui.set_min_width(150.0);
                         let mut off_item = |ui: &mut Ui, label: &str, name: &str, why: Option<String>| {
-                            let b = ui.add_enabled(
-                                why.is_none(),
-                                egui::Button::new(egui::RichText::new(label).font(sans(12.0))),
-                            );
+                            let b = ui.add_enabled(why.is_none(), egui::Button::new(egui::RichText::new(label).font(sans(12.0))));
                             // an item that's off says why under itself, muted, in the menu: no
                             // tooltip over the items below it (UX-LEAD)
                             if let Some(w) = why {
@@ -1447,11 +1430,7 @@ impl Shell {
                     .show(ui, |ui| {
                         ui.label(egui::RichText::new("Warning").font(medium(11.0)).color(WARN));
                     });
-                ui.label(
-                    egui::RichText::new("Drawing")
-                        .font(super::theme::caption())
-                        .color(t.ink2),
-                );
+                ui.label(egui::RichText::new("Drawing").font(super::theme::caption()).color(t.ink2));
             })
             .response;
         places.push(("fg:undrawn".into(), r.rect));
@@ -1833,11 +1812,7 @@ impl Shell {
                 _ => WARN,
             };
             // the last checks' finding, kept while the new checks run: dimmed, said so
-            let colour = if is.stale {
-                colour.gamma_multiply(0.5)
-            } else {
-                colour
-            };
+            let colour = if is.stale { colour.gamma_multiply(0.5) } else { colour };
             let word = match is.severity {
                 Severity::Error => "Error",
                 Severity::Lint => "Lint",
@@ -1884,18 +1859,12 @@ impl Shell {
                     boolean_failed: Some(why),
                     ..
                 }) => (
-                    format!(
-                        "{a} and {b} overlap by their meshes; the exact intersection failed, so the volume is unconfirmed"
-                    ),
+                    format!("{a} and {b} overlap by their meshes; the exact intersection failed, so the volume is unconfirmed"),
                     Some(why),
                 ),
                 _ => (is.text.clone(), None),
             };
-            let said = ui.label(egui::RichText::new(text).font(sans(12.0)).color(if is.stale {
-                t.ink2
-            } else {
-                t.ink
-            }));
+            let said = ui.label(egui::RichText::new(text).font(sans(12.0)).color(if is.stale { t.ink2 } else { t.ink }));
             places.push((format!("fg:issue-text:{i}"), said.rect));
             // the kernel's reason for a failed exact intersection, else the line as written under
             // the words (a failed expect's `expect interferences = 0`)

@@ -1219,10 +1219,7 @@ impl Worker {
                     .asm_checked_rows
                     .iter()
                     .filter(|r| !issues.iter().any(|i| i.kind == r.kind && i.text == r.text))
-                    .map(|r| Issue {
-                        stale: true,
-                        ..r.clone()
-                    })
+                    .map(|r| Issue { stale: true, ..r.clone() })
                     .collect();
                 issues.extend(kept);
             }
@@ -2614,11 +2611,9 @@ impl Session {
         // Only the sync server may persist the acknowledged document there.
         #[cfg(target_arch = "wasm32")]
         if self.served() {
-            if !self
-                .sync
-                .as_ref()
-                .is_some_and(|link| link.ready() && link.pending() == 0 && link.snapshot().1 == self.src)
-            {
+            if !self.sync.as_ref().is_some_and(|link| {
+                link.ready() && link.pending() == 0 && link.snapshot().1 == self.src
+            }) {
                 return Err("Waiting for the server to confirm these edits.".into());
             }
             self.saved = self.src.clone();
@@ -2685,21 +2680,9 @@ fn closing_before_the_next_poll_keeps_the_offline_edit() {
         token: "test-token".into(),
     };
     let link = forge_remote::Session::start(&remote, "part.fg", None).unwrap();
-    link.local(
-        Op::Rename {
-            from: "w".into(),
-            to: "width".into(),
-        },
-        "shared width = 40\n".into(),
-    )
-    .unwrap();
+    link.local(Op::Rename { from: "w".into(), to: "width".into() }, "shared width = 40\n".into()).unwrap();
     let pending = link.saved();
-    let mut editor = Session::new(
-        Some(path.to_string_lossy().into_owned()),
-        src.into(),
-        None,
-        Arc::new(|| {}),
-    );
+    let mut editor = Session::new(Some(path.to_string_lossy().into_owned()), src.into(), None, Arc::new(|| {}));
     editor.sync_file = Some(file);
     editor.sync = Some(Box::new(link));
     drop(editor);
@@ -2720,11 +2703,7 @@ mod undrawn_tests {
     fn a_face_left_out_comes_with_its_border_and_place() {
         let body = crate::load::body("crank").expect("the crank bench part");
         let (_, _, none) = whole(&body, None);
-        assert_eq!(
-            none,
-            crate::shell::fg::Undrawn::default(),
-            "a part that meshes leaves nothing out"
-        );
+        assert_eq!(none, crate::shell::fg::Undrawn::default(), "a part that meshes leaves nothing out");
         let bad = body
             .face_ids()
             .find(|&f| matches!(body.face(f).surface, forge_geom::Surface::Plane(_)))
@@ -2740,18 +2719,10 @@ mod undrawn_tests {
         assert!(!f.why.is_empty());
         assert!(!f.edges.is_empty());
         let drawn: Vec<u32> = mesh.lods[0].edges.iter().map(|e| e.edge).collect();
-        assert!(
-            f.edges.iter().all(|e| drawn.contains(e)),
-            "{:?} in {drawn:?}",
-            f.edges
-        );
+        assert!(f.edges.iter().all(|e| drawn.contains(e)), "{:?} in {drawn:?}", f.edges);
         // its place is its own face's box: the middle inside it, and no bigger than the part
         let b = body.face_box(bad);
         assert!(b.x.lo <= f.center[0] && f.center[0] <= b.x.hi, "{:?}", f.center);
-        assert!(
-            f.radius > 0.0 && (f.radius as f32) < mesh.radius * 2.0,
-            "{}",
-            f.radius
-        );
+        assert!(f.radius > 0.0 && (f.radius as f32) < mesh.radius * 2.0, "{}", f.radius);
     }
 }
