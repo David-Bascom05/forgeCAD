@@ -14,11 +14,15 @@ on:
     branches: [main]
     paths: ["verify/ieee754/**", "research/kernel-audit/float-verification/**",
       "kernel/forge-math/src/predicates.rs", ".github/workflows/ieee754.yml",
+      # the Lake cache key, the predicates test's forge-math dev-dependency and its closure, and the cargo globals
+      "tools/ci/lake-cache.py", "kernel/forge-math/**", "kernel/forge-num-core/**", "kernel/forge-par/**", "kernel/forge-alloc/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/**",
       # research/kernel-audit/float-verification/lean requires verify/aeneas/bridge
       "verify/aeneas/bridge/**"]
   pull_request:
     paths: ["verify/ieee754/**", "research/kernel-audit/float-verification/**",
       "kernel/forge-math/src/predicates.rs", ".github/workflows/ieee754.yml",
+      # the Lake cache key, the predicates test's forge-math dev-dependency and its closure, and the cargo globals
+      "tools/ci/lake-cache.py", "kernel/forge-math/**", "kernel/forge-num-core/**", "kernel/forge-par/**", "kernel/forge-alloc/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/**",
       # research/kernel-audit/float-verification/lean requires verify/aeneas/bridge
       "verify/aeneas/bridge/**"]
   workflow_dispatch:

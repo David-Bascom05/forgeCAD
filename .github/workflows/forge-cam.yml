@@ -11,10 +11,14 @@ on:
   push:
     branches: [main]
     paths: ["verify/forge-cam/**", "kernel/forge-cam*/**", "kernel/forge-tooling/**", "kernel/forge-post/**", "kernel/forge-machine/**", "interface/forge-cam-lang/**", "examples/machined/**", ".github/workflows/forge-cam.yml",
+      # the Lake cache key (lake-cache.py)
+      "tools/ci/lake-cache.py",
       # kept-programs (tracked_nc) posts every examples/machined document through forge-cam-lang's whole Cargo closure and compares byte for byte
       "kernel/**", "interface/forge-lang/**", "interface/forge-agent/**", "interface/forge-history/**", "interface/forge-keep/**", "interface/forge-units/**", "interface/forge-library/**", "interface/forge-machine-builder/**", "interface/forge-machine-lang/**", "interface/forge-turn-lang/**", "interface/forge-workholding-builder/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/**"]
   pull_request:
     paths: ["verify/forge-cam/**", "kernel/forge-cam*/**", "kernel/forge-tooling/**", "kernel/forge-post/**", "kernel/forge-machine/**", "interface/forge-cam-lang/**", "examples/machined/**", ".github/workflows/forge-cam.yml",
+      # the Lake cache key (lake-cache.py)
+      "tools/ci/lake-cache.py",
       # kept-programs (tracked_nc) posts every examples/machined document through forge-cam-lang's whole Cargo closure and compares byte for byte
       "kernel/**", "interface/forge-lang/**", "interface/forge-agent/**", "interface/forge-history/**", "interface/forge-keep/**", "interface/forge-units/**", "interface/forge-library/**", "interface/forge-machine-builder/**", "interface/forge-machine-lang/**", "interface/forge-turn-lang/**", "interface/forge-workholding-builder/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/**"]
   workflow_dispatch:
