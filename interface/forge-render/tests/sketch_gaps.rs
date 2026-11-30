@@ -194,9 +194,9 @@ fn trim_cuts_a_rectangles_side_and_ctrl_z_takes_it_back_whole() {
     steps(&mut h, 3);
     let m = h.gui.shell.sketch.as_ref().unwrap();
     assert!(m.error.is_none(), "{:?}", m.error);
-    assert_eq!(m.note.as_deref(), Some("the rectangle became 4 lines"));
+    assert_eq!(m.note.as_deref(), Some("The rectangle became 4 lines"));
     assert!(
-        h.gui.shell.status.contains("the rectangle became 4 lines"),
+        h.gui.shell.status.contains("The rectangle became 4 lines"),
         "{}",
         h.gui.shell.status
     );

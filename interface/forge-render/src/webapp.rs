@@ -1101,6 +1101,8 @@ fn state_json(g: &Gui, canvas: Json) -> String {
                             || n.starts_with("side:")
                             || n.starts_with("agent:")
                             || n.starts_with("status:")
+                            // a part's forms and its Parameters dialog's rows and fields
+                            || n.starts_with("fg:")
                     })
                     .map(|(n, r)| {
                         Json::obj(vec![

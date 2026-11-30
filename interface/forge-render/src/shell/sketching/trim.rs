@@ -429,7 +429,7 @@ impl SketchMode {
             rows.splice(k..=k, lines);
             rows.extend(held);
             k += first;
-            note = Some(format!("the {shape} became {n} lines"));
+            note = Some(format!("The {shape} became {n} lines"));
         }
         let Some(me) = self.carrier(&name) else { return };
         let hits = self.hits_on(&name, &me);

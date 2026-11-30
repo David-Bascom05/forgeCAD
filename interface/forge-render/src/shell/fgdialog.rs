@@ -101,7 +101,11 @@ fn flag_label(f: &str) -> String {
         .map_or(String::new(), |x| x.to_uppercase().chain(c).collect())
 }
 
-fn unit(d: Dim) -> &'static str {
+fn unit(kind: &str, name: &str, d: Dim) -> &'static str {
+    if kind == "scale" && matches!(name, "k" | "kx" | "ky" | "kz") {
+        // a factor: so many times the size
+        return "×";
+    }
     match d {
         Dim::Length => "mm",
         Dim::Angle => "deg",
@@ -813,7 +817,7 @@ impl Shell {
                 t,
                 param_label(kind, p.name),
                 &mut p.text,
-                unit(p.dim),
+                unit(kind, p.name, p.dim),
                 format!("fg:tool:param:{}", p.name),
                 matches!(p.dim, Dim::Length | Dim::Angle).then_some(p.name),
                 places,
@@ -980,4 +984,21 @@ pub fn offer_lists(t: &mut FgTool, dir: Option<&std::path::Path>) {
     t.offer("section", forge_lang::weld::designations());
     t.offer("align", super::fgtool::ALIGNS.map(String::from).to_vec());
     t.offer("corner_at", super::fgtool::CORNERS.map(String::from).to_vec());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scale_factor_is_named_and_shown_as_times() {
+        assert_eq!(param_label("scale", "k"), "Scale");
+        assert_eq!(param_label("sheet", "k"), "K-Factor");
+        assert_eq!(param_label("shell", "t2"), "Thicker Wall");
+        for n in ["k", "kx", "ky", "kz"] {
+            assert_eq!(unit("scale", n, Dim::Ratio), "×");
+        }
+        assert_eq!(unit("sheet", "k", Dim::Ratio), "");
+        assert_eq!(unit("shell", "t2", Dim::Length), "mm");
+    }
 }
