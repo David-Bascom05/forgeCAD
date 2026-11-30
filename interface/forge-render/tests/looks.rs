@@ -177,14 +177,23 @@ fn render_studio_lists_the_looks_and_paints_faces_into_the_document() {
     h.gui.open(file.to_str().unwrap());
     assert!(h.until(settled), "never built: {}", h.gui.shell.status);
     assert_eq!(h.gui.shell.fg.as_ref().unwrap().looks.len(), 3);
-    h.gui.shell.out.push(forge_render::shell::Action::EnterEnv(
-        forge_render::shell::env::EnvId::RenderStudio,
-    ));
+    // each look is a row of the browser, where its statement is, under its own word
+    let feats = &h.gui.shell.fg.as_ref().unwrap().feats;
+    let at = |id: &str| feats.iter().position(|f| f.id == id).expect(id);
+    for id in ["red", "brass", "sides"] {
+        assert_eq!(feats[at(id)].kind, "look", "{id}");
+    }
+    assert!(at("boss") < at("red") && at("sides") < at("logo"));
+    // its row double-clicked: Render Studio, the red look chosen in Looks; a shot for the review
+    h.gui.fg_edit_feature("red");
     for _ in 0..10 {
         h.step();
     }
-    // the red look chosen in Looks: its controls; a shot for the review
-    h.gui.shell.studio.look_sel = Some("red".into());
+    assert_eq!(
+        h.gui.shell.env,
+        Some(forge_render::shell::env::EnvId::RenderStudio)
+    );
+    assert_eq!(h.gui.shell.studio.look_sel.as_deref(), Some("red"));
     for _ in 0..20 {
         h.step();
         std::thread::sleep(std::time::Duration::from_millis(15));

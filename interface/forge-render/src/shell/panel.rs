@@ -22,6 +22,7 @@ pub fn kind_word(kind: &str) -> String {
         "movebody" | "copybody" => "Move".to_string(),
         "camera_path" => "Camera Path".to_string(),
         "lights" => "Lights".to_string(),
+        "look" => "Look".to_string(),
         k => {
             let mut c = k.chars();
             c.next()
@@ -66,6 +67,7 @@ pub fn icon(kind: &str) -> &'static str {
         "cornerplate" | "corner_plate" => "cornerplate",
         "camera_path" => "camera",
         "lights" => "sun",
+        "look" => "look",
         k if super::sheet::is_sheet_kind(k) => {
             super::sheet::icon(super::sheet::cmd_of_kind(k).expect("a sheet kind"))
         }

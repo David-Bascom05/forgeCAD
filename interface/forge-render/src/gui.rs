@@ -3446,11 +3446,14 @@ impl Gui {
             return;
         }
         // a camera path is played and recorded in Capture: its settings, the path chosen
-        // a document's lights are set in Render Studio's Lighting
-        if kind == "lights" {
-            self.shell
-                .out
-                .push(crate::shell::Action::EnterEnv(crate::shell::env::EnvId::RenderStudio));
+        // a document's lights are set in Render Studio's Lighting, its looks in its Looks
+        if kind == "lights" || kind == "look" {
+            if kind == "look" {
+                self.shell.studio.look_sel = Some(id.to_string());
+            }
+            self.shell.out.push(crate::shell::Action::EnterEnv(
+                crate::shell::env::EnvId::RenderStudio,
+            ));
             return;
         }
         if kind == "camera_path" {

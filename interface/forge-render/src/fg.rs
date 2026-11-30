@@ -542,25 +542,31 @@ fn line_of(src: &str, at: u32) -> usize {
     src[..(at as usize).min(src.len())].matches('\n').count() + 1
 }
 
-/// The browser's rows with the decals, camera paths and lights among them, each where its
+/// The browser's rows with the decals, looks, camera paths and lights among them, each where its
 /// statement is (they make nothing the kernel builds, so they are not among the run's features),
 /// among the document's own rows (a component's rows follow those).
 fn with_extras(mut feats: Vec<FeatRow>, run: &Run, src: &str) -> Vec<FeatRow> {
     let mut own = run.feats.len().min(feats.len());
-    let row = |id: &str, kind: &str, lo: u32, status: Status, reads: &[forge_lang::error::ParamKey]| FeatRow {
-        id: id.to_string(),
-        kind: kind.into(),
-        line: line_of(src, lo),
-        status,
-        dims: vec![],
-        reads: reads.to_vec(),
-        frame: None,
-    };
+    let row =
+        |id: &str, kind: &str, lo: u32, status: Status, reads: &[forge_lang::error::ParamKey]| FeatRow {
+            id: id.to_string(),
+            kind: kind.into(),
+            line: line_of(src, lo),
+            status,
+            dims: vec![],
+            reads: reads.to_vec(),
+            frame: None,
+        };
     let mut extras: Vec<FeatRow> = vec![];
     for d in &run.decals {
         let gone = run.body.is_some() && d.faces.is_empty();
         let status = if gone { Status::NotBuilt } else { Status::Ok };
         extras.push(row(&d.id, "decal", d.span.lo, status, &d.reads));
+    }
+    for l in &run.looks {
+        let gone = run.body.is_some() && l.faces.is_empty();
+        let status = if gone { Status::NotBuilt } else { Status::Ok };
+        extras.push(row(&l.id, "look", l.span.lo, status, &l.reads));
     }
     for p in &run.campaths {
         extras.push(row(&p.id, "camera_path", p.span.lo, Status::Ok, &p.reads));
