@@ -162,6 +162,12 @@ pub enum UrdfError {
     /// Overrides whose recorded source value (`*_was`) the source no longer has: each needs a
     /// choice (keep, reset), none is applied or dropped silently.
     Conflicts(Vec<Conflict>),
+    /// A joint kind the format asked for has no joint for (SDF has no planar or floating joint).
+    Unsupported {
+        joint: String,
+        kind: &'static str,
+        format: &'static str,
+    },
 }
 
 /// An override against a source value that has changed.
@@ -195,6 +201,7 @@ impl UrdfError {
             UrdfError::Mesh(_) => "Mesh",
             UrdfError::Setup(_) => "Setup",
             UrdfError::Conflicts(_) => "Conflicts",
+            UrdfError::Unsupported { .. } => "Unsupported",
         }
     }
 
@@ -240,6 +247,9 @@ impl UrdfError {
             UrdfError::Unresolved { joint } => {
                 format!("joint {joint}: an end is not placed (its anchor did not resolve)")
             }
+            UrdfError::Unsupported { joint, kind, format } => format!(
+                "joint {joint} is {kind}, and {format} has no {kind} joint: give its freedoms limits (it then exports as a chain of single joints), or export as MJCF, which has it"
+            ),
         }
     }
 
@@ -248,6 +258,7 @@ impl UrdfError {
         match self {
             UrdfError::ClosedLoop { joints } => joints.iter().map(|j| format!("cut {j}")).collect(),
             UrdfError::LooseConstraint { id, .. } => vec![format!("cut {id}")],
+            UrdfError::Unsupported { .. } => vec!["mjcf".into()],
             UrdfError::UnlimitedTranslation { .. } => vec!["travel MM".into()],
             UrdfError::Conflicts(cs) => cs
                 .iter()

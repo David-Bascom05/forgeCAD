@@ -24,6 +24,10 @@ pub enum Kind {
     Ball,
     /// Two turning freedoms: `axis` then `axis2`.
     Universal,
+    /// Moves in its frame's xy plane and turns about its z (MJCF: two slides and a hinge).
+    Planar,
+    /// A body free in space (MJCF's free joint).
+    Free,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -62,8 +66,31 @@ pub struct SimGeo {
     pub name: String,
     /// mm, the link's frame.
     pub at: Frame,
+    pub shape: SimShape,
+}
+
+/// A geometry's shape: mm.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SimShape {
     /// The mesh's path in the export (`meshes/NAME.stl`), its units mm.
-    pub mesh: String,
+    Mesh(String),
+    /// Full extents along x, y, z.
+    Box([f64; 3]),
+    /// About z, centred.
+    Cylinder {
+        r: f64,
+        len: f64,
+    },
+    Sphere(f64),
+}
+
+impl SimGeo {
+    pub fn mesh(&self) -> Option<&str> {
+        match &self.shape {
+            SimShape::Mesh(p) => Some(p),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -235,11 +262,20 @@ impl SimModel {
                 for g in geos.iter() {
                     let _ = writeln!(s, "      <{tag} name=\"{}\">", attr(&g.name));
                     let _ = writeln!(s, "        <pose>{}</pose>", pose(&g.at));
-                    let _ = writeln!(
-                        s,
-                        "        <geometry><mesh><uri>{}</uri><scale>0.001 0.001 0.001</scale></mesh></geometry>",
-                        attr(&self.mesh_uri(&g.mesh))
-                    );
+                    let geo = match &g.shape {
+                        SimShape::Mesh(p) => format!(
+                            "<mesh><uri>{}</uri><scale>0.001 0.001 0.001</scale></mesh>",
+                            attr(&self.mesh_uri(p))
+                        ),
+                        SimShape::Box(b) => format!("<box><size>{}</size></box>", ns(&b.map(m))),
+                        SimShape::Cylinder { r, len } => format!(
+                            "<cylinder><radius>{}</radius><length>{}</length></cylinder>",
+                            n(m(*r)),
+                            n(m(*len))
+                        ),
+                        SimShape::Sphere(r) => format!("<sphere><radius>{}</radius></sphere>", n(m(*r))),
+                    };
+                    let _ = writeln!(s, "        <geometry>{geo}</geometry>");
                     let _ = writeln!(s, "      </{tag}>");
                 }
             }
@@ -252,6 +288,8 @@ impl SimModel {
                 Kind::Fixed => "fixed",
                 Kind::Ball => "ball",
                 Kind::Universal => "universal",
+                // never made for SDF: `of_export` refuses them (Unsupported)
+                Kind::Planar | Kind::Free => "fixed",
             };
             let _ = writeln!(s, "    <joint name=\"{}\" type=\"{ty}\">", attr(&j.name));
             let _ = writeln!(s, "      <parent>{}</parent>", attr(&j.parent));
@@ -280,7 +318,7 @@ impl SimModel {
                 let _ = writeln!(s, "      </{tag}>");
             };
             match j.kind {
-                Kind::Fixed | Kind::Ball => {
+                Kind::Fixed | Kind::Ball | Kind::Planar | Kind::Free => {
                     if j.kind == Kind::Ball && j.limit.is_some() {
                         notes.push(format!(
                             "{}: SDF's ball joint has no limit; its cone is not written",
@@ -329,9 +367,9 @@ impl SimModel {
         // assets: each mesh once, mm to m
         let mut meshes: Vec<&str> = vec![];
         for l in &self.links {
-            for g in l.visuals.iter().chain(&l.collisions) {
-                if !meshes.contains(&g.mesh.as_str()) {
-                    meshes.push(&g.mesh);
+            for p in l.visuals.iter().chain(&l.collisions).filter_map(SimGeo::mesh) {
+                if !meshes.contains(&p) {
+                    meshes.push(p);
                 }
             }
         }
@@ -364,9 +402,10 @@ impl SimModel {
             depth: usize,
             into: &BTreeMap<&str, &SimJoint>,
             mesh_name: &dyn Fn(&str) -> String,
+            world: Option<Frame>,
         ) {
             let pad = "  ".repeat(depth);
-            let at = into.get(l.name.as_str()).map_or(Frame::WORLD, |j| j.origin);
+            let at = world.unwrap_or_else(|| into.get(l.name.as_str()).map_or(Frame::WORLD, |j| j.origin));
             let _ = writeln!(
                 s,
                 "{pad}<body name=\"{}\" pos=\"{}\" quat=\"{}\">",
@@ -423,6 +462,21 @@ impl SimModel {
                             j.limit,
                         );
                     }
+                    Kind::Planar => {
+                        let slide = |s: &mut String, name: String, a: &str| {
+                            let _ = writeln!(
+                                s,
+                                "{pad}  <joint name=\"{}\" type=\"slide\" axis=\"{a}\"{dyn_attrs}/>",
+                                attr(&name)
+                            );
+                        };
+                        slide(s, format!("{}_x", j.name), "1 0 0");
+                        slide(s, format!("{}_y", j.name), "0 1 0");
+                        hinge(s, &format!("{}_turn", j.name), [0.0, 0.0, 1.0], None);
+                    }
+                    Kind::Free => {
+                        let _ = writeln!(s, "{pad}  <freejoint name=\"{}\"/>", attr(&j.name));
+                    }
                     Kind::Fixed => {}
                 }
             }
@@ -439,24 +493,44 @@ impl SimModel {
             for (group, geos) in [(1, &l.visuals), (3, &l.collisions)] {
                 for g in geos.iter() {
                     let (contype, conaffinity) = if group == 1 { (0, 0) } else { (1, 1) };
+                    let shape = match &g.shape {
+                        SimShape::Mesh(p) => format!("type=\"mesh\" mesh=\"{}\"", attr(&mesh_name(p))),
+                        // MJCF's sizes are half extents
+                        SimShape::Box(b) => format!("type=\"box\" size=\"{}\"", ns(&b.map(|x| m(x) * 0.5))),
+                        SimShape::Cylinder { r, len } => {
+                            format!("type=\"cylinder\" size=\"{} {}\"", n(m(*r)), n(m(*len) * 0.5))
+                        }
+                        SimShape::Sphere(r) => format!("type=\"sphere\" size=\"{}\"", n(m(*r))),
+                    };
                     let _ = writeln!(
                         s,
-                        "{pad}  <geom name=\"{}\" type=\"mesh\" mesh=\"{}\" pos=\"{}\" quat=\"{}\" group=\"{group}\" contype=\"{contype}\" conaffinity=\"{conaffinity}\"/>",
+                        "{pad}  <geom name=\"{}\" {shape} pos=\"{}\" quat=\"{}\" group=\"{group}\" contype=\"{contype}\" conaffinity=\"{conaffinity}\"/>",
                         attr(&g.name),
-                        attr(&mesh_name(&g.mesh)),
                         ns(&xyz_m(g.at.origin)),
                         ns(&quat(&g.at))
                     );
                 }
             }
             for k in model.children(&l.name) {
-                body(s, model, k, depth + 1, into, mesh_name);
+                // a free body is MuJoCo's top level only: placed under the world below
+                if into.get(k.name.as_str()).is_some_and(|j| j.kind == Kind::Free) {
+                    continue;
+                }
+                body(s, model, k, depth + 1, into, mesh_name, None);
             }
             let _ = writeln!(s, "{pad}</body>");
         }
         if let Some(r) = self.links.iter().find(|l| l.name == root) {
             // the root is fixed to the world: its body has no joint
-            body(&mut s, self, r, 2, &into, &mesh_name);
+            body(&mut s, self, r, 2, &into, &mesh_name, None);
+        }
+        // free bodies at the top, where the model places them
+        let frames = self.link_frames();
+        for j in self.joints.iter().filter(|j| j.kind == Kind::Free) {
+            if let Some(l) = self.links.iter().find(|l| l.name == j.child) {
+                let f = frames.get(&l.name).copied().unwrap_or(Frame::WORLD);
+                body(&mut s, self, l, 2, &into, &mesh_name, Some(f));
+            }
         }
         let _ = writeln!(s, "  </worldbody>");
         let mimics: Vec<&SimJoint> = self.joints.iter().filter(|j| j.mimic.is_some()).collect();
@@ -481,8 +555,12 @@ impl SimModel {
             .iter()
             .filter(|j| j.mimic.is_none())
             .flat_map(|j| match j.kind {
-                Kind::Fixed | Kind::Ball => vec![],
+                Kind::Fixed | Kind::Ball | Kind::Free => vec![],
                 Kind::Universal => vec![(format!("{}_1", j.name), j), (format!("{}_2", j.name), j)],
+                Kind::Planar => ["x", "y", "turn"]
+                    .iter()
+                    .map(|k| (format!("{}_{k}", j.name), j))
+                    .collect(),
                 _ => vec![(j.name.clone(), j)],
             })
             .collect();
@@ -541,7 +619,7 @@ mod tests {
         let geo = |m: &str| SimGeo {
             name: format!("{name}_geo"),
             at: Frame::WORLD,
-            mesh: m.to_string(),
+            shape: SimShape::Mesh(m.to_string()),
         };
         SimLink {
             name: name.into(),
@@ -730,4 +808,226 @@ mod tests {
             assert!(o.status.success(), "{kind}: {said}");
         }
     }
+}
+
+// ---- from the URDF export -----------------------------------------------------------------------
+
+/// The simulators' formats.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    Sdf,
+    Mjcf,
+}
+
+impl Format {
+    pub fn word(self) -> &'static str {
+        match self {
+            Format::Sdf => "sdf",
+            Format::Mjcf => "mjcf",
+        }
+    }
+    /// The model file's extension.
+    pub fn ext(self) -> &'static str {
+        match self {
+            Format::Sdf => "sdf",
+            Format::Mjcf => "xml",
+        }
+    }
+}
+
+/// A massless link's stand-in mass (kg) and inertia (kg m²): simulators drop or refuse a moving
+/// body with none, and URDF's chains have such links.
+pub const DUMMY_MASS: f64 = 1e-6;
+pub const DUMMY_INERTIA: f64 = 1e-9;
+
+/// The simulator model of a URDF export that succeeded: so every refusal URDF makes (closed
+/// loops, missing effort or velocity, no material, an unbuilt part, a non-watertight mesh) is
+/// made before either format is written.
+pub fn of_export(ex: &super::Exported, format: Format) -> Result<(SimModel, Notes), super::UrdfError> {
+    let mut notes = Notes::new();
+    let v = &ex.view;
+    // links in tree order: the root, then each after its parent
+    let mut order = vec![v.root.clone()];
+    let mut k = 0;
+    while k < order.len() {
+        let p = order[k].clone();
+        for j in v.joints.iter().filter(|j| j.parent == p) {
+            if !order.contains(&j.child) {
+                order.push(j.child.clone());
+            }
+        }
+        k += 1;
+    }
+    let mut dummies = vec![];
+    let links: Vec<SimLink> = order
+        .iter()
+        .filter_map(|n| v.links.iter().find(|l| l.name == *n))
+        .map(|l| {
+            let out = ex.links.iter().find(|o| o.name == l.name);
+            let inertial = match out.and_then(|o| Some((o.mass?, o.com, o.inertia?))) {
+                Some((mass, com, inertia)) if mass > 0.0 => Some(SimInertial { mass, com, inertia }),
+                _ => {
+                    if l.name != v.root {
+                        dummies.push(l.name.clone());
+                    }
+                    (l.name != v.root).then_some(SimInertial {
+                        mass: DUMMY_MASS,
+                        com: [0.0; 3],
+                        inertia: [
+                            [DUMMY_INERTIA, 0.0, 0.0],
+                            [0.0, DUMMY_INERTIA, 0.0],
+                            [0.0, 0.0, DUMMY_INERTIA],
+                        ],
+                    })
+                }
+            };
+            let geo = |g: &super::ViewGeo| -> SimGeo {
+                SimGeo {
+                    name: super::ident(&g.name),
+                    at: g.at,
+                    shape: match &g.shape {
+                        super::Shape::Mesh { file, .. } => SimShape::Mesh(file.clone()),
+                        super::Shape::Box(b) => SimShape::Box(*b),
+                        super::Shape::Cylinder { r, len } => SimShape::Cylinder { r: *r, len: *len },
+                        super::Shape::Sphere(r) => SimShape::Sphere(*r),
+                    },
+                }
+            };
+            SimLink {
+                name: l.name.clone(),
+                inertial,
+                visuals: l.visuals.iter().map(geo).collect(),
+                collisions: l.collisions.iter().map(geo).collect(),
+            }
+        })
+        .collect();
+    if !dummies.is_empty() {
+        notes.push(format!(
+            "{} massless (a chain's frame), given {DUMMY_MASS} kg so the simulator keeps them",
+            dummies.join(", ")
+        ));
+    }
+    let mut joints = vec![];
+    for j in &v.joints {
+        let kind = match j.kind {
+            "revolute" => Kind::Revolute,
+            "continuous" => Kind::Continuous,
+            "prismatic" => Kind::Prismatic,
+            "fixed" => Kind::Fixed,
+            other => {
+                if format == Format::Sdf {
+                    return Err(super::UrdfError::Unsupported {
+                        joint: j.name.clone(),
+                        kind: if other == "planar" { "planar" } else { "floating" },
+                        format: "SDF",
+                    });
+                }
+                // MJCF: a planar is two slides and a hinge, a floating body MuJoCo's free joint
+                match other {
+                    "planar" => Kind::Planar,
+                    _ => Kind::Free,
+                }
+            }
+        };
+        joints.push(SimJoint {
+            name: j.name.clone(),
+            kind,
+            parent: j.parent.clone(),
+            child: j.child.clone(),
+            origin: j.origin,
+            axis: j.axis.unwrap_or([1.0, 0.0, 0.0]),
+            axis2: None,
+            limit: j.limit,
+            effort: j.effort.unwrap_or(0.0),
+            velocity: j.velocity.unwrap_or(0.0),
+            dynamics: j.dynamics,
+            mimic: j.mimic.clone(),
+        });
+    }
+    Ok((
+        SimModel {
+            name: ex.name.clone(),
+            links,
+            joints,
+            package: None,
+        },
+        notes,
+    ))
+}
+
+/// A simulator export: the model's file, the meshes, the ZIP of both, what was said.
+#[derive(Clone, Debug)]
+pub struct SimExported {
+    pub format: Format,
+    pub name: String,
+    pub text: String,
+    pub meshes: Vec<(String, Vec<u8>)>,
+    pub zip: Vec<u8>,
+    pub notes: Notes,
+    pub model: SimModel,
+}
+
+impl SimExported {
+    pub fn file_name(&self) -> String {
+        format!("{}.{}", self.name, self.format.ext())
+    }
+
+    pub fn json(&self, urdf: &super::Exported) -> forge_agent::json::Json {
+        use forge_agent::json::Json;
+        let mut j = urdf.json();
+        if let Json::Obj(fields) = &mut j {
+            fields.retain(|(k, _)| k != "urdf");
+            fields.insert(0, ("format".into(), self.format.word().into()));
+            fields.push(("file".into(), self.file_name().into()));
+            fields.push((
+                "format_notes".into(),
+                Json::Arr(self.notes.iter().map(|n| Json::from(n.as_str())).collect()),
+            ));
+        }
+        j
+    }
+
+    pub fn text_summary(&self, urdf: &super::Exported) -> String {
+        let mut t = format!(
+            "{} ({}): {} links, {} joints, {} meshes\n",
+            self.file_name(),
+            self.format.word().to_uppercase(),
+            self.model.links.len(),
+            self.model.joints.len(),
+            self.meshes.len()
+        );
+        for n in urdf.notes.iter().chain(&self.notes) {
+            t.push_str(&format!("note: {n}\n"));
+        }
+        for w in &urdf.warnings {
+            t.push_str(&format!("warning: {w}\n"));
+        }
+        t
+    }
+}
+
+/// The URDF export as SDF or MJCF: the same links, inertials, meshes and limits, after the same
+/// refusals.
+pub fn export(ex: &super::Exported, format: Format) -> Result<SimExported, super::UrdfError> {
+    let (model, mut notes) = of_export(ex, format)?;
+    let (text, more) = match format {
+        Format::Sdf => model.sdf(),
+        Format::Mjcf => model.mjcf(),
+    };
+    notes.extend(more);
+    let file = format!("{}.{}", ex.name, format.ext());
+    let mut members: Vec<(&str, &[u8])> = vec![(&file, text.as_bytes())];
+    for (n, b) in &ex.meshes {
+        members.push((n, b));
+    }
+    let zip = forge_mesh::zip::write(&members).map_err(|e| super::UrdfError::Mesh(format!("zip: {e:?}")))?;
+    Ok(SimExported {
+        format,
+        name: ex.name.clone(),
+        text,
+        meshes: ex.meshes.clone(),
+        zip,
+        notes,
+        model,
+    })
 }
