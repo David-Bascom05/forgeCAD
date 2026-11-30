@@ -768,6 +768,52 @@ pub fn plan_write(t: &dyn Tree, files: Vec<(String, Vec<u8>)>) -> Result<Plan, F
     Ok(plan)
 }
 
+/// What a plan does to files, one by one (a folder's files each): to see before it's applied, for
+/// a history to record and for open documents to follow.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Effects {
+    /// Files there after, new or with new text.
+    pub written: Vec<String>,
+    /// Files gone after (moved away or removed).
+    pub gone: Vec<String>,
+    /// Each moved file, from and to.
+    pub moved: Vec<(String, String)>,
+}
+
+/// `plan`'s effects on `t` as it is before the plan is applied.
+pub fn effects(t: &dyn Tree, plan: &Plan) -> Effects {
+    let files = all_files(t);
+    let each = |p: &str| -> Vec<(String, String)> {
+        match t.kind(p) {
+            Some(true) => files.iter().filter(|f| under(f, p)).map(|f| (f.clone(), f[p.len()..].to_string())).collect(),
+            _ => vec![(p.to_string(), String::new())],
+        }
+    };
+    let mut e = Effects::default();
+    for (a, b) in &plan.copies {
+        e.written.extend(each(a).into_iter().map(|(_, rest)| format!("{b}{rest}")));
+    }
+    for (a, b) in &plan.moves {
+        for (f, rest) in each(a) {
+            let to = format!("{b}{rest}");
+            e.gone.push(f.clone());
+            e.written.push(to.clone());
+            e.moved.push((f, to));
+        }
+    }
+    e.written.extend(plan.writes.iter().map(|w| w.0.clone()));
+    e.written.extend(plan.edits.iter().map(|x| x.file.clone()));
+    for r in &plan.removes {
+        e.gone.extend(each(r).into_iter().map(|(f, _)| f));
+    }
+    e.written.sort();
+    e.written.dedup();
+    e.gone.retain(|g| !e.written.contains(g));
+    e.gone.sort();
+    e.gone.dedup();
+    e
+}
+
 // ---- applying ----
 
 /// One step done, to be undone if a later one fails.

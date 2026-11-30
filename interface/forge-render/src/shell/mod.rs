@@ -45,6 +45,7 @@ pub mod harness_look;
 pub mod harness_ui;
 pub mod icons;
 pub mod incontext_ui;
+pub mod files_ui;
 pub mod inspect;
 pub mod lib_form;
 pub mod machine;
@@ -263,6 +264,8 @@ pub enum FgCmd {
     Bom,
     /// Manage > In Context: a part's planes from its assemblies.
     InContext,
+    /// Manage > Save As, Rename, Where Used, Pack and Go (files_ui.rs).
+    Files(files_ui::FilesMode),
     /// Assemble > Cut: an assembly cut's dialog.
     AsmCut,
     Explode,
@@ -496,6 +499,8 @@ pub struct Shell {
     pub close_ask: Option<usize>,
     /// Files to open in tabs of their own: a new drawing, a part from its assembly.
     pub open_paths: Vec<String>,
+    /// Files moved (Rename or Move), from and to: their tabs follow.
+    pub moved_paths: Vec<(String, String)>,
     /// Drawing blocks of .fg files to open in tabs of their own (file, block).
     pub open_blocks: Vec<(String, String)>,
     /// How far the strip is scrolled; the tab being dragged.
@@ -576,6 +581,7 @@ impl Default for Shell {
             active_doc: 0,
             close_ask: None,
             open_paths: Vec::new(),
+            moved_paths: Vec::new(),
             open_blocks: Vec::new(),
             doc_scroll: 0.0,
             doc_drag: None,
@@ -606,6 +612,11 @@ impl Shell {
             FgCmd::Harness(c) => fg.harness_command(c),
             FgCmd::Parameters => fg.params_open = !fg.params_open,
             FgCmd::InContext => fg.toggle_in_context(),
+            FgCmd::Files(m) => {
+                if let Some(why) = fg.toggle_files(m) {
+                    self.status = why;
+                }
+            }
             FgCmd::CutList => fg.cutlist_open = !fg.cutlist_open,
             FgCmd::Interference => {
                 if let Some(a) = &mut fg.asm {
@@ -979,6 +990,7 @@ impl Shell {
         self.content_window(&ctx);
         self.fg_params_window(&ctx);
         self.fg_in_context_window(&ctx);
+        self.fg_files_window(&ctx);
         self.fg_issues_window(&ctx);
         self.cutlist_window(&ctx);
         self.sheet_ui(&ctx);
@@ -2046,6 +2058,11 @@ impl Shell {
             ));
             if self.electronics.is_some() || self.pcb.is_some() {
                 items.push(("Save As…", Some(Action::SaveAs)));
+            } else if model_open {
+                // a Forge file: under a new name, its references kept true (files_ui.rs)
+                use files_ui::FilesMode;
+                items.push(("Save As…", Some(Action::Fg(FgCmd::Files(FilesMode::SaveAs)))));
+                items.push(("Pack and Go…", Some(Action::Fg(FgCmd::Files(FilesMode::Pack)))));
             }
             items.push(("New Drawing…", model_open.then_some(Action::NewDrawing)));
             // the part's mesh for printing and viewers: natively where the file dialog says, in a

@@ -578,6 +578,20 @@ fn groups(s: &Shell) -> Vec<Group> {
                 ],
                 vec![],
             ),
+            {
+                use super::files_ui::FilesMode as M;
+                let files = |name, mode: M| Tool {
+                    name,
+                    icon: mode.icon(),
+                    action: fg_open.then_some(Action::Fg(FgCmd::Files(mode))),
+                    on: s.fg.as_ref().and_then(|f| f.files.as_ref()).is_some_and(|f| f.mode == mode),
+                };
+                g(
+                    "Files",
+                    vec![files("Save As", M::SaveAs), files("Pack and Go", M::Pack)],
+                    vec![files("Rename", M::Move), files("Where Used", M::Used)],
+                )
+            },
             g(
                 "Versions",
                 vec![

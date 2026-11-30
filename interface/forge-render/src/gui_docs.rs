@@ -548,6 +548,26 @@ impl Gui {
         }
     }
 
+    /// A file moved (Rename or Move): its tab now names the new place, the open document too.
+    pub(super) fn moved_file(&mut self, from: &str, to: &str) {
+        let Some(i) = self.docs.iter().position(|d| d.is(from, None)) else {
+            return;
+        };
+        self.docs[i].path = Some(to.to_string());
+        if i == self.active {
+            if let Some(s) = &mut self.fg {
+                s.path = Some(to.to_string());
+            }
+            let name = name_of(to);
+            self.shell.name = name.clone();
+            if let Some(p) = &mut self.shell.fg {
+                p.file = name;
+                p.path = to.to_string();
+            }
+            self.sync_tab();
+        }
+    }
+
     /// The tab of a file that's gone (a made file the agent's Undo moved aside): closed, not
     /// saved.
     pub(super) fn close_file(&mut self, path: &str) {
@@ -558,6 +578,9 @@ impl Gui {
 
     /// Files the chrome asked to open (a new drawing, a part from its assembly): each in its tab.
     pub(super) fn open_asked(&mut self) {
+        for (from, to) in std::mem::take(&mut self.shell.moved_paths) {
+            self.moved_file(&from, &to);
+        }
         for p in std::mem::take(&mut self.shell.open_paths) {
             self.open_document(&p, true);
         }

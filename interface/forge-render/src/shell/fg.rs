@@ -480,6 +480,8 @@ pub struct FgPanel {
     pub params_open: bool,
     /// Manage > In Context, open.
     pub in_context: Option<super::incontext_ui::InContextUi>,
+    /// Manage › Save As, Rename, Where Used or Pack and Go, open.
+    pub files: Option<super::files_ui::FilesUi>,
     /// The weldments' cut list, as the last build had it; its panel up.
     pub cutlist: super::weld_ui::CutList,
     pub cutlist_open: bool,

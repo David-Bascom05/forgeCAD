@@ -122,6 +122,10 @@ view,Zoom,The left button zooms the view,
 view,Fit All,Fit everything in the view,fit_all
 tools,Parameters,"The part's parameters: names, values and what they drive",
 tools,In Context,"A plane from an assembly that places this part, its frame kept in the part; Update in Context follows the assembly",
+tools,Save As,"A copy of this document under a new name or folder: its references rewritten for where it is, and the files you choose pointed at the copy; one save in the history",
+tools,Pack and Go,"This document and every file it reads (and its drawings, if you ask) as one zip, in one folder or as they are, renamed if you like",
+tools,Rename,"Rename or move this document: every file that uses it, and its own references, rewritten to match, all at once or not at all",
+tools,Where Used,"The files in the project that use this document, each with its line: click one to open it",
 tools,Save,Write the part to its file,save
 tools,Open,Open a part or assembly,open
 tools,Settings,"Theme, colours, units, mouse and keyboard shortcuts",
