@@ -388,8 +388,7 @@ fn save_asset(path: &Path, body: &forge_topo::Body) -> Result<String, String> {
         max_bytes: forge_lang::media::MAX_ASSET_BYTES as usize,
         ..Default::default()
     };
-    let read = forge_step::import(step.text.as_bytes(), &limits)
-        .map_err(|e| e.to_string())?;
+    let read = forge_step::import(step.text.as_bytes(), &limits).map_err(|e| e.to_string())?;
     if !read.refusals.is_empty()
         || read.solids.len() != step.solids
         || read.solids.iter().any(|s| !forge_topo::check(&s.body).is_empty())

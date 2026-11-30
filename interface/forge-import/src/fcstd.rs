@@ -254,6 +254,18 @@ impl<'a, 'i> Doc<'a, 'i> {
         }
     }
 
+    /// The name the object's user sees (its Label), or its Name where it has none.
+    fn label(&self, obj: &str) -> String {
+        self.props
+            .get(obj)
+            .and_then(|p| p.get("Label"))
+            .and_then(|p| kid(*p, "String"))
+            .and_then(|s| s.attribute("value"))
+            .filter(|s| !s.is_empty())
+            .unwrap_or(obj)
+            .to_string()
+    }
+
     fn role(&self, obj: &str) -> Result<Option<String>, Fail> {
         self.prop(obj, "Role")?
             .map(|r| {
@@ -3106,9 +3118,8 @@ pub fn part_files(stem: &str, bodies: &[Body]) -> Vec<String> {
         .collect()
 }
 
-/// Every body of the file, each translated or not, in the file's order: its PartDesign bodies, then
-/// the ends of older files' chains of features with no body. Err when the file will not read.
-pub fn translate(data: &[u8]) -> Result<Vec<Body>, String> {
+/// The file's Document.xml read, and `f` run on it.
+fn with_doc<R>(data: &[u8], f: impl FnOnce(&mut Doc) -> Result<R, Fail>) -> Result<R, String> {
     let zip = Zip::new(data).map_err(|e| e.to_string())?;
     if zip.size("Document.xml").ok_or("no Document.xml")? > 64 << 20 {
         return Err("a huge document".into());
@@ -3147,10 +3158,185 @@ pub fn translate(data: &[u8]) -> Result<Vec<Body>, String> {
         volumes: None,
         bodied: Default::default(),
     };
-    file_bodies(&mut doc).map_err(|f| f.why().to_string())
+    f(&mut doc).map_err(|f| f.why().to_string())
 }
 
-fn file_bodies(doc: &mut Doc) -> Result<Vec<Body>, Fail> {
+/// Every body of the file, each translated or not, in the file's order: its PartDesign bodies, then
+/// the ends of older files' chains of features with no body. Err when the file will not read.
+pub fn translate(data: &[u8]) -> Result<Vec<Body>, String> {
+    with_doc(data, |doc| file_bodies(doc, None))
+}
+
+/// A body of a file as an import dialog lists it, before anything is translated.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BodyInfo {
+    pub name: String,
+    pub label: String,
+    /// The features of its chain (0 where the chain would not read).
+    pub features: usize,
+}
+
+/// The file's bodies, in `translate`'s order, read but not translated: quick.
+pub fn bodies(data: &[u8]) -> Result<Vec<BodyInfo>, String> {
+    with_doc(data, |doc| {
+        let doc = &*doc;
+        Ok(body_names(doc)?
+            .into_iter()
+            .map(|b| BodyInfo {
+                label: doc.label(&b),
+                features: chain_of(doc, &b).map_or(0, |c| c.len()),
+                name: b,
+            })
+            .collect())
+    })
+}
+
+/// What `forgecad import` and the app's File > Import make of one file.
+#[derive(Clone, Debug)]
+pub struct Imported {
+    /// The file's name up to its first dot: the part files' first word.
+    pub stem: String,
+    /// The bodies asked for, in the file's order.
+    pub bodies: Vec<Body>,
+    /// Each body's part file name (`<stem>.<body>.fg`), as it is among all the file's bodies.
+    pub files: Vec<String>,
+}
+
+/// A file's name up to its first dot (`Bracket.FCStd` `Bracket`), as `forgecad import` has always
+/// named its part files.
+pub fn stem(file_name: &str) -> String {
+    let base = file_name.rsplit(['/', '\\']).next().unwrap_or(file_name);
+    base.split('.').next().unwrap_or("part").to_string()
+}
+
+/// The file translated: every body, or those named in `only` (by `BodyInfo::name`). A body's part
+/// file is named as it is when every body is imported, so a part file is the same bytes whichever
+/// bodies are asked for, and whichever program asks.
+pub fn import(file_name: &str, data: &[u8], only: Option<&[String]>) -> Result<Imported, String> {
+    let stem = stem(file_name);
+    with_doc(data, |doc| {
+        let all = body_names(doc)?;
+        let names = part_files(
+            &stem,
+            &all.iter()
+                .map(|n| Body {
+                    name: n.clone(),
+                    ..Body::default()
+                })
+                .collect::<Vec<_>>(),
+        );
+        let keep: Vec<bool> = all
+            .iter()
+            .map(|n| only.is_none_or(|o| o.iter().any(|x| x == n)))
+            .collect();
+        let bodies = file_bodies(doc, Some(&keep))?;
+        let files = names
+            .into_iter()
+            .zip(&keep)
+            .filter(|(_, k)| **k)
+            .map(|(n, _)| n)
+            .collect();
+        Ok(Imported {
+            stem: stem.clone(),
+            bodies,
+            files,
+        })
+    })
+}
+
+impl Imported {
+    /// Body `i` as one JSON object (`forgecad import --json` prints one a line): the file, the
+    /// body, its status and why, and what of it was translated, named and linked.
+    pub fn json(&self, i: usize) -> forge_agent::json::Json {
+        use forge_agent::json::Json;
+        let b = &self.bodies[i];
+        let s = |x: &str| Json::Str(x.into());
+        let strs = |xs: &[String]| Json::Arr(xs.iter().map(|x| s(x)).collect());
+        Json::Obj(vec![
+            ("file".into(), s(&self.stem)),
+            ("body".into(), s(&b.name)),
+            ("status".into(), s(b.status())),
+            ("why".into(), s(b.fail.as_ref().map_or("", |f| f.why()))),
+            ("approx".into(), Json::Bool(b.approx)),
+            ("label".into(), s(&b.label)),
+            (
+                "part".into(),
+                if b.fg.is_some() {
+                    s(&self.files[i])
+                } else {
+                    Json::Null
+                },
+            ),
+            ("features".into(), Json::Num(b.features.len() as f64)),
+            ("translated".into(), Json::Num(b.done as f64)),
+            ("at".into(), b.at.as_deref().map_or(Json::Null, s)),
+            (
+                "names".into(),
+                Json::Arr(
+                    b.names
+                        .iter()
+                        .map(|n| {
+                            Json::Obj(vec![
+                                ("forge".into(), s(&n.forge)),
+                                ("name".into(), s(&n.name)),
+                                ("label".into(), s(&n.label)),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
+            (
+                "links".into(),
+                Json::Arr(
+                    b.links
+                        .iter()
+                        .map(|l| {
+                            Json::Obj(vec![
+                                ("param".into(), s(&l.param)),
+                                ("forge".into(), s(&l.forge)),
+                                ("source".into(), s(&l.source)),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
+            ("warnings".into(), strs(&b.warnings)),
+            ("hints".into(), strs(&b.hints)),
+        ])
+    }
+
+    /// Body `i` as `forgecad import` says it without `--json`, its part file at `path`.
+    pub fn line(&self, i: usize, path: &str) -> String {
+        let b = &self.bodies[i];
+        let why = b.fail.as_ref().map_or("", |f| f.why());
+        let at = b.at.as_ref().map_or(String::new(), |a| format!("{a}: "));
+        if b.fg.is_some() {
+            format!(
+                "{}: {} {path}{}",
+                b.name,
+                b.status(),
+                if why.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({at}{why})")
+                }
+            )
+        } else {
+            format!("{}: {} ({at}{why})", b.name, b.status())
+        }
+    }
+
+    /// The part files to write: each name and its text.
+    pub fn writes(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.bodies
+            .iter()
+            .zip(&self.files)
+            .filter_map(|(b, f)| b.fg.as_deref().map(|t| (f.as_str(), t)))
+    }
+}
+
+/// The file's bodies by name, in `translate`'s order.
+fn body_names(doc: &Doc) -> Result<Vec<String>, Fail> {
     let solid = |doc: &Doc, n: &String| is(SOLID, doc.ty(n));
     let mut bodies: Vec<String> = doc
         .names
@@ -3158,6 +3344,31 @@ fn file_bodies(doc: &mut Doc) -> Result<Vec<Body>, Fail> {
         .filter(|n| doc.ty(n) == Some("PartDesign::Body"))
         .cloned()
         .collect();
+    // older files: a chain of features with no body; each end of a chain is a part
+    let mut inbody = HashSet::new();
+    for b in &bodies {
+        inbody.extend(doc.links(b, "Group")?);
+    }
+    let mut based = HashSet::new();
+    for n in doc.names.iter().filter(|n| solid(doc, n)) {
+        based.insert(base_of(doc, n)?);
+    }
+    // a Part solid alone is no part of this: only the PartDesign chains that start from one
+    for n in &doc.names {
+        if solid(doc, n)
+            && !based.contains(n)
+            && !inbody.contains(n)
+            && !doc.ty(n).unwrap_or("").starts_with("Part::")
+        {
+            bodies.push(n.clone());
+        }
+    }
+    Ok(bodies)
+}
+
+/// Every body translated, or those `keep` marks (one flag a body, in `body_names`'s order).
+fn file_bodies(doc: &mut Doc, keep: Option<&[bool]>) -> Result<Vec<Body>, Fail> {
+    let solid = |doc: &Doc, n: &String| is(SOLID, doc.ty(n));
     let mut legacy = vec![];
     for n in doc.names.iter().filter(|n| solid(doc, n)) {
         if doc.prop(n, "BaseFeature")?.is_none() {
@@ -3190,46 +3401,30 @@ fn file_bodies(doc: &mut Doc) -> Result<Vec<Body>, Fail> {
         }
     }
     let doc = &*doc;
-    // older files: a chain of features with no body; each end of a chain is a part
-    let mut inbody = HashSet::new();
-    for b in &bodies {
-        inbody.extend(doc.links(b, "Group")?);
-    }
-    let mut based = HashSet::new();
-    for n in doc.names.iter().filter(|n| solid(doc, n)) {
-        based.insert(base_of(doc, n)?);
-    }
-    // a Part solid alone is no part of this: only the PartDesign chains that start from one
-    for n in &doc.names {
-        if solid(doc, n)
-            && !based.contains(n)
-            && !inbody.contains(n)
-            && !doc.ty(n).unwrap_or("").starts_with("Part::")
-        {
-            bodies.push(n.clone());
-        }
-    }
-    Ok(bodies.iter().map(|b| one_body(doc, b)).collect())
+    let bodies = body_names(doc)?;
+    Ok(bodies
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| keep.is_none_or(|k| k.get(*i).copied().unwrap_or(false)))
+        .map(|(_, b)| one_body(doc, b))
+        .collect())
 }
 
 /// A body's outcome; a panic in the kernel or here is that body's bug, not the file's end.
 fn one_body(doc: &Doc, b: &str) -> Body {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body_of(doc, b))).unwrap_or_else(|_| Body {
         name: b.into(),
-        features: vec![],
-        approx: false,
-        fg: None,
+        label: doc.label(b),
         fail: Some(Fail::Bug("a panic".into())),
+        ..Body::default()
     })
 }
 
 fn body_of(doc: &Doc, b: &str) -> Body {
     let mut out = Body {
         name: b.into(),
-        features: vec![],
-        approx: false,
-        fg: None,
-        fail: None,
+        label: doc.label(b),
+        ..Body::default()
     };
     let mut tr = None;
     let r = (|| -> Result<(), Fail> {
