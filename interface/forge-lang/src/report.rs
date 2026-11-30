@@ -67,12 +67,12 @@ pub fn uses(run: &Run) -> BTreeMap<ParamKey, Vec<String>> {
         .iter()
         .map(|c| (&c.id, &c.reads))
         .chain(run.lights.iter().map(|l| (&l.id, &l.reads)))
+        .chain(run.decals.iter().map(|d| (&d.id, &d.reads)))
     {
-        let c = (id, reads);
-        for p in c.1 {
+        for p in reads {
             let v = out.entry(p.clone()).or_default();
-            if !v.contains(c.0) {
-                v.push(c.0.clone());
+            if !v.contains(id) {
+                v.push(id.clone());
             }
         }
     }
@@ -268,6 +268,12 @@ pub fn json(run: &Run, src: &str) -> Json {
         f.push((
             "camera_paths",
             Json::Arr(run.campaths.iter().map(crate::campath::CamPath::json).collect()),
+        ));
+    }
+    if !run.decals.is_empty() {
+        f.push((
+            "decals",
+            Json::Arr(run.decals.iter().map(crate::decal::DecalOut::json).collect()),
         ));
     }
     if !run.thermos.is_empty() {

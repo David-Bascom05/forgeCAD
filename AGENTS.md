@@ -39,9 +39,10 @@ anchors like `base.end`, `base.side(plan.outline[2])`, `hole.bore`; one copy of 
 place of a hole: `edges(of: bolts[1], crease: "convex")`. Features: extrude cut revolve
 sweep loft coil thread hole fillet (circular, or conic: `fillet(E, r, conic: ratio(0.5))`) chamfer
 shell draft rib pattern, text (in a sketch:
-`label = text("AB-1", at: (x, y), size: s, font: "Open Sans")`, then `extrude(sk.label, h)`), bodies,
-camera paths (`tour = camera_path(keys: [{t: 0, view: "iso"}, {t: 4, view: "front"}])`,
-presentation only), a document's lights (`scene = lights(style: "studio")`), sheet metal, weldments (`members` along a layout's segments with a standard or sketched section,
+`label = text("AB-1", at: (x, y), size: s, font: "Open Sans")`, then `extrude(sk.label, h)`), decals (appearance only: `logo = decal("logo.png", on: base.end,
+width: 16)`), camera paths (`tour = camera_path(keys: [{t: 0, view: "iso"}, {t: 4, view: "front"}])`,
+presentation only), a document's lights (`scene = lights(style: "studio")`), bodies,
+sheet metal, weldments (`members` along a layout's segments with a standard or sketched section,
 `end_trim`, `end_cap`, `corner_plate`), components and assemblies (`help forge`).
 
 Tools (CLI `forgecad TOOL F ..`, or MCP). Replies are typed JSON with `--json` or over MCP:

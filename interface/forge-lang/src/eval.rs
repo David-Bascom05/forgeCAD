@@ -383,6 +383,8 @@ pub struct Eval<'s> {
     pub campaths: Vec<crate::campath::CamPath>,
     /// The document's lights (`lights.rs`): presentation only, never in the kernel's history.
     pub lights: Option<crate::lights::DocLights>,
+    /// The decals (`decal.rs`): appearance only, never in the kernel's history.
+    pub decals: Vec<crate::decal::DecalSpec>,
     /// Each id made so far and where: a second is DuplicateId. FNV like `Scope`; nothing
     /// iterates it.
     ids: HashMap<String, Span, std::hash::BuildHasherDefault<NameHasher>>,
@@ -534,6 +536,7 @@ impl<'s> Eval<'s> {
             hole_fits: Vec::new(),
             campaths: Vec::new(),
             lights: None,
+            decals: Vec::new(),
             ids: HashMap::default(),
             hids: HashMap::default(),
             errors: vec![],

@@ -371,7 +371,7 @@ fn groups(s: &Shell) -> Vec<Group> {
                     new("Rib", "rib", "rib"),
                     fg_new("Emboss", "emboss", "emboss"),
                     fg_new("Import", "import", "import"),
-                    off("Decal", "decal"),
+                    fg_new("Decal", "decal", "decal"),
                 ],
             ),
             g(
@@ -589,7 +589,6 @@ fn groups(s: &Shell) -> Vec<Group> {
 /// Why a tool Inventor has is greyed here, said in its tooltip.
 fn why_off(name: &str) -> Option<&'static str> {
     Some(match name {
-        "Decal" => "not yet: the kernel has no image projection onto faces",
         "Smooth (G2)" => {
             "not yet: the sketch solver has no curvature tie at a joint (Tangent holds G1 meanwhile)"
         }

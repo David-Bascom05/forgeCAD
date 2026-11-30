@@ -14,6 +14,7 @@ pub mod build;
 pub mod builtins;
 pub mod campath;
 pub mod compare;
+pub mod decal;
 pub mod deps;
 pub mod dfm;
 pub mod drawing;
@@ -323,6 +324,8 @@ pub struct Run {
     pub campaths: Vec<campath::CamPath>,
     /// The document's lights (`lights.rs`): presentation only.
     pub lights: Option<lights::DocLights>,
+    /// The decals on the finished part (`decal.rs`): appearance only.
+    pub decals: Vec<decal::DecalOut>,
 }
 
 impl Run {
@@ -605,6 +608,7 @@ fn run_once(src: &str, opts: Options, mut cache: Cache) -> (Run, Cache) {
                     libraries: vec![],
                     campaths: vec![],
                     lights: None,
+                    decals: vec![],
                 },
                 cache,
             );
@@ -779,6 +783,9 @@ fn run_once(src: &str, opts: Options, mut cache: Cache) -> (Run, Cache) {
         vec![]
     };
     let (rebuilt, reused) = (ev.b.rebuilt, ev.b.reused);
+    // the decals' faces found again in the finished part, after its own warnings
+    let (decals, decal_notes) = decal::resolve(&ev.decals, body.as_ref());
+    ev.warnings.extend(decal_notes);
     let run = Run {
         errors: std::mem::take(&mut ev.errors),
         warnings: std::mem::take(&mut ev.warnings),
@@ -814,6 +821,7 @@ fn run_once(src: &str, opts: Options, mut cache: Cache) -> (Run, Cache) {
         libraries: vec![],
         campaths: std::mem::take(&mut ev.campaths),
         lights: ev.lights.take(),
+        decals,
     };
     let mut run = run;
     // a sheet that names no stock is the part's material

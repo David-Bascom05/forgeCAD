@@ -234,6 +234,8 @@ pub struct Built {
     pub preview: bool,
     /// The checks ran (measures, expects, a thermoform's walls); else they follow in another.
     pub checked: bool,
+    /// The part's decals as the view draws them (`decal.rs`); none: the last ones stand.
+    pub decals: Option<crate::decal::Decals>,
 }
 
 impl Built {
@@ -538,46 +540,37 @@ fn line_of(src: &str, at: u32) -> usize {
     src[..(at as usize).min(src.len())].matches('\n').count() + 1
 }
 
-/// The browser's rows with the camera paths and the lights among them, each where its statement is (they make
-/// nothing the kernel builds, so they are not among the run's features).
-fn with_campaths(mut feats: Vec<FeatRow>, run: &Run, src: &str) -> Vec<FeatRow> {
-    let own = run.feats.len().min(feats.len());
-    for (k, p) in run.campaths.iter().enumerate() {
-        let line = line_of(src, p.span.lo);
-        let end = own + k;
-        let at = feats[..end].iter().position(|f| f.line > line).unwrap_or(end);
-        feats.insert(
-            at,
-            FeatRow {
-                id: p.id.clone(),
-                kind: "camera_path".into(),
-                line,
-                status: Status::Ok,
-                dims: vec![],
-                reads: p.reads.clone(),
-                frame: None,
-            },
-        );
+/// The browser's rows with the decals, camera paths and lights among them, each where its
+/// statement is (they make nothing the kernel builds, so they are not among the run's features),
+/// among the document's own rows (a component's rows follow those).
+fn with_extras(mut feats: Vec<FeatRow>, run: &Run, src: &str) -> Vec<FeatRow> {
+    let mut own = run.feats.len().min(feats.len());
+    let row = |id: &str, kind: &str, lo: u32, status: Status, reads: &[forge_lang::error::ParamKey]| FeatRow {
+        id: id.to_string(),
+        kind: kind.into(),
+        line: line_of(src, lo),
+        status,
+        dims: vec![],
+        reads: reads.to_vec(),
+        frame: None,
+    };
+    let mut extras: Vec<FeatRow> = vec![];
+    for d in &run.decals {
+        let gone = run.body.is_some() && d.faces.is_empty();
+        let status = if gone { Status::NotBuilt } else { Status::Ok };
+        extras.push(row(&d.id, "decal", d.span.lo, status, &d.reads));
+    }
+    for p in &run.campaths {
+        extras.push(row(&p.id, "camera_path", p.span.lo, Status::Ok, &p.reads));
     }
     if let Some(l) = &run.lights {
-        let line = line_of(src, l.span.lo);
-        let end = own + run.campaths.len();
-        let at = feats[..end.min(feats.len())]
-            .iter()
-            .position(|f| f.line > line)
-            .unwrap_or(end.min(feats.len()));
-        feats.insert(
-            at,
-            FeatRow {
-                id: l.id.clone(),
-                kind: "lights".into(),
-                line,
-                status: Status::Ok,
-                dims: vec![],
-                reads: l.reads.clone(),
-                frame: None,
-            },
-        );
+        extras.push(row(&l.id, "lights", l.span.lo, Status::Ok, &l.reads));
+    }
+    extras.sort_by_key(|r| r.line);
+    for r in extras {
+        let at = feats[..own].iter().position(|f| f.line > r.line).unwrap_or(own);
+        feats.insert(at, r);
+        own += 1;
     }
     feats
 }
@@ -620,7 +613,7 @@ pub fn rows(run: &Run, src: &str) -> (Vec<FeatRow>, Vec<ParamRow>, Vec<Issue>) {
             frame: f.frame,
         })
         .collect();
-    let feats = with_campaths(feats, run, src);
+    let feats = with_extras(feats, run, src);
     let mut seen = std::collections::HashSet::new();
     let params = run
         .shared
@@ -717,6 +710,22 @@ pub fn rows(run: &Run, src: &str) -> (Vec<FeatRow>, Vec<ParamRow>, Vec<Issue>) {
                     },
                     kind: n.kind().into(),
                     text: n.text(),
+                    line,
+                    col,
+                    fixes: n.fixes.clone(),
+                    feature: Some(n.id.clone()),
+                    asm: None,
+                    stale: false,
+                    detail: None,
+                });
+                continue;
+            }
+            Warning::Decal(n) => {
+                let (line, col, ..) = n.span.lines(src);
+                issues.push(Issue {
+                    severity: Severity::Warning,
+                    kind: n.issue.kind().into(),
+                    text: n.issue.words().into(),
                     line,
                     col,
                     fixes: n.fixes.clone(),
@@ -1272,6 +1281,7 @@ impl Worker {
                 preview: false,
                 checked: checks || !job.2,
                 cutlist: None,
+                decals: None,
                 asm,
                 build_ms,
                 mesh_ms,
@@ -1375,6 +1385,7 @@ impl Worker {
                 preview: true,
                 checked: false,
                 cutlist: None,
+                decals: None,
             };
             if !self.send(Msg::Built(Box::new(shown))) {
                 return false;
@@ -1524,6 +1535,18 @@ impl Worker {
                 preview: false,
                 checked: checks,
                 cutlist: Some(crate::shell::weld_ui::CutList::of(&run.welds)),
+                decals: Some({
+                    let list = crate::decal::of_run(&run.decals);
+                    crate::decal::Decals {
+                        key: if list.is_empty() {
+                            0
+                        } else {
+                            crate::decal::key_of(&list)
+                        },
+                        list,
+                        outs: run.decals.clone(),
+                    }
+                }),
             };
             if !self.send(Msg::Built(Box::new(built))) {
                 return false;

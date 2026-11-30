@@ -30,7 +30,13 @@ pub const MAX_ASSET_BYTES: u64 = 64 << 20;
 
 /// A file beside the part file. Under a session root (`root`, canonical), nothing outside it is
 /// found: every such refusal is the same `Missing`.
-fn find(dir: Option<&Path>, root: Option<&Path>, file: &str, kinds: &[&str], span: Span) -> R<PathBuf> {
+pub(crate) fn find(
+    dir: Option<&Path>,
+    root: Option<&Path>,
+    file: &str,
+    kinds: &[&str],
+    span: Span,
+) -> R<PathBuf> {
     let err = |problem| -> Error {
         FeatError::File {
             span,
