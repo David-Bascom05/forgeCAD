@@ -86,13 +86,21 @@ fn certifies_against(file: &str, machine: &str) {
     let n = &cam.machines[0];
     assert_eq!(n.machine.as_str(), machine);
     // what it was checked on, said: the meshes grown by their sag, or the envelopes holding them
-    let want = if on_meshes(machine) { "meshes, grown by their measured sag" } else { "containing envelopes" };
+    let want = if on_meshes(machine) {
+        "meshes, grown by their measured sag"
+    } else {
+        "containing envelopes"
+    };
     assert!(n.against.starts_with(want), "{file}: {}", n.against);
     // each body with a containing envelope (a maker's model of it) on its mesh or that envelope;
     // one without (the UMC-750's left support, inside Haas's base model) on its part
     let run0 = cam.machine_run(0).unwrap();
     for (b, g) in &n.geometry {
-        let enveloped = run0.def.bodies.iter().any(|x| &x.name == b && !x.envelope.is_empty());
+        let enveloped = run0
+            .def
+            .bodies
+            .iter()
+            .any(|x| &x.name == b && !x.envelope.is_empty());
         let want = match (enveloped, on_meshes(machine)) {
             (true, true) => "mesh",
             (true, false) => "envelope",
@@ -115,7 +123,11 @@ fn certifies_against(file: &str, machine: &str) {
     // the real machine held whole: no known uncontained region left (the shipped index's ledger
     // is empty now that each body's envelope holds its mesh grown by its sag)
     assert!(ledger.is_empty(), "{file}: {ledger:?}");
-    assert!(n.gaps.is_empty() && !n.words().contains("uncontained"), "{}", n.words());
+    assert!(
+        n.gaps.is_empty() && !n.words().contains("uncontained"),
+        "{}",
+        n.words()
+    );
     // none of the plan near a known gap
     assert!(
         !cam.warnings

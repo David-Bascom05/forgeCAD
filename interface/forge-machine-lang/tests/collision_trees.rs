@@ -13,7 +13,14 @@ fn vf2() -> forge_machine::MachineDef {
 /// A 20 mm cube's mesh, as a file a host supplies.
 fn cube_stl() -> Vec<u8> {
     let c = |k: usize| -> [f64; 3] { std::array::from_fn(|a| if k >> a & 1 == 1 { 20.0 } else { 0.0 }) };
-    let faces = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]];
+    let faces = [
+        [0, 2, 3, 1],
+        [4, 5, 7, 6],
+        [0, 1, 5, 4],
+        [2, 6, 7, 3],
+        [0, 4, 6, 2],
+        [1, 3, 7, 5],
+    ];
     Piece {
         pos: (0..8).map(c).collect(),
         tri: faces
@@ -76,7 +83,10 @@ fn the_downloaded_meshes_are_the_collision_geometry() {
     let def = vf2();
     let meshes = forge_machine_builder::models::shipped_meshes(&def.name);
     if meshes.is_empty() {
-        assert!(forge_machine_builder::models::not_downloaded(&def.name).is_some() || cfg!(target_arch = "wasm32"));
+        assert!(
+            forge_machine_builder::models::not_downloaded(&def.name).is_some()
+                || cfg!(target_arch = "wasm32")
+        );
         return;
     }
     let (_, how) = collision_trees(&def, &meshes);

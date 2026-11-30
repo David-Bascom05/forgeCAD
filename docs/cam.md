@@ -413,13 +413,14 @@ model-sources.md) is checked on that model:
   from there, and a web host supplies the files it fetched (forge_machine_lang::supply_meshes):
   the check itself reads no file, so native = wasm on the same bytes.
 - **the containing envelopes**, where it has not: each body's mesh grown by its sag, voxelized
-  at 10 mm, filled inside, merged into boxes (`forgecad machine model envelope`; `envelope` in
-  the index, plain text in every clone and built into forgecad). They hold the real body, so a
-  pass on them is a pass on the machine; they are up to a cell larger, so a plan the meshes clear
-  may be refused there, and the reply says which it was checked on.
-- The record's own bodies are those envelopes' coarse hull (100 mm cells: `hull`;
-  tools/machines/haas.py writes them and their `.fg` parts), cheap for the sweeps and holding the
-  rest. The body carrying the part mount is cut at the mount's plane: the datum is its real top.
+  at 5 mm, filled inside, merged into boxes (`forgecad machine model envelope`; the record's
+  `envelope`, built into forgecad). They hold the real body, so a pass on them is a pass on the
+  machine. They reach up to a cell past the mesh grown by its sag, so a plan the meshes clear
+  may be refused on them. The reply says which it was checked on.
+- The record's primitives are those envelopes' coarse hull (at most 32 boxes; the `.fg` part
+  the same), cheap for the sweeps. The body carrying the part mount is cut at the mount's
+  plane, since the datum is its real top. Pairs the machine keeps clear by construction through
+  its whole travel are `apart`: the record's tests sweep them, and a job does not check them.
 Without the meshes the reply warns that they are not downloaded and the simulation draws the
 envelopes. Haas Tooling's vises (`haas-vise-05-0404`, 6 in; `haas-vise-05-0405`, 4 in) are
 checked as their models compiled (kernel/forge-workholding/data/check).

@@ -1058,8 +1058,9 @@ fn the_vise_sits_on_the_vf2s_table() {
 
 /// What's drawn is what's checked (David): for every body of every built-in machine, the
 /// source the simulation draws it from against the one the collision check takes
-/// (camsim::machine::sources: its real part where forge_machine_lang::real_trees compiled it,
-/// else its record's primitives). A body drawn from one and checked by another is a gap,
+/// (camsim::machine::sources: the maker's mesh, or its envelope boxes, where forgecad ships a
+/// model of it; else its real part where forge_machine_lang::real_trees compiled it, else its
+/// record's primitives). A body drawn from one and checked by another is a gap,
 /// counted here and listed. The count may only fall; a body drawn that the check leaves out entirely is a gap
 /// too. The workholding is drawn from the boxes the run checks (the vise test).
 #[test]
@@ -1072,8 +1073,9 @@ fn what_is_drawn_against_what_is_checked() {
             bodies += 1;
             // one source: both the record's part, both its primitives, or neither
             let same = match (&b.drawn, &b.checked) {
-                (Source::Part(a), Source::Part(c)) => a == c,
+                (Source::Part(a), Source::Part(c)) | (Source::Model(a), Source::Model(c)) => a == c,
                 (Source::Prims, Source::Prims) | (Source::None, Source::None) => true,
+                (Source::Envelope, Source::Envelope) => true,
                 _ => false,
             };
             let rec = def.bodies.iter().find(|x| x.name == b.body);
@@ -1085,7 +1087,8 @@ fn what_is_drawn_against_what_is_checked() {
             // ledger (forge-machine-builder tests/shipped_models.rs), named by certification
             let ledgered = matches!(b.drawn, Source::Model(_))
                 && matches!(b.checked, Source::Part(_))
-                && forge_machine_builder::models::shipped_index(&def.name).is_some();
+                && forge_machine_builder::models::shipped_index(&def.name)
+                    .is_some_and(|ms| ms.iter().any(|m| m.body.as_deref() == Some(b.body.as_str()) && m.uncontained.is_some()));
             if !same && !display && !ledgered {
                 gaps.push(format!(
                     "{} {}: drawn {:?}, checked {:?}",
@@ -1117,7 +1120,10 @@ fn what_is_drawn_against_what_is_checked() {
     // trees (machines/real-collision): the display-only bodies (`check = false`), drawn, not
     // checked. 0 since the display-only bodies are taken by what their records say (the Haas
     // VMCs from Haas's models added 33: castings and enclosures drawn as Haas's) and a checked
-    // body drawn from its shipped model by its ledger (machines: STATUS.md), not counted here
+    // body drawn from its shipped model by its ledger (machines: STATUS.md), not counted here.
+    // Since a body with a maker's model is checked on that model where it is drawn from it, and
+    // on its envelope boxes where it is drawn from them, only a ledgered body (the VF-5/40's
+    // head, Haas's model lacking its casting) is drawn from other than what is checked
     assert!(gaps.is_empty(), "{} gaps", gaps.len());
 }
 

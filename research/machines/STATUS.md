@@ -161,3 +161,95 @@ scratch only, nothing of them committed). Every body's mesh compared before and 
 - The UMC-750's archive name in import_haas.py was mistyped (`rpm_` for `rpl_`), so a re-run
   could not find it. Fixed. A ship now also writes each body's ledger, so a re-run reproduces
   the committed index.
+- **Decimation losses put back.** A ship now restores every triangle of Haas's model with a
+  corner more than two cells from the decimated mesh, exactly as it was. That is a part the
+  3 mm decimation folded away: 6 triangles of the VF-2's base, 57 mm inside its Y-axis pocket,
+  and 196 of its head. No other machine had one: its farthest sample was within 4 mm.
+
+### Sag (`forgecad machine model sag`, every checked body, 2 mm step)
+
+A body's sag is the farthest a sample of Haas's own tessellation lies outside the shipped mesh's
+solid, plus the step and the tessellation's chord. A sample inside the solid counts as on it, by
+parity along three axes (a part within a casting: it is reached only through the surface). The
+samples are made on the fly (the largest, the TM-2's table, is 4.8 billion).
+
+| machine | bodies: sag (mm) |
+|---|---|
+| VF-2 | base 5.8, column 5.6, head 6.0, saddle 6.3, table 6.3 |
+| UMC-750 | base 7.3, column 6.1, cradle 5.1, head 5.7, platter 4.8, support-r 5.1 |
+| VF-1 | head 5.9, table 4.8 |
+| VF-3 | head 6.1, table 5.4 |
+| VF-4 | head 6.2, table 5.5 |
+| VF-5/40 | head 4.6, table 5.6 |
+| VF-2YT | head 5.7, table 5.1 |
+| Mini Mill | head 5.6, table 7.1 |
+| TM-1 | head 5.3, table 5.3 |
+| TM-2 | head 5.0, table 5.8 |
+| DM-1 | head 5.8, table 4.8 |
+| DM-2, DT-2 | head 5.8, table 5.0 |
+
+### Envelopes, and the records' bodies
+
+- `forgecad machine model envelope` turns each checked body's mesh, grown by its sag, into
+  boxes. It voxelizes at 5 mm: every cell within the sag plus half a cell of a sample. It fills
+  the inside: whatever the outside cannot reach, plus parity columns for a mesh left open. It
+  merges the cells into boxes and cuts the body carrying the part mount at the datum (its real
+  top). That makes 44,349 boxes over the 13 machines (the UMC-750's base alone is 9,940).
+- tools/machines/haas.py writes these into the records:
+  - each body's `envelope`: those boxes, checked as a solid tree;
+  - its primitives: their coarse hull, at most 32 boxes;
+  - its `.fg` part: the hull, each box 1 mm in, the table's top on its datum.
+- The VF-5/40's head is left on its measured part. Haas's VF-5/40 model has the spindle
+  cartridge (z 720 to 880 at home) and none of the head casting above it, as it has no saddle.
+  The ledger still names it (10.7 mm). Every other ledger is now empty: the checked bodies hold
+  Haas's machines.
+
+### The check
+
+- `forge_machine_lang::collision_trees` gives each checked body its geometry:
+  - **with the host's mesh**: each triangle's box grown by the sag, with the envelope as fill
+    for the inside test (a decimated mesh's own parity is not relied on);
+  - **without**: the envelope;
+  - **a body forgecad ships no model of**: its part, as before.
+- A host supplies meshes with `supply_meshes`. Natively they are the downloaded files; on the
+  web, those the page fetches. The check reads no file, so native = wasm on the same bytes.
+- Certification says what each machine was checked on: "meshes, grown by their measured sag
+  (up to 6.3 mm)" or "containing envelopes (… the meshes are not here)". JSON gives the per-body
+  `geometry`. The app's Setups chip reads "certified · on envelopes" when a setup was checked
+  without the meshes.
+- Speed: a pair with real geometry is proven once over its joints' whole travel, or else over
+  joint-space cells (25 mm, 5°), each cached per process. The primitives are tried before the
+  trees. The examples certify in 2 to 9 s. The VF-2 flange takes 1.9 s (0.9 s on the old parts).
+- The VF-2's table, saddle, base and column are `apart`: kept clear by construction through
+  the whole travel, swept by the record's tests rather than per job.
+- The UMC-750's base model holds its left trunnion support and the structure its head rides
+  past, so its platter and head `ignore` the base, as its cradle already did.
+
+### What flipped
+
+Every example on real machines gives the same result on the meshes and on the envelopes
+(forge-cam-lang tests/real_machines.rs, tests/real_machines_envelopes.rs):
+
+| plan | before | now |
+|---|---|---|
+| pump_cover_cam.fg | certified in full | certified in full |
+| clamp_bar_cam.fg | certified in full | certified in full |
+| sensor_mount_cam.fg | certified in full | certified in full |
+| sensor_mount_crash_cam.fg | refused | refused (the vise's base and drive into the right trunnion support) |
+
+The rest of the forge-cam-lang suite keeps every result, and the kernel's posted jobs on the
+VF-2 and UMC-750 stay clear.
+
+Two answers did change:
+- **The T-slot plunge.** A 6 mm tool 5 mm down the VF-2 table's 16 mm T-slot, 5 mm from each
+  wall, was proven clear on the old measured table, which was taken as exact. It is now
+  not proven clear. The table's sag is 6.3 mm (2 of it the sampling step, 1.4 the chord), so
+  nothing we know of Haas's table proves 5 mm there. This is stricter, and right for what is
+  known.
+- **The UMC-750's own pairs.** Its head against its tilted cradle and platter at the ends of
+  travel (a Near on the old parts, pinned) is clear on the envelopes at the poses checked. The
+  record still cites its crash zones unknown.
+
+Not done here: the sweep-diff digest (verify/forge-exact/fuzz/tests/sweep-diff.digest) needs
+rows for the regenerated Haas parts. Their verdicts come from the Lean reference (`lake
+build`), which is not in this container, so the rows are left for a run that has it.

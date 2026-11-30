@@ -1244,33 +1244,34 @@ fn sim_ready(h: &mut Headless) {
     assert!(h.gui.shell.camsim.is_some(), "no simulation");
 }
 
-/// The pump cover on the Haas VF-2: certified, and the app says against what: the Setups chip
-/// counts the known regions of Haas's model the measured bodies leave out (each named on its
-/// hover), and the simulation's Checks verdict says the same.
+/// The pump cover on the Haas VF-2: certified, and the app says against what: Haas's meshes grown
+/// by their measured sag where they are downloaded (the Setups chip "certified"), else the
+/// envelopes holding them (the chip "certified · on envelopes", what and how to get the meshes
+/// on its hover); the simulation's Checks verdict says the same. No known region of the real
+/// machine is left out.
 #[test]
 fn a_real_machine_plan_says_what_it_was_checked_against() {
     let Some((mut h, _)) = open_real("vf2-gaps", "pump_cover.fg", "pump_cover_cam.fg", &|s| s) else {
         return;
     };
+    let meshes = !forge_machine_builder::models::shipped_meshes("haas-vf-2").is_empty();
     let w = h.gui.shell.cam.as_ref().unwrap();
     let run = w.run.as_ref().unwrap();
     assert_eq!(run.certification, "full");
     let cam = run.cam.as_ref().unwrap();
     assert_eq!(cam.machines.len(), 1);
     let n = &cam.machines[0];
-    assert_eq!((n.machine.as_str(), n.against.as_str()), ("haas-vf-2", "measured bodies"));
-    let gaps = forge_render::shell::cam::machine_gaps(run);
-    assert_eq!(gaps, n.gaps.len());
-    assert!(gaps >= 4, "{:?}", n.gaps);
-    assert!(
-        n.words().contains("known uncontained machine regions") && n.words().contains("head"),
-        "{}",
-        n.words()
-    );
-    assert_eq!(
-        forge_render::gui_camsim_panel::machine_chip(n),
-        format!("Checked against Haas VF-2's measured bodies \u{b7} {gaps} known gaps")
-    );
+    assert_eq!(n.machine, "haas-vf-2");
+    assert_eq!(forge_render::shell::cam::machine_gaps(run), 0, "{:?}", n.gaps);
+    assert_eq!(forge_render::shell::cam::on_envelopes(run), !meshes);
+    let chip = forge_render::gui_camsim_panel::machine_chip(n);
+    if meshes {
+        assert!(n.against.starts_with("meshes, grown by their measured sag"), "{}", n.against);
+        assert_eq!(chip, "Checked against Haas VF-2's meshes (grown by their 6.3 mm sag)");
+    } else {
+        assert!(n.against.starts_with("containing envelopes"), "{}", n.against);
+        assert_eq!(chip, "Checked against Haas VF-2's containing envelopes (meshes not here)");
+    }
     assert!(h.placed("cam:certification").is_some());
     sim_ready(&mut h);
     assert!(h.click("tool:Checks"));

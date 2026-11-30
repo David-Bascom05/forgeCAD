@@ -4,14 +4,15 @@ machining
 # from the top: face, cut the two adjusting slots along their centrelines with a 6 mm end mill
 # ramped in, engrave the marking line with a 60 degree V tool, profile the bar and drill the bolt
 # holes. 3-axis.
-# Real models: the machine's bodies are checked as Haas's measured parts (built into forgecad)
-# and the vise as Haas Tooling's model compiled (kernel/forge-workholding/data/check), so
-# `forgecad cam` certifies the same in any clone. The meshes the app draws them with are Git LFS,
-# left out of normal clones (.lfsconfig): `forgecad machine model fetch haas-mini-mill`, or
+# Real models: the machine's bodies are checked as Haas's meshes grown by their measured sag
+# where they are downloaded, else as the envelopes holding them (built into forgecad), and the
+# vise as Haas Tooling's model compiled (kernel/forge-workholding/data/check); the reply says
+# which. The meshes are Git LFS, left out of normal clones (.lfsconfig): `forgecad machine model
+# fetch haas-mini-mill`, or
 # git lfs pull --include="kernel/forge-machine/data/models/haas/haas-mini-mill/**,kernel/forge-workholding/data/models/haas-tooling/**".
-# Not fetched, nothing checked changes, and it is said, not hidden: the reply warns that the
-# machine's models are not downloaded and how to get them, and the simulation draws its bodies'
-# parts with a "not downloaded" status.
+# Not fetched, it is said, not hidden: the reply warns that the machine's models are not
+# downloaded and how to get them, and the simulation draws the envelopes. This plan certifies
+# the same either way.
 shared tol = 0.01
 
 f    = part("clamp_bar.fg", material: "6061-T6")
