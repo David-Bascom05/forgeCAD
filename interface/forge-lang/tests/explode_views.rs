@@ -1,4 +1,4 @@
-//! Saved exploded views: `NAME = explode(step(OCC, along: DIR, by: D), ..)` read into the
+//! Saved exploded views: `NAME = explode((OCC, DIR, D), ..)` read into the
 //! assembly's views, written back as the app writes them, refused when malformed, and drawn by
 //! name in a drawing (`base_view(.., explode: "NAME")`), a name it lacks a typed warning.
 
@@ -35,7 +35,7 @@ const TOP: &str = "assembly
 base = part(\"plate.fg\", ground: true)
 peg = part(\"pin.fg\", at: pose(at: (0, 0, 5)), ground: true)
 peg2 = part(\"pin.fg\", at: pose(at: (10, 0, 5)), ground: true)
-service = explode(step(peg, along: Z, by: 40), step([peg, peg2], along: -X, by: 15))
+service = explode((peg, Z, 40), ([peg, peg2], -X, 15))
 ";
 
 fn project(tag: &str) -> PathBuf {
@@ -63,7 +63,7 @@ fn a_view_is_read_with_its_steps_and_written_back() {
     // the app's text for it is the document's
     assert_eq!(
         v[0].text(),
-        "service = explode(step(peg, along: Z, by: 40), step([peg, peg2], along: -X, by: 15))"
+        "service = explode((peg, Z, 40), ([peg, peg2], -X, 15))"
     );
     let at = forge_lang::explode::manual_at(&v[0], &["base", "peg", "peg2"], 1.0);
     assert_eq!(at, [[0.0; 3], [-15.0, 0.0, 40.0], [-15.0, 0.0, 0.0]]);
@@ -73,14 +73,14 @@ fn a_view_is_read_with_its_steps_and_written_back() {
 fn a_malformed_view_is_refused() {
     let d = project("bad");
     let kind = |s: &str| {
-        let r = run_in(&d, &TOP.replace("service = explode(step(peg, along: Z, by: 40), step([peg, peg2], along: -X, by: 15))", s));
+        let r = run_in(&d, &TOP.replace("service = explode((peg, Z, 40), ([peg, peg2], -X, 15))", s));
         r.errors.first().map(|e| e.kind())
     };
     assert_eq!(kind("v = explode()"), Some("MissingArg"));
-    assert_eq!(kind("v = explode(step(peg, along: Z))"), Some("MissingArg"));
-    assert_eq!(kind("v = explode(step(peg, along: (0, 0, 0), by: 4))"), Some("BadValue"));
+    assert_eq!(kind("v = explode((peg, Z))"), Some("WrongType"));
+    assert_eq!(kind("v = explode((peg, (0, 0, 0), 4))"), Some("BadValue"));
     assert_eq!(kind("v = explode(peg)"), Some("WrongType"));
-    assert_eq!(kind("v = explode(step(\"peg\", along: Z, by: 4))"), Some("WrongType"));
+    assert_eq!(kind("v = explode((\"peg\", Z, 4))"), Some("WrongType"));
 }
 
 #[test]

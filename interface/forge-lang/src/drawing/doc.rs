@@ -291,6 +291,9 @@ pub struct SheetDef {
     pub title_block: Option<String>,
 }
 
+/// A title block's cell: x, y, width, height (mm from the block's lower left), label, text.
+pub type TitleCell = (f64, f64, f64, f64, String, String);
+
 /// A drawing's dimension units: millimetres, or inches as ASME Y14.5 writes them (3 places
 /// unless said, no zero before the point, trailing zeros kept).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -587,7 +590,7 @@ pub enum ItemKind {
     /// A title block's cells: x, y, width, height (mm from its lower left), label, and text
     /// with `{title}`, `{number}`, .., `{iprop.KEY}` filled in.
     TitleBlock {
-        cells: Vec<(f64, f64, f64, f64, String, String)>,
+        cells: Vec<TitleCell>,
     },
     /// The revisions: written rows (rev, date, description, by), or the file's releases.
     RevTable {

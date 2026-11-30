@@ -267,8 +267,8 @@ pub fn cell(c: &Column, i: usize, l: &Line) -> Cell {
     }
 }
 
-fn round(v: f64, places: i32) -> f64 {
-    let k = 10f64.powi(places);
+fn round(v: f64, places: u32) -> f64 {
+    let k = 10u32.pow(places) as f64;
     (v * k).round() / k
 }
 

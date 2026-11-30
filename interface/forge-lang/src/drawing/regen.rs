@@ -528,7 +528,7 @@ struct Ctx {
     models: Vec<ModelOut>,
     sheets: Vec<(String, doc::SheetDef)>,
     /// The drawing's own title blocks, by their items.
-    title_blocks: Vec<(String, Vec<(f64, f64, f64, f64, String, String)>)>,
+    title_blocks: Vec<(String, Vec<doc::TitleCell>)>,
     views: Vec<ViewOut>,
     errors: Vec<DrawError>,
     letters: usize,

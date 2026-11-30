@@ -84,7 +84,7 @@ fn asm(h: &mut Headless) -> &mut forge_render::shell::fgasm::AsmPanel {
 
 #[test]
 fn a_saved_view_is_played_and_a_step_added_to_it() {
-    let top = format!("{TOP}service = explode(step(peg, along: Z, by: 40))\n");
+    let top = format!("{TOP}service = explode((peg, Z, 40))\n");
     let Some(mut h) = open(&project("saved", &top)) else { return };
     assert_eq!(asm(&mut h).explode_views.len(), 1);
     click(&mut h, "asm:explode:view:service");
@@ -120,7 +120,7 @@ fn a_saved_view_is_played_and_a_step_added_to_it() {
         ops,
         [Op::ReplaceFeature {
             id: "service".into(),
-            text: "service = explode(step(peg, along: Z, by: 40), step(peg, along: -X, by: 15))".into()
+            text: "service = explode((peg, Z, 40), (peg, -X, 15))".into()
         }],
         "{}",
         h.gui.shell.status
@@ -142,7 +142,7 @@ fn a_first_step_makes_a_view() {
         ops,
         [Op::AddFeature {
             before: None,
-            text: "exploded = explode(step(peg, along: Y, by: 30))".into()
+            text: "exploded = explode((peg, Y, 30))".into()
         }]
     );
     settle(&mut h);

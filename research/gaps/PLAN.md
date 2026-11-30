@@ -62,7 +62,7 @@ From `claude/repo-review-mbdrlj-gaps-asm-drawing`, stacked on PR A:
 |---|---|---|
 | 4a | `bill = bom(columns: [..], level: "top" \| "flat")`; `forge_lang::bom` table, CSV (RFC 4180) and XLSX of our own (SpreadsheetML zipped by `forge_mesh::zip`); `forgecad export F bom [csv\|xlsx] [top\|flat]`; the BOM dialog's level and columns, Save to Document, Export CSV / Excel (`Shell::offer`) | `bom.rs`, GUI `bom_dialog.rs` |
 | 4b | `ReplaceOccurrence{id, file, remap}` and `replace::plan` (kept, remapped by role on the same kind, or to pick); exact inverse (forge-sync); the occurrence menu's Replace… | `replace.rs`, forge-sync `inverse` test, GUI `asm_replace.rs` |
-| 4c | `NAME = explode(step(OCC, along: DIR, by: D), ..)`; the Explode window plays a saved view, its trails by the steps' corners, Add Step; `base_view(.., explode: "NAME")` | `explode_views.rs`, GUI `explode_ui.rs` |
+| 4c | `NAME = explode((OCC, DIR, D), ..)`; the Explode window plays a saved view, its trails by the steps' corners, Add Step; `base_view(.., explode: "NAME")` | `explode_views.rs`, GUI `explode_ui.rs` |
 | 4d | `ctx = in_context(ASM, REF, at:, normal:, x:)`: a part's plane from its assembly, the frame cached in the call (the part builds alone); Manage › In Context adds one and Update in Context refreshes them | `in_context.rs`, GUI `in_context_ui.rs` |
 | 4e | `NAME = cut(TOOL, through: [..])`: the tool occurrence's posed solid out of what it goes through, after the solve; Assemble › Cut | `asm_cuts.rs`, GUI `asm_cut_ui.rs` |
 | 4f | design: `flexible-subassemblies.md` (built next round) | |

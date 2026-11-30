@@ -133,7 +133,7 @@ pub fn apply(src: &str, id: &str, file: &str, remap: &[(String, String)]) -> R<S
             edits.push((sp.lo, sp.hi, new.clone()));
         }
     }
-    edits.sort_by(|a, b| b.0.cmp(&a.0));
+    edits.sort_by_key(|e| std::cmp::Reverse(e.0));
     let mut out = src.to_string();
     for (lo, hi, t) in edits {
         out.replace_range(lo as usize..hi as usize, &t);

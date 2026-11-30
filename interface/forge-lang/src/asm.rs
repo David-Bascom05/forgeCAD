@@ -57,7 +57,6 @@ pub const NAMES: &[&str] = &[
     "ground",
     "bom",
     "explode",
-    "step",
     "cut",
 ];
 
@@ -144,8 +143,6 @@ pub enum AsmVal {
     },
     /// A harness or one of its items (`harness.rs`).
     Harness(crate::harness::HVal),
-    /// A step of an exploded view (`step(lid, along: Z, by: 40)`).
-    Step(crate::explode::Step),
 }
 
 impl AsmVal {
@@ -161,7 +158,6 @@ impl AsmVal {
             AsmVal::Pose(_) => Ty::Pose,
             AsmVal::Harness(_) => Ty::Harness,
             AsmVal::Full => Ty::Word,
-            AsmVal::Step(_) => Ty::Check,
             AsmVal::Def(_) | AsmVal::Call { .. } | AsmVal::Foreign { .. } | AsmVal::ForeignCall { .. } => {
                 Ty::Function
             }
@@ -289,7 +285,7 @@ pub struct Doc {
     pub harnesses: Vec<crate::harness::HarnessDef>,
     /// Its bill of materials' columns and level (`bom(..)`), if it says.
     pub bom: Option<crate::bom::Spec>,
-    /// Its saved exploded views (`NAME = explode(step(..), ..)`).
+    /// Its saved exploded views (`NAME = explode((OCC, DIR, D), ..)`).
     pub explodes: Vec<crate::explode::View>,
     /// Its cuts (`NAME = cut(TOOL, through: [..])`), in order.
     pub cuts: Vec<CutDef>,
@@ -1126,34 +1122,6 @@ fn asm_call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
             Ok(asm(AsmVal::Inst(id)))
         }
         "std" => std_part(ev, args, span),
-        "step" => {
-            let a = Args::bind(ev, name, &["of", "along", "by"], args, span)?;
-            let of = a.req("of")?;
-            let occs = match &of {
-                Value::List(xs) | Value::Tuple(xs) => xs
-                    .iter()
-                    .map(|x| inst_of(x, a.span("of"), "a step's occurrence"))
-                    .collect::<R<Vec<_>>>()?,
-                x => vec![inst_of(x, a.span("of"), "a step's occurrence")?],
-            };
-            let along = vec3(&a.req("along")?, a.span("along"), "a step's direction")?;
-            let along = along.normalize().ok_or(Error::BadValue {
-                span: a.span("along"),
-                what: "a step's direction",
-                value: 0.0,
-            })?;
-            let by = a.num("by", LEN)?.ok_or(Error::MissingArg {
-                span,
-                func: name,
-                arg: "by",
-            })?;
-            let g = along.get();
-            Ok(asm(AsmVal::Step(crate::explode::Step {
-                occs,
-                along: [g.x as f32, g.y as f32, g.z as f32],
-                by: by.v as f32,
-            })))
-        }
         "cut" => {
             let a = Args::bind(ev, name, &["tool", "through"], args, span)?;
             let tool = inst_of(&a.req("tool")?, a.span("tool"), "a cut's tool")?;
@@ -1192,18 +1160,35 @@ fn asm_call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
                         arg: x.name.as_ref().map_or_else(String::new, |n| n.0.clone()),
                     });
                 }
+                // a step: (what moves, along, by)
                 let v = ev.expr(&x.value)?;
-                let found = match &v {
-                    Value::Asm(s) => match &**s {
-                        AsmVal::Step(st) => Some(st.clone()),
-                        _ => None,
-                    },
-                    _ => None,
+                let sp = x.value.span;
+                let Value::Tuple(t) = &v else {
+                    return Err(wrong(sp, "an exploded view's step: (occurrences, direction, distance)", Ty::Tuple, &v));
                 };
-                match found {
-                    Some(st) => steps.push(st),
-                    None => return Err(wrong(x.value.span, "an exploded view's step", Ty::Check, &v)),
+                if t.len() != 3 {
+                    return Err(wrong(sp, "an exploded view's step: (occurrences, direction, distance)", Ty::Tuple, &v));
                 }
+                let occs = match &t[0] {
+                    Value::List(xs) | Value::Tuple(xs) => xs
+                        .iter()
+                        .map(|x| inst_of(x, sp, "a step's occurrence"))
+                        .collect::<R<Vec<_>>>()?,
+                    x => vec![inst_of(x, sp, "a step's occurrence")?],
+                };
+                let along = vec3(&t[1], sp, "a step's direction")?;
+                let along = along.normalize().ok_or(Error::BadValue {
+                    span: sp,
+                    what: "a step's direction",
+                    value: 0.0,
+                })?;
+                let by = num_of(t[2].clone(), &[Dim::Length], sp, "a step's distance")?.v;
+                let g = along.get();
+                steps.push(crate::explode::Step {
+                    occs,
+                    along: [g.x as f32, g.y as f32, g.z as f32],
+                    by: by as f32,
+                });
             }
             if steps.is_empty() {
                 return Err(Error::MissingArg {

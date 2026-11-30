@@ -399,7 +399,7 @@ pub struct Step {
     pub by: f32,
 }
 
-/// A saved exploded view (`NAME = explode(step(..), ..)`): its steps, in the order they happen.
+/// A saved exploded view (`NAME = explode((OCC, DIR, D), ..)`): its steps, in the order they happen.
 #[derive(Clone, Debug, PartialEq)]
 pub struct View {
     pub name: String,
@@ -407,7 +407,7 @@ pub struct View {
 }
 
 impl Step {
-    /// The step as a document writes it: `step(lid, along: Z, by: 40)`.
+    /// The step as a document writes it: `(lid, Z, 40)`.
     pub fn text(&self) -> String {
         let of = match self.occs.as_slice() {
             [one] => one.clone(),
@@ -434,12 +434,12 @@ impl Step {
             },
             str::to_string,
         );
-        format!("step({of}, along: {along}, by: {})", forge_units::trim(f64::from(self.by)))
+        format!("({of}, {along}, {})", forge_units::trim(f64::from(self.by)))
     }
 }
 
 impl View {
-    /// The statement that makes it: `NAME = explode(step(..), ..)`.
+    /// The statement that makes it: `NAME = explode((OCC, DIR, D), ..)`.
     pub fn text(&self) -> String {
         let steps: Vec<String> = self.steps.iter().map(Step::text).collect();
         format!("{} = explode({})", self.name, steps.join(", "))

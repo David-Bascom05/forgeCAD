@@ -1389,10 +1389,11 @@ hinge = revolute(lid.hp, base.hp, turn: open)         # naming bodies makes them
   part's in-context planes with their sources, adds one (an assembly beside it that places
   this part, a reference typed), and Update in Context sets every one's frame from its
   assembly again, one undo step.
-- **Exploded views:** `service = explode(step(lid, along: Z, by: 40), step([bolts, nut], along:
-  -X, by: 15))`: steps in turn, each moving its occurrences (and what is placed under them: a
-  subassembly's parts, a pattern's copies) `by` along a direction (`X`, `-Z`, `(1, 1, 0)`). A step
-  with no `by:` or an empty view is `MissingArg`, a zero direction `BadValue`. The app's Explode
+- **Exploded views:** `service = explode((lid, Z, 40), ([bolts, nut], -X, 15))`: steps in turn, each
+  `(occurrences, direction, distance)` moving its occurrences (and what is placed under them: a
+  subassembly's parts, a pattern's copies) the distance along the direction (`X`, `-Z`, `(1, 1,
+  0)`). A step that isn't such a triple is `WrongType`, an empty view `MissingArg`, a zero
+  direction `BadValue`. The app's Explode
   window plays a saved view or the automatic one, draws each part's trail by its steps' corners,
   and adds a step (the browser's occurrence, ±X ±Y ±Z, a distance) to the view shown, or makes
   `exploded = explode(..)`. A drawing's `base_view(.., explode: "service")` draws that view (a
