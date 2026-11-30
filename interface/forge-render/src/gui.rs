@@ -1254,6 +1254,42 @@ impl Gui {
                         self.apply_fg();
                         continue;
                     }
+                    Action::StartSketch3d => {
+                        let taken: Vec<String> = self
+                            .shell
+                            .fg
+                            .as_ref()
+                            .map(|p| p.feats.iter().map(|f| f.id.clone()).collect())
+                            .unwrap_or_default();
+                        self.shell.space_draw = Some(crate::shell::fgspace::SpaceDraw::new(&taken));
+                        continue;
+                    }
+                    Action::FinishSketch3d => {
+                        if let Some(d) = self.shell.space_draw.take() {
+                            match d.text() {
+                                Some(text) => {
+                                    if let Some(p) = self.shell.fg.as_mut() {
+                                        p.out.push(crate::shell::fg::FgAct::Apply(forge_lang::error::Op::AddFeature {
+                                            before: None,
+                                            text,
+                                        }));
+                                    }
+                                    self.shell.status = format!("3D sketch {} written", d.id);
+                                    self.apply_fg();
+                                }
+                                None => {
+                                    self.shell.status = "A 3D sketch needs a line: place two points at least".into();
+                                    self.shell.space_draw = Some(d);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    Action::CancelSketch3d => {
+                        self.shell.space_draw = None;
+                        self.shell.status.clear();
+                        continue;
+                    }
                     Action::StartSketch => {
                         self.shell.sketch_pick = true;
                         self.shell.status = "Pick a planar face or an origin plane to sketch on, or a sketch in the browser to edit".into();
@@ -3413,6 +3449,11 @@ impl Gui {
         };
         if kind == "sketch" {
             self.fg_edit_sketch(id);
+            return;
+        }
+        if kind == "sketch3d" {
+            self.shell.status =
+                format!("{id} is a 3D sketch: its rows are changed in the part's .fg text (or by the agent); 3D Sketch draws a new one");
             return;
         }
         if crate::shell::sheet::is_sheet_kind(&kind) {

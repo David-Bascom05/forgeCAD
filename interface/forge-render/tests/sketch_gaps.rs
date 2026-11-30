@@ -305,3 +305,58 @@ fn a_click_inside_crossing_curves_picks_that_region_for_an_extrude() {
     let run = forge_lang::run(&src, Default::default(), Default::default()).0;
     assert!(run.ok(), "{:?}\n{src}", run.errors);
 }
+
+/// Where a point of the part's frame is on the screen.
+fn screen3(h: &Headless, w: [f64; 3]) -> egui::Pos2 {
+    let (cam, size) = h.gui.shell.camera.unwrap();
+    let on = cam.pixel_of(w.map(|v| v as f32), size.0, size.1).unwrap();
+    h.gui.shell.view_rect.min + egui::vec2(on.0, on.1)
+}
+
+#[test]
+fn a_3d_sketch_drawn_with_axis_locks_writes_a_held_run_a_sweep_takes() {
+    let Some(mut h) = open("space") else { return };
+    // the open sketch closed: the part as it is
+    h.gui.shell.out.push(Action::CancelSketch);
+    steps(&mut h, 3);
+    assert!(h.click("tool:3D Sketch"), "a 3D Sketch button");
+    steps(&mut h, 2);
+    assert!(h.gui.shell.space_draw.is_some());
+    // on the XY plane: the first point, then along X, then up Z
+    for (w, key) in [
+        ([-20.0, 40.0, 0.0], None),
+        ([25.0, 40.0, 0.0], Some(egui::Key::X)),
+        ([25.0, 40.0, 30.0], Some(egui::Key::Z)),
+    ] {
+        if let Some(k) = key {
+            h.key(k);
+            steps(&mut h, 1);
+        }
+        let at = screen3(&h, w);
+        h.click_at(at.x, at.y);
+        steps(&mut h, 2);
+    }
+    let d = h.gui.shell.space_draw.clone().unwrap();
+    assert_eq!(d.pts.len(), 3, "{d:?}");
+    assert!(h.gui.shell.status.contains("along Z"), "{}", h.gui.shell.status);
+    for (got, want) in d.pts.iter().zip([[-20.0, 40.0, 0.0], [25.0, 40.0, 0.0], [25.0, 40.0, 30.0]]) {
+        for k in 0..3 {
+            assert!((got[k] - want[k]).abs() < 0.6, "{:?} vs {want:?}", d.pts);
+        }
+    }
+    shot(&mut h, "sketch3d-drawing");
+    h.key(egui::Key::Enter);
+    steps(&mut h, 3);
+    assert!(h.gui.shell.space_draw.is_none());
+    assert!(h.until(ready), "{}", h.gui.shell.status);
+    let src = h.gui.fg.as_ref().unwrap().src.clone();
+    assert!(src.contains("sketch sk3d1(on: space) {\n  p1 = pt3(x1, y1, z1)\n"), "{src}");
+    assert!(src.contains("  along(l1, X)\n") && src.contains("  along(l2, Z)\n"), "{src}");
+    let run = forge_lang::run(&src, Default::default(), Default::default()).0;
+    assert!(run.errors.is_empty(), "{:?}\n{src}", run.errors);
+    // a sweep's path pick offers the run's lines in the view
+    let refs = h.gui.shell.fg.as_ref().unwrap().sketches.iter().find(|s| s.id == "sk3d1").cloned();
+    let refs = refs.expect("the 3D sketch among the part's sketches");
+    assert_eq!(refs.lines, ["sk3d1.l1", "sk3d1.l2"]);
+    shot(&mut h, "sketch3d-written");
+}

@@ -46,6 +46,7 @@ pub fn icon(kind: &str) -> &'static str {
         "thread" => "thread",
         "pattern" => "rect",
         "sketch" => "sketch",
+        "sketch3d" => "sketch3d",
         "plane" => "plane",
         "axis" => "axis",
         "point" => "point",

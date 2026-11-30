@@ -322,7 +322,10 @@ fn groups(s: &Shell) -> Vec<Group> {
         return vec![
             g(
                 "Sketch",
-                vec![go("Start Sketch", "sketch", Action::StartSketch, s.sketch_pick)],
+                vec![
+                    go("Start Sketch", "sketch", Action::StartSketch, s.sketch_pick),
+                    go("3D Sketch", "sketch3d", Action::StartSketch3d, s.space_draw.is_some()),
+                ],
                 vec![],
             ),
             g("Structure", vec![fg_new("Members", "member", "members")], vec![]),
@@ -355,7 +358,10 @@ fn groups(s: &Shell) -> Vec<Group> {
         0 => vec![
             g(
                 "Sketch",
-                vec![go("Start Sketch", "sketch", Action::StartSketch, s.sketch_pick)],
+                vec![
+                    go("Start Sketch", "sketch", Action::StartSketch, s.sketch_pick),
+                    go("3D Sketch", "sketch3d", Action::StartSketch3d, s.space_draw.is_some()),
+                ],
                 vec![],
             ),
             g(

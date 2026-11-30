@@ -124,6 +124,22 @@ pub fn block(ev: &mut Eval, s: &Stmt, args: &[Arg], body: &[Stmt]) -> R<Value> {
             dof,
         });
     }
+    // in the history like a sketch: nothing in the kernel, its place and name in the browser
+    let model = forge_model::Sketch {
+        plane: forge_math::Frame::WORLD,
+        on: None,
+        at: None,
+        solved: forge_sketch::Sketch::new(forge_math::Frame::WORLD),
+        names: vec![],
+        note: Default::default(),
+    };
+    ev.push_feature(
+        &id,
+        "sketch3d",
+        forge_model::Feature::Sketch(Box::new(model)),
+        s.span,
+        vec![],
+    )?;
     Ok(Value::Space(Rc::new(SpaceVal::Sketch(sp))))
 }
 
@@ -529,4 +545,58 @@ pub fn path_piece(v: &SpaceVal) -> Option<(forge_ops::sweep::PathSeg, Point3, Po
         }
         Ent3::Spline { .. } | Ent3::Point { .. } => None,
     }
+}
+
+/// What a UI shows of a sketch in space and picks from it: its lines (axes, paths), arcs and
+/// splines (paths), named points, each as a polyline in the world.
+pub fn refs(id: &str, sp: &Rc<RefCell<Sp>>) -> crate::anchors::SketchRefs {
+    let s = sp.borrow();
+    let mut r = crate::anchors::SketchRefs {
+        id: id.to_string(),
+        ..Default::default()
+    };
+    let w = |p: Point3| [p.x, p.y, p.z];
+    for (name, v) in &s.named {
+        let Value::Space(sv) = v else { continue };
+        let SpaceVal::Ent(_, e) = &**sv else { continue };
+        let text = format!("{id}.{name}");
+        let Some(ent) = s.s.entity(*e) else { continue };
+        let line: Vec<[f64; 3]> = match ent {
+            Ent3::Point { .. } => {
+                r.points.push(text.clone());
+                vec![w(s.s.point(*e))]
+            }
+            Ent3::Line { a, b } => {
+                r.lines.push(text.clone());
+                vec![w(s.s.point(*a)), w(s.s.point(*b))]
+            }
+            Ent3::Arc { .. } => {
+                r.curves.push(text.clone());
+                let Some((c, rad, n, sweep)) = s.s.arc(*e) else {
+                    continue;
+                };
+                let Ent3::Arc { a, .. } = ent else { continue };
+                let (Some(z), Some(x)) = (n.normalize(), Some(s.s.point(*a) - c)) else {
+                    continue;
+                };
+                let Some(f) = forge_math::Frame::from_zx(c, z, x) else {
+                    continue;
+                };
+                let k = 32;
+                (0..=k)
+                    .map(|i| {
+                        let t = sweep * i as f64 / k as f64;
+                        let (sn, cs) = forge_math::dmath::sin_cos(t);
+                        w(f.plane_point(forge_math::Point2::new(rad * cs, rad * sn)))
+                    })
+                    .collect()
+            }
+            Ent3::Spline { pts } => {
+                r.curves.push(text.clone());
+                pts.iter().map(|p| w(s.s.point(*p))).collect()
+            }
+        };
+        r.shapes.push((text, line));
+    }
+    r
 }

@@ -165,6 +165,11 @@ fn face_names(v: &Value) -> Option<Vec<Name>> {
 }
 
 fn sketch_refs(id: &str, v: &Value) -> Option<SketchRefs> {
+    if let Value::Space(s) = v
+        && let crate::space::SpaceVal::Sketch(sp) = &**s
+    {
+        return Some(crate::space::refs(id, sp));
+    }
     let Value::Sketch(s) = v else { return None };
     let sk = s.borrow();
     let mut r = SketchRefs {
@@ -266,6 +271,7 @@ pub fn find(ev: &mut Eval, body: Option<&Body>) -> Anchors {
         match &v {
             Value::Map(_) => instances(&name, &v, &mut bases),
             Value::Feature(_) | Value::Sketch(_) | Value::Sheet(_) => bases.push((name, v)),
+            Value::Space(s) if matches!(&**s, crate::space::SpaceVal::Sketch(_)) => bases.push((name, v)),
             _ => {}
         }
     }
