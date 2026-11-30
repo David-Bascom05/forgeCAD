@@ -13,10 +13,14 @@ on:
   push:
     branches: [main]
     paths: ["verify/ieee754/**", "research/kernel-audit/float-verification/**",
-      "kernel/forge-math/src/predicates.rs", ".github/workflows/ieee754.yml"]
+      "kernel/forge-math/src/predicates.rs", ".github/workflows/ieee754.yml",
+      # research/kernel-audit/float-verification/lean requires verify/aeneas/bridge
+      "verify/aeneas/bridge/**"]
   pull_request:
     paths: ["verify/ieee754/**", "research/kernel-audit/float-verification/**",
-      "kernel/forge-math/src/predicates.rs", ".github/workflows/ieee754.yml"]
+      "kernel/forge-math/src/predicates.rs", ".github/workflows/ieee754.yml",
+      # research/kernel-audit/float-verification/lean requires verify/aeneas/bridge
+      "verify/aeneas/bridge/**"]
   workflow_dispatch:
 
 # A new push to a pull request cancels that pull request's runs still queued or running for its

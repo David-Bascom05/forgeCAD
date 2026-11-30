@@ -11,10 +11,14 @@ on:
   push:
     branches: [main]
     paths: ["verify/forge-machine/**", "verify/forge-cam/ForgeCam/Post.lean", "verify/aeneas/forge-machine-core/**",
-      "kernel/forge-machine-core/**", ".github/workflows/forge-machine.yml"]
+      "kernel/forge-machine-core/**", ".github/workflows/forge-machine.yml",
+      # the Lean packages require ../forge-cam and build against its Mathlib (packagesDir)
+      "verify/forge-cam/lakefile.toml", "verify/forge-cam/lake-manifest.json", "verify/forge-cam/lean-toolchain"]
   pull_request:
     paths: ["verify/forge-machine/**", "verify/forge-cam/ForgeCam/Post.lean", "verify/aeneas/forge-machine-core/**",
-      "kernel/forge-machine-core/**", ".github/workflows/forge-machine.yml"]
+      "kernel/forge-machine-core/**", ".github/workflows/forge-machine.yml",
+      # the Lean packages require ../forge-cam and build against its Mathlib (packagesDir)
+      "verify/forge-cam/lakefile.toml", "verify/forge-cam/lake-manifest.json", "verify/forge-cam/lean-toolchain"]
   workflow_dispatch:
 
 # A new push to a pull request cancels that pull request's runs still queued or running for its
