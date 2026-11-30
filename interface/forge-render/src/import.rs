@@ -82,8 +82,14 @@ pub struct Row {
     pub detail: String,
     /// The part file written, if one was.
     pub part: Option<String>,
-    /// Why it stopped or was refused, the FreeCAD feature named: `Pocket001 "Slot": ...`.
+    /// Why it stopped or was refused, in words, the FreeCAD feature first: `Not translated: Vent
+    /// (Pocket001) runs Up to face, which isn't translated yet: ..`.
     pub problem: Option<String>,
+    /// The file's raw value behind the problem (`Type = 3`), for a hover.
+    pub raw: Option<String>,
+    /// What to do where no part file was written: `its 1 translated feature isn't saved; import
+    /// again after changing Vent`.
+    pub remedy: Option<String>,
     /// What was kept as a number though the file relates it, and the like.
     pub notes: Vec<String>,
 }
@@ -145,11 +151,31 @@ pub fn row(b: &forge_import::Body, part: Option<String>) -> Row {
     if !b.links.is_empty() {
         detail += &format!(" · {}", plural(b.links.len(), "linked param", "linked params"));
     }
-    let problem = b.fail.as_ref().map(|f| {
-        let at = b.at.as_ref().map_or(String::new(), |a| format!("{a}: "));
-        match outcome {
-            Outcome::Stopped => format!("Stopped at {at}{}", f.why()),
-            _ => format!("Not translated: {at}{}", f.why()),
+    // the importer's words, the feature at fault first (`Body::problem`)
+    let (problem, raw) = match b.problem() {
+        Some((text, raw)) => (
+            Some(match outcome {
+                Outcome::Stopped => format!("Stopped: {text}"),
+                _ => format!("Not translated: {text}"),
+            }),
+            raw,
+        ),
+        None => (None, None),
+    };
+    // no part file: what was translated is lost until the feature at fault is changed
+    let remedy = (outcome == Outcome::Refused && b.fg.is_none()).then(|| {
+        // `Vent (Pocket001)`: its Label
+        let what =
+            b.at.as_deref()
+                .map(|a| a.split(" (").next().unwrap_or(a).trim_matches('"'));
+        let again = match what {
+            Some(w) => format!("import again after changing {w}"),
+            None => "import again after changing it in FreeCAD".to_string(),
+        };
+        match b.done {
+            0 => format!("Nothing of it is saved; {again}"),
+            1 => format!("Its 1 translated feature isn't saved; {again}"),
+            n => format!("Its {n} translated features aren't saved; {again}"),
         }
     });
     let mut notes = b.warnings.clone();
@@ -162,6 +188,8 @@ pub fn row(b: &forge_import::Body, part: Option<String>) -> Row {
         detail,
         part,
         problem,
+        raw,
+        remedy,
         notes,
     }
 }
@@ -332,6 +360,8 @@ fn run_model(job: &Job) -> Result<Report, String> {
         detail,
         part: Some(shown(&part)),
         problem: None,
+        raw: None,
+        remedy: None,
         notes,
     };
     Ok(Report {

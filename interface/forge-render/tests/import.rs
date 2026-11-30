@@ -160,6 +160,11 @@ fn doc(objs: &[Obj]) -> String {
     )
 }
 
+/// Cover's refusal as the report words it: the feature first, what would work.
+const VENT: &str = "Not translated: Vent (Pocket001) runs Up to face, which isn't translated yet: \
+                    set it to Dimension, Two dimensions, Through all or To first in FreeCAD, or draw \
+                    the cut in Forge after import";
+
 fn with(mut o: Obj, more: &[(&'static str, String)]) -> Obj {
     o.2.extend(more.iter().cloned());
     o
@@ -341,9 +346,12 @@ fn the_apps_import_writes_the_bytes_the_cli_writes() {
     assert_ne!(c.outcome, Outcome::Translated, "{c:?}");
     let why = c.problem.as_deref().expect("why");
     // the FreeCAD feature at fault, named, and why in words
+    assert_eq!(why, VENT);
+    // its raw value, for the hover; what to do, as nothing of it was saved
+    assert_eq!(c.raw.as_deref(), Some("Type = 3"));
     assert_eq!(
-        why,
-        "Not translated: Pocket001 \"Vent\": a pad or pocket of type 3"
+        c.remedy.as_deref(),
+        Some("Its 1 translated feature isn't saved; import again after changing Vent")
     );
     assert!(r.summary.starts_with("Imported "), "{}", r.summary);
     assert_eq!(
@@ -739,10 +747,7 @@ fn refused(size: (f32, f32)) {
     };
     assert_eq!(r.rows.len(), 2);
     let why = r.rows[1].problem.clone().unwrap();
-    assert_eq!(
-        why,
-        "Not translated: Pocket001 \"Vent\": a pad or pocket of type 3"
-    );
+    assert_eq!(why, VENT);
     // nothing opened
     assert!(h.gui.fg.is_none());
     assert!(h.gui.shell.place("import:row:1").is_some());

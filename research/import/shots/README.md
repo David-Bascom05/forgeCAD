@@ -19,7 +19,8 @@ of a named diameter `t - 2`, labels on everything; it translates with 7 linked p
    `dims_b2`) and the params that read them (`slot_cut.d = t_ / 2`); editing `t_` rebuilds every
    reader (the tests check it).
 7. `*-7-report-refused`: both bodies (in the page through File > Open): Cover not translated,
-   the FreeCAD feature at fault named, why in words.
+   in the importer's words with what would work (the raw `Type = 3` on hover), and what to do
+   about its unsaved translated feature. The folder shows by its name, its path on hover.
 
 Made by:
 

@@ -152,12 +152,16 @@ impl ImportDlg {
     }
 }
 
-/// The folder as the dialog shows it: a page's project by name.
+/// The folder as the dialog shows it: its name (the whole path is its hover); a page's project
+/// by name.
 fn folder_words(d: &ImportDlg) -> String {
     if d.dir_fixed {
-        "The project's folder".into()
-    } else {
-        d.dir.clone()
+        return "The project's folder".into();
+    }
+    let p = std::path::Path::new(&d.dir);
+    match p.file_name().and_then(|n| n.to_str()) {
+        Some(n) if !n.is_empty() => n.to_string(),
+        _ => d.dir.clone(),
     }
 }
 
@@ -425,15 +429,19 @@ fn report(
         Ok(rep) => {
             let s = ui.label(RichText::new(&rep.summary).font(theme::body()).color(t.ink));
             places.push(("import:summary".into(), s.rect));
-            ui.label(
+            // the folder by its name, the whole path on hover
+            let r = ui.label(
                 RichText::new(if d.dir_fixed {
                     "In the project's folder".to_string()
                 } else {
-                    format!("In {}", rep.dir)
+                    format!("In {}", folder_words(d))
                 })
                 .font(theme::caption())
                 .color(t.ink2),
             );
+            if !d.dir_fixed {
+                r.on_hover_text(&rep.dir);
+            }
             ui.add_space(S2);
             egui::ScrollArea::vertical()
                 .id_salt("import-report")
@@ -456,23 +464,33 @@ fn report(
                             .response;
                         places.push((format!("import:row:{k}"), top.rect));
                         let line = |ui: &mut egui::Ui, s: &str, c| {
-                            ui.add(egui::Label::new(RichText::new(s).font(theme::small()).color(c)).wrap());
+                            ui.add(egui::Label::new(RichText::new(s).font(theme::small()).color(c)).wrap())
                         };
                         line(ui, &row.detail, t.ink2);
                         match &row.part {
-                            Some(p) => line(ui, &format!("Part file: {}", file_words(p, &d.dir)), t.ink2),
-                            None => line(ui, "No part file written", t.ink2),
+                            Some(p) => {
+                                line(ui, &format!("Part file: {}", file_words(p, &d.dir)), t.ink2);
+                            }
+                            None => {
+                                line(ui, "No part file written", t.ink2);
+                            }
                         }
                         if let Some(p) = &row.problem {
-                            line(
-                                ui,
-                                p,
-                                if row.outcome == Outcome::Stopped {
-                                    t.warn
-                                } else {
-                                    t.error
-                                },
-                            );
+                            let colour = if row.outcome == Outcome::Stopped {
+                                t.warn
+                            } else {
+                                t.error
+                            };
+                            let r = line(ui, p, colour);
+                            places.push((format!("import:problem:{k}"), r.rect));
+                            // the file's raw value behind it, for who wants it
+                            if let Some(raw) = &row.raw {
+                                r.on_hover_text(format!("In the file: {raw}"));
+                            }
+                        }
+                        // what to do, where nothing of it was saved
+                        if let Some(m) = &row.remedy {
+                            line(ui, m, t.ink2);
                         }
                         for n in &row.notes {
                             line(ui, n, t.ink2);

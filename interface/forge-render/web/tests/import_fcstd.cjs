@@ -192,7 +192,8 @@ const SIZES = process.env.FORGE_WEB_SHOTS ? [[1400, 860], [1600, 1000], [1024, 7
       await t.until(p, (st) => st.import !== null, "open-after off");
       await click(p, "import:ok");
       st = await t.until(p, (st) => st.import?.stage === "done", "the second report", 120000);
-      assert.equal(st.import.report.rows[1].problem, 'Not translated: Pocket001 "Vent": a pad or pocket of type 3');
+      assert.equal(st.import.report.rows[1].problem, "Not translated: Vent (Pocket001) runs Up to face, which isn't translated yet: " +
+        "set it to Dimension, Two dimensions, Through all or To first in FreeCAD, or draw the cut in Forge after import");
       await placed(p, "import:row:1");
       await keep(p, `web-${tag}-7-report-refused.png`);
       await click(p, "import:done");
