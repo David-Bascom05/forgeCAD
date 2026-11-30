@@ -2132,7 +2132,7 @@ impl Cam {
                         name,
                         at,
                         quarters: q as i32,
-                        clearance: get_num(&a, "clearance", Some(1.0))?,
+                        clearance: get_limit(&a, "clearance", 1.0, 1000.0)?,
                     }));
                 }
                 if fname == "vise" {
@@ -2177,7 +2177,7 @@ impl Cam {
                             Some(_) => return Err("`clamp` must be a number".into()),
                         },
                         parallel: get_num(&a, "parallel", Some(6.0))?,
-                        clearance: get_num(&a, "clearance", Some(1.0))?,
+                        clearance: get_limit(&a, "clearance", 1.0, 1000.0)?,
                     }));
                 }
                 return Err(format!(
@@ -2265,6 +2265,25 @@ fn arc_min_r(machine: &str, f: f64) -> f64 {
     let v = f / 60.0;
     let r = (v * v / acc).max((v * v * v / sc.jerk[0]).sqrt());
     if r.is_finite() { (1.5 * r).max(0.05) } else { 0.05 }
+}
+
+/// A clearance or tolerance: a finite length of at least zero (and at most `most`), its default
+/// `default`. Anything else is refused, typed (`BadLimit`), with the fix: a negative clearance
+/// is not slack, a NaN passes every comparison, and a tolerance as large as a feature lets the
+/// check pass a cutter that far into the part.
+fn get_limit(m: &BTreeMap<String, V>, k: &str, default: f64, most: f64) -> Result<f64, String> {
+    let v = get_num(m, k, Some(default))?;
+    // a clearance is more than 0: every clearance statement the checks rest on (verify/forge-cam:
+    // clear_of_frontier, G2open_of_closedForm, G3_of_closedForm, turn_clear) assumes 0 < c, and
+    // at c = 0 none of them says anything; a tolerance may be 0
+    let tol = k == "tol";
+    if v.is_finite() && (v > 0.0 || tol && v == 0.0) && v <= most {
+        return Ok(v);
+    }
+    Err(format!(
+        "BadLimit: `{k}: {v}` must be a length {} {most} mm: a check never takes a negative, zero, infinite or NaN limit as slack. SetArg {k}: {default}",
+        if tol { "from 0 to" } else { "over 0 and at most" }
+    ))
 }
 
 fn get_num(m: &BTreeMap<String, V>, k: &str, default: Option<f64>) -> Result<f64, String> {
@@ -2988,6 +3007,67 @@ impl Cam {
     }
 }
 
+/// The records' setups kept apart: each op's span (`spans`: op, path, first and end record)
+/// runs under its setup's work offset (`of(op)`: the setup and its offset number), the one the
+/// last `Wcs` record before it set, and a `Stop` comes between the spans of two setups. A
+/// dialect that writes no work offset has one datum: then the program has one setup.
+fn setup_records(
+    recs: &[forge_post::QRec],
+    spans: &[(usize, usize, usize, usize)],
+    of: impl Fn(usize) -> (usize, u32),
+) -> Result<(), String> {
+    use forge_post::QRec;
+    let mut order: Vec<&(usize, usize, usize, usize)> = spans.iter().collect();
+    order.sort_by_key(|s| s.2);
+    let mut wcs: Option<u32> = None;
+    let mut stopped = false;
+    let mut setup: Option<usize> = None;
+    let mut seen: Vec<(usize, u32)> = vec![];
+    let mut at = 0;
+    for &&(oi, _, a, b) in &order {
+        for r in &recs[at..a] {
+            match r {
+                QRec::Wcs(n) => wcs = Some(*n),
+                QRec::Stop => stopped = true,
+                _ => {}
+            }
+        }
+        let (su, n) = of(oi);
+        if let Some(prev) = setup
+            && prev != su
+            && !stopped
+        {
+            return Err(format!("no program stop between setups {prev} and {su}"));
+        }
+        if setup != Some(su) {
+            stopped = false;
+        }
+        if setup.is_some() && setup != Some(su) && wcs.is_none() {
+            return Err("two setups on one datum".into());
+        }
+        if wcs.is_some_and(|w| w != n) {
+            return Err(format!(
+                "op {oi} runs under work offset {} of another setup",
+                wcs.unwrap()
+            ));
+        }
+        if let Some(w) = wcs
+            && let Some((other, _)) = seen.iter().find(|(s, x)| *x == w && *s != su)
+        {
+            return Err(format!("setups {other} and {su} share work offset {w}"));
+        }
+        if let Some(w) = wcs {
+            seen.push((su, w));
+        }
+        if recs[a..b].iter().any(|r| matches!(r, QRec::Wcs(_) | QRec::Stop)) {
+            return Err(format!("op {oi}'s path changes the work offset or stops"));
+        }
+        setup = Some(su);
+        at = b;
+    }
+    Ok(())
+}
+
 /// z-level's default floor over a bare support: one posting step above it (0.0001 in, the
 /// coarsest common post's step: a metric post's 0.001 mm rounds it up, an inch post's is it).
 const ZLEVEL_SUPPORT_STEP: f64 = 0.00254;
@@ -3596,15 +3676,22 @@ impl Cam {
                     machine,
                     stock,
                     origin,
-                    wcs: get_num(a, "wcs", Some(0.0))? as u32,
+                    wcs: match get_num(a, "wcs", Some(0.0))? {
+                        w if w.fract() == 0.0 && (0.0..=5.0).contains(&w) => w as u32,
+                        w => {
+                            return Err(format!(
+                                "BadWcs: `wcs: {w}` is the work offset's number from 0 (G54) to 5 (G59). SetArg wcs: 0"
+                            ));
+                        }
+                    },
                     at: match a.get("at") {
                         None => None,
                         Some(v) => {
                             Some(tuple3(v).ok_or("at: (x, y, z), the WCS origin in machine coordinates")?)
                         }
                     },
-                    tol: get_num(a, "tol", Some(0.01))?,
-                    clearance: get_num(a, "clearance", Some(0.1))?,
+                    tol: get_limit(a, "tol", 0.01, 0.5)?,
+                    clearance: get_limit(a, "clearance", 0.1, 1000.0)?,
                     heights: Heights { clear, retract },
                     ip: match from {
                         // what the earlier setup provably cleared, turned over, inside this stock
@@ -10717,6 +10804,69 @@ impl Cam {
         sum
     }
 
+    /// A program of several setups (its ops' setups, in the order they run) runs each in its
+    /// own work offset with a program stop before each but the first: refused, typed with the
+    /// fix, where the setups share an offset or the dialect has no offsets or no stop.
+    fn setup_sequence(
+        &self,
+        op_ids: &[usize],
+        post: &str,
+        d: &forge_post::Dialect,
+    ) -> Result<(), (&'static str, String)> {
+        let mut order: Vec<usize> = vec![];
+        for &oi in op_ids {
+            let su = self.ops[oi].setup;
+            if !order.contains(&su) {
+                order.push(su);
+            }
+        }
+        if order.len() < 2 {
+            return Ok(());
+        }
+        let names = order
+            .iter()
+            .map(|&i| format!("`{}`", self.setups[i].name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if d.template("wcs").is_empty() {
+            return Err((
+                "NoWorkOffsets",
+                format!(
+                    "The `{post}` post writes no work offset, so the setups {names} cannot run in one program: post each setup as its own program."
+                ),
+            ));
+        }
+        if d.template("program_stop").is_empty() {
+            return Err((
+                "NoProgramStop",
+                format!(
+                    "The `{post}` post states no program stop to refixture the part between the setups {names}: post each setup as its own program."
+                ),
+            ));
+        }
+        for (k, &b) in order.iter().enumerate() {
+            if let Some(&a) = order[..k]
+                .iter()
+                .find(|&&a| self.setups[a].wcs == self.setups[b].wcs)
+            {
+                let used: Vec<u32> = order.iter().map(|&i| self.setups[i].wcs).collect();
+                let free = (0..6).find(|w| !used.contains(w)).unwrap_or(5);
+                return Err((
+                    "SameWorkOffset",
+                    format!(
+                        "Setups `{}` and `{}` both run in G{}: each setup of one program needs its own work offset, set where its part sits. SetArg wcs: {free} on setup `{}` (G{})",
+                        self.setups[a].name,
+                        self.setups[b].name,
+                        54 + self.setups[b].wcs,
+                        self.setups[b].name,
+                        54 + free
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Posts the setups' ops, reads the text back, and certifies the path the text means.
     fn post(
         &mut self,
@@ -10840,14 +10990,45 @@ impl Cam {
             })
             .collect();
         po.ops = op_ids.clone();
+        // several setups in one program: each runs in its own work offset (the control has one
+        // per setup, each set where its part sits), with a program stop before each one but
+        // the first (to refixture), or none is posted
+        if let Err((c, e)) = self.setup_sequence(&op_ids, post, &d) {
+            po.code = Some(c.into());
+            po.error = Some(e);
+            return po;
+        }
+        let mut cur_setup: Option<usize> = None;
         for &oi in &op_ids {
             let op = &self.ops[oi];
             let s = &self.setups[op.setup];
             let o = s.origin;
             let w = |p: [f64; 3]| [p[0] - o[0], p[1] - o[1], p[2] - o[2]];
+            if let Some(cs) = cur_setup
+                && cs != op.setup
+            {
+                // the last setup's end: spindle and coolant off, Z home, and the stop; the next
+                // setup's tool is called afresh (spindle and coolant with it)
+                if current_tool.is_some() {
+                    recs.push(Rec::SpindleStop);
+                    recs.push(Rec::Coolant(forge_post::Coolant::Off));
+                }
+                if post != "grbl" {
+                    recs.push(Rec::Home);
+                }
+                recs.push(Rec::Comment(format!(
+                    "setup {}: refixture the part, set its work offset G{}, then cycle start",
+                    s.name,
+                    54 + s.wcs
+                )));
+                recs.push(Rec::Stop);
+                current_tool = None;
+                last = None;
+            }
             recs.push(Rec::Comment(format!("{} ({})", op.name, op.kind)));
-            if current_tool.is_none() {
+            if cur_setup != Some(op.setup) {
                 recs.push(Rec::Wcs(s.wcs));
+                cur_setup = Some(op.setup);
             }
             // a hole plan's several tools: one path each
             for (pi, p) in op.paths.iter().enumerate() {
@@ -11169,6 +11350,21 @@ impl Cam {
                 });
                 return po;
             }
+        }
+        // the text read back runs each op in its setup's work offset, and stops before each
+        // setup but the first (the round trip has made the text these records)
+        if let Err(e) = setup_records(&q.recs, &spans, |oi| {
+            let s = &self.setups[self.ops[oi].setup];
+            (self.ops[oi].setup, s.wcs)
+        }) {
+            po.code = Some("SetupSequence".into());
+            po.error = Some(format!(
+                "The posted text does not run its setups apart ({e}): a fault in the `{post}` post, not in the document; please report it."
+            ));
+            po.text = None;
+            po.lines = 0;
+            po.round_trip = false;
+            return po;
         }
         // certify what the text means: each op's records, quantised, as motion, back in the
         // part's frame
@@ -11585,6 +11781,11 @@ impl Cam {
                     }
                     "holder_collision" => "SetArg stickout: a longer stick-out, or a smaller holder".into(),
                     "rapid_clear" => "SetArg clear: a higher clearance height".into(),
+                    "bad_limit" => match c.other.as_str() {
+                        "tolerance" => "SetArg tol: 0.01 (the setup's), a length of at least 0 mm".into(),
+                        "fixture clearance" => "SetArg clearance: 1 (the fixture's), a length over 0 mm".into(),
+                        _ => "SetArg clearance: 0.1 (the setup's), a length over 0 mm".into(),
+                    },
                     _ => "SetArg leave: leave stock, or choose a smaller tool".into(),
                 });
             }

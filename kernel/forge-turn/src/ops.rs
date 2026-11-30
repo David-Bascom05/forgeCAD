@@ -104,6 +104,20 @@ impl Setup {
     }
 
     pub fn check(&self) -> Result<(), SetupError> {
+        // the limits: a negative clearance or tolerance (or a NaN, which passes every
+        // comparison) would let a collision through as slack; none is used
+        for (what, v) in [
+            ("fixture clearance", self.fixture_clearance),
+            ("holder clearance", self.holder_clearance),
+            ("rapid clearance", self.rapid_clearance),
+            ("tolerance", self.tol),
+        ] {
+            if !(v.is_finite() && v >= 0.0) {
+                return Err(SetupError::Bad(format!(
+                    "the {what} is {v}: a finite length of at least 0 mm"
+                )));
+            }
+        }
         let hb = self.part.bbox;
         if hb[2] > self.bar_r {
             return Err(SetupError::Bad(format!(
@@ -816,7 +830,10 @@ pub fn finish_skip(
     }
     let segs = bridge(segs, skip, inside);
     let p0 = [p0.x, p0.y];
-    let start = [p0[0], p0[1] + APPROACH];
+    // rapid no nearer than APPROACH before the front face, then feed in: a bore's first point
+    // lies down its entry chamfer, beside the stock the roughing left on it, where a rapid
+    // ending APPROACH over the point would end within the rapid clearance of that stock
+    let start = [p0[0], p0[1].max(s.part.bbox[3]) + APPROACH];
     let mut steps = vec![Step::Rapid(start), Step::Feed(p0)];
     for sg in &segs {
         let a = sg.start();

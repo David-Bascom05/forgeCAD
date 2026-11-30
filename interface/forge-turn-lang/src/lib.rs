@@ -139,6 +139,24 @@ fn num(a: &BTreeMap<String, V>, k: &str, default: Option<f64>) -> Result<f64, St
     }
 }
 
+/// A clearance or tolerance: a finite length from 0 to `most`, its default `default`; anything
+/// else refused with the fix (a negative clearance is not slack for a collision, a NaN passes
+/// every comparison).
+fn limit(a: &BTreeMap<String, V>, k: &str, default: f64, most: f64) -> Result<f64, String> {
+    let v = num(a, k, Some(default))?;
+    // a clearance is more than 0: every clearance statement the checks rest on (verify/forge-cam:
+    // clear_of_frontier, G2open_of_closedForm, G3_of_closedForm, turn_clear) assumes 0 < c, and
+    // at c = 0 none of them says anything; a tolerance may be 0
+    let tol = k == "tol";
+    if v.is_finite() && (v > 0.0 || tol && v == 0.0) && v <= most {
+        return Ok(v);
+    }
+    Err(format!(
+        "BadLimit: `{k}: {v}` must be a length {} {most} mm: a check never takes a negative, zero, infinite or NaN limit as slack. SetArg {k}: {default}",
+        if tol { "from 0 to" } else { "over 0 and at most" }
+    ))
+}
+
 /// `k: (z0, z1)` or `k: ((z0, z1), (z2, z3), ..)`: z ranges; none when absent.
 fn ranges(a: &BTreeMap<String, V>, k: &str) -> Result<Vec<(f64, f64)>, String> {
     let pair = |v: &V| match v {
@@ -508,10 +526,10 @@ impl TurnCam {
                     bar_r: 0.5 * num(a, "bar", None)?,
                     bar_front: num(a, "front", None)?,
                     chuck,
-                    fixture_clearance: num(a, "clearance", Some(1.0))?,
-                    holder_clearance: num(a, "holder_clearance", Some(0.25))?,
-                    rapid_clearance: num(a, "rapid_clearance", Some(0.2))?,
-                    tol: num(a, "tol", Some(0.002))?,
+                    fixture_clearance: limit(a, "clearance", 1.0, 1000.0)?,
+                    holder_clearance: limit(a, "holder_clearance", 0.25, 1000.0)?,
+                    rapid_clearance: limit(a, "rapid_clearance", 0.2, 1000.0)?,
+                    tol: limit(a, "tol", 0.002, 0.5)?,
                     machine,
                     place,
                     fixtures: Vec::new(),
@@ -646,7 +664,26 @@ impl TurnCam {
                     "inch" => true,
                     _ => return Err("units: \"mm\" or \"inch\"".into()),
                 };
-                self.program(name, si, &post_name, number, inch);
+                // the turret's index point between ops: `index: (X diameter, Z)` of the
+                // programmed point, by default 2 mm outside the bar and 2 mm before its front
+                let s = &self.setups[si].1;
+                let index = match a.get("index") {
+                    None => [s.bar_r + 2.0, s.bar_front + 2.0],
+                    Some(V::Tuple(t)) => match t.as_slice() {
+                        [V::Num(x), V::Num(z)] if x.is_finite() && z.is_finite() && *x >= 0.0 => {
+                            [0.5 * x, *z]
+                        }
+                        _ => {
+                            return Err(
+                                "index: (X, Z), the tool-change point: X a diameter of at least 0".into()
+                            );
+                        }
+                    },
+                    Some(_) => {
+                        return Err("index: (X, Z), the tool-change point: X a diameter of at least 0".into());
+                    }
+                };
+                self.program(name, si, &post_name, number, inch, index);
                 Ok(V::Num(0.0))
             }
             x => Err(format!("`{x}` is not a turning built-in")),
@@ -656,7 +693,7 @@ impl TurnCam {
     /// Posts the setup's ops, reads the text back, certifies the path it means.
     /// In inches (`units: "inch"`): lengths and the lead in inches, feeds in inch/rev, the
     /// surface speed in ft/min, read back to mm exactly before it is certified.
-    fn program(&mut self, name: &str, si: usize, post_name: &str, number: u32, inch: bool) {
+    fn program(&mut self, name: &str, si: usize, post_name: &str, number: u32, inch: bool, index: [f64; 2]) {
         let mut out = ProgramOut {
             name: name.into(),
             post: post_name.into(),
@@ -689,7 +726,8 @@ impl TurnCam {
                         d.decimals, s.tol, (2.0 * step * 1000.0).ceil() / 1000.0
                     ));
                 }
-                let q = post::quantize(&job, number, name, &d).map_err(|e| format!("{e:?}"))?;
+                let q = post::quantize_indexed(&job, number, name, &d, Some(index))
+                    .map_err(|e| format!("{e:?}"))?;
                 let (text, motions) = post::round_trip(&q, &d)?;
                 let posted = post::posted_moves(&motions, &job, &d);
                 let rep = certify_memo(s, &job, &posted, self.exact)?;

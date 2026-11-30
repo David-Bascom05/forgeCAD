@@ -244,11 +244,48 @@ fn ql(x: f64, k: u32, inch: bool) -> Result<Q, PostError> {
 }
 
 /// The program for the ops: each op's tool change, spindle, and steps, as the imaginary tip.
+/// The ops are joined as planned (each op's first rapid from where the last one left the tip);
+/// `quantize_indexed` joins them through a tool-change point.
 pub fn quantize(ops: &[OpPath], number: u32, title: &str, d: &Dialect) -> Result<QProgram, PostError> {
+    quantize_indexed(ops, number, title, d, None)
+}
+
+/// `quantize`, and with `index` = (ρ, z) of the programmed point (the imaginary tip, X as a
+/// radius) the turret indexes there, clear of the work: after each op but the last the tip goes
+/// out along Z to the index plane at the X it ended on, then across to the index point; the next
+/// tool comes back across the plane to its start's X and in along Z to its start. Every leg is
+/// one axis at a time, so a control's non-linear (dog-leg) G00 moves along the same line, and
+/// each leg is read back and certified with the tool that makes it.
+pub fn quantize_indexed(
+    ops: &[OpPath],
+    number: u32,
+    title: &str,
+    d: &Dialect,
+    index: Option<[f64; 2]>,
+) -> Result<QProgram, PostError> {
     let k = d.decimals;
     let inch = d.inch;
     let mut recs = Vec::new();
+    let index = match index {
+        Some(p) => Some([ql(2.0 * p[0], k, inch)?, ql(p[1], k, inch)?]),
+        None => None,
+    };
+    // the last programmed point (X as a diameter), where the next op's tool starts
+    let mut last: Option<[Q; 2]> = None;
     for (i, op) in ops.iter().enumerate() {
+        if let (Some(ix), Some(e)) = (index, last) {
+            // out of the work with the tool that is in it: Z first, then X (both before M05)
+            let stop = recs.pop();
+            let mut at = e;
+            for p in [[e[0], e[1].max(ix[1])], ix] {
+                if p != at {
+                    recs.push(QRec::Rapid(p));
+                    at = p;
+                }
+            }
+            recs.extend(stop);
+            last = Some(ix);
+        }
         recs.push(QRec::Op(i, op.name.clone()));
         recs.push(QRec::Tool {
             t: op.t,
@@ -282,6 +319,13 @@ pub fn quantize(ops: &[OpPath], number: u32, title: &str, d: &Dialect) -> Result
         };
         let f = ql(op.f, d.feed_decimals, inch)?;
         let mut at = pos(op.start)?;
+        if let (Some(ix), Some(from)) = (index, last) {
+            // in from the index point: across the plane to the start's X, then along Z
+            let via = [at[0], ix[1].max(at[1])];
+            if via != from && via != at {
+                recs.push(QRec::Rapid(via));
+            }
+        }
         recs.push(QRec::Rapid(at));
         for st in &op.steps {
             let r = match *st {
@@ -333,6 +377,7 @@ pub fn quantize(ops: &[OpPath], number: u32, title: &str, d: &Dialect) -> Result
             recs.push(QRec::Coolant(forge_post::Coolant::Off));
         }
         recs.push(QRec::Stop);
+        last = Some(at);
     }
     recs.push(QRec::Home);
     Ok(QProgram {
@@ -817,12 +862,23 @@ pub fn posted_moves(ms: &[Motion], ops: &[OpPath], d: &Dialect) -> Vec<Vec<PMove
     let (un, ud) = d.mm_per_unit(d.decimals);
     let mut out: Vec<Vec<PMove>> = vec![Vec::new(); ops.len()];
     let mut cur: Option<usize> = None;
-    let mut at: Option<[f64; 2]> = None;
+    // the programmed point (the imaginary tip) where the last motion left it: it carries over a
+    // tool change, so each op's first rapid is a move of the new tool from where the last tool
+    // stopped (it was once dropped there, and the move from one op to the next went unchecked:
+    // hub_turn's part-off came out of the bore straight through the wall). After a home its
+    // position is the machine's, not the program's: unknown here, so not a move checked
+    let mut last: Option<[Q; 2]> = None;
     for m in ms {
-        if let Motion::Op(i) = m {
-            cur = Some(*i);
-            at = None;
-            continue;
+        match m {
+            Motion::Op(i) => {
+                cur = Some(*i);
+                continue;
+            }
+            Motion::Home => {
+                last = None;
+                continue;
+            }
+            _ => {}
         }
         let Some(oi) = cur else { continue };
         let tip = ops[oi].tool.tip;
@@ -832,24 +888,24 @@ pub fn posted_moves(ms: &[Motion], ops: &[OpPath], d: &Dialect) -> Vec<Vec<PMove
                 p[1] as f64 * un / ud - tip[1],
             ]
         };
-        let (to, mv, cut, rapid) = match m {
+        let at = last.map(refp);
+        let (mv, cut, rapid) = match m {
             Motion::Rapid(p) => {
                 let b = refp(*p);
-                (b, at.map(|a| Move::Line { a, b }), false, true)
+                (at.map(|a| Move::Line { a, b }), false, true)
             }
             Motion::Feed(p, _) => {
                 let b = refp(*p);
-                (b, at.map(|a| Move::Line { a, b }), true, false)
+                (at.map(|a| Move::Line { a, b }), true, false)
             }
             Motion::Thread { to, .. } => {
                 let b = refp(*to);
-                (b, at.map(|a| Move::Line { a, b }), true, false)
+                (at.map(|a| Move::Line { a, b }), true, false)
             }
             Motion::Arc { to, c, cw, .. } => {
                 let b = refp(*to);
                 let cc = refp(*c);
                 (
-                    b,
                     at.map(|a| Move::Arc {
                         a,
                         b,
@@ -866,7 +922,11 @@ pub fn posted_moves(ms: &[Motion], ops: &[OpPath], d: &Dialect) -> Vec<Vec<PMove
             let n = out[oi].len();
             out[oi].push((mv, cut, rapid, n));
         }
-        at = Some(to);
+        last = Some(match m {
+            Motion::Rapid(p) | Motion::Feed(p, _) => *p,
+            Motion::Thread { to, .. } | Motion::Arc { to, .. } => *to,
+            _ => unreachable!("only motions reach here"),
+        });
     }
     out
 }

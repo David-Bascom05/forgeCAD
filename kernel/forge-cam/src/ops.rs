@@ -184,6 +184,31 @@ pub struct OpPath {
     pub coolant: forge_post::Coolant,
 }
 
+/// The check's limits as given, refused unless each is a finite length of at least zero (a
+/// fixture clearance, the gouge tolerance, the clearance): the first that is not, as the check
+/// that refused the path (rule `bad_limit`, its value, the least it may be: 0).
+pub fn bad_limits(fclear: f64, tol: f64, clearance: f64) -> Option<CheckOut> {
+    let (what, v) = [
+        ("fixture clearance", fclear),
+        ("tolerance", tol),
+        ("clearance", clearance),
+    ]
+    .into_iter()
+    .find(|(_, v)| !(v.is_finite() && *v >= 0.0))?;
+    Some(CheckOut {
+        rule: "bad_limit",
+        verdict: "refused",
+        value: v,
+        limit: 0.0,
+        at: [0.0; 3],
+        tool_part: "",
+        other: what.into(),
+        phase: "",
+        move_index: 0,
+        path: 0,
+    })
+}
+
 /// What a check found, for the reply.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CheckOut {
@@ -481,6 +506,17 @@ pub fn certify_with(
     clearance: f64,
     column: bool,
 ) -> CheckSummary {
+    // the limits are inputs a person typed: a negative clearance or tolerance (or a NaN, which
+    // every comparison passes) would turn a collision into slack the check allows, so none is
+    // used: the path is refused as unchecked, with the bad value named
+    if let Some(bad) = bad_limits(fclear, tol, clearance) {
+        return CheckSummary {
+            checks: vec![bad],
+            clear: false,
+            least: f64::NEG_INFINITY,
+            ..Default::default()
+        };
+    }
     let col = if column {
         tool.shape
             .bodies
