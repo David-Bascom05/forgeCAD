@@ -194,7 +194,7 @@ fn value_row(
     name: String,
     measure: Option<&'static str>,
     places: &mut Vec<(String, Rect)>,
-) {
+) -> egui::Response {
     let (row, _) = ui.allocate_exact_size(vec2(DIALOG_W, 30.0), Sense::hover());
     ui.painter().text(
         pos2(row.left(), row.center().y),
@@ -239,6 +239,7 @@ fn value_row(
         );
     }
     places.push((name, field));
+    edit
 }
 
 /// A value field's id: by its place name, so focus can be put in it.
@@ -698,6 +699,7 @@ impl Shell {
         let top = move |c: &super::fgtool::Choice| {
             matches!(c.name, "Method" | "Pattern" | "Action" | "Motion")
                 || (kind == "fillet" && c.name == "Type")
+                || (kind == "decal" && c.name == "Map")
         };
         for c in tool.choices.iter().filter(|c| top(c)) {
             if let Some(k) = choice_row(ui, t, c, false, places) {
@@ -789,31 +791,45 @@ impl Shell {
                     );
                     places.push((format!("fg:tool:word:{w}"), r));
                 }
-                _ => value_row(
-                    ui,
-                    t,
-                    word_label(w),
-                    text,
-                    "",
-                    format!("fg:tool:word:{w}"),
-                    None,
-                    places,
-                ),
+                _ => {
+                    value_row(
+                        ui,
+                        t,
+                        word_label(w),
+                        text,
+                        "",
+                        format!("fg:tool:word:{w}"),
+                        None,
+                        places,
+                    );
+                }
             }
         }
         let kind = tool.kind;
         let flags = tool.flags.clone();
         let row = |ui: &mut egui::Ui, p: &mut super::fgtool::ToolParam, places: &mut Vec<(String, Rect)>| {
-            value_row(
+            // a decal's opacity reads as a percentage; its angle in degrees' sign
+            let percent = super::fgtool::percent(kind, p.name);
+            let shown_unit = if percent {
+                "%"
+            } else if kind == "decal" && p.dim == Dim::Angle {
+                "°"
+            } else {
+                unit(p.dim)
+            };
+            let r = value_row(
                 ui,
                 t,
                 param_label(kind, p.name),
                 &mut p.text,
-                unit(p.dim),
+                shown_unit,
                 format!("fg:tool:param:{}", p.name),
                 matches!(p.dim, Dim::Length | Dim::Angle).then_some(p.name),
                 places,
             );
+            if percent {
+                r.on_hover_text("0 % = invisible, 100 % = opaque");
+            }
         };
         for p in tool
             .params

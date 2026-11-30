@@ -310,6 +310,11 @@ fn param(name: &'static str, text: &str, dim: Dim) -> ToolParam {
     }
 }
 
+/// A param its field shows as a percentage of the ratio the text holds (a decal's opacity).
+pub fn percent(kind: &str, name: &str) -> bool {
+    kind == "decal" && name == "opacity"
+}
+
 /// A tool's form: its slots, params, words and flags.
 pub(super) type Form = (
     Vec<Slot>,
@@ -833,7 +838,7 @@ pub(super) fn form_of(kind: &str, c: &dyn Fn(&str) -> &'static str) -> Option<Fo
             vec![
                 param("width", "20", Dim::Length),
                 param("turn", "0", Dim::Angle),
-                param("opacity", "1", Dim::Ratio),
+                param("opacity", "100", Dim::Ratio),
             ],
             vec![("image", String::new())],
             vec![("mirror", false)],
@@ -1274,16 +1279,25 @@ impl FgTool {
                 out.push_str(&format!("param {}.{} = {}\n", self.name, p.name, p.text));
                 continue;
             }
-            let v = super::fg::parse_in(&p.text, p.dim, self.units)
-                .filter(|l| l.dim == p.dim)
-                .ok_or(ToolError::BadNumber {
-                    param: p.name,
-                    text: p.text.clone(),
-                })?;
-            let lit = Literal {
-                value: v.value,
-                dim: p.dim,
+            let bad = || ToolError::BadNumber {
+                param: p.name,
+                text: p.text.clone(),
             };
+            let value = if percent(self.kind, p.name) {
+                p.text
+                    .trim()
+                    .trim_end_matches('%')
+                    .trim()
+                    .parse::<f64>()
+                    .map_err(|_| bad())?
+                    / 100.0
+            } else {
+                super::fg::parse_in(&p.text, p.dim, self.units)
+                    .filter(|l| l.dim == p.dim)
+                    .ok_or_else(bad)?
+                    .value
+            };
+            let lit = Literal { value, dim: p.dim };
             out.push_str(&format!("param {}.{} = {}\n", self.name, p.name, lit.text()));
         }
         Ok(out)

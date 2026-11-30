@@ -472,4 +472,25 @@ mod tests {
         }
         assert!(s.contains("at: (at_x, at_y)"), "{s}");
     }
+
+    #[test]
+    fn the_dialogs_text_reads_back_with_its_opacity_a_percentage() {
+        use crate::shell::fgtool::FgTool;
+        let mut t = FgTool::new("decal", &[]).unwrap();
+        t.take(Ok("base.end".into()));
+        t.words.iter_mut().find(|w| w.0 == "image").unwrap().1 = "logo.png".into();
+        t.params.iter_mut().find(|p| p.name == "opacity").unwrap().text = "80".into();
+        t.choose("Map", 1);
+        let text = t.text().unwrap();
+        assert!(text.contains("param decal1.opacity = ratio(0.8)"), "{text}");
+        assert!(
+            text.contains("decal1 = decal(\"logo.png\", on: base.end, map: \"cylinder\", width: width, rotate: turn, opacity: opacity)"),
+            "{text}"
+        );
+        let e = FgTool::edit("decal1", &text).unwrap_or_else(|e| panic!("{}", e.text()));
+        assert_eq!(e.kind, "decal");
+        assert_eq!(e.choice("Map"), "Cylinder");
+        assert_eq!(e.params.iter().find(|p| p.name == "opacity").unwrap().text, "80");
+        assert_eq!(e.text().unwrap(), text);
+    }
 }
