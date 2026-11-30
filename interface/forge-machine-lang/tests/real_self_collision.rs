@@ -1,0 +1,269 @@
+//! The self-collision sweep of forge-machine's tests/collide.rs (every pair of bodies through the
+//! joints that move one against the other: each such joint swept end to end with the others at
+//! every combination of their ends), on the machines' real geometry: each body's real part
+//! (forge_machine_lang::real_trees, collide::check_with) where it has one, its envelope where not.
+//! Run over every machine forgecad ships a maker's model of (the converted Haas machines), so the
+//! machines drawn from real models are swept on the geometry their checks use. The real parts lie
+//! inside their envelopes, so a pair the envelope sweep proves clear is clear here; each pair it
+//! finds meeting is checked on the real parts at the pose where it meets, and what meets there
+//! is exactly REAL_CONTACTS.
+use forge_machine::MachineDef;
+use forge_machine::collide::{self, Verdict};
+use forge_machine::def::MountKind;
+use forge_machine::gcode::Control;
+use forge_machine::sim::{self, Setup};
+use std::collections::BTreeSet;
+use std::path::Path;
+
+/// The machines forgecad ships a maker's model of (kernel/forge-machine/data/models/<maker>/<machine>).
+fn shipped() -> Vec<String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kernel/forge-machine/data/models");
+    let mut out = Vec::new();
+    for mk in std::fs::read_dir(root).unwrap() {
+        for d in std::fs::read_dir(mk.unwrap().path()).unwrap() {
+            out.push(d.unwrap().file_name().to_string_lossy().into_owned());
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The pairs that meet inside published travel, on the real geometry (machine, body, body, Hit or
+/// Near): the UMC-750's head reaches its tilted cradle and its platter at the ends of travel on
+/// the envelopes (a Hit, tests/collide.rs VENDOR_CONTACTS; the record cites its crash zones
+/// unknown), and on Haas's measured parts at that pose it is not proven clear (Near).
+const REAL_CONTACTS: &[(&str, &str, &str, &str)] = &[
+    ("haas-umc-750", "platter", "head", "Near"),
+    ("haas-umc-750", "cradle", "head", "Near"),
+];
+
+fn rapid(q0: Vec<f64>, q1: Vec<f64>) -> sim::Segment {
+    sim::Segment {
+        line: 0,
+        kind: sim::SegKind::Rapid,
+        q0,
+        q1,
+        path: sim::Path::Line,
+        t0: 0.0,
+        t_min: 0.0,
+        t_stop: 0.0,
+        tool: None,
+        spindle: None,
+    }
+}
+
+/// The pieces [a, b] of the line q0 → q1 outside every zone of the record (tests/collide.rs).
+fn outside_zones(m: &MachineDef, q0: &[f64], q1: &[f64]) -> Vec<(f64, f64)> {
+    let mut inside: Vec<(f64, f64)> = Vec::new();
+    for z in &m.zones {
+        let (mut lo, mut hi) = (0.0f64, 1.0f64);
+        for (k, j) in m.zone_joints(z).into_iter().enumerate() {
+            let (a, d) = (q0[j], q1[j] - q0[j]);
+            if d == 0.0 {
+                if !(z.min[k] < a && a < z.max[k]) {
+                    hi = lo;
+                }
+                continue;
+            }
+            let (t1, t2) = ((z.min[k] - a) / d, (z.max[k] - a) / d);
+            lo = lo.max(t1.min(t2));
+            hi = hi.min(t1.max(t2));
+        }
+        if lo < hi {
+            inside.push((lo, hi));
+        }
+    }
+    inside.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out = Vec::new();
+    let mut at = 0.0;
+    for (a, b) in inside {
+        if a > at {
+            out.push((at, a));
+        }
+        at = at.max(b);
+    }
+    if at < 1.0 {
+        out.push((at, 1.0));
+    }
+    out
+}
+
+/// The sweep of one machine: (machine, body, body, Hit|Near) for each pair that meets, the first
+/// contact of each pair, on the envelopes, with the pose where it meets.
+fn sweep(m: &MachineDef) -> Vec<((String, String, String, String), Vec<f64>)> {
+    let mut found = Vec::new();
+    let home: Vec<f64> = m.joints.iter().map(|j| j.home).collect();
+    let chain = |l: &str| m.chain(l).unwrap_or_default();
+    for (ai, a) in m.bodies.iter().enumerate() {
+        for b in &m.bodies[ai + 1..] {
+            if a.link == b.link || a.ignore.contains(&b.name) || b.ignore.contains(&a.name) {
+                continue;
+            }
+            let (ca, cb) = (chain(&a.link), chain(&b.link));
+            let mut js: Vec<usize> = ca.iter().filter(|j| !cb.contains(j)).copied().collect();
+            js.extend(cb.iter().filter(|j| !ca.contains(j)));
+            js.sort();
+            let mut segs = Vec::new();
+            for (k, &j) in js.iter().enumerate() {
+                let others: Vec<usize> = js
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| *i != k)
+                    .map(|(_, x)| *x)
+                    .collect();
+                for c in 0..(1usize << others.len()) {
+                    let mut base = home.clone();
+                    for (bit, &o) in others.iter().enumerate() {
+                        base[o] = m.joints[o].range.unwrap()[(c >> bit) & 1];
+                    }
+                    let (mut q0, mut q1) = (base.clone(), base);
+                    q0[j] = m.joints[j].range.unwrap()[0];
+                    q1[j] = m.joints[j].range.unwrap()[1];
+                    for (s, e) in outside_zones(m, &q0, &q1) {
+                        let at = |t: f64| q0.iter().zip(&q1).map(|(x, y)| x + t * (y - x)).collect();
+                        segs.push(rapid(at(s), at(e)));
+                    }
+                }
+            }
+            let mut d2 = m.clone();
+            d2.bodies = vec![a.clone(), b.clone()];
+            let mount = |k: MountKind| {
+                d2.mounts
+                    .iter()
+                    .find(|x| x.kind == k)
+                    .map(|x| x.name.clone())
+                    .unwrap()
+            };
+            let s2 = Setup {
+                def: &d2,
+                control: Control::mill3(3, 0, false),
+                joint_of: Vec::new(),
+                tool_mount: mount(MountKind::Tool),
+                part_mount: mount(MountKind::Part),
+                wcs: Vec::new(),
+                tools: Vec::new(),
+                h: Vec::new(),
+                geo: Vec::new(),
+                dogleg: false,
+                feed_combined: true,
+                start: home.clone(),
+                start_tool: None,
+                skip_stops: Vec::new(),
+                radius: Vec::new(),
+            };
+            for seg in segs {
+                let tl = timeline(seg);
+                let rep = collide::check(&s2, &tl, &[]);
+                if let Some(c) = rep.contacts.first() {
+                    let (v, q) = match &c.verdict {
+                        Verdict::Hit { s, .. } => ("Hit", tl.segments[0].at(*s)),
+                        Verdict::Near { s0, s1, .. } => ("Near", tl.segments[0].at(0.5 * (s0 + s1))),
+                        Verdict::Clear => continue,
+                    };
+                    found.push(((m.name.clone(), a.name.clone(), b.name.clone(), v.to_string()), q));
+                    break;
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Bodies `a` and `b` of `m` at joint values q, checked on `trees` (their real parts): Hit, Near
+/// (not proven clear) or None (clear).
+fn at_pose(m: &MachineDef, trees: &collide::Trees, a: &str, b: &str, q: &[f64]) -> Option<&'static str> {
+    let mut d2 = m.clone();
+    d2.bodies.retain(|x| x.name == a || x.name == b);
+    let mount = |k: MountKind| {
+        d2.mounts
+            .iter()
+            .find(|x| x.kind == k)
+            .map(|x| x.name.clone())
+            .unwrap()
+    };
+    let s2 = Setup {
+        def: &d2,
+        control: Control::mill3(3, 0, false),
+        joint_of: Vec::new(),
+        tool_mount: mount(MountKind::Tool),
+        part_mount: mount(MountKind::Part),
+        wcs: Vec::new(),
+        tools: Vec::new(),
+        h: Vec::new(),
+        geo: Vec::new(),
+        dogleg: false,
+        feed_combined: true,
+        start: q.to_vec(),
+        start_tool: None,
+        skip_stops: Vec::new(),
+        radius: Vec::new(),
+    };
+    let tl = timeline(rapid(q.to_vec(), q.to_vec()));
+    collide::check_with(&s2, &tl, &[], trees)
+        .contacts
+        .first()
+        .and_then(|c| match c.verdict {
+            Verdict::Hit { .. } => Some("Hit"),
+            Verdict::Near { .. } => Some("Near"),
+            Verdict::Clear => None,
+        })
+}
+
+fn timeline(seg: sim::Segment) -> sim::Timeline {
+    sim::Timeline {
+        segments: vec![seg],
+        marks: Vec::new(),
+        violations: Vec::new(),
+        t_min: 0.0,
+        t_stop: 0.0,
+        joints: Vec::new(),
+        accel_missing: false,
+        t_la: 0.0,
+        seg_la: Vec::new(),
+        t_scurve: 0.0,
+        seg_scurve: Vec::new(),
+        t_scurve_blend: None,
+        after_skip: Vec::new(),
+        skip_unmodelled: Vec::new(),
+    }
+}
+
+#[test]
+fn machines_with_real_models_have_no_self_collision_in_travel_on_their_real_geometry() {
+    let names = shipped();
+    assert!(names.len() >= 13, "{names:?}");
+    let mut real = BTreeSet::new();
+    for name in &names {
+        let m = forge_machine::library::builtin_named(name).unwrap();
+        let (trees, left) = forge_machine_lang::real_trees(&m, None);
+        assert!(left.is_empty(), "{name}: bodies without real geometry: {left:?}");
+        // every checked body swept on its real part
+        for b in m.bodies.iter().filter(|b| b.check) {
+            assert!(trees.contains_key(&b.name), "{name} {}: no real geometry", b.name);
+        }
+        // the real parts lie inside their envelopes (tests/parts.rs), their trees over the parts
+        // (tests/real_collision.rs), so a pair the envelope sweep proves clear through travel is
+        // clear on the real geometry; each pair it finds meeting is checked on the real parts at
+        // the pose where the envelopes meet (sweeping the real parts through a trunnion's whole
+        // travel takes minutes)
+        let env = sweep(&m);
+        let mut r = BTreeSet::new();
+        for ((_, a, b, _), q) in &env {
+            if let Some(v) = at_pose(&m, &trees, a, b, q) {
+                r.insert((name.clone(), a.clone(), b.clone(), v.to_string()));
+            }
+        }
+        println!("{name}: envelopes {env:?}; real {r:?}");
+        real.extend(r);
+    }
+    let pinned: BTreeSet<_> = REAL_CONTACTS
+        .iter()
+        .map(|(m, a, b, v)| (m.to_string(), a.to_string(), b.to_string(), v.to_string()))
+        .collect();
+    let new: Vec<_> = real.difference(&pinned).collect();
+    let gone: Vec<_> = pinned.difference(&real).collect();
+    assert!(
+        new.is_empty() && gone.is_empty(),
+        "real contacts changed: new {new:?}; gone {gone:?}"
+    );
+}

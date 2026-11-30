@@ -1,3 +1,43 @@
-version https://git-lfs.github.com/spec/v1
-oid sha256:f969f4c5cbd97c8369b836670531494007da164515609fa8b010ad7886cfae48
-size 1435
+# forgecad's own models of this machine, drawn in place of its bodies (display only: collisions
+# use the bodies' own parts, never these meshes): written by `forgecad machine model ship`; a
+# user's attached models win.
+
+[[model]]
+body = "base"
+file = "base.stl"
+from = "Haas Automation solid model MINI MILL_Z-AXIS CLEARANCE_STEP__2_2022.step (haascnc.com download)"
+scale = 1
+rotate = [90, 0, 0]
+offset = [205.87229919433594, 535.9892120361328, -303.6316223144531]
+
+[[model]]
+body = "enclosure"
+file = "enclosure.stl"
+from = "Haas Automation solid model MINI MILL_Z-AXIS CLEARANCE_STEP__2_2022.step (haascnc.com download)"
+scale = 1
+rotate = [90, 0, 0]
+offset = [205.87229919433594, 535.9892120361328, -303.6316223144531]
+
+[[model]]
+body = "head"
+file = "head.stl"
+from = "Haas Automation solid model MINI MILL_Z-AXIS CLEARANCE_STEP__2_2022.step (haascnc.com download)"
+scale = 1
+rotate = [90, 0, 0]
+offset = [205.87229919433594, 535.9892120361328, -272.8870849609375]
+
+[[model]]
+body = "saddle"
+file = "saddle.stl"
+from = "Haas Automation solid model MINI MILL_Z-AXIS CLEARANCE_STEP__2_2022.step (haascnc.com download)"
+scale = 1
+rotate = [90, 0, 0]
+offset = [205.87229919433594, 535.9892120361328, -303.6316223144531]
+
+[[model]]
+body = "table"
+file = "table.stl"
+from = "Haas Automation solid model MINI MILL_Z-AXIS CLEARANCE_STEP__2_2022.step (haascnc.com download)"
+scale = 1
+rotate = [90, 0, 0]
+offset = [205.87229919433594, 535.9892120361328, -303.6316223144531]

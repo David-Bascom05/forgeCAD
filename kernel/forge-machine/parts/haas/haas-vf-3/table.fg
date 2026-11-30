@@ -2,10 +2,10 @@
 # frame: the machine's base frame at the home pose (forgecad Haas approximation).
 shared x0 = -613.5
 shared y0 = -254.3
-shared z0 = -213.4
+shared z0 = -212.4
 shared lx = 1227
 shared ly = 508.6
-shared lz = 213.4
+shared lz = 212.4
 shared cx = 0
 shared cy = 0
 shared cw = 1219

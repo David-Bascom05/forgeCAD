@@ -311,10 +311,10 @@ def shrink_box(lo, hi, d=1.0):
 
 
 def seat_box(lo, hi, d=1.0):
-    """shrink_box, the top kept: a table's top is the part mount's datum exactly (drawn = checked,
-    forge-machine-lang tests/datum.rs), its other faces inside the envelope by `d`."""
+    """shrink_box moved up by `d`: a table's top is the part mount's datum exactly (drawn = checked,
+    forge-machine-lang tests/datum.rs), its sides inside the envelope by `d`, its bottom by 2d."""
     lo, h = shrink_box(lo, hi, d)
-    return lo, h[:2] + [hi[2]]
+    return lo[:2] + [lo[2] + d], h[:2] + [hi[2]]
 
 
 # ---------------------------------------------------------------------------------------------
@@ -396,8 +396,16 @@ def vmc(r, kind_note, changer_note=""):
     if "table" in mdl:
         lo, hi = [float(x) for x in mdl["table"][0]], [float(x) for x in mdl["table"][1]]
     slot = (0, 0, tl, 16, 14)
+    if r.name == "haas-vf-2":
+        # the first table put on its datum (CAM-SIM): the envelope's bottom margin kept instead
+        # of moving the box, the form its tests and digests were taken with
+        t_fg = fg_box(f"{r.name} table: {tl:g} x {tw:g} published, thickness estimated; one T-slot. Its top is the part\n"
+                      "# mount's datum (z 0): drawn where parts sit, the envelope with no margin on that face",
+                      shrink_box(lo, hi)[0], [hi[0] - 1, hi[1] - 1, hi[2]], cut=slot)
+    else:
+        t_fg = fg_box(f"{r.name} table: {tl:g} x {tw:g} published, thickness estimated; one T-slot", *seat_box(lo, hi), cut=slot)
     body(r, "table", "X", [("box", lo, hi)],
-         fg_box(f"{r.name} table: {tl:g} x {tw:g} published, thickness estimated; one T-slot", *seat_box(lo, hi), cut=slot),
+         t_fg,
          status="published", source=r.url, value=f"Table Size: {r.f('Table Size')}",
          basis="")
     if "table" in mdl:
@@ -522,7 +530,7 @@ def umc(r):
     # bodies: platter (C), cradle (B), the two trunnion supports (base), the head (Z)
     pr = pd / 2
     body(r, "platter", "C", [("cyl", [0, 0, -60], [0, 0, 1], pr, 60)],
-         fg_cyl_z(f"{r.name} platter: {pd:g} mm published, 60 mm thick (estimate)", 0, 0, -59, pr - 1, 58, bore=20),
+         fg_cyl_z(f"{r.name} platter: {pd:g} mm published, 60 mm thick (estimate)", 0, 0, -58, pr - 1, 58, bore=20),  # top on the datum
          ignore=["cradle"], status="published", source=r.url, value=f"Platter Diameter: {r.f('Platter Diameter')}")
     r.cite("body.platter", "estimate", basis="platter thickness 60 mm unpublished")
     msrc = dict(status="published", source=MODEL_SRC.get(r.name, ""), taken=MODEL_TAKEN)
@@ -575,7 +583,7 @@ def umc(r):
 
 def model_bodies(r):
     """Display-only bodies for the parts of Haas's model a record has no body for (saddle, base and
-    castings, enclosure), boxes measured on the placed model; a stand-in box until measured."""
+    castings, enclosure), boxes measured on the placed model; none where the model has no such part."""
     if r.name not in AUTO_MODELS:
         return
     have = {b[0] for b in r.bodies}
@@ -590,10 +598,8 @@ def model_bodies(r):
                  fg_box(f"{r.name} {bname} (display only: Haas's model drawn in its place)", *shrink_box(lo, hi)),
                  check=False, status="published", source=MODEL_SRC[r.name], taken=MODEL_TAKEN,
                  value=f"{what}: {lo} .. {hi} mm, the box of Haas's model placed in the record's frame")
-        else:
-            lo, hi = [-10.0, -10.0, -10.0], [10.0, 10.0, 10.0]
-            body(r, bname, link, [("box", lo, hi)], fg_box(f"{r.name} {bname} (stand-in until measured)", *shrink_box(lo, hi)),
-                 check=False, status="unknown", basis="awaiting the measures of Haas's model (tools/machines/import_haas.py)")
+        # none where Haas's model has no such part to measure (the VF-5/40's saddle): a stand-in
+        # box would be drawn as if it were the machine's
 
 
 def frame_bodies(r, kind):
@@ -619,7 +625,9 @@ def frame_bodies(r, kind):
         top = floor + v["top_of_enclosure_window_h"]["v"]
         tl, tw = [float(x.replace(",", "")) for x in re.findall(r"[\d.,]+", re.search(r"\((.*)\)", r.f("Table Size")).group(1))[:2]]
         # saddle (Y): under the table, from the base top to the table's underside (-90)
-        s_lo, s_hi = [-(tl / 2 - 60), -(tw / 2 + 20), base_top], [tl / 2 - 60, tw / 2 + 20, -91.0]
+        # centred in X at the travel's middle (ax), as the column is: the table's centre is at x 0
+        # at home (X 0, its end), and Haas's VF-2 model has its saddle and base centred at x ax
+        s_lo, s_hi = [ax - (tl / 2 - 60), -(tw / 2 + 20), base_top], [ax + tl / 2 - 60, tw / 2 + 20, -91.0]
         lbody(r, "saddle", "Y", [("box", s_lo, s_hi)],
              fg_box(f"{r.name} saddle (envelope: unpublished casting)", *shrink_box(s_lo, s_hi)),
              ignore=["table", "base"], status="estimate", source=src("base_top_h"), value=v["base_top_h"]["stated"],
@@ -627,7 +635,7 @@ def frame_bodies(r, kind):
                     f"({v['base_top_h']['stated'].split(' (')[0]} above the floor; floor = table top - {v['table_h_floor']['stated'].split(' Table')[0]}) "
                     f"to the table underside, {s_hi[0]-s_lo[0]:g} x {s_hi[1]-s_lo[1]:g} mm (inside the table outline in X, 20 mm past it in Y)"))
         # base (fixed): from the floor to the base top, under the saddle's whole Y travel
-        b_lo, b_hi = [-(tl / 2), -(tw / 2 + 60), floor], [tl / 2, head_back + 600, base_top - 1]
+        b_lo, b_hi = [ax - tl / 2, -(tw / 2 + 60), floor], [ax + tl / 2, head_back + 600, base_top - 1]
         lbody(r, "base", "base", [("box", b_lo, b_hi)],
              fg_box(f"{r.name} base (envelope: floor to the published base-top height)", *shrink_box(b_lo, b_hi)),
              ignore=["saddle", "column"], status="estimate", source=src("base_top_h"), value=v["base_top_h"]["stated"],
@@ -767,7 +775,8 @@ def chuck_body(r, name, link, chuck_d, z_face, toward):
     L = 110.0
     z0 = z_face - L if toward > 0 else z_face
     body(r, name, link, [("cyl", [0, 0, z0], [0, 0, 1], rr, L)],
-         fg_cyl_z(f"{r.name} {name}: {chuck_d:g} mm chuck (published) + 5 mm, {L:g} mm long (estimate)", 0, 0, z0 + 1, rr - 1, L - 2, bore=15),
+         fg_cyl_z(f"{r.name} {name}: {chuck_d:g} mm chuck (published) + 5 mm, {L:g} mm long (estimate)",
+                  0, 0, z0 + 1 + toward, rr - 1, L - 2, bore=15),
          ignore=[], status="published", source=r.url, value=f"Chuck Size: {r.f('Chuck Size') if name == 'chuck' else r.f('Sub Spindle Chuck Size')}")
     r.cite(f"body.{name}", "estimate", basis=f"chuck length {L:g} mm and a 5 mm radial margin for jaws are unpublished stand-ins; jaws standing past the face are not modelled")
 
@@ -878,7 +887,7 @@ def millturn(r, sub=False, note=""):
         L = 110.0
         zs = mm(r.f("Z-Axis Travel")) + 250.0
         body(r, "subchuck", "C2", [("cyl", [0, 0, zs], [0, 0, 1], rr, L)],
-             fg_cyl_z(f"{r.name} sub chuck: {sd:g} mm (published) + 5 mm, {L:g} mm (estimate)", 0, 0, zs + 1, rr - 1, L - 2, bore=15),
+             fg_cyl_z(f"{r.name} sub chuck: {sd:g} mm (published) + 5 mm, {L:g} mm (estimate)", 0, 0, zs, rr - 1, L - 2, bore=15),  # its face on the datum
              status="published", source=r.url, value=f"Sub Spindle Chuck Size: {r.f('Sub Spindle Chuck Size')}")
         r.cite("body.subchuck", "estimate", basis="length and jaw margin unpublished stand-ins")
     turret_body(r, tip, rmax)

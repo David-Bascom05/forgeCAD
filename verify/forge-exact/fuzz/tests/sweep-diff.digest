@@ -10,6 +10,8 @@ examples/machined/blind_holes.fg#1 agree
 examples/machined/block_m6.fg#1 agree
 examples/machined/boss_fillet.fg#1 agree
 examples/machined/bracket.fg#1 agree
+examples/machined/clamp_bar.fg#1 agree
+examples/machined/clamp_bar.fg#7 agree
 examples/machined/flange.fg#1 agree
 examples/machined/manifold.fg#1 agree
 examples/machined/manifold.fg#21 agree
@@ -21,6 +23,9 @@ examples/machined/nameplate.fg#1 agree
 examples/machined/plate_break.fg#1 agree
 examples/machined/plate_mark.fg#1 agree
 examples/machined/plate_mark.fg#3 agree
+examples/machined/pump_cover.fg#1 agree
+examples/machined/sensor_mount.fg#1 agree
+examples/machined/sensor_mount.fg#3 agree
 examples/machined/slot_plate.fg#1 agree
 examples/machined/two_wells.fg#1 agree
 examples/machined/two_wells.fg#3 agree
@@ -616,7 +621,6 @@ kernel/forge-machine/parts/haas/haas-vf-4/table.fg#3 agree
 kernel/forge-machine/parts/haas/haas-vf-5-40/base.fg#1 agree
 kernel/forge-machine/parts/haas/haas-vf-5-40/enclosure.fg#1 agree
 kernel/forge-machine/parts/haas/haas-vf-5-40/head.fg#1 agree
-kernel/forge-machine/parts/haas/haas-vf-5-40/saddle.fg#1 agree
 kernel/forge-machine/parts/haas/haas-vf-5-40/table.fg#1 agree
 kernel/forge-machine/parts/haas/haas-vf-5-40/table.fg#3 agree
 kernel/forge-machine/parts/haas/haas-vf-6-40/head.fg#1 agree

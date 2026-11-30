@@ -1,3 +1,59 @@
-version https://git-lfs.github.com/spec/v1
-oid sha256:022418c11ddd984aa1c7741c3ac5cd3fe41431f121137e68a0eb95ddb48559b0
-size 1658
+# forgecad's own models of this machine, drawn in place of its bodies (display only: collisions
+# use the bodies' own parts, never these meshes): written by `forgecad machine model ship`; a
+# user's attached models win.
+
+[[model]]
+body = "base"
+file = "base.stl"
+from = "Haas Automation solid model rpl_modular_umc-750_09-2026 1.STEP (haascnc.com download)"
+scale = 1
+rotate = [90, 0, 180]
+offset = [938.05, -645.7, -840.105]
+
+[[model]]
+body = "column"
+file = "column.stl"
+from = "Haas Automation solid model rpl_modular_umc-750_09-2026 1.STEP (haascnc.com download)"
+scale = 1
+rotate = [90, 0, 180]
+offset = [989.2, -645.7, -840.105]
+
+[[model]]
+body = "cradle"
+file = "cradle.stl"
+from = "Haas Automation solid model rpl_modular_umc-750_09-2026 1.STEP (haascnc.com download)"
+scale = 1
+rotate = [90, 0, 180]
+offset = [938.05, -645.7, -840.105]
+
+[[model]]
+body = "enclosure"
+file = "enclosure.stl"
+from = "Haas Automation solid model rpl_modular_umc-750_09-2026 1.STEP (haascnc.com download)"
+scale = 1
+rotate = [90, 0, 180]
+offset = [938.05, -645.7, -840.105]
+
+[[model]]
+body = "head"
+file = "head.stl"
+from = "Haas Automation solid model rpl_modular_umc-750_09-2026 1.STEP (haascnc.com download)"
+scale = 1
+rotate = [90, 0, 180]
+offset = [989.2, -677.3, -520.705]
+
+[[model]]
+body = "platter"
+file = "platter.stl"
+from = "Haas Automation solid model rpl_modular_umc-750_09-2026 1.STEP (haascnc.com download)"
+scale = 1
+rotate = [90, 0, 180]
+offset = [938.05, -645.7, -840.105]
+
+[[model]]
+body = "support-r"
+file = "support-r.stl"
+from = "Haas Automation solid model rpl_modular_umc-750_09-2026 1.STEP (haascnc.com download)"
+scale = 1
+rotate = [90, 0, 180]
+offset = [938.05, -645.7, -840.105]

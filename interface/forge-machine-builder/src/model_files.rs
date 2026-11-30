@@ -544,8 +544,9 @@ pub fn ship(
         .map(|l| format!("{l}\n"))
         .collect();
     let text = format!(
-        "# forgecad's own models of this machine, drawn in place of its bodies (collisions use the\n\
-         # bodies' envelopes): written by `forgecad machine model ship`; a user's attached models win.\n\n{body}"
+        "# forgecad's own models of this machine, drawn in place of its bodies (display only: collisions\n\
+         # use the bodies' own parts, never these meshes): written by `forgecad machine model ship`; a\n\
+         # user's attached models win.\n\n{body}"
     );
     forge_dirs::fs::write(to_dir.join(models::INDEX), text)
         .map_err(|e| format!("{}: {e}", to_dir.display()))?;

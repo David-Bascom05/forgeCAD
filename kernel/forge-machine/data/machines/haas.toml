@@ -102,16 +102,16 @@ link = "Y"
 part = "parts/haas/haas-vf-2/saddle.fg"
 ignore = ["table", "base"]
 [[machine.body.box]]
-min = [-397, -198, -345.44]
-max = [397, 198, -91]
+min = [-16, -198, -345.44]
+max = [778, 198, -91]
 [[machine.body]]
 name = "base"
 link = "base"
 part = "parts/haas/haas-vf-2/base.fg"
 ignore = ["saddle", "column"]
 [[machine.body.box]]
-min = [-457, -238, -889]
-max = [457, 1223, -346.44]
+min = [-76, -238, -889]
+max = [838, 1223, -346.44]
 [[machine.body]]
 name = "column"
 link = "base"
@@ -6202,14 +6202,6 @@ h = 160
 min = [445, 140, 902]
 max = [825, 750, 1322]
 [[machine.body]]
-name = "saddle"
-link = "Y"
-part = "parts/haas/haas-vf-5-40/saddle.fg"
-check = false
-[[machine.body.box]]
-min = [-10, -10, -10]
-max = [10, 10, 10]
-[[machine.body]]
 name = "base"
 link = "base"
 part = "parts/haas/haas-vf-5-40/base.fg"
@@ -6410,10 +6402,6 @@ value = "table casting with its drive bracket: [-685.8, -311.2, -183.4] .. [685.
 path = "body.head"
 status = "unknown"
 basis = "no head dimensions published: nose cylinder r 95 mm x 160 mm and a housing 380 x 610 x 420 mm chosen larger than a 40-taper nose (errs large: a short tool deep in a pocket may report a hit the real nose would clear)"
-[[machine.cite]]
-path = "body.saddle"
-status = "unknown"
-basis = "awaiting the measures of Haas's model (tools/machines/import_haas.py)"
 [[machine.cite]]
 path = "body.base"
 status = "published"

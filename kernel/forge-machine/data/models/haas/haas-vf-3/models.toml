@@ -1,3 +1,43 @@
-version https://git-lfs.github.com/spec/v1
-oid sha256:333c4ec56e6e87558e97dbe74beb8cc4fee53ed87d8a86dc2053241fc6c971ce
-size 1340
+# forgecad's own models of this machine, drawn in place of its bodies (display only: collisions
+# use the bodies' own parts, never these meshes): written by `forgecad machine model ship`; a
+# user's attached models win.
+
+[[model]]
+body = "base"
+file = "base.stl"
+from = "Haas Automation solid model VF-3_SS_STEP__2_2023.STEP (haascnc.com download)"
+scale = 1
+rotate = [90, 0, 0]
+offset = [507.23798751831055, 856.7226867675781, -440.1058044433594]
+
+[[model]]
+body = "enclosure"
+file = "enclosure.stl"
+from = "Haas Automation solid model VF-3_SS_STEP__2_2023.STEP (haascnc.com download)"
+scale = 1
+rotate = [90, 0, 0]
+offset = [507.23798751831055, 856.7226867675781, -440.1058044433594]
+
+[[model]]
+body = "head"
+file = "head.stl"
+from = "Haas Automation solid model VF-3_SS_STEP__2_2023.STEP (haascnc.com download)"
+scale = 1
+rotate = [90, 0, 0]
+offset = [507.23798751831055, 856.7226867675781, -440.1058044433594]
+
+[[model]]
+body = "saddle"
+file = "saddle.stl"
+from = "Haas Automation solid model VF-3_SS_STEP__2_2023.STEP (haascnc.com download)"
+scale = 1
+rotate = [90, 0, 0]
+offset = [507.23798751831055, 856.7226867675781, -440.1058044433594]
+
+[[model]]
+body = "table"
+file = "table.stl"
+from = "Haas Automation solid model VF-3_SS_STEP__2_2023.STEP (haascnc.com download)"
+scale = 1
+rotate = [90, 0, 0]
+offset = [507.23798751831055, 856.7226867675781, -440.1058044433594]

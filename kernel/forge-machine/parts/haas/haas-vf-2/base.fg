@@ -1,6 +1,6 @@
 # haas-vf-2 base (envelope: floor to the published base-top height)
 # frame: the machine's base frame at the home pose (forgecad Haas approximation).
-shared x0 = -456
+shared x0 = -75
 shared y0 = -237
 shared z0 = -888
 shared lx = 912

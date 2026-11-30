@@ -1,3 +1,43 @@
-version https://git-lfs.github.com/spec/v1
-oid sha256:bbd9884ec9f48f50126fc552cc2d248e86bb164146850403cbec0d145c95fc79
-size 1336
+# forgecad's own models of this machine, drawn in place of its bodies (display only: collisions
+# use the bodies' own parts, never these meshes): written by `forgecad machine model ship`; a
+# user's attached models win.
+
+[[model]]
+body = "base"
+file = "base.stl"
+from = "Haas Automation solid model TM-2_2P-STEP_2021_10.STEP (haascnc.com download)"
+scale = 1
+rotate = [90, 0, 0]
+offset = [508.6884002685547, 658.8438720703125, -268.8081970214844]
+
+[[model]]
+body = "enclosure"
+file = "enclosure.stl"
+from = "Haas Automation solid model TM-2_2P-STEP_2021_10.STEP (haascnc.com download)"
+scale = 1
+rotate = [90, 0, 0]
+offset = [508.6884002685547, 658.8438720703125, -268.8081970214844]
+
+[[model]]
+body = "head"
+file = "head.stl"
+from = "Haas Automation solid model TM-2_2P-STEP_2021_10.STEP (haascnc.com download)"
+scale = 1
+rotate = [90, 0, 0]
+offset = [508.6884002685547, 658.8438720703125, -363.21026611328125]
+
+[[model]]
+body = "saddle"
+file = "saddle.stl"
+from = "Haas Automation solid model TM-2_2P-STEP_2021_10.STEP (haascnc.com download)"
+scale = 1
+rotate = [90, 0, 0]
+offset = [508.6884002685547, 658.8438720703125, -268.8081970214844]
+
+[[model]]
+body = "table"
+file = "table.stl"
+from = "Haas Automation solid model TM-2_2P-STEP_2021_10.STEP (haascnc.com download)"
+scale = 1
+rotate = [90, 0, 0]
+offset = [508.6884002685547, 658.8438720703125, -268.8081970214844]

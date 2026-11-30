@@ -421,7 +421,7 @@ pub fn write(models: &[Model]) -> Result<String, String> {
     let mut s = String::from(
         "# Models attached to this machine in forgecad's Machine Builder: the user's own files,\n\
          # kept here and never in a project. Each is drawn as its body; collisions use the body's\n\
-         # envelope.\n",
+         # own part (or its envelope), never this model.\n",
     );
     for m in models {
         s.push_str("\n[[model]]\n");
