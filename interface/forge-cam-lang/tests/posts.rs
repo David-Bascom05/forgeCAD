@@ -9,7 +9,7 @@ use common::{dir, doc};
 
 /// A scratch project: the flange and its part, and these posts in cam/posts.
 fn project(tag: &str, posts: &[(&str, String)]) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!("forge-cam-posts-{tag}-{}", std::process::id()));
+    let d = forge_dirs::temp_dir().join(format!("forge-cam-posts-{tag}-{}", forge_dirs::process_id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(d.join("cam/posts")).unwrap();
     std::fs::copy(dir().join("flange.fg"), d.join("flange.fg")).unwrap();

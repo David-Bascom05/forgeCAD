@@ -2234,13 +2234,17 @@ fn post_window(ctx: &egui::Context, t: &Theme, v: Rect, w: &mut CamWs, places: &
                 .and_then(|r| r.program(&id));
             match &res {
                 Some(p) => {
-                    fact(
+                    fact_words_r(
                         ui,
                         t,
-                        "Lines · round trip",
-                        &format!("{} · {}", p.lines, if p.round_trip { "exact" } else { "no" }),
+                        "Program",
+                        &format!(
+                            "{} lines · {}",
+                            grouped(p.lines as f64),
+                            if p.round_trip { "read back exactly" } else { "does not read back" }
+                        ),
                         width,
-                        t.ink,
+                        if p.round_trip { t.ink } else { t.error },
                     );
                     fact(
                         ui,
@@ -2299,7 +2303,7 @@ fn post_window(ctx: &egui::Context, t: &Theme, v: Rect, w: &mut CamWs, places: &
                 if !text.is_empty() && button(ui, t, "Post", true, "cam:post:write".into(), places) {
                     post_it = Some(id.clone());
                 }
-                if !text.is_empty() && button(ui, t, "Export…", false, "cam:post:export".into(), places) {
+                if !text.is_empty() && button(ui, t, if PAGE { "Export" } else { "Export…" }, false, "cam:post:export".into(), places) {
                     export_it = Some(id.clone());
                 }
                 if button(ui, t, "Setup Sheet", false, "cam:post:sheet".into(), places)
@@ -3323,7 +3327,7 @@ fn programs_window(
                 {
                     cmds.push(Cmd::RepostStale);
                 }
-                if any && button(ui, t, "Export All…", false, "cam:programs:export".into(), places) {
+                if any && button(ui, t, if PAGE { "Export All" } else { "Export All…" }, false, "cam:programs:export".into(), places) {
                     cmds.push(Cmd::ExportNc(None));
                 }
                 // the column's width: the exports on a line of their own
@@ -3331,29 +3335,13 @@ fn programs_window(
                     ui.end_row();
                     ui.add_space(14.0);
                 }
-                if w.run.is_some() && button(ui, t, "Setup Sheet & Tools…", false, "cam:programs:sheet".into(), places) {
+                if w.run.is_some() && button(ui, t, if PAGE { "Setup Sheet & Tools" } else { "Setup Sheet & Tools…" }, false, "cam:programs:sheet".into(), places) {
                     cmds.push(Cmd::ExportSheet);
                 }
                 // the whole document as a release gate (`forgecad cam F certify`): every op, every
                 // program read back, each placed setup's program run on its machine
-                if let Some(r) = w.run.as_ref()
-                    && button(ui, t, "Release Check", false, "cam:programs:release".into(), places)
-                {
-                    let file = std::path::Path::new(&w.path)
-                        .file_name()
-                        .map_or_else(|| w.path.clone(), |f| f.to_string_lossy().into_owned());
-                    let rel = if let Some(c) = &r.cam {
-                        Some(forge_cam_lang::release::of_milling(c, file))
-                    } else {
-                        r.turn.as_ref().map(|tc| {
-                            let ops: Vec<_> =
-                                tc.ops.iter().map(|o| (o.name.clone(), o.status.clone(), o.refusal.clone())).collect();
-                            let progs: Vec<_> =
-                                tc.programs.iter().map(|p| (p.name.clone(), p.text.is_some(), p.error.clone())).collect();
-                            forge_cam_lang::release::of_turning(file, tc.certification(), &tc.errors, &ops, &progs)
-                        })
-                    };
-                    w.release = rel.map(|x| (r.text.clone(), x));
+                if w.run.is_some() && button(ui, t, "Release Check", false, "cam:programs:release".into(), places) {
+                    release_check(w);
                 }
             });
             release_panel(ui, t, w, width, places);
@@ -3617,7 +3605,7 @@ fn program_row(
         if ok && button(ui, t, "Post", true, format!("cam:programs:{}:post", p.name), places) {
             cmds.push(Cmd::PostNc(Some(p.name.clone())));
         }
-        if ok && button(ui, t, "Export\u{2026}", false, format!("cam:programs:{}:export", p.name), places) {
+        if ok && button(ui, t, if PAGE { "Export" } else { "Export\u{2026}" }, false, format!("cam:programs:{}:export", p.name), places) {
             cmds.push(Cmd::ExportNc(Some(p.name.clone())));
         }
         if button(ui, t, "Post Process", false, format!("cam:programs:{}:open", p.name), places) {
@@ -4298,6 +4286,28 @@ fn fact(ui: &mut Ui, t: &Theme, k: &str, v: &str, w: f32, ink: Color32) {
     fact_r(ui, t, k, v, w, ink);
 }
 
+/// `fact` whose value is a sentence: in the body font, wrapped under its label when long.
+fn fact_words_r(ui: &mut Ui, t: &Theme, k: &str, v: &str, w: f32, ink: Color32) -> egui::Response {
+    let pad = 14.0;
+    let kg = ui.painter().layout_no_wrap(k.to_string(), sans(12.0), t.ink2);
+    let vg = ui.painter().layout_no_wrap(v.to_string(), sans(12.0), ink);
+    if kg.size().x + vg.size().x + 16.0 <= w - 2.0 * pad {
+        let (r, resp) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
+        ui.painter().galley(pos2(r.left() + pad, r.center().y - kg.size().y * 0.5), kg, t.ink2);
+        ui.painter().galley(pos2(r.right() - pad - vg.size().x, r.center().y - vg.size().y * 0.5), vg, ink);
+        return resp;
+    }
+    let (r, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
+    ui.painter().galley(pos2(r.left() + pad, r.center().y - kg.size().y * 0.5), kg, t.ink2);
+    let wg = ui.painter().layout(v.to_string(), sans(12.0), ink, w - 2.0 * pad);
+    let (r, resp) = ui.allocate_exact_size(vec2(w, wg.size().y + 6.0), Sense::hover());
+    ui.painter().galley(pos2(r.left() + pad, r.top() + 2.0), wg, ink);
+    resp
+}
+
+/// In a page an export downloads at once, with no file dialog: its button has no "…" (as File).
+const PAGE: bool = cfg!(target_arch = "wasm32");
+
 /// `fact`, its response (for a hover).
 fn fact_r(ui: &mut Ui, t: &Theme, k: &str, v: &str, w: f32, ink: Color32) -> egui::Response {
     let pad = 14.0;
@@ -4455,22 +4465,55 @@ fn unchecked_words(g: &str) -> String {
     }
 }
 
+/// Release Check (`forgecad cam F certify`): the whole document as a release gate, every op,
+/// every program read back, each placed setup's program run on its machine.
+pub fn release_check(w: &mut CamWs) {
+    let Some(r) = w.run.as_ref() else { return };
+    let file = std::path::Path::new(&w.path)
+        .file_name()
+        .map_or_else(|| w.path.clone(), |f| f.to_string_lossy().into_owned());
+    let rel = if let Some(c) = &r.cam {
+        Some(forge_cam_lang::release::of_milling(c, file))
+    } else {
+        r.turn.as_ref().map(|tc| {
+            let ops: Vec<_> =
+                tc.ops.iter().map(|o| (o.name.clone(), o.status.clone(), o.refusal.clone())).collect();
+            let progs: Vec<_> =
+                tc.programs.iter().map(|p| (p.name.clone(), p.text.is_some(), p.error.clone())).collect();
+            forge_cam_lang::release::of_turning(file, tc.certification(), &tc.errors, &ops, &progs)
+        })
+    };
+    w.release = rel.map(|x| (r.text.clone(), x));
+}
+
 /// The last Release Check: its verdict in a word and colour, each violation (red) and what was
 /// not checked (grey), and "out of date" once the document has run again since.
 fn release_panel(ui: &mut Ui, t: &Theme, w: &CamWs, width: f32, places: &mut Places) {
     let Some((ran_on, rel)) = &w.release else { return };
     let stale = w.run.as_ref().is_none_or(|r| &r.text != ran_on);
     heading(ui, t, "Release check", width);
+    let n = rel.violations.len();
     let (words, colour) = match rel.exit(false) {
-        0 => ("Released: certified in full, no violation".to_string(), t.success),
-        3 => ("In part: no violation, but not every check ran".to_string(), t.warn),
-        _ => (format!("Refused: {} violation(s)", rel.violations.len()), t.error),
+        0 => ("Released · fully certified, no violations".to_string(), t.success),
+        3 => ("In part · no violations, but not every check ran".to_string(), t.warn),
+        _ => (
+            format!("Refused · {} violation{}", grouped(n as f64), if n == 1 { "" } else { "s" }),
+            t.error,
+        ),
     };
-    let r = fact_r(ui, t, "Verdict", &words, width, colour);
+    // sentences in the body font (§ type): the value column's mono is for numbers
+    let r = fact_words_r(ui, t, "Verdict", &words, width, colour);
     places.push(("cam:release:verdict".into(), r.rect));
-    fact(ui, t, "Certification", &rel.certification, width, t.ink2);
+    fact_words_r(ui, t, "Certification", &rel.certification, width, t.ink2);
     for (su, prog, pairs, _) in &rel.machine {
-        fact(ui, t, &format!("Machine · {su}"), &format!("{prog}: {pairs} body pairs, no contact"), width, t.ink2);
+        fact_words_r(
+            ui,
+            t,
+            &format!("Machine run · {prog}"),
+            &format!("{su} · no contact ({} body pairs checked)", grouped(*pairs as f64)),
+            width,
+            t.ink2,
+        );
     }
     for v in &rel.violations {
         note(ui, &format!("{} · {}: {}", v.at, v.rule, v.what), width, t.error);

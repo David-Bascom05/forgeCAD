@@ -1186,6 +1186,8 @@ fn cam_words(g: &mut Gui, words: &str) -> Result<(), String> {
         "post" => w.command(Cmd::PostProcess),
         "tools" => w.command(Cmd::ToolLibrary),
         "programs" => w.command(Cmd::Programs),
+        // NC Programs' Release Check (`forgecad cam F certify`)
+        "release" => crate::shell::cam::release_check(w),
         "quality" => w.command(Cmd::Quality),
         "checks" => w.command(Cmd::Checks),
         "generate" => w.command(Cmd::Generate),
@@ -1238,6 +1240,8 @@ fn cam_json(g: &Gui) -> Json {
         // the status bar's words in Manufacture (what was refused first)
         ("status_line", crate::shell::cam::status_line(w).into()),
         ("release_block", crate::shell::cam::release_block(w).map_or(Json::Null, Json::from)),
+        // the last Release Check's exit, as `forgecad cam F certify` (0 released, 3 in part, 1 refused)
+        ("release", w.release.as_ref().map_or(Json::Null, |(_, r)| (r.exit(false) as f64).into())),
         ("exported", (w.exported as f64).into()),
         (
             "colour_by",
