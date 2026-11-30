@@ -27,6 +27,13 @@ plate = extrude(plan, t)
 const click = (p, name) => p.evaluate((n) => window.forgecad.fc.app_click(n, 0, false), name);
 const cli = (dir, args) => JSON.parse(execFileSync(t.bins.forgecad, ["simplify", ...args, "--json"], { cwd: dir }).toString());
 // the recipe's line, its source revision aside (it hashes where the source is)
+// FORGE_WEB_SHOTS=DIR keeps the page as it stands
+const snap = async (p, name) => {
+  const dir = process.env.FORGE_WEB_SHOTS;
+  if (!dir) return;
+  fs.mkdirSync(dir, { recursive: true });
+  await p.screenshot({ path: path.join(dir, `${name}.png`) });
+};
 const unrevised = (text) => text.replace(/"revision":"[0-9a-f]{32}"/, '"revision":"…"');
 
 (async () => {
@@ -49,6 +56,7 @@ const unrevised = (text) => text.replace(/"revision":"[0-9a-f]{32}"/, '"revision
       want.changes.map((c) => c.action).filter((a) => a.endsWith("bore")).sort(),
       ["fill bore", "keep bore"],
     );
+    await snap(p, "web-simplify-1-preview");
     console.log("ok - the preview: the CLI's changes (1 hole ≤ 5 mm goes, 1 stays)");
 
     // a detail kept by a click, and let go
@@ -84,6 +92,7 @@ const unrevised = (text) => text.replace(/"revision":"[0-9a-f]{32}"/, '"revision
     await t.until(p, (s) => !s.dirty, "the save");
     await p.evaluate(() => window.forgecad.fc.app_open("/project/plate-simplified.fg"));
     await t.until(p, (s) => s.path === "/project/plate-simplified.fg" && s.simplify.link?.changed === true, "the change seen", 120000);
+    await snap(p, "web-simplify-4-source-changed");
     await click(p, "simplify:link:update");
     await t.until(
       p,
@@ -92,6 +101,7 @@ const unrevised = (text) => text.replace(/"revision":"[0-9a-f]{32}"/, '"revision
       120000,
     );
     await t.until(p, () => fs.readFileSync(derived, "utf8") !== page, "the updated document on disk", 60000);
+    await snap(p, "web-simplify-5-updated");
     console.log("ok - the source edited: the link said so, Update from source made it again");
     t.check(p);
   } finally {

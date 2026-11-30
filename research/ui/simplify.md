@@ -74,3 +74,22 @@ detach) shared by `forgecad simplify`, the MCP `simplify` tool and the app.
 5. View representations / model states as an input filter (forgecad has none).
 
 The panel shows rows 1–3 as "not yet available" with the reason, never as working toggles.
+
+## In the app
+
+- Ribbon: 3D Model › Simplification › Simplify and Assemble › Simplification › Simplify
+  (`shell/ribbon.rs`); the panel is `shell/simplify.rs`, its host `gui_simplify.rs`.
+- The preview runs `forge_lang::simplify::doc::preview` in a background job (`plat::spawn`);
+  the panel shows the spinner where the counts appear and keeps the last result on screen.
+- View: removed details in the warning amber, details you keep in green, the row under the
+  pointer in the selection blue, faces a refusal names in red, excluded components dark grey,
+  envelopes as dashed ghost boxes. A click on a highlighted detail keeps it (again: lets it go);
+  a click on any other face picks it for removal.
+- OK runs `doc::create` (or `doc::relink(.., Refresh(rules))` when editing a derived document's
+  rules): the same functions `forgecad simplify create|refresh` call, so the document is the
+  CLI's byte for byte (`tests/simplify_ui.rs`). "Break link to the source" runs `detach` after.
+- A derived document's browser starts with its link: the source (click to open it), whether it
+  changed (looked at every few seconds in the background), Update from source, Edit rules…,
+  Pause / Resume, Break link.
+- Tests: `tests/simplify_ui.rs` (native), `web/tests/simplify.cjs` (the page). Shots:
+  `research/ui-audit/simplify/`.
