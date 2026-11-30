@@ -1287,7 +1287,8 @@ impl Renderer {
             ("surface_pick_vs", "pick_fs"),
             &pick_buffers,
             back_culled,
-            &face_writes,
+            // unbiased: a pick reads the point it hit back from this depth
+            &writes,
             one,
             &ids,
         );

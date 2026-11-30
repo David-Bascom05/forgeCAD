@@ -26,8 +26,9 @@ framing), and `forge-render PART --shot --dist D` for the zooms and styles.
    lift and cuts the line. Fixed as mainstream CAD does, with polygon offset: the part's face
    pipelines carry a slope-scaled depth bias of 4 px of their own depth slope (`FACE_BIAS_SLOPE`),
    capped at half a percent of the distance at the target (`FACE_BIAS_MOST`), so a face seen edge
-   on (a far small hole's bore) cannot fall back behind the hole's far rim. The pick pass and the
-   Equal-compare mark and colour pipelines carry the same bias, so they still match the faces.
+   on (a far small hole's bore) cannot fall back behind the hole's far rim. The Equal-compare mark
+   and colour pipelines carry the same bias, so they still match the faces; the pick pass keeps
+   the faces' true depth, because a pick reads the point it hit back from it (tests/pick.rs).
 2. **Beads at every point of a curve.** Each segment ran on past both its ends by its half width,
    so at each joint two feathered ends overlapped and blended twice: a dark dot per vertex. On a
    small hole's short segments these ran together into a blob. An end now runs on only where the
