@@ -43,6 +43,7 @@ forgecad machine model list|check MACHINE [--json]\n       \
 forgecad machine model remove MACHINE FILE\n       \
 forgecad machine model fetch MACHINE   (forgecad's own models of it, where a clone left them in Git LFS)\n       \
 forgecad machine model ship MACHINE DIR --source TEXT [--cell MM]   (its split models decimated into DIR, for forgecad's own library; display-only bodies 3x coarser)\n       \
+forgecad machine model sag MACHINE DIR [--step MM]   (how far each body's real surface may lie from DIR's shipped meshes, measured against its split models; written as `sag`)\n       \
 forgecad machine model split MACHINE FILE BODY|-..   (one per part, largest first; - drops it)\n       \
 forgecad machine model split MACHINE FILE PART=BODY..   (by name: the first PART in a part's name gives it BODY; - or no rule drops it)";
 
@@ -629,6 +630,42 @@ pub fn model(env: &Env, argv: &[String]) -> Out {
                             "{:.2} MB in {to}\n",
                             files.iter().map(|x| x.1).sum::<u64>() as f64 / 1e6
                         )))
+                        .collect(),
+                    err: String::new(),
+                },
+                Err(e) => fail(1, e),
+            }
+        }
+        "sag" => {
+            // how far each body's real surface may lie from DIR's shipped meshes, measured
+            // against the user's split (undecimated) models of the maker's file
+            let Some(to) = argv.get(2) else { return usage() };
+            let step = match (argv.get(3).map(String::as_str), argv.get(4)) {
+                (Some("--step"), Some(v)) => match v.parse::<f64>() {
+                    Ok(c) if c > 0.0 => c,
+                    _ => return fail(1, format!("--step {v}: a spacing in mm")),
+                },
+                (None, _) => 2.0,
+                _ => return usage(),
+            };
+            // the collision-checked bodies (a display-only one is drawn only)
+            let checked: Vec<String> = def
+                .bodies
+                .iter()
+                .filter(|b| b.check)
+                .map(|b| b.name.clone())
+                .collect();
+            match mf::sag(Path::new(to), &dir, &ms, step, &checked) {
+                Ok(rows) => Out {
+                    code: 0,
+                    out: rows
+                        .iter()
+                        .map(|r| {
+                            format!(
+                                "{}: sag {} mm (farthest {:.3}, step {}, chord {:.3}; {} samples)\n",
+                                r.body, r.sag, r.far, r.step, r.chord, r.samples
+                            )
+                        })
                         .collect(),
                     err: String::new(),
                 },

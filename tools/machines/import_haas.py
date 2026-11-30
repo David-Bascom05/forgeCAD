@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Haas's solid models into forgecad's machine library, reproducibly.
 
-    python3 tools/machines/import_haas.py ZIP_DIR [MACHINE ..] [--forgecad BIN] [--cell MM]
+    python3 tools/machines/import_haas.py ZIP_DIR [MACHINE ..] [--forgecad BIN] [--cell MM] [--sag]
 
 For each machine in MACHINES (or those named): its zip from ZIP_DIR (Haas's download, as on the
 branch haas-3d-models: research/haas-models/*.zip) unpacked to a temporary folder, its STEP
@@ -10,6 +10,8 @@ attached to the record and split onto the bodies by the parts' names
 shipped (`forgecad machine model ship`, decimated) into
 kernel/forge-machine/data/models/haas/<machine>. All of it in a temporary config folder
 (XDG_CONFIG_HOME): a user's own library is never touched, and nothing of the zip is kept.
+With --sag nothing is shipped: each shipped body's mesh is measured against the same split,
+undecimated (`forgecad machine model sag`), and the bound written into its models.toml as `sag`.
 
 Placements (each machine's `place`) put the record's frame origin (the table or platter top
 centre at home) where Haas's model has it, measured on the model: the model's own frame is Y up,
@@ -32,6 +34,8 @@ import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 OUT = os.path.join(ROOT, "kernel/forge-machine/data/models/haas")
+# extra arguments for `machine model sag` (e.g. FORGECAD_SAG_ARGS="--step 20" for a quick look)
+SAG_ARGS = os.environ.get("FORGECAD_SAG_ARGS", "").split()
 
 MACHINES = {
     "haas-vf-2": dict(
@@ -150,7 +154,7 @@ def record(name):
     return next(m for m in d["machine"] if m["name"] == name)
 
 
-def auto(name, zips, bin_, cell):
+def auto(name, zips, bin_, cell, sag=False):
     import json
     rec = record(name)
     nose = rec["spindle"][0]["nose"]
@@ -225,6 +229,10 @@ def auto(name, zips, bin_, cell):
             b = re.sub(r"rotate = .*", f"rotate = {rot}", b)
             blocks[i] = re.sub(r"offset = .*", f"offset = {place.get(body, place['*'])}", b)
         open(os.path.join(lib, "models.toml"), "w").write("[[model]]".join(blocks))
+        if sag:
+            # the shipped meshes measured against these, the undecimated split of Haas's model
+            run([bin_, "machine", "model", "sag", name, os.path.join(OUT, name)] + SAG_ARGS, env)
+            return
         boxes = {}
         for b, ps in pts.items():
             s = shift.get(b, (0.0, 0.0, 0.0))
@@ -313,10 +321,12 @@ def cut(dir_, frm, to, axis, at):
 
 
 def main(argv):
-    args, bin_, cell, names = list(argv), os.path.join(ROOT, "target/release/forgecad"), "3", []
+    args, bin_, cell, names, sag = list(argv), os.path.join(ROOT, "target/release/forgecad"), "3", [], False
     while args:
         a = args.pop(0)
-        if a == "--forgecad":
+        if a == "--sag":
+            sag = True
+        elif a == "--forgecad":
             bin_ = args.pop(0)
         elif a == "--cell":
             cell = args.pop(0)
@@ -328,7 +338,7 @@ def main(argv):
     for name in names:
         if name in AUTO:
             try:
-                auto(name, zips, bin_, cell)
+                auto(name, zips, bin_, cell, sag)
             except (RuntimeError, SystemExit) as e:
                 print(f"{name}: NOT CONVERTED: {e}")
             continue
@@ -350,6 +360,12 @@ def main(argv):
                 b = re.sub(r"rotate = .*", f"rotate = {m['rotate']}", b)
                 blocks[i] = re.sub(r"offset = .*", f"offset = {off}", b)
             open(os.path.join(lib, "models.toml"), "w").write("[[model]]".join(blocks))
+            if sag:
+                # the shipped meshes measured against the undecimated split, cut as they were
+                for (frm, to, axis, at) in m.get("cut", []):
+                    cut(lib, frm, to, axis, at)
+                run([bin_, "machine", "model", "sag", name, os.path.join(OUT, name)] + SAG_ARGS, env)
+                continue
             dst = os.path.join(OUT, name)
             shutil.rmtree(dst, ignore_errors=True)
             run([bin_, "machine", "model", "ship", name, dst, "--cell", cell, "--source", m["source"]], env)

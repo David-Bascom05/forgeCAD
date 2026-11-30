@@ -89,17 +89,21 @@ fn outside_zones(m: &MachineDef, q0: &[f64], q1: &[f64]) -> Vec<(f64, f64)> {
 }
 
 /// The sweep of one machine: (machine, body, body, Hit|Near) for each pair that meets, the first
-/// contact of each pair, on the envelopes, with the pose where it meets.
+/// contact of each pair, on the envelopes, with the pose where it meets; `first`: only the pairs
+/// whose first body (in the record's order) it names.
 /// (machine, body, body, Hit or Near).
 type Found = (String, String, String, String);
 
-fn sweep(m: &MachineDef) -> Vec<(Found, Vec<f64>)> {
+fn sweep(m: &MachineDef, first: Option<&str>) -> Vec<(Found, Vec<f64>)> {
     let mut found = Vec::new();
     let home: Vec<f64> = m.joints.iter().map(|j| j.home).collect();
     let chain = |l: &str| m.chain(l).unwrap_or_default();
     for (ai, a) in m.bodies.iter().enumerate() {
         for b in &m.bodies[ai + 1..] {
             if a.link == b.link || a.ignore.contains(&b.name) || b.ignore.contains(&a.name) {
+                continue;
+            }
+            if first.is_some_and(|f| f != a.name) {
                 continue;
             }
             let (ca, cb) = (chain(&a.link), chain(&b.link));
@@ -231,42 +235,131 @@ fn timeline(seg: sim::Segment) -> sim::Timeline {
     }
 }
 
-#[test]
-fn machines_with_real_models_have_no_self_collision_in_travel_on_their_real_geometry() {
-    let names = shipped();
-    assert!(names.len() >= 13, "{names:?}");
+/// One machine: its envelope sweep's contacts checked on its real parts at their poses, against
+/// REAL_CONTACTS' rows for it.
+fn sweep_machine(name: &str, first: Option<&str>) {
+    let m = forge_machine::library::builtin_named(name).unwrap();
+    let (trees, left) = forge_machine_lang::real_trees(&m, None);
+    assert!(left.is_empty(), "{name}: bodies without real geometry: {left:?}");
+    // every checked body swept on its real part
+    for b in m.bodies.iter().filter(|b| b.check) {
+        assert!(trees.contains_key(&b.name), "{name} {}: no real geometry", b.name);
+    }
+    // the real parts lie inside their envelopes (tests/parts.rs), their trees over the parts
+    // (tests/real_collision.rs), so a pair the envelope sweep proves clear through travel is
+    // clear on the real geometry; each pair it finds meeting is checked on the real parts at
+    // the pose where the envelopes meet (sweeping the real parts through a trunnion's whole
+    // travel takes minutes)
+    let env = sweep(&m, first);
     let mut real = BTreeSet::new();
-    for name in &names {
-        let m = forge_machine::library::builtin_named(name).unwrap();
-        let (trees, left) = forge_machine_lang::real_trees(&m, None);
-        assert!(left.is_empty(), "{name}: bodies without real geometry: {left:?}");
-        // every checked body swept on its real part
-        for b in m.bodies.iter().filter(|b| b.check) {
-            assert!(trees.contains_key(&b.name), "{name} {}: no real geometry", b.name);
+    for ((_, a, b, _), q) in &env {
+        if let Some(v) = at_pose(&m, &trees, a, b, q) {
+            real.insert((name.to_string(), a.clone(), b.clone(), v.to_string()));
         }
-        // the real parts lie inside their envelopes (tests/parts.rs), their trees over the parts
-        // (tests/real_collision.rs), so a pair the envelope sweep proves clear through travel is
-        // clear on the real geometry; each pair it finds meeting is checked on the real parts at
-        // the pose where the envelopes meet (sweeping the real parts through a trunnion's whole
-        // travel takes minutes)
-        let env = sweep(&m);
-        let mut r = BTreeSet::new();
-        for ((_, a, b, _), q) in &env {
-            if let Some(v) = at_pose(&m, &trees, a, b, q) {
-                r.insert((name.clone(), a.clone(), b.clone(), v.to_string()));
-            }
-        }
-        println!("{name}: envelopes {env:?}; real {r:?}");
-        real.extend(r);
     }
     let pinned: BTreeSet<_> = REAL_CONTACTS
         .iter()
+        .filter(|(m, a, ..)| *m == name && first.is_none_or(|f| f == *a))
         .map(|(m, a, b, v)| (m.to_string(), a.to_string(), b.to_string(), v.to_string()))
         .collect();
     let new: Vec<_> = real.difference(&pinned).collect();
     let gone: Vec<_> = pinned.difference(&real).collect();
     assert!(
         new.is_empty() && gone.is_empty(),
-        "real contacts changed: new {new:?}; gone {gone:?}"
+        "{name}: real contacts changed: new {new:?}; gone {gone:?}"
+    );
+}
+
+/// The machines swept below: every machine forgecad ships a model of.
+const SWEPT: &[&str] = &[
+    "haas-dm-1",
+    "haas-dm-2",
+    "haas-dt-2",
+    "haas-mini-mill",
+    "haas-tm-1",
+    "haas-tm-2",
+    "haas-umc-750",
+    "haas-vf-1",
+    "haas-vf-2",
+    "haas-vf-2yt",
+    "haas-vf-3",
+    "haas-vf-4",
+    "haas-vf-5-40",
+];
+
+#[test]
+fn every_machine_with_a_shipped_model_is_swept() {
+    assert_eq!(shipped(), SWEPT.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    for (m, ..) in REAL_CONTACTS {
+        assert!(SWEPT.contains(m), "{m}");
+    }
+}
+
+macro_rules! swept {
+    ($($f:ident: $m:literal,)*) => {
+        $(
+            #[test]
+            fn $f() {
+                sweep_machine($m, None);
+            }
+        )*
+    };
+}
+
+swept! {
+    no_self_collision_on_the_real_dm_1: "haas-dm-1",
+    no_self_collision_on_the_real_dm_2: "haas-dm-2",
+    no_self_collision_on_the_real_dt_2: "haas-dt-2",
+    no_self_collision_on_the_real_mini_mill: "haas-mini-mill",
+    no_self_collision_on_the_real_tm_1: "haas-tm-1",
+    no_self_collision_on_the_real_tm_2: "haas-tm-2",
+    no_self_collision_on_the_real_vf_1: "haas-vf-1",
+    no_self_collision_on_the_real_vf_2: "haas-vf-2",
+    no_self_collision_on_the_real_vf_2yt: "haas-vf-2yt",
+    no_self_collision_on_the_real_vf_3: "haas-vf-3",
+    no_self_collision_on_the_real_vf_4: "haas-vf-4",
+    no_self_collision_on_the_real_vf_5_40: "haas-vf-5-40",
+}
+
+// the UMC-750 (five axes, eight bodies: its sweep is the longest) by each pair's first body
+macro_rules! swept_umc {
+    ($($f:ident: $b:literal,)*) => {
+        $(
+            #[test]
+            fn $f() {
+                sweep_machine("haas-umc-750", Some($b));
+            }
+        )*
+    };
+}
+
+swept_umc! {
+    umc_750_platter_only_its_pinned_contact: "platter",
+    umc_750_cradle_only_its_pinned_contact: "cradle",
+    umc_750_support_l: "support-l",
+    umc_750_support_r: "support-r",
+    umc_750_head: "head",
+    umc_750_base: "base",
+    umc_750_column: "column",
+    umc_750_enclosure: "enclosure",
+}
+
+/// The UMC-750's bodies, every one a first body above.
+#[test]
+fn every_umc_750_body_is_swept() {
+    let m = forge_machine::library::builtin_named("haas-umc-750").unwrap();
+    let names: Vec<&str> = m.bodies.iter().map(|b| b.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "platter",
+            "cradle",
+            "support-l",
+            "support-r",
+            "head",
+            "base",
+            "column",
+            "enclosure"
+        ]
     );
 }

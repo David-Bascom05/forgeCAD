@@ -537,19 +537,271 @@ pub fn ship(
     if shipped.is_empty() {
         return Err("no model is given a body: split the machine's model first".into());
     }
-    // its own header: forgecad's models, not a user's library
-    let body: String = models::write(&shipped)?
+    write_shipped(to_dir, &shipped)?;
+    Ok(out)
+}
+
+/// A shipped models folder's index, with its own header (forgecad's models, not a user's).
+pub fn write_shipped(to_dir: &Path, shipped: &[Model]) -> Result<(), String> {
+    let body: String = models::write(shipped)?
         .lines()
         .skip_while(|l| l.starts_with('#') || l.is_empty())
         .map(|l| format!("{l}\n"))
         .collect();
     let text = format!(
-        "# forgecad's own models of this machine, drawn in place of its bodies (display only: collisions\n\
-         # use the bodies' own parts, never these meshes): written by `forgecad machine model ship`; a\n\
-         # user's attached models win.\n\n{body}"
+        "# forgecad's own models of this machine, drawn in place of its bodies: written by `forgecad\n\
+         # machine model ship`; a user's attached models win. A model with a `sag` (how far the\n\
+         # body's real surface may lie from the mesh, measured by `forgecad machine model sag`\n\
+         # against the maker's model) is that body's collision geometry, grown by it, where the mesh\n\
+         # is downloaded; its record's part is the envelope that holds it.\n\n{body}"
     );
-    forge_dirs::fs::write(to_dir.join(models::INDEX), text)
-        .map_err(|e| format!("{}: {e}", to_dir.display()))?;
+    forge_dirs::fs::write(to_dir.join(models::INDEX), text).map_err(|e| format!("{}: {e}", to_dir.display()))
+}
+
+/// The distance from `p` to triangle `t`.
+fn point_tri(p: V3, t: &[V3; 3]) -> f64 {
+    use kin::{dot, sub};
+    // Ericson, Real-Time Collision Detection 5.1.5: the closest point by Voronoi region
+    let (a, b, c) = (t[0], t[1], t[2]);
+    let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
+    let d = |q: V3| kin::norm(sub(p, q));
+    let (d1, d2) = (dot(ab, ap), dot(ac, ap));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return d(a);
+    }
+    let bp = sub(p, b);
+    let (d3, d4) = (dot(ab, bp), dot(ac, bp));
+    if d3 >= 0.0 && d4 <= d3 {
+        return d(b);
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        return d(kin::add(a, kin::scale(ab, v)));
+    }
+    let cp = sub(p, c);
+    let (d5, d6) = (dot(ab, cp), dot(ac, cp));
+    if d6 >= 0.0 && d5 <= d6 {
+        return d(c);
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        return d(kin::add(a, kin::scale(ac, w)));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return d(kin::add(b, kin::scale(sub(c, b), w)));
+    }
+    let den = 1.0 / (va + vb + vc);
+    let (v, w) = (vb * den, vc * den);
+    d(kin::add(a, kin::add(kin::scale(ab, v), kin::scale(ac, w))))
+}
+
+/// Triangles bucketed in a uniform grid, for the distance from a point to the nearest.
+struct Grid {
+    cell: f64,
+    lo: V3,
+    map: std::collections::HashMap<[i64; 3], Vec<u32>>,
+    tris: Vec<[V3; 3]>,
+}
+
+impl Grid {
+    fn new(tris: Vec<[V3; 3]>, cell: f64) -> Grid {
+        let lo = models::bounds(tris.iter().flatten().copied()).map_or([0.0; 3], |b| b.0);
+        let mut map: std::collections::HashMap<[i64; 3], Vec<u32>> = Default::default();
+        for (i, t) in tris.iter().enumerate() {
+            let (a, b) = models::bounds(t.iter().copied()).expect("three corners");
+            let k0 = [0, 1, 2].map(|k| ((a[k] - lo[k]) / cell).floor() as i64);
+            let k1 = [0, 1, 2].map(|k| ((b[k] - lo[k]) / cell).floor() as i64);
+            for x in k0[0]..=k1[0] {
+                for y in k0[1]..=k1[1] {
+                    for z in k0[2]..=k1[2] {
+                        map.entry([x, y, z]).or_default().push(i as u32);
+                    }
+                }
+            }
+        }
+        Grid { cell, lo, map, tris }
+    }
+
+    /// Whether some triangle lies within `d` of `p`: the cells the ball meets, nearest first
+    /// (in rings out from `p`'s), so a near triangle answers at once.
+    fn within(&self, p: V3, d: f64) -> bool {
+        let c = [0, 1, 2].map(|k| ((p[k] - self.lo[k]) / self.cell).floor() as i64);
+        let lo = [0, 1, 2].map(|k| ((p[k] - d - self.lo[k]) / self.cell).floor() as i64);
+        let hi = [0, 1, 2].map(|k| ((p[k] + d - self.lo[k]) / self.cell).floor() as i64);
+        let rmax = (0..3)
+            .map(|k| (c[k] - lo[k]).max(hi[k] - c[k]))
+            .max()
+            .unwrap_or(0);
+        for r in 0..=rmax {
+            for x in (c[0] - r).max(lo[0])..=(c[0] + r).min(hi[0]) {
+                for y in (c[1] - r).max(lo[1])..=(c[1] + r).min(hi[1]) {
+                    for z in (c[2] - r).max(lo[2])..=(c[2] + r).min(hi[2]) {
+                        let shell = (x - c[0]).abs() == r || (y - c[1]).abs() == r || (z - c[2]).abs() == r;
+                        if !shell {
+                            continue;
+                        }
+                        if let Some(ts) = self.map.get(&[x, y, z])
+                            && ts.iter().any(|&i| point_tri(p, &self.tris[i as usize]) <= d)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// The distance to the nearest triangle, searched in rings of cells: a ring r out holds every
+    /// triangle within r cells, so the search stops once the best is within that.
+    fn dist(&self, p: V3) -> f64 {
+        let c = [0, 1, 2].map(|k| ((p[k] - self.lo[k]) / self.cell).floor() as i64);
+        let mut best = f64::INFINITY;
+        for r in 0i64..=4096 {
+            for x in c[0] - r..=c[0] + r {
+                for y in c[1] - r..=c[1] + r {
+                    for z in c[2] - r..=c[2] + r {
+                        let shell = (x - c[0]).abs() == r || (y - c[1]).abs() == r || (z - c[2]).abs() == r;
+                        if !shell {
+                            continue;
+                        }
+                        if let Some(ts) = self.map.get(&[x, y, z]) {
+                            for &i in ts {
+                                best = best.min(point_tri(p, &self.tris[i as usize]));
+                            }
+                        }
+                    }
+                }
+            }
+            // every triangle nearer than r cells is in the rings searched so far
+            if best <= r as f64 * self.cell {
+                return best;
+            }
+        }
+        best
+    }
+}
+
+/// Points on triangle `t` no farther than `step` apart along its edges: every point of it lies
+/// within `step` of one.
+fn samples(t: &[V3; 3], step: f64, out: &mut Vec<V3>) {
+    let len = |a: V3, b: V3| kin::norm(kin::sub(a, b));
+    let e = len(t[0], t[1]).max(len(t[1], t[2])).max(len(t[2], t[0]));
+    let n = ((e / step).ceil() as usize).max(1);
+    for i in 0..=n {
+        for j in 0..=n - i {
+            let (u, v) = (i as f64 / n as f64, j as f64 / n as f64);
+            let w = 1.0 - u - v;
+            out.push([0, 1, 2].map(|k| w * t[0][k] + u * t[1][k] + v * t[2][k]));
+        }
+    }
+}
+
+/// What `sag` found for one body.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sag {
+    pub body: String,
+    /// The bound written: `far + step + chord`.
+    pub sag: f64,
+    /// The farthest sample of the maker's tessellation from the shipped mesh, mm (at least
+    /// `step`: nearer is not resolved).
+    pub far: f64,
+    /// The sample spacing, and the bound on the tessellation's own chord (its solids' read at
+    /// 5e-4 of their diagonal, `read`; taken here as 1e-3 of each part's mesh's box diagonal).
+    pub step: f64,
+    pub chord: f64,
+    pub samples: usize,
+}
+
+/// How far the real surface of each shipped body may lie from its mesh: every triangle of the
+/// same body's undecimated models in `from_dir` (the maker's model split onto the bodies, as
+/// `ship` read it), placed, sampled every `step` mm, and the farthest sample from the shipped
+/// mesh (placed), plus `step` and the tessellation's chord. Written into `shipped_dir`'s index
+/// as each model's `sag`. A body the source has none of is left without.
+pub fn sag(
+    shipped_dir: &Path,
+    from_dir: &Path,
+    from: &[Model],
+    step: f64,
+    bodies: &[String],
+) -> Result<Vec<Sag>, String> {
+    let mut shipped = models::load_in(shipped_dir)?;
+    let mut out = Vec::new();
+    for m in shipped.iter_mut() {
+        let Some(b) = m.body.clone() else { continue };
+        if !bodies.contains(&b) {
+            continue;
+        }
+        let mine: Vec<&Model> = from
+            .iter()
+            .filter(|x| x.body.as_deref() == Some(b.as_str()))
+            .collect();
+        if mine.is_empty() {
+            continue;
+        }
+        let d = Piece::join(&read_file(&shipped_dir.join(&m.file))?);
+        let tris: Vec<[V3; 3]> = d
+            .tri
+            .iter()
+            .map(|t| t.map(|i| m.place(d.pos[i as usize])))
+            .collect();
+        let grid = Grid::new(tris, 20.0);
+        let (mut chord, mut n) = (0.0f64, 0usize);
+        let mut pts = Vec::new();
+        for s in &mine {
+            for piece in read_file(&from_dir.join(&s.file))? {
+                let placed: Vec<V3> = piece.pos.iter().map(|p| s.place(*p)).collect();
+                if let Some((lo, hi)) = models::bounds(placed.iter().copied()) {
+                    chord = chord.max(1e-3 * kin::norm(kin::sub(hi, lo)));
+                }
+                for t in &piece.tri {
+                    samples(&t.map(|i| placed[i as usize]), step, &mut pts);
+                }
+            }
+        }
+        n += pts.len();
+        // the farthest sample, on every core: each takes the exact distance only of a sample
+        // farther than the bound it has so far (most lie within it: a cheap search)
+        let threads = std::thread::available_parallelism().map_or(1, |c| c.get());
+        let chunk = pts.len().div_ceil(threads).max(1);
+        let far = std::thread::scope(|sc| {
+            let hs: Vec<_> = pts
+                .chunks(chunk)
+                .map(|ps| {
+                    let g = &grid;
+                    sc.spawn(move || {
+                        let mut far = step;
+                        for p in ps {
+                            if !g.within(*p, far) {
+                                far = far.max(g.dist(*p));
+                            }
+                        }
+                        far
+                    })
+                })
+                .collect();
+            hs.into_iter()
+                .map(|h| h.join().expect("a sag thread"))
+                .fold(0.0f64, f64::max)
+        });
+        let bound = far + step + chord;
+        // to 0.1 mm, up
+        let bound = (bound * 10.0).ceil() / 10.0;
+        m.sag = Some(bound);
+        out.push(Sag {
+            body: b,
+            sag: bound,
+            far,
+            step,
+            chord,
+            samples: n,
+        });
+    }
+    write_shipped(shipped_dir, &shipped)?;
     Ok(out)
 }
 

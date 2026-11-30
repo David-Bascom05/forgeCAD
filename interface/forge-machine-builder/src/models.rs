@@ -72,6 +72,10 @@ pub struct Model {
     pub rotate: V3,
     /// Where the file's origin lands in the base frame (mm).
     pub offset: V3,
+    /// How far the body's real surface may lie from this mesh (mm): measured against the maker's
+    /// own model (`forgecad machine model sag`). A model with one is the body's collision
+    /// geometry, grown by it (forge_machine_lang::collision_trees); without, it is drawn only.
+    pub sag: Option<f64>,
 }
 
 impl Model {
@@ -83,6 +87,7 @@ impl Model {
             scale: 1.0,
             rotate: [0.0; 3],
             offset: [0.0; 3],
+            sag: None,
         }
     }
 
@@ -411,6 +416,11 @@ pub fn parse(src: &str) -> Result<Vec<Model>, String> {
                 scale,
                 rotate: v3("rotate", [0.0; 3])?,
                 offset: v3("offset", [0.0; 3])?,
+                sag: match toml::num(t, "sag") {
+                    Some(x) if x >= 0.0 && x.is_finite() => Some(x),
+                    Some(_) => return Err(format!("model {}: `sag` must be 0 or more", i + 1)),
+                    None => None,
+                },
             })
         })
         .collect()
@@ -435,6 +445,9 @@ pub fn write(models: &[Model]) -> Result<String, String> {
         s.push_str(&format!("scale = {}\n", num(m.scale)));
         s.push_str(&format!("rotate = {}\n", v3(&m.rotate)));
         s.push_str(&format!("offset = {}\n", v3(&m.offset)));
+        if let Some(x) = m.sag {
+            s.push_str(&format!("sag = {}\n", num(x)));
+        }
     }
     Ok(s)
 }

@@ -21,57 +21,65 @@ fn meshes_missing(machine: &str) -> bool {
     forge_machine_builder::models::not_downloaded(machine).is_some()
 }
 
-/// Each good plan: every op certified, the program posted, certification full; the machine check
+/// A good plan: every op certified, the program posted, certification full; the machine check
 /// played the program on the named machine (no "unchecked" or "unfinished"), found no contact on
-/// its real parts, and the vise seated on the table.
-#[test]
-fn the_real_machine_examples_certify_against_the_machines() {
-    for (file, machine) in [
-        ("pump_cover_cam.fg", "haas-vf-2"),
-        ("clamp_bar_cam.fg", "haas-mini-mill"),
-        ("sensor_mount_cam.fg", "haas-umc-750"),
-    ] {
-        let cam = run(&doc(file), &machined());
-        assert!(cam.ok, "{file}: {:?}", cam.errors);
-        assert_eq!(cam.certification(), "full", "{file}");
-        for op in &cam.ops {
-            assert_eq!(op.status, "built", "{file} {}: {:?}", op.name, op.refusal);
-        }
-        assert!(cam.program_text().is_some(), "{file}");
-        assert!(
-            !cam.warnings
-                .iter()
-                .any(|w| w.contains("machine_collision") || w.contains("above the table")),
-            "{file}: {:?}",
-            cam.warnings
-        );
-        let run = cam.machine_run(0).unwrap();
-        assert_eq!(run.def.name, machine);
-        assert!(run.wcs_given, "{file}: placed by its own `at:`");
-        let seat = run.seat.expect("a library vise: its table plane known");
-        assert!(seat.abs() <= forge_cam_lang::sim::SEAT_TOL, "{file}: seat {seat}");
-        // the machine's bodies are checked on their real parts (none left on its envelope)
-        let (trees, left) = forge_machine_lang::real_trees(&run.def, None);
-        assert!(left.is_empty(), "{file}: {left:?}");
-        assert!(
-            run.def
-                .bodies
-                .iter()
-                .filter(|b| b.check)
-                .all(|b| trees.contains_key(&b.name))
-        );
-        let own: Vec<&str> = run.def.bodies.iter().map(|b| b.name.as_str()).collect();
-        let machine_contacts: Vec<_> = run
-            .contacts
-            .contacts
-            .iter()
-            .filter(|c| own.contains(&c.a.as_str()) || own.contains(&c.b.as_str()))
-            .collect();
-        assert!(machine_contacts.is_empty(), "{file}: {machine_contacts:?}");
-        // the meshes: drawing only, their absence said
-        let said = cam.warnings.iter().any(|w| w.contains("are not downloaded"));
-        assert_eq!(said, meshes_missing(machine), "{file}: {:?}", cam.warnings);
+/// its real parts, and the vise seated on the table. (Each a whole real document: a corpus guard.)
+fn certifies_against(file: &str, machine: &str) {
+    let cam = run(&doc(file), &machined());
+    assert!(cam.ok, "{file}: {:?}", cam.errors);
+    assert_eq!(cam.certification(), "full", "{file}");
+    for op in &cam.ops {
+        assert_eq!(op.status, "built", "{file} {}: {:?}", op.name, op.refusal);
     }
+    assert!(cam.program_text().is_some(), "{file}");
+    assert!(
+        !cam.warnings
+            .iter()
+            .any(|w| w.contains("machine_collision") || w.contains("above the table")),
+        "{file}: {:?}",
+        cam.warnings
+    );
+    let run = cam.machine_run(0).unwrap();
+    assert_eq!(run.def.name, machine);
+    assert!(run.wcs_given, "{file}: placed by its own `at:`");
+    let seat = run.seat.expect("a library vise: its table plane known");
+    assert!(seat.abs() <= forge_cam_lang::sim::SEAT_TOL, "{file}: seat {seat}");
+    // the machine's bodies are checked on their real parts (none left on its envelope)
+    let (trees, left) = forge_machine_lang::real_trees(&run.def, None);
+    assert!(left.is_empty(), "{file}: {left:?}");
+    assert!(
+        run.def
+            .bodies
+            .iter()
+            .filter(|b| b.check)
+            .all(|b| trees.contains_key(&b.name))
+    );
+    let own: Vec<&str> = run.def.bodies.iter().map(|b| b.name.as_str()).collect();
+    let machine_contacts: Vec<_> = run
+        .contacts
+        .contacts
+        .iter()
+        .filter(|c| own.contains(&c.a.as_str()) || own.contains(&c.b.as_str()))
+        .collect();
+    assert!(machine_contacts.is_empty(), "{file}: {machine_contacts:?}");
+    // the meshes: drawing only, their absence said
+    let said = cam.warnings.iter().any(|w| w.contains("are not downloaded"));
+    assert_eq!(said, meshes_missing(machine), "{file}: {:?}", cam.warnings);
+}
+
+#[test]
+fn corpus_guard_pump_cover_certifies_on_the_vf2() {
+    certifies_against("pump_cover_cam.fg", "haas-vf-2");
+}
+
+#[test]
+fn corpus_guard_clamp_bar_certifies_on_the_mini_mill() {
+    certifies_against("clamp_bar_cam.fg", "haas-mini-mill");
+}
+
+#[test]
+fn corpus_guard_sensor_mount_certifies_on_the_umc750() {
+    certifies_against("sensor_mount_cam.fg", "haas-umc-750");
 }
 
 /// The crash plan: the vise turned along Y and set 80 mm toward the right-hand trunnion support
@@ -79,7 +87,7 @@ fn the_real_machine_examples_certify_against_the_machines() {
 /// the same plan with the vise turned across the trunnions and centred (sensor_mount_cam.fg's
 /// setup) certifies.
 #[test]
-fn the_crash_plan_is_refused_and_its_correction_certifies() {
+fn corpus_guard_the_crash_plan_is_refused_and_its_correction_certifies() {
     let crash = doc("sensor_mount_crash_cam.fg");
     let cam = run(&crash, &machined());
     assert!(!cam.ok);
@@ -119,16 +127,15 @@ fn the_crash_plan_is_refused_and_its_correction_certifies() {
     assert_eq!(cam.certification(), "full");
 }
 
-/// The work offset putting the vise into the table is refused (its base inside the real table),
-/// with the offset that seats it; that offset certifies. Above the table it is a warning (the
-/// part held in the air: no contact), with the same fix.
+const AT: &str = "at: (-381, -211.6, -471.885)";
+
+/// The work offset putting the vise 5 mm into the table is refused (its base inside the real
+/// table), with the offset that seats it.
 #[test]
 fn a_vise_into_the_table_is_refused_with_the_offset_that_seats_it() {
     let good = doc("pump_cover_cam.fg");
-    let at = "at: (-381, -211.6, -471.885)";
-    assert!(good.contains(at));
-    let sunk = good.replace(at, "at: (-381, -211.6, -476.885)");
-    let cam = run(&sunk, &machined());
+    assert!(good.contains(AT));
+    let cam = run(&good.replace(AT, "at: (-381, -211.6, -476.885)"), &machined());
     assert!(!cam.ok);
     let i = cam
         .error_codes
@@ -138,14 +145,19 @@ fn a_vise_into_the_table_is_refused_with_the_offset_that_seats_it() {
         .expect("refused: into the table");
     let e = &cam.errors[i];
     assert!(e.contains("5 mm into the table"), "{e}");
-    assert!(e.contains(at), "{e}");
-    let air = good.replace(at, "at: (-381, -211.6, -461.885)");
-    let cam = run(&air, &machined());
+    assert!(e.contains(AT), "{e}");
+}
+
+/// Above the table it is a warning (the part held in the air: no contact), with the same fix.
+#[test]
+fn a_vise_above_the_table_is_a_warning_with_the_offset_that_seats_it() {
+    let good = doc("pump_cover_cam.fg");
+    let cam = run(&good.replace(AT, "at: (-381, -211.6, -461.885)"), &machined());
     assert!(cam.ok, "{:?}", cam.errors);
     let w = cam
         .warnings
         .iter()
         .find(|w| w.contains("above the table"))
         .expect("a warning");
-    assert!(w.contains("10 mm above") && w.contains(at), "{w}");
+    assert!(w.contains("10 mm above") && w.contains(AT), "{w}");
 }
