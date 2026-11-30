@@ -876,18 +876,18 @@ fn pair(v: &Value, span: Span, dims: &[Dim], what: &'static str) -> R<(f64, f64)
 /// The assembly and anchor built-ins; None for any other name, or for a name an assembly shares
 /// with a part built-in where the part's is meant (a sketch's constraint, the solid `ball`).
 pub fn call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> Option<R<Value>> {
-    // `cut(TOOL, through: [..])` cuts occurrences; any other `cut` is the part feature's, at
-    // once (a part's cuts pay nothing for the assembly's)
-    if name == "cut" && !args.iter().any(|a| a.name.as_ref().is_some_and(|n| n.0 == "through")) {
-        return None;
-    }
     if PART_NAMES.contains(&name) {
         return Some(part_call(ev, name, args, span));
     }
-    if ev.asm.is_some() && OWN.contains(&name) {
-        return Some(asm_call(ev, name, args, span));
-    }
     if !NAMES.contains(&name) {
+        // an assembly document's own (`bom`, `explode`, `cut` with `through:`): asked only
+        // there, so a part's calls take the path they took before
+        if ev.asm.is_some()
+            && OWN.contains(&name)
+            && (name != "cut" || args.iter().any(|a| a.name.as_ref().is_some_and(|n| n.0 == "through")))
+        {
+            return Some(asm_call(ev, name, args, span));
+        }
         return None;
     }
     let shared = crate::builtins::builtin(name).is_some() || crate::builtins::constant(name).is_some();
