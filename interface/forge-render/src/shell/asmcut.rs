@@ -95,8 +95,13 @@ impl super::Shell {
                     (_, true) => "Choose what it goes through",
                     _ => "",
                 };
+                // the primary action, in the accent as the other dialogs' OK
+                let on = op.is_some();
+                let label = egui::RichText::new("OK")
+                    .font(super::theme::medium(12.0))
+                    .color(if on { egui::Color32::WHITE } else { t.ink2 });
                 let r = ui
-                    .add_enabled(op.is_some(), egui::Button::new(egui::RichText::new("OK").font(sans(12.0))))
+                    .add_enabled(on, egui::Button::new(label).fill(if on { t.accent } else { t.raised }))
                     .on_disabled_hover_text(why);
                 places.push(("asm:cut:ok".into(), r.rect));
                 if r.clicked() {

@@ -2332,7 +2332,7 @@ impl Shell {
                 let label = match v.kind {
                     "section" => format!("{id}  SECTION {0}-{0}", v.label),
                     "detail" => format!("{id}  DETAIL {}", v.label),
-                    k => format!("{id}  {}", k),
+                    k => format!("{id} \u{b7} {}", kind_name(k)),
                 };
                 rows.push((depth, id.to_string(), label, "dwgbase", false));
                 for i in made
@@ -2343,7 +2343,7 @@ impl Shell {
                     rows.push((
                         depth + 1,
                         i.id.clone(),
-                        format!("{}  {}", i.id, i.kind),
+                        format!("{} \u{b7} {}", i.id, kind_name(i.kind)),
                         "dim",
                         sick.contains(&i.id.as_str()),
                     ));
@@ -2356,7 +2356,13 @@ impl Shell {
                 add_view(&mut rows, made, &v.id, 2, &sick);
             }
             for i in made.items.iter().filter(|i| i.sheet == k && i.view.is_none()) {
-                rows.push((2, i.id.clone(), format!("{}  {}", i.id, i.kind), "text", false));
+                rows.push((
+                    2,
+                    i.id.clone(),
+                    format!("{} \u{b7} {}", i.id, kind_name(i.kind)),
+                    "text",
+                    false,
+                ));
             }
         }
         let mut y = side.top() + 30.0;
@@ -3237,3 +3243,21 @@ impl Shell {
 /// A title block of the drawing's own as the Title Block tool starts it: the ANSI block's
 /// layout, 180 by 36, its cells' text the sheet's fields and the part's iProperties.
 const TITLE_CELLS: &str = "[(0, 24, 135, 12, \"TITLE\", \"{title}\"), (135, 24, 45, 12, \"COMPANY\", \"{company}\"), (0, 12, 110, 12, \"DWG NO\", \"{number}\"), (110, 12, 25, 12, \"REV\", \"{rev}\"), (135, 12, 45, 12, \"SCALE\", \"{scale}\"), (0, 0, 60, 12, \"MATERIAL\", \"{material}\"), (60, 0, 40, 12, \"PART NUMBER\", \"{iprop.part_number}\"), (100, 0, 40, 12, \"DRAWN\", \"{drawn}\"), (140, 0, 40, 12, \"SHEET\", \"{sheet}\")]";
+
+/// A view's or an item's kind as the drawing tree says it: words, not the function's name.
+pub fn kind_name(kind: &str) -> &str {
+    match kind {
+        "base" => "Base view",
+        "projected" => "Projected view",
+        "aux" | "auxiliary" => "Auxiliary view",
+        "flat" => "Flat pattern",
+        "hole_table" => "Hole table",
+        "rev_table" => "Revision table",
+        "bend_table" => "Bend table",
+        "title_block" => "Title block",
+        "parts_list" => "Parts list",
+        "note" => "Note",
+        "balloon" => "Balloon",
+        k => k,
+    }
+}

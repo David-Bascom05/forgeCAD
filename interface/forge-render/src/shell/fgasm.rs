@@ -3497,6 +3497,7 @@ impl Shell {
                     ) {
                         a.explode = if apart { 0.0 } else { 1.0 };
                     }
+                    ui.label(egui::RichText::new("Amount").font(sans(12.0)).color(t.ink));
                     ui.spacing_mut().slider_width = 150.0;
                     ui.visuals_mut().widgets.inactive.bg_fill = t.ink2.gamma_multiply(0.35);
                     let r = ui.add(
@@ -3505,6 +3506,11 @@ impl Shell {
                             .trailing_fill(true),
                     );
                     places.push(("asm:explode".into(), r.rect));
+                    ui.label(
+                        egui::RichText::new(format!("{:.0} %", a.explode * 100.0))
+                            .font(super::theme::mono(11.0))
+                            .color(t.ink2),
+                    );
                     let r = ui.toggle_value(&mut a.trails, "Trails");
                     places.push(("asm:trails".into(), r.rect));
                 });

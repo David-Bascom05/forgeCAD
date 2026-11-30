@@ -26,7 +26,7 @@ base = extrude(plan, 6)
 
 fn drawing(part: &str) -> String {
     format!(
-        "drawing\nm = part(\"{part}\")\ns1 = sheet(\"A3\", standard: \"ASME\", title: \"T\")\nfront = base_view(m, sheet: s1, dir: \"front\", scale: 1, at: (100, 100))\n"
+        "drawing\nm = part(\"{part}\")\ns1 = sheet(\"A3\", standard: \"ASME\", title: \"Channel\")\nfront = base_view(m, sheet: s1, dir: \"front\", scale: 1, at: (100, 100))\n"
     )
 }
 
