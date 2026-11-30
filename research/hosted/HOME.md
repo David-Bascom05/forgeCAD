@@ -9,7 +9,7 @@ before agents (phase 3). It ships in **two PRs**:
   becomes the same code.
 
 The layout and the done-when criteria are the UX lead's (§9 quotes their rules). The file
-operations' API is the gaps worker's (§3.4). This file is the agreement between the three.
+operations' API is the gaps worker's (§3.4), which they checked on 2026-11-30. This file is the agreement between the three.
 
 ## 1. What exists today (survey of the P5 tip)
 
@@ -98,9 +98,13 @@ its window goes. Place keys: `home:tab`, `home:nav:{documents|account|org|settin
   - A grid tile: thumbnail and name, with the badges in the corner.
 - **Types and icons:** part, assembly, drawing, schematic, PCB, symbol library, sheet metal (a part
   with `sheet`), CAM, robot (URDF), DWG, and folder. FEA shows as its part with a thermo mark when
-  an environment file sits beside it. The type comes from one new function,
-  `forge_lang::doc_kind(src) -> DocKind`. `Gui::load` calls it too, so the app has one rule. It
-  reads the header lines only, never an evaluation, so a listing of 1 000 files parses no program.
+  an environment file sits beside it. The type comes from one new module, owned by
+  Home and used by files.rs and the Where Used panel too:
+  - `forge_lang::doc_kind(src) -> DocKind` reads the first non-comment word only. It never
+    parses or evaluates, so a listing of 1 000 files parses no program.
+  - `doc_kind_of(path, head)` covers non-.fg files by extension: dwg, dxf, step, stl, 3mf.
+
+  `Gui::load` and the tab icons (`shell::docs::DocKind`) call it, so the app has one rule.
 - **Badges** (server): a lock on a restricted folder or file, saying "Restricted at …: geometry
   only"; shared (anyone besides you with a grant); presence ("2 here", the people with it open);
   and offline (the whole place, in its row).
@@ -142,17 +146,26 @@ New (with the type list of today's File menu), Open, New folder, Copy, and Delet
     - `plan_move(t, from, to) -> Plan { moves, edits: [Edit { file, base, text, changes }],
       warnings }`;
     - `plan_copy(t, from, to, retarget)`;
-    - `plan_remove(t, path)`, whose warnings are where-used.
+    - `plan_new_folder(t, path)`: the plan's `dirs`, which apply makes first through
+      `TreeMut::mkdir`;
+    - `plan_remove(t, path) -> Plan { removes, warnings: Vec<Use> }`, the warnings from
+      where-used;
+    - `Plan::touched()`: every path the plan reads, writes, moves or removes.
   - Applying and packing:
     - `apply(tm, &plan)` is all-or-nothing, checks every `base` hash first (`Stale`), and rolls
       back on failure;
     - `pack(t, doc, opts)` and `pack_zip`;
-    - errors are `FileError {NotFound, Exists, Outside, Link, BadName, Stale, Io}`.
+    - errors are `FileError {NotFound, Exists, Outside, Link, BadName, Stale, Io, Refused { path,
+      why }}`. A `Refused` from the store mid-apply rolls back whole.
 - **Timing:** they land `files.rs` with its tests first, and H1 builds against those signatures.
   If it is late, H1's New folder, Copy and Delete wait for it rather than being written twice.
 - **Served projects:** the server implements `Tree`/`TreeMut` over its root, under the sharing
   model's checks (§7). It runs plan and apply itself. A plan's `base` hashes are the optimistic
   lock against another member's edit made in between.
+  - **Before apply:** the server runs its editor, restricted-cut and open-in-a-room checks over
+    `Plan::touched()` and refuses in its own words.
+  - **As the backstop:** its `TreeMut` returns `FileError::Refused`, so a race between the check
+    and the write still refuses whole.
   - A file open in a room is changed through the room's own ops, never under it. Delete and move
     of an open document are refused: "plate.fg is open by bo: close it first".
 
