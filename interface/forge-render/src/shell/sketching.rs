@@ -1940,24 +1940,24 @@ impl Shell {
             (plane.z().into(), plane.x().into(), plane.y().into());
         let to_plane = |pos: Pos2| -> Option<(f64, f64)> {
             let px = ((pos.x - view.min.x) * ppp, (pos.y - view.min.y) * ppp);
-            let eye = camera.eye();
-            let through = camera.point_at(px, camera.dist, size.0, size.1);
-            let d = [0, 1, 2].map(|k| (through[k] - eye[k]) as f64);
+            // from where the ray crosses the target's depth: a parallel view's eye is far back
+            let (from, d) = camera.ray(px, size.0, size.1);
+            let d = d.map(|v| v as f64);
             let n = [z.x, z.y, z.z];
             let denom = d[0] * n[0] + d[1] * n[1] + d[2] * n[2];
             if denom.abs() < 1e-9 {
                 return None;
             }
             let w = [
-                origin.x - eye[0] as f64,
-                origin.y - eye[1] as f64,
-                origin.z - eye[2] as f64,
+                origin.x - from[0] as f64,
+                origin.y - from[1] as f64,
+                origin.z - from[2] as f64,
             ];
             let s = (w[0] * n[0] + w[1] * n[1] + w[2] * n[2]) / denom;
             let q = [
-                eye[0] as f64 + d[0] * s,
-                eye[1] as f64 + d[1] * s,
-                eye[2] as f64 + d[2] * s,
+                from[0] as f64 + d[0] * s,
+                from[1] as f64 + d[1] * s,
+                from[2] as f64 + d[2] * s,
             ];
             let v = [q[0] - origin.x, q[1] - origin.y, q[2] - origin.z];
             Some((
