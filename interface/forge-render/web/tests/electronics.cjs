@@ -103,7 +103,10 @@ async function checkSupply(browser, base) {
         fc.app_open(path);
       }, mv);
       const anchor = "electronics:anchor:U1.VDD";
-      await t.until(page, s => s.places.some(p => p.name === anchor), anchor);
+      // this document's own anchor, not the last one's at the same place: its name first, then
+      // two frames of it drawn before the click
+      const st = await t.until(page, s => s.name === "supply-" + mv + ".fg" && s.places.some(p => p.name === anchor), anchor);
+      await t.frames(page, st, 2);
       await page.evaluate(id => window.forgecad.fc.app_click(id, 0, false), anchor);
       const result = "electronics:voltage:main/U1.VDD:main/J1.P1:" + fits;
       await t.until(page, s => s.places.some(p => p.name === result), result, 20000);
