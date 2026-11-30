@@ -1139,6 +1139,7 @@ fn cam_words(g: &mut Gui, words: &str) -> Result<(), String> {
             w.command(Cmd::NewOp(f));
         }
         "new-setup" => w.command(Cmd::NewSetup),
+        "new-lathe-setup" => w.command(Cmd::NewLatheSetup),
         "tab" => {
             let k: usize = rest.parse().map_err(|_| "tab K")?;
             if let Some(d) = &mut w.op_dlg {
@@ -1149,7 +1150,16 @@ fn cam_words(g: &mut Gui, words: &str) -> Result<(), String> {
         }
         "set" => {
             let (k, v) = rest.split_once(' ').unwrap_or((rest, ""));
-            w.op_dlg.as_mut().ok_or("no op dialog")?.set(k, v.into());
+            if let Some(d) = &mut w.op_dlg {
+                d.set(k, v.into());
+            } else {
+                // the setup dialog's keyword (`set from op1`)
+                let d = w.setup_dlg.as_mut().ok_or("no op or setup dialog")?;
+                match d.args.iter_mut().find(|(n, _)| n == k) {
+                    Some(x) => x.1 = v.into(),
+                    None => d.args.push((k.into(), v.into())),
+                }
+            }
         }
         // the tool library: narrowed, a tool shown, a new one derived from it or made
         "tools-find" => w.tools_find.text = rest.into(),
