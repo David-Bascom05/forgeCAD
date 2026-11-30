@@ -57,6 +57,20 @@ create table if not exists forge_tokens (
   expires bigint,
   last_seen bigint not null
 );
+create table if not exists forge_sharing (
+  id int primary key check (id = 1),
+  model text not null
+);
+create table if not exists forge_audit (
+  seq bigint primary key,
+  at bigint not null,
+  actor text not null,
+  action text not null,
+  target text not null,
+  detail text not null,
+  prev text not null,
+  hash text not null
+);
 create table if not exists forge_passkeys (
   id bigserial primary key,
   account bigint not null references forge_accounts(id) on delete cascade,
@@ -496,5 +510,92 @@ impl Db for PgDb {
             .execute("delete from forge_passkeys where id = $1", &[&(id as i64)])
             .map_err(ioe)?;
         Ok(())
+    }
+}
+
+/// Sharing and the audit log in Postgres.
+pub struct PgShareDb(pub Arc<Pg>);
+
+fn audit_row(r: &postgres::Row) -> crate::sharing::Audit {
+    crate::sharing::Audit {
+        seq: r.get::<_, i64>("seq") as u64,
+        at: r.get::<_, i64>("at") as u64,
+        actor: r.get("actor"),
+        action: r.get("action"),
+        target: r.get("target"),
+        detail: r.get("detail"),
+        prev: r.get("prev"),
+        hash: r.get("hash"),
+    }
+}
+
+impl crate::sharing::ShareDb for PgShareDb {
+    fn load(&mut self) -> io::Result<crate::sharing::Model> {
+        match self
+            .0
+            .c()
+            .query_opt("select model from forge_sharing where id = 1", &[])
+            .map_err(ioe)?
+        {
+            None => Ok(Default::default()),
+            Some(r) => forge_sync::wire::read(r.get::<_, &str>(0))
+                .ok()
+                .as_ref()
+                .and_then(crate::sharing::model_from)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "the stored sharing model")),
+        }
+    }
+    fn save(&mut self, m: &crate::sharing::Model) -> io::Result<()> {
+        let t = forge_sync::wire::write(&crate::sharing::model_json(m));
+        self.0
+            .c()
+            .execute(
+                "insert into forge_sharing (id, model) values (1, $1) on conflict (id) do update set model = $1",
+                &[&t],
+            )
+            .map_err(ioe)?;
+        Ok(())
+    }
+    fn audit_tail(&mut self) -> io::Result<Option<crate::sharing::Audit>> {
+        Ok(self
+            .0
+            .c()
+            .query_opt("select * from forge_audit order by seq desc limit 1", &[])
+            .map_err(ioe)?
+            .as_ref()
+            .map(audit_row))
+    }
+    fn audit_append(&mut self, a: &crate::sharing::Audit) -> io::Result<()> {
+        self.0
+            .c()
+            .execute(
+                "insert into forge_audit (seq, at, actor, action, target, detail, prev, hash) \
+                 values ($1, $2, $3, $4, $5, $6, $7, $8)",
+                &[
+                    &(a.seq as i64),
+                    &(a.at as i64),
+                    &a.actor,
+                    &a.action,
+                    &a.target,
+                    &a.detail,
+                    &a.prev,
+                    &a.hash,
+                ],
+            )
+            .map_err(ioe)?;
+        Ok(())
+    }
+    fn audit_read(&mut self, after: u64, limit: usize) -> io::Result<Vec<crate::sharing::Audit>> {
+        Ok(self
+            .0
+            .c()
+            .query(
+                "select * from forge_audit where seq > $1 order by seq limit $2",
+                &[&(after as i64), &(limit.min(i64::MAX as usize) as i64)],
+            )
+            .map_err(ioe)?
+            .iter()
+            .map(audit_row)
+            .collect())
     }
 }

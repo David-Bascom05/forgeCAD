@@ -44,6 +44,7 @@ pub mod pg;
 #[cfg(target_os = "wasi")]
 #[path = "pg_wasi.rs"]
 pub mod pg;
+pub mod sharing;
 pub mod util;
 pub mod webauthn;
 #[cfg(feature = "test-hooks")]
@@ -137,6 +138,9 @@ pub struct Config {
     /// Accounts (phase 2): sessions and device tokens sign in, and `/api/` answers. None: only
     /// the dev tokens in `users` (phase 1, a loopback dev server).
     pub accounts: Option<Arc<accounts::Accounts>>,
+    /// Sharing (phase 2): who may see and edit which documents. None: every signed-in account
+    /// may edit everything (phase 1's rule, and a server with no grants made yet).
+    pub sharing: Option<Arc<sharing::Sharing>>,
     /// The Postgres connection, for `StoreKind::Pg`.
     pub pg: Option<Arc<pg::Pg>>,
     /// The peer is a reverse proxy on this machine (deploy/): the client's address is its
@@ -161,6 +165,7 @@ impl Config {
             handshake: HANDSHAKE,
             build_budget: BUILD_BUDGET,
             accounts: None,
+            sharing: None,
             pg: None,
             proxy: false,
         }
@@ -783,6 +788,11 @@ fn author_of(c: &Config, token: &str) -> Option<String> {
     who
 }
 
+/// The account a token is, for sharing's checks (None for a dev token or no accounts).
+fn principal_of(c: &Config, token: &str) -> Option<accounts::Principal> {
+    c.accounts.as_ref()?.verify(token).ok()
+}
+
 /// The client's address: the peer's, or behind the proxy the last X-Forwarded-For hop it added.
 fn client_addr(c: &Config, peer: Option<std::net::SocketAddr>, q: &forge_ws::Request) -> String {
     let p = peer.map_or_else(String::new, |p| p.ip().to_string());
@@ -849,6 +859,8 @@ fn connection(
                     accounts: a,
                     origins: &c.origins,
                     addr: client_addr(c, peer, &req),
+                    sharing: c.sharing.as_deref(),
+                    root: &c.root,
                 },
             ),
             None => {
@@ -916,6 +928,7 @@ fn connection(
     let Some(author) = author_of(c, &token) else {
         return fail(&mut w, "a valid token is needed");
     };
+    let principal = principal_of(c, &token);
     if proto != forge_sync::PROTOCOL {
         return fail(
             &mut w,
@@ -935,6 +948,13 @@ fn connection(
     }
     if let Err(why) = fsx::canonical_doc(&c.root, &doc) {
         return fail(&mut w, why);
+    }
+    // sharing: the document must be visible to this account (never says whether it exists)
+    let shared = c.sharing.clone().zip(principal.clone());
+    if let Some((sh, p)) = &shared
+        && sh.role(p, &doc).is_none()
+    {
+        return fail(&mut w, "you do not have access to this part");
     }
     if client.is_empty()
         || client.len() > 128
@@ -983,7 +1003,7 @@ fn connection(
     if tx
         .send(Ev::Join {
             conn,
-            doc,
+            doc: doc.clone(),
             client: key,
             author,
             seq,
@@ -1021,6 +1041,37 @@ fn connection(
             Ok(forge_ws::Msg::Close) | Err(_) => break,
         };
         match Up::parse(&m) {
+            // sharing, checked on every message (a role can change while connected): no longer
+            // visible, the connection stops; an edit or a version needs an editor
+            Ok(up)
+                if let Some((sh, p)) = &shared
+                    && sh.role(p, &doc).is_none_or(|r| r < sharing::Role::Editor) =>
+            {
+                match (sh.role(p, &doc), up) {
+                    (None, _) => {
+                        out.stop("your access to this part was removed");
+                        break;
+                    }
+                    (_, Up::Op { id, .. }) => {
+                        let _ = out.down(&Down::Refused {
+                            id,
+                            refusal: Refusal::Invalid {
+                                why: "you can view this part, not edit it".into(),
+                            },
+                        });
+                    }
+                    (_, Up::Version { .. }) => {
+                        let _ = out.down(&Down::Error {
+                            text: "only an editor writes a version".into(),
+                        });
+                    }
+                    (_, up) => {
+                        if tx.send(Ev::Up { conn, up }).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
             // (a Resync too: the actor answers at most one per RESYNC_GAP, a later one deferred)
             Ok(up) => {
                 if tx.send(Ev::Up { conn, up }).is_err() {

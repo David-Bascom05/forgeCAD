@@ -255,6 +255,22 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
+    // with accounts, sharing: who may see and edit what (in the same store as the accounts)
+    if c.accounts.is_some() {
+        let db: Box<dyn forge_server::sharing::ShareDb> = match &c.pg {
+            Some(pg) => Box::new(forge_server::pg::PgShareDb(pg.clone())),
+            None => Box::new(forge_server::sharing::FileShareDb::new(
+                c.root.join(".forgecad/server"),
+            )),
+        };
+        match forge_server::sharing::Sharing::open(db) {
+            Ok(s) => c.sharing = Some(Arc::new(s)),
+            Err(e) => {
+                eprintln!("forge-server: sharing: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
     if c.accounts.as_ref().is_some_and(|a| a.is_empty().unwrap_or(false)) {
         eprintln!(
             "forge-server: no accounts yet: add the owner with `forge-server {} user add NAME --accounts` (or --db URL)",

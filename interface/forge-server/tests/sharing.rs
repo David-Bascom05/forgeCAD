@@ -1,0 +1,308 @@
+//! Sharing through the real server (research/hosted/DESIGN.md §17.10): a part that is not shared
+//! with an account is refused at the door (and never said to exist), a viewer's edit is refused
+//! by id, a revoked viewer's connection stops, the file list holds only what the account sees,
+//! a restricted folder keeps out everyone above it but its own team, and every change is in the
+//! audit log, whose hash chain holds.
+#![cfg(not(target_os = "wasi"))]
+
+use forge_server::accounts::{Accounts, FileDb};
+use forge_server::sharing::{FileShareDb, Sharing};
+use forge_server::{Config, StoreKind, start_on};
+use forge_sync::wire::{Down, Json, Up};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+
+const PART: &str = "shared w = 40\nsketch plan(on: xy) {\n  o = rect(center: (0, 0), size: (w, 30))\n}\nbase = extrude(plan, 10)\n";
+const PW: &str = "violet staircase under rain";
+
+fn http(addr: &str, method: &str, path: &str, token: &str, body: Option<&str>) -> (u16, Json) {
+    let mut s = TcpStream::connect(addr).unwrap();
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\n");
+    if let Some(b) = body {
+        req.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            b.len()
+        ));
+    }
+    req.push_str("\r\n");
+    req.push_str(body.unwrap_or(""));
+    s.write_all(req.as_bytes()).unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).unwrap();
+    let (head, b) = out.split_once("\r\n\r\n").unwrap();
+    (
+        head[9..12].parse().unwrap(),
+        forge_sync::wire::read(b).unwrap_or(Json::Null),
+    )
+}
+
+fn sign_in(addr: &str, name: &str, pw: &str) -> String {
+    let (code, b) = http(
+        addr,
+        "POST",
+        "/api/signin",
+        "",
+        Some(&format!(r#"{{"name":"{name}","password":"{pw}"}}"#)),
+    );
+    assert_eq!(code, 200, "{name}");
+    b.get("token").and_then(Json::str).unwrap().to_string()
+}
+
+fn join(addr: &str, token: &str, doc: &str) -> (forge_ws::Reader, forge_ws::Writer, Down) {
+    let (mut r, mut w) = forge_ws::connect(addr, "/sync", &[], 1 << 20).unwrap();
+    w.send(
+        &Up::Hello {
+            doc: doc.into(),
+            client: "c1".into(),
+            token: token.into(),
+            seq: None,
+            proto: forge_sync::PROTOCOL,
+            kernel: forge_sync::KERNEL.into(),
+        }
+        .text(),
+    )
+    .unwrap();
+    let d = next(&mut r);
+    (r, w, d)
+}
+
+fn next(r: &mut forge_ws::Reader) -> Down {
+    match r.read() {
+        Ok(forge_ws::Msg::Text(t)) => Down::parse(&t).unwrap(),
+        x => panic!("{x:?}"),
+    }
+}
+
+fn set_w(v: f64) -> forge_sync::Edit {
+    forge_lang::error::Op::SetParam {
+        param: forge_lang::error::ParamKey::parse("w").unwrap(),
+        value: forge_lang::error::Literal {
+            value: v,
+            dim: forge_lang::values::Dim::Length,
+        },
+    }
+    .into()
+}
+
+#[test]
+fn sharing_is_enforced_at_the_door_on_every_edit_and_in_the_file_list() {
+    let root = std::env::temp_dir().join(format!("forge-share-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    for d in ["acme/purchased", "other"] {
+        std::fs::create_dir_all(root.join(d)).unwrap();
+    }
+    for f in ["acme/frame.fg", "acme/purchased/bolt.fg", "other/secret.fg"] {
+        std::fs::write(root.join(f), PART).unwrap();
+    }
+    let acc = Accounts::new(Box::new(
+        FileDb::open(root.join(".forgecad/server/accounts.json")).unwrap(),
+    ));
+    acc.bootstrap("owner", PW).unwrap();
+    let mut c = Config::new(root.clone(), vec![]);
+    c.store = StoreKind::File;
+    c.accounts = Some(Arc::new(acc));
+    c.sharing = Some(Arc::new(
+        Sharing::open(Box::new(FileShareDb::new(root.join(".forgecad/server")))).unwrap(),
+    ));
+    let h = start_on(TcpListener::bind("127.0.0.1:0").unwrap(), c).unwrap();
+    let addr = h.addr.to_string();
+    let own = sign_in(&addr, "owner", PW);
+    for (n, pw) in [
+        ("ada", "a long walk by the harbour"),
+        ("bo", "green kettle on the stove"),
+        ("cy", "seven paper boats at noon"),
+    ] {
+        let (code, _) = http(
+            &addr,
+            "POST",
+            "/api/accounts",
+            &own,
+            Some(&format!(r#"{{"name":"{n}","password":"{pw}"}}"#)),
+        );
+        assert_eq!(code, 200);
+    }
+    // acme: ada views, bo edits; purchased/ restricted to the team buyers (cy)
+    let ok = |r: (u16, Json)| assert_eq!(r.0, 200, "{}", forge_sync::wire::write(&r.1));
+    ok(http(
+        &addr,
+        "POST",
+        "/api/sharing/grants",
+        &own,
+        Some(r#"{"scope":"acme","name":"ada","role":"viewer"}"#),
+    ));
+    ok(http(
+        &addr,
+        "POST",
+        "/api/sharing/grants",
+        &own,
+        Some(r#"{"scope":"acme","name":"bo","role":"editor"}"#),
+    ));
+    let (_, t) = http(&addr, "POST", "/api/teams", &own, Some(r#"{"name":"buyers"}"#));
+    let team = t.get("id").and_then(Json::num).unwrap() as u64;
+    ok(http(
+        &addr,
+        "POST",
+        &format!("/api/teams/{team}/members"),
+        &own,
+        Some(r#"{"name":"cy"}"#),
+    ));
+    ok(http(
+        &addr,
+        "POST",
+        "/api/sharing/grants",
+        &own,
+        Some(r#"{"scope":"acme/purchased","kind":"team","name":"buyers","role":"editor"}"#),
+    ));
+    ok(http(
+        &addr,
+        "POST",
+        "/api/sharing/restrict",
+        &own,
+        Some(r#"{"scope":"acme/purchased"}"#),
+    ));
+    let (ada, bo, cy) = (
+        sign_in(&addr, "ada", "a long walk by the harbour"),
+        sign_in(&addr, "bo", "green kettle on the stove"),
+        sign_in(&addr, "cy", "seven paper boats at noon"),
+    );
+    // the door: a part not shared is refused, with the same words whether or not it exists
+    let refused =
+        |d: &Down| matches!(d, Down::Closing { retry: false, text } if text.contains("do not have access"));
+    assert!(refused(&join(&addr, &ada, "other/secret.fg").2));
+    assert!(
+        refused(&join(&addr, &bo, "acme/purchased/bolt.fg").2),
+        "restricted: bo's acme grant stops there"
+    );
+    assert!(
+        refused(&join(&addr, &cy, "acme/frame.fg").2),
+        "cy is only a buyer"
+    );
+    assert!(matches!(
+        join(&addr, &cy, "acme/purchased/bolt.fg").2,
+        Down::Welcome { .. }
+    ));
+    // a viewer's edit is refused by id; an editor's commits
+    let (mut ar, mut aw, d) = join(&addr, &ada, "acme/frame.fg");
+    let Down::Welcome { seq, .. } = d else {
+        panic!("{d:?}")
+    };
+    aw.send(
+        &Up::Op {
+            base: seq,
+            id: 1,
+            op: set_w(41.0),
+        }
+        .text(),
+    )
+    .unwrap();
+    assert!(
+        matches!(next(&mut ar), Down::Refused { id: 1, refusal: forge_sync::Refusal::Invalid { why } } if why.contains("view this part"))
+    );
+    let (mut br, mut bw, _) = join(&addr, &bo, "acme/frame.fg");
+    bw.send(
+        &Up::Op {
+            base: seq,
+            id: 1,
+            op: set_w(42.0),
+        }
+        .text(),
+    )
+    .unwrap();
+    assert!(matches!(next(&mut br), Down::Ack { .. }));
+    // the file list: only what each account sees, with its role
+    let files = |tok: &str| {
+        let (_, j) = http(&addr, "GET", "/api/files", tok, None);
+        forge_server::util::arr(j.get("files").unwrap())
+            .unwrap()
+            .iter()
+            .map(|f| {
+                format!(
+                    "{}:{}",
+                    f.get("path").and_then(Json::str).unwrap(),
+                    f.get("role").and_then(Json::str).unwrap()
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(files(&ada), ["acme/frame.fg:viewer"]);
+    assert_eq!(files(&cy), ["acme/purchased/bolt.fg:editor"]);
+    assert_eq!(files(&own).len(), 3);
+    // who can see bolt.fg and why
+    let (_, why) = http(
+        &addr,
+        "GET",
+        "/api/why?path=acme%2Fpurchased%2Fbolt.fg",
+        &own,
+        None,
+    );
+    let w = forge_sync::wire::write(&why);
+    assert!(
+        w.contains("\"restricted_at\":\"acme/purchased\"") && w.contains("\"team\":\"buyers\""),
+        "{w}"
+    );
+    assert!(
+        !w.contains("\"name\":\"ada\"") && !w.contains("\"name\":\"bo\""),
+        "{w}"
+    );
+    // revoke ada's grant: her open connection stops at her next message
+    let (_, m) = http(&addr, "GET", "/api/sharing", &own, None);
+    let gid = forge_server::util::arr(m.get("grants").unwrap())
+        .unwrap()
+        .iter()
+        .find(|g| g.get("role").and_then(Json::str) == Some("viewer"))
+        .and_then(|g| g.get("id")?.num())
+        .unwrap() as u64;
+    ok(http(
+        &addr,
+        "POST",
+        &format!("/api/sharing/grants/{gid}/revoke"),
+        &own,
+        None,
+    ));
+    aw.send(&Up::Ping { t: 1.0 }.text()).unwrap();
+    // (bo's edit, broadcast to her before, may come first)
+    let closing = loop {
+        match next(&mut ar) {
+            Down::Applied { .. } | Down::Pong { .. } => continue,
+            d => break d,
+        }
+    };
+    assert!(
+        matches!(&closing, Down::Closing { retry: false, text } if text.contains("removed")),
+        "{closing:?}"
+    );
+    // a member cannot change sharing or read the audit log
+    assert_eq!(
+        http(
+            &addr,
+            "POST",
+            "/api/sharing/grants",
+            &bo,
+            Some(r#"{"scope":"acme","name":"cy","role":"viewer"}"#)
+        )
+        .0,
+        403
+    );
+    assert_eq!(http(&addr, "GET", "/api/audit", &bo, None).0, 403);
+    // the audit log: every change, the sign-ins, and an intact chain
+    let (_, log) = http(&addr, "GET", "/api/audit", &own, None);
+    assert_eq!(
+        log.get("chain_ok").and_then(forge_server::util::boolean),
+        Some(true)
+    );
+    let l = forge_sync::wire::write(&log);
+    for action in [
+        "account-add",
+        "grant",
+        "team-add",
+        "team-join",
+        "restrict",
+        "revoke",
+        "signin",
+    ] {
+        assert!(l.contains(&format!("\"action\":\"{action}\"")), "{action} in {l}");
+    }
+    h.stop();
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -46,6 +46,67 @@ pub struct Api<'a> {
     pub origins: &'a [String],
     /// The client's address (the proxy's X-Forwarded-For when the peer is the proxy).
     pub addr: String,
+    /// Sharing (teams, grants, restrictions, the audit log), with accounts.
+    pub sharing: Option<&'a crate::sharing::Sharing>,
+    /// The served folder (the file list).
+    pub root: &'a std::path::Path,
+}
+
+/// An audit record, if sharing is on (a failure to write one is logged, never silent).
+fn audit(api: &Api, actor: &str, action: &str, target: &str, detail: &str) {
+    if let Some(s) = api.sharing
+        && let Err(e) = s.audit(actor, action, target, detail)
+    {
+        eprintln!("forge-server: audit: {}", e.text());
+    }
+}
+
+fn share_err(e: crate::sharing::ShareError) -> Reply {
+    if let crate::sharing::ShareError::Store(why) = &e {
+        eprintln!("forge-server: sharing: {why}");
+        return err(500, "the sharing store failed");
+    }
+    err(e.status(), &e.text())
+}
+
+/// Every `.fg` under `root` (relative, `/`-separated), hidden folders and the server's own left out.
+fn documents(root: &std::path::Path) -> Vec<String> {
+    let mut out = vec![];
+    let mut stack = vec![(root.to_path_buf(), String::new())];
+    while let Some((dir, rel)) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            let r = if rel.is_empty() {
+                name.clone()
+            } else {
+                format!("{rel}/{name}")
+            };
+            match e.file_type() {
+                Ok(t) if t.is_dir() => stack.push((e.path(), r)),
+                Ok(t) if t.is_file() && name.ends_with(".fg") => out.push(r),
+                _ => {}
+            }
+        }
+        if out.len() > 100_000 {
+            break;
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Every account (id, name), for naming grants and members (the caller is checked already).
+fn all_accounts(api: &Api, p: &Principal) -> Result<Vec<crate::accounts::Account>, Reply> {
+    api.accounts
+        .list(&Principal {
+            role: SiteRole::Owner,
+            ..p.clone()
+        })
+        .map_err(auth_err)
 }
 
 struct Reply {
@@ -193,7 +254,17 @@ fn handle(r: &mut std::io::BufReader<TcpStream>, q: &forge_ws::Request, api: &Ap
             let (token, p) = api
                 .accounts
                 .sign_in(&name, &pw, &api.addr, &client)
-                .map_err(auth_err)?;
+                .map_err(|e| {
+                    audit(
+                        api,
+                        "-",
+                        "signin-failed",
+                        &name.chars().take(64).collect::<String>(),
+                        &api.addr,
+                    );
+                    auth_err(e)
+                })?;
+            audit(api, &p.name, "signin", &p.name, &format!("password {}", api.addr));
             let mut rep = ok(Json::obj(vec![
                 ("token", token.as_str().into()),
                 ("name", p.name.as_str().into()),
@@ -263,6 +334,7 @@ fn handle(r: &mut std::io::BufReader<TcpStream>, q: &forge_ws::Request, api: &Ap
                 .accounts
                 .create(&p, &s("name").unwrap_or_default(), role, s("password").as_deref())
                 .map_err(auth_err)?;
+            audit(api, &p.name, "account-add", &a.name, a.role.word());
             Ok(ok(Json::obj(vec![
                 ("name", a.name.as_str().into()),
                 ("code", code.map_or(Json::Null, Json::from)),
@@ -271,6 +343,7 @@ fn handle(r: &mut std::io::BufReader<TcpStream>, q: &forge_ws::Request, api: &Ap
         ("POST", ["accounts", name, "reset"]) => {
             let p = who()?;
             let code = api.accounts.reset_code(&p, name).map_err(auth_err)?;
+            audit(api, &p.name, "account-reset", name, "");
             Ok(ok(Json::obj(vec![("code", code.into())])))
         }
         ("POST", ["accounts", name, "disabled"]) => {
@@ -280,6 +353,13 @@ fn handle(r: &mut std::io::BufReader<TcpStream>, q: &forge_ws::Request, api: &Ap
                 .and_then(crate::util::boolean)
                 .unwrap_or(true);
             api.accounts.set_disabled(&p, name, d).map_err(auth_err)?;
+            audit(
+                api,
+                &p.name,
+                if d { "account-disable" } else { "account-enable" },
+                name,
+                "",
+            );
             Ok(ok(Json::obj(vec![])))
         }
         ("GET", ["accounts", name, "tokens"]) => {
@@ -311,6 +391,7 @@ fn handle(r: &mut std::io::BufReader<TcpStream>, q: &forge_ws::Request, api: &Ap
                 .accounts
                 .mint_device(&p, name, &s("label").unwrap_or_else(|| "device".into()), days)
                 .map_err(auth_err)?;
+            audit(api, &p.name, "token-mint", name, &s("label").unwrap_or_default());
             Ok(ok(Json::obj(vec![("token", t.into())])))
         }
         ("POST", ["accounts", name, "tokens", id, "revoke"]) => {
@@ -322,6 +403,7 @@ fn handle(r: &mut std::io::BufReader<TcpStream>, q: &forge_ws::Request, api: &Ap
                 .find(|t| t.id == id)
                 .ok_or_else(|| err(404, "no such token"))?;
             api.accounts.revoke(&p, t.id, t.account).map_err(auth_err)?;
+            audit(api, &p.name, "token-revoke", name, &t.label);
             Ok(ok(Json::obj(vec![])))
         }
         ("GET", ["passkeys"]) => {
@@ -438,6 +520,158 @@ fn handle(r: &mut std::io::BufReader<TcpStream>, q: &forge_ws::Request, api: &Ap
                 .session_for(&a, &s("client").unwrap_or_else(|| "browser".into()))
                 .map_err(auth_err)?;
             Ok(signed_in(token, &p))
+        }
+        ("GET", ["files"]) => {
+            let p = who()?;
+            let files: Vec<Json> = documents(api.root)
+                .into_iter()
+                .filter_map(|d| {
+                    let role = match api.sharing {
+                        Some(sh) => sh.role(&p, &d)?,
+                        None => crate::sharing::Role::Editor,
+                    };
+                    Some(Json::obj(vec![
+                        ("path", d.as_str().into()),
+                        ("role", role.word().into()),
+                    ]))
+                })
+                .collect();
+            Ok(ok(Json::obj(vec![("files", Json::Arr(files))])))
+        }
+        ("GET", ["sharing"]) => {
+            let p = who()?;
+            let sh = api.sharing.ok_or_else(|| err(404, "sharing is off"))?;
+            let m = sh.model();
+            let admin_somewhere = p.role >= SiteRole::Admin
+                || sh.role(&p, "") == Some(crate::sharing::Role::Admin)
+                || m.grants
+                    .iter()
+                    .any(|g| sh.role(&p, &g.scope) == Some(crate::sharing::Role::Admin));
+            if !admin_somewhere {
+                return Err(err(403, "only an admin sees sharing"));
+            }
+            let mut j = crate::sharing::model_json(&m);
+            if let Json::Obj(f) = &mut j {
+                f.push((
+                    "accounts".into(),
+                    Json::Arr(
+                        all_accounts(api, &p)?
+                            .iter()
+                            .map(|a| {
+                                Json::obj(vec![
+                                    ("id", (a.id as f64).into()),
+                                    ("name", a.name.as_str().into()),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ));
+            }
+            Ok(ok(j))
+        }
+        ("POST", ["sharing", "grants"]) => {
+            let p = who()?;
+            let sh = api.sharing.ok_or_else(|| err(404, "sharing is off"))?;
+            let role = crate::sharing::Role::parse(&s("role").unwrap_or_default())
+                .ok_or_else(|| err(400, "role is viewer, commenter, editor or admin"))?;
+            let name = s("name").unwrap_or_default();
+            let target = if s("kind").as_deref() == Some("team") {
+                let m = sh.model();
+                let t = m
+                    .teams
+                    .iter()
+                    .find(|t| t.name.eq_ignore_ascii_case(&name))
+                    .ok_or_else(|| err(400, "no such team"))?;
+                crate::sharing::Who::Team(t.id)
+            } else {
+                let a = all_accounts(api, &p)?
+                    .into_iter()
+                    .find(|a| a.name.eq_ignore_ascii_case(&name))
+                    .ok_or_else(|| err(400, "no such account"))?;
+                crate::sharing::Who::Account(a.id)
+            };
+            let id = sh
+                .grant(&p, &s("scope").unwrap_or_default(), target, role, &name)
+                .map_err(share_err)?;
+            Ok(ok(Json::obj(vec![("id", (id as f64).into())])))
+        }
+        ("POST", ["sharing", "grants", id, "revoke"]) => {
+            let p = who()?;
+            let sh = api.sharing.ok_or_else(|| err(404, "sharing is off"))?;
+            let id: u64 = id.parse().map_err(|_| err(400, "a grant id is a number"))?;
+            sh.revoke(&p, id).map_err(share_err)?;
+            Ok(ok(Json::obj(vec![])))
+        }
+        ("POST", ["sharing", "restrict"]) => {
+            let p = who()?;
+            let sh = api.sharing.ok_or_else(|| err(404, "sharing is off"))?;
+            let on = body
+                .get("restricted")
+                .and_then(crate::util::boolean)
+                .unwrap_or(true);
+            sh.restrict(&p, &s("scope").unwrap_or_default(), on)
+                .map_err(share_err)?;
+            Ok(ok(Json::obj(vec![])))
+        }
+        ("POST", ["teams"]) => {
+            let p = who()?;
+            let sh = api.sharing.ok_or_else(|| err(404, "sharing is off"))?;
+            let id = sh
+                .team_add(&p, &s("name").unwrap_or_default())
+                .map_err(share_err)?;
+            Ok(ok(Json::obj(vec![("id", (id as f64).into())])))
+        }
+        ("POST", ["teams", id, "members"]) => {
+            let p = who()?;
+            let sh = api.sharing.ok_or_else(|| err(404, "sharing is off"))?;
+            let team: u64 = id.parse().map_err(|_| err(400, "a team id is a number"))?;
+            let name = s("name").unwrap_or_default();
+            let a = all_accounts(api, &p)?
+                .into_iter()
+                .find(|a| a.name.eq_ignore_ascii_case(&name))
+                .ok_or_else(|| err(400, "no such account"))?;
+            let member = body.get("member").and_then(crate::util::boolean).unwrap_or(true);
+            sh.team_member(&p, team, a.id, member, &a.name)
+                .map_err(share_err)?;
+            Ok(ok(Json::obj(vec![])))
+        }
+        ("POST", ["teams", id, "remove"]) => {
+            let p = who()?;
+            let sh = api.sharing.ok_or_else(|| err(404, "sharing is off"))?;
+            let team: u64 = id.parse().map_err(|_| err(400, "a team id is a number"))?;
+            sh.team_remove(&p, team).map_err(share_err)?;
+            Ok(ok(Json::obj(vec![])))
+        }
+        ("GET", ["why"]) => {
+            let p = who()?;
+            let sh = api.sharing.ok_or_else(|| err(404, "sharing is off"))?;
+            let path = q
+                .query("path")
+                .map(|x| x.replace("%2F", "/").replace("%2f", "/"))
+                .unwrap_or_default();
+            let rows: Vec<(u64, String, SiteRole)> = all_accounts(api, &p)?
+                .into_iter()
+                .filter(|a| !a.disabled)
+                .map(|a| (a.id, a.name, a.role))
+                .collect();
+            Ok(ok(sh.why(&p, &path, &rows).map_err(share_err)?))
+        }
+        ("GET", ["audit"]) => {
+            let p = who()?;
+            let sh = api.sharing.ok_or_else(|| err(404, "sharing is off"))?;
+            let after = q.query("after").and_then(|a| a.parse().ok()).unwrap_or(0);
+            let all = sh.audit_log(&p, 0, usize::MAX).map_err(share_err)?;
+            let chain = crate::sharing::verify_chain(&all).is_ok();
+            let log: Vec<Json> = all
+                .iter()
+                .filter(|a| a.seq > after)
+                .take(500)
+                .map(crate::sharing::audit_to_json)
+                .collect();
+            Ok(ok(Json::obj(vec![
+                ("chain_ok", chain.into()),
+                ("records", Json::Arr(log)),
+            ])))
         }
         _ => Err(err(404, "no such API call")),
     })();
