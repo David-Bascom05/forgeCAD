@@ -26,7 +26,20 @@ const server = http.createServer((q, r) => {
   fs.createReadStream(f).pipe(r);
 });
 
-const click = (p, name) => p.evaluate((n) => window.forgecad.fc.app_click(n, 0, false), name);
+// a click where the last frame drew it: an idle page draws none of its own, so two are asked
+// for first (reading pixels draws one) (a tab moved by an environment's ribbon is clicked where it is now)
+async function click(p, name) {
+  await t.pixels(p);
+  await t.pixels(p);
+  await p.evaluate((n) => window.forgecad.fc.app_click(n, 0, false), name);
+}
+// the picture, kept when FORGE_WEB_SHOTS asks (research/ui-audit/view-state/)
+async function picture(p, name) {
+  if (!process.env.FORGE_WEB_SHOTS) return;
+  await t.pixels(p);
+  const f = await t.pixels(p);
+  console.log(`  ${name}: ${t.shot(name, f)}`);
+}
 const cut = (on) => (s) => s.section && s.section.drawn === on && s.section.view_button === on;
 
 server.listen(0, async () => {
@@ -57,11 +70,18 @@ server.listen(0, async () => {
     await t.until(p, (s) => s.tab === 3, "on the View tab");
     await click(p, "tool:Section");
     await t.until(p, cut(true), "View > Section: cut and the button on");
+    await picture(p, "web-1-design-cut.png");
     for (const env of ["thermoform", "render"]) {
       await p.evaluate((e) => window.forgecad.fc.app_env(e), env);
       await t.until(p, (s) => s.env === env && cut(false)(s) && !s.section.inspect_button, `in ${env}: uncut`);
+      if (env === "thermoform") {
+        await click(p, "tab:View");
+        await t.until(p, (s) => s.tab === 3, "on the View tab");
+        await picture(p, "web-2-environment-uncut.png");
+      }
       await p.evaluate(() => window.forgecad.fc.app_env("exit"));
       await t.until(p, (s) => s.env === null && cut(true)(s), `back from ${env}: cut again, the button on`);
+      if (env === "thermoform") await picture(p, "web-3-finish-design-cut.png");
     }
     // off in the design stays off through a round trip
     await click(p, "tab:View");
