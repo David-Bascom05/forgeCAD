@@ -54,6 +54,11 @@ structure Block (n : ℕ) where
   p : Option ℤ := none
   f : Option ℤ := none
   t : Option ℕ := none
+  /-- A work offset (G54 + w): the axis words after it mean another place, so the position is
+  the program's no longer (forge-cam's `wcs` record). -/
+  w : Option ℕ := none
+  /-- M00, a program stop. -/
+  m0 : Bool := false
 
 structure Cyc where
   g : ℕ
@@ -86,6 +91,8 @@ inductive Ev (n : ℕ)
   | home (via : Pos n) (axes : List (Fin n))
   | dwell (ms : ℤ)
   | tool (t : ℕ)
+  | wcs (n : ℕ)
+  | stop
 
 /-- The target of a block's axis words: absolute words replace; incremental ones add to a known
 value (`none`, a refusal, from an unknown one). -/
@@ -173,9 +180,11 @@ def arcStep {n : ℕ} (A : Axes n) (σ σ2 : State n) (b : Block n) (dst : Pos n
 /-- One block. `none` is the interpreter's refusal. -/
 def step {n : ℕ} (A : Axes n) (pc lift : ℤ) (σ : State n) (b : Block n) :
     Option (List (Ev n) × State n) :=
-  match b.t with
-  | some t => some ([.tool t], σ)
-  | none =>
+  match b.t, b.w, b.m0 with
+  | some t, _, _ => some ([.tool t], σ)
+  | none, some w, _ => some ([.wcs w], { σ with pos := fun _ => none, mode := none })
+  | none, none, true => some ([.stop], σ)
+  | none, none, false =>
   let feed := b.f.or σ.feed
   let absolute := b.absolute.getD σ.absolute
   let ri := b.retractInitial.getD σ.retractInitial
@@ -369,12 +378,12 @@ theorem hole_feeds_above {n : ℕ} (A : Axes n) (base : Pos n) (c : Cyc) (cur ba
 /-- After G28 the homed axes are unknown to the program, the others are at the intermediate
 point. -/
 theorem home_forgets {n : ℕ} (A : Axes n) (pc lift : ℤ) (σ : State n) (b : Block n)
-    (ht : b.t = none) (hh : b.home = true) (es : List (Ev n)) (σ' : State n)
-    (h : step A pc lift σ b = some (es, σ')) :
+    (ht : b.t = none) (hw : b.w = none) (hm : b.m0 = false) (hh : b.home = true)
+    (es : List (Ev n)) (σ' : State n) (h : step A pc lift σ b = some (es, σ')) :
     ∃ via, es = [.home via ((List.finRange n).filter fun k => (b.ax k).isSome)] ∧
       target (b.absolute.getD σ.absolute) σ.pos b.ax = some via ∧
       ∀ k, σ'.pos k = if (b.ax k).isSome then none else via k := by
-  simp only [step, ht, hh, ite_true] at h
+  simp only [step, ht, hw, hm, hh, ite_true] at h
   split at h
   · simp at h
   · rename_i via hv
@@ -395,7 +404,7 @@ interpreter keeps them, as a control does (gcode.rs). -/
 def xyz : Axes 3 := ⟨0, 1, 2⟩
 
 def embed (b : ForgeCam.Post.Block) : Block 3 :=
-  { g := b.g, ax := ![b.x, b.y, b.z], i := b.i, j := b.j, f := b.f, t := b.t }
+  { g := b.g, ax := ![b.x, b.y, b.z], i := b.i, j := b.j, f := b.f, t := b.t, w := b.w, m0 := b.m0 }
 
 /-- Our event as the model's motion (none for what it has no word for). -/
 def forget : Ev 3 → Option ForgeCam.Post.Motion
@@ -411,6 +420,8 @@ def forget : Ev 3 → Option ForgeCam.Post.Motion
   | .arc _ _ _ _ _ _ => none
   | .dwell _ => none
   | .tool t => some (.tool t)
+  | .wcs n => some (.wcs n)
+  | .stop => some .stop
   | .home _ _ => none
 
 /-- The printer's motion codes. -/
@@ -431,7 +442,7 @@ structure Rel (st : ForgeCam.Post.State) (σ : State 3) : Prop where
 theorem anyAx_embed (b : ForgeCam.Post.Block) :
     ((List.finRange 3).any fun k => ((embed b).ax k).isSome) =
       (b.x.isSome || b.y.isSome || b.z.isSome) := by
-  rcases b with ⟨g, x, y, z, i, j, f, t⟩
+  rcases b with ⟨g, x, y, z, i, j, f, t, w, m0⟩
   cases x <;> cases y <;> cases z <;> rfl
 
 theorem or_rel {x sx px : Option ℤ} {a : ℤ} (h : x.or sx = some a)
@@ -449,7 +460,7 @@ theorem step_refines (pc lift : ℤ) (st : ForgeCam.Post.State) (σ : State 3)
   rcases σ with ⟨pos, absolute, mode, plane, feed, ri, cyc⟩
   simp only at habs hplane hcyc hfeed hmode hmodeOk hx hy hz
   subst habs hplane hcyc hfeed
-  rcases b with ⟨g, x, y, z, i, j, f, t⟩
+  rcases b with ⟨g, x, y, z, i, j, f, t, w, m0⟩
   cases t with
   | some t =>
     simp only [ForgeCam.Post.readBlock, Option.some.injEq, Prod.mk.injEq] at h
@@ -457,7 +468,21 @@ theorem step_refines (pc lift : ℤ) (st : ForgeCam.Post.State) (σ : State 3)
     refine ⟨[.tool t], _, rfl, rfl, ?_⟩
     constructor <;> simp_all
   | none =>
-    have hany := anyAx_embed ⟨g, x, y, z, i, j, f, none⟩
+  cases w with
+  | some w =>
+    simp only [ForgeCam.Post.readBlock, Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    refine ⟨[.wcs w], _, rfl, rfl, ?_⟩
+    constructor <;> simp_all
+  | none =>
+  cases m0 with
+  | true =>
+    simp only [ForgeCam.Post.readBlock, Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    refine ⟨[.stop], _, rfl, rfl, ?_⟩
+    constructor <;> simp_all
+  | false =>
+    have hany := anyAx_embed ⟨g, x, y, z, i, j, f, none, none, false⟩
     simp only [WF] at hw
     by_cases hno : x = none ∧ y = none ∧ z = none
     · obtain ⟨rfl, rfl, rfl⟩ := hno
@@ -475,7 +500,7 @@ theorem step_refines (pc lift : ℤ) (st : ForgeCam.Post.State) (σ : State 3)
           simp [hany, hg]
         · constructor <;> simp_all
     · have hany' : ((List.finRange 3).any fun k =>
-          ((embed ⟨g, x, y, z, i, j, f, none⟩).ax k).isSome) = true := by
+          ((embed ⟨g, x, y, z, i, j, f, none, none, false⟩).ax k).isSome) = true := by
         rw [hany]; cases x <;> cases y <;> cases z <;> simp_all
       simp only [ForgeCam.Post.readBlock, ite_eq_right hno] at h
       obtain ⟨a, ha⟩ : ∃ a, x.or st.x = some a := by
@@ -498,7 +523,7 @@ theorem step_refines (pc lift : ℤ) (st : ForgeCam.Post.State) (σ : State 3)
       have hd0 : dst 0 = some a := ha'
       have hd1 : dst 1 = some b' := hb'
       have hd2 : dst 2 = some c := hc'
-      have htarget : target true pos (embed ⟨g, x, y, z, i, j, f, none⟩).ax = some dst := rfl
+      have htarget : target true pos (embed ⟨g, x, y, z, i, j, f, none, none, false⟩).ax = some dst := rfl
       -- ours: past the tool and home words and the motion code, the move from `dst`
       -- our motion mode is the model's
       obtain rfl | rfl | rfl | rfl : m = 0 ∨ m = 1 ∨ m = 2 ∨ m = 3 := by omega
@@ -655,6 +680,18 @@ theorem print_wf : ∀ (p : List ForgeCam.Post.Rec) (st : ForgeCam.Post.State) (
           split_ifs at hg <;> omega
         · simp at h1
       | tool t =>
+        simp only [ForgeCam.Post.printOne, ForgeCam.Post.printRec, Option.some.injEq] at h1
+        obtain ⟨rfl, rfl⟩ := h1
+        simp only [List.mem_singleton] at hb
+        subst hb
+        simp [WF]
+      | wcs n =>
+        simp only [ForgeCam.Post.printOne, ForgeCam.Post.printRec, Option.some.injEq] at h1
+        obtain ⟨rfl, rfl⟩ := h1
+        simp only [List.mem_singleton] at hb
+        subst hb
+        simp [WF]
+      | stop =>
         simp only [ForgeCam.Post.printOne, ForgeCam.Post.printRec, Option.some.injEq] at h1
         obtain ⟨rfl, rfl⟩ := h1
         simp only [List.mem_singleton] at hb

@@ -560,6 +560,28 @@ pub fn certify_with(
         .filter(|b| b.part == Part::Cutter)
         .map(|b| b.rmax)
         .fold(0.0, f64::max);
+    // G1in (verify/forge-cam Spec.lean, core_disjoint_of_frontier): the face checks at −tol bound
+    // the gouge by tol when the cutter's tol-core is connected, which a rising-side cutter (tool.rs)
+    // has when it is wider than the tolerance. A cutter no wider is refused: its gouge is unbounded
+    if !tool.probe && cutter_r > 0.0 && cutter_r <= tol {
+        return CheckSummary {
+            checks: vec![CheckOut {
+                rule: "bad_limit",
+                verdict: "refused",
+                value: tol,
+                limit: cutter_r,
+                at: [0.0; 3],
+                tool_part: "cutter",
+                other: "tolerance".into(),
+                phase: "",
+                move_index: 0,
+                path: 0,
+            }],
+            clear: false,
+            least: f64::NEG_INFINITY,
+            ..Default::default()
+        };
+    }
     // the moves are independent: chunks of them are checked on all cores (forge_math::par),
     // each with its own scratch, and merged in move order with the sequential rules below
     // (stop at a containment failure, or after the 21st failing check, counting what was
