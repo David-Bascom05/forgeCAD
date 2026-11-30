@@ -346,6 +346,16 @@ pub mod mem {
         Ok(())
     }
 
+    /// A second name for a file: refused if `to` is taken (as std's). Files here have no
+    /// identity, so the new name gets the same bytes, written once.
+    pub fn hard_link(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
+        let b = read(&from)?;
+        if exists(&to) {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, "already there"));
+        }
+        write(to, b)
+    }
+
     pub fn copy(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<u64> {
         let b = read(from)?;
         let n = b.len() as u64;
@@ -661,6 +671,10 @@ pub mod mem {
         pub fn sync_data(&self) -> io::Result<()> {
             self.sync_all()
         }
+        /// One page, one writer: an advisory lock always held.
+        pub fn try_lock(&self) -> io::Result<()> {
+            Ok(())
+        }
         pub fn set_modified(&self, _: SystemTime) -> io::Result<()> {
             Ok(())
         }
@@ -832,6 +846,22 @@ pub mod mem {
             unload("/t2");
             assert!(!exists("/t2/p.fg"));
             set_hook(None);
+        }
+
+        #[test]
+        fn a_hard_link_is_refused_onto_a_taken_name_and_otherwise_reads_the_same() {
+            let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+            write("/t3/a", "x").unwrap();
+            write("/t3/b", "y").unwrap();
+            assert_eq!(
+                hard_link("/t3/a", "/t3/b").unwrap_err().kind(),
+                io::ErrorKind::AlreadyExists
+            );
+            assert_eq!(read_to_string("/t3/b").unwrap(), "y");
+            hard_link("/t3/a", "/t3/c").unwrap();
+            assert_eq!(read_to_string("/t3/c").unwrap(), "x");
+            assert!(File::open("/t3/c").unwrap().try_lock().is_ok());
+            unload("/t3");
         }
     }
 }

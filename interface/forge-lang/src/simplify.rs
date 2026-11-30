@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+pub mod doc;
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Rules {
     pub hole_diameter: Option<f64>,
@@ -57,7 +59,11 @@ impl Source {
 
 fn dependencies_current(deps: &deps::Deps, source: &Path) -> bool {
     deps.current_with_limits(|p| {
-        if p == source { forge_step::Limits::default().max_bytes as u64 } else { deps::LIMIT }
+        if p == source {
+            forge_step::Limits::default().max_bytes as u64
+        } else {
+            deps::LIMIT
+        }
     })
 }
 
