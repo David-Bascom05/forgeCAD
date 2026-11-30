@@ -106,6 +106,22 @@ extension so far:
   * `fit:` without `screw`: a screw's word (close, normal, loose, tap) is still `NotApplicable`;
     a class is taken; any other string is `UnknownWord`; a non-string is `WrongType`.
   Only documents refused before can change. GAP: no theorem (values are not in the model).
+* `construction: true` on `arc`, `circle`, `ellipse`, `earc`, `rect`, `slot`, `hull`, `poly`,
+  `spline` and a `path` block (gaps/sketcher; `line` had it). Before, the keyword was
+  `UnknownArg` on each: `Extension.construction_was_refused`. After, every call taken before is
+  taken (`Extension.construction_args`, the lists `Args::bind`'s), and with no `construction:` or
+  `false` the sketch is the one it was (the flag marks nothing).
+
+## Forms taken where the old evaluator refused
+
+Extensions that add no name to any namespace: each makes the evaluator take a call or a form it
+refused before. `Extension.Prog.run_extend` / `Extension.extend_conservative`: any evaluation
+built by binds over an oracle (built-ins, members, names) keeps every result when the oracle is
+extended only where it failed, so no accepted document changes.
+* `S.region(at: (x, y))` on a sketch (gaps/sketcher): before, `S.region` was an unknown member,
+  or an entity named `region`, which is not callable, so the call failed: `Extension.method_extend`.
+  `S.region` read without a call is untouched. GAP: the arrangement's faces (forge-sketch
+  `arrange`, its own tests).
 
 | Kind | Item | Names | Rust site | Lean |
 |---|---|---|---|---|
