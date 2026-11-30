@@ -191,7 +191,56 @@ New (with the type list of today's File menu), Open, New folder, Copy, and Delet
     of an open document are refused: "bo has plate.fg open. Ask them to close it, or try again
     once they have." With more people: "bo and 2 others have plate.fg open. …".
 
-### 3.5 Server API added (H1)
+### 3.5 Import (H1, the owner's ask)
+
+An **Import** button in Documents, and dropping files onto the listing, bring files from outside
+into a project, on desktop and above all in the browser. This is the project-level import;
+File › Import inside an open document (inserting into it) stays as it is.
+
+- **What can be brought in:**
+  - `.fg`;
+  - STEP/STP (and the other B-rep formats the STEP reader knows: IGES, Parasolid, BREP);
+  - FreeCAD `.FCStd`;
+  - DXF and DWG;
+  - STL, 3MF and OBJ;
+  - images (PNG, JPEG, SVG) for decals and textures;
+  - a zipped project.
+- **Where it goes:** the current folder, whichever place that is: a server project's folder,
+  "This browser" (OPFS) on the web, or a local project folder on desktop. The destination is
+  named on the button and in the dialog ("Import into acme › pump › frames").
+- **Converting runs in the app, never on the server**, with the existing readers:
+  - STEP and the other B-rep formats become `<stem>.fg` holding `body = import("<file>")`
+    beside the original. The CLI's `model::import` core moves into a library the app and the CLI
+    share, so there is one importer.
+  - FCStd becomes one `.fg` per body (`forge_import::fcstd`), each building or saying why.
+  - 3MF, STL and OBJ are kept as meshes for reference, with a `.fg` that reads them where
+    forge-lang's `import` does.
+  - A zipped project is unpacked (`forge_import::zip`), with its paths checked: no `..`, no
+    absolute paths, no links. Its entries and total size are capped.
+  - `.fg`, DXF, DWG and images are copied as they are.
+- **The original is always kept** next to what was converted from it. Nothing is overwritten:
+  a name that exists is refused for that file ("frame.step: a file of that name is already here").
+- **The result list:** "3 parts, 1 assembly made; 1 refused", each refused file with its reason,
+  and Open beside each made file.
+- **Upload to a server:**
+  - in 1 MB chunks, with progress per file and in total, and Cancel (a cancelled file leaves
+    nothing behind);
+  - size limits per file and per import, from the server's `/api/info` (defaults: 200 MB a file,
+    1 GB an import);
+  - a typed refusal per file;
+  - it needs editor on the destination folder, through the sharing checks (§7).
+- **Writes** go through the gaps worker's `forge_lang::files`: a plan that writes new files
+  (refusing `Exists`), applied all-or-nothing per file. On a server, the server applies it over
+  its tree after the chunks are in. `POST /api/files/upload?path=&offset=` holds the chunks in a
+  staging area under `.forgecad/server/staging/`, cleared on cancel or after an hour.
+- **Tests:**
+  - desktop GUI tests drop files through egui's dropped files;
+  - a web Playwright test uploads through the file picker (`setInputFiles`) and by a drop;
+  - each test checks the result list, the kept original, a refusal, and the server's editor
+    check;
+  - the UX lead's OK.
+
+### 3.6 Server API added (H1)
 
 - `GET /api/files?dir=` adds folders and, for each entry: kind, size, modified, by, `restricted_at`
   (for the caller), `shared`, `here` (people with it open), and the thumbnail hash. It is still
@@ -199,7 +248,9 @@ New (with the type list of today's File menu), Open, New folder, Copy, and Delet
 - `POST /api/files/plan {op: "new_folder"|"copy"|"remove", …}` returns the plan, which is the
   preview. `POST /api/files/apply {plan}` returns done or a typed refusal.
 - `PUT|GET /api/thumbs?path=`.
-- `GET /api/info` adds `version` (the server's build and kernel).
+- `POST /api/files/upload?path=&offset=` (chunks, staged; §3.5), then
+  `POST /api/files/apply` writes them.
+- `GET /api/info` adds `version` (the server's build and kernel) and the import limits.
 
 ## 4. Account (H1)
 
@@ -322,7 +373,8 @@ A test lists the old Settings window's keys (`settings:*`) and finds each one on
 
 ## 8. Plan and order
 
-- **H1** (after P5, stacked): the shell, Documents (local, plus served through §3.5), Account,
+- **H1** (after P5, stacked): the shell, Documents (local, plus served through §3.6), Import
+  (§3.5), Account,
   `doc_kind`, thumbnails, and its GUI tests and shots. It is built against `files.rs` as soon as
   the gaps worker lands it.
 - **H2** (stacked on H1): Organization, invites, Settings (App, Project and Server), the console as
