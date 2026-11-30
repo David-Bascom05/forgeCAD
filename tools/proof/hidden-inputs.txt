@@ -51,7 +51,9 @@
 #   LOOKUP  |  kernel/forge-ops/src/direct.rs:522  |  used (edges)  |  HashSet<Name>  |  lookups only
 #   LOOKUP  |  kernel/forge-ops/src/direct.rs:550  |  had (vertices)  |  HashSet<Name>  |  lookups only
 #   LOOKUP  |  kernel/forge-ops/src/direct.rs:551  |  used (vertices)  |  HashSet<Name>  |  lookups only
-#   LOOKUP  |  kernel/forge-ops/src/direct.rs:703  |  sub  |  HashMap<EdgeId, Option<(EdgeId, bool)>>  |  lookups only
+#   LOOKUP  |  kernel/forge-ops/src/direct.rs:935  |  sub (Plan)  |  HashMap<EdgeId, Option<(EdgeId, bool)>>  |  lookups only
+#   LOOKUP  |  kernel/forge-ops/src/direct.rs:719  |  ended (delete_strips)  |  HashSet<EdgeId>  |  insert-or-skip only
+#   LOOKUP  |  kernel/forge-ops/src/direct.rs:778  |  on_spring (delete_strips)  |  HashSet<VertexId>  |  contains only
 #   LOOKUP  |  kernel/forge-ops/src/chamfer.rs:97  |  bevel_of  |  HashMap<EdgeId, usize>  |  lookups only
 #   LOOKUP  |  kernel/forge-ops/src/chamfer.rs:99  |  corners  |  HashMap<VertexId, Vec<(FaceId, CoedgeId, CoedgeId)>>  |  lookups only
 #   LOOKUP  |  kernel/forge-ops/src/chamfer.rs:326  |  Walk.contact (made :174)  |  HashMap<(EdgeId, bool, FaceId), VertexId>  |  lookups only
@@ -617,7 +619,9 @@ no-output (no iteration order reaches an output; audit)  @ forge-ops/src/direct.
 no-output (no iteration order reaches an output; audit)  @ forge-ops/src/direct.rs|hash-order|let had: HashSet<Name> = sharp.vertices.iter().map(|v| v.name).collect();
 no-output (no iteration order reaches an output; audit)  @ forge-ops/src/direct.rs|hash-order|let kept: HashSet<Name> = sharp.face_ids().map(|f| sharp.face(f).name).collect();
 no-output (no iteration order reaches an output; audit)  @ forge-ops/src/direct.rs|hash-order|let mut count: HashMap<&Vec<Name>, (usize, usize, Option<Name>)> = HashMap::new();
-no-output (no iteration order reaches an output; audit)  @ forge-ops/src/direct.rs|hash-order|let mut sub: HashMap<EdgeId, Option<(EdgeId, bool)>> = HashMap::new();
+no-output (no iteration order reaches an output; audit)  @ forge-ops/src/direct.rs|hash-order|let mut ended: HashSet<EdgeId> = HashSet::new();
+no-output (no iteration order reaches an output; audit)  @ forge-ops/src/direct.rs|hash-order|let on_spring: HashSet<VertexId> = strips
+no-output (no iteration order reaches an output; audit)  @ forge-ops/src/direct.rs|hash-order|sub: HashMap<EdgeId, Option<(EdgeId, bool)>>,
 no-output (no iteration order reaches an output; audit)  @ forge-ops/src/direct.rs|hash-order|let mut used: HashSet<Name> = out.edge_ids().map(|e| out.edge(e).name).collect();
 no-output (no iteration order reaches an output; audit)  @ forge-ops/src/direct.rs|hash-order|let mut used: HashSet<Name> = out.vertices.iter().map(|v| v.name).collect();
 no-output (each fillet_with starts its own walk budget and restores its caller's, unwinding too; a_fillet_starts_with_its_own_walk_budget_and_leaves_its_callers)  @ forge-ops/src/fillet.rs|static|static WALK_LEFT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
