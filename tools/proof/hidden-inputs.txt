@@ -657,6 +657,10 @@ no-output (FFI buffer or a local identity of one object)  @ forge-sheet/src/regi
 no-output (looked up by key only: get, entry, insert, contains)  @ forge-sketch/src/profile.rs|hash-order|let mut grid: std::collections::HashMap<(i64, i64), Vec<usize>> = std::collections::HashMap::new();
 no-output (looked up by key only: get, entry, insert, contains)  @ forge-sketch/src/solve.rs|hash-order|let mut rows_of: std::collections::HashMap<ConstraintId, Vec<usize>> =
 no-output (looked up by key only: get, entry, insert, contains)  @ forge-step/src/heal.rs|hash-order|let mut owner: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+speed (lazy field or constant table)  @ forge-step/src/nurbs.rs|lazy|grids: Vec<OnceLock<Box<[Point3]>>>,
+speed (lazy field or constant table)  @ forge-step/src/nurbs.rs|lazy|let grids = (0..cells).map(|_| OnceLock::new()).collect();
+speed (lazy field or constant table)  @ forge-step/src/nurbs.rs|lazy|let middles = (0..cells).map(|_| OnceLock::new()).collect();
+speed (lazy field or constant table)  @ forge-step/src/nurbs.rs|lazy|middles: Vec<OnceLock<(Point2, SurfDeriv)>>,
 speed (lazy field or constant table)  @ forge-step/src/nurbs.rs|lazy|n.poles = Arc::new(OnceLock::new());
 speed (lazy field or constant table)  @ forge-step/src/nurbs.rs|lazy|n.seeds = Arc::new(OnceLock::new());
 speed (lazy field or constant table)  @ forge-step/src/nurbs.rs|lazy|n.tree = Arc::new(OnceLock::new());
