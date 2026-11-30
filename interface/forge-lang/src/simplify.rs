@@ -898,7 +898,8 @@ fn remove_each(
     let heal =
         |from: &Body, items: &[Removal], mass: &mut Mass| -> Result<(Body, Vec<Option<f64>>), String> {
             let faces: Vec<Name> = items.iter().flat_map(|r| r.faces.iter().copied()).collect();
-            let healed = delete_faces(from, &faces).map_err(|e| format!("{e:?}"))?;
+            let healed =
+                forge_ops::delete_faces_keeping_tolerances(from, &faces).map_err(|e| format!("{e:?}"))?;
             let details: Vec<&[Name]> = items.iter().map(|r| r.faces.as_slice()).collect();
             let volumes = verify_each(from, &healed, &details, mass)?;
             for (r, v) in items.iter().zip(&volumes) {

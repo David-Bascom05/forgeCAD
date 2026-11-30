@@ -27,7 +27,8 @@ mod wavefront;
 
 pub use chamfer::{ChamferCorner, ChamferError, ChamferSize, chamfer, chamfer_with};
 pub use direct::{
-    DirectError, Rounded, delete_blends, delete_faces, delete_strips, move_faces, offset_faces, replace_face,
+    DirectError, Rounded, delete_blends, delete_faces, delete_faces_keeping_tolerances, delete_strips,
+    move_faces, offset_faces, replace_face,
 };
 pub use draft::{DraftError, draft};
 pub use extrude::{ExtrudeError, extrude, extrude_unlinked};

@@ -372,7 +372,7 @@ fn reblend(
     let Healed {
         body: mut sharp,
         joined,
-    } = heal(base, &gone, &[], &strips)?;
+    } = heal(base, &gone, &[], &strips, false)?;
     let changed = set_surfaces(&mut sharp, faces, new)?;
     rebuild(&mut sharp, &changed).map_err(DirectError::Rebuild)?;
     let mut sharp = valid(sharp, base, &changed)?;
@@ -597,6 +597,16 @@ fn valid(out: Body, old: &Body, changed: &[bool]) -> R<Body> {
 /// a three-sided corner goes as its three neighbours meet in one point. Anything else is
 /// refused.
 pub fn delete_faces(body: &Body, faces: &[Name]) -> R<Body> {
+    delete_faces_with(body, faces, false)
+}
+
+/// `delete_faces`, an imported body's untouched vertices and edges keeping the tolerances they
+/// were read with (as `delete_blends` does).
+pub fn delete_faces_keeping_tolerances(body: &Body, faces: &[Name]) -> R<Body> {
+    delete_faces_with(body, faces, true)
+}
+
+fn delete_faces_with(body: &Body, faces: &[Name], tolerant: bool) -> R<Body> {
     let base = body.compact();
     let mut gone = vec![false; base.faces.len()];
     for &n in faces {
@@ -667,11 +677,11 @@ pub fn delete_faces(body: &Body, faces: &[Name]) -> R<Body> {
         let point = es.len() == 3;
         strips.push((f, es, point));
     }
-    let mut out = heal(&base, &gone, &dropped, &strips);
+    let mut out = heal(&base, &gone, &dropped, &strips, tolerant);
     // a lone strip may have its long sides either way round
     if out.is_err() && strips.len() == 1 && !strips[0].2 {
         strips[0].1.rotate_left(1);
-        out = heal(&base, &gone, &dropped, &strips);
+        out = heal(&base, &gone, &dropped, &strips, tolerant);
     }
     out.map(|h| h.body)
 }
@@ -857,8 +867,9 @@ struct Healed {
 
 /// `base` without the `gone` faces and the `dropped` loops, each strip collapsed onto one edge
 /// and each corner onto one vertex, then the moved vertices and edges re-solved.
-fn heal(base: &Body, gone: &[bool], dropped: &[LoopId], strips: &[Strip]) -> R<Healed> {
+fn heal(base: &Body, gone: &[bool], dropped: &[LoopId], strips: &[Strip], tolerant: bool) -> R<Healed> {
     let mut plan = Plan::new(base);
+    plan.tolerant = tolerant;
     let Plan {
         vmap,
         sub,
