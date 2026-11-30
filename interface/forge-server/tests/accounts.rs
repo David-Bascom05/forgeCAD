@@ -422,9 +422,15 @@ fn accounts_and_documents_on_postgres() {
         kernel: forge_sync::KERNEL.into(),
     };
     w.send(&hi.text()).unwrap();
-    let next = |rd: &mut forge_ws::Reader| match rd.read() {
-        Ok(forge_ws::Msg::Text(t)) => Down::parse(&t).unwrap(),
-        x => panic!("{x:?}"),
+    // (presence notices, one on every join, are not what this test reads)
+    let next = |rd: &mut forge_ws::Reader| loop {
+        match rd.read() {
+            Ok(forge_ws::Msg::Text(t)) => match Down::parse(&t).unwrap() {
+                Down::Presence { .. } => continue,
+                d => break d,
+            },
+            x => panic!("{x:?}"),
+        }
     };
     assert!(matches!(next(&mut rd), Down::Welcome { .. }));
     let op = forge_lang::error::Op::SetParam {
