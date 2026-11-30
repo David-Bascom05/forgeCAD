@@ -424,7 +424,7 @@ pub fn robot_write(file: &str) -> String {
     };
     let e = match e {
         Ok(e) => e,
-        Err(e) => return format!("not exported: {}: {}", e.kind(), e.text()),
+        Err(e) => return format!("Not exported: {}: {}", e.kind(), e.text()),
     };
     let out = dir.unwrap_or_default().join(format!("{name}_urdf"));
     let mut files = vec![(out.join(format!("{}.urdf", e.name)), e.urdf.into_bytes())];
@@ -442,7 +442,7 @@ pub fn robot_write(file: &str) -> String {
             for w in &wrote {
                 let _ = forge_dirs::fs::remove_file(w);
             }
-            return format!("not exported: {}: {e}", p.display());
+            return format!("Not exported: {}: {e}", p.display());
         }
         wrote.push(p);
     }

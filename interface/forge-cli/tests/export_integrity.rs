@@ -89,7 +89,7 @@ fn files(dir: &Path) -> Vec<String> {
 
 /// Each format refused: exit non-zero, `ok: false`, an `ExportRefused` error of `reason` that
 /// names `feature`, no file made, and a file already at the output left as it was.
-fn every_format_refuses(part: &Path, reason: &str, feature: &str) {
+fn every_format_refuses(part: &Path, reason: &str, feature: Option<&str>) {
     let dir = part.parent().unwrap();
     let before = files(dir);
     let p = part.to_str().unwrap();
@@ -124,11 +124,13 @@ fn every_format_refuses(part: &Path, reason: &str, feature: &str) {
             Some(reason),
             "{words:?}: {j}"
         );
-        assert_eq!(
-            e.get("feature").and_then(Json::str),
-            Some(feature),
-            "{words:?}: {j}"
-        );
+        assert_eq!(e.get("feature").and_then(Json::str), feature, "{words:?}: {j}");
+        if reason == "InvalidSolid" {
+            let Some(Json::Arr(problems)) = e.get("problems") else {
+                panic!("{j}")
+            };
+            assert!(!problems.is_empty(), "{j}");
+        }
     }
     // `-o` over a file already there: left whole
     let out = dir.join("kept.step");
@@ -186,7 +188,7 @@ fn crossing_bores_of_one_size_refuse_their_round_typed_naming_the_edge() {
 fn a_part_whose_fillet_is_refused_exports_nothing_in_any_format() {
     let dir = scratch("cross-export");
     let part = crossing(&dir);
-    every_format_refuses(&part, "BuildFailed", "round");
+    every_format_refuses(&part, "BuildFailed", Some("round"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -312,5 +314,28 @@ fn serve_and_mcp_refuse_the_export_and_write_no_out_file() {
         );
     }
     assert_eq!(files(&dir), before);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A part that builds an invalid solid today (a round whose spring runs tangent to a hole's rim,
+/// research/fillets/conic/LEFT.md): `build` fails with `valid: false`, and every format refuses it
+/// as `InvalidSolid`, its check problems listed.
+#[test]
+fn an_invalid_solid_fails_its_build_and_exports_nothing_in_any_format() {
+    let dir = scratch("invalid");
+    let part = dir.join("spring.fg");
+    std::fs::copy(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../research/fillets/conic/repro/spring_touches_hole.fg"
+        ),
+        &part,
+    )
+    .unwrap();
+    let (ok, j) = cli(&["build", part.to_str().unwrap()]);
+    assert!(!ok, "{j}");
+    assert_eq!(j.get("ok"), Some(&Json::Bool(false)), "{j}");
+    assert_eq!(j.get("valid"), Some(&Json::Bool(false)), "{j}");
+    every_format_refuses(&part, "InvalidSolid", None);
     let _ = std::fs::remove_dir_all(&dir);
 }

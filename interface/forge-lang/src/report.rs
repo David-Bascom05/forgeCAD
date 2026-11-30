@@ -443,7 +443,7 @@ pub fn text(run: &Run, src: &str) -> String {
         if !run.ok() {
             "FAILED"
         } else if !run.valid() {
-            "FAILED (the part is not a valid solid)"
+            "FAILED (the part isn't a valid solid)"
         } else {
             "ok"
         },

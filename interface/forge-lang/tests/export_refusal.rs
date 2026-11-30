@@ -72,7 +72,7 @@ fn a_part_with_check_problems_is_refused_and_its_build_fails() {
     let j = report::json(&run, BLOCK);
     assert_eq!(j.get("ok"), Some(&forge_agent::json::Json::Bool(false)));
     assert_eq!(j.get("valid"), Some(&forge_agent::json::Json::Bool(false)));
-    assert!(report::text(&run, BLOCK).contains("FAILED (the part is not a valid solid)"));
+    assert!(report::text(&run, BLOCK).contains("FAILED (the part isn't a valid solid)"));
 }
 
 #[test]
@@ -86,4 +86,31 @@ fn an_unmeasured_body_is_checked_itself() {
     assert_eq!(export::refusal(&run).map(|r| r.kind()), Some("InvalidSolid"));
     assert!(mesh(&run).is_err());
     assert!(export::step(&run, "p").is_err());
+}
+
+#[test]
+fn a_drawing_of_a_part_whose_expect_fails_says_so() {
+    // a drawing builds its models with expects off (it shows their shape): a failed expect never
+    // stops it, and its export says so (`drawing::regen::failed_expects`)
+    let dir = forge_dirs::temp_dir().join(format!("fl-export-refusal-dwg-{}", forge_dirs::process_id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("plate.fg"),
+        format!("{BLOCK}shared wrong = 1\nexpect volume = wrong +- 1%\n"),
+    )
+    .unwrap();
+    let src = "drawing\nm = part(\"plate.fg\")\ns1 = sheet(\"A4\", standard: \"ASME\", title: \"P\")\nfront = base_view(m, sheet: s1, dir: \"front\", scale: 1, at: (74.25, 79.8))\n";
+    let d = forge_lang::drawing::regen::make(src, &dir);
+    assert!(d.ok(), "a failed expect does not stop the drawing");
+    let failed = forge_lang::drawing::regen::failed_expects(&d, &dir, None);
+    assert_eq!(failed, vec![("plate.fg".to_string(), 1)]);
+    assert_eq!(
+        forge_lang::drawing::regen::expects_note(&failed),
+        "made with expects off: plate.fg has 1 failed expect"
+    );
+    std::fs::write(dir.join("plate.fg"), BLOCK).unwrap();
+    let d = forge_lang::drawing::regen::make(src, &dir);
+    assert!(forge_lang::drawing::regen::failed_expects(&d, &dir, None).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
 }

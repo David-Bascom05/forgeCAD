@@ -238,6 +238,52 @@ fn component_model(run: &crate::Run, file: &str, name: &str) -> Option<Model> {
     })
 }
 
+/// The drawing's models whose expectations fail, each file with how many: a drawing builds its
+/// models with expects off (it shows their shape; research/kernel-audit/export-integrity.md), so
+/// a failed expect never stops it, and an export says so rather than say nothing. Each model is
+/// built here as its own file builds (expects on): asked at export, never on a regen.
+pub fn failed_expects(d: &Drawing, dir: &Path, root: Option<&Path>) -> Vec<(String, usize)> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = vec![];
+    for m in &d.models {
+        if !seen.insert(m.file.clone()) || crate::outside(Some(dir), root, &m.file) {
+            continue;
+        }
+        let path = dir.join(&m.file);
+        let Some(src) = crate::asm::read_capped(&path) else {
+            continue;
+        };
+        let opts = crate::Options {
+            dir: path.parent().map(Path::to_path_buf),
+            root: root.map(Path::to_path_buf),
+            overlap: false,
+            ..crate::Options::default()
+        };
+        let (run, _) = crate::run(&src, opts, Default::default());
+        let n = run
+            .errors
+            .iter()
+            .filter(|e| matches!(e, crate::error::Error::ExpectFailed { .. }))
+            .count();
+        if n > 0 {
+            out.push((m.file.clone(), n));
+        }
+    }
+    out
+}
+
+/// `failed_expects` in words, for an export's reply: empty when every expectation holds.
+pub fn expects_note(failed: &[(String, usize)]) -> String {
+    if failed.is_empty() {
+        return String::new();
+    }
+    let each: Vec<String> = failed
+        .iter()
+        .map(|(f, n)| format!("{f} has {n} failed expect{}", if *n == 1 { "" } else { "s" }))
+        .collect();
+    format!("made with expects off: {}", each.join(", "))
+}
+
 fn load(
     id: &str,
     file: &str,

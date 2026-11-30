@@ -1018,7 +1018,14 @@ impl DrawingEnv {
             }
             last
         };
+        // a model's failed expects: made with them off, said with the export, never silent
+        let dir = std::path::Path::new(&self.path)
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_default();
+        let note = forge_lang::drawing::regen::expects_note(&forge_lang::drawing::regen::failed_expects(d, &dir, None));
         self.message = match res {
+            Ok(out) if !note.is_empty() => format!("Wrote {} ({note})", name_of(&out)),
             Ok(out) => format!("Wrote {}", name_of(&out)),
             Err(e) => format!("Export failed: {e}"),
         };

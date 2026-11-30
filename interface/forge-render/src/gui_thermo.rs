@@ -277,7 +277,7 @@ impl Gui {
                 let problems = forge_topo::check(body).len();
                 if problems > 0 {
                     return format!(
-                        "Not written: the {what} is not a valid solid ({problems} check problems)"
+                        "Not exported: the {what} isn't a valid solid ({problems} problems)"
                     );
                 }
                 (
@@ -288,7 +288,7 @@ impl Gui {
                 )
             }
             Export::MouldStl if !forge_topo::check(&g.mould).is_empty() => {
-                return "Not written: the mould is not a valid solid".into();
+                return "Not exported: the mould isn't a valid solid".into();
             }
             Export::MouldStl => (
                 format!("{stem}-{id}-mould.stl"),

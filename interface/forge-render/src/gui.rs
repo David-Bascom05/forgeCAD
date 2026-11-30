@@ -2484,7 +2484,7 @@ fn refused_of(b: Option<&LastBuilt>) -> Option<String> {
                 .map_or(String::new(), |i| {
                     format!(": {}", i.trim_start_matches("Error: "))
                 });
-            return Some(format!("Not exported: the part did not build{why}"));
+            return Some(format!("Not exported: the part didn't build{why}"));
         }
         if let Some(m) = &b.measure
             && m.problems > 0
@@ -2493,7 +2493,7 @@ fn refused_of(b: Option<&LastBuilt>) -> Option<String> {
                 format!(": {} on {}: {}", p.kind, p.body, p.reason)
             });
             return Some(format!(
-                "Not exported: the part is not a valid solid ({} check problem{}){first}",
+                "Not exported: the part isn't a valid solid ({} problem{}){first}",
                 m.problems,
                 if m.problems == 1 { "" } else { "s" }
             ));

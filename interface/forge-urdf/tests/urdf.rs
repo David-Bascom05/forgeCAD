@@ -300,7 +300,7 @@ b = extrude(plan, L)
     run.measure.as_mut().expect("measured").problems = 1;
     let e = urdf::export(&run, "robot", Some(&d), &urdf::Options::default());
     assert!(
-        matches!(&e, Err(UrdfError::NotBuilt(t)) if t.contains("not a valid solid")),
+        matches!(&e, Err(UrdfError::NotBuilt(t)) if t.contains("isn't a valid solid")),
         "{e:?}"
     );
 }

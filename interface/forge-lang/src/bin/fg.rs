@@ -248,13 +248,32 @@ fn run_drawing(file: &str, src: &str, args: &[String], o: &mut Output) {
             o.write(per_sheet(out, k), forge_draw::dwg::dwg(p));
         }
     }
+    // a model's failed expects: the drawing is made with them off, and says so when it writes
+    let mut note = String::new();
+    if write
+        && ["--pdf", "--svg", "--dxf", "--dwg"]
+            .iter()
+            .any(|f| opt(args, f).is_some())
+    {
+        use forge_lang::drawing::regen::{expects_note, failed_expects};
+        note = expects_note(&failed_expects(&d, &dir, None));
+        if !note.is_empty() {
+            o.err(format!("note: {note}"));
+        }
+    }
     if let Some(view) = opt(args, "--refs") {
         match forge_lang::drawing::regen::refs(&d, view) {
             Some(j) => o.json(&j),
             None => o.err(format!("no view {view}")),
         }
     } else {
-        o.json(&forge_lang::drawing::regen::json(&d, src));
+        let mut j = forge_lang::drawing::regen::json(&d, src);
+        if let Json::Obj(f) = &mut j
+            && !note.is_empty()
+        {
+            f.push(("note".into(), note.into()));
+        }
+        o.json(&j);
     }
     o.code = if d.ok() { 0 } else { 1 };
 }

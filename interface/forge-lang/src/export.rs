@@ -39,7 +39,7 @@ impl Refusal {
     pub fn text(&self) -> String {
         match self {
             Refusal::BuildFailed { feature, error } => format!(
-                "refused: the part did not build{}: {}: {}",
+                "refused: the part didn't build{}: {}: {}",
                 feature
                     .as_ref()
                     .map_or(String::new(), |f| format!(" ({f} failed)")),
@@ -56,7 +56,7 @@ impl Refusal {
                     format!(": first {} on {}: {}{at}", p.kind, p.body, p.reason)
                 });
                 format!(
-                    "refused: the part is not a valid solid ({count} check problem{}){first}",
+                    "refused: the part isn't a valid solid ({count} problem{}){first}",
                     if *count == 1 { "" } else { "s" }
                 )
             }

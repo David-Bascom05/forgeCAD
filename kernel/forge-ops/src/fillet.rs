@@ -3164,18 +3164,6 @@ impl<'n> Builder<'n> {
         let unsure = self.unsure;
         let free_end = self.free_end;
         let first = self.rolled.first().map(|r| r.edge);
-        // where each rolled edge ends, to name the one a ring that shrank to nothing sits on
-        let ran: Vec<(EdgeId, [Point3; 2])> = self
-            .rolled
-            .iter()
-            .map(|r| {
-                let e = self.body.edge(r.edge);
-                (
-                    r.edge,
-                    [self.body.vertex(e.start).point, self.body.vertex(e.end).point],
-                )
-            })
-            .collect();
         self.collapse(no_width);
         let mut out = self.body.into_compact();
         if !euler_sound(&out)
@@ -3229,37 +3217,44 @@ impl<'n> Builder<'n> {
                 }
             }
         }
-        // no edge so short should stand
-        if let Some(e) = first
-            && out.edge_ids().any(|x| {
-                let y = out.edge(x);
-                y.start != y.end
-                    && out.vertex(y.start).point.distance(out.vertex(y.end).point) <= tol::LINEAR
-                    && y.curve.eval(y.range.mid()).distance(out.vertex(y.start).point) <= tol::LINEAR
-            })
-        {
-            return Err(FilletError::Overflow { edge: e });
-        }
-        // nor a ring that is no whole period (forge-topo's check: a degenerate edge): the round
+        // no edge so short should stand: an open one with its ends and middle together; nor a
+        // ring that is no whole period (forge-topo's check: a degenerate edge), the round
         // shrinking to nothing where the edge's two faces turn tangent, as where two bores of one
-        // size cross and touch. No size rounds it: refused on the rolled edge nearest the ring.
-        if first.is_some()
-            && let Some(at) = out.edge_ids().find_map(|x| {
+        // size cross and touch. No size rounds that: refused on the rolled edge whose blend face
+        // the ring bounds. One pass over the edges for both.
+        if let Some(e) = first {
+            let mut ring = None;
+            for x in out.edge_ids() {
                 let y = out.edge(x);
-                (y.start == y.end
+                if y.start != y.end {
+                    if out.vertex(y.start).point.distance(out.vertex(y.end).point) <= tol::LINEAR
+                        && y.curve.eval(y.range.mid()).distance(out.vertex(y.start).point) <= tol::LINEAR
+                    {
+                        return Err(FilletError::Overflow { edge: e });
+                    }
+                } else if ring.is_none()
                     && y.curve
                         .domain()
                         .period
-                        .is_none_or(|p| (y.range.width() - p).abs() > tol::ANGULAR * 10.0))
-                .then(|| out.vertex(y.start).point)
-            })
-        {
-            let near = |q: &[Point3; 2]| q.iter().map(|p| p.distance(at)).fold(f64::INFINITY, f64::min);
-            let edge = ran
-                .iter()
-                .min_by(|a, b| near(&a.1).total_cmp(&near(&b.1)))
-                .map_or(EdgeId(0), |r| r.0);
-            return Err(FilletError::Tangency { edge });
+                        .is_none_or(|p| (y.range.width() - p).abs() > tol::ANGULAR * 10.0)
+                {
+                    ring = Some(x);
+                }
+            }
+            if let Some(x) = ring {
+                let faces: Vec<Name> = out
+                    .edge(x)
+                    .coedges
+                    .iter()
+                    .map(|&c| out.face(out.coedge_face(c)).name)
+                    .collect();
+                let edge = self
+                    .rolled
+                    .iter()
+                    .find(|r| faces.contains(&r.name))
+                    .map_or(e, |r| r.edge);
+                return Err(FilletError::Tangency { edge });
+            }
         }
         if let Some(edge) = free_end
             && !forge_topo::check(&out).is_empty()

@@ -653,7 +653,7 @@ pub fn rows(run: &Run, src: &str) -> (Vec<FeatRow>, Vec<ParamRow>, Vec<Issue>) {
             severity: Severity::Error,
             kind: "InvalidSolid".into(),
             text: format!(
-                "the part is not a valid solid ({} check problem{}){what}; it will not export",
+                "the part isn't a valid solid ({} problem{}){what}; it won't export",
                 m.problems,
                 if m.problems == 1 { "" } else { "s" }
             ),

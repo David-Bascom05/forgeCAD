@@ -19,7 +19,7 @@ The owner reported two places where the tool said it succeeded when it hadn't (2
   message says "Not exported" and nothing says "Exported" or "Wrote".
 
 `build` also reports an invalid result as a failure: `ok: false`, `valid: false` near the top of
-the reply, the last text line `FAILED (the part is not a valid solid)`, and a non-zero exit.
+the reply, the last text line `FAILED (the part isn't a valid solid)`, and a non-zero exit.
 
 ## The gate
 
@@ -61,7 +61,7 @@ partway removes the files it already wrote.
 | `cam F` / `cam F post` | The program was emitted only when certified. **The NC file was written even when the reply was a failure.** | No file on a failed reply. `post` writes atomically. |
 | `bend F program\|sheet` | **The file was written even for an infeasible plan** (reply not ok). | No file on a failed reply. |
 | `schematic F svg\|bom-csv -o` | Plain write. | Atomic. |
-| `build F` | `ok` was `errors.is_empty()`. **An invalid solid exited 0 with "ok in .. ms".** | `ok` is `succeeded()`. The reply has `valid` up front, the text ends `FAILED (the part is not a valid solid)`, and the exit is 1. |
+| `build F` | `ok` was `errors.is_empty()`. **An invalid solid exited 0 with "ok in .. ms".** | `ok` is `succeeded()`. The reply has `valid` up front, the text ends `FAILED (the part isn't a valid solid)`, and the exit is 1. |
 | file writing (`main.rs`) | `std::fs::write` whenever the reply had bytes, **even when `ok` was false**. | Only when `ok`. Atomic. `Session::run` also drops the bytes of any failed `export`/`cam`/`bend` reply. |
 
 ### MCP / `serve` (interface/forge-cli/src/serve.rs)
@@ -78,7 +78,7 @@ partway removes the files it already wrote.
 | `meshfile::export` | Refused only when there was no body. | `export::gate` first. |
 | `export::step` (also used by `fg run --step` and releases) | Refused only when there was no body. | `export::gate` first. |
 | `release` (`release.rs::exports`, the app's Versions panel and agents) | Refused on errors; an invalid solid released. Files written atomically per file. | Invalid solids are now refused too, through `export::step`. |
-| drawings: model load (`drawing/regen.rs`) | Failed when the part did not build. | Also fails on an invalid solid, so `Drawing::ok()` is false. A drawing builds its model for its shape, with expects and checks off by design (they are the part's own report), so a failed `expect` alone does not stop a drawing; a failed feature or an invalid solid (checked on the body, the part being unmeasured) does. |
+| drawings: model load (`drawing/regen.rs`) | Failed when the part did not build. | Also fails on an invalid solid, so `Drawing::ok()` is false. A drawing builds its model for its shape, with expects and checks off by design (they are the part's own report), so a failed `expect` alone does not stop a drawing; a failed feature or an invalid solid (checked on the body, the part being unmeasured) does. Not silently: at export, `drawing::regen::failed_expects` builds each model as its own file builds, and the export says "made with expects off: plate.fg has 1 failed expect" (`fg run --pdf` on stderr and as `note` in its JSON; the app in the drawing's message after "Wrote"). |
 | `fg run --dxf/--dwg` (dev binary) | **Wrote the flat pattern after a failed build.** | Gated, exit 1. |
 | `fg run --step` | Wrote when there was a body. | Gated, through `export::step`. |
 | `fg run` drawing `--pdf/--svg/--dxf/--dwg` | **Wrote the sheets even when the drawing had errors.** | No sheet written when `!d.ok()`. |
@@ -87,8 +87,8 @@ partway removes the files it already wrote.
 ### The app (interface/forge-render)
 
 The app keeps the last build's word in `Gui.last_built`: `ok`, and a `measure` that holds the
-check problems. `Gui::export_refused()` reads it and gives "Not exported: the part did not build:
-…" or "Not exported: the part is not a valid solid (N check problems): …".
+check problems. `Gui::export_refused()` reads it and gives "Not exported: the part didn't build:
+…" or "Not exported: the part isn't a valid solid (N problems): …".
 
 The refusal is shown in the app, not only said in the status bar:
 
@@ -145,8 +145,10 @@ length slipped through.
 **The fix (kernel, forge-ops).** After that guard, a ring whose range is not one whole period of
 its curve is refused, with the same test as forge-topo's `EdgeDegenerate`. The refusal is
 `FilletError::Tangency { edge }`: the variant existed and was documented as "zero-length or
-zero-thickness result", but nothing returned it. `edge` is the rolled edge with an end nearest the
-ring.
+zero-thickness result", but nothing returned it. `edge` is the rolled edge whose blend face the
+ring bounds. Both tests run in the guard's one pass over the edges, and nothing is gathered ahead
+of a refusal: the speed gate's fillet-heavy bench parts measured +0.07% when the rolled edges'
+ends were collected for every fillet.
 
 - `Tangency` gets the same cliff retry that `Overflow`, `Corner` and `Mitre` get. If the retry
   builds, that result stands.
@@ -232,7 +234,7 @@ One for each exporter: a failed or invalid build is refused and nothing is writt
   - a valid run exports;
   - a failed feature is refused by name, with the fit's SetParam fix;
   - a run with check problems is refused, and its report reads `ok: false`, `valid: false`,
-    `FAILED (the part is not a valid solid)`;
+    `FAILED (the part isn't a valid solid)`;
   - an unmeasured body with a face missing is checked there and refused.
 - `interface/forge-urdf/tests/urdf.rs`: `a_part_that_is_no_valid_solid_is_refused_not_exported`.
 - `kernel/forge-step/tests/export_bounds.rs`: `TooLarge` past `max_bytes`; `fit_limit`'s values.
@@ -251,6 +253,19 @@ One for each exporter: a failed or invalid build is refused and nothing is writt
   - a robot's Export URDF when its source assembly failed.
 
   The CAM NC dialog's refusal (uncertified) has its own test in `tests/cam_ui.rs`.
+
+  The same tests take the UX audit's pictures (`FORGE_UI_SHOTS=DIR`), committed under
+  research/ui-audit/export-refusals/:
+  - 1: File > Export STL refused, the Issues window up with its fix button; at 1500 and at 480 px;
+  - 2: the fix clicked, the part built, the export succeeds;
+  - 3a and 3b: an invalid solid (research/fillets/conic/repro/spring_touches_hole.fg, a round whose
+    spring runs tangent to a hole's rim: still open for the fillet session). Its Build failed
+    banner, then the export refused with its issue row; at 1500 and at 480 px;
+  - 4: a sheet's DXF refused;
+  - 5a, 5b, 5c: the Robot and Drawing message lines, and a drawing made with expects off.
+
+  There is no web shot: the page's File > Export runs the same `mesh_file` and `export_said`, and
+  this container has no browser harness for the page.
 
 ## Gates
 
