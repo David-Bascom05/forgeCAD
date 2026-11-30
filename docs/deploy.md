@@ -64,6 +64,35 @@ they can use; the server checks every change regardless.
 Its browser test: `cargo build --release -p forge-server`, then
 `node interface/forge-server/console/tests/console.cjs` (Playwright and Chromium).
 
+### Connecting the apps
+
+**Desktop.** A project is served when its `.forgecad/remote.toml` names a remote
+(`remote = "acme"`). The first time someone opens one of its parts without a sign-in, the app
+asks for one: the server's address (`forge.example.com`), then a name and password (a 12-hour
+session) or a device token an owner minted (`token mint`). If the server's certificate comes
+from its own CA (Caddy's `tls internal`, a company CA), tick "My server has its own certificate
+authority" and give the CA's PEM file. The app keeps the address and token in the user's
+`remotes.toml` (`~/.config/forgecad/remotes.toml`, mode 0600; never the project's, never the
+password):
+
+```toml
+[remote.acme]
+url = "wss://forge.example.com/sync"
+token = "fgs_…"
+ca = "/etc/ssl/acme-ca.pem"     # only for a server with its own CA
+projects = "/home/ana/cad/acme"
+```
+
+When a session ends or a token is revoked, the part's "Syncing paused" banner has **Sign in…**.
+`ws://` (no TLS) works only to the same machine (or with `insecure_lan = true`, which sends the
+token in clear).
+
+**Browser.** Serve the web app from the same origin as the server, behind the same proxy (for
+example `handle_path /app/* { root * /srv/forgecad-web; file_server }` in the Caddyfile). Open it
+with `?sync=here`: the page connects to `wss://<this host>/sync`, and the session cookie from
+the console's sign-in authenticates it. The page never holds a token, and the sign-in's answer
+to a browser carries only the cookie. Add the page's origin to the server's `--origin` list.
+
 ## 4. Backups and restore
 
 - Every night `backup.sh` writes a `pg_dump` to `/backup/forgecad/dumps` (14 days kept), and on
