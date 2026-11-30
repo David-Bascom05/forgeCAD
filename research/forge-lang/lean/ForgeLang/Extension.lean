@@ -186,5 +186,23 @@ theorem scale_conservative {α : Type} (B : List Name) (binds : List Name) (ρ :
 theorem scale_not_keyword : ∀ n ∈ scaleFamily, Builtins.codes n ∉ LL1.Impl.keywords := by
   decide
 
+/-! ## `walls:` on `shell`
+
+A shell's walls of their own thickness on some faces (gaps/part-modelling): `shell`'s keyword list
+gains `walls`. Every call taken before is still taken, and one that gives `walls` was refused. -/
+
+def shellArgs : List Name := ["t", "open", "out"]
+
+theorem walls_args (gs : List Name) (ok : Families.checkArgs "shell" shellArgs gs = .ok ()) :
+    Families.checkArgs "shell" (shellArgs ++ ["walls"]) gs = .ok () :=
+  Families.checkArgs_extend "shell" ["walls"] ok
+
+theorem walls_was_refused (gs : List Name) (hg : "walls" ∈ gs) :
+    Families.checkArgs "shell" shellArgs gs ≠ .ok () := by
+  intro hok
+  rw [Families.checkArgs_ok_iff] at hok
+  have hm := hok _ hg
+  simp [shellArgs] at hm
+
 end Extension
 end ForgeLang

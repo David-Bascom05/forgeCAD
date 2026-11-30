@@ -112,6 +112,10 @@ extension so far:
   `UnknownArg` on each: `Extension.construction_was_refused`. After, every call taken before is
   taken (`Extension.construction_args`, the lists `Args::bind`'s), and with no `construction:` or
   `false` the sketch is the one it was (the flag marks nothing).
+* `walls: [(FACES, t), ..]` on `shell` (gaps/part-modelling): before, `UnknownArg`
+  (`Extension.walls_was_refused`); after, every call taken before is taken
+  (`Extension.walls_args`), and with no `walls:` (or an empty list) the shell is the one it was
+  (the kernel's `shell` is `shell_by` with no walls).
 
 ## Forms taken where the old evaluator refused
 

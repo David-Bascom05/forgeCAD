@@ -50,7 +50,7 @@ use forge_math::{Frame, Point2, Vec2, dmath};
 use forge_ops::{
     Axis2, ChamferCorner, ChamferError, ChamferSize, DraftError, ExtrudeError, FilletEdge, FilletError,
     FilletOptions, Profile, ProfileLoop, Radius, RevolveError, Segment, ShellError, chamfer_with, draft,
-    extrude, face_fillet, fillet_with, full_round, revolve, revolve_cutter, shell,
+    extrude, face_fillet, fillet_with, full_round, revolve, revolve_cutter,
 };
 use forge_topo::{Body, Name};
 pub use hole::{End, Head, Hole, HoleError, Thread};
@@ -162,11 +162,13 @@ pub enum Feature {
         size: ChamferSize,
         corner: ChamferCorner,
     },
-    /// Hollow the part to walls `thickness` thick, inside or outside its skin, `open` faces removed.
+    /// Hollow the part to walls `thickness` thick, inside or outside its skin, `open` faces removed;
+    /// `walls`: faces whose walls have a thickness of their own.
     Shell {
         thickness: f64,
         outward: bool,
         open: Vec<Name>,
+        walls: Vec<(Name, f64)>,
     },
     /// Taper faces by `angle` from the pull direction (`neutral`'s z) about the neutral plane.
     Draft {
@@ -1687,6 +1689,7 @@ fn threaded_shell(
     i: usize,
     body: &Body,
     thickness: f64,
+    walls: &[(Name, f64)],
     outward: bool,
     open: &[Name],
 ) -> Result<Body, RegenError> {
@@ -1708,14 +1711,15 @@ fn threaded_shell(
         }
     }
     if rings.is_empty() {
-        return shell(body, thickness, outward, open, id).map_err(e);
+        return forge_ops::shell_by(body, thickness, walls, outward, open, id).map_err(e);
     }
     let mut plain = body.clone();
     for r in &rings {
         plain = combined(&plain, r, if outward { Op::Union } else { Op::Subtract }, id).map_err(be)?;
     }
-    let Some(solid) = forge_ops::offset_solid(&plain, thickness, outward, open, id).map_err(e)? else {
-        return shell(body, thickness, outward, open, id).map_err(e);
+    let Some(solid) = forge_ops::offset_solid_by(&plain, thickness, walls, outward, open, id).map_err(e)?
+    else {
+        return forge_ops::shell_by(body, thickness, walls, outward, open, id).map_err(e);
     };
     let (a, b) = if outward { (&solid, body) } else { (body, &solid) };
     let out = combined(a, b, Op::Subtract, id).map_err(be)?;
@@ -1793,7 +1797,8 @@ fn modify(
             thickness,
             outward,
             open,
-        } => threaded_shell(features, i, body, *thickness, *outward, open),
+            walls,
+        } => threaded_shell(features, i, body, *thickness, walls, *outward, open),
         Feature::Draft {
             faces,
             neutral,

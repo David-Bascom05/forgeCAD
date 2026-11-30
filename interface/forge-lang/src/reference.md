@@ -302,6 +302,8 @@ chamfer(EDGES, d, d2: D | angle: A, face: FACE, corner: "patch"|"point")
                                     every edge (`OneFace`). corner: three chamfers meeting at a
                                     corner get a flat triangle (patch) or run on to a point
 shell(t, open: FACES, out: false) hollow to walls t thick (out: outside the skin), FACES open
+  walls: [(FACES, t2), ..]          those faces' walls t2 thick instead (a thick floor, a thin
+                                    side); each > 0
 ```
 
 A conic fillet (`conic: ratio(RHO)`, 0 < RHO < 1, one for the whole fillet) touches each face

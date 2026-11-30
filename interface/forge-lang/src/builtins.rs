@@ -2552,9 +2552,64 @@ fn chamfer(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
 fn shell(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
     not_in_sketch(ev, "shell", span)?;
     let id = ev.take_id("shell", span)?;
-    let a = Args::bind(ev, "shell", &["t", "open", "out"], args, span)?;
+    let a = Args::bind(ev, "shell", &["t", "open", "out", "walls"], args, span)?;
     let t = a.req_num("t", LEN)?;
     positive(&t, a.span("t"), "a wall")?;
+    let mut dims = vec![dim("wall", &t)];
+    // `walls: [(FACES, t), ..]`: those faces' walls their own thickness
+    let mut walls: Vec<(Name, f64)> = vec![];
+    if let Some(g) = a.opt("walls") {
+        let sp = a.span("walls");
+        let Value::List(xs) = g else {
+            return Err(Error::WrongType {
+                span: sp,
+                what: "walls",
+                want: Ty::List,
+                found: g.ty(),
+            });
+        };
+        for x in xs.iter() {
+            let Value::Tuple(p) = x else {
+                return Err(Error::WrongType {
+                    span: sp,
+                    what: "a wall (faces, thickness)",
+                    want: Ty::Tuple,
+                    found: x.ty(),
+                });
+            };
+            if p.len() != 2 {
+                return Err(Error::WrongType {
+                    span: sp,
+                    what: "a wall (faces, thickness)",
+                    want: Ty::Tuple,
+                    found: Ty::Tuple,
+                });
+            }
+            let w = num_of(p[1].clone(), LEN, sp, "a wall's thickness")?;
+            positive(&w, sp, "a wall")?;
+            match &p[0] {
+                Value::Faces(f) => {
+                    for &n in &f.names {
+                        if let Some(o) = walls.iter_mut().find(|o| o.0 == n) {
+                            o.1 = w.v;
+                        } else {
+                            walls.push((n, w.v));
+                        }
+                    }
+                }
+                Value::Unresolved => {}
+                o => {
+                    return Err(Error::WrongType {
+                        span: sp,
+                        what: "a wall's faces",
+                        want: Ty::Faces,
+                        found: o.ty(),
+                    });
+                }
+            }
+            dims.push(dim("wall", &w));
+        }
+    }
     let open = match a.opt("open") {
         None => vec![],
         Some(Value::Faces(f)) => f.names.clone(),
@@ -2572,8 +2627,9 @@ fn shell(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
         thickness: t.v,
         outward: a.flag("out")?,
         open,
+        walls,
     };
-    let (idx, hid) = ev.push_feature(&id, "shell", f, span, vec![dim("wall", &t)])?;
+    let (idx, hid) = ev.push_feature(&id, "shell", f, span, dims)?;
     Ok(Value::Feature(Rc::new(Feat {
         id,
         kind: "shell",

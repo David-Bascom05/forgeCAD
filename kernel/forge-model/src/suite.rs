@@ -1375,6 +1375,7 @@ pub fn torture2() -> Part {
         thickness: t,
         outward: false,
         open: vec![face(0, "start")],
+        walls: Vec::new(),
     });
     // a boss and its counterbored hole, patterned 3 x 2, rims rounded
     let boss = f.len();

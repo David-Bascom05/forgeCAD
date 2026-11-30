@@ -95,7 +95,10 @@ pub enum Step {
     Frame(Frame),
     /// Scaled about `about` by the factors along the world's x, y and z (all one: a uniform
     /// scale, which composes with the other steps; unequal: a stretch, alone in its steps).
-    Scale { about: Point3, by: Vec3 },
+    Scale {
+        about: Point3,
+        by: Vec3,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -570,7 +573,7 @@ fn names(f: &Feature) -> Vec<Name> {
         Feature::FaceFillet { first, second, .. } => first.iter().chain(second).copied().collect(),
         Feature::FullRound { side, middle, other } => vec![*side, *middle, *other],
         Feature::Chamfer { edges, .. } => edges.clone(),
-        Feature::Shell { open, .. } => open.clone(),
+        Feature::Shell { open, walls, .. } => open.iter().copied().chain(walls.iter().map(|w| w.0)).collect(),
         Feature::Draft { faces, .. } => faces.clone(),
         Feature::Edit(e) => match e {
             Edit::Offset { faces, .. }
@@ -622,7 +625,10 @@ fn only(f: &Feature, b: &Body) -> Feature {
             setbacks.retain(|s| holds(b, s.0));
         }
         Feature::Chamfer { edges, .. } => edges.retain(|&n| holds(b, n)),
-        Feature::Shell { open, .. } => open.retain(|&n| holds(b, n)),
+        Feature::Shell { open, walls, .. } => {
+            open.retain(|&n| holds(b, n));
+            walls.retain(|w| holds(b, w.0));
+        }
         Feature::Draft { faces, .. } => faces.retain(|&n| holds(b, n)),
         Feature::Edit(
             Edit::Offset { faces, .. }

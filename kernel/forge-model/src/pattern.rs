@@ -360,7 +360,11 @@ fn scaled_curve(m: &Motion, c: &Curve) -> Result<Curve, PatternError> {
             frame: plane(&c.frame),
             radius: c.radius * s,
         }),
-        Curve::Ellipse(c) => Curve::Ellipse(forge_geom::Ellipse::new(plane(&c.frame), c.major * s, c.minor * s)),
+        Curve::Ellipse(c) => Curve::Ellipse(forge_geom::Ellipse::new(
+            plane(&c.frame),
+            c.major * s,
+            c.minor * s,
+        )),
         Curve::Parabola(c) => Curve::Parabola(forge_geom::Parabola::new(plane(&c.frame), c.focal * s)),
         Curve::Hyperbola(c) => Curve::Hyperbola(forge_geom::Hyperbola {
             frame: plane(&c.frame),
@@ -459,14 +463,16 @@ fn scaled_surface(m: &Motion, s: &Surface) -> Result<Surface, PatternError> {
             frame: m.frame(&p.frame, true),
         }),
         Surface::Cylinder(c) => {
-            let (across, _) = about(&c.frame).ok_or(refuse("a stretch that would not keep a cylinder round"))?;
+            let (across, _) =
+                about(&c.frame).ok_or(refuse("a stretch that would not keep a cylinder round"))?;
             let mut c = *c;
             c.frame = axial(&c.frame);
             c.radius *= across;
             Surface::Cylinder(c)
         }
         Surface::Cone(c) => {
-            let (across, along) = about(&c.frame).ok_or(refuse("a stretch that would not keep a cone round"))?;
+            let (across, along) =
+                about(&c.frame).ok_or(refuse("a stretch that would not keep a cone round"))?;
             let a = dmath::atan2(c.tan_a() * across, along);
             Surface::Cone(
                 forge_geom::Cone::new(axial(&c.frame), c.radius * across, a)
@@ -484,9 +490,12 @@ fn scaled_surface(m: &Motion, s: &Surface) -> Result<Surface, PatternError> {
             Surface::Sphere(c)
         }
         Surface::Torus(c) => {
-            let (across, along) = about(&c.frame).ok_or(refuse("a stretch that would not keep a torus round"))?;
+            let (across, along) =
+                about(&c.frame).ok_or(refuse("a stretch that would not keep a torus round"))?;
             if (across - along).abs() > 1e-12 * across.max(along) {
-                return Err(refuse("a stretch of a torus along its axis (its tube no longer round)"));
+                return Err(refuse(
+                    "a stretch of a torus along its axis (its tube no longer round)",
+                ));
             }
             let mut c = *c;
             c.frame = axial(&c.frame);
