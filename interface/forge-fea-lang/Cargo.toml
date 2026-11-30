@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+forge-bool = { path = "../../kernel/forge-bool" }
+forge-fea = { path = "../../kernel/forge-fea" }
+forge-ops = { path = "../../kernel/forge-ops" }
 forge-dirs = { path = "../../kernel/forge-dirs" }
 forge-math = { path = "../../kernel/forge-math" }
 forge-geom = { path = "../../kernel/forge-geom" }

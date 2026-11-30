@@ -4,7 +4,7 @@ use crate::newton::{Chol, dissect};
 use std::sync::Arc;
 
 /// Symbolic Cholesky plan for an indexed block graph, fixed free-DOF mask and
-/// the permutation computed from its original XY coordinates.
+/// the permutation computed from its original spatial coordinates.
 pub struct FixedPlan {
     chol: Arc<Chol>,
     start: Vec<usize>,
@@ -13,11 +13,20 @@ pub struct FixedPlan {
 
 impl FixedPlan {
     pub fn new(k: &Blocks, xy: &[[f64; 2]], free: &[u8]) -> Option<Self> {
+        Self::from_points(k, xy, free)
+    }
+
+    /// Use all three spatial coordinates for the volume mesh separator planes.
+    pub fn spatial(k: &Blocks, xyz: &[[f64; 3]], free: &[u8]) -> Option<Self> {
+        Self::from_points(k, xyz, free)
+    }
+
+    fn from_points<const D: usize>(k: &Blocks, positions: &[[f64; D]], free: &[u8]) -> Option<Self> {
         let (start, col) = k.graph();
-        if xy.len() != k.nodes() || free.len() != k.nodes() {
+        if positions.len() != k.nodes() || free.len() != k.nodes() {
             return None;
         }
-        let chol = Chol::symbolic(free, &dissect(xy, k), k);
+        let chol = Chol::symbolic(free, &dissect(positions, k), k);
         Some(Self {
             chol: Arc::new(chol),
             start: start.to_vec(),
@@ -25,18 +34,27 @@ impl FixedPlan {
         })
     }
 
+    /// Bytes for numeric Cholesky panels, including fill, at the prepared restraint mask.
+    pub fn numeric_panel_bytes(&self) -> u64 {
+        self.chol.numeric_panel_bytes()
+    }
+
     /// Build an independent numeric factor. A graph mismatch or failed pivot
     /// leaves both the plan and previously returned factors usable.
     pub fn factor(&self, k: &Blocks) -> Option<FixedFactor> {
+        self.try_factor(k).ok().flatten()
+    }
+
+    /// Distinguish insufficient panel storage from an unusable stiffness matrix.
+    pub fn try_factor(&self, k: &Blocks) -> Result<Option<FixedFactor>, std::collections::TryReserveError> {
         if k.graph() != (self.start.as_slice(), self.col.as_slice()) || k.val.len() != self.col.len() {
-            return None;
+            return Ok(None);
         }
-        let panel = self.chol.numeric_panel(&k.val)?;
-        Some(FixedFactor {
+        Ok(self.chol.numeric_panel(&k.val)?.map(|panel| FixedFactor {
             chol: self.chol.clone(),
             panel,
             nodes: k.nodes(),
-        })
+        }))
     }
 }
 
@@ -130,6 +148,10 @@ mod tests {
             k.val[pos] = [3.1, 0.1, 0.2, 0.1, 2.8, -0.3, 0.2, -0.3, 4.2];
         }
         let old = plan.factor(&k).unwrap();
+        assert_eq!(
+            plan.numeric_panel_bytes(),
+            std::mem::size_of_val(old.panel.as_slice()) as u64
+        );
         let initial = bits(&FixedFactor::new(&k, &xy, &mask).unwrap());
         assert_eq!(bits(&old), initial);
         let mut next = k.zeroed_like();

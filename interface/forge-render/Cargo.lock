@@ -1194,15 +1194,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "forge-fea"
+version = "0.1.0"
+dependencies = [
+ "forge-math",
+ "forge-thermo",
+]
+
+[[package]]
 name = "forge-fea-lang"
 version = "0.1.0"
 dependencies = [
+ "forge-bool",
  "forge-dirs",
+ "forge-fea",
  "forge-geom",
  "forge-lang",
  "forge-math",
  "forge-mesh",
  "forge-model",
+ "forge-ops",
  "forge-sheet",
  "forge-topo",
 ]

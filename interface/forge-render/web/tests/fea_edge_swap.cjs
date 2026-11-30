@@ -164,7 +164,7 @@ async function captureProposal(p, proposal, before, e, file) {
   });
   fs.writeFileSync(file, Buffer.from(png, "base64"));
 }
-(async () => {
+async function exercise() {
   const dir = t.tmpdir("fea-edge"),
     output = path.join(dir, "pull.inp"),
     study = path.join(dir, "study.fg"),
@@ -225,7 +225,10 @@ async function captureProposal(p, proposal, before, e, file) {
     assert.equal(proposalSplit.fea.replacement_edge, null);
     await captureProposal(p, proposalSplit, before, e, process.env.FEA_SPLIT_SCREENSHOT);
     await click(p, "split");
-    await state(p, "two cells become four", s => ready(s) && s.fea.dirty && !s.fea.selected_element && s.fea.nodes === before.nodes.size+1 && s.fea.elements === before.cells.size+2);
+    const splitDrawn = await state(p, "two cells become four", s => ready(s) && s.fea.dirty && !s.fea.selected_element && s.fea.nodes === before.nodes.size+1 && s.fea.elements === before.cells.size+2);
+    assert.ok(proposalSplit.fea.shell_jobs_started > 0, "the first mesh came from a full shell preparation");
+    assert.equal(splitDrawn.fea.shell_jobs_started, proposalSplit.fea.shell_jobs_started);
+    assert.equal(splitDrawn.fea.revision, proposalSplit.fea.revision + 1);
     assert.equal(fs.readFileSync(study, "utf8"), source);
     const splitSignature = await liveSig();
     assert.notEqual(splitSignature, baseSig);
@@ -234,7 +237,8 @@ async function captureProposal(p, proposal, before, e, file) {
     assert.equal(signature(study), splitSignature);
     checkSplit(before, parseDeck(splitDeck), e, f);
     await click(p, "undo");
-    await state(p, "undo restores unsplit cells", s => ready(s) && s.fea.can_redo && s.fea.nodes === before.nodes.size);
+    const undoDrawn = await state(p, "undo restores unsplit cells", s => ready(s) && s.fea.can_redo && s.fea.nodes === before.nodes.size);
+    assert.equal(undoDrawn.fea.shell_jobs_started, splitDrawn.fea.shell_jobs_started + 1);
     assert.equal(await liveSig(), baseSig);
     await save();
     assert.equal(fs.readFileSync(study, "utf8"), source);
@@ -261,7 +265,9 @@ async function captureProposal(p, proposal, before, e, file) {
     assert.deepEqual(sorted(proposal.fea.replacement_edge), sorted([e.c, f.c]));
     await captureProposal(p, proposal, before, e, process.env.FEA_EDGE_SCREENSHOT);
     await click(p, "swap");
-    await state(p, "local edit rebuilt", s => ready(s) && s.fea.dirty && !s.fea.selected_element);
+    const swapDrawn = await state(p, "edited diagonal drawn", s => ready(s) && s.fea.dirty && !s.fea.selected_element);
+    assert.equal(swapDrawn.fea.shell_jobs_started, proposal.fea.shell_jobs_started);
+    assert.equal(swapDrawn.fea.revision, proposal.fea.revision + 1);
     const swapped = await liveSig();
     assert.notEqual(swapped, baseSig);
     assert.equal(fs.readFileSync(study, "utf8"), source);
@@ -299,7 +305,10 @@ async function captureProposal(p, proposal, before, e, file) {
       force: true
     });
   }
-})().catch(e => {
+}
+
+module.exports = {parseDeck, click, pick, state, place, ready};
+if (require.main === module) exercise().catch(e => {
   console.error(e);
   process.exitCode = 1;
 });

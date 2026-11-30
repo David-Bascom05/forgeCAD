@@ -82,10 +82,12 @@ fn retained_local_meshes_follow_occurrence_revisions_and_recover_named_cuts() {
     #[cfg(target_os = "wasi")]
     let (mut cache, warm) = resume();
     assert!(warm.placement_incremental);
+    assert!(Arc::ptr_eq(&base.occurrences, &warm.occurrences));
     assert_eq!(warm.placement_parts_built, 0);
     assert_eq!(base.signature(), warm.signature());
     let fork = p.update(&mut cache.clone()).unwrap();
     assert!(!fork.placement_incremental);
+    assert!(!Arc::ptr_eq(&warm.occurrences, &fork.occurrences));
     assert_eq!((fork.remeshed, fork.reused), (0, 2));
     assert_eq!(fork.signature(), warm.signature());
     let initial_tip = rim_tip(&base, "kit.front_b");
@@ -98,6 +100,7 @@ fn retained_local_meshes_follow_occurrence_revisions_and_recover_named_cuts() {
     assert_ne!(moved.signature(), base.signature());
     assert!(moved.placement_ground_pose_update);
     assert_eq!(moved.placement_parts_built, 0);
+    assert!(!Arc::ptr_eq(&warm.occurrences, &moved.occurrences));
     assert_eq!(
         moved.signature(),
         p.update(&mut AssemblyCache::default()).unwrap().signature()
@@ -143,6 +146,7 @@ fn retained_local_meshes_follow_occurrence_revisions_and_recover_named_cuts() {
     p.put("front_study.fg", &front_recipe.replace("210000", "200000"));
     let material = p.update(&mut cache).unwrap();
     assert_ne!(material.signature(), recovered.signature());
+    assert!(Arc::ptr_eq(&material.occurrences, &recovered.occurrences));
     assert_eq!((material.remeshed, material.reused), (1, 1));
     assert_eq!(definition(&material, "front").mesh.material[0], 200000.);
     assert_eq!(definition(&material, "back").mesh.material[0], 210000.);
@@ -420,4 +424,47 @@ fn shared_edge_bisection_updates_every_placed_midpoint_and_survives_cache_recove
     let undone = p.update(&mut cache).unwrap();
     assert_eq!(undone.signature(), base.signature());
     assert_eq!(counts(&undone), counts(&base));
+}
+
+#[test]
+fn changing_assigned_parts_reindexes_the_inventory_and_a_bad_recipe_preserves_it() {
+    let p = project("assignment-membership");
+    let mut cache = AssemblyCache::default();
+    let both = p.update(&mut cache).unwrap();
+    let path = p.0.join("analysis.fg");
+    let only_front = MANIFEST.replace(", back: \"back_study.fg\"", "");
+    let partial = cache.update(&path, &only_front).unwrap();
+    assert_eq!((partial.occurrences.len(), partial.unassigned), (2, 2));
+    assert!(!Arc::ptr_eq(&both.occurrences, &partial.occurrences));
+    assert_eq!(
+        partial.signature(),
+        AssemblyCache::default()
+            .update(&path, &only_front)
+            .unwrap()
+            .signature()
+    );
+    let recipe = fs::read_to_string(p.0.join("front_study.fg")).unwrap();
+    p.put(
+        "front_study.fg",
+        &recipe.replace("hole_feature = \"clearance\"", "hole_feature = \"missing\""),
+    );
+    assert!(cache.update(&path, &only_front).is_err());
+    p.put("front_study.fg", &recipe);
+    let restored = cache.update(&path, &only_front).unwrap();
+    assert!(Arc::ptr_eq(&partial.occurrences, &restored.occurrences));
+    assert_eq!(partial.signature(), restored.signature());
+    let relabelled = only_front.replace("front: ", "renamed: ");
+    let renamed = cache.update(&path, &relabelled).unwrap();
+    assert_eq!(renamed.definitions[0].label, "renamed");
+    assert!(Arc::ptr_eq(&partial.occurrences, &renamed.occurrences));
+    assert_eq!(
+        renamed.signature(),
+        AssemblyCache::default()
+            .update(&path, &relabelled)
+            .unwrap()
+            .signature()
+    );
+    let full = p.update(&mut cache).unwrap();
+    assert!(!Arc::ptr_eq(&renamed.occurrences, &full.occurrences));
+    assert_eq!(both.signature(), full.signature());
 }

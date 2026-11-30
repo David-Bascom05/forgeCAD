@@ -17,13 +17,66 @@ Change `size_mm` for the profile and through-thickness layers. Set `refine` to a
 
 The optional probe uses a cube aligned to the extrusion sketch at mid-thickness. Its centre lies `probe_offset_mm` beyond `probe_wall` in the sketch's positive Y direction. The reported axial stress approximates the cube average using eight Gauss samples of the recovered element field. A coarse mesh can give an accurate reaction and still have substantial stress error near a hole. Compare the same physical probe across mesh sizes.
 
+## Mesh an evaluated solid
+
+A full-solid study can set `mesher = "unstructured"`. The input is the evaluated solid with its trimmed faces and shared CAD edges. This works for native feature names and for geometric selections on native or imported STEP bodies. The solver, editor preview and deck exporter resolve the same study. In automatic mode an eligible prismatic study can use its specialized mesh. A study outside that model goes through the general mesher.
+
+```sh
+forgecad fea examples/structural/general_solid/ramp_study.fg --vtk ramp.vtk
+forgecad fea examples/structural/general_solid/blind_pocket_study.fg --inspect
+forgecad fea examples/structural/general_solid/housing.fg --inspect-boundary 0.1
+forgecad fea examples/structural/general_solid/housing.fg --inspect-volume 0.1 --vtk housing-linear.vtk
+forgecad fea examples/structural/general_solid/housing_study.fg --vtk housing-solved.vtk
+```
+
+The first command solves a block with a ramp cut across part of its width. Pressure acts on the inclined face. The second study loads the floor of a blind pocket that leaves a 1 mm side wall. Geometric selectors use an interior point on the trimmed face. For example, `plane_at(nx,ny,nz,x,y,z)` selects a connected coplanar patch from its outward normal and witness point. A witness on a trim, in a hole or shared by multiple candidates produces a diagnostic. Selections can survive a STEP round trip with different face numbering.
+
+Boundary inspection reports the CAD and faceted area and volume at the requested chord tolerance in millimetres. Volume inspection produces an intermediate, straight-sided Tet4 mesh of the material, before study sizing or loads. Its signature includes coordinates, connectivity, boundary facets and owning CAD faces. The mesher recovers the labeled facets, classifies the two sides by a flood from the exterior, and checks the orientation of the material boundary. A closed inner shell can enclose a void. A failed recovery identifies an unresolved constraint and stops the fill.
+
+A structural study goes further. It applies global and selected-face sizes, places quadratic boundary nodes on their CAD curves or surfaces, and checks the Jacobian throughout each Tet10. Evaluation and a successful linear fill alone do not establish that a part can be solved. Cross-drilled and chamfered parts are regression fixtures for the transition from linear fill to curved analysis elements.
+
+When a fine request cannot be meshed directly, the general mesher can start at a coarser preferred size and refine its CAD-bound volume. It checks the final global edge lengths, selected-face edge lengths and all cell Jacobians again. Direct attempts allow 12,000 tetrahedra. The fine stage can use up to 24,000 after the coarse mesh passes inspection. For larger structural meshes the solver builds its symbolic Cholesky pattern using all three spatial coordinates and checks the memory needed for the numeric panels before allocation. The limit on a single numeric panel is 1.5 GiB. The stiffness matrix, symbolic pattern and solver workspaces use additional memory. A retained material edit keeps the previous factor alive until the replacement succeeds.
+
+The linear boundary audit detects triangle intersections outside their shared topology. On the elevated mesh, the preprocessor verifies matching quadratic nodes and orientations on shared faces, and checks exterior Tri6 pairs that share no corner for clearance. Secondary intersections between neighboring curved facets and self-intersection of an individual curved facet remain outside that last check.
+
+### Verification of the general mesher
+
+The chamfer regression starts with the existing machined bracket study and adds a 1 mm chamfer to the bore. At 10 mm global and 2 mm bore sizing, the general branch produced 7,900 Tet10 elements and 13,447 nodes. CAD volume was 36,694.932250 mm³ and integrated mesh volume was 36,694.940309 mm³. The native and STEP studies agreed on the loaded displacement (0.000824662 mm in X) and bore stress probe (2.569808 MPa). Relative L2 differences against a separate CalculiX solve were 7.27 × 10⁻⁸ over all nodal displacements and 1.02 × 10⁻⁷ over all integration-point stresses. This tests FE assembly and loads on the same mesh. The independent CAD volume, void witnesses and mesh-refinement tests address different errors.
+
+The cross-drilled housing combines a blind pocket, a 1 mm side wall and two communicating bores. The physical regression checks locations inside both solid and void, including the bore intersection. It pulls an end face with 1,000 N and measures mean X displacement on that face. Each imported study reselects the load and support on the regenerated STEP body.
+
+| Geometry | Requested size | Tet10 elements | Nodes | Mean X displacement (mm) |
+| --- | ---: | ---: | ---: | ---: |
+| Authored | 5 mm | 8,943 | 14,396 | 0.001771048 |
+| STEP | 5 mm | 8,796 | 14,167 | 0.001771199 |
+| Authored | 3.5 mm | 17,370 | 26,866 | 0.001777614 |
+| STEP | 3.5 mm | 17,264 | 26,670 | 0.001777565 |
+
+Refinement changed this displacement by 0.37% for the authored body and 0.36% for STEP. At 3.5 mm the two representations differed by 0.00275%. The maximum absolute free-equation residual in the four solves was below 6 × 10⁻¹⁰ N. The native CLI peaked at 1.42 GiB resident on the fine authored model and 1.37 GiB on the fine STEP model.
+
+For each of the four housing studies, native Linux and WASI returned byte-identical mesh signatures, CalculiX decks and VTK fields. Independent CalculiX solves on these decks gave a maximum relative L2 difference of 1.73 × 10⁻⁷ over nodal displacements and 9.43 × 10⁻⁸ over integration-point stress tensors. The comparison also checks the physical locations of all support nodes and the resultant and centroid of the distributed load.
+
+A separate 0.1 mm chord survey includes the 17 authored part files in `examples/machined` and the existing STEP well-with-island example. At this tolerance, the straight-sided material mesher filled 17 of 18. Linux and WASI agreed on every accepted VTK file and on the hub refusal. The turned hub stopped while recovering adjacent boundary segments on its cylindrical relief. Its triangulated surface had passed the closed-boundary and intersection checks. Local recovery of several adjacent facets is the remaining obstacle on this part. This survey exercises volume meshing before loads, sizing and quadratic elevation.
+
+A held-out turned collar has a tapered shoulder and a 5 mm axial bore. Its 6 mm mesh initially passed the linear fill but inverted one Tet10 at a corner of the shoulder. On a convex, untrimmed quadrilateral of a regular cone or cylinder, the mesher can now exchange the boundary diagonal after checking a bound on the surface deviation. CAD trim vertices stay fixed. Affected curved elements and final boundary clearance must pass the usual checks. The original authored and STEP studies both produced 5,094 Tet10 elements, 8,541 nodes and a mean axial displacement of 0.002568981 mm under a 1,000 N pull. The two representations produced identical decks and fields on native Linux and WASI. CalculiX on the exported mesh gave relative L2 differences of 1.63 × 10⁻⁷ for nodal displacement and 7.38 × 10⁻⁸ for integration-point stress. Independent geometry tests check the axial void and remaining material at 75 locations. At a much finer 0.00625 mm chord, the intermediate straight-sided collar fill still refuses an unresolved facet.
+
+The ramp cut removes 448 mm³ from a rectangular stock. At 4 MPa on its inclined face, the reaction components are 224 N in X and 448 N in Z. The computed mean inward displacement changed from 0.0104081 mm at 8 mm sizing to 0.0105071 mm at 6 mm sizing. The blind pocket's 132 mm² floor gives a 528 N resultant at the same pressure.
+
+```sh
+cargo test --locked --release -p forge-cli --test general_solid
+cargo test --locked --release -p forge-cli --test fea geometric_selection
+python3 research/fea/general_solid_parity.py --native target/release/forgecad --wasm target/wasm32-wasip1/release/forgecad.wasm --ccx ccx
+```
+
+Use `--housing-only` or `--collar-only` for the individual physical comparisons and `--shop-parts` for the linear survey. The study comparison regenerates STEP files, checks the bytes of the native and WASI mesh and result files, and optionally runs CalculiX on the exported model. The shipped solver and preprocessor use only local ForgeCAD crates.
+
 ## Numerical scope
 
-The native assembly uses small-strain, linear isotropic elasticity with ten-node isoparametric tetrahedra, four-point stiffness integration and the repository's sparse Cholesky factorization. The mesher accepts one positive, straight extrusion of a line-segment polygon with optional disjoint, perpendicular, plain through-holes. The fixed and loaded regions must be complete planar extrusion side faces. Bore midside nodes are projected onto the analytic cylinder. Curved element surfaces between those nodes approximate the CAD surface.
+The native assembly uses small-strain, linear isotropic elasticity with ten-node isoparametric tetrahedra, four-point stiffness integration and the repository's sparse Cholesky factorization. The specialized prism mesher accepts one positive, straight extrusion of a line-segment polygon with optional disjoint, perpendicular, plain through-holes. The original bracket study fixes and loads complete planar extrusion side faces. Bore midside nodes are projected onto the analytic cylinder. Curved element surfaces between those nodes approximate the CAD surface.
 
-Each run checks positive Jacobian coefficients over each entire cell, loaded area against the selected CAD faces, integrated mesh volume against the evaluated part, free-equation residual, and force and moment equilibrium. A failed check returns an error. These checks do not estimate the discretization error in stress. Refined studies currently have a limit of 12,000 tetrahedra. A new mesh requires fresh stiffness assembly and factorization. Load changes on a fixed mesh can reuse the factor.
+Each run checks positive Jacobian coefficients over each entire cell, loaded area against the selected CAD faces, integrated mesh volume against the evaluated part, free-equation residual, and force and moment equilibrium. A failed check returns an error. These checks do not estimate the discretization error in stress. A new mesh requires fresh stiffness assembly and factorization. Load changes on a fixed mesh can reuse the factor.
 
-For a folded sheet, set `domain` to the authored sheet name and use `--inspect` to resolve faces in the folded body. The sheet preparation commands below export flat and folded shell elements. The native shell solver, assembly contact and general solid meshing remain open.
+For a folded sheet, set `domain` to the authored sheet name and use `--inspect` to resolve faces in the folded body. The sheet preparation commands below export flat and folded shell elements. The native shell solver, assembly contact and reliable coverage of arbitrary solid bodies remain open.
 
 ```sh
 cargo test --locked -p forge-fea
@@ -146,6 +199,30 @@ The CalculiX 2.20 fixture constrains translations at the return flange's mountin
 | 0.25 | 144,221 | −0.02021551 |
 
 At 0.5 mm the last change in displacement was 5.75%. One more refinement brought the change to 1.812%. The finest mesh had a support force residual of 6.65e−9 N. The test checks load transfer and refinement sensitivity for this isolated component. Local stress convergence and assembly contact remain unverified.
+
+## Inspect and edit a solid study
+
+Open [the machined bracket study](../../examples/structural/bracket_cases.fg) in the structural workbench. The `pull` case distributes 1,000 N across the end face. The `bearing` case applies 10 MPa inward on the whole cylindrical bore. The pressure is uniform around its circumference, so the net transverse force is zero. The part, material, mesh sizes and bore stress probe are shared.
+
+```sh
+forgecad fea examples/structural/bracket_cases.fg --inspect
+forgecad fea examples/structural/bracket_cases.fg --case bearing --vtk /tmp/bracket.vtk
+forgecad fea examples/structural/bracket_cases.fg --case bearing --solid-deck /tmp/bracket.inp
+forgecad fea examples/structural/solid_assembly/analysis.fg --assembly-mesh --list
+forgecad fea examples/structural/bonded_pair/analysis.fg --solid-assembly-case tension
+```
+
+The bracket has 1,146 ten-node tetrahedra and 2,115 nodes at its example sizing. The editor draws four display triangles per exterior quadratic face, carrying the face's actual node IDs and owning element into the inspector. Local bore sizing regenerates the mesh. Splitting a selected element inserts five interior nodes and replaces the parent with four Tet10 cells. Their quadratic maps restrict the original mapping exactly in reference coordinates. The old exterior Tri6s, fixed nodes and pressure faces retain their IDs. The saved split checks the parent node IDs and coordinates before replay. A stale parent requires reselection. The CLI prints the edited recipe with `--split-tet ELEMENT` using a one-based element number. Save the recipe in the original study directory to preserve its relative CAD path.
+
+Every accepted cell passes the positive-Jacobian certificate over its entire volume. Inspection reports the corner mean ratio separately from the sampled scaled Jacobian. The study can require a minimum mean ratio and tighten the default 0.1% CAD volume tolerance. Geometry or topology errors stop preparation. Quality threshold failures remain available in the inspector and stop solve or export.
+
+[Imported cap-pressure example](../../examples/structural/imported_plate/solid_cap_pressure.fg) exercises an unmodified rectangular STEP solid with a cylindrical bore. Its load uses a cap's outward normal, and its clamp uses the bore center. Changing an imported bore center requires explicit rebinding. At 4 MPa, the analytical net cap area predicts 9,014.938 N. ForgeCAD integrates 9,014.969 N on the discrete curved surface. Because the loaded cap shares nodes with the clamped bore, comparison with CalculiX subtracts the applied force on constrained degrees of freedom from the printed internal forces. That gives 9,014.967 N. The general volume mesher described above also handles the tested blind-pocket and cross-drilled parts. Coverage of arbitrary castings and lofts remains open.
+
+[The two-bracket assembly](../../examples/structural/solid_assembly/analysis.fg) places one mesh definition at two different orientations. A separate batch assignment test used 50,000 placements of the same bracket, representing 57.3 million tetrahedra through shared connectivity. That test checked definition and placement counts. The mechanical assembly proof uses two loaded bars.
+
+[Two bars in tension](../../examples/structural/bonded_pair/analysis.fg) use the same material and share their complete, coincident planar interface. The bond matches both corners and mid-edge nodes in the assembly frame and requires opposite exterior winding. A gap, different face triangulations or inadequate world-coordinate precision causes the join to fail. With 120 N applied, the predicted end displacement is 0.002 mm and strain energy is 0.12 N·mm. CalculiX reproduces the displacement and reaction on the assembled deck. Mixed shell/solid assignment is available for inspection in batch. Shell-to-solid coupling, frictional contact and fastener behavior remain open.
+
+[The solver comparison](solid_ccx.py) reads ForgeCAD's VTK result and CalculiX's nodal and integration-point fields. On the bracket under total end force, the relative L2 differences in displacement and stress are both below 0.00002%. With the bore under pressure, they are 0.0264% and 0.146% respectively. Using the same independently integrated nodal pressure vector in CalculiX reduces the displacement difference to 0.000014%. The two pressure quadratures account for the larger difference on the standard distributed-pressure deck.
 
 ## Bracket measurements
 
@@ -371,6 +448,27 @@ The release `split_latency` example measures selection and application on an alr
 To reproduce the dense plate, copy the authored plate and study into a fresh directory. Set its width, height and bore radius to 360, 260 and 7 mm. Set the study’s global size to 2.4 mm and minimum quality to 0.10. Use the same 100 N bore pull described above and run the example on element 37735, edge 2. The first selection builds a packed index of the triangles meeting each node. Subsequent selections reuse it. On the dense plate, 47/48 first selections and all 48 subsequent selections fell below 16 ms. Full replay, which includes CAD and remeshing, exceeded 16 ms on all 48 dense edits. No cgroup throttling was observed in the retained timing run.
 
 The prior release and the optimized CLI also ran 48 alternating pairs for each of five controls on one CPU, with both executables staged in the same directory. Median replay of two legacy swaps on the dense mesh fell from 39.86 to 36.99 ms. Authoring a legacy swap fell from 77.66 to 70.94 ms. Both revisions emitted the same recipes and signatures for these operations. For unchanged small, dense and 50,000-placement mesh signatures, paired wall-time differences were −0.05, −0.03 and −0.57 ms. All three 95% bootstrap intervals included zero. A previous comparison of executables in different directories had suggested a 0.16 ms cost on the small fixture. The matched-directory confirmation did not reproduce it.
+
+### Apply an edge edit to an open mesh
+
+The shell editor now applies swaps and splits directly to the prepared planar mesh. Both operations stage the changed cells, run the same ordered geometry and quality checks as a fresh build, and check that the source and CAD dependencies are current. A successful edit publishes the new source, mesh and report together. A rejected edit leaves the previous mesh and source usable. Saved recipes, reopening and export continue to reconstruct the revised mesh from CAD.
+
+```sh
+cargo run --release -p forge-fea-lang --example split_latency -- examples/structural/shell_plate_study.fg 24 3 48 --live
+python3 research/fea/assembly_seam_verify.py --ccx /path/to/ccx --interface-edit-only
+```
+
+The live benchmark times the first edge selection and the subsequent application through the same kernel API used by the editor. It checks the resulting source, report, quality data and signature against a fresh reconstruction after timing. A separate second edit checks that the revised mesh remains editable. A Linux release comparison on one pinned CPU took 432 measurements in randomized blocks across the old replay path, the current replay path and current live edits. There were 48 samples per fixture and mode and no cgroup throttling. The times below exclude the viewport and structural solve.
+
+| Planar shell | First pick p95, ms | Apply to open mesh p50 / p95, ms | Cold reconstruction of the same edit p50 / p95, ms |
+| --- | ---: | ---: | ---: |
+| Native plate, 271 S3 | 0.022 | 0.038 / 0.113 | 0.585 / 0.900 |
+| Imported STEP plate, 307 S3 | 0.021 | 0.054 / 0.085 | 0.442 / 0.626 |
+| Dense plate, 58,997 S3 | 3.209 | 2.097 / 2.813 | 33.903 / 53.837 |
+
+All 48 dense pick-and-apply measurements finished within 16 ms. Their paired p95 was 6.083 ms. Linux and WASI tests compare full report bytes, individual quality bits, ordered worst-element diagnostics, chained edits, stale inputs and rejected transactions. A 12 × 6 mm plate tests acceptance at the precise relative-area limit of 1.9737298215558337 × 10⁻¹⁶ and rejection one floating-point step below it.
+
+The coupled insert fixture splits an edge that touches the 44-node load-bearing seam. Independent deck readback found exactly two replaced and four new triangles. CalculiX measured a mean bore displacement of 0.000133840004 mm before refinement and 0.000133840384 mm afterward under 100 N. Force imbalance was below 4.2 × 10⁻¹⁴ N in both cases. Undo restored the original coupled deck byte for byte.
 
 ### Revise an assembly in the editor
 

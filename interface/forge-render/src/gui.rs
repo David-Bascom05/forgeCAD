@@ -40,6 +40,8 @@ mod gui_explode;
 mod gui_fea;
 #[path = "gui_fea_assembly_view.rs"]
 mod gui_fea_assembly_view;
+#[path = "gui_fea_solid_view.rs"]
+mod gui_fea_solid_view;
 #[path = "gui_fea_view.rs"]
 mod gui_fea_view;
 #[path = "gui_fgmarks.rs"]
@@ -1445,8 +1447,12 @@ impl Gui {
         let mut output = self.ctx.run_ui(raw, |ui| {
             shell.ui(ui);
             if let Some(session) = fea.as_mut() {
-                fea_action = if session.is_assembly() {
+                fea_action = if session.is_solid_assembly() {
+                    gui_fea_assembly_view::solids::show(ui, shell.view_rect, session, &mut shell.places)
+                } else if session.is_assembly() {
                     gui_fea_assembly_view::show(ui, shell.view_rect, session, &mut shell.places)
+                } else if session.is_solid() {
+                    gui_fea_solid_view::show(ui, shell.view_rect, session, &mut shell.places)
                 } else {
                     gui_fea_view::show(ui, shell.view_rect, session, &mut shell.places)
                 };

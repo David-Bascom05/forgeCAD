@@ -155,6 +155,7 @@ fn desktop_allows_successive_local_edits_while_a_different_cell_fails_quality() 
             click(&mut h, "fea:edit-edge");
         }
         click(&mut h, &format!("fea:edge-{edge}"));
+        let revision = h.gui.last_built.as_ref().unwrap().seq;
         if split {
             click(&mut h, "fea:split-mode");
             click(&mut h, "fea:split");
@@ -163,6 +164,16 @@ fn desktop_allows_successive_local_edits_while_a_different_cell_fails_quality() 
             click(&mut h, "fea:swap");
             source = forge_fea_lang::append_edge_swap(&source, &p, id, edge).unwrap();
         }
+        let published = h.gui.last_built.as_ref().unwrap();
+        assert!(
+            published.checked,
+            "click must publish the accepted edit immediately"
+        );
+        assert_eq!(
+            published.seq,
+            revision + 1,
+            "a cold mesh preparation would require another revision"
+        );
         previous.extend([id, adjacent]);
     }
     let final_mesh = forge_fea_lang::preview(&study, &source).unwrap();

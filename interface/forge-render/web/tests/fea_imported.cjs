@@ -4,6 +4,7 @@ const { execFileSync, spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const t = require("./lib.cjs");
+const edges = require("./fea_edge_swap.cjs");
 
 const fixture = path.join(t.repo, "examples/structural/imported_plate");
 const name = "study.fg";
@@ -92,6 +93,36 @@ function deck(folder, y) {
     rimCenter(initial.fea, 6);
     const liveSignature = () => p.evaluate(() => window.forgecad.meshSignature());
     assert.equal(await liveSignature(), original);
+
+    // Split the actual STEP-derived S3 through the inspector and compare with cold CLI author/export.
+    await p.evaluate(() => window.forgecad.fc.app_audit(true));
+    const originalDeck = deck(dir, 6);
+    const mesh = edges.parseDeck(originalDeck.toString("utf8"));
+    await click(p, "xy");
+    await edges.pick(p, mesh, {id:55});
+    await click(p, "edit-edge");
+    await click(p, "split-mode");
+    await click(p, "edge-2");
+    await state(p, "STEP split proposal", s => s.fea.split_node === mesh.nodes.size+1);
+    await click(p, "split");
+    const divided = await state(p, "STEP triangles split immediately", s => ready(s) && s.fea.elements === mesh.cells.size+2);
+    assert.ok(initial.fea.shell_jobs_started > 0);
+    assert.equal(divided.fea.shell_jobs_started, initial.fea.shell_jobs_started);
+    fs.writeFileSync(oracleStudy, source);
+    fs.writeFileSync(oracleStudy, fg("fea", oracleStudy, "--split-edge", "55", "2"));
+    assert.equal(await liveSignature(), signature(oracleStudy));
+    await click(p, "save");
+    await state(p, "split saved", s=>!s.fea.dirty && !s.fea.saving);
+    await p.evaluate(()=>window.forgecad.settled());
+    assert.deepEqual(deck(dir, 6), deck(oracle, 6));
+    await click(p, "undo");
+    await state(p, "original imported mesh restored", s=>ready(s) && s.fea.elements===mesh.cells.size);
+    assert.equal(await liveSignature(), original);
+    await click(p, "save");
+    await state(p, "undo saved", s=>!s.fea.dirty && !s.fea.saving);
+    await p.evaluate(()=>window.forgecad.settled());
+    assert.deepEqual(deck(dir, 6), originalDeck);
+    fs.writeFileSync(oracleStudy, refined);
 
     const pick = async () => {
       const visible = await state(p, "visible imported S3 sample",

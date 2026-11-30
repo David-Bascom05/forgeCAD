@@ -7,6 +7,9 @@ use super::{
         visible_samples,
     },
 };
+#[path = "gui_fea_solid_assembly.rs"]
+pub(super) mod solids;
+
 use egui::{Color32, ColorImage, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 #[cfg(target_arch = "wasm32")]
 use forge_agent::json::Json;
@@ -129,10 +132,47 @@ struct Partition {
     middle: [f64; 3],
 }
 
-fn triangle_bounds(mesh: &forge_fea_lang::ShellMesh, element: usize) -> Bounds {
+// The spatial index and depth buffer operate on displayed facets. A volume
+// face retains its incident Tet10 in the solid document for picking.
+trait Surface {
+    fn points(&self) -> &[Point3];
+    fn triangles(&self) -> &[[u32; 3]];
+}
+impl Surface for forge_fea_lang::ShellMesh {
+    fn points(&self) -> &[Point3] {
+        &self.points
+    }
+    fn triangles(&self) -> &[[u32; 3]] {
+        &self.triangles
+    }
+}
+trait InstanceGeometry {
+    type Surface: Surface;
+    fn instances(&self) -> &[PlacedSheet];
+    fn definition_count(&self) -> usize;
+    fn surface(&self, id: usize) -> &Self::Surface;
+    fn quality(&self, definition: usize, facet: usize) -> f64;
+}
+impl InstanceGeometry for AssemblyPreview {
+    type Surface = forge_fea_lang::ShellMesh;
+    fn instances(&self) -> &[PlacedSheet] {
+        &self.occurrences
+    }
+    fn definition_count(&self) -> usize {
+        self.definitions.len()
+    }
+    fn surface(&self, id: usize) -> &Self::Surface {
+        &self.definitions[id].preview.mesh
+    }
+    fn quality(&self, id: usize, facet: usize) -> f64 {
+        self.definitions[id].preview.qualities[facet]
+    }
+}
+
+fn triangle_bounds(mesh: &impl Surface, element: usize) -> Bounds {
     let mut b = Bounds::default();
-    for n in mesh.triangles[element] {
-        let p = mesh.points[n as usize];
+    for n in mesh.triangles()[element] {
+        let p = mesh.points()[n as usize];
         b.add([p.x, p.y, p.z]);
     }
     b
@@ -147,18 +187,18 @@ impl TriangleNode {
 }
 
 impl DefinitionBounds {
-    fn build_batch(&mut self, mesh: &forge_fea_lang::ShellMesh, budget: &mut usize) -> bool {
+    fn build_batch(&mut self, mesh: &impl Surface, budget: &mut usize) -> bool {
         if self.tree.is_empty() {
             self.tree.push(TriangleNode::default());
         }
-        let end = (self.next_triangle + *budget).min(mesh.triangles.len());
+        let end = (self.next_triangle + *budget).min(mesh.triangles().len());
         for element in self.next_triangle..end {
             let b = triangle_bounds(mesh, element);
             self.tree[0].insert(element as u32, b, b.midpoint());
         }
         *budget -= end - self.next_triangle;
         self.next_triangle = end;
-        if end != mesh.triangles.len() {
+        if end != mesh.triangles().len() {
             return false;
         }
         self.bounds = self.tree[0].bounds;
@@ -275,28 +315,28 @@ impl Index {
         self.hidden_in_stack = 0;
         self.bounds = Bounds::default();
     }
-    fn tick(&mut self, s: &AssemblyPreview, view: View) -> bool {
-        if self.next_def == s.definitions.len() && self.indexed == s.occurrences.len() {
+    fn tick(&mut self, s: &impl InstanceGeometry, view: View) -> bool {
+        if self.next_def == s.definition_count() && self.indexed == s.instances().len() {
             return true;
         }
         self.frames += 1;
         work_slice(crate::viewer::now_ms, || self.index_batch(s, view))
     }
-    fn index_batch(&mut self, s: &AssemblyPreview, view: View) -> bool {
+    fn index_batch(&mut self, s: &impl InstanceGeometry, view: View) -> bool {
         let mut budget = 1024usize;
-        while self.next_def < s.definitions.len() && budget > 0 {
-            let mesh = &s.definitions[self.next_def].preview.mesh;
+        while self.next_def < s.definition_count() && budget > 0 {
+            let mesh = s.surface(self.next_def);
             let index = &mut self.definitions[self.next_def];
             if index.build_batch(mesh, &mut budget) {
                 self.next_def += 1;
                 budget = budget.saturating_sub(1);
             }
         }
-        if self.next_def < s.definitions.len() {
+        if self.next_def < s.definition_count() {
             return false;
         }
         for _ in 0..128 {
-            let Some(occ) = s.occurrences.get(self.placed.len()) else {
+            let Some(occ) = s.instances().get(self.placed.len()) else {
                 break;
             };
             let local = self.definitions[occ.definition].bounds;
@@ -313,7 +353,7 @@ impl Index {
             }
             self.placed.push(b);
         }
-        if self.placed.len() != s.occurrences.len() {
+        if self.placed.len() != s.instances().len() {
             return false;
         }
         // Group by projected centre, but cull each group by the union of its
@@ -326,7 +366,7 @@ impl Index {
             // identical coverage, including every opening, edge and local cell.
             // Strictly disjoint outward-rounded depth intervals establish a
             // front copy at every sample the back copy could cover.
-            if footprint(&s.occurrences[k], view).is_some_and(|key| self.highest_lower[&key] > b.hi[2]) {
+            if footprint(&s.instances()[k], view).is_some_and(|key| self.highest_lower[&key] > b.hi[2]) {
                 self.hidden_in_stack += 1;
                 continue;
             }
@@ -477,7 +517,7 @@ impl Picture {
                     .any(|&z| z <= b.hi[2])
             })
     }
-    fn draw(&mut self, ctx: &egui::Context, s: &AssemblyPreview, index: &Index, view: View) {
+    fn draw(&mut self, ctx: &egui::Context, s: &impl InstanceGeometry, index: &Index, view: View) {
         if self.texture.is_some() {
             return;
         }
@@ -489,7 +529,7 @@ impl Picture {
         if work_slice(crate::viewer::now_ms, || self.draw_batch(s, index, view)) {
             self.samples = visible_samples(self.camera.size, &self.ids);
             self.texture = Some(ctx.load_texture(
-                "Assembly S3 elements",
+                "Assembly mesh elements",
                 self.image.take().unwrap(),
                 egui::TextureOptions::NEAREST,
             ));
@@ -499,7 +539,7 @@ impl Picture {
             ctx.request_repaint();
         }
     }
-    fn draw_batch(&mut self, s: &AssemblyPreview, index: &Index, view: View) -> bool {
+    fn draw_batch(&mut self, s: &impl InstanceGeometry, index: &Index, view: View) -> bool {
         let mut budget = 32_768usize;
         while self.cell < index.cells.len() && budget > 0 {
             let cell = &index.cells[self.cell];
@@ -519,8 +559,8 @@ impl Picture {
                 self.cell_active = true;
             }
             let occurrence = cell.members[self.member];
-            let occ = &s.occurrences[occurrence];
-            let def = &s.definitions[occ.definition].preview;
+            let occ = &s.instances()[occurrence];
+            let def = s.surface(occ.definition);
             if !self.active {
                 budget = budget.saturating_sub(160);
                 self.inspected += 1;
@@ -564,12 +604,12 @@ impl Picture {
             let element = tree[self.leaf].elements[self.leaf_offset] as usize;
             if self.scan.is_none() {
                 budget = budget.saturating_sub(48);
-                let tri = def.mesh.triangles[element].map(|n| {
+                let tri = def.triangles()[element].map(|n| {
                     self.camera
-                        .pixel(view.project(occ.pose.point_to_world(def.mesh.points[n as usize])))
+                        .pixel(view.project(occ.pose.point_to_world(def.points()[n as usize])))
                 });
                 self.projected += 1;
-                self.scan = Scan::new(tri, self.camera.size, def.qualities[element]);
+                self.scan = Scan::new(tri, self.camera.size, s.quality(occ.definition, element));
                 if self.scan.is_none() {
                     self.leaf_offset += 1;
                     continue;
@@ -586,7 +626,7 @@ impl Picture {
                 self.scan = None;
             }
         }
-        self.processed == s.occurrences.len()
+        self.processed == s.instances().len()
     }
     fn pick(&self, p: Pos2, r: Rect) -> Option<u64> {
         if self.texture.is_none() || !r.contains(p) {
@@ -1345,8 +1385,8 @@ mod tests {
     fn framed_occurrence_follows_revisions_and_drops_obsolete_picks() {
         let mut scene = square();
         scene.assembly = "kit.fg".into();
-        scene.occurrences.push(placement("front", Frame::WORLD));
-        scene.occurrences.push(placement("back", Frame::WORLD));
+        Arc::make_mut(&mut scene.occurrences).push(placement("front", Frame::WORLD));
+        Arc::make_mut(&mut scene.occurrences).push(placement("back", Frame::WORLD));
         let size = [300, 200];
         let mut inspector = Inspector {
             view: View::Xy,
@@ -1359,8 +1399,8 @@ mod tests {
 
         inspector.sync(2, None);
         assert!(inspector.selected.is_none());
-        scene.occurrences.swap(0, 1);
-        scene.occurrences[1].pose =
+        Arc::make_mut(&mut scene.occurrences).swap(0, 1);
+        Arc::make_mut(&mut scene.occurrences)[1].pose =
             Frame::from_zx(Point3::new(120., -35., 6.), UnitVec3::Z, Vec3::Y).unwrap();
         inspector.sync(2, Some(&scene));
         while !inspector.index.tick(&scene, inspector.view) {}
@@ -1387,7 +1427,7 @@ mod tests {
     fn transformed_front_triangle_keeps_occurrence_and_local_id() {
         let mut s = square();
         let front = Frame::from_zx(Point3::new(0., 0., 3.), UnitVec3::Z, Vec3::Y).unwrap();
-        s.occurrences = vec![placement("back", Frame::WORLD), placement("front", front)];
+        s.occurrences = vec![placement("back", Frame::WORLD), placement("front", front)].into();
         let camera = Camera {
             size: [80, 80],
             center: [0., 0.],
@@ -1444,7 +1484,8 @@ mod tests {
             placement("tilted", pose),
             placement("duplicate", pose),
             placement("other", Frame::WORLD.with_origin(Point3::new(-0.2, 0., 0.3))),
-        ];
+        ]
+        .into();
         let size = [61, 61];
         for scale in [20., 0.8] {
             let camera = Camera {
@@ -1507,7 +1548,7 @@ mod tests {
     #[test]
     fn local_refinement_in_a_large_span_preserves_pixels_and_prunes_triangles() {
         let mut s = square();
-        s.occurrences.push(placement("sheet", Frame::WORLD));
+        Arc::make_mut(&mut s.occurrences).push(placement("sheet", Frame::WORLD));
         let p = Arc::get_mut(&mut s.definitions[0].preview).unwrap();
         const N: usize = 128;
         p.mesh.points = (0..=N)
@@ -1583,10 +1624,10 @@ mod tests {
             };
             (camera.scale, picture(s, camera, View::Xy).ids)
         };
-        s.occurrences = vec![placement("plate", Frame::WORLD)];
+        s.occurrences = vec![placement("plate", Frame::WORLD)].into();
         let baseline = render(&s);
         assert!(baseline.1.iter().any(|&id| id != 0));
-        s.occurrences[0].pose = Frame::WORLD.with_origin(Point3::new(0., 0., 1e20));
+        Arc::make_mut(&mut s.occurrences)[0].pose = Frame::WORLD.with_origin(Point3::new(0., 0., 1e20));
         assert_eq!(render(&s), baseline);
     }
 
@@ -1616,7 +1657,8 @@ mod tests {
                     Frame::WORLD.with_origin(Point3::new(0., 0., n as f64)),
                 )
             })
-            .collect();
+            .collect::<Vec<_>>()
+            .into();
         let camera = Camera {
             size: [80, 80],
             center: [0., 0.],
@@ -1639,12 +1681,13 @@ mod tests {
             placement("base", Frame::WORLD),
             placement("interleaved", Frame::WORLD.with_origin(Point3::new(0., 0., 1.))),
             placement("offset", Frame::WORLD.with_origin(Point3::new(0.01, 0., 100.))),
-        ];
+        ]
+        .into();
         let mut index = Index::default();
         index.reset(&s);
         while !index.tick(&s, View::Xy) {}
         assert_eq!(index.hidden_in_stack, 0);
-        s.occurrences[2].pose = Frame::WORLD.with_origin(Point3::new(0., 0., 100.));
+        Arc::make_mut(&mut s.occurrences)[2].pose = Frame::WORLD.with_origin(Point3::new(0., 0., 100.));
         index.reset(&s);
         while !index.tick(&s, View::Xy) {}
         assert_eq!(index.hidden_in_stack, 2);
@@ -1662,7 +1705,8 @@ mod tests {
                     Frame::WORLD.with_origin(Point3::new(3. * n as f64, 0., 0.)),
                 )
             })
-            .collect();
+            .collect::<Vec<_>>()
+            .into();
         let camera = Camera {
             size: [64, 64],
             center: [30000., 0.],

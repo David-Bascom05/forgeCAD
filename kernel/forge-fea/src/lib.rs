@@ -1,9 +1,20 @@
 //! Small-strain, isotropic Tet10 elasticity. Lengths in mm, forces in N, stresses in MPa.
+mod bond;
+pub use bond::{BondedPair, bonded_pair};
+mod inspection;
+mod surface_clearance;
+pub use inspection::{TetFace, TetInspection, TetQuality, cell_faces, inspect_tets, split_tet};
+pub use surface_clearance::check_surface_clearance;
 mod restraints;
 mod tied;
+mod volume_fill;
 use forge_math::Vec3;
 use forge_thermo::sparse::{Blocks, FixedFactor, FixedPlan};
 use std::sync::{Arc, OnceLock};
+pub use volume_fill::{
+    BoundaryFacet, BoundarySource, BoundaryVertex, VolumeFill, fill_boundary, fill_cad_boundary,
+    fill_labeled_boundary,
+};
 
 /// VTK quadratic tetrahedron edge order.
 pub const EDGES: [(usize, usize); 6] = [(0, 1), (1, 2), (2, 0), (0, 3), (1, 3), (2, 3)];
@@ -14,7 +25,6 @@ pub struct Mesh {
     pub cells: Vec<[usize; 10]>,
     pub fixed: Vec<usize>,
     /// Six-node boundary triangles, corners first. Pressure requires outward winding.
-    /// The total-force path uses affine planar facets.
     pub loaded: Vec<[usize; 6]>,
 }
 
@@ -66,15 +76,18 @@ fn det(a: Vec3, b: Vec3, c: Vec3) -> f64 {
     a.dot(b.cross(c))
 }
 
-#[cfg(test)]
-fn positive_volume(x: &[Vec3; 10]) -> Option<f64> {
+/// Certify a positive Jacobian throughout a quadratic tetrahedron and return its volume in mm³.
+pub fn positive_volume(x: &[Vec3; 10]) -> Option<f64> {
     certified_volume(&offsets(x), &rules(0., 1.))
 }
 
 /// J is affine in barycentric coordinates. Multilinearity expresses det(J) as a cubic
 /// Bernstein polynomial; each coefficient is the symmetrized mixed-column determinant.
 fn certified_volume(x: &[Vec3; 10], corners: &[[Vec3; 10]; 4]) -> Option<f64> {
-    let j = corners.each_ref().map(|d| jacobian(x, d));
+    certified_jacobians(corners.each_ref().map(|d| jacobian(x, d)))
+}
+
+fn certified_jacobians(j: [[Vec3; 3]; 4]) -> Option<f64> {
     // Each ordered pair of columns supplies the same cofactors to several
     // Bernstein terms. Reuse those products without regrouping any term sums.
     let cross = j.map(|b| j.map(|c| b[1].cross(c[2])));
@@ -195,6 +208,45 @@ fn pressure_face(x: [Vec3; 6], p: f64) -> (f64, [f64; 6], [Vec3; 6]) {
     (area, weights, loads)
 }
 
+/// Decide 2m = a+b exactly. With |a| >= |b|, FastTwoSum gives the
+/// residual of the rounded sum as b-(sum-a). If the sum overflows, its
+/// operands necessarily have large like magnitudes and both halves are exact.
+fn exact_midpoint(a: f64, b: f64, m: f64) -> bool {
+    if a == b {
+        return a.is_finite() && m == a;
+    }
+    if !a.is_finite() || !b.is_finite() || !m.is_finite() {
+        return false;
+    }
+    let (a, b) = if a.abs() >= b.abs() { (a, b) } else { (b, a) };
+    let sum = a + b;
+    if sum.is_finite() {
+        sum == m * 2. && sum - a == b
+    } else {
+        let (a, b) = (a * 0.5, b * 0.5);
+        let sum = a + b;
+        sum == m && sum - a == b
+    }
+}
+
+/// True when every midside coordinate of the supplied Tri6 is the exact
+/// midpoint of its two endpoints, making the isoparametric mapping affine.
+pub fn affine_load_face(x: [Vec3; 6]) -> bool {
+    (0..3).all(|k| (0..3).all(|i| exact_midpoint(x[k][i], x[(k + 1) % 3][i], x[k + 3][i])))
+}
+
+/// Area and integrals of the six shape functions for a uniform traction.
+/// A general Tri6 can have nonzero (including negative) corner weights.
+pub fn traction_weights(x: [Vec3; 6]) -> (f64, [f64; 6]) {
+    if affine_load_face(x) {
+        let area = (x[1] - x[0]).cross(x[2] - x[0]).length() * 0.5;
+        (area, [0., 0., 0., area / 3., area / 3., area / 3.])
+    } else {
+        let (area, weights, _) = pressure_face(x, 0.);
+        (area, weights)
+    }
+}
+
 enum Factor {
     Fixed(FixedFactor),
     Tied(tied::TiedFactor),
@@ -284,10 +336,10 @@ impl<'mesh> ValidatedModel<'mesh> {
                     };
                     for face in &self.mesh.loaded {
                         let x = face.map(|i| self.mesh.points[i]);
-                        let area = (x[1] - x[0]).cross(x[2] - x[0]).length() * 0.5;
+                        let (area, contributions) = traction_weights(x);
                         weights.area += area;
-                        for &i in &face[3..] {
-                            weights.nodal[i] += area / 3.;
+                        for (&i, w) in face.iter().zip(contributions) {
+                            weights.nodal[i] += w;
                         }
                     }
                     Arc::new(weights)
@@ -362,7 +414,7 @@ impl<'mesh> PreparedModel<'mesh> {
         Self::factor(ValidatedModel::new(mesh, young, nu, free.to_vec(), tied_z)?)
     }
 
-    /// Apply a new total force distributed over the prepared planar boundary.
+    /// Apply a new total force distributed over the prepared boundary.
     pub fn solve_force(&self, force: Vec3) -> Result<ResultField, String> {
         let load = Load::force(force)?;
         self.recover(load, self.domain.load(load)?)
@@ -386,12 +438,20 @@ impl<'mesh> PreparedModel<'mesh> {
         let mut k = stiffness_blocks(mesh);
         let volume = assemble_stiffness(mesh, &mut k, *lambda, *mu, None)?;
         let xy = mesh.points.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>();
-        let factor = if tied.iter().any(|&on| on) {
-            tied::TiedFactor::new(&k, &xy, mask, tied).map(Factor::Tied)
+        let factor = if mesh.cells.len() > 12_000 {
+            // Large general meshes can have very different symbolic fill at the same cell count.
+            let free = tied::effective_mask(mask, tied);
+            let plan = structural_plan(&k, mesh, &free)?;
+            MaterialModel::numeric_factor(&plan, &k, tied)?
+        } else if tied.iter().any(|&on| on) {
+            tied::TiedFactor::new(&k, &xy, mask, tied)
+                .map(Factor::Tied)
+                .ok_or(BAD_FACTOR)?
         } else {
-            FixedFactor::new(&k, &xy, mask).map(Factor::Fixed)
-        }
-        .ok_or(BAD_FACTOR)?;
+            FixedFactor::new(&k, &xy, mask)
+                .map(Factor::Fixed)
+                .ok_or(BAD_FACTOR)?
+        };
         Ok(Self {
             domain,
             k,
@@ -532,6 +592,17 @@ impl<'mesh> PreparedModel<'mesh> {
     }
 }
 
+fn structural_plan(k: &Blocks, mesh: &Mesh, free: &[u8]) -> Result<FixedPlan, String> {
+    let plan = if mesh.cells.len() > 12_000 {
+        let xyz = mesh.points.iter().map(|p| [p.x, p.y, p.z]).collect::<Vec<_>>();
+        FixedPlan::spatial(k, &xyz, free)
+    } else {
+        let xy = mesh.points.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>();
+        FixedPlan::new(k, &xy, free)
+    };
+    plan.ok_or_else(|| BAD_FACTOR.into())
+}
+
 const BAD_FACTOR: &str = "stiffness is not positive definite; check restraints and mesh";
 
 fn stiffness_blocks(mesh: &Mesh) -> Blocks {
@@ -624,9 +695,8 @@ impl<'mesh> MaterialModel<'mesh> {
         Self::check_coefficients(domain.lambda, domain.mu)?;
         let mut k = stiffness_blocks(domain.mesh);
         let volume = assemble_stiffness(domain.mesh, &mut k, domain.lambda, domain.mu, None)?;
-        let xy = domain.mesh.points.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>();
         let free = tied::effective_mask(&domain.mask, &domain.tied);
-        let plan = FixedPlan::new(&k, &xy, &free).ok_or(BAD_FACTOR)?;
+        let plan = structural_plan(&k, domain.mesh, &free)?;
         let factor = Self::numeric_factor(&plan, &k, &domain.tied)?;
         Ok(Self {
             prepared: PreparedModel {
@@ -645,7 +715,19 @@ impl<'mesh> MaterialModel<'mesh> {
         if k.val.iter().flatten().any(|coefficient| !coefficient.is_finite()) {
             return Err("material stiffness is out of range".into());
         }
-        let fixed = plan.factor(k).ok_or(BAD_FACTOR)?;
+        // Limit the numeric panel itself. Symbolic storage and assembly have
+        // separate lifetimes, and are not counted by this measurement.
+        const PANEL_LIMIT: u64 = 1536 * 1024 * 1024;
+        let bytes = plan.numeric_panel_bytes();
+        if bytes > PANEL_LIMIT {
+            return Err(format!(
+                "sparse numeric factor requires {bytes} bytes, exceeding the {PANEL_LIMIT}-byte panel limit"
+            ));
+        }
+        let fixed = plan
+            .try_factor(k)
+            .map_err(|err| format!("could not allocate sparse factor storage ({bytes}-byte panel): {err}"))?
+            .ok_or(BAD_FACTOR)?;
         if tied.iter().any(|&on| on) {
             tied::TiedFactor::with_fixed(k, fixed, tied)
                 .map(Factor::Tied)
@@ -675,7 +757,7 @@ impl<'mesh> MaterialModel<'mesh> {
         Ok(())
     }
 
-    /// Apply a total force distributed over the prepared planar boundary.
+    /// Apply a total force distributed over the prepared boundary.
     pub fn solve_force(&self, force: Vec3) -> Result<ResultField, String> {
         self.prepared.solve_force(force)
     }
@@ -846,6 +928,55 @@ mod tests {
             .chain(field.axial_mpa)
             .map(f64::to_bits)
             .collect()
+    }
+
+    #[test]
+    fn curved_trim_uniform_traction_preserves_area_and_first_moment() {
+        // x=s, y=t(1+s) on the reference triangle, with Jacobian 1+s.
+        let x = [(0., 0.), (1., 0.), (0., 1.), (0.5, 0.), (0.5, 0.5), (0., 0.5)]
+            .map(|(s, t)| Vec3::new(s, t * (1. + s), 0.));
+        let (area, weights) = traction_weights(x);
+        assert!((area - 2. / 3.).abs() < 1e-14);
+        assert!((weights.iter().sum::<f64>() - area).abs() < 1e-14);
+        assert!(weights[..3].iter().any(|w| w.abs() > 1e-3));
+        let moment = x
+            .into_iter()
+            .zip(weights)
+            .fold(Vec3::ZERO, |sum, (p, w)| sum + p * w);
+        assert!((moment - Vec3::new(0.25, 4. / 15., 0.)).abs_max() < 1e-14);
+    }
+
+    #[test]
+    fn a_small_edge_offset_changes_traction_on_an_arbitrarily_thin_face() {
+        let h = f64::from_bits((1023 - 50) << 52);
+        let delta = h / 16.;
+        let p = Vec3::new;
+        let x = [
+            Vec3::ZERO,
+            Vec3::X,
+            p(0., h, 0.),
+            p(0.5, delta, 0.),
+            p(0.5, h / 2., 0.),
+            p(0., h / 2., 0.),
+        ];
+        assert!(!affine_load_face(x));
+        // In reference coordinates J=h-4*delta*r is positive everywhere.
+        // The integrals of N0, N1, N2 against this linear Jacobian are
+        // delta/30, -delta/15, delta/30 respectively.
+        let (area, w) = traction_weights(x);
+        assert!((area - (h / 2. - 2. * delta / 3.)).abs() < 1e-14 * h);
+        for (got, exact) in w[..3].iter().zip([delta / 30., -delta / 15., delta / 30.]) {
+            assert!((got - exact).abs() < 1e-14 * h);
+        }
+        let mut straight = x;
+        straight[3].y = 0.;
+        assert!(affine_load_face(straight));
+        // These exact dyadic endpoints have an overflowing ordinary sum.
+        let a = f64::MAX;
+        let b = a.next_down().next_down();
+        assert!(exact_midpoint(a, b, a.next_down()));
+        assert!(!exact_midpoint(a, a.next_down(), a));
+        assert!(!exact_midpoint(0., f64::from_bits(1), 0.));
     }
 
     #[test]

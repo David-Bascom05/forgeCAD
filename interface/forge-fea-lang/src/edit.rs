@@ -45,8 +45,8 @@ pub fn set_hole_size(source: &str, value: f64) -> Result<String, String> {
         StmtKind::Assign { name, value } if name == "hole_size_mm" => Some(value),
         _ => None,
     });
-    let mut edited = source.to_owned();
     let Some(expr) = existing else {
+        let mut edited = source.to_owned();
         let newline = if source
             .split_once('\n')
             .is_some_and(|(first, _)| first.ends_with('\r'))
@@ -64,6 +64,16 @@ pub fn set_hole_size(source: &str, value: f64) -> Result<String, String> {
         }
         return Ok(edited);
     };
+    replace_number(source, expr, value, "hole_size_mm")
+}
+
+pub(crate) fn replace_number(
+    source: &str,
+    expr: &syntax::Expr,
+    value: f64,
+    field: &str,
+) -> Result<String, String> {
+    let mut edited = source.to_owned();
     let prior = scalar(&expr.kind)?;
     if prior == value {
         return Ok(edited);
@@ -73,11 +83,11 @@ pub fn set_hole_size(source: &str, value: f64) -> Result<String, String> {
     // token inside it so comments, spelling outside the token and nesting survive.
     let start = expr.span.lo as usize;
     let literal = &source[start..expr.span.hi as usize];
-    let tokens = syntax::lex(literal).map_err(|e| format!("hole_size_mm syntax: {e:?}"))?;
+    let tokens = syntax::lex(literal).map_err(|e| format!("{field} syntax: {e:?}"))?;
     let number = tokens
         .iter()
         .find(|t| matches!(t.kind, TokKind::Num(_, Unit::None)))
-        .ok_or("expected numeric hole_size_mm")?;
+        .ok_or_else(|| format!("expected numeric {field}"))?;
     // "-2" is a signed numeric token, but "-(2)" negates its numeric token
     // separately. Keep those authored operators intact when choosing the literal.
     let negations = tokens

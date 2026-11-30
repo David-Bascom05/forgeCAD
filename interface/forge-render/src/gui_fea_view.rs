@@ -8,8 +8,11 @@ use forge_math::Point3;
 
 pub(super) enum Action {
     SetHoleSize(f64),
+    SolidSize(&'static str, f64, u64),
+    SplitTet(usize, u64),
+    SolidCase(String, u64),
     EditEdge {
-        operation: EdgeOperation,
+        operation: forge_fea_lang::ShellEdgeEdit,
         revision: u64,
         element: usize,
         edge: usize,
@@ -39,16 +42,10 @@ impl EdgeOperation {
             Self::Split => preview.edge_split(element, edge).map(Proposal::Split),
         }
     }
-    pub(super) fn apply(
-        self,
-        source: &str,
-        preview: &Preview,
-        element: usize,
-        edge: usize,
-    ) -> Result<String, String> {
+    fn edit(self) -> forge_fea_lang::ShellEdgeEdit {
         match self {
-            Self::Swap => forge_fea_lang::append_edge_swap(source, preview, element, edge),
-            Self::Split => forge_fea_lang::append_edge_split(source, preview, element, edge),
+            Self::Swap => forge_fea_lang::ShellEdgeEdit::Swap,
+            Self::Split => forge_fea_lang::ShellEdgeEdit::Split,
         }
     }
 }
@@ -103,13 +100,13 @@ impl View {
     }
 }
 
-struct Projection {
-    nodes: Vec<[f64; 3]>,
+pub(super) struct Projection {
+    pub(super) nodes: Vec<[f64; 3]>,
     min: [f64; 2],
     max: [f64; 2],
 }
 impl Projection {
-    fn new(mesh: &[Point3], view: View) -> Self {
+    pub(super) fn new(mesh: &[Point3], view: View) -> Self {
         let origin = mesh.first().copied().unwrap_or(Point3::ORIGIN);
         let mut min = [f64::INFINITY; 2];
         let mut max = [f64::NEG_INFINITY; 2];
@@ -126,13 +123,13 @@ impl Projection {
             .collect();
         Self { nodes, min, max }
     }
-    fn center(&self) -> [f64; 2] {
+    pub(super) fn center(&self) -> [f64; 2] {
         [
             (self.min[0] + self.max[0]) * 0.5,
             (self.min[1] + self.max[1]) * 0.5,
         ]
     }
-    fn scale(&self, size: [usize; 2]) -> f64 {
+    pub(super) fn scale(&self, size: [usize; 2]) -> f64 {
         ((size[0] as f64) / (self.max[0] - self.min[0]).max(1e-12))
             .min(size[1] as f64 / (self.max[1] - self.min[1]).max(1e-12))
             * 0.92
@@ -300,21 +297,21 @@ pub(super) fn visible_samples<I: Default + Eq + Copy>(size: [usize; 2], ids: &[I
 
     samples
 }
-struct Raster {
-    size: [usize; 2],
-    center: [f64; 2],
-    scale: f64,
+pub(super) struct Raster {
+    pub(super) size: [usize; 2],
+    pub(super) center: [f64; 2],
+    pub(super) scale: f64,
     depth: Vec<f64>,
     ids: Vec<u32>,
     image: Option<ColorImage>,
-    texture: Option<egui::TextureHandle>,
+    pub(super) texture: Option<egui::TextureHandle>,
     element: usize,
     scan: Option<Scan>,
     samples: Vec<(usize, u32)>,
 }
 
 impl Raster {
-    fn new(size: [usize; 2], center: [f64; 2], scale: f64) -> Self {
+    pub(super) fn new(size: [usize; 2], center: [f64; 2], scale: f64) -> Self {
         let n = size[0] * size[1];
         Self {
             size,
@@ -329,7 +326,7 @@ impl Raster {
             samples: Vec::new(),
         }
     }
-    fn sample(&self, selected: Option<usize>) -> Option<(usize, u32)> {
+    pub(super) fn sample(&self, selected: Option<usize>) -> Option<(usize, u32)> {
         self.samples
             .iter()
             .find(|(_, id)| Some(*id as usize) != selected)
@@ -343,20 +340,20 @@ impl Raster {
             p[2],
         ]
     }
-    fn screen(&self, p: [f64; 3], rect: Rect) -> Pos2 {
+    pub(super) fn screen(&self, p: [f64; 3], rect: Rect) -> Pos2 {
         let q = self.pixel(p);
         Pos2::new(
             rect.left() + q[0] as f32 * rect.width() / self.size[0] as f32,
             rect.top() + q[1] as f32 * rect.height() / self.size[1] as f32,
         )
     }
-    fn panned_center(&self, delta: Vec2, rect: Rect) -> [f64; 2] {
+    pub(super) fn panned_center(&self, delta: Vec2, rect: Rect) -> [f64; 2] {
         [
             self.center[0] - f64::from(delta.x / rect.width()) * self.size[0] as f64 / self.scale,
             self.center[1] + f64::from(delta.y / rect.height()) * self.size[1] as f64 / self.scale,
         ]
     }
-    fn pick(&self, p: Pos2, rect: Rect) -> Option<usize> {
+    pub(super) fn pick(&self, p: Pos2, rect: Rect) -> Option<usize> {
         if self.texture.is_none() || !rect.contains(p) {
             return None;
         }
@@ -365,7 +362,7 @@ impl Raster {
         let id = self.ids[y * self.size[0] + x];
         (id > 0).then_some(id as usize)
     }
-    fn draw(&mut self, ctx: &egui::Context, triangles: &[[u32; 3]], qualities: &[f64], pr: &Projection) {
+    pub(super) fn draw(&mut self, ctx: &egui::Context, triangles: &[[u32; 3]], qualities: &[f64], pr: &Projection) {
         if self.texture.is_some() {
             return;
         }
@@ -516,6 +513,27 @@ pub(super) fn control(
     r.clicked()
 }
 
+pub(super) fn panes(rect: Rect) -> (Rect, Rect) {
+    let pad = 6.;
+    let narrow = rect.width() < 480.;
+    if narrow {
+        let mid = rect.top() + rect.height() * 0.48;
+        (
+            Rect::from_min_max(rect.min, Pos2::new(rect.right(), mid)),
+            Rect::from_min_max(Pos2::new(rect.left(), mid + pad), rect.max),
+        )
+    } else {
+        let split = rect.right() - 215.;
+        (
+            Rect::from_min_max(rect.min, Pos2::new(split, rect.bottom())),
+            Rect::from_min_max(
+                Pos2::new(split + pad, rect.top() + pad),
+                rect.max - Vec2::splat(pad),
+            ),
+        )
+    }
+}
+
 pub(super) fn show(
     ui: &mut Ui,
     rect: Rect,
@@ -537,24 +555,7 @@ pub(super) fn show(
     state.reset(session.revision, p);
     let bg = ui.visuals().panel_fill;
     ui.painter().rect_filled(rect, 0., bg);
-    let pad = 6.;
-    let narrow = rect.width() < 480.;
-    let (canvas, panel) = if narrow {
-        let mid = rect.top() + rect.height() * 0.48;
-        (
-            Rect::from_min_max(rect.min, Pos2::new(rect.right(), mid)),
-            Rect::from_min_max(Pos2::new(rect.left(), mid + pad), rect.max),
-        )
-    } else {
-        let split = rect.right() - 215.;
-        (
-            Rect::from_min_max(rect.min, Pos2::new(split, rect.bottom())),
-            Rect::from_min_max(
-                Pos2::new(split + pad, rect.top() + pad),
-                rect.max - Vec2::splat(pad),
-            ),
-        )
-    };
+    let (canvas, panel) = panes(rect);
     let mut act = None;
     let max_side = ui.input(|i| i.max_texture_side);
     let camera = (state.view, state.center, state.zoom);
@@ -869,7 +870,7 @@ pub(super) fn show(
                                         && control(ui, places, key, label, true)
                                     {
                                         act = Some(Action::EditEdge {
-                                            operation: state.operation,
+                                            operation: state.operation.edit(),
                                             revision: session.revision,
                                             element: id,
                                             edge: *edge,
@@ -950,6 +951,7 @@ pub(super) fn ui_state(s: &Session) -> Json {
     Json::obj(vec![
         ("path", Json::Str(s.path.clone())),
         ("revision", Json::Num(s.revision as f64)),
+        ("shell_jobs_started", Json::Num(s.shell_jobs_started as f64)),
         ("pending", s.pending.into()),
         ("dirty", s.dirty().into()),
         ("status", Json::Str(s.status().to_owned())),

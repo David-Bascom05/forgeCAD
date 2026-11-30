@@ -1,10 +1,14 @@
 //! Mesh native sheet definitions once and bind each mesh to its solved physical occurrences.
+mod bonded;
+mod solids;
 use crate::{fields, shell, string};
+pub use bonded::BondedSolution;
 use forge_lang::asm::PortableAssembly;
 use forge_lang::deps::{self, Deps};
 use forge_lang::syntax::{self, ExprKind, Stmt};
 use forge_math::Frame;
 use forge_topo::Body;
+pub use solids::{SolidDefinition, SolidScene, solid_scene};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
@@ -39,7 +43,7 @@ pub struct AssemblyDefinition {
 pub struct AssemblyPreview {
     pub assembly: PathBuf,
     pub definitions: Vec<AssemblyDefinition>,
-    pub occurrences: Vec<PlacedSheet>,
+    pub occurrences: Arc<Vec<PlacedSheet>>,
     pub remeshed: usize,
     pub reused: usize,
     pub unassigned: usize,
@@ -68,6 +72,27 @@ struct PlacedCache {
     path: PathBuf,
     switches: Arc<str>,
     state: PortableAssembly,
+    evaluation: Deps,
+    bindings: Option<Bindings>,
+}
+
+/// Validated assignment of one solved inventory to canonical part definitions.
+/// Ordinals in the placement list follow the sorted body keys. Shell parameters
+/// and labels can change independently of these bodies and transforms.
+struct Bindings {
+    source: String,
+    bodies: BTreeMap<PathBuf, Arc<Body>>,
+    occurrences: Arc<Vec<PlacedSheet>>,
+    unassigned: usize,
+    reference: usize,
+    suppressed: usize,
+    partitions: usize,
+}
+
+impl PlacedCache {
+    fn observations(&self) -> impl Iterator<Item = &Deps> {
+        std::iter::once(&self.evaluation).chain(self.state.observations())
+    }
 }
 
 #[derive(Default)]
@@ -146,12 +171,7 @@ impl AssemblyCache {
         // Check this on errors too: a mixed generation can fail exact body binding.
         let observations = std::iter::once(&snapshot.dependencies)
             .chain(phases)
-            .chain(
-                placement
-                    .next
-                    .iter()
-                    .flat_map(|placed| placed.state.observations()),
-            )
+            .chain(placement.next.iter().flat_map(PlacedCache::observations))
             .chain(snapshot.definitions.iter().map(|d| &d.preview.dependencies));
         if !Deps::current_many(observations) {
             return Ok(None);
@@ -165,6 +185,7 @@ impl AssemblyCache {
 }
 
 enum Output<'a> {
+    Solids(&'a mut solids::Audit),
     Audit {
         list: bool,
     },
@@ -183,8 +204,10 @@ enum Output<'a> {
 
 impl Output<'_> {
     fn observe<T>(&mut self, read: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-        let Self::Preview { phases, .. } = self else {
-            return read();
+        let phases = match self {
+            Self::Preview { phases, .. } => &mut **phases,
+            Self::Solids(audit) => &mut audit.phases,
+            _ => return read(),
         };
         let watch = deps::watch();
         let result = read();
@@ -194,6 +217,7 @@ impl Output<'_> {
 }
 
 struct Recipe {
+    solid: bool,
     definition: usize,
     label: String,
     path: PathBuf,
@@ -204,6 +228,30 @@ struct Recipe {
 }
 
 impl Recipe {
+    fn publish_mesh(
+        &self,
+        source: &Path,
+        placed: &Arc<Body>,
+        switches: &Arc<str>,
+        previous: &Entries,
+        next: &mut Entries,
+        snapshot: &mut AssemblyPreview,
+    ) -> Result<(), String> {
+        let (entry, reused) = self.preview(source, placed, previous, switches)?;
+        if reused {
+            snapshot.reused += 1;
+        } else {
+            snapshot.remeshed += 1;
+        }
+        snapshot.definitions.push(AssemblyDefinition {
+            label: self.label.clone(),
+            study: self.path.clone(),
+            preview: Arc::clone(&entry.preview),
+        });
+        next.insert(source.to_owned(), entry);
+        Ok(())
+    }
+
     /// Reuse requires an exact body comparison independently of the path and file stamps.
     fn preview(
         &self,
@@ -267,12 +315,35 @@ fn read_manifest(
     path: &Path,
     manifest: &[Stmt],
     coupled: bool,
+    allow_solids: bool,
 ) -> Result<(PathBuf, BTreeMap<PathBuf, Recipe>), String> {
     let mut f = fields(manifest)?;
     let document = string(f.remove("assembly").ok_or("missing assembly")?)?;
-    let Some(ExprKind::Map(entries)) = f.remove("shell_studies") else {
+    if !allow_solids && f.contains_key("solid_studies") {
+        return Err("Tet10 and mixed assemblies use --assembly-mesh for mesh inspection".into());
+    }
+    let mut maps = Vec::new();
+    for (field, solid) in [("shell_studies", false), ("solid_studies", true)] {
+        if solid && !allow_solids {
+            continue;
+        }
+        if let Some(value) = f.remove(field) {
+            let ExprKind::Map(entries) = value else {
+                return Err(format!("{field} requires a map of names to study files"));
+            };
+            if entries.is_empty() {
+                return Err(format!("{field} is empty"));
+            }
+            maps.push((solid, entries));
+        }
+    }
+    if maps.is_empty() {
         return Err("shell_studies requires a map of names to shell study files".into());
-    };
+    }
+    if allow_solids {
+        f.remove("solid_interfaces");
+        f.remove("solid_cases");
+    }
     if coupled {
         // The coupled case reader validates the entities attached to these meshes.
         f.remove("seams");
@@ -281,37 +352,38 @@ fn read_manifest(
     if let Some(key) = f.keys().next() {
         return Err(format!("unknown assembly mesh manifest field {key}"));
     }
-    if entries.is_empty() {
-        return Err("shell_studies is empty".into());
-    }
     let mut labels = BTreeSet::new();
     let mut recipes = BTreeMap::new();
-    for (label, expr) in entries {
-        if !labels.insert(label) {
-            return Err(format!("duplicate shell study label {label}"));
-        }
-        let path = parent(path).join(string(&expr.kind)?);
-        let text = read_source(&path)?;
-        let prog = program(&path, &text)?;
-        let f = fields(&prog)?;
-        if !shell::is_study(&f) {
-            return Err(format!("{label} must be a shell study"));
-        }
-        let source = canonical(&parent(&path).join(string(f.get("part").ok_or("missing study part")?)?))?;
-        let recipe = Recipe {
-            definition: 0,
-            label: label.clone(),
-            path,
-            program: prog,
-            source: text.into(),
-            slots: BTreeSet::new(),
-            count: 0,
-        };
-        if recipes.insert(source.clone(), recipe).is_some() {
-            return Err(format!(
-                "multiple shell studies target the same part {}",
-                source.display()
-            ));
+    for (solid, entries) in maps {
+        let kind = if solid { "solid" } else { "shell" };
+        for (label, expr) in entries {
+            if !labels.insert(label) {
+                return Err(format!("duplicate {kind} study label {label}"));
+            }
+            let path = parent(path).join(string(&expr.kind)?);
+            let text = read_source(&path)?;
+            let prog = program(&path, &text)?;
+            let f = fields(&prog)?;
+            if shell::is_study(&f) == solid {
+                return Err(format!("{label} must be a {kind} study"));
+            }
+            let source = canonical(&parent(&path).join(string(f.get("part").ok_or("missing study part")?)?))?;
+            let recipe = Recipe {
+                solid,
+                definition: 0,
+                label: label.clone(),
+                path,
+                program: prog,
+                source: text.into(),
+                slots: BTreeSet::new(),
+                count: 0,
+            };
+            if recipes.insert(source.clone(), recipe).is_some() {
+                return Err(format!(
+                    "multiple {kind} studies target the same part {}",
+                    source.display()
+                ));
+            }
         }
     }
     for (index, recipe) in recipes.values_mut().enumerate() {
@@ -343,7 +415,21 @@ fn pose_text(out: &mut String, frame: Frame) {
 }
 
 pub fn run(path: &Path, list: bool) -> Result<String, String> {
-    prepare(path, &program(path, &read_source(path)?)?, Output::Audit { list })
+    let manifest = program(path, &read_source(path)?)?;
+    if fields(&manifest)?.contains_key("solid_studies") {
+        return solids::inspect(path, list, false);
+    }
+    prepare(path, &manifest, Output::Audit { list })
+}
+
+/// Solve an authored two-solid conforming interface case.
+pub fn solid_case(path: &Path, name: &str) -> Result<BondedSolution, String> {
+    solids::solve_case(path, name)
+}
+
+/// Compare definition-local meshes and their rigid occurrence placements.
+pub fn solid_signature(path: &Path) -> Result<String, String> {
+    solids::inspect(path, false, true).map(|s| s.trim_end().to_owned())
 }
 
 pub fn scene(
@@ -396,15 +482,22 @@ fn evaluate_placed(source: &str, path: &Path, placement: &mut PlacementUpdate) -
             path: path.to_owned(),
             switches: Arc::clone(switches),
             state: PortableAssembly::from_cache(cache),
+            evaluation: Deps::default(),
+            bindings: None,
         });
     }
     run
 }
 
 fn prepare(path: &Path, manifest: &[Stmt], mut output: Output<'_>) -> Result<String, String> {
-    let list = matches!(output, Output::Audit { list: true });
-    let coupled_fields = !matches!(output, Output::Audit { .. });
-    let (authored, mut recipes) = output.observe(|| read_manifest(path, manifest, coupled_fields))?;
+    let list = match &output {
+        Output::Audit { list } => *list,
+        Output::Solids(a) => a.list,
+        _ => false,
+    };
+    let solid_audit = matches!(output, Output::Solids(_));
+    let audit = solid_audit || matches!(output, Output::Audit { .. });
+    let (authored, mut recipes) = output.observe(|| read_manifest(path, manifest, !audit, solid_audit))?;
     let (assembly_path, src) = output.observe(|| {
         let src = read_source(&authored)?;
         let assembly_path = canonical(&authored)?;
@@ -412,15 +505,59 @@ fn prepare(path: &Path, manifest: &[Stmt], mut output: Output<'_>) -> Result<Str
     })?;
     let run = match &mut output {
         Output::Preview {
-            placement, phases, ..
+            placement,
+            phases,
+            previous,
+            next,
+            snapshot,
         } => {
+            if let Some(old) = &placement.previous
+                && old.path == assembly_path
+                && old.switches == placement.switches
+                && let Some(bindings) = &old.bindings
+                && bindings.source == src
+                && bindings.bodies.keys().eq(recipes.keys())
+                && Deps::current_many(old.observations())
+            {
+                // The outer editor watch must see reused reads, including missing paths and
+                // authored symlink resolutions. Keep the independent observations for the
+                // final publish check, even if checking a newly edited mesh fails.
+                for inputs in old.observations() {
+                    deps::merge(inputs);
+                }
+                let prepared = recipes.iter().zip(bindings.bodies.values()).try_for_each(
+                    |((source, recipe), placed)| {
+                        recipe.publish_mesh(source, placed, &placement.switches, previous, next, snapshot)
+                    },
+                );
+                snapshot.assembly = assembly_path;
+                snapshot.occurrences = Arc::clone(&bindings.occurrences);
+                snapshot.unassigned = bindings.unassigned;
+                snapshot.reference = bindings.reference;
+                snapshot.suppressed = bindings.suppressed;
+                snapshot.placement_incremental = true;
+                snapshot.placement_partitions_reused = bindings.partitions;
+                placement.next = placement.previous.take();
+                prepared?;
+                return Ok(String::new());
+            }
             let watch = deps::watch();
             let run = evaluate_placed(&src, &assembly_path, placement);
-            phases.push(watch.done());
+            let inputs = watch.done();
+            if let Some(placed) = &mut placement.next {
+                placed.evaluation = inputs;
+            } else {
+                phases.push(inputs);
+            }
             run
         }
-        _ => evaluate(&src, assembly_path.parent().map(Path::to_owned), true),
+        _ => output.observe(|| Ok(evaluate(&src, assembly_path.parent().map(Path::to_owned), true)))?,
     };
+    if let Output::Solids(audit) = &mut output
+        && let Some(scene) = &mut audit.scene
+    {
+        scene.assembly = assembly_path.clone();
+    }
     let root = parent(&assembly_path);
     if !run.ok() {
         return Err(format!(
@@ -432,6 +569,8 @@ fn prepare(path: &Path, manifest: &[Stmt], mut output: Output<'_>) -> Result<Str
         .asm
         .as_ref()
         .ok_or("expected an assembly for mesh assignments")?;
+    let mut visible = Vec::new();
+    let mut bodies = BTreeMap::new();
     let mut placed = BTreeSet::new();
     let mut excluded = BTreeMap::<(&str, &str, u64), usize>::new();
     let mut unassigned = 0;
@@ -458,8 +597,9 @@ fn prepare(path: &Path, manifest: &[Stmt], mut output: Output<'_>) -> Result<Str
                 .and_then(|(p, v)| recipes.get_mut(p).map(|r| (r, *v)))
             {
                 Some((recipe, true)) => {
+                    let kind = if recipe.solid { "solid" } else { "shell" };
                     return Err(format!(
-                        "occurrence {name} uses variant {doc}; shell study {} describes the default source",
+                        "occurrence {name} uses variant {doc}; {kind} study {} describes the default source",
                         recipe.label
                     ));
                 }
@@ -469,8 +609,11 @@ fn prepare(path: &Path, manifest: &[Stmt], mut output: Output<'_>) -> Result<Str
                     })?;
                     let occurrences = match &mut output {
                         Output::Deck { scene, .. } => Some(&mut scene.occurrences),
-                        Output::Preview { snapshot, .. } => Some(&mut snapshot.occurrences),
-                        Output::Audit { .. } => None,
+                        Output::Preview { .. } => Some(&mut visible),
+                        Output::Solids(a) if a.signature || a.list || a.solving() || a.scene.is_some() => {
+                            Some(&mut visible)
+                        }
+                        Output::Audit { .. } | Output::Solids(_) => None,
                     };
                     if let Some(occurrences) = occurrences {
                         occurrences.push(PlacedSheet {
@@ -502,9 +645,7 @@ fn prepare(path: &Path, manifest: &[Stmt], mut output: Output<'_>) -> Result<Str
                 }
             }
         };
-        if matches!(output, Output::Audit { .. })
-            && let Some(state) = excluded_state
-        {
+        if audit && let Some(state) = excluded_state {
             *excluded.entry((state, doc, body)).or_default() += 1;
         }
         if list {
@@ -558,10 +699,11 @@ fn prepare(path: &Path, manifest: &[Stmt], mut output: Output<'_>) -> Result<Str
             .ok_or("instanced mesh count overflow")
     };
     for (source, recipe) in &recipes {
+        let kind = if recipe.solid { "solid" } else { "shell" };
         let mut slots = recipe.slots.iter();
         let first = slots.next().ok_or_else(|| {
             format!(
-                "shell study {} has no live physical occurrence of {}",
+                "{kind} study {} has no live physical occurrence of {}",
                 recipe.label,
                 source.display()
             )
@@ -577,7 +719,7 @@ fn prepare(path: &Path, manifest: &[Stmt], mut output: Output<'_>) -> Result<Str
                     != &forge_model::finish((**candidate).clone())
             {
                 return Err(format!(
-                    "shell study {} matches different placed bodies of {}",
+                    "{kind} study {} matches different placed bodies of {}",
                     recipe.label,
                     source.display()
                 ));
@@ -591,18 +733,8 @@ fn prepare(path: &Path, manifest: &[Stmt], mut output: Output<'_>) -> Result<Str
             ..
         } = &mut output
         {
-            let (entry, reused) = recipe.preview(source, expected, previous, &placement.switches)?;
-            if reused {
-                snapshot.reused += 1;
-            } else {
-                snapshot.remeshed += 1;
-            }
-            snapshot.definitions.push(AssemblyDefinition {
-                label: recipe.label.clone(),
-                study: recipe.path.clone(),
-                preview: Arc::clone(&entry.preview),
-            });
-            next.insert(source.clone(), entry);
+            recipe.publish_mesh(source, expected, &placement.switches, previous, next, snapshot)?;
+            bodies.insert(source.clone(), Arc::clone(expected));
             continue;
         }
         if let Output::Deck { scene, budget } = &mut output {
@@ -614,23 +746,55 @@ fn prepare(path: &Path, manifest: &[Stmt], mut output: Output<'_>) -> Result<Str
             scene.definitions.push(mesh);
             continue;
         }
-        let mesh = shell::inspect_mesh(&recipe.path, fields(&recipe.program)?, Some(expected))
-            .map_err(|e| format!("shell study {}: {e}", recipe.label))?;
         let display = source.strip_prefix(root).unwrap_or(source);
+        let (n, k, family) = if let Output::Solids(audit) = &mut output {
+            let def = audit
+                .definition(recipe, source, expected)
+                .map_err(|e| format!("{kind} study {}: {e}", recipe.label))?;
+            if let Some(issue) = def.issue {
+                writeln!(report, "quality issue {}: {issue}", recipe.label).unwrap();
+            }
+            if recipe.solid {
+                audit.solid_elements = instanced(audit.solid_elements, recipe.count, def.elements)?;
+            }
+            (def.nodes, def.elements, if recipe.solid { "Tet10" } else { "S3" })
+        } else {
+            let mesh = shell::inspect_mesh(&recipe.path, fields(&recipe.program)?, Some(expected))
+                .map_err(|e| format!("shell study {}: {e}", recipe.label))?;
+            (mesh.nodes, mesh.elements, "S3")
+        };
         writeln!(
             report,
-            "assigned {} occurrences {} nodes {} S3 elements {} source {}",
+            "assigned {} occurrences {} nodes {n} {family} elements {k} source {}",
             recipe.label,
             recipe.count,
-            mesh.nodes,
-            mesh.elements,
             display.display()
         )
         .unwrap();
-        nodes = instanced(nodes, recipe.count, mesh.nodes)?;
-        elements = instanced(elements, recipe.count, mesh.elements)?;
+        nodes = instanced(nodes, recipe.count, n)?;
+        if !recipe.solid {
+            elements = instanced(elements, recipe.count, k)?;
+        }
     }
-    if let Output::Preview { snapshot, .. } = &mut output {
+    if let Output::Preview {
+        snapshot, placement, ..
+    } = &mut output
+    {
+        snapshot.occurrences = Arc::new(visible);
+        if let Some(placed) = &mut placement.next
+            && placed.state.observations().next().is_some()
+            && !asm.part_idents.contains(&0)
+        {
+            placed.bindings = Some(Bindings {
+                source: src,
+                bodies,
+                occurrences: Arc::clone(&snapshot.occurrences),
+                unassigned,
+                reference,
+                suppressed: inactive,
+                partitions: asm.stats.partitions_solved + asm.stats.partitions_reused,
+            });
+        }
         snapshot.placement_incremental = asm.timings.incremental;
         snapshot.placement_ground_pose_update = asm.timings.ground_pose_update;
         snapshot.placement_parts_built = asm.timings.built;
@@ -650,6 +814,10 @@ fn prepare(path: &Path, manifest: &[Stmt], mut output: Output<'_>) -> Result<Str
     }
     writeln!(report,"meshed definitions {}\nassigned occurrences {assigned}\nunassigned occurrences {unassigned}\nreference occurrences {reference}\nsuppressed occurrences {inactive}\ninstanced nodes {nodes}\ninstanced S3 elements {elements}",recipes.len()).unwrap();
     report.push_str(&names);
+    if let Output::Solids(audit) = output {
+        writeln!(report, "instanced Tet10 elements {}", audit.solid_elements).unwrap();
+        audit.finish(&mut visible, [unassigned, reference, inactive], &mut report)?;
+    }
     Ok(report)
 }
 
@@ -658,8 +826,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retained_binding_observations_reject_a_race_hidden_by_a_later_recipe_read() {
+        let path =
+            forge_dirs::temp_dir().join(format!("forge-fea-retained-race-{}.fg", forge_dirs::process_id()));
+        std::fs::write(&path, "original sheet").unwrap();
+        let original = deps::watch();
+        read_source(&path).unwrap();
+        let placed = PlacedCache {
+            path: path.clone(),
+            switches: "".into(),
+            state: PortableAssembly::default(),
+            evaluation: original.done(),
+            bindings: None,
+        };
+        assert!(Deps::current_many(placed.observations()));
+        let outer = deps::watch();
+        deps::merge(&placed.evaluation);
+        std::fs::write(&path, "changed sheet").unwrap();
+        read_source(&path).unwrap();
+        let snapshot = AssemblyPreview {
+            dependencies: outer.done(),
+            ..Default::default()
+        };
+        assert!(snapshot.dependencies.current());
+        let placement = PlacementUpdate {
+            next: Some(placed),
+            ..Default::default()
+        };
+        assert!(
+            AssemblyCache::default()
+                .publish(snapshot, Entries::new(), placement, &[], Ok(String::new()))
+                .unwrap()
+                .is_none()
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn an_overwritten_read_requeues_early_binding_errors_and_successes() {
-        let path = forge_dirs::temp_dir().join(format!("forge-fea-mixed-generation-{}.fg", forge_dirs::process_id()));
+        let path = forge_dirs::temp_dir().join(format!(
+            "forge-fea-mixed-generation-{}.fg",
+            forge_dirs::process_id()
+        ));
         let mut cache = AssemblyCache::default();
         for prepared in [Err("placed body differs".into()), Ok(String::new())] {
             std::fs::write(&path, "first geometry revision").unwrap();

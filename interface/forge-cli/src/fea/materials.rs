@@ -3,9 +3,9 @@ use super::{Analysis, Domain, Metrics, Study};
 use forge_fea::MaterialModel;
 use std::{fmt::Write as _, path::Path, time::Instant};
 
-pub(super) fn run(path: &Path, list: &str, timings: bool) -> Result<String, String> {
+pub(super) fn run(path: &Path, list: &str, timings: bool, case: Option<&str>) -> Result<String, String> {
     let values = list.split(',').map(parse_pair).collect::<Result<Vec<_>, _>>()?;
-    super::run(path, Analysis::Materials { values, timings })
+    super::run(path, Analysis::Materials { values, timings }, case)
 }
 
 fn parse_pair(item: &str) -> Result<(f64, f64), String> {
@@ -57,7 +57,7 @@ pub(super) fn evaluate(
         revised.nu = nu;
         writeln!(report, "material {e}:{nu}").unwrap();
         report.push_str(header);
-        metrics = domain.report(&revised, revised.force, &field, &mut report)?;
+        metrics = super::report_domain(domain, &revised, revised.force, &field, &mut report)?;
         elapsed(row, "CAD checks, probe sampling and report", start);
     }
     Ok((report, metrics))

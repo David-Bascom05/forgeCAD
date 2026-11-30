@@ -242,6 +242,7 @@ jobs:
           node web/tests/fea_edge_swap.cjs "$GITHUB_WORKSPACE/target/web"
           node web/tests/fea_imported.cjs "$GITHUB_WORKSPACE/target/web"
           node web/tests/fea_assembly.cjs "$GITHUB_WORKSPACE/target/web"
+          node web/tests/fea_solid.cjs "$GITHUB_WORKSPACE/target/web"
           node web/tests/sketches.cjs "$GITHUB_WORKSPACE/target/web"
           node web/tests/export.cjs "$GITHUB_WORKSPACE/target/web"
           node web/tests/chrome.cjs "$GITHUB_WORKSPACE/target/web"

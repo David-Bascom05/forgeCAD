@@ -1,0 +1,615 @@
+//! Inspect the boundary of the prepared quadratic volume mesh. Each display
+//! triangle retains its owning six-node face and incident volume cell.
+use super::gui_fea::Session;
+use super::gui_fea_view::{
+    Action, BACKGROUND, Projection, Raster, SELECTION, View, control, note, panes, raster_size,
+};
+use egui::{Color32, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use forge_fea_lang::solid::SolidPreview;
+use forge_math::Point3;
+use std::collections::HashSet;
+
+pub(super) fn draw_triangles(face: [usize; 6]) -> [[u32; 3]; 4] {
+    let [a, b, c, ab, bc, ca] = face.map(|n| n as u32);
+    [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]
+}
+
+pub(super) struct Document {
+    pub(super) preview: SolidPreview,
+    points: Vec<Point3>,
+    triangles: Vec<[u32; 3]>,
+    qualities: Vec<f64>,
+    fixed: HashSet<usize>,
+    coupled: HashSet<usize>,
+    loaded: HashSet<usize>,
+    loaded_faces: HashSet<[usize; 6]>,
+}
+
+fn sorted(mut nodes: [usize; 6]) -> [usize; 6] {
+    nodes.sort_unstable();
+    nodes
+}
+
+impl Document {
+    pub(super) fn new(preview: SolidPreview) -> Result<Self, String> {
+        let mesh = &preview.domain.mesh;
+        let faces = &preview.inspection.boundary;
+        if mesh.points.len() > u32::MAX as usize || faces.len() > u32::MAX as usize / 4 {
+            return Err("Solid mesh exceeds the viewport index range".into());
+        }
+        let mut triangles = Vec::with_capacity(4 * faces.len());
+        let mut qualities = Vec::with_capacity(4 * faces.len());
+        for face in faces {
+            triangles.extend(draw_triangles(face.nodes));
+            qualities.extend([preview.inspection.cells[face.cell].mean_ratio; 4]);
+        }
+        Ok(Self {
+            points: mesh.points.iter().map(|v| Point3::new(v.x, v.y, v.z)).collect(),
+            fixed: mesh.fixed.iter().copied().collect(),
+            coupled: preview
+                .domain
+                .restraints
+                .as_ref()
+                .into_iter()
+                .flat_map(|(_, coupled)| coupled.iter().copied())
+                .collect(),
+            loaded: mesh.loaded.iter().flatten().copied().collect(),
+            loaded_faces: mesh.loaded.iter().copied().map(sorted).collect(),
+            preview,
+            triangles,
+            qualities,
+        })
+    }
+
+    fn node_tags(&self, node: usize) -> Vec<String> {
+        let mut tags = Vec::new();
+        if self.fixed.contains(&node) {
+            tags.push(format!("Fixed · {}", self.preview.study.fixed));
+        }
+        if let Some((free, _)) = &self.preview.domain.restraints {
+            let axes: Vec<_> = ["X", "Y", "Z"]
+                .into_iter()
+                .enumerate()
+                .filter_map(|(axis, label)| (free[node] & (1 << axis) == 0).then_some(label))
+                .collect();
+            if !axes.is_empty() {
+                tags.push(format!("Restrained {}", axes.join(", ")));
+            }
+        }
+        if self.coupled.contains(&node) {
+            tags.push("Coupled Z displacement".into());
+        }
+        if self.loaded.contains(&node) {
+            tags.push(format!("Load · {}", self.preview.study.loaded));
+        }
+        tags
+    }
+
+    fn face_loaded(&self, face: usize) -> bool {
+        self.loaded_faces
+            .contains(&sorted(self.preview.inspection.boundary[face].nodes))
+    }
+}
+
+struct Isolated {
+    cell: usize,
+    nodes: [usize; 10],
+    points: [Point3; 10],
+    triangles: Vec<[u32; 3]>,
+    qualities: [f64; 16],
+    exterior: [Option<usize>; 4],
+}
+
+impl Isolated {
+    fn new(doc: &Document, cell: usize) -> Self {
+        let nodes = doc.preview.domain.mesh.cells[cell];
+        let local = forge_fea_lang::solid::cell_faces(std::array::from_fn(|i| i));
+        let exterior = local.map(|face| {
+            let ids = sorted(face.map(|n| nodes[n]));
+            doc.preview
+                .inspection
+                .boundary
+                .iter()
+                .position(|f| f.cell == cell && sorted(f.nodes) == ids)
+        });
+        Self {
+            cell,
+            nodes,
+            points: nodes.map(|n| doc.points[n]),
+            exterior,
+            qualities: [doc.preview.inspection.cells[cell].mean_ratio; 16],
+            triangles: local.into_iter().flat_map(draw_triangles).collect(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Inspector {
+    isolated: Option<Isolated>,
+    interior_face: bool,
+    revision: Option<u64>,
+    view: View,
+    projection: Option<Projection>,
+    raster: Option<Raster>,
+    center: Option<[f64; 2]>,
+    zoom: f64,
+    drag: Option<Pos2>,
+    cell: Option<usize>,
+    node: Option<usize>,
+    face: Option<usize>,
+    node_mode: bool,
+    cell_text: String,
+    sizes: [String; 3],
+}
+
+impl Inspector {
+    fn select_cell(&mut self, id: Option<usize>) {
+        self.cell = id;
+        self.interior_face = false;
+        if self.isolated.take().is_some() {
+            self.reset_camera();
+        }
+        self.face = None;
+        self.node = None;
+        self.cell_text = id.map(|c| (c + 1).to_string()).unwrap_or_default();
+    }
+
+    fn reset_camera(&mut self) {
+        self.projection = None;
+        self.raster = None;
+        self.center = None;
+        self.zoom = 1.;
+    }
+
+    fn reset(&mut self, revision: u64, doc: &Document) {
+        if self.revision == Some(revision) {
+            return;
+        }
+        let study = &doc.preview.study;
+        *self = Self {
+            revision: Some(revision),
+            view: self.view,
+            zoom: 1.,
+            sizes: [
+                study.h.to_string(),
+                study.local_h.to_string(),
+                study.circumferential.map(|x| x.to_string()).unwrap_or_default(),
+            ],
+            ..Default::default()
+        };
+    }
+}
+
+fn canvas(ui: &mut Ui, area: Rect, doc: &Document, state: &mut Inspector, places: &mut Vec<(String, Rect)>) {
+    let pointer = ui.interact(
+        area,
+        ui.scope_id().with("fea-solid-mesh"),
+        Sense::click_and_drag(),
+    );
+    let paint = ui.painter().with_clip_rect(area);
+    let isolate = state.isolated.as_ref();
+    let (points, triangles, qualities): (&[Point3], &[[u32; 3]], &[f64]) = match isolate {
+        Some(i) => (&i.points, &i.triangles, &i.qualities),
+        None => (&doc.points, &doc.triangles, &doc.qualities),
+    };
+    let pr = state
+        .projection
+        .get_or_insert_with(|| Projection::new(points, state.view));
+    let size = raster_size(area, ui.input(|i| i.max_texture_side));
+    let center = state.center.unwrap_or_else(|| pr.center());
+    let scale = pr.scale(size) * state.zoom;
+    if state
+        .raster
+        .as_ref()
+        .is_none_or(|r| r.size != size || r.center != center || r.scale != scale)
+    {
+        state.raster = Some(Raster::new(size, center, scale));
+    }
+    let raster = state.raster.as_mut().unwrap();
+    raster.draw(ui.ctx(), triangles, qualities, pr);
+    if pointer.drag_started() {
+        state.drag = ui.input(|i| i.pointer.press_origin());
+    }
+    let drag = state
+        .drag
+        .zip(ui.input(|i| i.pointer.latest_pos()))
+        .map_or(Vec2::ZERO, |(a, b)| b - a);
+    let image_rect = area.translate(drag);
+    if let Some(tex) = &raster.texture {
+        paint.image(
+            tex.id(),
+            image_rect,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
+            Color32::WHITE,
+        );
+        if let Some((offset, _)) = raster.sample(None) {
+            let p = Pos2::new(
+                area.left() + ((offset % size[0]) as f32 + 0.5) * area.width() / size[0] as f32,
+                area.top() + ((offset / size[0]) as f32 + 0.5) * area.height() / size[1] as f32,
+            );
+            note(places, "sample", Rect::from_center_size(p, Vec2::splat(2.)));
+        }
+        if pointer.clicked()
+            && let Some(pos) = pointer.interact_pointer_pos()
+        {
+            let triangle = raster.pick(pos, area).map(|id| id - 1);
+            let picked_face = triangle.map(|t| t / 4);
+            state.face = picked_face.and_then(|face| match isolate {
+                Some(i) => i.exterior[face],
+                None => Some(face),
+            });
+            state.interior_face = picked_face.is_some() && state.face.is_none();
+            state.cell = picked_face
+                .map(|f| isolate.map_or_else(|| doc.preview.inspection.boundary[f].cell, |i| i.cell));
+            state.cell_text = state.cell.map(|i| (i + 1).to_string()).unwrap_or_default();
+            state.node = triangle.filter(|_| state.node_mode).and_then(|t| {
+                triangles[t]
+                    .map(|n| n as usize)
+                    .into_iter()
+                    .min_by(|a, b| {
+                        let distance = |n: usize| raster.screen(pr.nodes[n], area).distance_sq(pos);
+                        distance(*a).total_cmp(&distance(*b)).then_with(|| a.cmp(b))
+                    })
+                    .map(|local| isolate.map_or(local, |i| i.nodes[local]))
+            });
+        }
+        if let Some(c) = state.cell {
+            let nodes = doc.preview.domain.mesh.cells[c];
+            let point = |local: usize| {
+                raster.screen(
+                    pr.nodes[if isolate.is_some() { local } else { nodes[local] }],
+                    image_rect,
+                )
+            };
+            // VTK quadratic tetrahedron edge order.
+            for (i, (a, b)) in [(0, 1), (1, 2), (2, 0), (0, 3), (1, 3), (2, 3)]
+                .into_iter()
+                .enumerate()
+            {
+                let m = point(i + 4);
+                for end in [a, b] {
+                    paint.line_segment([point(end), m], Stroke::new(1.6, SELECTION));
+                }
+            }
+        }
+        if let Some(n) = state.node {
+            let local = match isolate {
+                Some(i) => i.nodes.iter().position(|id| *id == n),
+                None => Some(n),
+            };
+            if let Some(local) = local {
+                paint.circle_filled(raster.screen(pr.nodes[local], image_rect), 4., SELECTION);
+            }
+        }
+    }
+    if pointer.drag_stopped() {
+        state.center = Some(raster.panned_center(drag, area));
+        state.drag = None;
+        ui.ctx().request_repaint();
+    }
+}
+
+pub(super) fn show(
+    ui: &mut Ui,
+    rect: Rect,
+    s: &mut Session,
+    places: &mut Vec<(String, Rect)>,
+) -> Option<Action> {
+    if rect.width() < 10. || rect.height() < 10. {
+        return None;
+    }
+    let (area, panel) = panes(rect);
+    ui.painter().rect_filled(rect, 0., ui.visuals().panel_fill);
+    ui.painter().rect_filled(area, 0., BACKGROUND);
+    note(places, "mesh", area);
+    let undo = s.can_undo();
+    let redo = s.can_redo();
+    let dirty = s.dirty();
+    let saving = s.saving();
+    let status = s.status().to_owned();
+    let doc = s.solid.as_ref().filter(|_| !s.pending && s.error.is_none());
+    let state = &mut s.solid_inspector;
+    if let Some(doc) = doc {
+        state.reset(s.revision, doc);
+        canvas(ui, area, doc, state, places);
+    } else {
+        ui.painter().text(
+            area.center(),
+            egui::Align2::CENTER_CENTER,
+            if s.pending {
+                "Preparing solid mesh…"
+            } else {
+                "Mesh unavailable"
+            },
+            egui::FontId::proportional(15.),
+            Color32::WHITE,
+        );
+    }
+    let mut action = None;
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .id_salt("fea-solid-controls")
+            .max_rect(panel)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+        |ui| {
+            ui.set_clip_rect(panel);
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.heading("Solid mesh");
+                if let Some(doc) = doc {
+                    let p = &doc.preview;
+                    let mesh = &p.domain.mesh;
+                    ui.label(format!(
+                        "{} nodes · {} Tet10 elements",
+                        mesh.points.len(),
+                        mesh.cells.len()
+                    ));
+                    ui.label(format!("{} exterior faces", p.inspection.boundary.len()));
+                    ui.horizontal_wrapped(|ui| {
+                        for (key, text, v) in [
+                            ("iso", "Iso", View::Iso),
+                            ("xy", "XY", View::Xy),
+                            ("xz", "XZ", View::Xz),
+                            ("yz", "YZ", View::Yz),
+                        ] {
+                            let b = ui.selectable_label(state.view == v, text);
+                            note(places, key, b.rect);
+                            if b.clicked() && state.view != v {
+                                state.view = v;
+                                state.projection = None;
+                                state.center = None;
+                                state.zoom = 1.;
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if control(ui, places, "out", "−", state.zoom > 0.125) {
+                            state.zoom = (state.zoom / 1.6).max(0.125);
+                        }
+                        if control(ui, places, "in", "+", state.zoom < 1e6) {
+                            state.zoom = (state.zoom * 1.6).min(1e6);
+                        }
+                        if control(ui, places, "fit", "Fit", true) {
+                            state.zoom = 1.;
+                            state.center = None;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        for (key, label, mode) in [("elements", "Elements", false), ("nodes", "Nodes", true)]
+                        {
+                            let b = ui.selectable_label(state.node_mode == mode, label);
+                            note(places, key, b.rect);
+                            if b.clicked() {
+                                state.node_mode = mode;
+                                state.node = None;
+                            }
+                        }
+                    });
+                    if state.node_mode {
+                        ui.small("Click a face to select its nearest displayed node.");
+                    }
+                    ui.horizontal(|ui| {
+                        let input = ui.add(
+                            egui::TextEdit::singleline(&mut state.cell_text)
+                                .desired_width(62.)
+                                .hint_text("Tet10 ID"),
+                        );
+                        note(places, "element-id", input.rect);
+                        let id = state
+                            .cell_text
+                            .parse::<usize>()
+                            .ok()
+                            .filter(|n| (1..=mesh.cells.len()).contains(n));
+                        if control(ui, places, "select-element", "Select", id.is_some()) {
+                            state.select_cell(id.map(|v| v - 1));
+                        }
+                        if control(ui, places, "worst", "Worst", true) {
+                            state.select_cell(Some(p.inspection.worst_cell));
+                        }
+                    });
+                    let isolating = state.isolated.is_some();
+                    if control(
+                        ui,
+                        places,
+                        "isolate",
+                        if isolating {
+                            "Show full mesh"
+                        } else {
+                            "Isolate selected Tet10"
+                        },
+                        isolating || state.cell.is_some(),
+                    ) {
+                        state.isolated = if isolating {
+                            None
+                        } else {
+                            state.cell.map(|c| Isolated::new(doc, c))
+                        };
+                        state.interior_face = false;
+                        state.face = None;
+                        state.node = None;
+                        state.reset_camera();
+                    }
+                    if let Some(i) = &state.isolated {
+                        ui.label(format!("Isolated Tet10 {}", i.cell + 1));
+                    }
+                    if control(ui, places, "split", "Split selected Tet10", state.cell.is_some())
+                        && let Some(c) = state.cell
+                    {
+                        action = Some(Action::SplitTet(c, s.revision));
+                    }
+                    if let Some(active) = &p.study.active_case {
+                        ui.label("Load case");
+                        ui.horizontal_wrapped(|ui| {
+                            for name in &p.study.case_names {
+                                let b = ui.selectable_label(name == active, name);
+                                note(places, &format!("case:{name}"), b.rect);
+                                if b.clicked() && name != active {
+                                    action = Some(Action::SolidCase(name.clone(), s.revision));
+                                }
+                            }
+                        });
+                    }
+                    for (i, field, label, key, button, value) in [
+                        (0, "size_mm", "Global size (mm)", "size", "apply", Some(p.study.h)),
+                        (
+                            1,
+                            "local_mm",
+                            "Local size (mm)",
+                            "local-size",
+                            "apply-local",
+                            p.study.refine.as_ref().map(|_| p.study.local_h),
+                        ),
+                        (
+                            2,
+                            "circumferential_mm",
+                            "Circumferential size (mm)",
+                            "circ-size",
+                            "apply-circ",
+                            p.study.circumferential,
+                        ),
+                    ] {
+                        if let Some(value) = value {
+                            ui.label(label);
+                            ui.horizontal(|ui| {
+                                let b = ui
+                                    .add(egui::TextEdit::singleline(&mut state.sizes[i]).desired_width(78.));
+                                note(places, key, b.rect);
+                                let input = state.sizes[i]
+                                    .parse::<f64>()
+                                    .ok()
+                                    .filter(|x| x.is_finite() && *x > 0. && *x != value);
+                                if control(ui, places, button, "Apply", input.is_some())
+                                    && let Some(x) = input
+                                {
+                                    action = Some(Action::SolidSize(field, x, s.revision));
+                                }
+                            });
+                        }
+                    }
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if control(ui, places, "undo", "Undo", undo) {
+                        action = Some(Action::Undo);
+                    }
+                    if control(ui, places, "redo", "Redo", redo) {
+                        action = Some(Action::Redo);
+                    }
+                    if control(ui, places, "save", "Save", dirty && !saving) {
+                        action = Some(Action::Save);
+                    }
+                });
+                ui.label(status);
+                if let Some(doc) = doc {
+                    let p = &doc.preview;
+                    if let Some(c) = state.cell {
+                        let q = &p.inspection.cells[c];
+                        ui.separator();
+                        let label = ui.strong(format!("Tet10 {}", c + 1));
+                        note(places, "selected", label.rect);
+                        ui.label(format!("Corner mean ratio {:.6}", q.mean_ratio));
+                        ui.label(format!(
+                            "Minimum sampled scaled Jacobian {:.6}",
+                            q.min_scaled_jacobian
+                        ));
+                        let ids = p.domain.mesh.cells[c].map(|n| (n + 1).to_string());
+                        ui.label(format!("Nodes {}", ids.join(", ")));
+                        if let Some(face) = state.face {
+                            if doc.face_loaded(face) {
+                                ui.label(format!("Loaded face · {}", p.study.loaded));
+                            } else {
+                                ui.label("Exterior face");
+                            }
+                        }
+                        if state.interior_face {
+                            let label = ui.label("Interior face");
+                            note(places, "interior-face", label.rect);
+                        }
+                        if let Some(n) = state.node {
+                            let v = doc.points[n];
+                            let label = ui.strong(format!("Node {}", n + 1));
+                            note(places, "selected-node", label.rect);
+                            ui.label(format!("({:.5}, {:.5}, {:.5}) mm", v.x, v.y, v.z));
+                            for tag in doc.node_tags(n) {
+                                ui.label(tag);
+                            }
+                        }
+                    }
+                    ui.separator();
+                    ui.label(format!("Domain {}", p.study.domain));
+                    if let Some(refine) = &p.study.refine {
+                        ui.label(format!("Local refinement · {refine}"));
+                    }
+                    ui.label(p.part.display().to_string());
+                    if control(ui, places, "open-source", "Open source CAD", true) {
+                        action = Some(Action::OpenDocument(p.part.display().to_string()));
+                    }
+                }
+            });
+        },
+    );
+    action
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn ui_state(s: &Session) -> forge_agent::json::Json {
+    use forge_agent::json::Json;
+    let d = s.solid.as_ref().filter(|_| !s.pending && s.error.is_none());
+    let p = d.map(|d| &d.preview);
+    let i = &s.solid_inspector;
+    let valid = d.is_some() && i.revision == Some(s.revision);
+    let selected = i.cell.filter(|_| valid);
+    let integer = |n: Option<usize>| n.map_or(Json::Null, |n| Json::Num(n as f64));
+    Json::obj(vec![
+        ("kind", "solid".into()),
+        ("path", s.path.clone().into()),
+        ("revision", Json::Num(s.revision as f64)),
+        ("pending", s.pending.into()),
+        ("dirty", s.dirty().into()),
+        ("saving", s.saving().into()),
+        ("status", s.status().into()),
+        ("error", s.error.clone().map_or(Json::Null, Json::Str)),
+        (
+            "quality_issue",
+            p.and_then(|p| p.quality_issue.clone())
+                .map_or(Json::Null, Json::Str),
+        ),
+        ("nodes", integer(p.map(|p| p.domain.mesh.points.len()))),
+        ("elements", integer(p.map(|p| p.domain.mesh.cells.len()))),
+        ("exterior_faces", integer(p.map(|p| p.inspection.boundary.len()))),
+        ("worst_element", integer(p.map(|p| p.inspection.worst_cell + 1))),
+        ("selected_element", integer(selected.map(|c| c + 1))),
+        ("selected_node", integer(i.node.filter(|_| valid).map(|n| n + 1))),
+        (
+            "selected_face_loaded",
+            d.zip(i.face.filter(|_| valid))
+                .map_or(Json::Null, |(d, f)| d.face_loaded(f).into()),
+        ),
+        (
+            "part",
+            p.map_or(Json::Null, |p| p.part.display().to_string().into()),
+        ),
+        ("size_mm", p.map_or(Json::Null, |p| Json::Num(p.study.h))),
+        (
+            "local_mm",
+            p.filter(|p| p.study.refine.is_some())
+                .map_or(Json::Null, |p| Json::Num(p.study.local_h)),
+        ),
+        (
+            "circumferential_mm",
+            p.and_then(|p| p.study.circumferential)
+                .map_or(Json::Null, Json::Num),
+        ),
+        (
+            "active_case",
+            p.and_then(|p| p.study.active_case.clone())
+                .map_or(Json::Null, Json::Str),
+        ),
+        (
+            "isolated_element",
+            integer(i.isolated.as_ref().filter(|_| valid).map(|iso| iso.cell + 1)),
+        ),
+        (
+            "rasterized",
+            (valid && i.raster.as_ref().is_some_and(|r| r.texture.is_some())).into(),
+        ),
+    ])
+}

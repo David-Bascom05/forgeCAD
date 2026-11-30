@@ -111,7 +111,13 @@ fn bracket_remeshes_and_probe_follows_the_named_bore() {
     assert!(p.run(&[]).unwrap_err().contains("selection missing.wall"));
     p.write("study.fg", STUDY);
     p.write("bracket.fg", &BRACKET.replace("depth: thru", "depth: 4"));
-    assert!(p.run(&[]).unwrap_err().contains("plain through-holes"));
+    let blind = p.run(&[]).unwrap();
+    assert!(blind.contains("mesher unstructured"));
+    assert!(blind.contains("probe centre mm Vec3 { x: 35.0, y: 25.0, z: 12.0 }"));
+    // The 4 mm pocket restores 10 mm of material below the original radius-5 bore.
+    let expected = scalar(&initial, "CAD volume mm3 ") + 250. * std::f64::consts::PI;
+    assert!((scalar(&blind, "CAD volume mm3 ") - expected).abs() < 1e-7);
+    assert!((scalar(&blind, "mesh volume mm3 ") - expected).abs() < 0.01);
 }
 #[test]
 fn folded_sheet_resolves_in_presence_of_its_unfold() {
@@ -952,6 +958,8 @@ base = sheet(plan, t: 2, r: 2, bend: kfactor(ratio(0.4)))
 mod assembly_case;
 #[path = "fea/assembly_mesh.rs"]
 mod assembly_mesh;
+#[path = "fea/geometric_selection.rs"]
+mod geometric_selection;
 #[path = "fea/deck_readback.rs"]
 mod deck_readback;
 #[path = "fea/shell_cases.rs"]
@@ -1056,4 +1064,56 @@ fn load_scales_reject_empty_nonfinite_and_invalid_physical_loads() {
                 .contains("positive finite scaled pressure")
         );
     }
+}
+
+#[test]
+fn named_solid_cases_solve_and_export_the_selected_physical_load() {
+    let p = Project::new("named-solid-cases");
+    p.write("bracket.fg", BRACKET);
+    let named = include_str!("../../../examples/structural/bracket_cases.fg")
+        .replace("../machined/bracket.fg", "bracket.fg");
+    let pressure = include_str!("../../../examples/structural/bracket_pressure_study.fg")
+        .replace("../machined/bracket.fg", "bracket.fg");
+    for (name, original, card) in [
+        ("pull", STUDY, "*CLOAD"),
+        ("bearing", pressure.as_str(), "*DLOAD"),
+    ] {
+        p.write("study.fg", original);
+        let reference = p.run(&["--vtk", "reference.vtk"]).unwrap();
+        p.write("study.fg", &named);
+        let case_report = p.run(&["--case", name, "--vtk", "selected.vtk"]).unwrap();
+        assert_eq!(case_report, format!("solid case {name}\n{reference}"));
+        assert_eq!(
+            fs::read(p.0.join("selected.vtk")).unwrap(),
+            fs::read(p.0.join("reference.vtk")).unwrap()
+        );
+        p.run(&["--case", name, "--solid-deck", "selected.inp"]).unwrap();
+        assert!(
+            fs::read_to_string(p.0.join("selected.inp"))
+                .unwrap()
+                .lines()
+                .any(|line| line == card)
+        );
+        assert_eq!(fs::read_to_string(p.0.join("study.fg")).unwrap(), named);
+    }
+    assert!(
+        p.run(&["--case", "absent", "--inspect"])
+            .unwrap_err()
+            .contains("unknown solid case")
+    );
+    assert!(
+        p.run(&["--inspect-faces"])
+            .unwrap()
+            .starts_with("solid case pull\n")
+    );
+    let old = fs::read(p.0.join("selected.inp")).unwrap();
+    p.write(
+        "study.fg",
+        &named.replace("bore_h.wall\", pressure_mpa", "missing.wall\", pressure_mpa"),
+    );
+    let error = p
+        .run(&["--case", "bearing", "--solid-deck", "selected.inp"])
+        .unwrap_err();
+    assert!(error.contains("bearing") && error.contains("missing.wall"));
+    assert_eq!(fs::read(p.0.join("selected.inp")).unwrap(), old);
 }

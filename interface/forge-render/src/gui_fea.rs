@@ -1,5 +1,6 @@
 //! Structural study text and its revision-bound preview, owned by the document tab.
-use super::{Gui, LastBuilt, Waker, gui_fea_assembly_view, gui_fea_view, name_of};
+use super::gui_fea_assembly_view::solids as solid_assembly;
+use super::{Gui, LastBuilt, Waker, gui_fea_assembly_view, gui_fea_solid_view, gui_fea_view, name_of};
 use forge_fea_lang::{AssemblyCache, AssemblyPreview, Preview};
 use forge_lang::deps::{self, Deps};
 #[cfg(not(target_arch = "wasm32"))]
@@ -32,27 +33,49 @@ pub(super) fn is_structural(source: &str) -> bool {
         == Some("structural")
 }
 
-fn assembly_mode(source: &str) -> Option<bool> {
-    use forge_lang::syntax::{self, StmtKind};
-    let program = syntax::parse(source).ok()?;
-    Some(
-        program
-            .iter()
-            .any(|stmt| matches!(&stmt.kind, StmtKind::Assign { name, .. } if name == "assembly")),
-    )
+#[derive(Clone, Copy, PartialEq, Default)]
+enum Mode {
+    #[default]
+    Shell,
+    Assembly,
+    SolidAssembly,
+    Solid,
 }
+impl Mode {
+    fn from_source(source: &str) -> Option<Self> {
+        use forge_lang::syntax::{self, StmtKind};
+        let program = syntax::parse(source).ok()?;
+        let has = |field: &str| {
+            program
+                .iter()
+                .any(|stmt| matches!(&stmt.kind, StmtKind::Assign { name, .. } if name == field))
+        };
+        Some(if has("assembly") && has("solid_studies") {
+            Self::SolidAssembly
+        } else if has("assembly") {
+            Self::Assembly
+        } else if has("domain") {
+            Self::Solid
+        } else {
+            Self::Shell
+        })
+    }
 
-fn preparing(assembly: bool) -> &'static str {
-    if assembly {
-        "Preparing assembly shell meshes"
-    } else {
-        "Preparing shell mesh"
+    fn preparing(self) -> &'static str {
+        match self {
+            Self::SolidAssembly => "Preparing solid assembly meshes",
+            Self::Assembly => "Preparing assembly shell meshes",
+            Self::Shell => "Preparing shell mesh",
+            Self::Solid => "Preparing solid mesh",
+        }
     }
 }
 
 enum Prepared {
     Shell(Box<Preview>),
     Assembly(AssemblyPreview),
+    SolidAssembly(Box<solid_assembly::Document>),
+    Solid(Box<gui_fea_solid_view::Document>),
     Retry,
 }
 
@@ -90,15 +113,21 @@ pub(crate) struct Session {
     pub(super) path: String,
     pub(super) source: String,
     pub(super) preview: Option<Preview>,
+    pub(super) solid: Option<gui_fea_solid_view::Document>,
+    pub(super) solid_assembly: Option<solid_assembly::Document>,
+    pub(super) solid_assembly_inspector: solid_assembly::SolidInspector,
+    pub(super) solid_inspector: gui_fea_solid_view::Inspector,
     pub(super) assembly_preview: Option<AssemblyPreview>,
     pub(super) assembly_issues: Vec<String>,
     pub(super) status: String,
     pub(super) error: Option<String>,
     pub(super) pending: bool,
     pub(super) revision: u64,
+    pub(super) shell_jobs_started: u64,
     pub(super) inspector: gui_fea_view::Inspector,
     pub(super) assembly_inspector: gui_fea_assembly_view::Inspector,
     pub(super) dependencies: Arc<Deps>,
+    split_origin: Option<(usize, usize)>,
     announced: String,
     saved: String,
     saved_target: Option<PathBuf>,
@@ -106,27 +135,33 @@ pub(crate) struct Session {
     undo: Vec<String>,
     redo: Vec<String>,
     job: Option<(u64, Receiver<Completed>)>,
-    assembly: bool,
+    mode: Mode,
     assembly_cache: Option<AssemblyCache>,
 }
 
 impl Session {
     fn new(path: &str, text: &str) -> Self {
         let (undo, redo) = forge_lang::undo::history(Path::new(path), text).unwrap_or_default();
-        let assembly = assembly_mode(text).unwrap_or_default();
+        let mode = Mode::from_source(text).unwrap_or_default();
         Self {
             path: path.into(),
             source: text.into(),
             preview: None,
+            solid: None,
+            solid_assembly: None,
+            solid_assembly_inspector: Default::default(),
+            solid_inspector: Default::default(),
             assembly_preview: None,
             assembly_issues: Vec::new(),
-            status: preparing(assembly).into(),
+            status: mode.preparing().into(),
             error: None,
             pending: true,
             revision: 1,
+            shell_jobs_started: 0,
             inspector: Default::default(),
             assembly_inspector: Default::default(),
             dependencies: Default::default(),
+            split_origin: None,
             announced: String::new(),
             saved: text.into(),
             saved_target: forge_dirs::fs::canonicalize(path).ok(),
@@ -134,13 +169,21 @@ impl Session {
             undo,
             redo,
             job: None,
-            assembly,
+            mode,
             assembly_cache: None,
         }
     }
 
+    pub(super) fn is_solid_assembly(&self) -> bool {
+        self.mode == Mode::SolidAssembly
+    }
+
     pub(super) fn is_assembly(&self) -> bool {
-        self.assembly
+        self.mode == Mode::Assembly
+    }
+
+    pub(super) fn is_solid(&self) -> bool {
+        self.mode == Mode::Solid
     }
 
     pub(super) fn can_undo(&self) -> bool {
@@ -175,6 +218,8 @@ impl Session {
 
     pub(super) fn resident(&self) -> bool {
         self.preview.is_some()
+            || self.solid_assembly.is_some()
+            || self.solid.is_some()
             || self.assembly_preview.is_some()
             || self.assembly_cache.is_some()
             || self.job.is_some()
@@ -183,6 +228,8 @@ impl Session {
     pub(super) fn evict(&mut self) {
         self.job = None;
         self.inspector = Default::default();
+        self.solid_assembly_inspector = Default::default();
+        self.solid_inspector = Default::default();
         self.assembly_inspector = Default::default();
         self.assembly_cache = None;
         if self.error.is_none() {
@@ -191,23 +238,30 @@ impl Session {
     }
 
     pub(super) fn rebuild(&mut self) {
+        self.split_origin = None;
         self.preview = None;
+        self.solid = None;
+        self.solid_assembly = None;
+        self.solid_assembly_inspector = Default::default();
         self.assembly_preview = None;
         self.assembly_issues.clear();
-        if let Some(mode) = assembly_mode(&self.source) {
-            if self.assembly && !mode {
+        if let Some(mode) = Mode::from_source(&self.source) {
+            if mode != Mode::Assembly {
                 self.assembly_cache = None;
             }
-            self.assembly = mode;
+            self.mode = mode;
         }
         self.error = None;
         self.pending = true;
         self.revision += 1;
-        self.status = preparing(self.assembly).into();
+        self.status = self.mode.preparing().into();
     }
 
     fn failed(&mut self, why: String) {
         self.preview = None;
+        self.solid = None;
+        self.solid_assembly = None;
+        self.solid_assembly_inspector = Default::default();
         self.assembly_preview = None;
         self.assembly_issues.clear();
         self.pending = false;
@@ -240,10 +294,14 @@ impl Session {
         }
     }
 
+    fn record_edit(&mut self, text: String) {
+        self.undo.push(std::mem::replace(&mut self.source, text));
+        self.redo.clear();
+    }
+
     fn edit(&mut self, text: String) {
         if text != self.source {
-            self.undo.push(std::mem::replace(&mut self.source, text));
-            self.redo.clear();
+            self.record_edit(text);
             self.rebuild();
         }
     }
@@ -370,6 +428,48 @@ impl Session {
         false
     }
 
+    fn publish_shell(&mut self, preview: Preview) {
+        self.status = preview
+            .quality_issue
+            .clone()
+            .unwrap_or_else(|| format!("Shell mesh ready · {} elements", preview.mesh.triangles.len()));
+        self.pending = false;
+        self.preview = Some(preview);
+    }
+
+    fn edit_edge(
+        &mut self,
+        revision: u64,
+        operation: forge_fea_lang::ShellEdgeEdit,
+        element: usize,
+        edge: usize,
+    ) {
+        if revision != self.revision || self.pending || self.error.is_some() || !self.clean_study_current() {
+            return;
+        }
+        let Some(mut preview) = self.preview.take() else {
+            return;
+        };
+        // The kernel checks the CAD bindings and bytes immediately before committing.
+        // The document owns the authored path, which can also change during that preparation.
+        let result = forge_fea_lang::apply_edge_edit(&mut preview, &self.source, operation, element, edge);
+        if !self.clean_study_current() {
+            return;
+        }
+        match result {
+            Ok(text) => {
+                self.record_edit(text);
+                self.revision += 1;
+                self.publish_shell(preview);
+            }
+            Err(_) if !preview.dependencies.current() => self.rebuild(),
+            Err(why) => {
+                self.preview = Some(preview);
+                self.status = why;
+            }
+        }
+    }
+
     fn poll(&mut self, wake: &Waker) {
         if let Some((asked, job)) = &self.job {
             match job.try_recv() {
@@ -378,7 +478,7 @@ impl Session {
                     // A superseded assembly still returns its reusable definition
                     // cache. The next update revalidates every candidate against
                     // the latest authored inputs; its earlier scene is discarded.
-                    if self.assembly {
+                    if self.is_assembly() {
                         self.assembly_cache = done.cache;
                     }
                     if self.pending && self.revision == done.revision {
@@ -390,15 +490,40 @@ impl Session {
                         {
                             self.dependencies = Arc::new(done.dependencies);
                             match done.result {
-                                Ok(Prepared::Shell(preview)) => {
-                                    self.status = preview.quality_issue.clone().unwrap_or_else(|| {
-                                        format!(
-                                            "Shell mesh ready · {} elements",
-                                            preview.mesh.triangles.len()
-                                        )
-                                    });
+                                Ok(Prepared::Shell(preview)) => self.publish_shell(*preview),
+                                Ok(Prepared::Solid(doc)) => {
+                                    let count = doc.preview.domain.mesh.cells.len();
+                                    self.status = match self.split_origin.take() {
+                                        Some((id, before)) => {
+                                            format!("Split Tet10 {} · {before} → {count} elements", id + 1)
+                                        }
+                                        None => format!("Solid mesh ready · {count} Tet10 elements"),
+                                    };
+                                    if let Some(issue) = &doc.preview.quality_issue {
+                                        self.status.push_str(&format!(" · {issue}"));
+                                    }
                                     self.pending = false;
-                                    self.preview = Some(*preview);
+                                    self.solid = Some(*doc);
+                                }
+                                Ok(Prepared::SolidAssembly(doc)) => {
+                                    self.assembly_issues = doc
+                                        .scene
+                                        .definitions
+                                        .iter()
+                                        .filter_map(|d| {
+                                            d.preview
+                                                .quality_issue
+                                                .as_ref()
+                                                .map(|issue| format!("{} · {issue}", d.label))
+                                        })
+                                        .collect();
+                                    self.status = format!(
+                                        "Solid assembly ready · {} occurrences · {} definitions",
+                                        doc.scene.occurrences.len(),
+                                        doc.scene.definitions.len()
+                                    );
+                                    self.solid_assembly = Some(*doc);
+                                    self.pending = false;
                                 }
                                 Ok(Prepared::Assembly(preview)) => {
                                     self.assembly_issues = preview
@@ -440,7 +565,7 @@ impl Session {
                     let asked = *asked;
                     self.job = None;
                     if self.pending && self.revision == asked {
-                        self.failed("The shell mesh job ended without a result".into());
+                        self.failed("The mesh job ended without a result".into());
                         self.revision += 1;
                     }
                 }
@@ -448,6 +573,9 @@ impl Session {
         }
         if !self.pending {
             return;
+        }
+        if self.mode == Mode::Shell {
+            self.shell_jobs_started += 1;
         }
         let (tx, rx) = mpsc::channel();
         self.job = Some((self.revision, rx));
@@ -457,8 +585,9 @@ impl Session {
         let source = self.source.clone();
         let revision = self.revision;
         let wake = wake.clone();
+        let mode = self.mode;
         let mut cache = self
-            .assembly
+            .is_assembly()
             .then(|| self.assembly_cache.take().unwrap_or_default());
         crate::plat::spawn("forge-fea-preview", move || {
             let watch = deps::watch();
@@ -466,6 +595,16 @@ impl Session {
                 cache
                     .update_current(&path, &source)
                     .map(|preview| preview.map_or(Prepared::Retry, Prepared::Assembly))
+            } else if mode == Mode::SolidAssembly {
+                forge_fea_lang::assembly::solid_scene(&path, &source)
+                    .and_then(solid_assembly::Document::new)
+                    .map(Box::new)
+                    .map(Prepared::SolidAssembly)
+            } else if mode == Mode::Solid {
+                forge_fea_lang::solid::prepare(&path, &source)
+                    .and_then(gui_fea_solid_view::Document::new)
+                    .map(Box::new)
+                    .map(Prepared::Solid)
             } else {
                 forge_fea_lang::preview(&path, &source)
                     .map(Box::new)
@@ -511,12 +650,17 @@ impl Gui {
             .as_ref()
             .is_none_or(|build| build.seq != session.revision)
         {
-            let quality = session.preview.as_ref().and_then(|p| p.quality_issue.as_ref());
+            let quality = session
+                .preview
+                .as_ref()
+                .and_then(|p| p.quality_issue.as_ref())
+                .or_else(|| session.solid.as_ref()?.preview.quality_issue.as_ref());
             self.last_built = Some(LastBuilt {
                 seq: session.revision,
                 checked: !session.pending,
-                ok: (session.preview.is_some() && quality.is_none())
-                    || (session.assembly_preview.is_some() && session.assembly_issues.is_empty()),
+                ok: ((session.preview.is_some() || session.solid.is_some()) && quality.is_none())
+                    || ((session.assembly_preview.is_some() || session.solid_assembly.is_some())
+                        && session.assembly_issues.is_empty()),
                 measure: None,
                 issues: session
                     .error
@@ -537,28 +681,51 @@ impl Gui {
                 Ok(text) => session.edit(text),
                 Err(why) => session.status = why,
             },
-            Action::EditEdge {
-                operation,
-                revision,
-                element,
-                edge,
-            } => {
-                if !session.pending
-                    && session.error.is_none()
-                    && revision == session.revision
+            Action::SolidSize(field, value, revision) => {
+                if session.revision == revision && session.solid.is_some() && session.clean_study_current() {
+                    match forge_fea_lang::solid::set_size(&session.source, field, value) {
+                        Ok(text) => session.edit(text),
+                        Err(why) => session.status = why,
+                    }
+                }
+            }
+            Action::SolidCase(name, revision) => {
+                if session.revision == revision && session.solid.is_some() && session.clean_study_current() {
+                    match forge_fea_lang::solid::set_active_case(&session.source, &name) {
+                        Ok(text) => session.edit(text),
+                        Err(why) => session.status = why,
+                    }
+                }
+            }
+            Action::SplitTet(cell, revision) => {
+                if session.revision == revision
                     && session.clean_study_current()
-                    && let Some(preview) = session.preview.as_ref()
+                    && let Some(doc) = session.solid.as_ref()
                 {
-                    if !preview.dependencies.current() {
+                    if !doc.preview.dependencies.current() {
                         session.rebuild();
                     } else {
-                        match operation.apply(&session.source, preview, element, edge) {
-                            Ok(text) => session.edit(text),
+                        let before = doc.preview.domain.mesh.cells.len();
+                        match forge_fea_lang::solid_edit::append_split(
+                            &session.source,
+                            &doc.preview.domain.mesh,
+                            cell,
+                        ) {
+                            Ok(text) => {
+                                session.edit(text);
+                                session.split_origin = Some((cell, before));
+                            }
                             Err(why) => session.status = why,
                         }
                     }
                 }
             }
+            Action::EditEdge {
+                operation,
+                revision,
+                element,
+                edge,
+            } => session.edit_edge(revision, operation, element, edge),
             Action::Undo => session.undo(),
             Action::Redo => session.redo(),
             Action::Save => {
@@ -594,7 +761,9 @@ impl Gui {
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn fea_state(&self) -> forge_agent::json::Json {
         match self.fea.as_ref() {
+            Some(session) if session.is_solid_assembly() => solid_assembly::ui_state(session),
             Some(session) if session.is_assembly() => gui_fea_assembly_view::ui_state(session),
+            Some(session) if session.is_solid() => gui_fea_solid_view::ui_state(session),
             Some(session) => gui_fea_view::ui_state(session),
             None => forge_agent::json::Json::Null,
         }
@@ -603,8 +772,12 @@ impl Gui {
     /// Fingerprint of the FE geometry published in the current editor tab.
     pub fn fea_mesh_signature(&self) -> Option<String> {
         let session = self.fea.as_ref().filter(|s| !s.pending && s.error.is_none())?;
-        if session.is_assembly() {
+        if let Some(doc) = &session.solid_assembly {
+            Some(doc.scene.signature())
+        } else if session.is_assembly() {
             session.assembly_preview.as_ref().map(AssemblyPreview::signature)
+        } else if let Some(doc) = &session.solid {
+            Some(doc.preview.signature())
         } else {
             session.preview.as_ref().map(Preview::signature)
         }
@@ -719,20 +892,69 @@ mod tests {
     }
 
     #[test]
+    fn retained_shell_publication_rejects_old_jobs_revisions_and_changed_parts() {
+        use forge_fea_lang::ShellEdgeEdit::Split;
+        let dir =
+            forge_dirs::temp_dir().join(format!("forge-fea-retained-edit-{}", forge_dirs::process_id()));
+        forge_dirs::fs::create_dir_all(&dir).unwrap();
+        let study = dir.join("study.fg");
+        let part = dir.join("shell_plate.fg");
+        let source = include_str!("../../../examples/structural/shell_plate_study.fg");
+        let cad = include_str!("../../../examples/structural/shell_plate.fg");
+        forge_dirs::fs::write(&study, source).unwrap();
+        forge_dirs::fs::write(&part, cad).unwrap();
+        let mut session = Session::new(study.to_str().unwrap(), source);
+        session.publish_shell(forge_fea_lang::preview(&study, source).unwrap());
+        let old = session.revision;
+        let (tx, rx) = mpsc::channel();
+        session.job = Some((old, rx));
+        session.edit_edge(old, Split, 167, 1);
+        assert_eq!(session.revision, old + 1);
+        let edited = session.source.clone();
+        assert_ne!(edited, source);
+        assert!(
+            tx.send(Completed {
+                revision: old,
+                result: Err("obsolete preparation".into()),
+                dependencies: Deps::default(),
+                cache: None
+            })
+            .is_ok()
+        );
+        let wake: Waker = Arc::new(|| {});
+        session.poll(&wake);
+        session.edit_edge(old, Split, 167, 1);
+        assert_eq!(session.undo, [source]);
+        assert_eq!(session.source, edited);
+        assert_eq!(
+            session.preview.as_ref().unwrap().signature(),
+            forge_fea_lang::preview(&study, &edited).unwrap().signature()
+        );
+        assert!(session.error.is_none() && !session.pending);
+        forge_dirs::fs::write(&part, cad.replace("shared width = 60", "shared width = 64")).unwrap();
+        session.edit_edge(session.revision, Split, 167, 1);
+        assert!(session.preview.is_none() && session.pending);
+        assert_eq!(session.source, edited);
+        assert_eq!(session.undo, [source]);
+        forge_dirs::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn mixed_assembly_generation_retries_even_with_current_dependencies() {
         let mut session = Session::new("study.fg", "structural; assembly = \"assembly.fg\"");
         session.edit("structural; assembly = \"new-assembly.fg\"".into());
         let revision = session.revision;
         let snapshot = session.dependencies.clone();
         let (send, receive) = mpsc::channel();
-        assert!(send
-            .send(Completed {
+        assert!(
+            send.send(Completed {
                 revision,
                 result: Ok(Prepared::Retry),
                 dependencies: Deps::default(),
                 cache: Some(AssemblyCache::default()),
             })
-            .is_ok());
+            .is_ok()
+        );
         session.job = Some((revision, receive));
         let waker: Waker = Arc::new(|| {});
         session.poll(&waker);

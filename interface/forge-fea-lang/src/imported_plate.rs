@@ -12,6 +12,8 @@ pub struct Plate {
     /// World frame on the skin. The midsurface is local z = -thickness/2.
     pub frame: Frame,
     pub thickness: f64,
+    pub(crate) perimeter: [(Point3, FaceId); 4],
+    pub(crate) bottom: FaceId,
     pub bores: Vec<Bore>,
 }
 
@@ -63,6 +65,7 @@ fn neighbor(body: &Body, coedge: CoedgeId) -> Result<FaceId, String> {
 struct Rectangle {
     corners: [Point3; 4],
     walls: BTreeSet<FaceId>,
+    side_faces: [FaceId; 4],
     widths: [f64; 2],
 }
 
@@ -77,6 +80,7 @@ fn rectangle(body: &Body, face: FaceId) -> Result<Rectangle, String> {
     }
     let mut corners = [Point3::ORIGIN; 4];
     let mut walls = BTreeSet::new();
+    let mut side_faces = [face; 4];
     for (i, c) in edges.into_iter().enumerate() {
         let Curve::Line(line) = body.edge(body.coedge(c).edge).curve else {
             return Err("imported plate outer trim must be straight".into());
@@ -88,7 +92,9 @@ fn rectangle(body: &Body, face: FaceId) -> Result<Rectangle, String> {
             return Err("imported plate outer trim leaves its skin plane".into());
         }
         corners[i] = corner;
-        walls.insert(neighbor(body, c)?);
+        let side = neighbor(body, c)?;
+        walls.insert(side);
+        side_faces[i] = side;
     }
     let sides = std::array::from_fn::<_, 4, _>(|i| corners[(i + 1) % 4] - corners[i]);
     if walls.len() != 4
@@ -102,6 +108,7 @@ fn rectangle(body: &Body, face: FaceId) -> Result<Rectangle, String> {
     Ok(Rectangle {
         corners,
         walls,
+        side_faces,
         widths: [sides[0].length(), sides[1].length()],
     })
 }
@@ -239,6 +246,7 @@ fn certify_pair(
     bottom: FaceId,
     holes: usize,
     mass: &MassProps,
+    thin: bool,
 ) -> Result<Plate, String> {
     let n = outward(body, top);
     let upper = rectangle(body, top)?;
@@ -255,7 +263,10 @@ fn certify_pair(
     let origin = corner - n * n.dot(corner - upper_plane.frame.origin);
     let frame = Frame::from_z(origin, n);
     let thickness = n.dot(origin - lower_plane.frame.origin);
-    if !(thickness > tol::MIN_LENGTH && thickness + tol::LINEAR < upper.widths[0].min(upper.widths[1])) {
+    if !thickness.is_finite() || thickness <= tol::MIN_LENGTH {
+        return Err("imported prism cap separation is invalid".into());
+    }
+    if thin && thickness + tol::LINEAR >= upper.widths[0].min(upper.widths[1]) {
         return Err("imported plate requires a unique thin axis".into());
     }
     if upper.walls != lower.walls
@@ -315,6 +326,8 @@ fn certify_pair(
         skin: top,
         frame,
         thickness,
+        perimeter: std::array::from_fn(|i| (upper.corners[i], upper.side_faces[i])),
+        bottom,
         bores,
     };
     check_walls(body, &plate, bottom, &upper)?;
@@ -323,6 +336,14 @@ fn certify_pair(
 
 /// Extract the trimmed plate using the mass properties of this same exact solid.
 pub fn extract_with_mass(body: &Body, mass: &MassProps) -> Result<Plate, String> {
+    let mut results = collect_axes(body, mass, true)?;
+    if results.len() != 1 {
+        return Err("imported plate has ambiguous skin pairs".into());
+    }
+    Ok(results.pop().unwrap())
+}
+
+pub(crate) fn collect_axes(body: &Body, mass: &MassProps, thin: bool) -> Result<Vec<Plate>, String> {
     if body.shells.len() != 1 {
         return Err("imported plate requires one connected closed shell".into());
     }
@@ -352,7 +373,7 @@ pub fn extract_with_mass(body: &Body, mass: &MassProps) -> Result<Plate, String>
             return Err("imported plate has unsupported or off-vertex analytic trims".into());
         }
     }
-    let mut result = None;
+    let mut results = Vec::new();
     let mut reason =
         String::from("imported plate needs opposed parallel skins with one rim per through-bore");
     for &top in &planes {
@@ -365,14 +386,16 @@ pub fn extract_with_mass(body: &Body, mass: &MassProps) -> Result<Plate, String>
             if n.dot(m) >= 0. || !parallel(n, m) || body.face(bottom).loops.len() != holes + 1 {
                 continue;
             }
-            match certify_pair(body, top, bottom, holes, mass) {
-                Ok(plate) if result.is_none() => result = Some(plate),
-                Ok(_) => return Err("imported plate has ambiguous skin pairs".into()),
+            match certify_pair(body, top, bottom, holes, mass, thin) {
+                Ok(plate) => results.push(plate),
                 Err(e) => reason = e,
             }
         }
     }
-    result.ok_or(reason)
+    if results.is_empty() {
+        return Err(reason);
+    }
+    Ok(results)
 }
 
 pub fn extract(body: &Body) -> Result<Plate, String> {

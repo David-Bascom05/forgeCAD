@@ -292,3 +292,161 @@ last = part("z.fg",ground:true)
     );
     assert!(!p.0.join("oversize.inp").exists());
 }
+
+#[test]
+fn shared_tet10_mesh_follows_cad_sizing_and_rigid_placement_revisions() {
+    let p = Project::new("solid-assembly-binding");
+    let example = include_str!("../../../../examples/structural/solid_assembly/brackets.fg");
+    let scene = example.replace("../../machined/bracket.fg", "bracket.fg");
+    let manifest = include_str!("../../../../examples/structural/solid_assembly/analysis.fg")
+        .replace("../../machined/bracket_fea.fg", "bracket_fea.fg");
+    p.write("bracket.fg", super::BRACKET);
+    p.write("bracket_fea.fg", super::STUDY);
+    p.write("brackets.fg", &scene);
+    p.write("study.fg", &manifest);
+    let inspect = || p.run(&["--assembly-mesh", "--list"]).unwrap();
+    let signature = || p.run(&["--mesh-signature"]).unwrap();
+    let initial = inspect();
+    let base_signature = signature();
+    assert_eq!(count(&initial, "meshed definitions "), 1);
+    assert_eq!(count(&initial, "assigned occurrences "), 2);
+    assert_eq!(count(&initial, "instanced Tet10 elements "), 2 * 1146);
+    assert_eq!(count(&initial, "instanced nodes "), 2 * 2115);
+    assert!(
+        initial.contains("mesh envelope right definition bracket world mm (75, 10, 30) to (120, 80, 44)"),
+        "{initial}"
+    );
+    p.write("brackets.fg", &scene.replace("(120, 10, 30)", "(140, 16, 50)"));
+    let moved = inspect();
+    assert!(
+        moved.contains("mesh envelope right definition bracket world mm (95, 16, 50) to (140, 86, 64)"),
+        "{moved}"
+    );
+    assert_eq!(count(&moved, "instanced nodes "), 2 * 2115);
+    assert_ne!(signature(), base_signature);
+    p.write("brackets.fg", &scene);
+    p.write(
+        "bracket_fea.fg",
+        &super::STUDY.replace("size_mm = 10", "size_mm = 8"),
+    );
+    assert!(count(&inspect(), "instanced Tet10 elements ") > 2 * 1146);
+    assert_ne!(signature(), base_signature);
+    p.write("bracket_fea.fg", super::STUDY);
+    p.write(
+        "bracket.fg",
+        &super::BRACKET.replace("shared t = 14", "shared t = 16"),
+    );
+    assert_ne!(signature(), base_signature);
+    assert!(
+        inspect().contains("mesh envelope right definition bracket world mm (75, 10, 30) to (120, 80, 46)")
+    );
+    p.write("bracket.fg", super::BRACKET);
+    assert_eq!(signature(), base_signature);
+    p.write(
+        "brackets.fg",
+        "assembly\na = part(\"bracket.fg\", with: {t: 16}, ground: true)\n",
+    );
+    assert!(p.run(&["--assembly-mesh"]).unwrap_err().contains("uses variant"));
+}
+
+#[test]
+fn mixed_audit_counts_s3_and_tet10_separately_and_excludes_nonphysical_occurrences() {
+    let p = Project::new("mixed-assembly-binding");
+    p.write("bracket.fg", super::BRACKET);
+    p.write("bracket_fea.fg", super::STUDY);
+    p.write("sheet.fg", SHELL_PART);
+    p.write("plate.fg", &SHELL_STUDY.replace("shell_plate.fg", "sheet.fg"));
+    p.write("brackets.fg","assembly\na = part(\"bracket.fg\", ground: true)\nb = part(\"sheet.fg\", ground: true, at: (100,0,0))\nguide = part(\"bracket.fg\", ground: true, reference: true)\nskip = part(\"sheet.fg\", suppressed: true)\n");
+    p.write("study.fg","structural\nassembly = \"brackets.fg\"\nshell_studies = {plate: \"plate.fg\"}\nsolid_studies = {stock: \"bracket_fea.fg\"}\n");
+    let report = p.run(&["--assembly-mesh", "--list"]).unwrap();
+    assert_eq!(count(&report, "meshed definitions "), 2);
+    assert_eq!(count(&report, "assigned occurrences "), 2);
+    assert_eq!(count(&report, "reference occurrences "), 1);
+    assert_eq!(count(&report, "suppressed occurrences "), 1);
+    assert_eq!(count(&report, "instanced Tet10 elements "), 1146);
+    assert_eq!(count(&report, "instanced S3 elements "), 271);
+    assert_eq!(count(&report, "instanced nodes "), 2115 + 174);
+    assert!(
+        p.run(&["--mesh-signature"])
+            .unwrap()
+            .starts_with("forgecad.structural-assembly/1 ")
+    );
+}
+
+#[test]
+fn bonded_tet10_pair_recovers_the_affine_tension_field_in_both_world_directions() {
+    const BAR: &str = include_str!("../../../../examples/structural/bonded_pair/bar.fg");
+    const RECIPE: &str = include_str!("../../../../examples/structural/bonded_pair/bar_study.fg");
+    const SCENE: &str = include_str!("../../../../examples/structural/bonded_pair/assembly.fg");
+    const ANALYSIS: &str = include_str!("../../../../examples/structural/bonded_pair/analysis.fg");
+    let p = Project::new("solid-bond-case");
+    p.write("bar.fg", BAR);
+    p.write("bar_study.fg", RECIPE);
+    p.write("assembly.fg", SCENE);
+    p.write("study.fg", ANALYSIS);
+    let out = p.0.join("result.vtk");
+    for axis in [0, 1] {
+        if axis == 1 {
+            p.write("study.fg", &ANALYSIS.replace("(120,0,0)", "(0,120,0)"));
+            p.write("assembly.fg","assembly\nleft = part(\"bar.fg\", ground: true, at: pose(at: (5,3,10), x: (0,1,0), z: (0,0,1)))\nright = part(\"bar.fg\", ground: true, at: pose(at: (5,23,10), x: (0,1,0), z: (0,0,1)))\n");
+        }
+        let report = p
+            .run(&["--solid-assembly-case", "tension", "--vtk", "result.vtk"])
+            .unwrap();
+        assert_eq!(count(&report, "shared Tri6 faces "), 2);
+        assert_eq!(count(&report, "shared nodes "), 9);
+        assert_eq!(count(&report, "Tet10 elements "), 84);
+        assert_eq!(count(&report, "nodes "), 225);
+        assert!((super::scalar(&report, "strain energy N mm ") - 0.12).abs() < 1e-10);
+        let reaction: Vec<f64> = report
+            .lines()
+            .find_map(|line| line.strip_prefix("reaction N Vec3 { "))
+            .unwrap()
+            .strip_suffix(" }")
+            .unwrap()
+            .split(", ")
+            .map(|component| component.split_once(": ").unwrap().1.parse().unwrap())
+            .collect();
+        assert_eq!(reaction.len(), 3);
+        for (i, v) in reaction.iter().enumerate() {
+            assert!((v + if i == axis { 120. } else { 0. }).abs() < 1e-8);
+        }
+        let vtk = fs::read_to_string(&out).unwrap();
+        let lines: Vec<_> = vtk.lines().collect();
+        let start = lines.iter().position(|s| s.starts_with("POINTS ")).unwrap() + 1;
+        let disp = lines
+            .iter()
+            .position(|&s| s == "VECTORS displacement_mm double")
+            .unwrap()
+            + 1;
+        for i in 0..225 {
+            let xyz = super::xyz(lines[start + i]);
+            let u = super::xyz(lines[disp + i]);
+            // ν=0 gives a uniaxial affine exact field for the 24 mm² section.
+            let expected = 120. / (24. * 100000.) * (xyz[axis] - if axis == 0 { 0. } else { 3. });
+            for (j, v) in u.iter().enumerate() {
+                assert!((v - if j == axis { expected } else { 0. }).abs() < 1e-12);
+            }
+        }
+        let axial = lines.iter().position(|&s| s == "LOOKUP_TABLE default").unwrap() + 1;
+        assert_eq!(lines.len() - axial, 84);
+        for s in &lines[axial..] {
+            assert!((s.parse::<f64>().unwrap() - 5.).abs() < 1e-8);
+        }
+    }
+    let last = fs::read(&out).unwrap();
+    p.write("study.fg", ANALYSIS);
+    p.write("assembly.fg", &SCENE.replace("(20,0,0)", "(20.001,0,0)"));
+    let error = p
+        .run(&["--solid-assembly-case", "tension", "--vtk", "result.vtk"])
+        .unwrap_err();
+    assert!(error.contains("do not coincide"), "{error}");
+    assert_eq!(fs::read(&out).unwrap(), last);
+    p.write("assembly.fg", SCENE);
+    p.write("study.fg", &ANALYSIS.replace("right.loaded", "left.loaded"));
+    assert!(
+        p.run(&["--solid-assembly-case", "tension"])
+            .unwrap_err()
+            .contains("load must be")
+    );
+}

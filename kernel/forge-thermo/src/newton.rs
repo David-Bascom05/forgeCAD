@@ -71,7 +71,7 @@ impl Blocks {
 
 /// The nodes in the order of a nested dissection of their places on the reference plane: each
 /// half by the wider side's middle, the half's nodes next to the other half last.
-pub(crate) fn dissect(at: &[[f64; 2]], adj: &Blocks) -> Vec<u32> {
+pub(crate) fn dissect<const D: usize>(at: &[[f64; D]], adj: &Blocks) -> Vec<u32> {
     let mut out = Vec::with_capacity(at.len());
     let mut mark = vec![0u32; at.len()];
     let mut stamp = 0;
@@ -86,9 +86,9 @@ pub(crate) fn dissect(at: &[[f64; 2]], adj: &Blocks) -> Vec<u32> {
     out
 }
 
-fn split(
+fn split<const D: usize>(
     nodes: Vec<u32>,
-    at: &[[f64; 2]],
+    at: &[[f64; D]],
     adj: &Blocks,
     mark: &mut [u32],
     stamp: &mut u32,
@@ -98,14 +98,19 @@ fn split(
         out.extend(nodes);
         return;
     }
-    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    let (mut lo, mut hi) = ([f64::INFINITY; D], [f64::NEG_INFINITY; D]);
     for &k in &nodes {
-        for c in 0..2 {
+        for c in 0..D {
             lo[c] = lo[c].min(at[k as usize][c]);
             hi[c] = hi[c].max(at[k as usize][c]);
         }
     }
-    let axis = usize::from(hi[1] - lo[1] > hi[0] - lo[0]);
+    let mut axis = 0;
+    for c in 1..D {
+        if hi[c] - lo[c] > hi[axis] - lo[axis] {
+            axis = c;
+        }
+    }
     let mut by = nodes;
     by.sort_by(|&a, &b| {
         at[a as usize][axis]
@@ -528,7 +533,7 @@ impl Chol {
             debug_assert_eq!(r, k + lnz[f + k - 1]);
             self.sup[s].rows = (start, self.rows.len());
             self.sup[s].panel = panel;
-            panel += r * k;
+            panel = panel.saturating_add(r.saturating_mul(k));
         }
         if workspace {
             self.panel = vec![0.0; panel];
@@ -618,12 +623,28 @@ impl Chol {
         ok
     }
 
-    pub(crate) fn numeric_panel(&self, a: &[[f64; 9]]) -> Option<Vec<f64>> {
-        let len = self.sup.last().map_or(0, |s| s.panel + s.size());
-        let mut panel = vec![0.; len];
-        let mut map = vec![0; self.at.len()];
-        self.factor_into(a, None, 0., &mut panel, &mut map)
-            .then_some(panel)
+    /// Numeric storage implied by the symbolic supernodes, before allocating it.
+    pub(crate) fn numeric_panel_bytes(&self) -> u64 {
+        self.sup.iter().fold(0u64, |bytes, s| {
+            let rows = (s.rows.1 - s.rows.0) as u64;
+            bytes.saturating_add(rows.saturating_mul(s.k as u64).saturating_mul(8))
+        })
+    }
+
+    pub(crate) fn numeric_panel(
+        &self,
+        a: &[[f64; 9]],
+    ) -> Result<Option<Vec<f64>>, std::collections::TryReserveError> {
+        let len = usize::try_from(self.numeric_panel_bytes() / 8).unwrap_or(usize::MAX);
+        let mut panel = Vec::new();
+        panel.try_reserve_exact(len)?;
+        panel.resize(len, 0.);
+        let mut map = Vec::new();
+        map.try_reserve_exact(self.at.len())?;
+        map.resize(self.at.len(), 0);
+        Ok(self
+            .factor_into(a, None, 0., &mut panel, &mut map)
+            .then_some(panel))
     }
 
     fn factor_into(

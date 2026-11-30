@@ -7,8 +7,11 @@ pub use edge_swap::{
     EdgeSplit, EdgeSwap, EdgeSwapState, ShellEdgeEdit, append_edge_split, append_edge_swap, apply_edge_edit,
 };
 pub mod imported_plate;
+mod imported_solid;
 pub mod shell;
 mod signature;
+pub mod solid;
+pub mod solid_edit;
 pub use assembly::{AssemblyCache, AssemblyDefinition, AssemblyPreview, PlacedSheet};
 pub use edit::set_hole_size;
 use forge_lang::syntax::{self, ExprKind, StmtKind, Unit};
