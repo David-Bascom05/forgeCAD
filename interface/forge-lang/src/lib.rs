@@ -30,6 +30,7 @@ pub mod export;
 pub mod faceprof;
 pub mod feat_error;
 pub mod fillets;
+pub mod files;
 pub mod fonts;
 pub mod fuzz;
 pub mod geomemo;
