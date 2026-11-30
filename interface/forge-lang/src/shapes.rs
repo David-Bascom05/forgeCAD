@@ -183,6 +183,39 @@ pub(crate) fn path_ents(v: Value, span: Span, out: &mut Vec<(Rc<RefCell<Sk>>, En
     }
 }
 
+/// A path of a sketch in space's curves (one, or a list of them): each piece with its ends.
+/// False: not one (a planar sketch's, which `path_ents` takes).
+fn space_pieces(v: &Value, span: Span, out: &mut Vec<(PathSeg, Point3, Point3)>) -> R<bool> {
+    match v {
+        Value::Space(s) => match crate::space::path_piece(s) {
+            Some(p) => {
+                out.push(p);
+                Ok(true)
+            }
+            None => Err(Error::WrongType {
+                span,
+                what: "a path (a space sketch's lines and arcs)",
+                want: Ty::Entity,
+                found: v.ty(),
+            }),
+        },
+        Value::List(xs) if xs.iter().any(|x| matches!(x, Value::Space(_))) => {
+            for x in xs.iter() {
+                if !space_pieces(x, span, out)? {
+                    return Err(Error::WrongType {
+                        span,
+                        what: "a path of one kind (a space sketch's curves, or a sketch's)",
+                        want: Ty::Entity,
+                        found: x.ty(),
+                    });
+                }
+            }
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
 /// One path piece in the world, its ends, as drawn.
 fn world_piece(sk: &Sk, id: EntityId) -> (PathSeg, Point3, Point3) {
     let plane = sk.frame;
@@ -269,6 +302,14 @@ fn chain<T>(pieces: Vec<(T, Point3, Point3)>, rev: impl Fn(T) -> T, span: Span) 
 /// A path value as kernel path pieces, chained; the first piece turned when it is the second
 /// that meets its start.
 pub fn path_of(v: Value, span: Span) -> R<Vec<PathSeg>> {
+    // a sketch in space's lines and arcs, in order
+    let mut space = vec![];
+    if space_pieces(&v, span, &mut space)? {
+        if space.is_empty() {
+            return Err(Error::EmptySelection { span });
+        }
+        return chain(space, reversed, span);
+    }
     let mut ents = vec![];
     path_ents(v, span, &mut ents)?;
     if ents.is_empty() {

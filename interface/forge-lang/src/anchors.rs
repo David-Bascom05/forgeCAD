@@ -148,6 +148,9 @@ pub fn ask(ev: &mut Eval, text: &str) -> Asked {
         Some(Value::Faces(f)) => Asked::Faces(f.names.clone(), f.plane),
         Some(Value::Edges(e)) => Asked::Edges(e.to_vec()),
         Some(Value::Point(p)) => Asked::Point(p),
+        Some(Value::Space(s)) if crate::space::point(&s).is_some() => {
+            Asked::Point(crate::space::point(&s).expect("checked"))
+        }
         Some(Value::Axis(o, d)) | Some(Value::Line(o, d, _)) => Asked::Axis(o, d.get()),
         Some(Value::Sketch(s)) => Asked::Plane(s.borrow().frame),
         Some(v) => Asked::Other(format!("{:?}", v.ty())),

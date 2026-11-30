@@ -364,12 +364,17 @@ impl Space {
                     let Ent3::Line { a: la, b: lb } = self.ents[l.0 as usize].0 else {
                         continue;
                     };
-                    let Ent3::Arc { c, a, b, .. } = self.ents[arc.0 as usize].0 else {
+                    let Ent3::Arc { c, a, b, n } = self.ents[arc.0 as usize].0 else {
                         continue;
                     };
-                    // at the end they share: the line square to the radius there
+                    // at the end they share, the line along the arc's tangent there (the normal
+                    // across the radius), as a length: in space that is two rows, so the bend's
+                    // plane holds the line
                     let shared = [a, b].into_iter().find(|e| *e == la || *e == lb).unwrap_or(a);
-                    out.push(dot(sub(pt(shared), pt(c)), unit(dir(l))));
+                    let radius = sub(pt(shared), pt(c));
+                    let tangent = unit(cross([x[n], x[n + 1], x[n + 2]], radius));
+                    let w = cross(unit(dir(l)), tangent);
+                    out.extend(w.map(|t| t * norm(radius)));
                 }
             }
             of.extend(std::iter::repeat_n(k, out.len() - before));
@@ -665,6 +670,39 @@ mod tests {
         let r = s.solve();
         assert_eq!(r.status, Status::NotConverged);
         assert!(r.unmet.contains(&k) || r.unmet.contains(&k2), "{r:?}");
+    }
+
+    #[test]
+    fn a_bend_tangent_to_two_legs_holds_them_in_its_plane() {
+        let mut s = Space::new();
+        let a = s.add_point(p(0.0, 0.0, 0.0));
+        let b = s.add_point(p(88.0, 1.0, 0.0));
+        let o = s.add_point(p(90.0, 0.0, 9.0));
+        let d = s.add_point(p(99.0, 0.0, 11.0));
+        let e = s.add_point(p(101.0, 0.0, 58.0));
+        let l1 = s.add_line(a, b).unwrap();
+        let bend = s.add_arc(o, b, d, Vec3::new(0.0, -1.0, 0.0)).unwrap();
+        let l2 = s.add_line(d, e).unwrap();
+        for c in [
+            Con3::Fixed(a, p(0.0, 0.0, 0.0)),
+            Con3::Along(l1, Vec3::new(1.0, 0.0, 0.0)),
+            Con3::Along(l2, Vec3::new(0.0, 0.0, 1.0)),
+            Con3::OnPlane(o, p(0.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)),
+            Con3::Tangent(l1, bend),
+            Con3::Tangent(l2, bend),
+            Con3::Length(l1, 90.0),
+            Con3::Length(l2, 50.0),
+            Con3::Distance(b, o, 10.0),
+        ] {
+            s.add_constraint(c).unwrap();
+        }
+        assert_eq!(s.solve().status, Status::Solved);
+        assert_eq!(s.dof(), 0);
+        assert!(
+            s.point(e).distance(p(100.0, 0.0, 60.0)) < 1e-8,
+            "{:?}",
+            s.point(e)
+        );
     }
 
     #[test]

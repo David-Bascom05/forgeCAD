@@ -642,6 +642,9 @@ pub fn point_of(_ev: &Eval, v: Value, span: Span) -> R<Point3> {
             crate::verts::point(_ev, n).ok_or(Error::EmptySelection { span })
         }
         Value::Wired(ref w) if w.point().is_some() => Ok(w.point().expect("checked")),
+        Value::Space(ref s) if crate::space::point(s).is_some() => {
+            Ok(crate::space::point(s).expect("checked"))
+        }
         Value::Ent(e) => {
             let id = point_ent(&e, span)?;
             let sk = e.sk.borrow();
@@ -3073,6 +3076,7 @@ pub fn member(ev: &mut Eval, v: Value, name: &str, span: Span) -> R<Value> {
         member: name.into(),
     };
     match &v {
+        Value::Space(s) => crate::space::member(s, name, span),
         Value::Sheet(s) => crate::sheet::member(ev, &s.clone(), name, span),
         Value::Feature(f) => {
             if let Some(v) = feature_local(ev, &f.id, name, span) {

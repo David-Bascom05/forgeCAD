@@ -175,6 +175,8 @@ pub enum Value {
     Asm(Rc<crate::asm::AsmVal>),
     /// Thermoforming's materials and shops (`thermo.rs`).
     Thermo(Rc<crate::thermo::ThermoVal>),
+    /// A sketch in space, or one of its entities (`space.rs`).
+    Space(Rc<crate::space::SpaceVal>),
     /// What `check` cannot know without building (a selection, a face's plane).
     Unresolved,
 }
@@ -207,6 +209,7 @@ impl Value {
             Value::Wired(w) => w.ty(),
             Value::Asm(a) => a.ty(),
             Value::Thermo(t) => t.ty(),
+            Value::Space(s) => s.ty(),
             Value::Unresolved => Ty::Unresolved,
         }
     }
@@ -389,6 +392,8 @@ pub struct Eval<'s> {
     pub warnings: Vec<Warning>,
     ctx: Ctx,
     pub(crate) sketch: Option<Rc<RefCell<Sk>>>,
+    /// Inside a sketch in space (`sketch S(on: space)`).
+    pub(crate) space: Option<Rc<RefCell<crate::space::Sp>>>,
     /// Inside a path block: its last segment and current end point.
     path: Option<PathState>,
     pub expects: Vec<Stmt>,
@@ -534,6 +539,7 @@ impl<'s> Eval<'s> {
             warnings: vec![],
             ctx: Ctx::default(),
             sketch: None,
+            space: None,
             path: None,
             expects: vec![],
             expect_scopes: vec![],
@@ -2001,6 +2007,12 @@ impl<'s> Eval<'s> {
     }
 
     fn call(&mut self, f: &Expr, args: &[Arg], span: Span) -> R<Value> {
+        // inside a sketch in space, its own words
+        if let (Some(sp), ExprKind::Name(n)) = (self.space.clone(), &f.kind)
+            && let Some(r) = crate::space::call(self, sp, n, args, span)
+        {
+            return r;
+        }
         // methods of sheet values: `S.edge(entity)`, `U.of(op)`
         if let ExprKind::Attr(o, m) = &f.kind
             && crate::sheet::METHODS.contains(&m.as_str())
@@ -2434,6 +2446,10 @@ impl<'s> Eval<'s> {
 
     /// The first feature's id, if one exists (world placement is allowed only before it).
     pub fn world_check(&mut self, world: bool, span: Span) -> R<()> {
+        // a sketch in space is drawn in the part's frame: its world planes and axes are its own
+        if self.space.is_some() {
+            return Ok(());
+        }
         if let (true, Some(first)) = (world, self.feats.first()) {
             let err = Error::WorldAfterFirst {
                 span,
@@ -2469,6 +2485,10 @@ impl<'s> Eval<'s> {
     }
 
     fn sketch_inner(&mut self, s: &Stmt, _name: &str, args: &[Arg], body: &[Stmt]) -> R<Value> {
+        // a sketch in space: no plane, its own rows
+        if crate::space::is_space(args) && self.lookup("space", s.span).is_err() {
+            return crate::space::block(self, s, args, body);
+        }
         let id = self.take_id("sketch", s.span)?;
         let a = crate::builtins::Args::bind(self, "sketch", &["on", "at"], args, s.span)?;
         let on = a.req("on")?;
@@ -2578,6 +2598,36 @@ impl<'s> Eval<'s> {
             loop_segs: Rc::new(st.segs),
         });
         self.bind(name, v, s.span)
+    }
+
+    /// A space sketch's rows, evaluated in a scope of their own: the names they bound, sorted.
+    pub(crate) fn in_space(
+        &mut self,
+        sp: Rc<RefCell<crate::space::Sp>>,
+        body: &[Stmt],
+    ) -> R<Vec<(String, Value)>> {
+        if self.sketch.is_some() || self.space.is_some() {
+            return Err(Error::WrongPlace {
+                span: sp.borrow().span,
+                func: "sketch",
+                needs_sketch: false,
+            });
+        }
+        self.space = Some(sp);
+        self.scopes.push(Scope::default());
+        let mut r = Ok(());
+        for b in body {
+            r = self.stmt(b);
+            if r.is_err() {
+                break;
+            }
+        }
+        let scope = self.scopes.pop().expect("space scope");
+        self.space = None;
+        r?;
+        let mut named: Vec<(String, Value)> = scope.into_iter().map(|(k, (v, _))| (k, v)).collect();
+        named.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(named)
     }
 
     pub fn sketch_ref(&self) -> Option<Rc<RefCell<Sk>>> {

@@ -185,6 +185,35 @@ spline or ellipse takes part whole (one that crosses another curve away from its
 `SketchRegion`, as are two curves lying along each other). The app's profile pick writes this
 form for a click inside crossing curves.
 
+A sketch in space is the same block `on: space`: no plane, coordinates in the part's frame,
+held by constraints in three dimensions (for a pipe run, a rail, a space frame no plane holds):
+
+```
+sketch run(on: space) {
+  a = pt3(0, 0, 0)                    fixed point; pt3(P) a point of the part (base.end.center)
+  b = near3(90, 0, 0)                 free point (a starting guess)
+  o = near3(90, 0, 10)
+  d = near3(100, 0, 10)
+  l1 = line(a, b)                     points of this sketch, or (x, y, z)
+  bend = arc(center: o, from: b, to: d, normal: (0, -1, 0))   counter-clockwise about normal
+  l2 = line(d, near3(100, 0, 60))
+  s = spline([P, ..])                 through its points
+  along(l1, X)  along(l2, Z)          a line along a direction (X Y Z, a line's .dir, (x, y, z))
+  on(o, xz)                           a point on a plane (or face), or on a line of this sketch
+  tangent(l1, bend)  tangent(l2, bend)   the line along the arc's tangent at their shared end
+  distance(l1, 90)  distance(b, o, 10)  angle(l1, l2, 90deg)
+  coincident(p, q|line)  parallel(l, m)  perpendicular(l, m)  equal(l, m)  fix(p)
+}
+pipe = sweep(sec.c, along: [run.l1, run.bend, run.l2])
+```
+
+Its words (`pt3 near3 along on`, and `line arc spline` and the constraints in their 3D sense) are
+its own: outside one they are nobody's, so a part's own `along` or `on` stays its own. Members:
+`run.l1`, `l1.a`, `l1.b`, `l1.dir`, `bend.center`, a point's `.x .y .z`; a point of it is a
+point of the part. It makes no regions. A conflict is `SketchNotSolved`; freedom left is the
+warning `UnderConstrained` with the count. World planes and axes are its own frame's, never
+`WorldAfterFirst`.
+
 Text in a sketch:
 
 ```
