@@ -38,6 +38,7 @@ pub mod holes;
 pub mod kept;
 pub mod kin;
 pub mod lights;
+pub mod look;
 pub mod media;
 pub mod meshfile;
 pub mod par;
@@ -326,6 +327,8 @@ pub struct Run {
     pub lights: Option<lights::DocLights>,
     /// The decals on the finished part (`decal.rs`): appearance only.
     pub decals: Vec<decal::DecalOut>,
+    /// The looks on the finished part's faces (`look.rs`): appearance only.
+    pub looks: Vec<look::LookOut>,
 }
 
 impl Run {
@@ -609,6 +612,7 @@ fn run_once(src: &str, opts: Options, mut cache: Cache) -> (Run, Cache) {
                     campaths: vec![],
                     lights: None,
                     decals: vec![],
+                    looks: vec![],
                 },
                 cache,
             );
@@ -785,7 +789,9 @@ fn run_once(src: &str, opts: Options, mut cache: Cache) -> (Run, Cache) {
     let (rebuilt, reused) = (ev.b.rebuilt, ev.b.reused);
     // the decals' faces found again in the finished part, after its own warnings
     let (decals, decal_notes) = decal::resolve(&ev.decals, body.as_ref());
+    let (looks, look_notes) = look::resolve(&ev.looks, body.as_ref());
     ev.warnings.extend(decal_notes);
+    ev.warnings.extend(look_notes);
     let run = Run {
         errors: std::mem::take(&mut ev.errors),
         warnings: std::mem::take(&mut ev.warnings),
@@ -822,6 +828,7 @@ fn run_once(src: &str, opts: Options, mut cache: Cache) -> (Run, Cache) {
         campaths: std::mem::take(&mut ev.campaths),
         lights: ev.lights.take(),
         decals,
+        looks,
     };
     let mut run = run;
     // a sheet that names no stock is the part's material

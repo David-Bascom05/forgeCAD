@@ -385,6 +385,8 @@ pub struct Eval<'s> {
     pub lights: Option<crate::lights::DocLights>,
     /// The decals (`decal.rs`): appearance only, never in the kernel's history.
     pub decals: Vec<crate::decal::DecalSpec>,
+    /// The looks (`look.rs`): appearance only, never in the kernel's history.
+    pub looks: Vec<crate::look::LookSpec>,
     /// Each id made so far and where: a second is DuplicateId. FNV like `Scope`; nothing
     /// iterates it.
     ids: HashMap<String, Span, std::hash::BuildHasherDefault<NameHasher>>,
@@ -537,6 +539,7 @@ impl<'s> Eval<'s> {
             campaths: Vec::new(),
             lights: None,
             decals: Vec::new(),
+            looks: Vec::new(),
             ids: HashMap::default(),
             hids: HashMap::default(),
             errors: vec![],
@@ -876,7 +879,7 @@ impl<'s> Eval<'s> {
                     return;
                 }
                 // a camera path's keys and a document's lights are presentation, not design numbers
-                if matches!(&f.kind, ExprKind::Name(n) if n == "camera_path" || n == "lights") {
+                if matches!(&f.kind, ExprKind::Name(n) if n == "camera_path" || n == "lights" || n == "look") {
                     return;
                 }
                 // an assembly's written poses are where the solve starts, not design numbers
