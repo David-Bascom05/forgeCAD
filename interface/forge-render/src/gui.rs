@@ -2078,8 +2078,17 @@ pub struct Headless {
 #[cfg(not(target_arch = "wasm32"))]
 impl Headless {
     pub fn new(size: (f32, f32), scale: f32) -> Result<Headless, String> {
+        // One headless GPU set-up at a time in a process: the instance, adapter and device
+        // together. Tests make one each, at once. On lavapipe (CI's software Vulkan),
+        // forge-render's test binaries died of SIGSEGV within 2 s of start, before any test
+        // reported: fg_gaps (#79's gpu job), asm_tools (#80), fg (#87). Only the instance was
+        // made one at a time then (`render::native_instance`), while adapters and devices were
+        // made at once. It costs a test the few ms of its own set-up.
+        static SETUP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let held = SETUP.lock().unwrap_or_else(|e| e.into_inner());
         let instance = render::native_instance();
         let (device, queue, adapter) = render::block_on(render::open_device(&instance, None))?;
+        drop(held);
         let px = ((size.0 * scale).round() as u32, (size.1 * scale).round() as u32);
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("window"),
