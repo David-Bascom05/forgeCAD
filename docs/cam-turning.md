@@ -55,7 +55,7 @@ spheres and tori about it. Any other face (a flat, a cross hole) is refused by n
 | `turn_thread(op, tool:, d:, pitch:, from:, to:, passes: 8)` | an ISO metric thread (60°), radial infeed of equal chip area; the thread is a declared removal. External with a thread insert (the part shows the major diameter); internal with an ID thread insert (the part shows the minor diameter, d − 5H/4, H = p·√3/2) |
 | `part_off(op, tool:, at: Z)` | the blade's side on the part's back face at Z, through the centre |
 | `turn_drill(op, tool:, to: Z, peck: 0)` | a drill on the centre line |
-| `lathe_program(op, post:, number:)` | posts and certifies the setup's ops: `fanuc-lathe`, `haas-lathe`, `linuxcnc-lathe` |
+| `lathe_program(op, post:, number:, index:)` | posts and certifies the setup's ops: `fanuc-lathe`, `haas-lathe`, `linuxcnc-lathe`. Between ops the turret indexes at `index: (X, Z)` (X a diameter; default 2 mm outside the bar and 2 mm before its front), reached one axis at a time: out along Z, across in X; the next tool across, then in along Z. Every move between ops is certified with the tool that makes it. `lathe_setup`'s `clearance:`, `holder_clearance:`, `rapid_clearance:` are lengths over 0 mm, `tol:` 0 to 0.5 mm (`BadLimit`). |
 
 The built-in tools: `od-rough-cnmg` (CNMG120408 in PCLNR2525M12), `od-finish-dnmg` (DNMG150404 in
 PDJNR2525M15), `od-profile-vbmt` (VBMT160404 in SVJBR2525M16), `groove-3`, `part-3`, `part-3-deep` (reach 40, bars to about Ø78),
