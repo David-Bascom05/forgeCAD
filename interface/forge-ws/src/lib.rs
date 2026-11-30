@@ -299,10 +299,13 @@ fn read_head(r: &mut BufReader<TcpStream>) -> io::Result<String> {
 
 fn reason(c: u16) -> &'static str {
     match c {
+        200 => "OK",
+        204 => "No Content",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
+        405 => "Method Not Allowed",
         421 => "Misdirected Request",
         426 => "Upgrade Required",
         503 => "Service Unavailable",
