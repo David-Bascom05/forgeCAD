@@ -155,6 +155,17 @@ fn asm_groups(s: &Shell) -> Option<Vec<Group>> {
                 )],
                 vec![],
             ),
+        
+            g(
+                "Simplification",
+                vec![go(
+                    "Simplify",
+                    "simplify",
+                    Action::Fg(FgCmd::Simplify),
+                    s.simplify.panel.is_some(),
+                )],
+                vec![],
+            ),
         ]),
         2 => Some(
             vec![g(
@@ -418,6 +429,16 @@ fn groups(s: &Shell) -> Vec<Group> {
                     fg_new("Move", "movebody", "movebody"),
                     fg_new("Copy", "copybody", "copybody"),
                 ],
+            ),
+            g(
+                "Simplification",
+                vec![Tool {
+                    name: "Simplify",
+                    icon: "simplify",
+                    action: fg_open.then_some(Action::Fg(FgCmd::Simplify)),
+                    on: s.simplify.panel.is_some(),
+                }],
+                vec![],
             ),
         ]
         .into_iter()

@@ -122,6 +122,10 @@ impl Gui {
     /// The faces of each feature the build flags, in its colour: an error's red, a warning's
     /// amber; a lint's amber only while its row is chosen (every loose number would tint).
     pub fn fg_flag_colours(&self) -> Vec<FaceColour> {
+        // Simplify's preview, while its panel is up: what goes and what's kept, over the flags
+        if let Some(c) = self.simplify_colours() {
+            return c;
+        }
         let (Some(p), Some(a)) = (self.fg_part_quiet(), self.fg_anchors.as_ref()) else {
             return vec![];
         };

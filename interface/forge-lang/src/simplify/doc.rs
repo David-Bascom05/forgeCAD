@@ -1,6 +1,7 @@
 //! File workflow for Simplify. A generated .fg document records the source and rules. Its
 //! import points to a checked snapshot, so opening it is independent of a refresh. The one
 //! implementation: `forgecad simplify`, the MCP tool and the app all come here.
+use crate::deps;
 use crate::simplify::{self, Rules, Source};
 use forge_agent::json::Json;
 use forge_dirs::fs::{self, OpenOptions};
@@ -429,6 +430,132 @@ fn under_root(path: PathBuf, root: Option<&Path>) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// Load a source and simplify it by these rules, as `simplify preview` does.
+pub fn preview(
+    source: &Path,
+    rules: &Rules,
+    root: Option<&Path>,
+) -> Result<(Source, simplify::ResultModel), String> {
+    let shown = source.display().to_string();
+    let source_path = under_root(
+        fs::canonicalize(source).map_err(|e| format!("{shown}: {e}"))?,
+        root,
+    )?;
+    let source = simplify::load(&source_path, root)?;
+    let model = simplify::build(&source, rules)?;
+    Ok((source, model))
+}
+
+/// `simplify preview`'s report: what each rule did, by part and face.
+pub fn preview_report(source: &Source, model: &simplify::ResultModel) -> Json {
+    report(model, source, None)
+}
+
+/// A new derived document at `out` (a `.fg` that must not exist yet) and its snapshots, as
+/// `simplify create` writes them. Returns the report and the document's absolute path.
+pub fn create(
+    source: &Path,
+    rules: Rules,
+    out: &Path,
+    root: Option<&Path>,
+) -> Result<(Json, PathBuf), String> {
+    let shown = source.display().to_string();
+    let source_path = under_root(
+        fs::canonicalize(source).map_err(|e| format!("{shown}: {e}"))?,
+        root,
+    )?;
+    let source = simplify::load(&source_path, root)?;
+    let model = simplify::build(&source, &rules)?;
+    create_from(&source_path, &source, &model, rules, out, root)
+}
+
+fn create_from(
+    source_path: &Path,
+    source: &Source,
+    model: &simplify::ResultModel,
+    rules: Rules,
+    out: &Path,
+    root: Option<&Path>,
+) -> Result<(Json, PathBuf), String> {
+    let path = under_root(output_path(out)?, root)?;
+    if fs::symlink_metadata(&path).is_ok() {
+        return Err(format!("{} already exists", path.display()));
+    }
+    let mut recipe = Recipe {
+        source: relative(path.parent().expect("absolute document path"), source_path),
+        revision: source.revision,
+        assets: Vec::new(),
+        rules,
+        paused: false,
+    };
+    save(&path, &mut recipe, model, source, None)?;
+    Ok((report(model, source, Some(&path)), path))
+}
+
+/// What a derived document's link can be asked.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Relink {
+    /// Simplify the source again: by the saved rules, or by these, which replace them.
+    Refresh(Option<Rules>),
+    Pause,
+    Resume,
+    /// Break the link: the document keeps its snapshot imports and loses its recipe.
+    Detach,
+}
+
+/// A derived document's link refreshed, paused, resumed or broken, as `simplify refresh|pause|
+/// resume|detach` does it.
+pub fn relink(path: &Path, how: Relink, root: Option<&Path>) -> Result<(Json, String), String> {
+    relink_named(&path.display().to_string(), how, root)
+}
+
+/// A derived document's recipe, as the app shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Linked {
+    /// The source, relative to the document's folder, as recorded.
+    pub source: PathBuf,
+    pub revision: u128,
+    pub paused: bool,
+    pub rules: Rules,
+}
+
+/// The recipe of a document's text: None if it is not a linked Simplify document, an error if
+/// it claims to be one and is not as written (it was edited by hand).
+pub fn linked(text: &str) -> Option<Result<Linked, String>> {
+    if !text.starts_with(HEADER) {
+        return None;
+    }
+    Some(Recipe::read(text).map(|r| Linked {
+        source: r.source,
+        revision: r.revision,
+        paused: r.paused,
+        rules: r.rules,
+    }))
+}
+
+/// The source of the derived document at `path`, absolute, and whether it changed since the
+/// snapshot was made (its revision, with every file it reads).
+pub fn source_changed(path: &Path, root: Option<&Path>) -> Result<(PathBuf, bool), String> {
+    let path = under_root(output_path(path)?, root)?;
+    let text = String::from_utf8(
+        deps::read_plain(&path, MAX_DOC as u64).map_err(|e| format!("{}: {e:?}", path.display()))?,
+    )
+    .map_err(|e| format!("{}: {e}", path.display()))?;
+    let recipe = Recipe::read(&text)?;
+    let source_path = path
+        .parent()
+        .expect("absolute document path")
+        .join(&recipe.source);
+    let source_path = under_root(
+        fs::canonicalize(source_path).map_err(|e| format!("Source: {e}"))?,
+        root,
+    )?;
+    let source = simplify::load(&source_path, root)?;
+    Ok((source_path, source.revision != recipe.revision))
+}
+
+const MAX_DOC: usize = 4 * 1024 * 1024;
+
 pub fn operation(argv: &[String], root: Option<&Path>) -> Result<(Json, String), String> {
     let [action, input, rest @ ..] = argv else {
         return Err(
@@ -472,22 +599,9 @@ pub fn operation(argv: &[String], root: Option<&Path>) -> Result<(Json, String),
             }
             return Ok((j.clone(), j.to_string()));
         }
-        let path = under_root(output_path(&args.out.ok_or("Create needs -o DERIVED.fg")?)?, root)?;
-        if fs::symlink_metadata(&path).is_ok() {
-            return Err(format!("{} already exists", path.display()));
-        }
-        let mut recipe = Recipe {
-            source: relative(path.parent().expect("absolute document path"), &source_path),
-            revision: source.revision,
-            assets: Vec::new(),
-            rules: args.rules,
-            paused: false,
-        };
-        save(&path, &mut recipe, &model, &source, None)?;
-        return Ok((
-            report(&model, &source, Some(&path)),
-            format!("Created {}", path.display()),
-        ));
+        let out = args.out.ok_or("Create needs -o DERIVED.fg")?;
+        let (report, path) = create_from(&source_path, &source, &model, args.rules, &out, root)?;
+        return Ok((report, format!("Created {}", path.display())));
     }
     if !matches!(action.as_str(), "refresh" | "pause" | "resume" | "detach")
         || args.out.is_some()
@@ -499,6 +613,16 @@ pub fn operation(argv: &[String], root: Option<&Path>) -> Result<(Json, String),
     {
         return Err("Use refresh --replace-rules to replace the saved rules".into());
     }
+    let how = match action.as_str() {
+        "refresh" => Relink::Refresh(args.replace_rules.then_some(args.rules)),
+        "pause" => Relink::Pause,
+        "resume" => Relink::Resume,
+        _ => Relink::Detach,
+    };
+    relink_named(input, how, root)
+}
+
+fn relink_named(input: &str, how: Relink, root: Option<&Path>) -> Result<(Json, String), String> {
     let path = under_root(output_path(Path::new(input))?, root)?;
     if fs::symlink_metadata(&path)
         .map_err(|e| format!("{input}: {e}"))?
@@ -512,30 +636,38 @@ pub fn operation(argv: &[String], root: Option<&Path>) -> Result<(Json, String),
         .map_err(|e| format!("{input}: could not lock the derived document: {e}"))?;
     let mut old = String::new();
     (&mut lock)
-        .take(4 * 1024 * 1024 + 1)
+        .take(MAX_DOC as u64 + 1)
         .read_to_string(&mut old)
         .map_err(|e| format!("{input}: {e}"))?;
-    if old.len() > 4 * 1024 * 1024 {
+    if old.len() > MAX_DOC {
         return Err("Simplify document is too large".into());
     }
     let mut recipe = Recipe::read(&old)?;
-    if action != "refresh" {
-        recipe.paused = action == "pause";
-        let text = if action == "detach" {
-            recipe.part_text()
-        } else {
-            recipe.text()?
-        };
-        publish(&path, text.as_bytes(), Some(old.as_bytes()))?;
-        let line = format!("{action}: {}", path.display());
-        return Ok((
-            Json::obj(vec![
-                ("ok", true.into()),
-                ("document", path.display().to_string().into()),
-            ]),
-            line,
-        ));
-    }
+    let replace = match how {
+        Relink::Refresh(replace) => replace,
+        how => {
+            let action = match how {
+                Relink::Pause => "pause",
+                Relink::Resume => "resume",
+                _ => "detach",
+            };
+            recipe.paused = how == Relink::Pause;
+            let text = if how == Relink::Detach {
+                recipe.part_text()
+            } else {
+                recipe.text()?
+            };
+            publish(&path, text.as_bytes(), Some(old.as_bytes()))?;
+            let line = format!("{action}: {}", path.display());
+            return Ok((
+                Json::obj(vec![
+                    ("ok", true.into()),
+                    ("document", path.display().to_string().into()),
+                ]),
+                line,
+            ));
+        }
+    };
     if recipe.paused {
         return Err("The source link is paused".into());
     }
@@ -551,8 +683,8 @@ pub fn operation(argv: &[String], root: Option<&Path>) -> Result<(Json, String),
         return Err("A derived document cannot be its own source".into());
     }
     let source = simplify::load(&source_path, root)?;
-    if args.replace_rules {
-        recipe.rules = args.rules;
+    if let Some(rules) = replace {
+        recipe.rules = rules;
     } else if source.imported && recipe.revision != source.revision && recipe.rules.uses_picks() {
         return Err("Imported source changed. Review the new component and face picks before refreshing with --replace-rules".into());
     }

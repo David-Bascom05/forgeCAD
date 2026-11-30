@@ -52,6 +52,8 @@ mod gui_overlay;
 pub mod gui_robot;
 #[path = "gui_sheet.rs"]
 mod gui_sheet;
+#[path = "gui_simplify.rs"]
+pub mod gui_simplify;
 #[path = "gui_speech.rs"]
 pub mod gui_speech;
 #[path = "gui_studio.rs"]
@@ -292,6 +294,8 @@ pub struct Gui {
     body_rows: Option<crate::scene::Rows>,
     /// Measure, sections and physical properties: the exact bodies, the jobs' thread.
     inspector: gui_inspect::Inspector,
+    /// Simplify's jobs: its preview, OK, a derived document's link.
+    simp: gui_simplify::SimplifyHost,
     /// The open tool's statement last shown as a preview.
     fg_previewed: Option<String>,
     /// A tool to open on the sketch being drawn once it's finished (New Extrude with no sketch
@@ -426,6 +430,7 @@ impl Gui {
             explode: Default::default(),
             body_rows: None,
             inspector: Default::default(),
+            simp: Default::default(),
             fg_previewed: None,
             fg_marks_was: Default::default(),
             fg_then: None,
@@ -1519,6 +1524,7 @@ impl Gui {
         self.sync_tab();
         self.save_settings();
         self.inspect_tick();
+        self.simplify_tick();
         self.sheet_frame();
         self.env_frame();
         self.bendsim_frame();

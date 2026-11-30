@@ -1,0 +1,1233 @@
+//! Simplify, as Inventor users know the command (Assemble or 3D Model › Simplification ›
+//! Simplify): a property panel over the browser in three sections, Input, Features to remove and
+//! Output; a live preview in the view (what goes tinted, what you keep in green, envelopes as
+//! boxes); OK writes a derived document linked to its source. A derived document's browser shows
+//! that link: its source, Update from source when the source changed, its rules to edit.
+//!
+//! The work is `forge_lang::simplify::doc`'s, the same code `forgecad simplify` and the MCP tool
+//! run; the host (`gui_simplify.rs`) runs it in the background and gives back what it found.
+//! What the engine cannot do yet (fillets, chamfers, embossed text) is shown off, with why.
+
+use super::Shell;
+use super::placed::Placed;
+use super::placed::Places;
+use super::theme::{self, S1, S2, S3};
+use super::ux::{self, Qty, System};
+use egui::{Color32, RichText, Sense, Ui, pos2, vec2};
+use forge_lang::simplify::doc::Relink;
+use forge_lang::simplify::{Change, Rules};
+use forge_topo::Name;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+pub const PANEL_W: f32 = 320.0;
+
+/// What a component of an assembly becomes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Include,
+    /// Included as it is: no detail removed from it.
+    Keep,
+    Exclude,
+    /// Its exact box in its place.
+    Envelope,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 4] = [Mode::Include, Mode::Keep, Mode::Exclude, Mode::Envelope];
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Mode::Include => "Include",
+            Mode::Keep => "Keep as is",
+            Mode::Exclude => "Exclude",
+            Mode::Envelope => "Envelope",
+        }
+    }
+}
+
+/// A size rule: on, and its limit in mm (the field's text kept between frames).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Limit {
+    pub on: bool,
+    pub mm: f64,
+    pub buf: String,
+}
+
+impl Limit {
+    fn new(on: bool, mm: f64) -> Limit {
+        Limit {
+            on,
+            mm,
+            buf: String::new(),
+        }
+    }
+
+    fn of(v: Option<f64>, default: f64) -> Limit {
+        Limit::new(v.is_some(), v.unwrap_or(default))
+    }
+
+    fn get(&self) -> Option<f64> {
+        self.on.then_some(self.mm)
+    }
+
+    /// The limit, in mm, when on.
+    pub fn get_mm(&self) -> Option<f64> {
+        self.get()
+    }
+}
+
+/// A part of the source as the preview found it: its id, its exact box's corners in the
+/// assembly's frame (what an envelope fills), and that box's diagonal.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartBox {
+    pub id: String,
+    pub corners: [[f64; 3]; 8],
+    pub diagonal: f64,
+}
+
+/// What a preview found: the engine's changes, the source's parts, the face counts, and the
+/// report as `simplify preview --json` prints it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Previewed {
+    pub changes: Vec<Change>,
+    pub parts: Vec<PartBox>,
+    pub faces_before: usize,
+    pub faces_after: usize,
+    pub report: String,
+}
+
+/// The engine's refusal, in its words, and the faces it names (each `part`, face).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Refusal {
+    pub words: String,
+    pub faces: Vec<Name>,
+}
+
+impl Refusal {
+    pub fn of(words: String) -> Refusal {
+        // the faces it names: 16 hex digits standing alone (`face 3f0a…`)
+        let faces = words
+            .split(|c: char| !c.is_ascii_hexdigit())
+            .filter(|w| w.len() == 16)
+            .filter_map(|w| u64::from_str_radix(w, 16).ok())
+            .map(Name)
+            .collect();
+        Refusal { words, faces }
+    }
+}
+
+/// The Simplify panel's state.
+#[derive(Clone, Debug)]
+pub struct Panel {
+    /// The source document's path.
+    pub source: String,
+    /// Editing a derived document's rules: its path (OK refreshes it by these rules).
+    pub derived: Option<String>,
+    pub assembly: bool,
+    pub holes: Limit,
+    pub pockets: Limit,
+    pub bosses: Limit,
+    pub components: Limit,
+    pub modes: BTreeMap<String, Mode>,
+    pub keep_faces: BTreeMap<String, BTreeSet<Name>>,
+    pub remove_faces: BTreeMap<String, BTreeSet<Name>>,
+    /// The output's file name, in the source's folder.
+    pub name: String,
+    pub open_after: bool,
+    pub break_link: bool,
+    /// The last preview, kept on screen while the next runs.
+    pub shown: Option<Result<Arc<Previewed>, Refusal>>,
+    pub busy: bool,
+    /// OK pressed: the document being written.
+    pub writing: bool,
+    /// OK's refusal.
+    pub error: Option<Refusal>,
+    /// The source has edits not saved: the preview is of the file.
+    pub unsaved: bool,
+    /// The detail row under the pointer (a change's index).
+    pub hover: Option<usize>,
+}
+
+impl Panel {
+    pub fn new(source: &str, assembly: bool) -> Panel {
+        let stem = std::path::Path::new(source)
+            .file_stem()
+            .map_or("part".into(), |s| s.to_string_lossy().to_string());
+        Panel {
+            source: source.into(),
+            derived: None,
+            assembly,
+            holes: Limit::new(true, 5.0),
+            pockets: Limit::new(false, 10.0),
+            bosses: Limit::new(false, 10.0),
+            components: Limit::new(false, 20.0),
+            modes: BTreeMap::new(),
+            keep_faces: BTreeMap::new(),
+            remove_faces: BTreeMap::new(),
+            name: format!("{stem}-simplified.fg"),
+            open_after: true,
+            break_link: false,
+            shown: None,
+            busy: false,
+            writing: false,
+            error: None,
+            unsaved: false,
+            hover: None,
+        }
+    }
+
+    /// The panel for a derived document's rules, as its recipe has them.
+    pub fn editing(derived: &str, source: &str, assembly: bool, r: &Rules) -> Panel {
+        let mut p = Panel::new(source, assembly);
+        p.derived = Some(derived.into());
+        p.name = std::path::Path::new(derived)
+            .file_name()
+            .map_or(String::new(), |s| s.to_string_lossy().to_string());
+        p.holes = Limit::of(r.hole_diameter, 5.0);
+        p.pockets = Limit::of(r.pocket_diagonal, 10.0);
+        p.bosses = Limit::of(r.boss_diagonal, 10.0);
+        p.components = Limit::of(r.component_diagonal, 20.0);
+        for (set, m) in [
+            (&r.keep, Mode::Keep),
+            (&r.exclude, Mode::Exclude),
+            (&r.envelopes, Mode::Envelope),
+        ] {
+            for id in set {
+                p.modes.insert(id.clone(), m);
+            }
+        }
+        p.keep_faces = r.keep_faces.clone();
+        p.remove_faces = r.remove_faces.clone();
+        p
+    }
+
+    /// The engine's rules, as the panel stands.
+    pub fn rules(&self) -> Rules {
+        let with = |m: Mode| -> BTreeSet<String> {
+            self.modes
+                .iter()
+                .filter(|(_, v)| **v == m)
+                .map(|(k, _)| k.clone())
+                .collect()
+        };
+        let faces = |m: &BTreeMap<String, BTreeSet<Name>>| {
+            m.iter()
+                .filter(|(_, v)| !v.is_empty())
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        };
+        Rules {
+            hole_diameter: self.holes.get(),
+            pocket_diagonal: self.pockets.get(),
+            boss_diagonal: self.bosses.get(),
+            component_diagonal: if self.assembly {
+                self.components.get()
+            } else {
+                None
+            },
+            keep: with(Mode::Keep),
+            exclude: with(Mode::Exclude),
+            envelopes: with(Mode::Envelope),
+            keep_faces: faces(&self.keep_faces),
+            remove_faces: faces(&self.remove_faces),
+        }
+    }
+
+    pub fn ready(&self) -> Option<&Previewed> {
+        match &self.shown {
+            Some(Ok(p)) => Some(p),
+            _ => None,
+        }
+    }
+
+    /// A face clicked in the view, or a detail row: a detail to be removed is kept; one kept by a
+    /// pick goes again; one too big for its rule, or a plain face, is picked for removal; a face
+    /// picked for removal is let go. Returns what happened, in words.
+    pub fn toggle(&mut self, part: &str, face: Name) -> Option<String> {
+        let p = self.ready()?.clone();
+        let detail = p
+            .changes
+            .iter()
+            .find(|c| c.part == part && c.faces.contains(&face) && is_detail(c.action));
+        let group: Vec<Name> = detail.map_or(vec![face], |c| c.faces.clone());
+        let what = detail.map_or("face", |c| kind(c.action));
+        let remove = self.remove_faces.entry(part.into()).or_default();
+        if remove.contains(&face) {
+            for f in &group {
+                remove.remove(f);
+            }
+            return Some(format!("The {what} stays"));
+        }
+        let keep = self.keep_faces.entry(part.into()).or_default();
+        match detail.map(|c| c.action) {
+            Some("fill bore" | "fill pocket" | "remove boss") => {
+                keep.insert(face);
+                Some(format!("The {what} is kept"))
+            }
+            Some(_) if group.iter().any(|f| keep.contains(f)) => {
+                for f in &group {
+                    keep.remove(f);
+                }
+                Some(format!("The {what} goes, as its rule says"))
+            }
+            _ => {
+                remove.extend(group);
+                Some(format!("The {what} is picked for removal"))
+            }
+        }
+    }
+
+    /// The preview's face colours by part and face: what goes, what's kept by a pick, what
+    /// the pointer is on, what a refusal names.
+    pub fn tints(&self) -> Vec<(String, Name, Tint)> {
+        let mut out = vec![];
+        if let Some(Err(r)) = &self.shown {
+            for &f in &r.faces {
+                out.push((String::new(), f, Tint::Refused));
+            }
+        }
+        let Some(p) = self.ready() else { return out };
+        for (k, c) in p.changes.iter().enumerate() {
+            let tint = match c.action {
+                "fill bore" | "fill pocket" | "remove boss" | "heal" => Tint::Goes,
+                "keep bore" | "keep detail" if self.kept_by_pick(c) => Tint::Kept,
+                _ => continue,
+            };
+            let tint = if self.hover == Some(k) { Tint::Hover } else { tint };
+            for &f in &c.faces {
+                out.push((c.part.clone(), f, tint));
+            }
+        }
+        out
+    }
+
+    fn kept_by_pick(&self, c: &Change) -> bool {
+        self.keep_faces
+            .get(&c.part)
+            .is_some_and(|k| c.faces.iter().any(|f| k.contains(f)))
+    }
+
+    /// The envelopes to draw: each enveloped component's box.
+    pub fn envelopes(&self) -> Vec<[[f64; 3]; 8]> {
+        let Some(p) = self.ready() else { return vec![] };
+        let boxed: BTreeSet<&str> = p
+            .changes
+            .iter()
+            .filter(|c| c.action == "envelope")
+            .map(|c| c.part.as_str())
+            .collect();
+        p.parts
+            .iter()
+            .filter(|b| boxed.contains(b.id.as_str()))
+            .map(|b| b.corners)
+            .collect()
+    }
+
+    /// The components out of the result (excluded by pick or by size).
+    pub fn excluded(&self) -> BTreeSet<String> {
+        self.ready().map_or_else(BTreeSet::new, |p| {
+            p.changes
+                .iter()
+                .filter(|c| c.action == "exclude")
+                .map(|c| c.part.clone())
+                .collect()
+        })
+    }
+}
+
+/// How a face of the preview is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tint {
+    /// Removed by a rule or a pick.
+    Goes,
+    /// Kept by your pick.
+    Kept,
+    /// The row or face under the pointer.
+    Hover,
+    /// Named by the engine's refusal.
+    Refused,
+}
+
+fn is_detail(action: &str) -> bool {
+    matches!(
+        action,
+        "fill bore" | "keep bore" | "fill pocket" | "remove boss" | "keep detail"
+    )
+}
+
+fn kind(action: &str) -> &'static str {
+    match action {
+        "fill bore" | "keep bore" => "hole",
+        "fill pocket" => "pocket",
+        "remove boss" => "boss",
+        "keep detail" => "detail",
+        _ => "face",
+    }
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// The preview's counts in words: `12 holes ≤ 5 mm · 3 pockets ≤ 10 mm`, then what's kept.
+pub fn summary(p: &Previewed, rules: &Rules, sys: System) -> (String, String) {
+    let n = |a: &str| p.changes.iter().filter(|c| c.action == a).count();
+    let lim = |v: Option<f64>| v.map_or(String::new(), |v| format!(" ≤ {}", ux::show(v, Qty::Length, sys)));
+    let mut goes = vec![];
+    if rules.hole_diameter.is_some() {
+        goes.push(format!(
+            "{}{}",
+            plural(n("fill bore"), "hole", "holes"),
+            lim(rules.hole_diameter)
+        ));
+    }
+    if rules.pocket_diagonal.is_some() {
+        goes.push(format!(
+            "{}{}",
+            plural(n("fill pocket"), "pocket", "pockets"),
+            lim(rules.pocket_diagonal)
+        ));
+    }
+    if rules.boss_diagonal.is_some() {
+        goes.push(format!(
+            "{}{}",
+            plural(n("remove boss"), "boss", "bosses"),
+            lim(rules.boss_diagonal)
+        ));
+    }
+    let picked: usize = p
+        .changes
+        .iter()
+        .filter(|c| c.action == "heal")
+        .map(|c| c.faces.len())
+        .sum();
+    if picked > 0 {
+        goes.push(plural(picked, "picked face", "picked faces"));
+    }
+    for (a, one, many) in [
+        ("exclude", "component excluded", "components excluded"),
+        ("envelope", "envelope", "envelopes"),
+    ] {
+        if n(a) > 0 {
+            goes.push(plural(n(a), one, many));
+        }
+    }
+    let kept = n("keep bore") + n("keep detail");
+    let head = if goes.is_empty() {
+        "Nothing to remove: turn on a rule or pick faces".to_string()
+    } else {
+        goes.join(" · ")
+    };
+    let foot = format!(
+        "{} → {} faces{}",
+        p.faces_before,
+        p.faces_after,
+        if kept > 0 {
+            format!(" · {} kept", plural(kept, "detail", "details"))
+        } else {
+            String::new()
+        }
+    );
+    (head, foot)
+}
+
+/// A derived document's link, as its browser shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkView {
+    /// The derived document's own path.
+    pub path: String,
+    /// Its source, as the recipe records it (relative to the document's folder), and absolute.
+    pub source: String,
+    pub source_abs: Option<String>,
+    pub paused: bool,
+    pub rules: Rules,
+    /// Whether the source changed since the snapshot: None until checked.
+    pub changed: Option<bool>,
+    pub checking: bool,
+    /// The recipe could not be read (edited by hand), or a check or an update failed.
+    pub problem: Option<String>,
+    pub busy: bool,
+}
+
+/// What the panel and the link ask the host for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ask {
+    /// OK: write the derived document (or refresh the edited one by the new rules).
+    Ok,
+    /// A derived document's link: Update from source, Pause, Resume, Break link.
+    Relink(String, Relink),
+    /// Look again whether a derived document's source changed.
+    Check(String),
+    /// Open this document.
+    Open(String),
+}
+
+/// The Simplify command's state in the shell.
+#[derive(Clone, Debug, Default)]
+pub struct Simplify {
+    pub panel: Option<Panel>,
+    pub link: Option<LinkView>,
+    pub asks: Vec<Ask>,
+}
+
+impl Shell {
+    /// The ribbon's Simplify: the panel for the open part or assembly, up or down.
+    pub(super) fn simplify_command(&mut self) {
+        if self.simplify.panel.take().is_some() {
+            return;
+        }
+        let Some(fg) = &self.fg else { return };
+        // a derived document's Simplify edits its rules
+        if let Some(l) = &self.simplify.link
+            && l.problem.is_none()
+            && let Some(src) = &l.source_abs
+        {
+            self.simplify.panel = Some(Panel::editing(&l.path, src, fg.assembly, &l.rules));
+            return;
+        }
+        if fg.path.is_empty() {
+            self.status = "Save the part first: Simplify reads it from its file".into();
+            return;
+        }
+        self.simplify.panel = Some(Panel::new(&fg.path, fg.assembly));
+    }
+
+    fn sys(&self) -> System {
+        System::of_doc(self.units)
+    }
+
+    /// The property panel, over the browser as Inventor's stands.
+    pub(super) fn simplify_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut p) = self.simplify.panel.take() else {
+            return;
+        };
+        let t = self.theme;
+        let sys = self.sys();
+        let v = self.view_rect;
+        let mut places: Places = Vec::new();
+        let mut close = false;
+        let mut ok = false;
+        let shown = egui::Window::new("Simplify")
+            .id(egui::Id::unique("simplify-panel"))
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .movable(true)
+            .fade_in(false)
+            .default_pos(pos2(4.0, v.top() + 4.0))
+            .fixed_size(vec2(PANEL_W, 0.0))
+            .frame(theme::panel_frame(&t))
+            .constrain_to(super::dialog_area(ctx))
+            .show_placed(ctx, &mut places, |ui, places| {
+                close = super::fgasm::dialog_head(ui, &t, "simplify", "Simplify", "simplify", places);
+                let max_h = (v.height() - 120.0).max(240.0);
+                egui::ScrollArea::vertical()
+                    .max_height(max_h)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.set_width(PANEL_W - 8.0);
+                        input(ui, &t, &mut p, sys, places);
+                        features(ui, &t, &mut p, sys, places);
+                        output(ui, &t, &mut p, places);
+                    });
+                ui.add_space(S2);
+                preview_line(ui, &t, &p, sys, places);
+                ui.add_space(S2);
+                ui.horizontal(|ui| {
+                    let can = p.ready().is_some() && !p.busy && !p.writing && !p.unsaved;
+                    let word = if p.derived.is_some() { "Update" } else { "OK" };
+                    let b = ui
+                        .add_enabled(can, egui::Button::new(RichText::new(word).font(theme::body())))
+                        .on_disabled_hover_text(if p.unsaved {
+                            "Save the part first: Simplify reads it from its file"
+                        } else if p.busy {
+                            "Waiting for the preview"
+                        } else {
+                            "The preview has to succeed first"
+                        });
+                    places.push(("simplify:ok".into(), b.rect));
+                    ok = b.clicked();
+                    let c = ui.button(RichText::new("Cancel").font(theme::body()));
+                    places.push(("simplify:cancel".into(), c.rect));
+                    close |= c.clicked();
+                    if p.writing {
+                        ux::loading(ui, &t, "writing");
+                    }
+                });
+                if let Some(e) = &p.error {
+                    refusal(ui, &t, e);
+                }
+            });
+        if let Some(r) = shown {
+            self.view_blocks.push(r.response.rect);
+            places.push(("simplify:panel".into(), r.response.rect));
+        }
+        self.places.extend(places);
+        if ok {
+            p.writing = true;
+            p.error = None;
+            self.simplify.asks.push(Ask::Ok);
+        }
+        if !close {
+            self.simplify.panel = Some(p);
+        }
+    }
+
+    /// A derived document's link at the top of its browser: what it is from, whether that
+    /// changed, and its commands. Returns the height it took.
+    pub(super) fn simplify_link_ui(&mut self, ui: &mut Ui, area: egui::Rect) -> f32 {
+        let Some(l) = self.simplify.link.clone() else {
+            return 0.0;
+        };
+        let t = self.theme;
+        let mut places: Places = Vec::new();
+        let mut asks = vec![];
+        let mut edit = false;
+        let inner = area.shrink2(vec2(S2, S1));
+        let r = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+                ui.spacing_mut().item_spacing = vec2(S1, S1);
+                ui.horizontal(|ui| {
+                    super::icons::draw(ui.painter(), ui.cursor().min, 16.0, "simplify", 1.4, t.ink);
+                    ui.add_space(20.0);
+                    ui.label(
+                        RichText::new("Simplified from")
+                            .font(theme::small())
+                            .color(t.ink2),
+                    );
+                });
+                let src = ui
+                    .add(
+                        egui::Label::new(RichText::new(&l.source).font(theme::body()).color(t.ink))
+                            .truncate()
+                            .sense(Sense::click()),
+                    )
+                    .on_hover_text(format!(
+                        "{} · open it",
+                        l.source_abs.as_deref().unwrap_or(&l.source)
+                    ));
+                places.push(("simplify:link:source".into(), src.rect));
+                if src.clicked()
+                    && let Some(a) = &l.source_abs
+                {
+                    asks.push(Ask::Open(a.clone()));
+                }
+                let (words, ink) = if let Some(p) = &l.problem {
+                    (p.clone(), t.error)
+                } else if l.paused {
+                    ("Link paused: updates are off".into(), t.ink2)
+                } else if l.busy {
+                    ("Updating…".into(), t.ink2)
+                } else {
+                    match l.changed {
+                        None => ("Checking the source…".into(), t.ink2),
+                        Some(true) => ("The source changed".into(), t.warn),
+                        Some(false) => ("Up to date with the source".into(), t.success),
+                    }
+                };
+                let w = ui.label(RichText::new(words).font(theme::small()).color(ink));
+                places.push(("simplify:link:state".into(), w.rect));
+                ui.horizontal_wrapped(|ui| {
+                    let off = l.problem.is_some() && l.source_abs.is_none();
+                    let changed = l.changed == Some(true) && !l.paused && !l.busy;
+                    let b = ui
+                        .add_enabled(
+                            changed && !off,
+                            egui::Button::new(RichText::new("Update from source").font(theme::small())),
+                        )
+                        .on_disabled_hover_text(if l.paused {
+                            "The link is paused: Resume it first"
+                        } else {
+                            "The source has not changed"
+                        });
+                    places.push(("simplify:link:update".into(), b.rect));
+                    if b.clicked() {
+                        asks.push(Ask::Relink(l.path.clone(), Relink::Refresh(None)));
+                    }
+                    let b = ui.add_enabled(
+                        !off && !l.busy,
+                        egui::Button::new(RichText::new("Edit rules…").font(theme::small())),
+                    );
+                    places.push(("simplify:link:edit".into(), b.rect));
+                    edit = b.clicked();
+                    let (word, how) = if l.paused {
+                        ("Resume", Relink::Resume)
+                    } else {
+                        ("Pause", Relink::Pause)
+                    };
+                    let b = ui.add_enabled(
+                        !off && !l.busy,
+                        egui::Button::new(RichText::new(word).font(theme::small())),
+                    );
+                    places.push((format!("simplify:link:{}", word.to_lowercase()), b.rect));
+                    if b.clicked() {
+                        asks.push(Ask::Relink(l.path.clone(), how));
+                    }
+                    let b = ui
+                        .add_enabled(
+                            !off && !l.busy,
+                            egui::Button::new(RichText::new("Break link").font(theme::small())),
+                        )
+                        .on_hover_text(
+                            "Keep the snapshot as a plain part: it no longer updates from the source",
+                        );
+                    places.push(("simplify:link:break".into(), b.rect));
+                    if b.clicked() {
+                        asks.push(Ask::Relink(l.path.clone(), Relink::Detach));
+                    }
+                });
+            })
+            .response;
+        let h = r.rect.height() + 2.0 * S1 + S1;
+        let line = area.top() + h;
+        ui.painter()
+            .hline(area.x_range(), line, egui::Stroke::new(1.0, t.line));
+        places.push((
+            "simplify:link".into(),
+            egui::Rect::from_min_max(area.min, pos2(area.right(), line)),
+        ));
+        self.places.extend(places);
+        if !asks.is_empty()
+            && let Some(l) = &mut self.simplify.link
+        {
+            l.busy = asks.iter().any(|a| matches!(a, Ask::Relink(..)));
+        }
+        self.simplify.asks.extend(asks);
+        if edit {
+            self.simplify.panel = None;
+            self.simplify_command();
+        }
+        h + S1
+    }
+}
+
+fn section(ui: &mut Ui, t: &theme::Theme, title: &str) {
+    ui.add_space(S2);
+    ui.label(RichText::new(title).font(theme::semi(12.0)).color(t.ink2));
+    ui.add(egui::Separator::default().spacing(S1));
+}
+
+fn note(ui: &mut Ui, t: &theme::Theme, words: &str) {
+    ui.label(RichText::new(words).font(theme::caption()).color(t.ink2));
+}
+
+fn input(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, sys: System, places: &mut Places) {
+    section(ui, t, "Input");
+    let name = std::path::Path::new(&p.source)
+        .file_name()
+        .map_or(p.source.clone(), |s| s.to_string_lossy().to_string());
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(if p.assembly { "Assembly" } else { "Part" })
+                .font(theme::body())
+                .color(t.ink2),
+        );
+        ui.add(egui::Label::new(RichText::new(&name).font(theme::body()).color(t.ink)).truncate())
+            .on_hover_text(&p.source);
+    });
+    if p.unsaved {
+        ui.label(
+            RichText::new("Unsaved edits: the preview is of the file as saved")
+                .font(theme::small())
+                .color(t.warn),
+        );
+    }
+    if !p.assembly {
+        return;
+    }
+    let parts: Vec<(String, f64)> = p
+        .ready()
+        .map(|r| r.parts.iter().map(|b| (b.id.clone(), b.diagonal)).collect())
+        .unwrap_or_default();
+    ui.add_space(S1);
+    if parts.is_empty() {
+        note(ui, t, "Components are listed once the preview has run");
+    }
+    egui::Grid::new("simplify-components")
+        .num_columns(2)
+        .spacing(vec2(S2, S1))
+        .show(ui, |ui| {
+            for (k, (id, d)) in parts.iter().enumerate() {
+                let r = ui
+                    .add(egui::Label::new(RichText::new(id).font(theme::small()).color(t.ink)).truncate())
+                    .on_hover_text(format!("{id} · box diagonal {}", ux::show(*d, Qty::Length, sys)));
+                places.push((format!("simplify:component:{k}"), r.rect));
+                let mut m = p.modes.get(id).copied().unwrap_or(Mode::Include);
+                let was = m;
+                let c = egui::ComboBox::from_id_salt(("simplify-mode", id))
+                    .width(110.0)
+                    .selected_text(m.word())
+                    .show_ui(ui, |ui| {
+                        for x in Mode::ALL {
+                            ui.selectable_value(&mut m, x, x.word());
+                        }
+                    });
+                places.push((format!("simplify:mode:{k}"), c.response.rect));
+                if m != was {
+                    if m == Mode::Include {
+                        p.modes.remove(id);
+                    } else {
+                        p.modes.insert(id.clone(), m);
+                    }
+                }
+                ui.end_row();
+            }
+        });
+    limit_row(
+        ui,
+        t,
+        &mut p.components,
+        "Remove components",
+        "box diagonal",
+        "components",
+        sys,
+        places,
+    );
+    unavailable(
+        ui,
+        t,
+        "Cylinder envelopes",
+        "Not yet available: envelopes are boxes (the engine makes no cylinders yet)",
+        places,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn limit_row(
+    ui: &mut Ui,
+    t: &theme::Theme,
+    l: &mut Limit,
+    label: &str,
+    what: &str,
+    key: &str,
+    sys: System,
+    places: &mut Places,
+) {
+    ui.horizontal(|ui| {
+        let c = ui.checkbox(&mut l.on, RichText::new(label).font(theme::body()));
+        places.push((format!("simplify:{key}:on"), c.rect));
+        ui.add_space((150.0 - c.rect.width()).max(0.0));
+        ui.label(RichText::new("≤").font(theme::body()).color(t.ink2));
+        let (shown, unit) = ux::convert(l.mm, Qty::Length, sys);
+        let f = ui
+            .add_enabled(
+                l.on,
+                egui::TextEdit::singleline(&mut l.buf)
+                    .id_salt(("simplify-limit", key))
+                    .desired_width(56.0)
+                    .align(egui::Align2::RIGHT_CENTER),
+            )
+            .on_hover_text(format!("The {what} at most this size is removed"));
+        places.push((format!("simplify:{key}:mm"), f.rect));
+        if !f.has_focus() {
+            l.buf = forge_lang::units::trim(shown);
+        }
+        if (f.changed() || f.lost_focus())
+            && let Ok(n) = l.buf.trim().parse::<f64>()
+            && n.is_finite()
+            && n >= 0.0
+        {
+            l.mm = ux::unconvert(n, Qty::Length, sys);
+        }
+        ui.label(RichText::new(unit).font(theme::small()).color(t.ink2));
+    });
+}
+
+/// A rule Inventor users look for that the engine has not got: drawn off, the reason on hover.
+fn unavailable(ui: &mut Ui, t: &theme::Theme, label: &str, why: &str, places: &mut Places) {
+    ui.horizontal(|ui| {
+        let mut off = false;
+        let r = ui
+            .add_enabled(
+                false,
+                egui::Checkbox::new(&mut off, RichText::new(label).font(theme::body())),
+            )
+            .on_disabled_hover_text(why);
+        places.push((format!("simplify:na:{label}"), r.rect));
+        ui.label(
+            RichText::new("not yet available")
+                .font(theme::caption())
+                .color(t.ink2),
+        );
+    });
+}
+
+fn features(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, sys: System, places: &mut Places) {
+    section(ui, t, "Features to remove");
+    limit_row(
+        ui,
+        t,
+        &mut p.holes,
+        "Holes",
+        "through holes of a diameter",
+        "holes",
+        sys,
+        places,
+    );
+    limit_row(
+        ui,
+        t,
+        &mut p.pockets,
+        "Pockets",
+        "pockets of a box diagonal",
+        "pockets",
+        sys,
+        places,
+    );
+    limit_row(
+        ui,
+        t,
+        &mut p.bosses,
+        "Embossed features",
+        "bosses of a box diagonal",
+        "bosses",
+        sys,
+        places,
+    );
+    note(
+        ui,
+        t,
+        "Through holes, and pockets and bosses with flat faces and straight edges",
+    );
+    unavailable(
+        ui,
+        t,
+        "Fillets",
+        "Not yet available: the engine does not recognise fillets yet",
+        places,
+    );
+    unavailable(
+        ui,
+        t,
+        "Chamfers",
+        "Not yet available: the engine does not recognise chamfers yet",
+        places,
+    );
+    unavailable(
+        ui,
+        t,
+        "Embossed text",
+        "Not yet available: text has curved edges, which recognition does not take yet",
+        places,
+    );
+    ui.add_space(S1);
+    let picked: usize = p.remove_faces.values().map(BTreeSet::len).sum();
+    let kept: usize = p.keep_faces.values().map(BTreeSet::len).sum();
+    note(
+        ui,
+        t,
+        "Click a highlighted detail in the view to keep it; click any other face to remove it",
+    );
+    if picked + kept > 0 {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "{} · {}",
+                    plural(picked, "face picked to remove", "faces picked to remove"),
+                    plural(kept, "kept", "kept")
+                ))
+                .font(theme::small())
+                .color(t.ink),
+            );
+            let b = ui.small_button("Clear picks");
+            places.push(("simplify:clear".into(), b.rect));
+            if b.clicked() {
+                p.remove_faces.clear();
+                p.keep_faces.clear();
+            }
+        });
+    }
+    // the details found, each to hover (lit in the view) and click (kept or removed)
+    let rows: Vec<(usize, Change)> = p
+        .ready()
+        .map(|r| {
+            r.changes
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| is_detail(c.action))
+                .map(|(k, c)| (k, c.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    if rows.is_empty() {
+        return;
+    }
+    ui.add_space(S1);
+    let mut hover = None;
+    let mut click = None;
+    egui::ScrollArea::vertical()
+        .id_salt("simplify-details")
+        .max_height(160.0)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            for (n, (k, c)) in rows.iter().enumerate() {
+                let goes = matches!(c.action, "fill bore" | "fill pocket" | "remove boss");
+                let size = c.size.map_or(String::new(), |s| {
+                    let sz = ux::show(s, Qty::Length, sys);
+                    if kind(c.action) == "hole" {
+                        format!("Ø{sz}")
+                    } else {
+                        sz
+                    }
+                });
+                let picked_off = p
+                    .remove_faces
+                    .get(&c.part)
+                    .is_some_and(|r| c.faces.iter().any(|f| r.contains(f)));
+                let state = if goes {
+                    "removed"
+                } else if picked_off {
+                    "picked to remove"
+                } else if p.kept_by_pick(c) {
+                    "kept by you"
+                } else {
+                    "kept: over the limit"
+                };
+                let who = if p.assembly {
+                    format!(" · {}", c.part)
+                } else {
+                    String::new()
+                };
+                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
+                if resp.hovered() || p.hover == Some(*k) {
+                    ui.painter().rect_filled(r, theme::R1, t.hover);
+                }
+                let dot = if goes || picked_off {
+                    t.warn
+                } else if p.kept_by_pick(c) {
+                    t.success
+                } else {
+                    t.ink2
+                };
+                ui.painter()
+                    .circle_filled(pos2(r.left() + 6.0, r.center().y), 3.5, dot);
+                ui.painter().text(
+                    pos2(r.left() + 16.0, r.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    format!("{} {size}{who}", capital(kind(c.action))),
+                    theme::small(),
+                    t.ink,
+                );
+                ui.painter().text(
+                    pos2(r.right() - 4.0, r.center().y),
+                    egui::Align2::RIGHT_CENTER,
+                    state,
+                    theme::caption(),
+                    t.ink2,
+                );
+                places.push((format!("simplify:detail:{n}"), r));
+                if resp.hovered() {
+                    hover = Some(*k);
+                }
+                if resp.clicked() {
+                    click = Some((c.part.clone(), c.faces[0]));
+                }
+            }
+        });
+    p.hover = hover;
+    if let Some((part, face)) = click {
+        p.toggle(&part, face);
+    }
+}
+
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+}
+
+fn output(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, places: &mut Places) {
+    section(ui, t, "Output");
+    let editing = p.derived.is_some();
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Name").font(theme::body()).color(t.ink2));
+        let f = ui.add_enabled(
+            !editing,
+            egui::TextEdit::singleline(&mut p.name)
+                .id_salt("simplify-name")
+                .desired_width(PANEL_W - 70.0),
+        );
+        places.push(("simplify:name".into(), f.rect));
+    });
+    let folder = std::path::Path::new(p.derived.as_deref().unwrap_or(&p.source))
+        .parent()
+        .map_or(String::new(), |d| d.display().to_string());
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Folder").font(theme::body()).color(t.ink2));
+        ui.add(egui::Label::new(RichText::new(&folder).font(theme::small()).color(t.ink)).truncate())
+            .on_hover_text(format!("{folder} · the source's folder, beside its snapshot"));
+    });
+    note(
+        ui,
+        t,
+        "One solid body per part, from a checked STEP snapshot beside it",
+    );
+    if !editing {
+        let c = ui.checkbox(
+            &mut p.open_after,
+            RichText::new("Open the result").font(theme::body()),
+        );
+        places.push(("simplify:open".into(), c.rect));
+        let c = ui
+            .checkbox(
+                &mut p.break_link,
+                RichText::new("Break link to the source").font(theme::body()),
+            )
+            .on_hover_text("A plain part: it never updates from the source");
+        places.push(("simplify:break".into(), c.rect));
+    }
+}
+
+fn preview_line(ui: &mut Ui, t: &theme::Theme, p: &Panel, sys: System, places: &mut Places) {
+    let r = ui
+        .vertical(|ui| match &p.shown {
+            None => ux::loading(ui, t, "previewing"),
+            Some(Ok(r)) => {
+                let (head, foot) = summary(r, &p.rules(), sys);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(head).font(theme::body()).color(t.ink));
+                    if p.busy {
+                        ux::loading(ui, t, "");
+                    }
+                });
+                ui.label(RichText::new(foot).font(theme::small()).color(t.ink2));
+            }
+            Some(Err(e)) => {
+                if p.busy {
+                    ux::loading(ui, t, "previewing");
+                }
+                refusal(ui, t, e);
+            }
+        })
+        .response;
+    places.push(("simplify:preview".into(), r.rect));
+}
+
+fn refusal(ui: &mut Ui, t: &theme::Theme, e: &Refusal) {
+    egui::Frame::new()
+        .fill(t.error.gamma_multiply(0.10))
+        .stroke(egui::Stroke::new(1.0, t.error.gamma_multiply(0.5)))
+        .corner_radius(theme::R1)
+        .inner_margin(S2)
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new("Simplify can't do this")
+                    .font(theme::semi(12.0))
+                    .color(t.error),
+            );
+            ui.label(RichText::new(&e.words).font(theme::small()).color(t.ink));
+            if !e.faces.is_empty() {
+                ui.label(
+                    RichText::new(format!(
+                        "{} named here {} red in the view",
+                        plural(e.faces.len(), "face", "faces"),
+                        if e.faces.len() == 1 { "is" } else { "are" }
+                    ))
+                    .font(theme::caption())
+                    .color(t.ink2),
+                );
+            }
+        });
+    let _ = S3;
+}
+
+/// The colour of a tint, straight alpha over the surface.
+pub fn rgba(t: &theme::Theme, tint: Tint) -> [u8; 4] {
+    let c: Color32 = match tint {
+        Tint::Goes => t.warn,
+        Tint::Kept => t.success,
+        Tint::Hover => t.selection,
+        Tint::Refused => t.error,
+    };
+    [c.r(), c.g(), c.b(), 170]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn change(action: &'static str, faces: &[u64], size: f64) -> Change {
+        Change {
+            part: "part".into(),
+            action,
+            faces: faces.iter().map(|&n| Name(n)).collect(),
+            size: Some(size),
+        }
+    }
+
+    fn ready(changes: Vec<Change>) -> Panel {
+        let mut p = Panel::new("/p/plate.fg", false);
+        p.shown = Some(Ok(Arc::new(Previewed {
+            changes,
+            parts: vec![],
+            faces_before: 10,
+            faces_after: 8,
+            report: String::new(),
+        })));
+        p
+    }
+
+    #[test]
+    fn a_click_keeps_a_detail_lets_it_go_and_picks_a_plain_face() {
+        let mut p = ready(vec![
+            change("fill bore", &[1, 2], 2.0),
+            change("keep bore", &[3], 6.0),
+        ]);
+        p.toggle("part", Name(2));
+        assert_eq!(p.rules().keep_faces["part"], BTreeSet::from([Name(2)]));
+        // the next preview says it's kept: a click lets it go again
+        p.shown = Some(Ok(Arc::new(Previewed {
+            changes: vec![change("keep bore", &[1, 2], 2.0), change("keep bore", &[3], 6.0)],
+            ..p.ready().unwrap().clone()
+        })));
+        p.toggle("part", Name(1));
+        assert!(p.rules().keep_faces.is_empty());
+        // a hole over the limit: picked for removal, and back
+        p.toggle("part", Name(3));
+        assert_eq!(p.rules().remove_faces["part"], BTreeSet::from([Name(3)]));
+        p.toggle("part", Name(3));
+        assert!(p.rules().remove_faces.is_empty());
+        // a face of no detail
+        p.toggle("part", Name(9));
+        assert_eq!(p.rules().remove_faces["part"], BTreeSet::from([Name(9)]));
+    }
+
+    #[test]
+    fn the_summary_counts_by_kind_with_the_limits_in_the_users_unit() {
+        let p = ready(vec![
+            change("fill bore", &[1], 2.0),
+            change("fill bore", &[2], 3.0),
+            change("keep bore", &[3], 6.0),
+            change("fill pocket", &[4, 5], 8.0),
+        ]);
+        let mut r = p.rules();
+        r.pocket_diagonal = Some(10.0);
+        let (head, foot) = summary(p.ready().unwrap(), &r, System::Metric);
+        assert_eq!(head, "2 holes ≤ 5 mm · 1 pocket ≤ 10 mm");
+        assert_eq!(foot, "10 → 8 faces · 1 detail kept");
+    }
+
+    #[test]
+    fn a_refusal_names_the_faces_it_gives() {
+        let r = Refusal::of("part: missing or ambiguous face 00000000000000ff".into());
+        assert_eq!(r.faces, vec![Name(0xff)]);
+        assert!(
+            Refusal::of("Source is incomplete: entity #12 has no shape".into())
+                .faces
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_derived_documents_rules_open_the_panel_as_they_were() {
+        let mut r = Rules {
+            hole_diameter: Some(2.5),
+            ..Rules::default()
+        };
+        r.envelopes.insert("bolt".into());
+        let p = Panel::editing("/p/d.fg", "/p/a.fg", true, &r);
+        assert_eq!(p.rules(), r);
+        assert_eq!(p.name, "d.fg");
+    }
+}
