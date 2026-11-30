@@ -231,3 +231,59 @@ fn switching_documents_mid_way_keeps_each_ones_section() {
     until_cut(&mut h, false, "b: still none");
     assert_eq!(snap(&mut h), b);
 }
+
+/// The review set (docs/ux/STANDARD.md §11) for research/ui-audit/view-state/:
+/// `FORGE_UI_SHOTS=DIR` writes them, at 1400×860 and at 480 wide.
+#[test]
+fn shots_for_ux_lead() {
+    let Ok(dir) = std::env::var("FORGE_UI_SHOTS") else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    for (w, h) in [(1400.0, 860.0), (480.0, 860.0)] {
+        let Ok(mut x) = Headless::new((w, h), 1.0) else {
+            eprintln!("skipped: no GPU");
+            return;
+        };
+        x.step();
+        let px = w as u32;
+        let shot = |x: &mut Headless, tab: usize, name: &str| {
+            x.gui.shell.tab = tab;
+            for _ in 0..40 {
+                x.step();
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let f = format!("{dir}/native-{px}-{name}.png");
+            std::fs::write(f, x.png().unwrap()).unwrap();
+        };
+        open(&mut x, &format!("shots{px}"), PLATE);
+        // 1: the design cut, its Section dialog up
+        act(&mut x, Action::Inspect(InspectCmd::Section));
+        until_cut(&mut x, true, "the design's cut");
+        shot(&mut x, 2, "1-design-cut-dialog");
+        // 2: in Thermoform: its own view, uncut, both Section buttons off
+        enter(&mut x, EnvId::Thermoform);
+        until_cut(&mut x, false, "in Thermoform");
+        shot(&mut x, 3, "2-environment-uncut-view-tab");
+        shot(&mut x, 2, "2-environment-uncut-inspect-tab");
+        // 3: Finish: the design's cut and dialog back
+        finish(&mut x);
+        until_cut(&mut x, true, "back");
+        assert!(x.gui.shell.inspect.section_open);
+        shot(&mut x, 2, "3-finish-design-cut-dialog-back");
+        // 4: a cut made in the environment is the environment's
+        x.gui.shell.inspect.cut = None;
+        x.gui.shell.inspect.section_open = false;
+        until_cut(&mut x, false, "ended in the design");
+        enter(&mut x, EnvId::Thermoform);
+        act(&mut x, Action::Section);
+        until_cut(&mut x, true, "cut in Thermoform");
+        shot(&mut x, 3, "4a-environment-own-cut");
+        finish(&mut x);
+        until_cut(&mut x, false, "the design uncut");
+        shot(&mut x, 3, "4b-finish-design-uncut");
+        enter(&mut x, EnvId::Thermoform);
+        until_cut(&mut x, true, "Thermoform's own cut back");
+        shot(&mut x, 3, "4c-reenter-environment-cut-back");
+    }
+}
