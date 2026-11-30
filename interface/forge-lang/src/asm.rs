@@ -2402,6 +2402,24 @@ fn provided_part(path: &str) -> Option<Arc<ProvidedPart>> {
     m.get(std::path::Path::new(path)).cloned()
 }
 
+/// The load of a part a host provides at `path` (as a part-load loop has it: `?file` for one not
+/// located, beside `dir`), if one is provided there. Out of line and cold: the LOCAL path only
+/// pays the call, and only for a part whose file it could not read.
+#[cold]
+#[inline(never)]
+fn provided_for(
+    path: &str,
+    dir: &Option<std::path::PathBuf>,
+    refs: &[String],
+    meshes: bool,
+) -> Option<Arc<PartLoad>> {
+    let pp = match (path.strip_prefix('?'), dir) {
+        (Some(rest), Some(d)) => provided_part(&d.join(rest).to_string_lossy()),
+        _ => provided_part(path),
+    }?;
+    Some(Arc::new(provided_load(&pp, refs, meshes)))
+}
+
 /// A provided part's load: its body, its anchors as references, nothing of its source.
 fn provided_load(p: &ProvidedPart, refs: &[String], mesh: bool) -> PartLoad {
     let mut out = empty_load(&format!("provided:{:016x}", p.hash));
@@ -2808,6 +2826,9 @@ fn located(dir: &Option<std::path::PathBuf>, fence: &Option<std::path::PathBuf>,
 }
 
 /// The place of a part a host provides (its file is not here to locate), if one is provided there.
+/// Out of line and cold: a normal build never comes here with anything provided.
+#[cold]
+#[inline(never)]
 fn provided_place(dir: &Option<std::path::PathBuf>, file: &str) -> Option<String> {
     let place = dir.as_ref()?.join(file);
     let m = provided_parts().lock().unwrap_or_else(|e| e.into_inner());
@@ -4190,14 +4211,10 @@ pub fn finish(
             // a part the host provides as built geometry where its file cannot be read (a hosted
             // part not shared with this user on its own: its body, never its source)
             // (only where the file is not there: no work on a normal build)
-            let provided = || match (path.strip_prefix('?'), &dir) {
-                (Some(rest), Some(d)) => provided_part(&d.join(rest).to_string_lossy()),
-                _ => provided_part(&path),
-            };
             if text.is_none()
-                && let Some(pp) = provided()
+                && let Some(l) = provided_for(&path, &dir, &refs, opts.meshes)
             {
-                Arc::new(provided_load(&pp, &refs, opts.meshes))
+                l
             } else {
             let Some(text) = text else {
                 // located and read but no Forge file, or never located
