@@ -262,12 +262,20 @@ fn two_app_sessions_edit_one_served_part() {
     assert!(!a.set_units("in") || a.src == b.src);
 
     // builds of the server's text report their hashes: let both settle their builds
-    // and the server checks one against its own build of that seq
+    // and the server checks one against its own build of that seq. Both conditions are waited
+    // for: the server may check the first session's report before the second's arrives (a
+    // check of one, then the other's report, is not a failure: it was a flake at one count)
     let t0 = Instant::now();
-    while h.stats.lock().unwrap().hash_checks < 1 {
+    loop {
+        let st = h.stats.lock().unwrap().clone();
+        if st.hash_checks >= 1 && st.hashes >= 2 {
+            break;
+        }
         assert!(
             t0.elapsed() < Duration::from_secs(30),
-            "no reported hash was checked"
+            "builds of the server's text reported {} hashes, {} checked",
+            st.hashes,
+            st.hash_checks
         );
         a.poll();
         b.poll();
@@ -275,11 +283,6 @@ fn two_app_sessions_edit_one_served_part() {
     }
     let st = h.stats.lock().unwrap().clone();
     assert_eq!(st.divergences, 0);
-    assert!(
-        st.hashes >= 2,
-        "builds of the server's text reported their hashes: {}",
-        st.hashes
-    );
     eprintln!(
         "served app sessions: committed {}, refused {}, build hashes {}, checked against the server's build {}",
         st.committed, st.refused, st.hashes, st.hash_checks
