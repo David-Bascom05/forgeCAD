@@ -236,21 +236,27 @@ fn sdf_and_mjcf_export_as_the_cli_and_refusals_show_their_fixes() {
 /// and out of reach, and an export refused with its fixes. Only with FORGE_UI_SHOTS.
 #[test]
 fn shots_at_the_standard_sizes() {
-    let Ok(dir) = std::env::var("FORGE_UI_SHOTS") else { return };
+    let Ok(dir) = std::env::var("FORGE_UI_SHOTS") else {
+        return;
+    };
     for (w, hgt) in [(1400.0, 860.0), (1600.0, 1000.0), (1024.0, 700.0)] {
         let tag = format!("{}", w as u32);
-        let Some((mut h, file)) = open((w, hgt), &format!("shots{tag}")) else { return };
+        let Some((mut h, file)) = open((w, hgt), &format!("shots{tag}")) else {
+            return;
+        };
         forge_render::shell::urdf::command(&mut h.gui.shell, forge_render::shell::urdf::MOVE_TOOL);
         settle(&mut h);
         let at = tool_at(&h, "tool0");
         let p = h.gui.shell.urdf.as_mut().unwrap();
         p.reach.as_mut().unwrap().target = [at.x + 40.0, at.y - 30.0, at.z + 20.0];
         p.out.push(UrdfAct::Solve);
+        p.reach_frame = true;
         settle(&mut h);
         shot(&mut h, &format!("move-tool-reached-{tag}"));
         let p = h.gui.shell.urdf.as_mut().unwrap();
         p.reach.as_mut().unwrap().target = [900.0, 0.0, 300.0];
         p.out.push(UrdfAct::Solve);
+        p.reach_frame = true;
         settle(&mut h);
         shot(&mut h, &format!("move-tool-out-of-reach-{tag}"));
         // the setup without its actuation: Export SDF refused, its fixes in the sheet
@@ -264,7 +270,13 @@ fn shots_at_the_standard_sizes() {
         forge_render::shell::urdf::command(&mut h.gui.shell, forge_render::shell::urdf::MOVE_TOOL);
         h.gui.shell.urdf.as_mut().unwrap().stale = true;
         settle(&mut h);
-        h.gui.shell.urdf.as_mut().unwrap().out.push(UrdfAct::ExportSim(Format::Sdf));
+        h.gui
+            .shell
+            .urdf
+            .as_mut()
+            .unwrap()
+            .out
+            .push(UrdfAct::ExportSim(Format::Sdf));
         settle(&mut h);
         shot(&mut h, &format!("export-sdf-refused-{tag}"));
     }

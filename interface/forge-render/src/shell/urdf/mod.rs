@@ -278,6 +278,7 @@ pub fn command(s: &mut Shell, c: u16) {
         MOVE_TOOL => {
             if p.reach.take().is_none() {
                 p.reach = Some(Reach::default());
+                p.reach_frame = true;
                 // the host puts the target where the last link's tool is, and solves
                 p.out.push(UrdfAct::Solve);
             }

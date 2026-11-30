@@ -115,8 +115,21 @@ impl Gui {
             };
             crate::origin::disc(t, px * 9.0, [0.05, 0.06, 0.08, 1.0], cam, size, &mut through);
             crate::origin::disc(t, px * 6.0, c, cam, size, &mut through);
+            // dashed from the tool point to the target: the distance off, seen
             if let Some(f) = frames.get(&rc.link) {
-                crate::origin::polyline(&[f3(f.origin), t], px * 1.5, c, cam, size, &mut through);
+                let a = f3(f.origin);
+                let n = 24;
+                for k in (0..n).step_by(2) {
+                    let at = |j: usize| {
+                        let s = j as f32 / n as f32;
+                        [
+                            a[0] + (t[0] - a[0]) * s,
+                            a[1] + (t[1] - a[1]) * s,
+                            a[2] + (t[2] - a[2]) * s,
+                        ]
+                    };
+                    crate::origin::polyline(&[at(k), at(k + 1)], px * 2.0, c, cam, size, &mut through);
+                }
             }
         }
         if p.show_axes {
@@ -412,16 +425,18 @@ impl Gui {
                     }
                 }
                 UrdfAct::Export => p.said = urdf_write(&p.file),
-                UrdfAct::ExportSim(fmt) => match sim_write(&p.file, fmt) {
-                    Ok(said) => {
-                        p.said = said;
-                        p.export_refused = None;
+                UrdfAct::ExportSim(fmt) | UrdfAct::ExportSimPlaceholders(fmt) => {
+                    match sim_write(&p.file, fmt, matches!(a, UrdfAct::ExportSimPlaceholders(_))) {
+                        Ok(said) => {
+                            p.said = said;
+                            p.export_refused = None;
+                        }
+                        Err((kind, text, fixes)) => {
+                            p.said = format!("not exported: {kind}: {text}");
+                            p.export_refused = Some((fmt.word().to_uppercase(), kind, text, fixes));
+                        }
                     }
-                    Err((kind, text, fixes)) => {
-                        p.said = format!("not exported: {kind}: {text}");
-                        p.export_refused = Some((fmt.word().to_uppercase(), kind, text, fixes));
-                    }
-                },
+                }
                 UrdfAct::Solve => urdf_solve(&mut p),
             }
         }
@@ -503,6 +518,62 @@ impl Gui {
                 }
                 None => v.nav.fit_all(&v.scene),
             }
+            v.dirty = true;
+            return true;
+        }
+        // Move Tool on, or a typed target solved: the robot and the target framed together
+        // (STANDARD.md §2), once the parts are where the answer put them
+        if p.reach_frame
+            && !p.changed
+            && let Some(v) = &mut self.view
+            && let Some((lo, hi)) = v.scene.shown_box()
+        {
+            p.reach_frame = false;
+            let mut lo = lo;
+            let mut hi = hi;
+            if let Some(r) = &p.reach
+                && r.target.iter().all(|x| x.is_finite())
+            {
+                for k in 0..3 {
+                    lo[k] = lo[k].min(r.target[k] as f32);
+                    hi[k] = hi[k].max(r.target[k] as f32);
+                }
+            }
+            let (w, h) = (v.nav.size.0 as f32, v.nav.size.1 as f32);
+            // kept clear of the view's own tools: the strip at its right, the chips at its top
+            let ppp = self.pixels_per_point;
+            let (cover_r, cover_t) = (52.0 * ppp, 44.0 * ppp);
+            let (uw, uh) = ((w - cover_r).max(w * 0.5), (h - cover_t).max(h * 0.5));
+            let was = v.nav.camera;
+            let how = crate::frame::Framing {
+                dir: crate::frame::Dir::Custom(was.yaw.to_degrees(), was.pitch.to_degrees()),
+                ..Default::default()
+            };
+            let mut c = crate::frame::frame(
+                crate::frame::Bounds::new(lo, hi),
+                crate::frame::ViewRect::full(w, h),
+                how,
+                &[],
+            )
+            .camera;
+            if was.parallel {
+                c.set_parallel(true, crate::frame::Bounds::new(lo, hi).radius());
+            }
+            // the robot's corners and the target spanning the fill, not their box's sphere
+            let mut pts = v.scene.shown_corners();
+            if let Some(r) = &p.reach
+                && r.target.iter().all(|x| x.is_finite())
+            {
+                pts.push(r.target.map(|x| x as f32));
+            }
+            let fill = crate::frame::Framing::default().fill * uh / h.max(1.0);
+            tighten(&mut c, &pts, uw / uh.max(1.0), fill);
+            // the content's centre onto the uncovered rect's: left of the strip, under the chips
+            let per_px = 2.0 * c.dist * (c.fovy * 0.5).tan() / h.max(1.0);
+            let (_, right, up) = c.axes();
+            let (sx, sy) = ((w - uw) * 0.5 * per_px, (h - uh) * 0.5 * per_px);
+            c.target = [0, 1, 2].map(|k| c.target[k] + right[k] * sx + up[k] * sy);
+            v.nav.cut_to(c);
             v.dirty = true;
             return true;
         }
@@ -646,7 +717,7 @@ pub fn urdf_solve(p: &mut crate::shell::urdf::UrdfPanel) {
     let Some(r) = &mut p.reach else { return };
     r.result = Some(crate::shell::urdf::ReachOut {
         reachable: s.reachable,
-        reason: s.reason.as_ref().map(|x| (x.kind().to_string(), x.words())),
+        reason: s.reason.as_ref().map(|x| (x.kind().to_string(), reach_words(x))),
         pos_err: s.pos_err,
         rot_err_deg: s.rot_err.to_degrees(),
         manipulability: s.manipulability,
@@ -663,9 +734,13 @@ pub fn urdf_solve(p: &mut crate::shell::urdf::UrdfPanel) {
 /// The setup's robot for a simulator, written beside it as `forgecad export F sdf|mjcf` writes
 /// it (into `arm_sdf/` or `arm_mjcf/`): URDF's refusals first. Err: the refusal's kind, words
 /// and fixes, for the sheet.
-pub fn sim_write(file: &str, fmt: forge_urdf::sim::Format) -> Result<String, (String, String, Vec<String>)> {
-    let refused = |e: UrdfError| (e.kind().to_string(), e.text(), e.fixes());
-    let e = match setup_export(file, None, false) {
+pub fn sim_write(
+    file: &str,
+    fmt: forge_urdf::sim::Format,
+    placeholders: bool,
+) -> Result<String, (String, String, Vec<String>)> {
+    let refused = |e: UrdfError| (e.kind().to_string(), refusal_words(fmt, &e), e.fixes());
+    let e = match setup_export(file, None, placeholders) {
         Ok(Ok(e)) => e,
         Ok(Err(e)) => return Err(refused(e)),
         Err(e) => return Err(("File".into(), e, vec![])),
@@ -695,6 +770,61 @@ pub fn sim_write(file: &str, fmt: forge_urdf::sim::Format) -> Result<String, (St
         said.push_str(&format!(" ({})", s.notes.join("; ")));
     }
     Ok(said)
+}
+
+/// Why a target is not reached, in a person's words (the code on its hover).
+pub fn reach_words(r: &forge_urdf::ik::Reason) -> String {
+    use forge_urdf::ik::Reason;
+    match r {
+        Reason::OutOfReach { distance, reach } => format!(
+            "Out of reach: the target is {distance:.0} mm from the base; the arm reaches {reach:.0} mm ({:.0} mm short).",
+            distance - reach
+        ),
+        Reason::JointLimits { joints } => {
+            format!(
+                "Limits in the way: it's reached only past the limits of {}.",
+                spoken(joints)
+            )
+        }
+        Reason::Singular { joints, .. } if !joints.is_empty() => format!(
+            "Singular here: {} line up, so the arm can't move the tool that way.",
+            spoken(joints)
+        ),
+        Reason::Singular { .. } => {
+            "Singular here: the arm can't move the tool that way from this pose.".into()
+        }
+        Reason::NoConvergence => "Not reached: no start the solver tried got there.".into(),
+    }
+}
+
+/// Names as a person reads them: `jaw_l` as `jaw l`.
+fn spoken(names: &[String]) -> String {
+    forge_urdf::and_list(&names.iter().map(|n| n.replace('_', " ")).collect::<Vec<_>>())
+}
+
+/// An export's refusal in a person's words (the code and the CLI's words go on its hover).
+pub fn refusal_words(fmt: forge_urdf::sim::Format, e: &UrdfError) -> String {
+    let f = fmt.word().to_uppercase();
+    match e {
+        UrdfError::MissingLimits { joints } => format!(
+            "Effort and velocity aren't set for {}. {f} needs both, so it isn't exported.",
+            spoken(joints)
+        ),
+        UrdfError::Unsupported { joint, kind, .. } => format!(
+            "{} is a {kind} joint, and {f} has no {kind} joint, so it isn't exported. MJCF has one.",
+            joint.replace('_', " ")
+        ),
+        UrdfError::ClosedLoop { joints } => format!(
+            "The joints {} close a loop, and {f} is a tree, so it isn't exported. Leave one out in the URDF setup.",
+            spoken(joints)
+        ),
+        UrdfError::NoMaterial(bodies) => format!(
+            "{} {} no material, so no mass for {f}: give each one (properties(material: ..)).",
+            spoken(bodies),
+            if bodies.len() == 1 { "has" } else { "have" }
+        ),
+        other => format!("It isn't exported: {}", other.text()),
+    }
 }
 
 /// An edit of the URDF setup on disk: the text before it, for Undo.

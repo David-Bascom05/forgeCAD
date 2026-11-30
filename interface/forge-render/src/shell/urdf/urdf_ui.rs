@@ -32,6 +32,9 @@ pub enum UrdfAct {
     Export,
     /// The robot for a simulator (SDF, MJCF) beside the setup, as `forgecad export F sdf|mjcf`.
     ExportSim(forge_urdf::sim::Format),
+    /// The same with unknown effort and velocity written 0, marked as placeholders
+    /// (`placeholder-limits`).
+    ExportSimPlaceholders(forge_urdf::sim::Format),
     /// Solve the Reach target now (the sheet's Solve, a typed target).
     Solve,
     /// The setup written as it stands (the first save of one never written; Ctrl+S).
@@ -144,8 +147,11 @@ pub struct UrdfPanel {
     pub labels: Vec<(String, [f32; 2], bool)>,
     /// Move Tool (IK): a link's tool point taken to a target, dragged in the view or typed.
     pub reach: Option<Reach>,
-    /// The last export's refusal, by format: its kind, words and fixes, shown in the sheet.
+    /// The last export's refusal: its format, kind, the person's words, and the CLI's fixes (on
+    /// its hover), shown in the sheet.
     pub export_refused: Option<(String, String, String, Vec<String>)>,
+    /// The view to be framed on the robot and Move Tool's target (Move Tool on, a typed Solve).
+    pub reach_frame: bool,
 }
 
 /// Move Tool's state: the link moved, its target (mm, the robot's frame; `rpy` its turn too,
@@ -994,7 +1000,7 @@ impl Shell {
     /// refusal in its words with its fixes.
     /// The last SDF or MJCF export's refusal: what, why, and the export words that get past it.
     fn urdf_export_refused(ui: &mut Ui, t: &Theme, p: &mut UrdfPanel) {
-        let Some((fmt, kind, text, fixes)) = p.export_refused.clone() else {
+        let Some((fmt, kind, words, fixes)) = p.export_refused.clone() else {
             return;
         };
         section(ui, t, &format!("{fmt} not exported"));
@@ -1004,46 +1010,53 @@ impl Shell {
             .inner_margin(8.0)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new(&kind).font(medium(12.0)).color(t.ink));
-                ui.label(RichText::new(&text).font(sans(12.0)).color(t.ink));
-                if !fixes.is_empty() {
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new("Fixes (export words):")
-                            .font(sans(11.0))
-                            .color(t.ink2),
-                    );
-                    for f in &fixes {
-                        ui.label(RichText::new(format!("· {f}")).font(sans(11.0)).color(t.ink2));
+                let hover = if fixes.is_empty() {
+                    kind.clone()
+                } else {
+                    format!("{kind} · on the command line: {}", fixes.join(" | "))
+                };
+                ui.add(egui::Label::new(RichText::new(&words).font(sans(12.0)).color(t.ink)).wrap())
+                    .on_hover_text(hover);
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    let format = if fmt == "SDF" {
+                        forge_urdf::sim::Format::Sdf
+                    } else {
+                        forge_urdf::sim::Format::Mjcf
+                    };
+                    if kind == "MissingLimits" {
+                        if let Some(v) = &p.view
+                            && let Some(j) = unset_actuation(v)
+                        {
+                            let b = ui
+                                .button("Set limits…")
+                                .on_hover_text(format!("{j}'s sheet: its effort and velocity"));
+                            p.hits.push(("urdf:export-set-limits".into(), b.rect));
+                            if b.clicked() {
+                                p.sel = Some(Sel::Joint(j));
+                            }
+                        }
+                        let b = ui.button("Export with placeholders").on_hover_text(
+                            "write 0 for the unknown effort and velocity, each marked a placeholder (a planner reads 0 as can't move)",
+                        );
+                        p.hits.push(("urdf:export-placeholders".into(), b.rect));
+                        if b.clicked() {
+                            p.out.push(UrdfAct::ExportSimPlaceholders(format));
+                        }
                     }
-                }
-                // the fix the sheet can make here: a joint's actuation
-                if kind == "MissingLimits"
-                    && let Some(v) = &p.view
-                    && let Some(j) = unset_actuation(v)
-                {
-                    let b = ui
-                        .button("Set limits…")
-                        .on_hover_text(format!("{j}'s sheet: its effort and velocity"));
-                    p.hits.push(("urdf:export-set-limits".into(), b.rect));
+                    if kind == "Unsupported" {
+                        let b = ui.button("Export MJCF instead").on_hover_text("MuJoCo has planar and free joints");
+                        p.hits.push(("urdf:export-mjcf-instead".into(), b.rect));
+                        if b.clicked() {
+                            p.out.push(UrdfAct::ExportSim(forge_urdf::sim::Format::Mjcf));
+                        }
+                    }
+                    let b = ui.small_button("Dismiss");
+                    p.hits.push(("urdf:export-dismiss".into(), b.rect));
                     if b.clicked() {
-                        p.sel = Some(Sel::Joint(j));
+                        p.export_refused = None;
                     }
-                }
-                if kind == "Unsupported" {
-                    let b = ui
-                        .button("Export MJCF instead")
-                        .on_hover_text("MuJoCo has planar and free joints");
-                    p.hits.push(("urdf:export-mjcf-instead".into(), b.rect));
-                    if b.clicked() {
-                        p.out.push(UrdfAct::ExportSim(forge_urdf::sim::Format::Mjcf));
-                    }
-                }
-                let b = ui.small_button("Dismiss");
-                p.hits.push(("urdf:export-dismiss".into(), b.rect));
-                if b.clicked() {
-                    p.export_refused = None;
-                }
+                });
             });
     }
 
@@ -1128,20 +1141,16 @@ impl Shell {
         p.hits.push(("urdf:reach:solve".into(), b.rect));
         solve |= b.clicked();
         if let Some(o) = &r.result {
-            let (head, colour) = if o.reachable {
-                ("Reached".to_string(), t.success)
-            } else {
-                (
-                    format!(
-                        "Not reachable: {}",
-                        o.reason.as_ref().map_or("", |x| x.0.as_str())
-                    ),
-                    t.error,
-                )
-            };
-            ui.label(RichText::new(head).font(medium(13.0)).color(colour));
-            if let Some((_, why)) = &o.reason {
-                ui.label(RichText::new(why).font(sans(11.0)).color(t.ink));
+            match &o.reason {
+                None => {
+                    ui.label(RichText::new("Reached").font(medium(13.0)).color(t.success));
+                }
+                Some((code, sentence)) => {
+                    ui.add(
+                        egui::Label::new(RichText::new(sentence).font(medium(12.5)).color(t.error)).wrap(),
+                    )
+                    .on_hover_text(code.as_str());
+                }
             }
             let off = if inch {
                 format!("{:.4} in", o.pos_err / 25.4)
@@ -1161,7 +1170,7 @@ impl Shell {
                 "well conditioned"
             };
             ui.label(
-                RichText::new(format!("Conditioning {:.3} ({cond})", o.conditioning))
+                RichText::new(format!("{} (conditioning {:.3})", cap(cond), o.conditioning))
                     .font(sans(11.0))
                     .color(t.ink2),
             )
@@ -1187,6 +1196,7 @@ impl Shell {
         }
         if solve {
             p.out.push(UrdfAct::Solve);
+            p.reach_frame = true;
         }
         p.reach = Some(r);
     }
