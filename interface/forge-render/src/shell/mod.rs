@@ -1655,7 +1655,19 @@ impl Shell {
         // a Forge file's issues a click away (an assembly's timings on hover): its checks, a
         // shop's rules, each with its fixes, in the Issues window
         let asm = self.is_asm();
-        let units = self.units.to_string();
+        // a drawing's chip is its sheet's units (what its dimensions are in), else the app's
+        let sheet_units = self
+            .drawing
+            .as_ref()
+            .and_then(|d| d.made.as_ref().map(|m| m.page_units(d.sheet).word()));
+        let units = sheet_units.unwrap_or(self.units).to_string();
+        let units_hover = match sheet_units {
+            Some(u) => format!(
+                "This sheet's dimensions and tables are in {}",
+                if u == "in" { "inches" } else { "millimetres" }
+            ),
+            None => "The app's length unit: change it in Settings".to_string(),
+        };
         if let Some(fg) = &mut self.fg {
             if let Some(a) = &fg.asm
                 && !a.timings.is_empty()
@@ -1670,7 +1682,7 @@ impl Shell {
                 fg::plural(warnings, "warning")
             );
             let g = ui.fonts_mut(|f| f.layout_no_wrap(text.clone(), sans(12.0), Color32::WHITE));
-            let right = Self::units_chip(&units, ui, &p, st) - theme::S2;
+            let right = Self::units_chip(&units, &units_hover, ui, &p, st) - theme::S2;
             // an assembly's last checks still shown while the new ones run: a spinner before the
             // count, so it does not read as settled
             let checking = fg.issues.iter().any(|i| i.stale);
@@ -1717,11 +1729,11 @@ impl Shell {
             }
             return;
         }
-        Self::units_chip(&units, ui, &p, st);
+        Self::units_chip(&units, &units_hover, ui, &p, st);
     }
 
     /// The document's length unit at the status bar's right end, as a chip; where it starts.
-    fn units_chip(units: &str, ui: &Ui, p: &egui::Painter, st: Rect) -> f32 {
+    fn units_chip(units: &str, hover: &str, ui: &Ui, p: &egui::Painter, st: Rect) -> f32 {
         let g = ui.fonts_mut(|f| f.layout_no_wrap(units.to_string(), mono(11.0), Color32::WHITE));
         let pad = theme::S1 + 2.0;
         let chip = Rect::from_min_max(
@@ -1729,6 +1741,8 @@ impl Shell {
             pos2(st.right() - theme::S2, st.bottom() - 3.0),
         );
         p.rect_filled(chip, theme::R1, Color32::from_white_alpha(20));
+        ui.interact(chip, ui.scope_id().with("units-chip"), Sense::hover())
+            .on_hover_text(hover);
         p.galley(
             pos2(chip.left() + pad, chip.center().y - g.size().y * 0.5),
             g,

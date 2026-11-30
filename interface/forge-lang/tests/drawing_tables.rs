@@ -66,6 +66,8 @@ fn a_hole_table_tags_and_tables_the_views_holes() {
     assert_eq!(row(&t, "B2", 4), ["B2", "45", "30", "\u{2300}4 \u{2193}5"]);
     // each tag is on the view too: once there, once in the table
     assert_eq!(t.iter().filter(|x| *x == "A1").count(), 2);
+    // the unit is in the headings, as the numbers carry none
+    assert_eq!(row(&t, "TAG", 4), ["TAG", "X (MM)", "Y (MM)", "SIZE (MM)"]);
 }
 
 #[test]
@@ -182,4 +184,25 @@ fn a_title_block_of_the_drawings_own_fills_its_fields() {
         &d,
     );
     assert!(!bad.ok());
+}
+
+#[test]
+fn a_part_with_no_iproperties_leaves_the_title_blocks_fields_empty() {
+    // sheet metal with no material and no properties: no bare thickness, no stray word
+    let d = dir("tables_bare");
+    std::fs::write(
+        d.join("channel.fg"),
+        "shared t = 2\nsketch plan(on: xy) {\n  outline = rect(corner: (0, 0), size: (30, 120))\n}\nbase = sheet(plan, t: t, r: t, bend: kfactor(ratio(0.4)))\nright = flange(base.edge(plan.outline[1]), height: 25)\n",
+    )
+    .unwrap();
+    let dr = regen::make(
+        "drawing\nm = part(\"channel.fg\")\ns = sheet(\"A3\")\nf = base_view(m, sheet: s, dir: \"front\", at: (120, 150))\n",
+        &d,
+    );
+    assert!(dr.ok(), "{:?}", dr.errors);
+    let t = texts(&dr);
+    assert!(t.contains(&"MATERIAL".to_string()), "{t:?}");
+    for stray in ["T2", "t2", " T2", "T", "t"] {
+        assert!(!t.iter().any(|x| x.trim() == stray.trim()), "{stray:?} in {t:?}");
+    }
 }

@@ -2795,9 +2795,9 @@ impl Gui {
                 // an assembly's own line says it all: no part summary ("nothing built") above it
                 p.summary.clear();
                 self.shell.status = format!(
-                    "{} occurrences · {} parts · DOF {}{}",
-                    ap.occ.len(),
-                    ap.bom.len(),
+                    "{} · {} · DOF {}{}",
+                    crate::shell::fg::plural(ap.occ.len(), "occurrence"),
+                    crate::shell::fg::plural(ap.bom.len(), "part"),
                     ap.mobility,
                     crate::shell::harness_ui::status(&ap.harnesses, &p.issues)
                 );

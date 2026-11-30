@@ -197,7 +197,10 @@ impl super::Shell {
                     ) {
                         Ok(text) => {
                             out.push(FgAct::Apply(Op::AddFeature { before: None, text }));
-                            ui_state.note = Some(format!("{name} added: sketch on it with on: {name}"));
+                            ui_state.note = Some(format!(
+                                "Added plane {name} from {asm} \u{203a} {}. To sketch on it, start a sketch with on: {name}.",
+                                ui_state.reference.trim()
+                            ));
                             ui_state.reference.clear();
                         }
                         Err(why) => ui_state.note = Some(format!("Not added: {why}")),

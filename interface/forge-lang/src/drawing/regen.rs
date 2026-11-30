@@ -2985,8 +2985,11 @@ fn defaults(ctx: &Ctx, f: &mut forge_draw::sheet::Fields, sheet: usize, n_sheets
                     .map(|m| m.name.clone())
                     .or(mo.material.clone())
                     .or(mo.props.material.clone())
+                    .or(mo.sheet.as_ref().map(|s| s.0.clone()).filter(|m| !m.is_empty()))
                     .unwrap_or_default();
+                // no material named anywhere: the field stays empty, never a bare thickness
                 f.material = match &mo.sheet {
+                    _ if name.trim().is_empty() => String::new(),
                     Some((_, t)) => format!("{} t{}", name.to_uppercase(), number(*t, 2)),
                     None => name.to_uppercase(),
                 };
@@ -3513,7 +3516,16 @@ fn make_with(
                     .collect();
                 let widths = [14.0, 24.0, 24.0, 44.0];
                 let corner = at.unwrap_or(Point2::new(v.hi.x + 6.0 + widths.iter().sum::<f64>(), v.lo.y));
-                let h = annot::table(&mut pages[k], corner, &["TAG", "X", "Y", "SIZE"], &widths, &cells);
+                // the unit in the heading: the numbers under it carry none
+                let u = units.word().to_uppercase();
+                let heads = [
+                    "TAG".to_string(),
+                    format!("X ({u})"),
+                    format!("Y ({u})"),
+                    format!("SIZE ({u})"),
+                ];
+                let heads: Vec<&str> = heads.iter().map(String::as_str).collect();
+                let h = annot::table(&mut pages[k], corner, &heads, &widths, &cells);
                 items.push(table_out(
                     item,
                     k,
@@ -3572,12 +3584,13 @@ fn make_with(
                         kf.map_or_else(|| "-".to_string(), |k| number(k, 3)),
                     ]);
                 }
-                let widths = [14.0, 18.0, 18.0, 24.0, 14.0];
+                let widths = [14.0, 18.0, 18.0, 28.0, 14.0];
                 let corner = at.unwrap_or(Point2::new(v.hi.x + 6.0 + widths.iter().sum::<f64>(), v.lo.y));
+                let radius = format!("RADIUS ({})", units.word().to_uppercase());
                 let h = annot::table(
                     &mut pages[k],
                     corner,
-                    &["TAG", "DIRECTION", "ANGLE", "RADIUS", "K"],
+                    &["TAG", "DIRECTION", "ANGLE", &radius, "K"],
                     &widths,
                     &cells,
                 );
