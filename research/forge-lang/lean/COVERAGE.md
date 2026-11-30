@@ -121,6 +121,12 @@ extension so far:
   call taken before is taken (`Extension.corners_args`). A cornered path was the kernel's
   `Kink` before, so only refused documents change; a tangent path takes the old code path
   (`sweep_corners` empty). GAP: what the cornered sweep computes is not modelled.
+* A configuration row's model state (gaps/part-modelling): `suppress:` takes statements after the
+  table out of the build with every statement reading what they bind (`configs::skips`, the
+  Suppress op's closure as the evaluator goes), and `instances:` suppresses assembly occurrences.
+  It applies only where a `configs(..)` table was evaluated, and `configs` is a new name
+  (`Extension.configs_conservative`), so no document accepted before changes. GAP: the closure as
+  evaluated is not proved equal to `Suppress.suppress_text_closure`'s.
 * Measured members and methods on face, edge and vertex selections: `.area`, `.length`,
   `.radius`, `.distance(B)`, `.angle(B)` (gaps/params). Before, `UnknownMember`; the member table
   is extended after its own entries (`Extension.measured_members`, `method_extend`), so no
@@ -277,6 +283,7 @@ scope).
 | Kind | Item | Names | Why | Lean |
 |---|---|---|---|---|
 | not-names | `interface/forge-cam-lang/src/lib.rs::GEN3D` | | the 3D generator op kinds `Cam::prefetch` makes ahead (a subset of the `cam` family's op names, which name them), not names in scope | not a namespace |
+| not-names | `interface/forge-lang/src/configs.rs::STATE_KEYS` | | the keys of a configuration row that are a model state (`suppress`, `instances`), not values: keys of a map literal, never names in scope | map keys |
 | not-names | `interface/forge-lang/src/measured.rs::WORDS` | | member and method names on face, edge and vertex selections that measure the part (`F.area`, `A.distance(B)`), read by `edit::names_a_measure`; never names in scope | members (`Extension.measured_members`) |
 | not-names | `interface/forge-lang/src/pcb/layers.rs::DOT` | | keyword arguments of `layer_dot` | argument labels |
 | not-names | `interface/forge-lang/src/pcb/layers.rs::LINE` | | keyword arguments of `layer_line` | argument labels |
