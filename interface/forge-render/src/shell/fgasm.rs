@@ -3687,6 +3687,78 @@ pub fn joint_values(j: &JointOut) -> String {
     vals.join(", ")
 }
 
+
+/// The ops that make the document ask for `want`: its `bom(..)`'s two arguments set, or a new
+/// `bill = bom(..)` at its end.
+pub fn bom_ops(doc: &forge_lang::bom::Spec, want: &forge_lang::bom::Spec) -> Vec<forge_lang::error::Op> {
+    use forge_lang::error::Op;
+    let cols = || {
+        let w: Vec<String> = want.columns.iter().map(|c| format!("\"{}\"", c.word())).collect();
+        format!("[{}]", w.join(", "))
+    };
+    match &doc.id {
+        Some(id) => vec![
+            Op::SetArg {
+                id: id.clone(),
+                arg: "columns".into(),
+                text: cols(),
+            },
+            Op::SetArg {
+                id: id.clone(),
+                arg: "level".into(),
+                text: format!("\"{}\"", want.level.word()),
+            },
+        ],
+        None => vec![Op::AddFeature {
+            before: None,
+            text: format!("bill = {}", want.text()),
+        }],
+    }
+}
+
+/// The table the dialog shows, as a file to keep: `NAME-bom.csv` or `.xlsx`.
+pub fn bom_offer(a: &AsmPanel, xlsx: bool, name: &str, path: Option<&str>) -> super::offer::Offer {
+    use forge_lang::bom::{self, Level};
+    let spec = a.bom_edit.clone().unwrap_or_else(|| a.bom_spec.clone());
+    let lines = &a.bom_lines[match spec.level {
+        Level::Flat => 0,
+        Level::Top => 1,
+    }];
+    let t = bom::table_of(lines, &spec);
+    let stem = name.trim_end_matches(".fg");
+    let (bytes, kind, ext) = if xlsx {
+        (bom::xlsx(&t, stem), "Excel workbook", "xlsx")
+    } else {
+        (bom::csv(&t).into_bytes(), "CSV", "csv")
+    };
+    super::offer::Offer {
+        name: format!("{stem}-bom.{ext}"),
+        kind,
+        ext,
+        bytes,
+        dir: path.and_then(|p| std::path::Path::new(p).parent().map(std::path::Path::to_path_buf)),
+        print: false,
+    }
+}
+
+/// The Explode window's step directions: the word on its chip, the unit direction.
+pub const EXPLODE_DIRS: [(&str, [f32; 3]); 6] = [
+    ("+X", [1.0, 0.0, 0.0]),
+    ("-X", [-1.0, 0.0, 0.0]),
+    ("+Y", [0.0, 1.0, 0.0]),
+    ("-Y", [0.0, -1.0, 0.0]),
+    ("+Z", [0.0, 0.0, 1.0]),
+    ("-Z", [0.0, 0.0, -1.0]),
+];
+
+/// A new view's name: `exploded`, else `exploded2`, ..
+fn explode_name(views: &[forge_lang::explode::View]) -> String {
+    (1..)
+        .map(|k| if k == 1 { "exploded".to_string() } else { format!("exploded{k}") })
+        .find(|n| !views.iter().any(|v| &v.name == n))
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4090,75 +4162,4 @@ mod tests {
         // hovering j2 lights the pin and the arm
         assert_eq!(p.tied(1), [1, 2]);
     }
-}
-
-/// The ops that make the document ask for `want`: its `bom(..)`'s two arguments set, or a new
-/// `bill = bom(..)` at its end.
-pub fn bom_ops(doc: &forge_lang::bom::Spec, want: &forge_lang::bom::Spec) -> Vec<forge_lang::error::Op> {
-    use forge_lang::error::Op;
-    let cols = || {
-        let w: Vec<String> = want.columns.iter().map(|c| format!("\"{}\"", c.word())).collect();
-        format!("[{}]", w.join(", "))
-    };
-    match &doc.id {
-        Some(id) => vec![
-            Op::SetArg {
-                id: id.clone(),
-                arg: "columns".into(),
-                text: cols(),
-            },
-            Op::SetArg {
-                id: id.clone(),
-                arg: "level".into(),
-                text: format!("\"{}\"", want.level.word()),
-            },
-        ],
-        None => vec![Op::AddFeature {
-            before: None,
-            text: format!("bill = {}", want.text()),
-        }],
-    }
-}
-
-/// The table the dialog shows, as a file to keep: `NAME-bom.csv` or `.xlsx`.
-pub fn bom_offer(a: &AsmPanel, xlsx: bool, name: &str, path: Option<&str>) -> super::offer::Offer {
-    use forge_lang::bom::{self, Level};
-    let spec = a.bom_edit.clone().unwrap_or_else(|| a.bom_spec.clone());
-    let lines = &a.bom_lines[match spec.level {
-        Level::Flat => 0,
-        Level::Top => 1,
-    }];
-    let t = bom::table_of(lines, &spec);
-    let stem = name.trim_end_matches(".fg");
-    let (bytes, kind, ext) = if xlsx {
-        (bom::xlsx(&t, stem), "Excel workbook", "xlsx")
-    } else {
-        (bom::csv(&t).into_bytes(), "CSV", "csv")
-    };
-    super::offer::Offer {
-        name: format!("{stem}-bom.{ext}"),
-        kind,
-        ext,
-        bytes,
-        dir: path.and_then(|p| std::path::Path::new(p).parent().map(std::path::Path::to_path_buf)),
-        print: false,
-    }
-}
-
-/// The Explode window's step directions: the word on its chip, the unit direction.
-pub const EXPLODE_DIRS: [(&str, [f32; 3]); 6] = [
-    ("+X", [1.0, 0.0, 0.0]),
-    ("-X", [-1.0, 0.0, 0.0]),
-    ("+Y", [0.0, 1.0, 0.0]),
-    ("-Y", [0.0, -1.0, 0.0]),
-    ("+Z", [0.0, 0.0, 1.0]),
-    ("-Z", [0.0, 0.0, -1.0]),
-];
-
-/// A new view's name: `exploded`, else `exploded2`, ..
-fn explode_name(views: &[forge_lang::explode::View]) -> String {
-    (1..)
-        .map(|k| if k == 1 { "exploded".to_string() } else { format!("exploded{k}") })
-        .find(|n| !views.iter().any(|v| &v.name == n))
-        .unwrap_or_default()
 }
