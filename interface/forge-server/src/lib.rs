@@ -37,6 +37,7 @@ pub mod git;
 pub mod store;
 
 pub mod accounts;
+pub mod console;
 pub mod http;
 #[cfg(not(target_os = "wasi"))]
 pub mod pg;
@@ -838,6 +839,24 @@ fn connection(
     let Ok((rd, wr, req)) = forge_ws::read_request(s) else {
         return;
     };
+    // the web console (a page, its script and style): a plain GET, never an upgrade
+    if console::is_console(&req.path) && req.header("upgrade").is_none() {
+        let host = req.header("host").unwrap_or("");
+        let mut wr = wr;
+        drop(rd);
+        if !c.proxy && !is_loopback_name(host) {
+            let _ = forge_ws::respond(
+                &mut wr,
+                421,
+                "text/plain",
+                &[],
+                b"this server answers to localhost only",
+            );
+            return;
+        }
+        console::serve(&mut wr, &req);
+        return;
+    }
     if req.path.starts_with("/api/") {
         let host = req.header("host").unwrap_or("");
         let mut wr = wr;

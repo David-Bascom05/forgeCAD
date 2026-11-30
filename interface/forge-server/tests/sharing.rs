@@ -247,9 +247,16 @@ fn sharing_is_enforced_at_the_door_on_every_edit_and_in_the_file_list() {
         w.contains("\"restricted_at\":\"acme/purchased\"") && w.contains("\"team\":\"buyers\""),
         "{w}"
     );
+    // ada and bo do not see it (their grants at acme are cut, and listed as cut to the owner)
+    let people = forge_sync::wire::write(why.get("people").unwrap());
     assert!(
-        !w.contains("\"name\":\"ada\"") && !w.contains("\"name\":\"bo\""),
-        "{w}"
+        !people.contains("\"name\":\"ada\"") && !people.contains("\"name\":\"bo\""),
+        "{people}"
+    );
+    let cut = forge_sync::wire::write(why.get("cut").unwrap());
+    assert!(
+        cut.contains("\"name\":\"ada\"") && cut.contains("\"scope\":\"acme\""),
+        "{cut}"
     );
     // revoke ada's grant: her open connection stops at her next message
     let (_, m) = http(&addr, "GET", "/api/sharing", &own, None);

@@ -8,6 +8,9 @@
 //! (or one in `--origin`) and say `Content-Type: application/json`, which a cross-site form
 //! cannot (CSRF).
 //!
+//!   GET  /api/info                               → {passkeys, sharing, me, shares} (no sign-in needed:
+//!                                                what the console offers; me: null when signed out;
+//!                                                shares: this account may read GET /api/sharing)
 //!   POST /api/signin {name, password, client?}   → {token, name, role, expires} + Set-Cookie
 //!   POST /api/signout
 //!   GET  /api/me                                 → {name, role, via}
@@ -27,6 +30,8 @@
 //!   POST /api/passkeys/signin/begin              → options for navigator.credentials.get
 //!   POST /api/passkeys/signin/finish {id, clientDataJSON, authenticatorData, signature, client?}
 //!                                                → as /api/signin
+//!   GET  /api/why?path=P                         → {path, restricted_at, people, cut?} (cut: the
+//!                                                grants a restriction stops, for an admin of P)
 //! Passkeys need an `--origin` (https, or http://localhost in development): the RP id is its host.
 
 use crate::accounts::{AuthError, Passkey, Principal, SESSION_SECS, SiteRole};
@@ -145,6 +150,15 @@ fn all_accounts(api: &Api, p: &Principal) -> Result<Vec<crate::accounts::Account
             ..p.clone()
         })
         .map_err(auth_err)
+}
+
+/// `p` manages sharing somewhere (a site owner or admin, or an admin by a grant): it may read
+/// the sharing model.
+fn admin_somewhere(sh: &crate::sharing::Sharing, p: &Principal) -> bool {
+    let admin = Some(crate::sharing::Role::Admin);
+    p.role >= SiteRole::Admin
+        || sh.role(p, "") == admin
+        || sh.model().grants.iter().any(|g| sh.role(p, &g.scope) == admin)
 }
 
 struct Reply {
@@ -322,6 +336,33 @@ fn handle(r: &mut std::io::BufReader<TcpStream>, q: &forge_ws::Request, api: &Ap
                 "{COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0"
             ));
             Ok(rep)
+        }
+        ("GET", ["info"]) => {
+            // asks nothing of the caller: a missing or ended sign-in is `me: null`, not a 401
+            let p = cred.as_ref().and_then(|(t, _)| api.accounts.verify(t).ok());
+            Ok(ok(Json::obj(vec![
+                (
+                    "passkeys",
+                    webauthn::Rp::from_origins(api.origins).is_some().into(),
+                ),
+                ("sharing", api.sharing.is_some().into()),
+                (
+                    "me",
+                    p.as_ref().map_or(Json::Null, |p| {
+                        Json::obj(vec![
+                            ("name", p.name.as_str().into()),
+                            ("role", p.role.word().into()),
+                            ("via", p.via.word().into()),
+                        ])
+                    }),
+                ),
+                (
+                    "shares",
+                    p.as_ref()
+                        .is_some_and(|p| api.sharing.is_some_and(|sh| admin_somewhere(sh, p)))
+                        .into(),
+                ),
+            ])))
         }
         ("GET", ["me"]) => {
             let p = who()?;
@@ -580,12 +621,7 @@ fn handle(r: &mut std::io::BufReader<TcpStream>, q: &forge_ws::Request, api: &Ap
             let p = who()?;
             let sh = api.sharing.ok_or_else(|| err(404, "sharing is off"))?;
             let m = sh.model();
-            let admin_somewhere = p.role >= SiteRole::Admin
-                || sh.role(&p, "") == Some(crate::sharing::Role::Admin)
-                || m.grants
-                    .iter()
-                    .any(|g| sh.role(&p, &g.scope) == Some(crate::sharing::Role::Admin));
-            if !admin_somewhere {
+            if !admin_somewhere(sh, &p) {
                 return Err(err(403, "only an admin sees sharing"));
             }
             let mut j = crate::sharing::model_json(&m);

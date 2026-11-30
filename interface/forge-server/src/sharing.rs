@@ -514,11 +514,51 @@ impl Sharing {
                 ),
             ]));
         }
-        Ok(Json::obj(vec![
-            ("path", path.into()),
+        // the grants the restriction cuts (made above it, on the way to `path`), shown to an
+        // admin of the path only: who was fenced out is the restriction's own business
+        let mut out = vec![
+            ("path", Json::from(path)),
             ("restricted_at", fence.as_deref().map_or(Json::Null, Json::from)),
             ("people", Json::Arr(rows)),
-        ]))
+        ];
+        if m.role(by, path) == Some(Role::Admin) {
+            let name_of = |w: &Who| match w {
+                Who::Account(a) => (
+                    "account",
+                    accounts
+                        .iter()
+                        .find(|x| x.0 == *a)
+                        .map_or_else(|| format!("account {a}"), |x| x.1.clone()),
+                ),
+                Who::Team(t) => (
+                    "team",
+                    m.teams
+                        .iter()
+                        .find(|x| x.id == *t)
+                        .map_or_else(|| format!("team {t}"), |x| x.name.clone()),
+                ),
+            };
+            let cut: Vec<Json> = match fence.as_deref() {
+                None => vec![],
+                Some(f) => m
+                    .grants
+                    .iter()
+                    .filter(|g| contains(&g.scope, path) && !contains(f, &g.scope))
+                    .map(|g| {
+                        let (kind, name) = name_of(&g.who);
+                        Json::obj(vec![
+                            ("id", (g.id as f64).into()),
+                            ("scope", g.scope.as_str().into()),
+                            ("role", g.role.word().into()),
+                            ("kind", kind.into()),
+                            ("name", name.into()),
+                        ])
+                    })
+                    .collect(),
+            };
+            out.push(("cut", Json::Arr(cut)));
+        }
+        Ok(Json::obj(out))
     }
 }
 
@@ -786,7 +826,17 @@ mod tests {
             (3, "bo".to_string(), SiteRole::Member),
             (4, "cy".to_string(), SiteRole::Member),
         ];
-        let w = forge_sync::wire::write(&s.why(&owner, "acme/purchased/bolt.fg", &accounts).unwrap());
+        let why = s.why(&owner, "acme/purchased/bolt.fg", &accounts).unwrap();
+        // the grants the restriction cuts: ada's and bo's at acme, for an admin of the path
+        let cut = forge_sync::wire::write(why.get("cut").unwrap());
+        assert!(
+            cut.contains("\"name\":\"ada\"") && cut.contains("\"name\":\"bo\"") && !cut.contains("cy"),
+            "{cut}"
+        );
+        let w = forge_sync::wire::write(&Json::obj(vec![
+            ("restricted_at", why.get("restricted_at").unwrap().clone()),
+            ("people", why.get("people").unwrap().clone()),
+        ]));
         assert!(w.contains("\"restricted_at\":\"acme/purchased\""), "{w}");
         assert!(
             w.contains("\"name\":\"cy\"") && w.contains("\"team\":\"buyers\""),

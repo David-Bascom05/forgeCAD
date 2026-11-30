@@ -38,12 +38,31 @@ nginx instead of Caddy: `deploy/nginx.conf` (certificates from certbot).
 
 ## 3. People
 
-Owners and admins add people through the server's API (`POST /api/accounts`; the app's
-accounts page comes with the phase-2 app UI), or on the machine:
+Owners and admins add people in the console (below), through the server's API
+(`POST /api/accounts`), or on the machine:
 `forge-server DIR user add NAME --role member --db URL`. A person added without a password gets
 a one-time code (1 h) to set their own. A forgotten password: an owner or admin makes a new
 code (`user reset NAME`, or `POST /api/accounts/NAME/reset`); there is no email. Scripts and CI use device tokens
 (`token mint NAME LABEL --days 90`), revocable through the API.
+
+### The console
+
+The server serves a web console at `/` (through the proxy: `https://NAME/`). It is built into
+the binary from `interface/forge-server/console/` (plain HTML, CSS and JS; nothing is fetched
+from anywhere else) and talks only to the server's own `/api/`, with the session cookie. Its
+pages carry a strict Content-Security-Policy (no inline script, no framing, no other origin).
+
+It has a screen each for: sign-in (password, or a passkey when the server has its `--origin`),
+or setting a password with a reset code; your account (change password, your sessions and
+device tokens, passkeys); accounts (owners and admins: add, disable, make a reset code); teams
+and their members; sharing (the folder tree with restricted folders marked, grants at each
+folder, restrict or lift); permissions (who can see a path, with what role and why, and which
+grants a restriction cuts); the audit log (with whether its hash chain holds); and the release
+key (the allowed-signers line for `git verify-tag`). A person sees only the screens and buttons
+they can use; the server checks every change regardless.
+
+Its browser test: `cargo build --release -p forge-server`, then
+`node interface/forge-server/console/tests/console.cjs` (Playwright and Chromium).
 
 ## 4. Backups and restore
 
