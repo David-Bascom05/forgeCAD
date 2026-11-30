@@ -228,13 +228,16 @@ def exercise(commands, work, imported, ccx):
     twice_source = author(commands, study, "--split-edge", *second_pair[0][:2])
     twice, _ = mesh(commands, study)
     verify_split(single, twice, second_pair, minimum, center)
-    records = list(re.finditer(rb'\(\s*"split"\s*,[^()]+\)', twice_source))
+    records = list(re.finditer(rb'\(\s*"split"\s*,\s*\([^()]*\)\s*\)', twice_source))
     require(len(records) == 2, "expected two ordered split records")
     first, second = records
     reordered = (twice_source[:first.start()] + second.group() + twice_source[first.end():second.start()]
                  + first.group() + twice_source[second.end():])
     study.write_bytes(reordered)
-    compare(commands, ["fea", study, "--inspect"], reject="stale edge split")
+    # anchored by place, reordered splits still mesh; each says whether it reattached
+    report, _ = compare(commands, ["fea", study, "--inspect"])
+    require(b"mesh control 1 split at" in report and b"mesh control 2 split at" in report,
+            "reordered splits were not each reported")
     study.write_bytes(single_source)
     require(mesh(commands, study) == (single, sig), "undo failed to restore the exact one-split mesh")
     for first_split in (True, False):
@@ -253,7 +256,8 @@ def exercise(commands, work, imported, ccx):
             verify_split(swapped, mixed, pick, minimum, center)
     study.write_bytes(original)
     require(mesh(commands, study) == (base, base_sig), "restoring original source changed the base mesh")
-    # Change CAD without invalidating the physical bore selector; only the recorded mesh edit is stale.
+    # Change CAD without invalidating the physical bore selector: the recorded split follows the
+    # part or says why not, and the study still writes its deck.
     if imported:
         path = work / "plate.step"
         saved = path.read_bytes()
@@ -268,7 +272,10 @@ def exercise(commands, work, imported, ccx):
     study.write_bytes(single_source)
     output = work / "preserved.inp"
     output.write_text(single)
-    compare(commands, ["fea", study, "--case-deck", "pull", output], output=output, reject="stale edge split")
+    compare(commands, ["fea", study, "--case-deck", "pull", output], output=output)
+    require(output.read_text() != single, "the revised CAD wrote the old deck")
+    report, _ = compare(commands, ["fea", study, "--inspect"])
+    require(b"mesh control 1 split at" in report, "the split's fate on the revised CAD was not reported")
     path.write_bytes(saved)
     require(mesh(commands, study) == (single, sig), "restoring CAD did not recover the split")
     model = work / "single-geometry.inp"

@@ -21,7 +21,7 @@ min_quality = 0
 young_mpa = 200000
 poisson = 0.3
 """
-SPLIT = re.compile(rb'\("split", "[0-9a-f]{32}", (\d+), ([123])\)')
+SPLIT = re.compile(rb'\("split", \(([^()]*)\)\)')
 
 
 def require(condition, message):
@@ -73,9 +73,17 @@ def interior_edges(nodes, cells):
                   key=lambda s: math.dist(nodes[s[0][2]], nodes[s[0][3]]), reverse=True)
 
 
+def midpoint(nodes, cells, element, edge):
+    cell = cells[element]
+    u, v = nodes[cell[edge - 1]], nodes[cell[edge % 3]]
+    return tuple((p + q) / 2 for p, q in zip(u, v))
+
+
 def verify_refusal(command, study, deck, last, selected, alternate, steps):
-    """Obtain the current revision from a legal edge and replay a refused choice against it."""
+    """A refused split is not offered; written into the text anyway, the study reports it as not
+    reattached and still exports the last valid mesh."""
     require(export(command, study, deck) == last, "last valid solver deck changed on replay")
+    nodes, cells = read_deck(last)
     result = run(command, study, "--split-edge", *selected)
     require(result.returncode != 0 and not result.stdout, "unrepresentable split was offered")
     require(b"solver" in result.stderr and b"edge split" in result.stderr, result.stderr.decode())
@@ -84,14 +92,18 @@ def verify_refusal(command, study, deck, last, selected, alternate, steps):
     edits = list(SPLIT.finditer(allowed.stdout))
     require(len(edits) == steps + 1, "unexpected ordered edit history")
     record = edits[-1]
-    require(tuple(map(int, record.groups())) == alternate, "wrong alternate edge")
-    target = f"{selected[0]}, {selected[1]}".encode()
+    written = tuple(map(float, record.group(1).split(b",")))
+    want = midpoint(nodes, cells, *alternate)
+    require(math.dist(written, want) < 1e-9, f"wrong alternate edge: {written} vs {want}")
+    place = ", ".join(repr(x) for x in midpoint(nodes, cells, *selected)).encode()
     denied = study.with_name("unrepresentable.fg")
-    denied.write_bytes(allowed.stdout[:record.start(1)] + target + allowed.stdout[record.end(2):])
-    result = run(command, denied, "--shell-deck", deck)
-    require(result.returncode != 0 and b"solver" in result.stderr, result.stderr.decode())
-    require(deck.read_bytes() == last, "failed export replaced the last valid solver deck")
-    return result.stderr.decode().strip()
+    denied.write_bytes(allowed.stdout[:record.start(1)] + place + allowed.stdout[record.end(1):])
+    require(export(command, denied, deck) == last, "an unrepresentable split changed the exported mesh")
+    report = run(command, denied, "--inspect")
+    require(report.returncode == 0, report.stderr.decode())
+    line = next((l for l in report.stdout.decode().splitlines() if l.startswith(f"mesh control {steps + 1} split")), "")
+    require("not reattached" in line, f"the refused split was not reported: {line!r}")
+    return line
 
 
 def verify(native, wasi, directory):
@@ -132,7 +144,7 @@ def verify(native, wasi, directory):
     for name, command in [("native", native), ("WASI", wasi)]:
         if command:
             reason = verify_refusal(command, study, deck, last, selected, alternative, step - 1)
-            print(f"{name}: {step - 1} verified splits, next edit refused, previous deck preserved. {reason}")
+            print(f"{name}: {step - 1} verified splits, next edit refused and reported, previous mesh kept. {reason}")
 
 
 def main():

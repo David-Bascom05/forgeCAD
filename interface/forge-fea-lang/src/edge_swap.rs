@@ -683,20 +683,30 @@ pub(crate) fn apply_once(
 /// The lowest-numbered triangle holding the edge of `element`'s local `edge`, and that edge's
 /// local number in it: an edge is acted on from there however it was picked, so an edit made
 /// in the editor and the same edit replayed from text give the same numbering.
-pub(crate) fn canonical(tris: &[[u32; 3]], element: usize, edge: usize) -> Option<(usize, usize)> {
-    let tri = tris.get(element.checked_sub(1)?)?;
+pub(crate) fn canonical(
+    tris: &[[u32; 3]],
+    element: usize,
+    edge: usize,
+) -> Result<(usize, usize), &'static str> {
+    let tri = element
+        .checked_sub(1)
+        .and_then(|i| tris.get(i))
+        .ok_or("edge edit element is outside the mesh")?;
     if !(1..=3).contains(&edge) {
-        return None;
+        return Err("edge edit local edge must be 1, 2 or 3");
     }
     let (u, v) = (tri[edge - 1], tri[edge % 3]);
-    tris.iter().enumerate().find_map(|(c, t)| {
-        (1..=3)
-            .find(|&e| {
-                let (a, b) = (t[e - 1], t[e % 3]);
-                (a, b) == (u, v) || (a, b) == (v, u)
-            })
-            .map(|e| (c + 1, e))
-    })
+    tris.iter()
+        .enumerate()
+        .find_map(|(c, t)| {
+            (1..=3)
+                .find(|&e| {
+                    let (a, b) = (t[e - 1], t[e % 3]);
+                    (a, b) == (u, v) || (a, b) == (v, u)
+                })
+                .map(|e| (c + 1, e))
+        })
+        .ok_or("edge edit element is outside the mesh")
 }
 
 impl Preview {
@@ -819,8 +829,7 @@ pub fn apply_edge_edit(
     edge: usize,
 ) -> Result<String, String> {
     // act from the lowest-numbered triangle holding the edge, as replay from the text does
-    let (element, edge) =
-        canonical(&preview.mesh.triangles, element, edge).ok_or("edge edit element is outside the mesh")?;
+    let (element, edge) = canonical(&preview.mesh.triangles, element, edge)?;
     let (state, inc) = preview.edit_state()?;
     let reference = state
         .reference
@@ -957,8 +966,7 @@ fn edit_control(
     edge: usize,
     op: ShellEdgeEdit,
 ) -> Result<crate::mesh_control::Control, String> {
-    let (cell, edge) =
-        canonical(&preview.mesh.triangles, element, edge).ok_or("edge edit element is outside the mesh")?;
+    let (cell, edge) = canonical(&preview.mesh.triangles, element, edge)?;
     let tri = preview.mesh.triangles[cell - 1];
     let (a, b) = (
         preview.mesh.points[tri[edge - 1] as usize],

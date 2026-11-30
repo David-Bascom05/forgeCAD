@@ -216,10 +216,12 @@ def main():
                 f"unexpected displacement sensitivity {responses}")
         part.write_text(PLATE.read_text().replace("width / 2", "width / 2 + 3"))
         require(export(commands, work, study, "revised-base") != base, "CAD change produced no valid revised mesh")
-        for idx, cmd in enumerate(commands):
-            output = work/f"stale-{idx}.inp"
-            stopped = subprocess.run([*cmd, "fea", edited, "--case-deck", "pull", output], capture_output=True)
-            require(stopped.returncode != 0 and not output.exists(), "stale CAD edit silently exported")
+        # The swap is an anchored mesh control: on the revised part it reattaches or says why not,
+        # and native and WASI write the same deck either way.
+        revised = export(commands, work, edited, "revised-edited")
+        require(revised != changed, "the revised CAD exported the old edited deck")
+        report = subprocess.run([*commands[0], "fea", edited, "--inspect"], capture_output=True, check=True).stdout
+        require(b"mesh control 1 swap at" in report, "the swap's fate on the revised CAD was not reported")
         part.write_bytes(PLATE.read_bytes())
         require(export(commands, work, edited, "restored") == changed, "restore did not recover exact edited deck")
         print(f"Validated element {pick[0]}, local edge {pick[1]}, neighbor {pick[2]}.")

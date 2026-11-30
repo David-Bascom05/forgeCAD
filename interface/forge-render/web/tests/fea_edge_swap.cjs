@@ -202,14 +202,16 @@ async function exercise() {
       fs.writeFileSync(cad, part.replace("shared width = 60", `shared width = ${width}`));
       await p.evaluate(() => window.forgecad.mirror.reload("shell_plate.fg"));
     }
-    async function rejectStale(reason, lastDeck) {
+    // A CAD change no longer refuses the study: the edit, recorded as an anchored mesh control,
+    // reattaches or says why not, and the browser and native agree on the revised part.
+    async function followCad(kind, lastDeck) {
+      const was = (await state(p, "current revision", ready)).fea.revision;
       await changeWidth(64);
-      await state(p, "revised CAD clears stale edit and geometry", s => !s.fea.pending && reason.test(s.fea.error) && !s.fea.viewport_ready && !s.fea.selected_element);
-      assert.equal(await liveSig(), null);
-      const refused = spawnSync(t.bins.forgecad, ["fea", study, "--case-deck", "pull", output], {encoding: "utf8"});
-      assert.equal(refused.status, 1, refused.stderr);
-      assert.match(refused.stderr, reason);
-      assert.equal(fs.readFileSync(output, "utf8"), lastDeck);
+      const s = await state(p, `revised CAD remeshes and reports the ${kind}`, s => ready(s) && s.fea.revision > was
+        && s.fea.controls?.length === 1 && s.fea.controls[0].kind === kind && s.fea.controls[0].detail);
+      assert.equal(await liveSig(), signature(study));
+      assert.notEqual(deck(), lastDeck);
+      return s.fea.controls[0];
     }
     assert.equal(await liveSig(), baseSig);
     await click(p, "xy");
@@ -249,7 +251,7 @@ async function exercise() {
     await save();
     assert.equal(fs.readFileSync(study, "utf8"), splitSource);
     assert.equal(deck(), splitDeck);
-    await rejectStale(/stale edge split/i, splitDeck);
+    await followCad("split", splitDeck);
     await changeWidth(60);
     await state(p, "restoring the exact CAD recovers the saved split", s => ready(s) && s.fea.nodes === before.nodes.size+1);
     assert.equal(await liveSig(), splitSignature);
@@ -288,7 +290,7 @@ async function exercise() {
     await save();
     assert.equal(fs.readFileSync(study, "utf8"), edited);
     assert.equal(deck(), editedDeck);
-    await rejectStale(/stale edge swap/i, editedDeck);
+    await followCad("swap", editedDeck);
     await click(p, "undo");
     await state(p, "undo on updated CAD recovers", s => ready(s) && s.fea.dirty);
     await save();
@@ -296,7 +298,7 @@ async function exercise() {
     assert.equal(await liveSig(), signature(study));
     assert.notEqual(await liveSig(), baseSig);
     t.check(p);
-    console.log(`ok - S3 ${e.id}/${f.id} split around midpoint N${before.nodes.size+1}, then independently swapped; saved deck connectivity, loads, rims, undo, redo and stale CAD checked`);
+    console.log(`ok - S3 ${e.id}/${f.id} split around midpoint N${before.nodes.size+1}, then independently swapped; saved deck connectivity, loads, rims, undo, redo and a CAD change followed`);
   } finally {
     await b?.close();
     server?.proc.kill();
