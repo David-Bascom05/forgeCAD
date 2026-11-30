@@ -21,11 +21,17 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# The full tier (docs: research/ci/tiers.md): on a pull request this runs only for a merge train
+# (claude/repo-review-mbdrlj-merge-*), which tests the exact tree that lands; on main, merge groups,
+# schedules and manual runs it runs as before. A single PR gets the smoke tier (train-gates' guards,
+# hidden, clippy and native on what the diff reaches; clippy.yml; the data guards) and its full run in
+# its train.
 jobs:
   # the posted programs kept in the repository (examples/machined/*_cam.nc) are what their
   # documents post now: a change that moves one (feeds, a post, a path) re-blesses it in its own
   # commit, judged, or this fails (tests/tracked_nc.rs)
   kept-programs:
+    if: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -37,6 +43,7 @@ jobs:
         run: cargo test --release --locked -p forge-cam-lang --test tracked_nc
 
   proofs:
+    if: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     defaults:
