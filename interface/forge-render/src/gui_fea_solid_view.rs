@@ -385,12 +385,12 @@ pub(super) fn show(
                         }
                     });
                     if state.node_mode {
-                        ui.small("Click a face to select its nearest displayed node.");
+                        super::gui_fea_view::caption(ui, "Click a face to select its nearest displayed node.");
                     }
                     ui.horizontal(|ui| {
                         let input = ui.add(
                             egui::TextEdit::singleline(&mut state.cell_text)
-                                .desired_width(62.)
+                                .desired_width(96.)
                                 .hint_text("Tet10 ID"),
                         );
                         note(places, "element-id", input.rect);
@@ -538,7 +538,13 @@ pub(super) fn show(
                     if let Some(refine) = &p.study.refine {
                         ui.label(format!("Local refinement · {refine}"));
                     }
-                    ui.label(p.part.display().to_string());
+                    // the source part by its file name; the whole path on hover
+                    let name = p.part.file_name().map_or_else(
+                        || p.part.display().to_string(),
+                        |n| n.to_string_lossy().into_owned(),
+                    );
+                    ui.label(format!("Source part · {name}"))
+                        .on_hover_text(p.part.display().to_string());
                     if control(ui, places, "open-source", "Open source CAD", true) {
                         action = Some(Action::OpenDocument(p.part.display().to_string()));
                     }

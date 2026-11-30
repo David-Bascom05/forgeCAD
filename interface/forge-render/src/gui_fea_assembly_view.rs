@@ -789,7 +789,7 @@ pub(super) fn show(
             Rect::from_min_max(Pos2::new(rect.left(), y + 6.), rect.max),
         )
     } else {
-        let x = rect.right() - 225.;
+        let x = rect.right() - super::gui_fea_view::PANEL_W;
         (
             Rect::from_min_max(rect.min, Pos2::new(x, rect.bottom())),
             Rect::from_min_max(Pos2::new(x + 6., rect.top() + 6.), rect.max - Vec2::splat(6.)),
@@ -984,7 +984,7 @@ pub(super) fn show(
                             i.zoom = 1.;
                         }
                     });
-                    ui.small("Click to inspect · Drag to pan");
+                    super::gui_fea_view::caption(ui, "Click to inspect · Drag to pan");
                     ui.separator();
                     ui.label("Occurrence path");
                     let r = ui.add(egui::TextEdit::singleline(&mut i.query).desired_width(195.));

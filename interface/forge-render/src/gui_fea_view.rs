@@ -513,6 +513,14 @@ pub(super) fn control(
     r.clicked()
 }
 
+/// The docked property sheet's width (docs/ux/STANDARD.md §1: 320–380 px).
+pub(super) const PANEL_W: f32 = 340.;
+
+/// A hint or legend at the theme's caption size (§10: nothing under 11 px).
+pub(super) fn caption(ui: &mut Ui, text: &str) {
+    ui.label(egui::RichText::new(text).font(crate::shell::theme::caption()));
+}
+
 pub(super) fn panes(rect: Rect) -> (Rect, Rect) {
     let pad = 6.;
     let narrow = rect.width() < 480.;
@@ -523,7 +531,7 @@ pub(super) fn panes(rect: Rect) -> (Rect, Rect) {
             Rect::from_min_max(Pos2::new(rect.left(), mid + pad), rect.max),
         )
     } else {
-        let split = rect.right() - 215.;
+        let split = rect.right() - PANEL_W;
         (
             Rect::from_min_max(rect.min, Pos2::new(split, rect.bottom())),
             Rect::from_min_max(
@@ -742,7 +750,7 @@ pub(super) fn show(
                             ui.ctx().request_repaint();
                         }
                     });
-                    ui.small("Click to inspect · Drag to pan");
+                    caption(ui, "Click to inspect · Drag to pan");
                     ui.separator();
                     ui.label(format!("Minimum quality {:.5}", p.minimum_quality));
                     ui.horizontal_wrapped(|ui| {
@@ -753,7 +761,7 @@ pub(super) fn show(
                         ] {
                             let (r, _) = ui.allocate_exact_size(Vec2::splat(8.), Sense::hover());
                             ui.painter().rect_filled(r, 1., color);
-                            ui.small(label);
+                            caption(ui, label);
                         }
                     });
                     if let Some(error) = &p.quality_issue {
