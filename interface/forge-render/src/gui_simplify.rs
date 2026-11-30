@@ -99,14 +99,26 @@ impl Gui {
     /// The open document's link, read again whenever its saved text changes; its source looked at
     /// now and then (a build of it: in the background).
     fn simplify_link(&mut self) {
-        let doc = self
-            .fg
-            .as_ref()
-            .and_then(|s| Some((s.path.clone()?, hash(&s.saved), s.saved.clone())));
-        let key = doc.as_ref().map(|(p, h, _)| (p.clone(), *h));
+        // nothing hashed or copied per frame for a document that isn't a derived one (its first
+        // line says so): only its length marks a change
+        let key = self.fg.as_ref().and_then(|s| {
+            let derived = s.saved.starts_with(doc::HEADER);
+            Some((
+                s.path.clone()?,
+                if derived {
+                    hash(&s.saved)
+                } else {
+                    s.saved.len() as u64
+                },
+            ))
+        });
         if key != self.simp.link_of {
             self.simp.link_of = key;
-            self.shell.simplify.link = doc.and_then(|(path, _, saved)| {
+            let doc = self
+                .fg
+                .as_ref()
+                .and_then(|s| Some((s.path.clone()?, s.saved.clone())));
+            self.shell.simplify.link = doc.and_then(|(path, saved)| {
                 let l = doc::linked(&saved)?;
                 Some(match l {
                     Ok(l) => {
@@ -160,6 +172,11 @@ impl Gui {
     /// The panel's preview: asked again in the background whenever its rules or the source
     /// change, one at a time; the last stays on screen while the next runs.
     fn simplify_preview(&mut self) {
+        // no panel: nothing to do, and the source's text is not hashed
+        if self.shell.simplify.panel.is_none() {
+            self.simp.asked = None;
+            return;
+        }
         let saved = self
             .fg
             .as_ref()

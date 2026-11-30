@@ -11,7 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
-const HEADER: &str = "# forgecad-simplify-v1 ";
+/// A derived document's first line starts with this.
+pub const HEADER: &str = "# forgecad-simplify-v1 ";
 
 struct Recipe {
     source: PathBuf,
