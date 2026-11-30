@@ -785,13 +785,18 @@ pub fn effects(t: &dyn Tree, plan: &Plan) -> Effects {
     let files = all_files(t);
     let each = |p: &str| -> Vec<(String, String)> {
         match t.kind(p) {
-            Some(true) => files.iter().filter(|f| under(f, p)).map(|f| (f.clone(), f[p.len()..].to_string())).collect(),
+            Some(true) => files
+                .iter()
+                .filter(|f| under(f, p))
+                .map(|f| (f.clone(), f[p.len()..].to_string()))
+                .collect(),
             _ => vec![(p.to_string(), String::new())],
         }
     };
     let mut e = Effects::default();
     for (a, b) in &plan.copies {
-        e.written.extend(each(a).into_iter().map(|(_, rest)| format!("{b}{rest}")));
+        e.written
+            .extend(each(a).into_iter().map(|(_, rest)| format!("{b}{rest}")));
     }
     for (a, b) in &plan.moves {
         for (f, rest) in each(a) {
