@@ -944,11 +944,7 @@ mod drawn_tests {
         // a record whose model settled them draws them as cited: nothing to list
         let lib = forge_workholding::Library::builtin();
         let h = lib.get("haas-vise-05-0404").unwrap();
-        assert!(
-            vise_drawn(h)
-                .iter()
-                .all(|x| x.key != "height" && x.key != "jaw_thickness")
-        );
+        assert!(vise_drawn(h).iter().all(|x| x.key != "height" && x.key != "jaw_thickness"));
 
         let press = forge_brake_builder::templates()
             .into_iter()

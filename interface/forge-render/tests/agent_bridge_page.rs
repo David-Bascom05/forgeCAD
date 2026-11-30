@@ -15,8 +15,7 @@ fn a_file_the_bridge_sends_is_loaded_and_told_with_what_it_held() {
         loaded.push((path.to_string(), text.to_string(), etag.to_string()));
         Some("param extrude1.d = 12\n".to_string())
     };
-    let line =
-        r#"{"type":"forge_file","path":"parts/plate.fg","text":"param extrude1.d = 14\n","etag":"\"ab\""}"#;
+    let line = r#"{"type":"forge_file","path":"parts/plate.fg","text":"param extrude1.d = 14\n","etag":"\"ab\""}"#;
     let evs = take_line(&mut p, line, &mut load);
     assert_eq!(
         evs,
@@ -26,14 +25,7 @@ fn a_file_the_bridge_sends_is_loaded_and_told_with_what_it_held() {
             text: "param extrude1.d = 14\n".into(),
         }]
     );
-    assert_eq!(
-        loaded,
-        [(
-            format!("{MOUNT}/parts/plate.fg"),
-            "param extrude1.d = 14\n".into(),
-            "\"ab\"".into()
-        )]
-    );
+    assert_eq!(loaded, [(format!("{MOUNT}/parts/plate.fg"), "param extrude1.d = 14\n".into(), "\"ab\"".into())]);
 }
 
 #[test]
@@ -42,14 +34,8 @@ fn claude_codes_own_lines_read_as_on_the_desktop() {
     let mut load = |_: &str, _: &str, _: &str| None;
     let ask = r#"{"type":"control_request","request_id":"req-1","request":{"subtype":"can_use_tool","tool_name":"Edit","input":{"file_path":"plate.fg","old_string":"12","new_string":"14"},"permission_suggestions":[],"tool_use_id":"t-1"}}"#;
     let evs = take_line(&mut p, ask, &mut load);
-    assert!(
-        matches!(&evs[..], [Event::Permission { id, tool_use, .. }] if id == "req-1" && tool_use == "t-1")
-    );
-    let done = take_line(
-        &mut p,
-        r#"{"type":"result","is_error":true,"result":"Claude Code stopped: boom"}"#,
-        &mut load,
-    );
+    assert!(matches!(&evs[..], [Event::Permission { id, tool_use, .. }] if id == "req-1" && tool_use == "t-1"));
+    let done = take_line(&mut p, r#"{"type":"result","is_error":true,"result":"Claude Code stopped: boom"}"#, &mut load);
     assert_eq!(
         done,
         vec![Event::Done {
@@ -58,11 +44,7 @@ fn claude_codes_own_lines_read_as_on_the_desktop() {
         }]
     );
     // the bridge's own word that the session ended badly ends the turn with it
-    let gone = take_line(
-        &mut p,
-        r#"{"type":"forge_bridge","error":"bypass refused"}"#,
-        &mut load,
-    );
+    let gone = take_line(&mut p, r#"{"type":"forge_bridge","error":"bypass refused"}"#, &mut load);
     assert_eq!(
         gone,
         vec![Event::Done {
@@ -77,9 +59,7 @@ fn claude_codes_own_lines_read_as_on_the_desktop() {
 
 #[test]
 fn a_calls_reply_and_why_it_failed() {
-    let (s, j) = reply(
-        r#"{"status":503,"body":"{\"error\":\"Claude Code isn't installed on this machine.\",\"fix\":\"curl\"}"}"#,
-    );
+    let (s, j) = reply(r#"{"status":503,"body":"{\"error\":\"Claude Code isn't installed on this machine.\",\"fix\":\"curl\"}"}"#);
     assert_eq!(s, 503);
     assert_eq!(why(s, &j), "Claude Code isn't installed on this machine.");
     assert_eq!(j.get("fix").and_then(Json::str), Some("curl"));

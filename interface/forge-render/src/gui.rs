@@ -36,6 +36,8 @@ pub mod gui_docs;
 mod gui_env;
 #[path = "gui_explode.rs"]
 mod gui_explode;
+#[path = "gui_record.rs"]
+pub mod gui_record;
 #[path = "gui_fgmarks.rs"]
 mod gui_fgmarks;
 #[path = "gui_inspect.rs"]
@@ -46,8 +48,6 @@ pub mod gui_machine;
 pub mod gui_markup;
 #[path = "gui_overlay.rs"]
 mod gui_overlay;
-#[path = "gui_record.rs"]
-pub mod gui_record;
 #[path = "gui_robot.rs"]
 pub mod gui_robot;
 #[path = "gui_sheet.rs"]
@@ -1099,11 +1099,7 @@ impl Gui {
                     // Turn on history (a Create there failed with its words never shown)
                     let kept = self.vers_kept();
                     if !kept && matches!(c, VersionsCmd::Create | VersionsCmd::Release) {
-                        let what = if matches!(c, VersionsCmd::Create) {
-                            "Create Version"
-                        } else {
-                            "Release"
-                        };
+                        let what = if matches!(c, VersionsCmd::Create) { "Create Version" } else { "Release" };
                         self.shell.status =
                             format!("{what}: this folder keeps no history. Turn it on in Versions first");
                     }
@@ -1115,9 +1111,7 @@ impl Gui {
                     match c {
                         VersionsCmd::Show => {}
                         VersionsCmd::Create if kept => v.dialog = Some((String::new(), String::new())),
-                        VersionsCmd::Release if kept => {
-                            v.release = Some((String::new(), String::new(), false))
-                        }
+                        VersionsCmd::Release if kept => v.release = Some((String::new(), String::new(), false)),
                         VersionsCmd::Create | VersionsCmd::Release => {}
                         VersionsCmd::UpdateAll => v.out.push(VersionsAct::Update(None)),
                         // the newest version against the working copy
@@ -3776,7 +3770,9 @@ impl Gui {
             self.shell.status = format!("{} is read-only here: {why}", o.id);
             return;
         }
-        let got = o.write_back(&m.rows, m.kept()).map_err(|e| e.text());
+        let got = o
+            .write_back(&m.rows, m.kept())
+            .map_err(|e| e.text());
         let got = got.and_then(|ops| {
             if ops.is_empty() {
                 return Ok(());

@@ -11,13 +11,16 @@ fn generated(g: &Gui) -> bool {
         && g.fg
             .as_ref()
             .is_some_and(|s| s.done == s.seq && s.whole >= s.changed)
-        && g.shell.cam.as_ref().is_some_and(|w| {
-            w.running.is_none()
+        && g.shell
+            .cam
+            .as_ref()
+            .is_some_and(|w| {
+                w.running.is_none()
                     && !w.want_run
                     // the run shown, and its quality measured too (off the UI thread, after the
                     // run is shown): what a test then reads or clicks does not race it
                     && w.run.as_ref().is_some_and(|r| r.cam.is_none() || r.quality.is_some())
-        })
+            })
 }
 
 fn settle(h: &mut Headless) {
@@ -86,9 +89,7 @@ fn open_sized(tag: &str, unplaced: bool, size: (f32, f32)) -> Option<(Headless, 
     }
     let file = dir.join("flange_cam.fg");
     if unplaced {
-        let t = std::fs::read_to_string(&file)
-            .unwrap()
-            .replace(", at: (0, 0, -250)", "");
+        let t = std::fs::read_to_string(&file).unwrap().replace(", at: (0, 0, -250)", "");
         assert!(!t.contains("at: ("));
         std::fs::write(&file, t).unwrap();
     }
@@ -193,59 +194,34 @@ fn the_op_dialog_edits_the_text_and_marks_it_stale() {
 
 #[test]
 fn post_process_shows_the_program_and_writes_it() {
-    let Some((mut h, file)) = open_unplaced("post") else {
-        return;
-    };
+    let Some((mut h, file)) = open_unplaced("post") else { return };
     // the flange's setup is not placed (G5 unchecked): its program cannot be released, so Post
     // Process is off, the status says why, and its fix opens the setup
     h.step();
     let line = forge_render::shell::cam::status_line(h.gui.shell.cam.as_ref().unwrap());
-    assert!(
-        line.contains("not releasable: setup not placed") && !line.contains("ops certified"),
-        "{line}"
-    );
+    assert!(line.contains("not releasable: setup not placed") && !line.contains("ops certified"), "{line}");
     assert!(!line.contains("G5"), "no rule codes on the screen: {line}");
     let why = forge_render::shell::cam::release_block(h.gui.shell.cam.as_ref().unwrap()).expect("blocked");
     assert!(why.contains("at:"), "the syntax on hover: {why}");
     // one sentence for a person, and what to do (UX-LEAD); the code and syntax on hover only
     let b = forge_render::shell::cam::release_words(h.gui.shell.cam.as_ref().unwrap()).expect("blocked");
-    assert_eq!(
-        b.sentence,
-        "Program prog can't be released: setup op1 isn't placed on the machine."
-    );
-    assert_eq!(
-        b.next,
-        "Place it to check machine travel, or allow uncertified output in NC Programs."
-    );
+    assert_eq!(b.sentence, "Program prog can't be released: setup op1 isn't placed on the machine.");
+    assert_eq!(b.next, "Place it to check machine travel, or allow uncertified output in NC Programs.");
     assert!(h.placed("cam:blocked").is_some(), "the sentence under Tools");
     // a refused export says the sentence on the status bar
-    h.gui
-        .shell
-        .cam
-        .as_mut()
-        .unwrap()
-        .command(forge_render::shell::cam::Cmd::ExportNc(None));
+    h.gui.shell.cam.as_mut().unwrap().command(forge_render::shell::cam::Cmd::ExportNc(None));
     h.step();
     let line = forge_render::shell::cam::status_line(h.gui.shell.cam.as_ref().unwrap());
     assert_eq!(line, b.sentence);
     tap(&mut h, "tool:Post Process");
     h.step();
-    assert!(
-        h.placed("cam:post:text").is_none(),
-        "Post Process is off while not releasable"
-    );
+    assert!(h.placed("cam:post:text").is_none(), "Post Process is off while not releasable");
     // the fix is seen whatever the words before it: never under the markup toggle
-    let (fx, mk) = (
-        h.gui.shell.place("status:fix").unwrap(),
-        h.gui.shell.place("status:markup").unwrap(),
-    );
+    let (fx, mk) = (h.gui.shell.place("status:fix").unwrap(), h.gui.shell.place("status:markup").unwrap());
     assert!(fx.right() <= mk.left(), "{fx:?} under {mk:?}");
     tap(&mut h, "status:fix");
     h.step();
-    assert!(
-        h.gui.shell.cam.as_ref().unwrap().setup_dlg.is_some(),
-        "the fix opens the setup"
-    );
+    assert!(h.gui.shell.cam.as_ref().unwrap().setup_dlg.is_some(), "the fix opens the setup");
     h.gui.shell.cam.as_mut().unwrap().setup_dlg = None;
     // allowed uncertified: Post Process opens, writes the program stamped
     h.gui.shell.cam.as_mut().unwrap().allow_uncertified = true;
@@ -272,21 +248,14 @@ fn post_process_shows_the_program_and_writes_it() {
 #[test]
 fn nc_programs_post_export_and_go_stale() {
     use forge_render::shell::cam::nc::Posted;
-    let Some((mut h, file)) = open_unplaced("nc") else {
-        return;
-    };
+    let Some((mut h, file)) = open_unplaced("nc") else { return };
     tap(&mut h, "tool:NC Programs");
     h.step();
     shot(&mut h, "cam-nc-open");
     // a tab of the properties column: Quality beside it, back again
     // a tab's click can be taken by a frame that lays the column out again: clicked again until
     // the tab is open (a few tries)
-    let quality = |g: &Gui| {
-        g.shell
-            .cam
-            .as_ref()
-            .is_some_and(|w| w.quality_open && !w.programs_open)
-    };
+    let quality = |g: &Gui| g.shell.cam.as_ref().is_some_and(|w| w.quality_open && !w.programs_open);
     for k in 0.. {
         tap(&mut h, "cam:dock:quality");
         for _ in 0..20 {
@@ -317,13 +286,7 @@ fn nc_programs_post_export_and_go_stale() {
     h.step();
     let t = text(&h);
     let w = h.gui.shell.cam.as_ref().unwrap();
-    assert!(
-        t.contains("file: \"flange-1\""),
-        "{:?} {:?} {}",
-        w.said,
-        w.prog_field,
-        t.lines().filter(|l| l.starts_with("prog")).collect::<String>()
-    );
+    assert!(t.contains("file: \"flange-1\""), "{:?} {:?} {}", w.said, w.prog_field, t.lines().filter(|l| l.starts_with("prog")).collect::<String>());
     assert!(t.contains("tools: \"list\""), "{t}");
     settle(&mut h);
     let st = |h: &mut forge_render::gui::Headless| h.gui.shell.cam.as_mut().unwrap().posted();
@@ -336,10 +299,7 @@ fn nc_programs_post_export_and_go_stale() {
     h.step();
     h.step();
     let nc = std::fs::read_to_string(file.with_file_name("nc").join("flange-1.nc")).expect("posted");
-    assert!(
-        nc.contains("(TOOLS)") && nc.contains("(NOT CERTIFIED IN FULL"),
-        "{nc}"
-    );
+    assert!(nc.contains("(TOOLS)") && nc.contains("(NOT CERTIFIED IN FULL"), "{nc}");
     assert_eq!(st(&mut h)[0].1, Posted::Current);
     shot(&mut h, "cam-nc-programs");
     // the same file for Export…: the host's Save As is asked
@@ -351,11 +311,7 @@ fn nc_programs_post_export_and_go_stale() {
     assert!(x.dir.ends_with("nc"), "{:?}", x.dir);
     // an op changed: the run changes, the file is stale; Re-post Stale makes it current
     let w = h.gui.shell.cam.as_mut().unwrap();
-    w.edit(&forge_render::shell::cam::doc::Edit::Set {
-        id: "prof".into(),
-        arg: "leave".into(),
-        text: "0.2".into(),
-    });
+    w.edit(&forge_render::shell::cam::doc::Edit::Set { id: "prof".into(), arg: "leave".into(), text: "0.2".into() });
     settle(&mut h);
     assert_eq!(st(&mut h)[0].1, Posted::Stale);
     tap(&mut h, "cam:programs:repost");
@@ -411,44 +367,16 @@ fn the_tool_library_adds_a_tool_to_the_document() {
     h.step();
     let rows = |h: &mut Headless| -> Vec<String> {
         h.step();
-        h.gui
-            .shell
-            .places
-            .iter()
-            .filter_map(|p| p.0.strip_prefix("cam:tools:row:").map(str::to_string))
-            .collect()
+        h.gui.shell.places.iter().filter_map(|p| p.0.strip_prefix("cam:tools:row:").map(str::to_string)).collect()
     };
-    let kind_of = |h: &Headless, id: &str| {
-        h.gui
-            .shell
-            .cam
-            .as_ref()
-            .unwrap()
-            .lib
-            .tools
-            .iter()
-            .find(|t| t.id == id)
-            .map(|t| t.kind)
-    };
+    let kind_of = |h: &Headless, id: &str| h.gui.shell.cam.as_ref().unwrap().lib.tools.iter().find(|t| t.id == id).map(|t| t.kind);
     let balls = rows(&mut h);
-    assert!(
-        !balls.is_empty()
-            && balls
-                .iter()
-                .all(|id| kind_of(&h, id) == Some(forge_tooling::Kind::Ball)),
-        "{balls:?}"
-    );
+    assert!(!balls.is_empty() && balls.iter().all(|id| kind_of(&h, id) == Some(forge_tooling::Kind::Ball)), "{balls:?}");
     assert!(h.click("cam:tools:kind:all"));
     assert!(h.click("cam:tools:search"));
     h.text("chamfer");
     let ch = rows(&mut h);
-    assert!(
-        !ch.is_empty()
-            && ch
-                .iter()
-                .all(|id| kind_of(&h, id) == Some(forge_tooling::Kind::Chamfer)),
-        "{ch:?}"
-    );
+    assert!(!ch.is_empty() && ch.iter().all(|id| kind_of(&h, id) == Some(forge_tooling::Kind::Chamfer)), "{ch:?}");
     h.gui.shell.cam.as_mut().unwrap().tools_find = Default::default();
     // in the document: its stick-out edited there
     assert!(h.click("cam:tools:row:flat-10"));
@@ -473,25 +401,14 @@ fn the_tool_library_adds_a_tool_to_the_document() {
     h.step();
     let w = h.gui.shell.cam.as_ref().unwrap();
     let saved = std::fs::read_to_string(w.dir.join("cam/tools.toml")).expect("cam/tools.toml written");
-    assert!(
-        saved.contains("id = \"flat-10-custom\"") && saved.contains("lcf = 40"),
-        "{saved}"
-    );
-    assert!(
-        w.lib
-            .tools
-            .iter()
-            .any(|t| t.id == "flat-10-custom" && t.lcf == 40.0)
-    );
+    assert!(saved.contains("id = \"flat-10-custom\"") && saved.contains("lcf = 40"), "{saved}");
+    assert!(w.lib.tools.iter().any(|t| t.id == "flat-10-custom" && t.lcf == 40.0));
     assert_eq!(w.tools_sel.as_deref(), Some("flat-10-custom"));
     let _ = std::fs::remove_file(w.dir.join("cam/tools.toml"));
     // a page in place of the view and the column; Back (or Esc) returns to Manufacture
     let page = h.placed("cam:tools:page").expect("the library page");
     let view = h.gui.shell.view_rect;
-    assert!(
-        page.min.x <= view.min.x + 1.0 && page.max.x > view.max.x,
-        "{page:?} over {view:?}"
-    );
+    assert!(page.min.x <= view.min.x + 1.0 && page.max.x > view.max.x, "{page:?} over {view:?}");
     assert!(h.click("cam:tools:back"));
     h.step();
     assert!(!h.gui.shell.cam.as_ref().unwrap().tools_open);
@@ -502,10 +419,7 @@ fn the_tool_library_adds_a_tool_to_the_document() {
     h.key(egui::Key::Escape);
     h.step();
     let w = h.gui.shell.cam.as_ref().unwrap();
-    assert!(
-        w.tools_open && w.tools_form.is_none(),
-        "Esc leaves the form first"
-    );
+    assert!(w.tools_open && w.tools_form.is_none(), "Esc leaves the form first");
     h.key(egui::Key::Escape);
     h.step();
     assert!(!h.gui.shell.cam.as_ref().unwrap().tools_open);
@@ -530,10 +444,9 @@ fn parity_arguments_the_dialogs_write_generate() {
     // CAM-2D-FINISH's: leads and tabs on the contour, and Bore in place of the pocket
     let lead = prof.replacen("step: 4", "step: 4, lead: \"arc\", tabs: 4, tab_height: 1", 1);
     let bore = src.lines().find(|l| l.starts_with("bore")).unwrap().to_string();
-    let src2 = src.replace(&new, &lead).replace(
-        &bore,
-        "bore = bore(op1, f.bore_h, tool: t1, finish_leave: 0.2, spring: 1)",
-    );
+    let src2 = src
+        .replace(&new, &lead)
+        .replace(&bore, "bore = bore(op1, f.bore_h, tool: t1, finish_leave: 0.2, spring: 1)");
     let cam = forge_cam_lang::run(&src2, ex);
     for n in ["prof", "bore"] {
         let op = cam.ops.iter().find(|o| o.name == n).expect(n);
@@ -548,53 +461,15 @@ fn parity_arguments_the_dialogs_write_generate() {
 fn every_dialog_field_is_an_argument_the_language_takes() {
     let args = |f: &str| forge_cam_lang::ARGS.iter().find(|a| a.0 == f).map(|a| a.1);
     for s in forge_render::shell::cam::schema::OPS {
-        let Some(known) = args(s.func) else {
-            panic!("{} is not a built-in of forge-cam-lang", s.func)
-        };
+        let Some(known) = args(s.func) else { panic!("{} is not a built-in of forge-cam-lang", s.func) };
         for f in s.fields {
-            assert!(
-                known.contains(&f.arg),
-                "{} offers `{}`, which the language refuses",
-                s.func,
-                f.arg
-            );
+            assert!(known.contains(&f.arg), "{} offers `{}`, which the language refuses", s.func, f.arg);
         }
     }
     // the setup and program statements the dialogs write
     for (f, keys) in [
-        (
-            "setup",
-            &[
-                "machine",
-                "stock",
-                "origin",
-                "wcs",
-                "tol",
-                "clearance",
-                "clear",
-                "retract",
-                "at",
-                "fixture",
-                "from",
-            ][..],
-        ),
-        (
-            "program",
-            &[
-                "post",
-                "number",
-                "ops",
-                "file",
-                "ext",
-                "out",
-                "comment",
-                "tools",
-                "coolant",
-                "decimals",
-                "feed_decimals",
-                "units",
-            ][..],
-        ),
+        ("setup", &["machine", "stock", "origin", "wcs", "tol", "clearance", "clear", "retract", "at", "fixture", "from"][..]),
+        ("program", &["post", "number", "ops", "file", "ext", "out", "comment", "tools", "coolant", "decimals", "feed_decimals", "units"][..]),
         ("cylinder", &["d", "margin", "below"][..]),
         ("tube", &["d", "id", "margin", "below"][..]),
     ] {
@@ -621,17 +496,7 @@ fn a_programs_ops_are_chosen_in_the_window() {
     let p = &w.run.as_ref().unwrap().programs[0];
     let nc = p.text.clone().unwrap_or_default();
     assert!(!nc.is_empty() && !nc.contains("T12"), "{:?} {nc}", p.error);
-    assert_eq!(
-        w.run
-            .as_ref()
-            .unwrap()
-            .ops
-            .iter()
-            .find(|o| o.name == "bolts")
-            .unwrap()
-            .status,
-        "unposted"
-    );
+    assert_eq!(w.run.as_ref().unwrap().ops.iter().find(|o| o.name == "bolts").unwrap().status, "unposted");
     shot(&mut h, "cam-nc-ops");
     assert!(h.click("cam:programs:prog:op:bolts"));
     h.step();
@@ -642,9 +507,7 @@ fn a_programs_ops_are_chosen_in_the_window() {
 /// decimals typed; Post writes `{file}-{setup}`.
 #[test]
 fn a_split_program_posts_a_file_per_setup() {
-    let Some((mut h, file)) = open("split") else {
-        return;
-    };
+    let Some((mut h, file)) = open("split") else { return };
     assert!(h.click("tool:NC Programs"));
     h.step();
     assert!(h.click("cam:programs:prog:split"));
@@ -657,19 +520,7 @@ fn a_split_program_posts_a_file_per_setup() {
     let t = text(&h);
     assert!(t.contains("split: \"setup\"") && t.contains("decimals: 3"), "{t}");
     settle(&mut h);
-    let names: Vec<String> = h
-        .gui
-        .shell
-        .cam
-        .as_ref()
-        .unwrap()
-        .run
-        .as_ref()
-        .unwrap()
-        .programs
-        .iter()
-        .map(|p| p.name.clone())
-        .collect();
+    let names: Vec<String> = h.gui.shell.cam.as_ref().unwrap().run.as_ref().unwrap().programs.iter().map(|p| p.name.clone()).collect();
     assert_eq!(names, ["prog/op1"]);
     assert!(h.click("cam:programs:prog:post"));
     h.step();
@@ -705,10 +556,7 @@ fn a_turning_document_docks_its_section_and_windows_take_turns() {
     for _ in 0..6 {
         h.step();
     }
-    assert!(
-        h.gui.shell.camsim.is_none(),
-        "no milling simulation of a lathe document"
-    );
+    assert!(h.gui.shell.camsim.is_none(), "no milling simulation of a lathe document");
     // the Section window covers the view's bottom right: the part framed in what it leaves
     // (UX-LEAD), not small behind it
     {
@@ -723,10 +571,7 @@ fn a_turning_document_docks_its_section_and_windows_take_turns() {
             Some((lo, hi)) => forge_render::frame::Bounds::new(lo, hi),
             None => {
                 let (c, r) = scene.bounds();
-                forge_render::frame::Bounds::new(
-                    [c[0] - r, c[1] - r, c[2] - r],
-                    [c[0] + r, c[1] + r, c[2] + r],
-                )
+                forge_render::frame::Bounds::new([c[0] - r, c[1] - r, c[2] - r], [c[0] + r, c[1] + r, c[2] + r])
             }
         };
         let px: Vec<(f32, f32)> = b
@@ -737,20 +582,11 @@ fn a_turning_document_docks_its_section_and_windows_take_turns() {
             .collect();
         let part = egui::Rect::from_points(&px.iter().map(|p| egui::pos2(p.0, p.1)).collect::<Vec<_>>());
         let free = if w.view_side[0] > 0.0 {
-            egui::Rect::from_min_max(
-                vr.min,
-                egui::pos2(vr.right() - w.view_side[0], vr.bottom() - w.view_cover),
-            )
+            egui::Rect::from_min_max(vr.min, egui::pos2(vr.right() - w.view_side[0], vr.bottom() - w.view_cover))
         } else {
-            egui::Rect::from_min_max(
-                vr.min,
-                egui::pos2(vr.right(), vr.bottom() - w.view_cover - w.view_side[1]),
-            )
+            egui::Rect::from_min_max(vr.min, egui::pos2(vr.right(), vr.bottom() - w.view_cover - w.view_side[1]))
         };
-        assert!(
-            !part.shrink(2.0).intersects(sec),
-            "the part {part:?} behind the Section window {sec:?}"
-        );
+        assert!(!part.shrink(2.0).intersects(sec), "the part {part:?} behind the Section window {sec:?}");
         let fill = (part.width() / free.width()).max(part.height() / free.height());
         assert!(fill > 0.55, "the part fills {fill:.2} of what is left");
     }
@@ -759,14 +595,7 @@ fn a_turning_document_docks_its_section_and_windows_take_turns() {
         // the part as drawn (not only where the camera says): its light grey pixels in the view,
         // clear of the Section window. A view change ended in one slow frame was left undrawn.
         let px = h.gui_pixels();
-        let sec = h
-            .gui
-            .shell
-            .cam
-            .as_ref()
-            .unwrap()
-            .section_at
-            .expect("the Section window open");
+        let sec = h.gui.shell.cam.as_ref().unwrap().section_at.expect("the Section window open");
         let vr = h.gui.shell.view_rect;
         let (mut x0, mut x1) = (f32::MAX, f32::MIN);
         for y in (vr.top() as usize + 40..vr.bottom() as usize - 10).step_by(4) {
@@ -792,20 +621,11 @@ fn a_turning_document_docks_its_section_and_windows_take_turns() {
     shot(&mut h, "cam-turn-programs");
     // the two windows' extents, from every place each puts in it
     let span = |h: &Headless, pre: &str| {
-        h.gui
-            .shell
-            .places
-            .iter()
-            .filter(|p| p.0.starts_with(pre))
-            .map(|p| p.1)
-            .reduce(|a, b| a.union(b))
+        h.gui.shell.places.iter().filter(|p| p.0.starts_with(pre)).map(|p| p.1).reduce(|a, b| a.union(b))
     };
     let sec = span(&h, "cam:turn").expect("the section view");
     let progs = span(&h, "cam:programs").expect("NC Programs");
-    assert!(
-        !sec.intersects(progs),
-        "section {sec:?} under NC Programs {progs:?}"
-    );
+    assert!(!sec.intersects(progs), "section {sec:?} under NC Programs {progs:?}");
     assert!(h.click("tool:Tool Library"));
     h.step();
     let w = h.gui.shell.cam.as_ref().unwrap();
@@ -819,32 +639,16 @@ fn the_op_dialog_answers_enter_and_escape() {
     let Some((mut h, _)) = open("keys") else { return };
     let before = text(&h);
     h.gui.shell.cam.as_mut().unwrap().auto = false;
-    h.gui
-        .shell
-        .cam
-        .as_mut()
-        .unwrap()
-        .command(forge_render::shell::cam::Cmd::Edit("prof".into()));
+    h.gui.shell.cam.as_mut().unwrap().command(forge_render::shell::cam::Cmd::Edit("prof".into()));
     h.step();
     assert!(h.placed("cam:op:ok").is_some());
     h.key(egui::Key::Escape);
     h.step();
-    assert!(
-        h.gui.shell.cam.as_ref().unwrap().op_dlg.is_none(),
-        "Esc closes it"
-    );
+    assert!(h.gui.shell.cam.as_ref().unwrap().op_dlg.is_none(), "Esc closes it");
     assert_eq!(text(&h), before);
-    h.gui
-        .shell
-        .cam
-        .as_mut()
-        .unwrap()
-        .command(forge_render::shell::cam::Cmd::Edit("prof".into()));
+    h.gui.shell.cam.as_mut().unwrap().command(forge_render::shell::cam::Cmd::Edit("prof".into()));
     h.step();
-    let k = tabs(spec("contour").unwrap())
-        .iter()
-        .position(|t| *t == Tab::Passes)
-        .unwrap();
+    let k = tabs(spec("contour").unwrap()).iter().position(|t| *t == Tab::Passes).unwrap();
     assert!(h.click(&format!("cam:op:tab:{k}")));
     h.step();
     assert!(h.click("cam:op:arg:leave"));
@@ -863,24 +667,14 @@ fn the_op_dialog_answers_enter_and_escape() {
 fn the_op_dialog_docks_in_the_properties_column() {
     let Some((mut h, _)) = open("dock") else { return };
     let view_before = h.gui.shell.view_rect;
-    h.gui
-        .shell
-        .cam
-        .as_mut()
-        .unwrap()
-        .command(forge_render::shell::cam::Cmd::Edit("prof".into()));
+    h.gui.shell.cam.as_mut().unwrap().command(forge_render::shell::cam::Cmd::Edit("prof".into()));
     for _ in 0..3 {
         h.step();
     }
-    let col = h
-        .placed("env:manufacture:properties")
-        .expect("the properties column");
+    let col = h.placed("env:manufacture:properties").expect("the properties column");
     let ok = h.placed("cam:op:ok").expect("the op dialog");
     assert!(col.contains_rect(ok), "OK {ok:?} outside the column {col:?}");
-    assert!(
-        h.gui.shell.view_rect.right() <= col.left() + 1.0,
-        "the view gives up the column"
-    );
+    assert!(h.gui.shell.view_rect.right() <= col.left() + 1.0, "the view gives up the column");
     assert!(h.gui.shell.view_rect.width() <= view_before.width());
 }
 
@@ -889,20 +683,13 @@ fn the_op_dialog_docks_in_the_properties_column() {
 /// in the column; the view is framed again when the column narrows it.
 #[test]
 fn a_narrow_window_tabs_the_sheet_and_the_simulation() {
-    let Some((mut h, _)) = open_sized("narrow", false, (1100.0, 800.0)) else {
-        return;
-    };
+    let Some((mut h, _)) = open_sized("narrow", false, (1100.0, 800.0)) else { return };
     for _ in 0..20 {
         h.step();
     }
     let before = h.gui.view.as_ref().unwrap().nav.camera;
     let w0 = h.gui.shell.view_rect.width();
-    h.gui
-        .shell
-        .cam
-        .as_mut()
-        .unwrap()
-        .command(forge_render::shell::cam::Cmd::Edit("prof".into()));
+    h.gui.shell.cam.as_mut().unwrap().command(forge_render::shell::cam::Cmd::Edit("prof".into()));
     for _ in 0..30 {
         h.step();
     }
@@ -934,9 +721,7 @@ fn a_narrow_window_tabs_the_sheet_and_the_simulation() {
 /// slot let the older overwrite it: the run never had its quality, and a wait on it never ended).
 #[test]
 fn a_late_measure_of_an_older_text_does_not_lose_the_shown_ones() {
-    let Some((mut h, _)) = open("measure-order") else {
-        return;
-    };
+    let Some((mut h, _)) = open("measure-order") else { return };
     let w = h.gui.shell.cam.as_mut().unwrap();
     let r = w.run.as_mut().unwrap();
     let q = r.quality.take().expect("measured");
@@ -957,22 +742,14 @@ fn a_late_measure_of_an_older_text_does_not_lose_the_shown_ones() {
 /// is handed to the host.
 #[test]
 fn export_nc_answers_its_click() {
-    let Some((mut h, _)) = open("export-click") else {
-        return;
-    };
-    assert!(
-        forge_render::shell::cam::release_block(h.gui.shell.cam.as_ref().unwrap()).is_none(),
-        "the flange is placed"
-    );
+    let Some((mut h, _)) = open("export-click") else { return };
+    assert!(forge_render::shell::cam::release_block(h.gui.shell.cam.as_ref().unwrap()).is_none(), "the flange is placed");
     tap(&mut h, "tool:Export NC");
     h.step();
     let w = h.gui.shell.cam.as_ref().unwrap();
     let line = forge_render::shell::cam::status_line(w);
     assert_eq!(line, "Export NC: choose where to save prog.nc\u{2026}");
-    assert!(
-        w.export.as_ref().is_some_and(|x| x.files.len() == 1),
-        "handed to the host's Save As"
-    );
+    assert!(w.export.as_ref().is_some_and(|x| x.files.len() == 1), "handed to the host's Save As");
 }
 
 /// A host that does not answer an export (no dialog showing, or one the user has not seen): 10 s
@@ -981,9 +758,7 @@ fn export_nc_answers_its_click() {
 #[test]
 fn an_unanswered_export_says_it_is_waiting_and_asks_again() {
     use forge_render::shell::cam::nc::{EXPORT_WAIT_MS, RETRY_TIP};
-    let Some((mut h, _)) = open("export-wait") else {
-        return;
-    };
+    let Some((mut h, _)) = open("export-wait") else { return };
     tap(&mut h, "tool:Export NC");
     h.step();
     // headless, nothing takes the export: as a host that never answers. 10 s on:
@@ -993,24 +768,15 @@ fn an_unanswered_export_says_it_is_waiting_and_asks_again() {
     h.step();
     h.step();
     let w = h.gui.shell.cam.as_ref().unwrap();
-    assert_eq!(
-        forge_render::shell::cam::status_line(w),
-        "Export NC: waiting for the save dialog"
-    );
-    assert_eq!(
-        h.gui.shell.status, "Export NC: waiting for the save dialog",
-        "the shell's status too"
-    );
+    assert_eq!(forge_render::shell::cam::status_line(w), "Export NC: waiting for the save dialog");
+    assert_eq!(h.gui.shell.status, "Export NC: waiting for the save dialog", "the shell's status too");
     assert_eq!(forge_render::shell::cam::status_fix_tip(w), Some(RETRY_TIP));
     // Try again: asked again, the click's words again
     tap(&mut h, "status:fix");
     h.step();
     let w = h.gui.shell.cam.as_ref().unwrap();
     assert!(w.export.is_some(), "asked of the host again");
-    assert_eq!(
-        forge_render::shell::cam::status_line(w),
-        "Export NC: choose where to save prog.nc\u{2026}"
-    );
+    assert_eq!(forge_render::shell::cam::status_line(w), "Export NC: choose where to save prog.nc\u{2026}");
     assert!(w.export_asked.as_ref().is_some_and(|a| !a.waiting));
     // the host answers: the wait ends, its words stand
     h.gui.shell.cam.as_mut().unwrap().said = Some("Export cancelled".into());
@@ -1053,40 +819,23 @@ fn manufacture_opens_in_a_phone_wide_window() {
     }
     // a view too narrow to have the column beside it (not a pixel count: the browser's own
     // width at 480 px is UX-LEAD's to choose)
-    assert!(
-        h.gui.shell.props_alternate,
-        "a narrow view: {:?}",
-        h.gui.shell.view_rect
-    );
+    assert!(h.gui.shell.props_alternate, "a narrow view: {:?}", h.gui.shell.view_rect);
     assert!(h.gui.shell.view_rect.width() < forge_render::nav::NARROW_VIEW_PX);
     // folded, and the framing agrees: no timeline drawn, and nothing kept for it at the view's
     // bottom (UX-LEAD: the fold and the free rect must not disagree)
     let timeline = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("camsim:timeline"));
-    assert!(
-        !h.gui.ctx.memory(|m| m.areas().visible_last_frame(&timeline)),
-        "the timeline folded"
-    );
-    assert_eq!(
-        h.gui.shell.cam.as_ref().unwrap().view_cover,
-        0.0,
-        "no room kept for a timeline not drawn"
-    );
+    assert!(!h.gui.ctx.memory(|m| m.areas().visible_last_frame(&timeline)), "the timeline folded");
+    assert_eq!(h.gui.shell.cam.as_ref().unwrap().view_cover, 0.0, "no room kept for a timeline not drawn");
     // its way to play stays: the panel's Program tab
     assert!(h.gui.shell.camsim.is_some());
     // too narrow for both: the column and the view take turns in the view's place (UX-LEAD);
     // the column shown first, the view's own tools hidden (they floated over the browser)
     let sh = &h.gui.shell;
     assert!(sh.props_alternate && sh.column_shown && sh.view_hidden);
-    assert!(
-        sh.place("nav:fit").is_none(),
-        "the view's tool strip hidden behind the column"
-    );
+    assert!(sh.place("nav:fit").is_none(), "the view's tool strip hidden behind the column");
     assert!(sh.place("view:column").is_none());
     let col = sh.place("cam:dock:sim").expect("the column's tabs");
-    assert!(
-        col.left() < sh.view_rect.center().x,
-        "the column in the view's place: {col:?}"
-    );
+    assert!(col.left() < sh.view_rect.center().x, "the column in the view's place: {col:?}");
     shot(&mut h, "cam-480-column");
     // View: the view in its place, the way back named as the column's tab
     let playing = h.gui.shell.camsim.as_ref().map(|s| s.playing);
@@ -1104,18 +853,10 @@ fn manufacture_opens_in_a_phone_wide_window() {
     assert!(sh.place("cam:dock:sim").is_none(), "the column hidden");
     assert!(sh.place("view:column").is_some());
     assert_eq!(h.gui.shell.cam.as_ref().unwrap().col_label, "Simulation");
-    assert_eq!(
-        h.gui.shell.camsim.as_ref().map(|s| s.playing),
-        playing,
-        "the simulation as it was"
-    );
+    assert_eq!(h.gui.shell.camsim.as_ref().map(|s| s.playing), playing, "the simulation as it was");
     // the cube at half size, and the part framed clear of it and of the tool strip (UX-LEAD)
     let cube = h.gui.shell.cube_place.expect("the cube");
-    assert_eq!(
-        cube.side,
-        0.5 * forge_render::viewcube::WIDGET_PX * cube.scale,
-        "half size"
-    );
+    assert_eq!(cube.side, 0.5 * forge_render::viewcube::WIDGET_PX * cube.scale, "half size");
     {
         let sh = &h.gui.shell;
         let vr = sh.view_rect;
@@ -1139,20 +880,11 @@ fn manufacture_opens_in_a_phone_wide_window() {
             .reduce(|a, b| a.union(b))
             .expect("the tool strip");
         let cube_r = egui::Rect::from_min_size(
-            egui::pos2(
-                vr.left() + cube.at.0 / cube.scale,
-                vr.top() + cube.at.1 / cube.scale,
-            ),
+            egui::pos2(vr.left() + cube.at.0 / cube.scale, vr.top() + cube.at.1 / cube.scale),
             egui::vec2(cube.side / cube.scale, cube.side / cube.scale),
         );
-        assert!(
-            !part.intersects(strip),
-            "the part {part:?} under the tool strip {strip:?}"
-        );
-        assert!(
-            !part.intersects(cube_r),
-            "the part {part:?} under the cube {cube_r:?}"
-        );
+        assert!(!part.intersects(strip), "the part {part:?} under the tool strip {strip:?}");
+        assert!(!part.intersects(cube_r), "the part {part:?} under the cube {cube_r:?}");
     }
     shot(&mut h, "cam-480-view");
     // back to the column by its name
@@ -1163,10 +895,7 @@ fn manufacture_opens_in_a_phone_wide_window() {
         }
         h.step();
     }
-    assert!(
-        h.gui.shell.column_shown && h.gui.shell.view_hidden,
-        "back to the column"
-    );
+    assert!(h.gui.shell.column_shown && h.gui.shell.view_hidden, "back to the column");
     // the view shown, and an op's sheet opened: the column shows it
     tap(&mut h, "cam:dock:view");
     for _ in 0..20 {
@@ -1176,12 +905,7 @@ fn manufacture_opens_in_a_phone_wide_window() {
         h.step();
     }
     assert!(!h.gui.shell.column_shown);
-    h.gui
-        .shell
-        .cam
-        .as_mut()
-        .unwrap()
-        .command(forge_render::shell::cam::Cmd::Edit("side".into()));
+    h.gui.shell.cam.as_mut().unwrap().command(forge_render::shell::cam::Cmd::Edit("side".into()));
     h.step();
     h.step();
     assert!(h.gui.shell.column_shown, "a new sheet shows the column");
@@ -1191,35 +915,25 @@ fn manufacture_opens_in_a_phone_wide_window() {
 /// Close, a click away whatever it shows.
 #[test]
 fn the_tool_library_closes_with_esc_and_its_close() {
-    let Some((mut h, _)) = open("tools-esc") else {
-        return;
-    };
+    let Some((mut h, _)) = open("tools-esc") else { return };
     tap(&mut h, "tool:Tool Library");
     h.step();
     assert!(h.gui.shell.cam.as_ref().unwrap().tools_open);
     h.key_with(egui::Key::Escape, egui::Modifiers::NONE);
     h.step();
     h.step();
-    assert!(
-        !h.gui.shell.cam.as_ref().unwrap().tools_open,
-        "Esc closes the library"
-    );
+    assert!(!h.gui.shell.cam.as_ref().unwrap().tools_open, "Esc closes the library");
 }
 
 /// A new op's dialog (Thread Mill, from the ribbon) is cancelled by Esc as an op's is
 /// (BUTTON-AUDITOR's crawl: "Esc leaves it open").
 #[test]
 fn a_new_ops_dialog_is_cancelled_by_esc() {
-    let Some((mut h, _)) = open("newop-esc") else {
-        return;
-    };
+    let Some((mut h, _)) = open("newop-esc") else { return };
     let before = text(&h);
     tap(&mut h, "tool:Thread Mill");
     h.step();
-    assert!(
-        h.gui.shell.cam.as_ref().unwrap().op_dlg.is_some(),
-        "the op dialog"
-    );
+    assert!(h.gui.shell.cam.as_ref().unwrap().op_dlg.is_some(), "the op dialog");
     h.key_with(egui::Key::Escape, egui::Modifiers::NONE);
     for _ in 0..8 {
         h.step();
@@ -1233,37 +947,22 @@ fn a_new_ops_dialog_is_cancelled_by_esc() {
 /// detail pane's scroll bar is drawn, so it is seen to scroll (UX-LEAD's shot).
 #[test]
 fn the_tool_library_scrolls_at_a_laptops_height() {
-    let Some((mut h, _)) = open_sized("tools-laptop", false, (1400.0, 860.0)) else {
-        return;
-    };
+    let Some((mut h, _)) = open_sized("tools-laptop", false, (1400.0, 860.0)) else { return };
     tap(&mut h, "tool:Tool Library");
     h.step();
     assert!(h.gui.shell.cam.as_ref().unwrap().tools_open);
     shot(&mut h, "cam-tools-1400x860");
-    let view = h
-        .gui
-        .shell
-        .place("cam:tools:detail:view")
-        .expect("the detail pane");
+    let view = h.gui.shell.place("cam:tools:detail:view").expect("the detail pane");
     let content = h.gui.shell.place("cam:tools:detail:content").unwrap();
     let apply = h.gui.shell.place("cam:tools:apply").expect("the footer");
     // the pane ends at the footer, its content runs past it, and its bar is drawn (the theme's
     // solid handle was the page's own colour: there, and not seen)
-    assert!(
-        view.bottom() <= apply.top(),
-        "the pane {view:?} under the footer {apply:?}"
-    );
-    assert!(
-        content.bottom() > view.bottom() + 1.0,
-        "the table runs past the pane here: {content:?} in {view:?}"
-    );
+    assert!(view.bottom() <= apply.top(), "the pane {view:?} under the footer {apply:?}");
+    assert!(content.bottom() > view.bottom() + 1.0, "the table runs past the pane here: {content:?} in {view:?}");
     let px = h.gui_pixels();
     let bar = (view.top() as usize + 4..view.bottom() as usize - 4)
         // (the bar is beside the viewport, outside its inner rect, at the pane's edge)
-        .filter(|&y| {
-            (view.right() as usize..(view.right() as usize + 14).min(1399))
-                .any(|x| px.at(x, y).iter().all(|&c| c > 120))
-        })
+        .filter(|&y| (view.right() as usize..(view.right() as usize + 14).min(1399)).any(|x| px.at(x, y).iter().all(|&c| c > 120)))
         .count();
     assert!(bar > 20, "the scroll bar drawn ({bar} rows)");
 }
@@ -1272,42 +971,16 @@ fn the_tool_library_scrolls_at_a_laptops_height() {
 /// the whole path, in amber, read as a warning).
 #[test]
 fn a_written_sheet_is_said_by_its_name() {
-    let Some((mut h, _)) = open("sheet-said") else {
-        return;
-    };
-    h.gui
-        .shell
-        .cam
-        .as_mut()
-        .unwrap()
-        .command(forge_render::shell::cam::Cmd::SetupSheet);
+    let Some((mut h, _)) = open("sheet-said") else { return };
+    h.gui.shell.cam.as_mut().unwrap().command(forge_render::shell::cam::Cmd::SetupSheet);
     let t0 = std::time::Instant::now();
-    while !h
-        .gui
-        .shell
-        .cam
-        .as_ref()
-        .unwrap()
-        .said
-        .as_deref()
-        .is_some_and(|s| s.starts_with("Wrote "))
-    {
-        assert!(
-            t0.elapsed().as_secs() < 30,
-            "never written: {:?}",
-            h.gui.shell.cam.as_ref().unwrap().said
-        );
+    while !h.gui.shell.cam.as_ref().unwrap().said.as_deref().is_some_and(|s| s.starts_with("Wrote ")) {
+        assert!(t0.elapsed().as_secs() < 30, "never written: {:?}", h.gui.shell.cam.as_ref().unwrap().said);
         h.step();
     }
     let w = h.gui.shell.cam.as_ref().unwrap();
-    assert!(
-        w.said.as_deref().unwrap().contains('/'),
-        "the path kept, for the hover"
-    );
-    assert_eq!(
-        forge_render::shell::cam::status_line(w),
-        "Wrote flange_cam-sheet.html"
-    );
+    assert!(w.said.as_deref().unwrap().contains('/'), "the path kept, for the hover");
+    assert_eq!(forge_render::shell::cam::status_line(w), "Wrote flange_cam-sheet.html");
 }
 
 /// A cycle time is the lower bound and the estimate together (never the estimate alone), and the
@@ -1321,30 +994,16 @@ fn cycle_time_is_the_bound_and_the_estimate_together() {
     let p = q.progs.first().expect("a timed program");
     assert!(p.error.is_none(), "{:?}", p.error);
     assert!(p.tool_changes > 0, "the flange changes tools");
-    assert!(
-        p.t_min > 0.0 && p.t_scurve >= p.t_min,
-        "t_min {} t_scurve {}",
-        p.t_min,
-        p.t_scurve
-    );
+    assert!(p.t_min > 0.0 && p.t_scurve >= p.t_min, "t_min {} t_scurve {}", p.t_min, p.t_scurve);
     let (lo, est) = r.cycle(r.ops.iter().map(|o| o.name.as_str())).expect("timed");
     assert!(est >= lo);
     for o in &q.ops {
-        assert!(
-            o.t_scurve + 1e-9 >= o.t_min,
-            "{}: t_min {} t_scurve {}",
-            o.name,
-            o.t_min,
-            o.t_scurve
-        );
+        assert!(o.t_scurve + 1e-9 >= o.t_min, "{}: t_min {} t_scurve {}", o.name, o.t_min, o.t_scurve);
     }
     let line = forge_render::shell::cam::status_line(w);
     assert!(line.contains('\u{2265}') && line.contains("est."), "{line}");
     let words = forge_render::shell::cam::cycle_words((lo, est));
-    assert!(
-        words.starts_with('\u{2265}') && words.contains(" est. "),
-        "{words}"
-    );
+    assert!(words.starts_with('\u{2265}') && words.contains(" est. "), "{words}");
 }
 
 /// Adaptive is opt-in: a small button after the 2D group's three big ones (never Clear's place),
@@ -1353,10 +1012,7 @@ fn cycle_time_is_the_bound_and_the_estimate_together() {
 fn adaptive_is_an_opt_in_op_whose_fields_generate() {
     use forge_render::shell::cam::schema::OPS;
     let two_d: Vec<&str> = OPS.iter().filter(|o| o.group == "2D").map(|o| o.func).collect();
-    let at = two_d
-        .iter()
-        .position(|f| *f == "adaptive")
-        .expect("adaptive in 2D");
+    let at = two_d.iter().position(|f| *f == "adaptive").expect("adaptive in 2D");
     assert!(at >= 3, "adaptive is a big (default-looking) button: {two_d:?}");
     assert_eq!(at, two_d.len() - 1, "adaptive is not last of 2D: {two_d:?}");
     let ex = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/machined"));
@@ -1377,25 +1033,14 @@ fn adaptive_is_an_opt_in_op_whose_fields_generate() {
 #[test]
 fn suppressing_an_op_generates_again() {
     use forge_render::shell::cam::Cmd;
-    let Some((mut h, _)) = open("suppress") else {
-        return;
-    };
-    h.gui
-        .shell
-        .cam
-        .as_mut()
-        .unwrap()
-        .command(Cmd::Suppress("top".into()));
+    let Some((mut h, _)) = open("suppress") else { return };
+    h.gui.shell.cam.as_mut().unwrap().command(Cmd::Suppress("top".into()));
     settle(&mut h);
     let w = h.gui.shell.cam.as_ref().unwrap();
     assert_eq!(w.status("top"), "suppressed");
     // made again (bolts may be refused: its drill now meets the stock top would have cleared)
     for op in ["prof", "bore", "bolts"] {
-        assert!(
-            ["built", "refused"].contains(&w.status(op)),
-            "{op}: {}",
-            w.status(op)
-        );
+        assert!(["built", "refused"].contains(&w.status(op)), "{op}: {}", w.status(op));
     }
     assert_eq!(w.status("prof"), "built");
 }
@@ -1419,32 +1064,17 @@ fn a_mould_lists_its_3d_ops() {
         .filter(|s| s.is_op())
         .map(|s| (s.name.clone(), s.func.clone()))
         .collect();
-    for (name, func) in [
-        ("rough", "zlevel"),
-        ("fin", "parallel"),
-        ("walls", "waterline"),
-        ("corner", "pencil"),
-        ("left", "rest"),
-    ] {
-        assert!(
-            ops.contains(&(name.into(), func.into())),
-            "{name} ({func}) not an op: {ops:?}"
-        );
-        let spec =
-            forge_render::shell::cam::schema::spec(func).unwrap_or_else(|| panic!("no form for {func}"));
+    for (name, func) in [("rough", "zlevel"), ("fin", "parallel"), ("walls", "waterline"), ("corner", "pencil"), ("left", "rest")] {
+        assert!(ops.contains(&(name.into(), func.into())), "{name} ({func}) not an op: {ops:?}");
+        let spec = forge_render::shell::cam::schema::spec(func).unwrap_or_else(|| panic!("no form for {func}"));
         assert_eq!(spec.group, "3D");
     }
-    let Some((mut h, _)) = headless_open(&dir.join("mold_core_cam.fg")) else {
-        return;
-    };
+    let Some((mut h, _)) = headless_open(&dir.join("mold_core_cam.fg")) else { return };
     for (name, _) in &ops {
         assert!(h.placed(&format!("cam:row:{name}")).is_some(), "{name} row");
     }
     for tool in ["3D Rough", "Parallel"] {
-        assert!(
-            h.placed(&format!("tool:{tool}")).is_some(),
-            "{tool} in the ribbon"
-        );
+        assert!(h.placed(&format!("tool:{tool}")).is_some(), "{tool} in the ribbon");
     }
 }
 
@@ -1480,11 +1110,7 @@ fn checks_open_in_the_simulations_tab() {
     assert_eq!(st.tab, forge_render::gui_camsim_panel::Tab::Checks);
     let names: Vec<&str> = st.op_checks.iter().map(|o| o.0.as_str()).collect();
     assert_eq!(st.op_checks.len(), 5, "{names:?}");
-    assert!(
-        st.op_checks.iter().all(|o| o.1 == "certified"),
-        "{:?}",
-        st.op_checks
-    );
+    assert!(st.op_checks.iter().all(|o| o.1 == "certified"), "{:?}", st.op_checks);
     assert!(!h.gui.shell.cam.as_ref().unwrap().checks_open);
     shot(&mut h, "cam-checks-tab");
 }
@@ -1499,20 +1125,13 @@ fn document_text_is_a_bottom_panel() {
     h.step();
     let v = h.gui.shell.view_rect;
     let e = h.placed("cam:text:edit").expect("the text");
-    assert!(
-        e.min.y > v.center().y - 40.0 && e.width() > v.width() * 0.6,
-        "{e:?} in {v:?}"
-    );
+    assert!(e.min.y > v.center().y - 40.0 && e.width() > v.width() * 0.6, "{e:?} in {v:?}");
     // the view framed again into what the panel leaves
     for _ in 0..3 {
         h.step();
     }
     let w = h.gui.shell.cam.as_ref().unwrap();
-    assert!(
-        w.view_cover >= forge_render::shell::cam::text_panel_h(v.height() * 0.5),
-        "cover {}",
-        w.view_cover
-    );
+    assert!(w.view_cover >= forge_render::shell::cam::text_panel_h(v.height() * 0.5), "cover {}", w.view_cover);
     shot(&mut h, "cam-text-panel");
     // typed: the whole text replaced
     let typed = text(&h).replace("stickout: 32", "stickout: 34");
@@ -1549,9 +1168,7 @@ fn document_text_is_a_bottom_panel() {
 /// the document's own change (an undo, an edit elsewhere) loads it again.
 #[test]
 fn document_text_keeps_what_was_typed_until_applied() {
-    let Some((mut h, _)) = open("text-keep") else {
-        return;
-    };
+    let Some((mut h, _)) = open("text-keep") else { return };
     tap(&mut h, "tool:Document Text");
     h.step();
     let typed = text(&h).replace("stickout: 32", "stickout: 34");
@@ -1559,11 +1176,7 @@ fn document_text_keeps_what_was_typed_until_applied() {
     for _ in 0..4 {
         h.step();
     }
-    assert_eq!(
-        h.gui.shell.cam.as_ref().unwrap().text_edit,
-        typed,
-        "kept, not put back"
-    );
+    assert_eq!(h.gui.shell.cam.as_ref().unwrap().text_edit, typed, "kept, not put back");
     // the document changes (an edit from the op dialog's way): the field shows it
     let w = h.gui.shell.cam.as_mut().unwrap();
     let changed = w.text.replace("stickout: 32", "stickout: 30");
@@ -1571,11 +1184,7 @@ fn document_text_keeps_what_was_typed_until_applied() {
     for _ in 0..4 {
         h.step();
     }
-    assert_eq!(
-        h.gui.shell.cam.as_ref().unwrap().text_edit,
-        changed,
-        "the document's new text shown"
-    );
+    assert_eq!(h.gui.shell.cam.as_ref().unwrap().text_edit, changed, "the document's new text shown");
 }
 
 /// An adaptive op selected: clear's time on the same setup, tool and heights is measured off the
@@ -1583,20 +1192,13 @@ fn document_text_keeps_what_was_typed_until_applied() {
 #[test]
 fn an_adaptive_op_shows_what_clear_would_take() {
     use forge_render::shell::cam::Cmd;
-    let Some((mut h, _)) = open("altclear") else {
-        return;
-    };
+    let Some((mut h, _)) = open("altclear") else { return };
     let text = text(&h);
     let top = text.lines().find(|l| l.starts_with("top")).unwrap().to_string();
     let w = h.gui.shell.cam.as_mut().unwrap();
     w.set_text(text.replace(&top, "top  = adaptive(op1, tool: t1, from: 18, to: 12, step: 3)"));
     settle(&mut h);
-    h.gui
-        .shell
-        .cam
-        .as_mut()
-        .unwrap()
-        .command(Cmd::Select("top".into()));
+    h.gui.shell.cam.as_mut().unwrap().command(Cmd::Select("top".into()));
     let t0 = std::time::Instant::now();
     while h.gui.shell.cam.as_ref().unwrap().alt.is_none() && t0.elapsed().as_secs() < 120 {
         h.step();
@@ -1608,21 +1210,10 @@ fn an_adaptive_op_shows_what_clear_would_take() {
     let (lo, est) = got.expect("clear builds on the flange");
     assert!(lo > 0.0 && est >= lo);
     // the row says whose time and of what (UX-LEAD): "≥ … · est. … · N% less time"
-    let own = w
-        .run
-        .as_ref()
-        .unwrap()
-        .cycle(["top"])
-        .expect("adaptive's own time");
+    let own = w.run.as_ref().unwrap().cycle(["top"]).expect("adaptive's own time");
     let words = forge_render::shell::cam::alt_clear_words((lo, est), own);
     let pct = ((est / own.1 - 1.0) * 100.0).abs();
-    assert!(
-        words.ends_with(&format!(
-            "{pct:.0}% {} time",
-            if est < own.1 { "less" } else { "more" }
-        )),
-        "{words}"
-    );
+    assert!(words.ends_with(&format!("{pct:.0}% {} time", if est < own.1 { "less" } else { "more" })), "{words}");
     assert!(words.starts_with('\u{2265}'), "{words}");
     shot(&mut h, "cam-adaptive-vs-clear");
 }
@@ -1645,18 +1236,9 @@ fn units_choose_inches_and_back() {
     let w = h.gui.shell.cam.as_ref().unwrap();
     assert_eq!(w.run.as_ref().unwrap().certification, "full");
     let p = w.run.as_ref().unwrap().program("prog").expect("posted");
-    assert!(
-        p.text
-            .as_deref()
-            .is_some_and(|t| t.contains("G20") && !t.contains("G21")),
-        "{:?}",
-        p.error
-    );
+    assert!(p.text.as_deref().is_some_and(|t| t.contains("G20") && !t.contains("G21")), "{:?}", p.error);
     // the cycle time is the inch text's, read by the control in inches
-    assert!(
-        w.run.as_ref().unwrap().setup_cycle("op1").is_some(),
-        "no cycle time in inches"
-    );
+    assert!(w.run.as_ref().unwrap().setup_cycle("op1").is_some(), "no cycle time in inches");
     shot(&mut h, "cam-units-inch");
     tap(&mut h, "cam:programs:prog:units");
     tap(&mut h, "cam:programs:prog:units:0");
@@ -1671,12 +1253,7 @@ fn an_ops_coolant_is_chosen_in_its_sheet() {
     let Some((mut h, _)) = open("coolant") else { return };
     assert!(h.click("cam:row:skim"));
     h.step();
-    h.gui
-        .shell
-        .cam
-        .as_mut()
-        .unwrap()
-        .command(forge_render::shell::cam::Cmd::Edit("skim".into()));
+    h.gui.shell.cam.as_mut().unwrap().command(forge_render::shell::cam::Cmd::Edit("skim".into()));
     for _ in 0..4 {
         h.step();
     }
@@ -1694,11 +1271,7 @@ fn an_ops_coolant_is_chosen_in_its_sheet() {
     settle(&mut h);
     let w = h.gui.shell.cam.as_ref().unwrap();
     let p = w.run.as_ref().unwrap().program("prog").expect("posted");
-    assert!(
-        p.text.as_deref().is_some_and(|t| t.contains("M07")),
-        "{:?}",
-        p.error
-    );
+    assert!(p.text.as_deref().is_some_and(|t| t.contains("M07")), "{:?}", p.error);
 }
 
 /// A turning op's sheet offers its own feed, surface speed, fixed spindle speed and coolant.
@@ -1706,18 +1279,11 @@ fn an_ops_coolant_is_chosen_in_its_sheet() {
 fn a_turning_ops_sheet_offers_its_cutting_data_and_coolant() {
     let spec = forge_render::shell::cam::schema::spec("turn_rough").unwrap();
     for a in ["feed", "vc", "rpm", "coolant"] {
-        assert!(
-            spec.fields.iter().any(|f| f.arg == a),
-            "turn_rough offers no `{a}`"
-        );
+        assert!(spec.fields.iter().any(|f| f.arg == a), "turn_rough offers no `{a}`");
     }
     for s in forge_render::shell::cam::schema::OPS {
         if s.group != "Turning" {
-            assert!(
-                s.fields.iter().any(|f| f.arg == "coolant"),
-                "{} offers no coolant",
-                s.func
-            );
+            assert!(s.fields.iter().any(|f| f.arg == "coolant"), "{} offers no coolant", s.func);
         }
     }
 }
@@ -1743,18 +1309,8 @@ fn a_turning_ops_sheet_shows_its_cutting_fields() {
     let t = std::time::Instant::now();
     while t.elapsed().as_secs() < 120 && !h.until(generated) {}
     assert!(generated(&h.gui), "never generated: {}", h.gui.shell.status);
-    h.gui
-        .shell
-        .cam
-        .as_mut()
-        .unwrap()
-        .command(forge_render::shell::cam::Cmd::Select("rough".into()));
-    h.gui
-        .shell
-        .cam
-        .as_mut()
-        .unwrap()
-        .command(forge_render::shell::cam::Cmd::Edit("rough".into()));
+    h.gui.shell.cam.as_mut().unwrap().command(forge_render::shell::cam::Cmd::Select("rough".into()));
+    h.gui.shell.cam.as_mut().unwrap().command(forge_render::shell::cam::Cmd::Edit("rough".into()));
     for _ in 0..6 {
         h.step();
     }
@@ -1777,34 +1333,17 @@ fn a_turning_ops_sheet_shows_its_cutting_fields() {
 fn a_contours_compensation_is_chosen_in_its_sheet() {
     let Some((mut h, _)) = open("comp") else { return };
     let w = h.gui.shell.cam.as_mut().unwrap();
-    w.edit(&forge_render::shell::cam::doc::Edit::Set {
-        id: "prof".into(),
-        arg: "lead".into(),
-        text: "\"arc\"".into(),
-    });
-    w.edit(&forge_render::shell::cam::doc::Edit::Set {
-        id: "prof".into(),
-        arg: "lead_length".into(),
-        text: "2".into(),
-    });
+    w.edit(&forge_render::shell::cam::doc::Edit::Set { id: "prof".into(), arg: "lead".into(), text: "\"arc\"".into() });
+    w.edit(&forge_render::shell::cam::doc::Edit::Set { id: "prof".into(), arg: "lead_length".into(), text: "2".into() });
     settle(&mut h);
     assert!(h.click("cam:row:prof"));
     h.step();
-    h.gui
-        .shell
-        .cam
-        .as_mut()
-        .unwrap()
-        .command(forge_render::shell::cam::Cmd::Edit("prof".into()));
+    h.gui.shell.cam.as_mut().unwrap().command(forge_render::shell::cam::Cmd::Edit("prof".into()));
     for _ in 0..4 {
         h.step();
     }
-    let tabs =
-        forge_render::shell::cam::schema::tabs(forge_render::shell::cam::schema::spec("contour").unwrap());
-    let k = tabs
-        .iter()
-        .position(|t| *t == forge_render::shell::cam::schema::Tab::Passes)
-        .unwrap();
+    let tabs = forge_render::shell::cam::schema::tabs(forge_render::shell::cam::schema::spec("contour").unwrap());
+    let k = tabs.iter().position(|t| *t == forge_render::shell::cam::schema::Tab::Passes).unwrap();
     tap(&mut h, &format!("cam:op:tab:{k}"));
     tap(&mut h, "cam:op:arg:comp");
     shot(&mut h, "cam-contour-comp-open");
@@ -1817,19 +1356,9 @@ fn a_contours_compensation_is_chosen_in_its_sheet() {
     assert!(text(&h).contains("comp: \"wear\""), "{}", text(&h));
     settle(&mut h);
     let w = h.gui.shell.cam.as_ref().unwrap();
-    assert_eq!(
-        w.status("prof"),
-        "built",
-        "{:?} {}",
-        w.run.as_ref().unwrap().op("prof").map(|o| &o.refusal),
-        text(&h)
-    );
+    assert_eq!(w.status("prof"), "built", "{:?} {}", w.run.as_ref().unwrap().op("prof").map(|o| &o.refusal), text(&h));
     let p = w.run.as_ref().unwrap().program("prog").expect("posted");
-    assert!(
-        p.text.as_deref().is_some_and(|t| t.contains("G41 D1")),
-        "{:?}",
-        p.error
-    );
+    assert!(p.text.as_deref().is_some_and(|t| t.contains("G41 D1")), "{:?}", p.error);
 }
 
 /// An op's Linking tab: a stop before it with the operator's message (`stop: "…"` written,
@@ -1839,21 +1368,12 @@ fn a_stop_is_placed_in_an_ops_sheet() {
     let Some((mut h, _)) = open("stop") else { return };
     assert!(h.click("cam:row:top"));
     h.step();
-    h.gui
-        .shell
-        .cam
-        .as_mut()
-        .unwrap()
-        .command(forge_render::shell::cam::Cmd::Edit("top".into()));
+    h.gui.shell.cam.as_mut().unwrap().command(forge_render::shell::cam::Cmd::Edit("top".into()));
     for _ in 0..4 {
         h.step();
     }
-    let tabs =
-        forge_render::shell::cam::schema::tabs(forge_render::shell::cam::schema::spec("clear").unwrap());
-    let k = tabs
-        .iter()
-        .position(|t| *t == forge_render::shell::cam::schema::Tab::Linking)
-        .unwrap();
+    let tabs = forge_render::shell::cam::schema::tabs(forge_render::shell::cam::schema::spec("clear").unwrap());
+    let k = tabs.iter().position(|t| *t == forge_render::shell::cam::schema::Tab::Linking).unwrap();
     tap(&mut h, &format!("cam:op:tab:{k}"));
     tap(&mut h, "cam:op:arg:stop");
     h.text("Clear the chips");
@@ -1867,11 +1387,7 @@ fn a_stop_is_placed_in_an_ops_sheet() {
     assert_eq!(w.status("top"), "built");
     let p = w.run.as_ref().unwrap().program("prog").expect("posted");
     let t = p.text.as_deref().unwrap_or_default();
-    assert!(
-        t.contains("(Clear the chips)") && t.contains("M00"),
-        "{:?}",
-        p.error
-    );
+    assert!(t.contains("(Clear the chips)") && t.contains("M00"), "{:?}", p.error);
 }
 
 /// NC Programs' Release Check: the whole document as `forgecad cam F certify` checks it, its
@@ -1884,9 +1400,7 @@ fn release_check_shows_the_verdict() {
     // a tab's click can be taken by a frame that lays the column out again: clicked again until
     // the panel is open (as nc_programs_post_export_and_go_stale)
     for k in 0.. {
-        if h.gui.shell.cam.as_ref().is_some_and(|w| w.programs_open)
-            && h.placed("cam:programs:release").is_some()
-        {
+        if h.gui.shell.cam.as_ref().is_some_and(|w| w.programs_open) && h.placed("cam:programs:release").is_some() {
             break;
         }
         tap(&mut h, "cam:dock:programs");
@@ -1899,22 +1413,13 @@ fn release_check_shows_the_verdict() {
     h.step();
     let w = h.gui.shell.cam.as_ref().unwrap();
     let (_, rel) = w.release.as_ref().expect("checked");
-    assert_eq!(
-        rel.exit(false),
-        0,
-        "{:?}",
-        rel.violations.iter().map(|v| &v.what).collect::<Vec<_>>()
-    );
+    assert_eq!(rel.exit(false), 0, "{:?}", rel.violations.iter().map(|v| &v.what).collect::<Vec<_>>());
     assert!(!rel.machine.is_empty(), "the machine run");
     assert!(h.placed("cam:release:verdict").is_some());
     shot(&mut h, "cam-release-check");
     // an edit makes it out of date: said
     let w = h.gui.shell.cam.as_mut().unwrap();
-    w.edit(&forge_render::shell::cam::doc::Edit::Set {
-        id: "prof".into(),
-        arg: "leave".into(),
-        text: "0.2".into(),
-    });
+    w.edit(&forge_render::shell::cam::doc::Edit::Set { id: "prof".into(), arg: "leave".into(), text: "0.2".into() });
     settle(&mut h);
     let w = h.gui.shell.cam.as_ref().unwrap();
     assert_ne!(w.release.as_ref().unwrap().0, w.run.as_ref().unwrap().text);
@@ -1925,9 +1430,7 @@ fn release_check_shows_the_verdict() {
 /// its sample program.
 #[test]
 fn a_project_post_is_made_and_checked_in_the_post_dialog() {
-    let Some((mut h, file)) = open("projpost") else {
-        return;
-    };
+    let Some((mut h, file)) = open("projpost") else { return };
     tap(&mut h, "tool:Post Process");
     h.step();
     tap(&mut h, "cam:post:new");
@@ -1943,10 +1446,6 @@ fn a_project_post_is_made_and_checked_in_the_post_dialog() {
     tap(&mut h, "cam:post:check");
     h.step();
     let w = h.gui.shell.cam.as_ref().unwrap();
-    assert!(
-        matches!(w.post_check, Some((ref n, Ok(_))) if n == "fanuc-shop"),
-        "{:?}",
-        w.post_check
-    );
+    assert!(matches!(w.post_check, Some((ref n, Ok(_))) if n == "fanuc-shop"), "{:?}", w.post_check);
     shot(&mut h, "cam-project-post");
 }
