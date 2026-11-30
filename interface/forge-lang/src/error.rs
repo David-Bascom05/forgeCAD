@@ -776,6 +776,18 @@ pub enum Error {
         id: String,
         role: Role,
     },
+    /// A table of configurations that is not one (a row unnamed or twice, rows of different
+    /// keys, two tables).
+    Configs {
+        span: Span,
+        why: String,
+    },
+    /// A configuration chosen that the table has no row for.
+    UnknownConfig {
+        span: Span,
+        name: String,
+        rows: Vec<String>,
+    },
     /// A face taken as a loft's profile that cannot be one: not flat, bounded by curves other
     /// than lines and arcs, or (tangent) with neighbours that lean off square to it.
     FaceProfile {
@@ -983,6 +995,8 @@ impl Error {
             | NoFace { span, .. }
             | NotPlanar { span, .. }
             | FaceProfile { span, .. }
+            | Configs { span, .. }
+            | UnknownConfig { span, .. }
             | EmptySelection { span }
             | ExpectFailed { span, .. }
             | UnknownMetric { span, .. }
@@ -1071,6 +1085,8 @@ impl Error {
             NoFace { .. } => "NoFace",
             NotPlanar { .. } => "NotPlanar",
             FaceProfile { .. } => "FaceProfile",
+            Configs { .. } => "Configs",
+            UnknownConfig { .. } => "UnknownConfig",
             EmptySelection { .. } => "EmptySelection",
             ExpectFailed { .. } => "ExpectFailed",
             UnknownMetric { .. } => "UnknownMetric",
@@ -1344,6 +1360,10 @@ impl Error {
             NoFace { id, role, .. } => format!("{id}.{role:?}: no such face on the part here"),
             NotPlanar { id, role, .. } => format!("{id}.{role:?} is not planar"),
             FaceProfile { why, .. } => format!("the face can't be a loft's profile: {why}"),
+            Configs { why, .. } => format!("configurations: {why}"),
+            UnknownConfig { name, rows, .. } => {
+                format!("no configuration {name:?}: the table has {}", rows.join(", "))
+            }
             EmptySelection { .. } => "the selection picks nothing".into(),
             ExpectFailed {
                 metric,

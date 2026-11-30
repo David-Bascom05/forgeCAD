@@ -13,6 +13,7 @@ pub mod bodies;
 pub mod build;
 pub mod builtins;
 pub mod compare;
+pub mod configs;
 pub mod deps;
 pub mod dfm;
 pub mod drawing;

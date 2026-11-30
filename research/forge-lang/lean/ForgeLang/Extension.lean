@@ -225,6 +225,24 @@ theorem corners_was_refused (gs : List Name) (hg : "corners" ∈ gs) :
   have hm := hok _ hg
   simp [sweepArgs] at hm
 
+/-! ## `configs`: a part family's table
+
+A new built-in in the `wired` family, as `scale` is: no binding of the name in any document the
+old evaluator accepted is a refusal subject, and the name is no keyword. Choosing a row is a text
+edit (`configs::choose` writes its name in `default:`), so what a document means is its text's. -/
+
+def configsFamily : List Name := ["configs"]
+
+theorem configs_conservative {α : Type} (B : List Name) (binds : List Name) (ρ : List (Name × α))
+    (h : ∀ x ∈ binds, x ∉ configsFamily) :
+    Builtins.shadows (B ++ configsFamily) binds = Builtins.shadows B binds ∧
+      (∀ x v, ρ.lookup x = some v → Builtins.resolve (B ++ configsFamily) ρ x = Builtins.resolve B ρ x) ∧
+      (∀ x, x ∉ configsFamily → Builtins.resolve (B ++ configsFamily) ρ x = Builtins.resolve B ρ x) :=
+  Builtins.extend_conservative B configsFamily binds ρ h
+
+theorem configs_not_keyword : ∀ n ∈ configsFamily, Builtins.codes n ∉ LL1.Impl.keywords := by
+  decide
+
 /-! ## `tangent:` and faces as profiles on `loft`
 
 `loft`'s keyword list gains `tangent`; a face in its profile list was `WrongType` (`profile_of`

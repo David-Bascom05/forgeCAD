@@ -251,6 +251,17 @@ fn run_file(file: &str, args: &[String], build: bool) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // a configuration of a part family: its table's default set to it
+    let src = match opt(args, "--config") {
+        None => src,
+        Some(row) => match forge_lang::configs::choose(&src, row) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("{file}: {e}");
+                return ExitCode::from(2);
+            }
+        },
+    };
     if !build {
         let mut o = Output::default();
         run_src(file, &src, args, false, &mut o);

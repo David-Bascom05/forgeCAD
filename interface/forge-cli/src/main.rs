@@ -1,8 +1,8 @@
 mod agent_bridge;
 mod fg;
 mod model;
-mod simplify;
 mod serve;
+mod simplify;
 mod web;
 
 use fg::{Args, COMMANDS};
@@ -778,6 +778,7 @@ fn command(cmd: &str, argv: &[String]) -> ExitCode {
             "--px" => a.px = it.next().and_then(|p| p.parse().ok()),
             "--at" => a.at = it.next().cloned(),
             "--base" => a.base = it.next().cloned(),
+            "--config" => a.config = it.next().cloned(),
             // `query F bendsim`'s: carried as its words
             flag @ ("--vendor" | "--tooling" | "--sequence" | "--sheet" | "--uts") => {
                 a.words.push(flag.trim_start_matches("--").to_string());

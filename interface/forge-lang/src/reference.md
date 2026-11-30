@@ -88,6 +88,23 @@ A param's right side may be any expression of earlier params: shared ones, the s
 and another feature's by its full name (`param bore.r = hub.r - 1`): an explicit link, shown as a
 relation. List and tuple params hold data (`shared sae6 = [(1, 7.6), (2.6, 6.3)]`).
 
+**Configurations** (a part family in one file): `configs(default: ROW, ROW: {K: v, ..}, ..)` is
+the part's one table, each row a keyed map of the same keys; it evaluates to the chosen row, so
+`shared L = size.L` reads its L:
+
+```
+shared size = configs(default: "small",
+  small: {L: 40, W: 20, t: 4},
+  large: {L: 80, W: 40, t: 6})
+shared L = size.L
+```
+
+`default:` names the row built. Another is chosen by writing its name there: `fg run F --config
+large` (`forgecad build F --config large`), or in an assembly `part(F, config: "large")`, a part
+of its own (`F|config:large`, its own BOM line; with `with:` too is `NotWith`). An unknown row is
+`UnknownConfig` (its rows listed); rows of different keys, a row named twice, or a second table
+are `Configs`. `query F configs` lists the rows, their values and the one built.
+
 Inside feature F's statement (its sketch rows, its call's body), a bare name finds F's own param
 first (an instance's own, `F[2].x`, before `F.x`), then names bound in scope, then shared params.
 
@@ -1318,7 +1335,8 @@ hinge = revolute(lid.hp, base.hp, turn: open)         # naming bodies makes them
   its references `OCC.NAME` evaluated inside it, as a file instance's are. Another occurrence's
   geometry given as an argument (`lid(rim: b1.wall.end)`) is made in context: its frame where
   that occurrence is written (never where the solve moves it), an input of the call.
-- **Other files:** `part(FILE, with: {p: v})` sets the file's shared params for that occurrence
+- **Other files:** `part(FILE, config: "ROW")` places one of a part family's configurations (see
+  Params); `part(FILE, with: {p: v})` sets the file's shared params for that occurrence
   (a part of its own, `mug.fg|with:p=v`; an unknown one `PartFile NoParam`); `t = use(FILE)`
   then `part(t.cup(d: 3))` places a used file's component.
 - **Bodies as components:** a joint or constraint end whose first name is a body of this
@@ -1640,8 +1658,8 @@ assembly `OCC/NAME`. A name that resolves to nothing is a typed error (`NoSuchFa
 
 ```
 fg run FILE [--json] [--render OUT.png] [--view iso|front|top|right|back|left|bottom] [--px N]
-           [--dxf OUT.dxf] [--step OUT.step]
-fg check FILE [--json]
+           [--dxf OUT.dxf] [--step OUT.step] [--config ROW]
+fg check FILE [--json] [--config ROW]
 fg edit FILE 'OP' [--json]
 fg handles FILE
 fg serve                    JSON lines {"cmd":"run","file":F}: stages kept, so a rerun builds

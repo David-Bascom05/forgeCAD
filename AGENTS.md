@@ -45,7 +45,8 @@ sheet metal, weldments (`members` along a layout's segments with a standard or s
 
 Tools (CLI `forgecad TOOL F ..`, or MCP). Replies are typed JSON with `--json` or over MCP:
 ```
-build F                     every feature's status and dims, then the part: volume, faces, valid
+build F [--config ROW]      every feature's status and dims, then the part: volume, faces, valid
+                            (a part family's row: `configs(default: .., ROW: {..})`; `query F configs`)
 check F                     the same, stopping before the kernel
 edit F 'OP'.. [--base V]    typed ops, all applied or none; replies with the build and the
                             file's `version`; with --base V, refused (StaleBase) unless still at V
