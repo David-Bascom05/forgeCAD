@@ -536,6 +536,9 @@ pub struct Renderer {
     pub gpu_ms: Option<f32>,
     /// Coarsest level whose chord stays under this many pixels.
     pub lod_px: f32,
+    /// The display's pixels per point: lines and marks are this many times as wide in pixels,
+    /// so an edge is as thick to the eye at 2x as at 1x.
+    pub line_scale: f32,
     /// The meshes' segments (bound with the placements), their bytes so far and the most
     /// segments a level has: what an assembly's restage grows (`restage`).
     segments: wgpu::Buffer,
@@ -1106,6 +1109,17 @@ impl Renderer {
         };
         let writes = depth_state(true, wgpu::CompareFunction::GreaterEqual);
         let tests = depth_state(false, wgpu::CompareFunction::GreaterEqual);
+        // a part's faces sit just behind the lines drawn on them (polygon offset): pushed back by
+        // as much as their depth changes across a line's width, so an edge on a face leaning away,
+        // or in a concave corner between two, isn't cut by the faces it lies on
+        let faces_back = |write, compare| {
+            depth_state(write, compare).map(|mut d| {
+                d.bias.slope_scale = -FACE_BIAS_SLOPE;
+                d.bias.clamp = -FACE_BIAS_MOST;
+                d
+            })
+        };
+        let face_writes = faces_back(true, wgpu::CompareFunction::GreaterEqual);
         let always = depth_state(false, wgpu::CompareFunction::Always);
         let back_culled = Some(wgpu::Face::Back);
         // surfaces read the sun's view (objects' shadows); the background, its image
@@ -1173,7 +1187,7 @@ impl Renderer {
             ("surface_vs", "surface_fs"),
             &surface_buffers,
             back_culled,
-            &writes,
+            &face_writes,
             msaa,
             &opaque,
         );
@@ -1181,7 +1195,7 @@ impl Renderer {
             ("surface_vs", "surface_cut_fs"),
             &surface_buffers,
             back_culled,
-            &writes,
+            &face_writes,
             msaa,
             &opaque,
         );
@@ -1195,7 +1209,7 @@ impl Renderer {
             ("surface_vs", "surface_depth_fs"),
             &surface_buffers,
             back_culled,
-            &writes,
+            &face_writes,
             msaa,
             &unseen,
         );
@@ -1213,7 +1227,7 @@ impl Renderer {
             ("surface_vs", "cap_fs"),
             &surface_buffers,
             Some(wgpu::Face::Front),
-            &writes,
+            &face_writes,
             msaa,
             &opaque,
         );
@@ -1273,6 +1287,7 @@ impl Renderer {
             ("surface_pick_vs", "pick_fs"),
             &pick_buffers,
             back_culled,
+            // unbiased: a pick reads the point it hit back from this depth
             &writes,
             one,
             &ids,
@@ -1293,7 +1308,8 @@ impl Renderer {
             msaa,
             &over,
         );
-        let same_depth = depth_state(false, wgpu::CompareFunction::Equal);
+        // the very depth the faces drew, offset as theirs is
+        let same_depth = faces_back(false, wgpu::CompareFunction::Equal);
         let face_mark_exact = pipeline(
             ("face_mark_exact_vs", "exact_mark_fs"),
             &mark_buffers,
@@ -1746,6 +1762,7 @@ impl Renderer {
             period_ns,
             gpu_ms: None,
             lod_px: LOD_PX,
+            line_scale: 1.0,
             segments,
             bytes,
             line_most: most,
@@ -2118,7 +2135,7 @@ impl Renderer {
         self.queue
             .write_buffer(&self.instances, 0, scene.visible.as_flattened());
         // the window is PICK_PX pixels across, a pixel of it one of the screen's
-        let mut bytes = globals_bytes(&view, (PICK_PX, PICK_PX), [0.0; 3], "");
+        let mut bytes = globals_bytes(&view, (PICK_PX, PICK_PX), [0.0; 3], "", self.line_scale);
         bytes[88..92].copy_from_slice(&PICK_EDGE_PX.to_le_bytes());
         self.write_section(&mut bytes);
         self.queue.write_buffer(&self.pick.globals, 0, &bytes);
@@ -2315,7 +2332,7 @@ impl Renderer {
         self.upload_moves(scene);
         self.queue
             .write_buffer(&self.instances, 0, scene.visible.as_flattened());
-        let mut bytes = globals_bytes(&view, (w, h), [0.0; 3], "");
+        let mut bytes = globals_bytes(&view, (w, h), [0.0; 3], "", self.line_scale);
         bytes[88..92].copy_from_slice(&PICK_EDGE_PX.to_le_bytes());
         self.write_section(&mut bytes);
         self.queue.write_buffer(&self.pick.globals, 0, &bytes);
@@ -3111,7 +3128,13 @@ impl Renderer {
         self.queue
             .write_buffer(&self.instances, 0, scene.visible.as_flattened());
 
-        let mut bytes = globals_bytes(&view, self.size, self.back_colour, hud.unwrap_or(""));
+        let mut bytes = globals_bytes(
+            &view,
+            self.size,
+            self.back_colour,
+            hud.unwrap_or(""),
+            self.line_scale,
+        );
         let (ground, sphere) = self.write_backdrop(&mut bytes, scene);
         let cube_verts = self.write_cube(camera, &overlay);
         // grown (to the next power of two, up to WORLD_MAX) when a map needs more
@@ -3161,7 +3184,9 @@ impl Renderer {
         let floor = (self.look.ground_shadows && faces && !self.section_end)
             .then(|| self.floor_square(scene, ground));
         let [cx, cy, half, z] = floor.unwrap_or_default();
-        for (k, v) in style.uniforms().iter().chain(&[cx, cy, half, z]).enumerate() {
+        let mut style_words = style.uniforms();
+        style_words[3] *= self.line_scale;
+        for (k, v) in style_words.iter().chain(&[cx, cy, half, z]).enumerate() {
             bytes[STYLE_AT + k * 4..STYLE_AT + k * 4 + 4].copy_from_slice(&v.to_le_bytes());
         }
         let sun_on = self.look.object_shadows && faces;
@@ -3739,7 +3764,7 @@ fn place(rows: &crate::scene::Rows, q: [f32; 3]) -> [f32; 3] {
 }
 
 /// The shader's uniforms for a view.
-fn globals_bytes(view: &View, size: (u32, u32), back: [f32; 3], hud: &str) -> [u8; GLOBALS] {
+fn globals_bytes(view: &View, size: (u32, u32), back: [f32; 3], hud: &str, line_scale: f32) -> [u8; GLOBALS] {
     let mut bytes = [0u8; GLOBALS];
     let vec3 = |v: [f32; 3]| [v[0], v[1], v[2], 0.0];
     let words = view
@@ -3749,8 +3774,8 @@ fn globals_bytes(view: &View, size: (u32, u32), back: [f32; 3], hud: &str) -> [u
         .chain([
             2.0 / size.0 as f32,
             2.0 / size.1 as f32,
-            LINE_HALF_PX,
-            MARK_HALF_PX,
+            LINE_HALF_PX * line_scale,
+            MARK_HALF_PX * line_scale,
         ])
         .chain(vec3(view.right))
         .chain(vec3(view.up))
@@ -3881,8 +3906,18 @@ const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 const AO_REACH: f32 = 0.06;
 /// Half a line's width in pixels.
 const LINE_HALF_PX: f32 = 0.7;
-/// A level's chord may be this many pixels on screen (research/render).
-pub const LOD_PX: f32 = 1.0;
+/// How far a part's faces are pushed back behind their lines, in their own depth change per pixel:
+/// a line's widest half (an Illustration line at a scale of 2 with its feather, 2.85 px) along a
+/// slope at its steepest across both axes (sqrt 2), so no face cuts a line lying on it.
+const FACE_BIAS_SLOPE: f32 = 4.0;
+/// And no further than this much depth: the depth at the camera's target is its near plane over
+/// its distance, 0.01 (camera.rs), so this is half a percent of the distance there. A face seen
+/// nearly edge on (a small hole's bore, far off) would otherwise go back behind the far end of the
+/// hole and show the edge there through it.
+const FACE_BIAS_MOST: f32 = 5e-5;
+/// A level's chord may be this many pixels on screen (research/render). Three quarters: at a whole
+/// one a boss's crisp rim showed its corners (research/ui-audit/edge-render).
+pub const LOD_PX: f32 = 0.75;
 
 /// The background's picture, if any: what reads it, and its size in pixels (0: none).
 struct BackImage {
