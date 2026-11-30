@@ -11,7 +11,7 @@ use crate::{
     EDGES, assemble_stiffness, derivatives, gradients, lame, offsets, physical_gradients, stiffness_blocks,
 };
 use forge_math::Vec3;
-use forge_thermo::sparse::FixedPlan;
+use forge_thermo::sparse::{Blocks, FixedPlan};
 
 /// Displacement components held at given values: `None` leaves a component free.
 pub type Prescribed = [Option<f64>; 3];
@@ -226,9 +226,28 @@ pub fn jacobian_det(x: &[Vec3; 10], l: [f64; 4]) -> f64 {
     physical_gradients(&offsets(x), &derivatives(l)).1
 }
 
+/// How the linear system is solved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    /// A sparse Cholesky factor of the whole stiffness.
+    Direct,
+    /// Conjugate gradients with the p-multigrid preconditioner ([`crate::pmg`]).
+    Iterative,
+    /// Direct up to [`ITERATIVE_ABOVE`] free unknowns, iterative past it.
+    Automatic,
+}
+
+/// Past this many free unknowns the automatic choice solves iteratively.
+pub const ITERATIVE_ABOVE: usize = 60_000;
+
 /// Assemble, constrain and solve. Prescribed values enter as K_fp u_p moved to the right side;
 /// reactions come from the original assembled equations.
 pub fn solve(p: &Problem) -> Result<Solution, String> {
+    solve_with(p, Method::Automatic).map(|(s, _)| s)
+}
+
+/// [`solve`], choosing how, and saying how the iterative solve went when it ran.
+pub fn solve_with(p: &Problem, method: Method) -> Result<(Solution, Option<crate::pmg::Stats>), String> {
     let n = p.points.len();
     if p.prescribed.len() != n || p.nodal_force.len() != n || p.initial_strain.is_some_and(|e| e.len() != n) {
         return Err("problem arrays must have one entry per node".into());
@@ -297,15 +316,23 @@ pub fn solve(p: &Problem) -> Result<Solution, String> {
         })
         .collect::<Vec<[f64; 3]>>();
     let xyz = p.points.iter().map(|q| [q.x, q.y, q.z]).collect::<Vec<_>>();
-    let plan = FixedPlan::spatial(&k, &xyz, &free).ok_or(crate::BAD_FACTOR)?;
-    // An allocation refusal (a wasm32 heap, say) says so, with the size, rather than passing
-    // for an unrestrained or singular matrix.
-    let bytes = plan.numeric_panel_bytes();
-    let factor = plan
-        .try_factor(&k)
-        .map_err(|err| format!("could not allocate sparse factor storage ({bytes}-byte panel): {err}"))?
-        .ok_or(crate::BAD_FACTOR)?;
-    let mut disp = factor.solve(&rhs).ok_or(crate::BAD_FACTOR)?;
+    let unknowns = free.iter().map(|m| m.count_ones() as usize).sum::<usize>();
+    let iterative = match method {
+        Method::Direct => false,
+        Method::Iterative => true,
+        Method::Automatic => unknowns > ITERATIVE_ABOVE,
+    };
+    let mut stats = None;
+    let mut disp = if iterative {
+        let pmg = crate::pmg::Pmg::new(&k, p.cells, &xyz, &free).ok_or(
+            "the iterative solver needs a conforming Tet10 mesh with a positive-definite linear level",
+        )?;
+        let (x, s) = pmg.solve(&rhs)?;
+        stats = Some(s);
+        x
+    } else {
+        direct(&k, &xyz, &free, &rhs)?
+    };
     for (d, u) in disp.iter_mut().zip(&up) {
         for c in 0..3 {
             d[c] += u[c];
@@ -332,13 +359,28 @@ pub fn solve(p: &Problem) -> Result<Solution, String> {
             "free-equation residual {free_residual_n} N exceeds tolerance"
         ));
     }
-    Ok(Solution {
-        u: disp.iter().map(|&[x, y, z]| Vec3::new(x, y, z)).collect(),
-        reaction,
-        free_residual_n,
-        volume,
-        dofs: free.iter().map(|m| m.count_ones() as usize).sum(),
-    })
+    Ok((
+        Solution {
+            u: disp.iter().map(|&[x, y, z]| Vec3::new(x, y, z)).collect(),
+            reaction,
+            free_residual_n,
+            volume,
+            dofs: free.iter().map(|m| m.count_ones() as usize).sum(),
+        },
+        stats,
+    ))
+}
+
+/// The whole stiffness factored. An allocation refusal (a wasm32 heap, say) says so, with the
+/// size, rather than passing for an unrestrained or singular matrix.
+fn direct(k: &Blocks, xyz: &[[f64; 3]], free: &[u8], rhs: &[[f64; 3]]) -> Result<Vec<[f64; 3]>, String> {
+    let plan = FixedPlan::spatial(k, xyz, free).ok_or(crate::BAD_FACTOR)?;
+    let bytes = plan.numeric_panel_bytes();
+    let factor = plan
+        .try_factor(k)
+        .map_err(|err| format!("could not allocate sparse factor storage ({bytes}-byte panel): {err}"))?
+        .ok_or(crate::BAD_FACTOR)?;
+    factor.solve(rhs).ok_or_else(|| crate::BAD_FACTOR.into())
 }
 
 #[cfg(test)]

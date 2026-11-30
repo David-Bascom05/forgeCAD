@@ -13,6 +13,21 @@ use forge_fea::general::{self, Prescribed, Problem, Solution};
 use forge_math::{Vec3, dmath};
 use std::fmt::Write;
 
+thread_local! {
+    static METHOD: std::cell::Cell<general::Method> = const { std::cell::Cell::new(general::Method::Automatic) };
+    static LAST: std::cell::Cell<Option<(usize, Option<forge_fea::pmg::Stats>)>> = const { std::cell::Cell::new(None) };
+}
+
+/// How this thread's verification solves run: the bench compares methods on the same cases.
+pub fn set_method(m: general::Method) {
+    METHOD.set(m);
+}
+
+/// The free unknowns and iterative statistics of this thread's last solve.
+pub fn last_solve() -> Option<(usize, Option<forge_fea::pmg::Stats>)> {
+    LAST.get()
+}
+
 /// One discrete linear static problem.
 pub struct Model {
     pub name: String,
@@ -64,15 +79,20 @@ impl Model {
             .thermal
             .as_ref()
             .map(|(alpha, t)| t.iter().map(|v| alpha * v).collect::<Vec<_>>());
-        general::solve(&Problem {
-            points: &self.points,
-            cells: &self.cells,
-            young: self.young,
-            nu: self.nu,
-            prescribed: &self.prescribed,
-            nodal_force: &self.nodal_force,
-            initial_strain: strain.as_deref(),
-        })
+        let (solution, stats) = general::solve_with(
+            &Problem {
+                points: &self.points,
+                cells: &self.cells,
+                young: self.young,
+                nu: self.nu,
+                prescribed: &self.prescribed,
+                nodal_force: &self.nodal_force,
+                initial_strain: strain.as_deref(),
+            },
+            METHOD.get(),
+        )?;
+        LAST.set(Some((solution.dofs, stats)));
+        Ok(solution)
     }
 
     fn strain_at(&self, cell: &[usize; 10], l: [f64; 4]) -> f64 {

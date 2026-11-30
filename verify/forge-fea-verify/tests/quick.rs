@@ -35,3 +35,36 @@ fn decks_name_every_node_and_condition() {
     let mesh = case.model.aster_mesh();
     assert!(mesh.matches("\nN").count() >= case.model.points.len());
 }
+
+#[test]
+fn the_iterative_solver_matches_the_direct_one_and_repeats_exactly() {
+    use forge_fea::general::Method;
+    // LE11's curved cells, thermal load and mixed restraints, on its quick mesh
+    let case = forge_fea_verify::cases::le11([4, 10, 6], 0.07).expect("solve");
+    let model = &case.model;
+    forge_fea_verify::set_method(Method::Direct);
+    let direct = model.solve().expect("direct");
+    forge_fea_verify::set_method(Method::Iterative);
+    let iterative = model.solve().expect("iterative");
+    let (_, stats) = forge_fea_verify::last_solve().unwrap();
+    let stats = stats.expect("the iterative solver ran");
+    assert!(stats.iterations < 100, "{stats:?}");
+    let scale = direct.u.iter().map(|u| u.length()).fold(0., f64::max);
+    let worst = direct
+        .u
+        .iter()
+        .zip(&iterative.u)
+        .map(|(a, b)| (*a - *b).length())
+        .fold(0., f64::max);
+    assert!(worst <= 1e-8 * scale, "{worst:e} of {scale:e}");
+    // the same bits every time
+    let again = model.solve().expect("iterative");
+    assert!(
+        iterative
+            .u
+            .iter()
+            .zip(&again.u)
+            .all(|(a, b)| [a.x, a.y, a.z].map(f64::to_bits) == [b.x, b.y, b.z].map(f64::to_bits))
+    );
+    forge_fea_verify::set_method(Method::Automatic);
+}

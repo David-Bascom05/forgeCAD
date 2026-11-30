@@ -1,5 +1,6 @@
 //! Small-strain, isotropic Tet10 elasticity. Lengths in mm, forces in N, stresses in MPa.
 mod bond;
+pub mod pmg;
 pub mod general;
 pub use bond::{BondedPair, bonded_pair};
 mod inspection;

@@ -75,17 +75,16 @@ jobs:
         run: |
           mkdir -p out
           target/release/forge-fea-verify --out out | tee out/cases.txt
-      # wasm32 compares on the quick meshes: the LE10 and LE11 reporting meshes need 1.1 and
-      # 2.8 GB direct-factor panels, past a 32-bit heap (the iterative solver is to lift this)
-      - name: identical at one thread, and as wasm on the quick meshes
+      # LE10 and LE11 solve iteratively (p-multigrid CG) in about 150 and 330 MB, so wasm32
+      # runs the reporting meshes too and must match native exactly
+      - name: identical at one thread, and as wasm
         shell: bash
         run: |
           FORGECAD_THREADS=1 target/release/forge-fea-verify --out out1 > /dev/null
           diff -r -x cases.txt out out1 && echo "out = out1, byte for byte"
-          target/release/forge-fea-verify --quick --out outq | tee outq.txt
           node --no-turbo-fast-api-calls tools/wasi-run.mjs target/wasm32-wasip1/release/forge-fea-verify.wasm \
-            --quick --out "$PWD/outqw" > outqw.txt
-          diff -r outq outqw && diff outq.txt outqw.txt && echo "quick native = quick wasm, byte for byte"
+            --out "$PWD/outw" > outw.txt
+          diff -r -x cases.txt out outw && diff out/cases.txt outw.txt && echo "native = wasm, byte for byte"
       - name: CalculiX and Code_Aster on the same discrete problems
         run: |
           python3 research/fea/verify_external.py out --ccx ccx --aster-image "$ASTER_IMAGE" \
