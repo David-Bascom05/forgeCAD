@@ -33,16 +33,15 @@ const DECAL = `logo = decal("logo.png", on: base.end, width: w)\n`;
       // the plain plate, then the one with its logo: same view, the logo's pixels differ
       const q = await t.page(b, `${url}?open=plain.fg&offscreen=${size}`);
       await t.until(q, (s) => s.built?.checked, "the plain build");
-      let st = await t.loaded(q);
-      await t.frames(q, st, 3);
+      for (let k = 0; k < 3; k++) await t.pixels(q);
       const plain = await t.pixels(q);
       await q.close();
 
       const p = await t.page(b, `${url}?open=plate.fg&offscreen=${size}`);
       await t.until(p, (s) => s.built?.checked, "the decal's build");
-      st = await t.loaded(p);
+      const st = await t.loaded(p);
       assert.equal((st.built.errors ?? []).length, 0, JSON.stringify(st.built));
-      await t.frames(p, st, 3);
+      for (let k = 0; k < 3; k++) await t.pixels(p);
       const f = await t.pixels(p);
       let changed = 0;
       if (plain.rgba && f.rgba) {
@@ -53,16 +52,15 @@ const DECAL = `logo = decal("logo.png", on: base.end, width: w)\n`;
       console.log(`ok - ${size}: the logo drawn (${f.colours} colours, ${t.shot(`web-decal-drawn-${size}.png`, f)})`);
 
       // its row selected: its grips on the model
+      await t.until(p, (s) => s.places.some((q) => q.name === "fg:row:logo"), "the decal's browser row");
       await p.evaluate(() => window.forgecad.fc.app_click("fg:row:logo", 0, false));
-      st = await t.loaded(p);
-      await t.frames(p, st, 3);
+      for (let k = 0; k < 3; k++) await t.pixels(p);
       const sel = await t.pixels(p);
       console.log(`ok - ${size}: selected (${t.shot(`web-decal-selected-${size}.png`, sel)})`);
 
       // double-clicked: its dialog, as Edit Feature
       await p.evaluate(() => window.forgecad.fc.app_click("fg:row:logo", 0, true));
-      st = await t.loaded(p);
-      await t.frames(p, st, 4);
+      for (let k = 0; k < 3; k++) await t.pixels(p);
       const dlg = await t.pixels(p);
       console.log(`ok - ${size}: its dialog (${t.shot(`web-decal-dialog-${size}.png`, dlg)})`);
       t.check(p);
