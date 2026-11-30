@@ -1193,6 +1193,49 @@ offset failed: a round tighter than t, or walls meeting), `ThermoSize` (a size n
 finite, or out of all proportion to the shape), `UnknownMaterial` (fixes: the shop's materials),
 `NotAWall` and `WallNotUniform` (fix: from "outer"), `WallNotT` (fix: the wall's t), `NotABody`.
 
+## Lights
+
+```
+scene = lights(style: "studio")
+scene = lights(style: "warm_light", key: {dir: (1, -1, 2), frame: "world", strength: 0.7},
+               fill: {colour: "#D2E0FF"}, studio: "softbox", turn: 30deg, strength: 1.5,
+               exposure: 0.5)
+```
+
+A document's lights: how the app lights this part wherever it is opened. It is a named top-level
+statement that makes no solid, and a document has one (a second is `DuplicateId`). It is
+presentation only, like `camera_path`: the build, the measures and every export are unchanged by
+it, and its numbers are not linted. With none, the app's own settings light the part, as before.
+
+Arguments:
+
+- `style:` is the viewport's lighting style: `studio` (the default, and the studio set),
+  `two_lights`, `cool_light`, `warm_light`, `grid_light`, `sharp_highlights`, `soft_light`,
+  `dark_sky`. Each is a key light, a fill light, the room's light from below and above, and the
+  highlights.
+- `key:` and `fill:` change that style's light, each field given:
+  - `dir: (x, y, z)`: toward the light, made unit
+  - `frame: "eye"|"world"`: eye is right, up and back from the view; world is z up
+  - `colour: "#RRGGBB"`
+  - `strength:` 0 to 4
+- `studio:` is Render Studio's lighting: `"softbox"` (the drawn studio), an HDRI by its key or
+  name, or a Radiance `.hdr` file.
+  - `turn:` is its turn about z.
+  - `strength:` is 0.05 to 8 times.
+  - `exposure:` is -4 to 4 stops.
+
+Errors: `UnknownWord` (`style`, `frame`), `UnknownArg` (a light's field), `BadValue` (a zero
+direction, a colour that is not `#RRGGBB`, a value out of its range), `WrongType`, `WrongDim`.
+`fg build --json` lists them (`lights`).
+
+In the app, Render Studio's Lighting fold shows whether the document's lights or the app's
+settings light the part.
+
+- Its Viewport row chooses the style.
+- Save Lights to Document (or Update Document Lights) writes the statement with the Studio's
+  lighting. That is one `AddFeature`, or a `ReplaceFeature` of the one there.
+- The browser lists the statement, and a double click opens Render Studio.
+
 ## Camera paths
 
 ```

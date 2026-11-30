@@ -62,11 +62,17 @@ pub fn uses(run: &Run) -> BTreeMap<ParamKey, Vec<String>> {
             }
         }
     }
-    for c in &run.campaths {
-        for p in &c.reads {
+    for (id, reads) in run
+        .campaths
+        .iter()
+        .map(|c| (&c.id, &c.reads))
+        .chain(run.lights.iter().map(|l| (&l.id, &l.reads)))
+    {
+        let c = (id, reads);
+        for p in c.1 {
             let v = out.entry(p.clone()).or_default();
-            if !v.contains(&c.id) {
-                v.push(c.id.clone());
+            if !v.contains(c.0) {
+                v.push(c.0.clone());
             }
         }
     }
@@ -254,6 +260,9 @@ pub fn json(run: &Run, src: &str) -> Json {
     }
     if !run.welds.is_empty() {
         f.push(("cutlist", crate::weld::json(&run.welds)));
+    }
+    if let Some(l) = &run.lights {
+        f.push(("lights", l.json()));
     }
     if !run.campaths.is_empty() {
         f.push((

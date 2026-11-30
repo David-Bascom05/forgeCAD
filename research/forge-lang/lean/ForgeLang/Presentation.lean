@@ -3,7 +3,8 @@ import ForgeLang.Core
 /-!
 # Presentation statements make no feature
 
-A camera path (`tour = camera_path(..)`, forge-lang `campath.rs`) is presentation only. It
+A camera path (`tour = camera_path(..)`, forge-lang `campath.rs`) and a document's lights
+(`scene = lights(..)`, `lights.rs`) are presentation only. It
 evaluates its arguments, which may fail or read params, and binds its name. It adds nothing to
 the part's history: the kernel never sees it. In this model that is `Stmt.let_`: an evaluation,
 a binding, and no feature. `let_no_feature` is the property the Rust's

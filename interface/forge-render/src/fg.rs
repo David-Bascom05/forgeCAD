@@ -214,6 +214,8 @@ pub struct Built {
     pub thermos: Vec<(crate::shell::thermo::ThermoRow, crate::thermo_view::Gfx)>,
     /// The document's camera paths, when this build read them (None: unchanged).
     pub campaths: Option<Vec<forge_lang::campath::CamPath>>,
+    /// The document's lights, when this build read them (the outer None: unchanged).
+    pub lights: Option<Option<forge_lang::lights::DocLights>>,
     /// The first build's renderer and scene: pipelines are dear, made here and never in a frame.
     pub view: Option<ViewMade>,
     /// What Forge names each face and edge, when the text changed since the last.
@@ -536,7 +538,7 @@ fn line_of(src: &str, at: u32) -> usize {
     src[..(at as usize).min(src.len())].matches('\n').count() + 1
 }
 
-/// The browser's rows with the camera paths among them, each where its statement is (they make
+/// The browser's rows with the camera paths and the lights among them, each where its statement is (they make
 /// nothing the kernel builds, so they are not among the run's features).
 fn with_campaths(mut feats: Vec<FeatRow>, run: &Run, src: &str) -> Vec<FeatRow> {
     let own = run.feats.len().min(feats.len());
@@ -553,6 +555,26 @@ fn with_campaths(mut feats: Vec<FeatRow>, run: &Run, src: &str) -> Vec<FeatRow> 
                 status: Status::Ok,
                 dims: vec![],
                 reads: p.reads.clone(),
+                frame: None,
+            },
+        );
+    }
+    if let Some(l) = &run.lights {
+        let line = line_of(src, l.span.lo);
+        let end = own + run.campaths.len();
+        let at = feats[..end.min(feats.len())]
+            .iter()
+            .position(|f| f.line > line)
+            .unwrap_or(end.min(feats.len()));
+        feats.insert(
+            at,
+            FeatRow {
+                id: l.id.clone(),
+                kind: "lights".into(),
+                line,
+                status: Status::Ok,
+                dims: vec![],
+                reads: l.reads.clone(),
                 frame: None,
             },
         );
@@ -1243,6 +1265,7 @@ impl Worker {
                 sheets: vec![],
                 thermos: vec![],
                 campaths: Some(run.campaths.clone()),
+                lights: Some(run.lights.clone()),
                 view,
                 anchors,
                 inspect: asm.as_ref().map(|a| a.inspect.clone()),
@@ -1342,6 +1365,7 @@ impl Worker {
                 sheets: vec![],
                 thermos: vec![],
                 campaths: None,
+                lights: None,
                 view,
                 anchors: None,
                 asm: None,
@@ -1483,6 +1507,7 @@ impl Worker {
                 sheets,
                 thermos: thermo_views(&run),
                 campaths: Some(run.campaths.clone()),
+                lights: Some(run.lights.clone()),
                 view,
                 anchors,
                 asm: None,

@@ -664,6 +664,10 @@ impl Gui {
         let t = self.shell.theme;
         r.back_colour = viewcube::rgb(t.view);
         r.look = self.shell.settings.look();
+        // the document's own lights, where it has them (`lights(..)`), over the app's style
+        if let Some(d) = self.shell.fg.as_ref().and_then(|f| f.lights.as_ref()) {
+            r.look.lighting = crate::look::doc_lighting(d);
+        }
         // the cube in the scheme's light or dark, as the view behind it is
         let [x, y, z] = if r.look.backdrop == crate::look::Backdrop::Solid {
             r.back_colour
@@ -2793,6 +2797,9 @@ impl Gui {
                 if let Some(c) = b.campaths {
                     p.campaths = c;
                 }
+                if let Some(l) = b.lights {
+                    p.lights = l;
+                }
             }
             // the last forming's meshes and maps let go off the window's thread: freeing them
             // here held up a frame (a fifth of a second on the cup)
@@ -3413,6 +3420,13 @@ impl Gui {
             return;
         }
         // a camera path is played and recorded in Capture: its settings, the path chosen
+        // a document's lights are set in Render Studio's Lighting
+        if kind == "lights" {
+            self.shell
+                .out
+                .push(crate::shell::Action::EnterEnv(crate::shell::env::EnvId::RenderStudio));
+            return;
+        }
         if kind == "camera_path" {
             let c = &mut self.shell.capture;
             (c.settings_open, c.preview_t, c.preview_seek) = (true, 0.0, true);

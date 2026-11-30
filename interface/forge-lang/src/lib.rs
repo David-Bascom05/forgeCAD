@@ -36,6 +36,7 @@ pub mod harness;
 pub mod holes;
 pub mod kept;
 pub mod kin;
+pub mod lights;
 pub mod media;
 pub mod meshfile;
 pub mod par;
@@ -320,6 +321,8 @@ pub struct Run {
     pub libraries: Vec<(std::path::PathBuf, Option<u128>)>,
     /// The camera paths (`campath.rs`): presentation only.
     pub campaths: Vec<campath::CamPath>,
+    /// The document's lights (`lights.rs`): presentation only.
+    pub lights: Option<lights::DocLights>,
 }
 
 impl Run {
@@ -601,6 +604,7 @@ fn run_once(src: &str, opts: Options, mut cache: Cache) -> (Run, Cache) {
                     asked: vec![],
                     libraries: vec![],
                     campaths: vec![],
+                    lights: None,
                 },
                 cache,
             );
@@ -809,6 +813,7 @@ fn run_once(src: &str, opts: Options, mut cache: Cache) -> (Run, Cache) {
         asked: vec![],
         libraries: vec![],
         campaths: std::mem::take(&mut ev.campaths),
+        lights: ev.lights.take(),
     };
     let mut run = run;
     // a sheet that names no stock is the part's material

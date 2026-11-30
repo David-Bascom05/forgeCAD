@@ -436,6 +436,8 @@ pub struct FgPanel {
     pub sheets: Vec<SheetRow>,
     /// The document's camera paths (`camera_path`), for Capture's choice and preview.
     pub campaths: Vec<forge_lang::campath::CamPath>,
+    /// The document's lights (`lights(..)`): the view's lighting and Render Studio's.
+    pub lights: Option<forge_lang::lights::DocLights>,
     /// The part's thermoforms, and whether their wall thickness is mapped on the view.
     pub thermos: Vec<super::thermo::ThermoRow>,
     /// The Thermoform tab's dialogs and analyses, and the materials Convert offers.
