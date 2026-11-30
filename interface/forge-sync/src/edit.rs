@@ -1,8 +1,9 @@
 //! One hosted commit. A dialog's typed operations travel and land together.
-use crate::{Refusal, inverse::inverse};
+use crate::Refusal;
+use crate::inverse::inverse_known;
 use forge_agent::json::Json;
-use forge_lang::edit::{At, apply_at};
-use forge_lang::error::{Error, Op};
+use forge_lang::edit::{At, apply_at, apply_known};
+use forge_lang::error::{Error, Literal, Op, ParamKey};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
@@ -51,23 +52,34 @@ impl Edit {
 
     /// [`apply`](Self::apply), and the exact inverse of what it did (None if any op has none):
     /// one pass over the group's intermediate texts, so the inverse costs a parse per op more
-    /// than the apply, not three.
-    pub fn apply_inverse(&self, src: &str, at: &At) -> Result<(String, Option<Self>), Error> {
+    /// than the apply, not three. `known` are `src`'s params, from an evaluation of it already made
+    /// ([`forge_lang::edit::param_values`]): the first op is applied, and inverted, without
+    /// evaluating `src` again; a group's later ops, on texts nothing evaluated, as `apply`.
+    pub fn apply_inverse(
+        &self,
+        src: &str,
+        at: &At,
+        known: &[(ParamKey, Option<Literal>)],
+    ) -> Result<(String, Option<Self>), Error> {
         match self {
             Self::One(op) => {
-                let text = apply_at(src, op, at)?;
-                let inv = inverse(src, op, &text).map(Self::One);
+                let text = apply_known(src, op, at, known)?;
+                let inv = inverse_known(src, op, &text, Some(known)).map(Self::One);
                 Ok((text, inv))
             }
             Self::Batch(ops) => {
                 let mut text = src.to_owned();
                 let mut undo = Some(Vec::with_capacity(ops.len()));
-                for op in ops {
-                    let next = apply_at(&text, op, at)?;
+                for (k, op) in ops.iter().enumerate() {
+                    let first = (k == 0).then_some(known);
+                    let next = match first {
+                        Some(known) => apply_known(&text, op, at, known)?,
+                        None => apply_at(&text, op, at)?,
+                    };
                     // each step's inverse is exact on its own texts, so the reversed list is
                     // exact on the group's
                     undo = undo.and_then(|mut u| {
-                        u.push(inverse(&text, op, &next)?);
+                        u.push(inverse_known(&text, op, &next, first)?);
                         Some(u)
                     });
                     text = next;
