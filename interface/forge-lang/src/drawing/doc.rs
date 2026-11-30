@@ -283,6 +283,70 @@ pub struct SheetDef {
     pub h: f64,
     pub third_angle: bool,
     pub fields: forge_draw::sheet::Fields,
+    /// What its dimensions are written in (`units: "in"`), and the other unit after each in
+    /// brackets (`dual: true`).
+    pub units: Units,
+    pub dual: bool,
+}
+
+/// A drawing's dimension units: millimetres, or inches as ASME Y14.5 writes them (3 places
+/// unless said, no zero before the point, trailing zeros kept).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Units {
+    #[default]
+    Mm,
+    In,
+}
+
+impl Units {
+    pub fn word(self) -> &'static str {
+        match self {
+            Units::Mm => "mm",
+            Units::In => "in",
+        }
+    }
+
+    pub fn of(word: &str) -> Option<Units> {
+        match word {
+            "mm" => Some(Units::Mm),
+            "in" | "inch" => Some(Units::In),
+            _ => None,
+        }
+    }
+
+    /// Decimal places when a dimension says none.
+    pub fn places(self) -> usize {
+        match self {
+            Units::Mm => 2,
+            Units::In => 3,
+        }
+    }
+
+    /// A length in mm, as this unit writes it at `places`.
+    pub fn length(self, mm: f64, places: usize) -> String {
+        match self {
+            Units::Mm => forge_draw::annot::number(mm, places),
+            Units::In => inch(mm / 25.4, places),
+        }
+    }
+}
+
+/// An inch value as ASME Y14.5 writes it: `places` decimals kept, no zero before the point
+/// (`.500`, `1.250`, `-.062`).
+pub fn inch(v: f64, places: usize) -> String {
+    let s = format!("{v:.places$}");
+    let s = if s.trim_start_matches('-').chars().all(|c| c == '0' || c == '.') {
+        format!("{:.places$}", 0.0)
+    } else {
+        s
+    };
+    if let Some(r) = s.strip_prefix("0.") {
+        format!(".{r}")
+    } else if let Some(r) = s.strip_prefix("-0.") {
+        format!("-.{r}")
+    } else {
+        s
+    }
 }
 
 /// How a view is made from its model or parent.
@@ -295,6 +359,9 @@ pub enum ViewKind {
         up: Vec3,
         /// How far apart an assembly is drawn: 0 together, 1 fully exploded.
         explode: f64,
+        /// A saved exploded view of the assembly's, by name (`explode: "service"`), else the
+        /// automatic one.
+        explode_view: Option<String>,
     },
     Projected {
         parent: String,
@@ -442,8 +509,11 @@ pub struct AnnotDef {
     pub suffix: String,
     /// The dimension's tolerance, as written.
     pub tol: Option<TolSpec>,
-    /// Decimal places of the value (2 when not given).
+    /// Decimal places of the value (2 when not given; 3 in inches).
     pub places: Option<usize>,
+    /// Its own units and dual, over its sheet's.
+    pub units: Option<Units>,
+    pub dual: Option<bool>,
 }
 
 /// A dimension's tolerance.
@@ -861,6 +931,23 @@ impl Reader<'_> {
         }
     }
 
+    /// A sheet's or dimension's `units:`, "mm" or "in".
+    fn units(&self, a: &mut Args, func: &'static str, span: Span) -> R<Option<Units>> {
+        match a.string("units", None)? {
+            None => Ok(None),
+            Some(w) => Units::of(&w).map(Some).ok_or_else(|| {
+                err(
+                    Problem::BadValue {
+                        func,
+                        arg: "units".into(),
+                        why: format!("`{w}`: \"mm\" or \"in\""),
+                    },
+                    span,
+                )
+            }),
+        }
+    }
+
     /// A dimension's tolerance from its arguments: tol, limits, fit, basic, reference, bound.
     fn tolerance(&self, a: &mut Args, func: &'static str, span: Span) -> R<Option<TolSpec>> {
         let mut found: Vec<TolSpec> = Vec::new();
@@ -1097,6 +1184,8 @@ impl Reader<'_> {
                     h,
                     third_angle,
                     fields: f,
+                    units: self.units(&mut a, func, span)?.unwrap_or_default(),
+                    dual: a.boolean("dual")?.unwrap_or(false),
                 })
             }
             "base_view" | "projected" | "section" | "detail" | "flat_view" => {
@@ -1156,11 +1245,19 @@ impl Reader<'_> {
                                     span,
                                 ));
                             }
+                            // how far apart, or a saved view by its name (drawn fully apart)
+                            let (explode, explode_view) = match a.get("explode", None) {
+                                None => (0.0, None),
+                                Some((Val::Num(x), _)) => (x, None),
+                                Some((Val::Str(n), _)) => (1.0, Some(n)),
+                                Some((v, s)) => return Err(a.wrong("explode", "number or view name", &v, s)),
+                            };
                             ViewKind::Base {
                                 model,
                                 toward,
                                 up,
-                                explode: a.num("explode", None)?.unwrap_or(0.0),
+                                explode,
+                                explode_view,
                             }
                         }
                     }
@@ -1644,6 +1741,8 @@ impl Reader<'_> {
                     suffix: a.string("suffix", None)?.unwrap_or_default(),
                     tol,
                     places,
+                    units: self.units(&mut a, func, span)?,
+                    dual: a.boolean("dual")?,
                 })
             }
         };

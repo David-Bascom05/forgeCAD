@@ -226,7 +226,7 @@ fn run_drawing(file: &str, src: &str, args: &[String], o: &mut Output) {
             o.write(per_sheet(out, k), forge_draw::svg::svg(p));
         }
         if let Some(out) = opt(args, "--dxf") {
-            o.write(per_sheet(out, k), forge_draw::dxf::dxf(p));
+            o.write(per_sheet(out, k), d.page_dxf(k).unwrap_or_else(|| forge_draw::dxf::dxf(p)));
         }
         if let Some(out) = opt(args, "--dwg") {
             o.write(per_sheet(out, k), forge_draw::dwg::dwg(p));

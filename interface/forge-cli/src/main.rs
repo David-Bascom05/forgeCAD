@@ -834,6 +834,13 @@ fn command(cmd: &str, argv: &[String]) -> ExitCode {
             "export" if a.words.first().is_some_and(|w| w == "3mf") => "3mf",
             "export" if a.words.first().is_some_and(|w| w == "obj") => "obj",
             "export" if a.words.first().is_some_and(|w| w == "urdf") => "zip",
+            "export" if a.words.first().is_some_and(|w| w == "bom") => {
+                if a.words.iter().any(|w| w == "xlsx") {
+                    "xlsx"
+                } else {
+                    "csv"
+                }
+            }
             "export" => "step",
             "cam" if a.words.first().is_some_and(|w| w == "sheet") => "html",
             "cam" => "nc",
@@ -858,7 +865,13 @@ fn command(cmd: &str, argv: &[String]) -> ExitCode {
             let _ = writeln!(std::io::stdout(), "{text}");
             return ExitCode::SUCCESS;
         }
-        let path = out.unwrap_or_else(|| format!("{stem}.{ext}"));
+        let path = out.unwrap_or_else(|| {
+            if cmd == "export" && a.words.first().is_some_and(|w| w == "bom") {
+                format!("{stem}-bom.{ext}")
+            } else {
+                format!("{stem}.{ext}")
+            }
+        });
         if let Err(e) = std::fs::write(&path, png) {
             eprintln!("writing {path}: {e}");
             return ExitCode::FAILURE;

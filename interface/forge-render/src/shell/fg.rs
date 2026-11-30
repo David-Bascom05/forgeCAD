@@ -671,6 +671,7 @@ pub fn op_label(op: &Op) -> String {
         Op::Respell { to, .. } => format!("Write {to}"),
         Op::Suppress { id } => format!("Suppress {id}"),
         Op::Unsuppress { id } => format!("Unsuppress {id}"),
+        Op::ReplaceOccurrence { id, file, .. } => format!("Replace {id} with {file}"),
     }
 }
 

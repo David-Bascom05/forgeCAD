@@ -526,6 +526,11 @@ impl Host {
                 _ => {}
             }
         }
+        // a file made to keep: the browser's download
+        if let Some(o) = self.gui.shell.offer.take() {
+            page_download(&o.name, Uint8Array::from(&o.bytes[..]));
+            self.gui.shell.status = format!("Downloaded {}", o.name);
+        }
         if let Some(w) = &mut self.gui.shell.cam
             && let Some(x) = w.export.take()
         {

@@ -2736,6 +2736,16 @@ impl Gui {
                 ap.joints = a.joints.clone();
                 ap.mobility = a.mobility;
                 ap.bom = a.bom.clone();
+                ap.bom_lines = a.bom_lines.clone();
+                if ap.bom_spec != a.bom_spec {
+                    // the document's own changed: the dialog shows it
+                    ap.bom_edit = None;
+                }
+                ap.bom_spec = a.bom_spec.clone();
+                ap.explode_views = a.explodes.clone();
+                if ap.explode_view.as_ref().is_some_and(|n| !a.explodes.iter().any(|v| &v.name == n)) {
+                    ap.explode_view = None;
+                }
                 ap.expects = a.expects.clone();
                 p.thermo.asm_files = a.thermo_files.clone();
                 if a.overlap.is_some() {

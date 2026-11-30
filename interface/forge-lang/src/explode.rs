@@ -390,6 +390,104 @@ pub fn at(plan: &Plan, t: f32) -> Vec<[f32; 3]> {
         .collect()
 }
 
+/// A step of a saved exploded view: its occurrences (and everything placed under them) moved
+/// `by` along `along`, a unit direction.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    pub occs: Vec<String>,
+    pub along: [f32; 3],
+    pub by: f32,
+}
+
+/// A saved exploded view (`NAME = explode(step(..), ..)`): its steps, in the order they happen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct View {
+    pub name: String,
+    pub steps: Vec<Step>,
+}
+
+impl Step {
+    /// The step as a document writes it: `step(lid, along: Z, by: 40)`.
+    pub fn text(&self) -> String {
+        let of = match self.occs.as_slice() {
+            [one] => one.clone(),
+            many => format!("[{}]", many.join(", ")),
+        };
+        let axis = |a: [f32; 3]| -> Option<&'static str> {
+            let words = [
+                ([1.0, 0.0, 0.0], "X"),
+                ([-1.0, 0.0, 0.0], "-X"),
+                ([0.0, 1.0, 0.0], "Y"),
+                ([0.0, -1.0, 0.0], "-Y"),
+                ([0.0, 0.0, 1.0], "Z"),
+                ([0.0, 0.0, -1.0], "-Z"),
+            ];
+            words
+                .iter()
+                .find(|(d, _)| (0..3).all(|k| (d[k] - a[k]).abs() < 1e-6))
+                .map(|w| w.1)
+        };
+        let along = axis(self.along).map_or_else(
+            || {
+                let [x, y, z] = self.along.map(|v| forge_units::trim(f64::from(v)));
+                format!("({x}, {y}, {z})")
+            },
+            str::to_string,
+        );
+        format!("step({of}, along: {along}, by: {})", forge_units::trim(f64::from(self.by)))
+    }
+}
+
+impl View {
+    /// The statement that makes it: `NAME = explode(step(..), ..)`.
+    pub fn text(&self) -> String {
+        let steps: Vec<String> = self.steps.iter().map(Step::text).collect();
+        format!("{} = explode({})", self.name, steps.join(", "))
+    }
+}
+
+/// Whether the occurrence at `path` moves with `occ`: it is it, or placed under it (a
+/// subassembly's part `occ.x`, a pattern's copy `occ[2]`).
+pub fn moves_with(path: &str, occ: &str) -> bool {
+    path == occ
+        || path
+            .strip_prefix(occ)
+            .is_some_and(|r| r.starts_with('.') || r.starts_with('['))
+}
+
+/// Each of `paths`' offset at `t` (0 together, 1 the view): the steps one after another, each
+/// taking an equal share of `t`, eased.
+pub fn manual_at(v: &View, paths: &[&str], t: f32) -> Vec<[f32; 3]> {
+    let n = v.steps.len().max(1) as f32;
+    paths
+        .iter()
+        .map(|p| {
+            let mut o = [0.0; 3];
+            for (k, s) in v.steps.iter().enumerate() {
+                if !s.occs.iter().any(|x| moves_with(p, x)) {
+                    continue;
+                }
+                let f = smooth(t * n - k as f32);
+                o = add(o, scale(s.along, s.by * f));
+            }
+            o
+        })
+        .collect()
+}
+
+/// Each of `paths`' trail: where it is after each step that moves it, from home.
+pub fn manual_trail(v: &View, path: &str) -> Vec<[f32; 3]> {
+    let mut at = [0.0; 3];
+    let mut out = vec![at];
+    for s in &v.steps {
+        if s.occs.iter().any(|x| moves_with(path, x)) {
+            at = add(at, scale(s.along, s.by));
+            out.push(at);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -522,5 +620,36 @@ mod tests {
         for (k, h) in half.iter().enumerate().skip(2) {
             assert_eq!(*h, scale(p.unit[k], smooth(0.4 / 0.6)), "{k}");
         }
+    }
+
+    #[test]
+    fn a_saved_view_moves_its_steps_in_turn() {
+        let v = View {
+            name: "service".into(),
+            steps: vec![
+                Step {
+                    occs: vec!["lid".into()],
+                    along: [0.0, 0.0, 1.0],
+                    by: 40.0,
+                },
+                Step {
+                    occs: vec!["bolts".into(), "lid".into()],
+                    along: [1.0, 0.0, 0.0],
+                    by: 10.0,
+                },
+            ],
+        };
+        let paths = ["base", "lid", "bolts[1]", "lid.knob", "lidx"];
+        assert_eq!(manual_at(&v, &paths, 0.0), vec![[0.0; 3]; 5]);
+        let half = manual_at(&v, &paths, 0.5);
+        assert_eq!(half[1], [0.0, 0.0, 40.0]);
+        assert_eq!(half[2], [0.0; 3]);
+        let all = manual_at(&v, &paths, 1.0);
+        assert_eq!(all[0], [0.0; 3]);
+        assert_eq!(all[1], [10.0, 0.0, 40.0]);
+        assert_eq!(all[2], [10.0, 0.0, 0.0]);
+        assert_eq!(all[3], [10.0, 0.0, 40.0]);
+        assert_eq!(all[4], [0.0; 3]);
+        assert_eq!(manual_trail(&v, "lid"), [[0.0; 3], [0.0, 0.0, 40.0], [10.0, 0.0, 40.0]]);
     }
 }

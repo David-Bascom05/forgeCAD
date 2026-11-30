@@ -55,6 +55,9 @@ pub const NAMES: &[&str] = &[
     "kind",
     "std",
     "ground",
+    "bom",
+    "explode",
+    "step",
 ];
 
 /// Built-ins of a part file, for assemblies to use.
@@ -140,6 +143,8 @@ pub enum AsmVal {
     },
     /// A harness or one of its items (`harness.rs`).
     Harness(crate::harness::HVal),
+    /// A step of an exploded view (`step(lid, along: Z, by: 40)`).
+    Step(crate::explode::Step),
 }
 
 impl AsmVal {
@@ -155,6 +160,7 @@ impl AsmVal {
             AsmVal::Pose(_) => Ty::Pose,
             AsmVal::Harness(_) => Ty::Harness,
             AsmVal::Full => Ty::Word,
+            AsmVal::Step(_) => Ty::Check,
             AsmVal::Def(_) | AsmVal::Call { .. } | AsmVal::Foreign { .. } | AsmVal::ForeignCall { .. } => {
                 Ty::Function
             }
@@ -280,6 +286,10 @@ pub struct Doc {
     pub variants: BTreeMap<String, Variant>,
     /// The document's wire harnesses, as written (`harness.rs`).
     pub harnesses: Vec<crate::harness::HarnessDef>,
+    /// Its bill of materials' columns and level (`bom(..)`), if it says.
+    pub bom: Option<crate::bom::Spec>,
+    /// Its saved exploded views (`NAME = explode(step(..), ..)`).
+    pub explodes: Vec<crate::explode::View>,
 }
 
 /// A part file placed as something other than its default part.
@@ -1099,6 +1109,121 @@ fn asm_call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
             Ok(asm(AsmVal::Inst(id)))
         }
         "std" => std_part(ev, args, span),
+        "step" => {
+            let a = Args::bind(ev, name, &["of", "along", "by"], args, span)?;
+            let of = a.req("of")?;
+            let occs = match &of {
+                Value::List(xs) | Value::Tuple(xs) => xs
+                    .iter()
+                    .map(|x| inst_of(x, a.span("of"), "a step's occurrence"))
+                    .collect::<R<Vec<_>>>()?,
+                x => vec![inst_of(x, a.span("of"), "a step's occurrence")?],
+            };
+            let along = vec3(&a.req("along")?, a.span("along"), "a step's direction")?;
+            let along = along.normalize().ok_or(Error::BadValue {
+                span: a.span("along"),
+                what: "a step's direction",
+                value: 0.0,
+            })?;
+            let by = a.num("by", LEN)?.ok_or(Error::MissingArg {
+                span,
+                func: name,
+                arg: "by",
+            })?;
+            let g = along.get();
+            Ok(asm(AsmVal::Step(crate::explode::Step {
+                occs,
+                along: [g.x as f32, g.y as f32, g.z as f32],
+                by: by.v as f32,
+            })))
+        }
+        "explode" => {
+            let id = ev.take_id(name, span)?;
+            let mut steps = vec![];
+            for x in args {
+                if x.name.is_some() {
+                    return Err(Error::UnknownArg {
+                        span: x.value.span,
+                        func: name,
+                        arg: x.name.as_ref().map_or_else(String::new, |n| n.0.clone()),
+                    });
+                }
+                let v = ev.expr(&x.value)?;
+                let found = match &v {
+                    Value::Asm(s) => match &**s {
+                        AsmVal::Step(st) => Some(st.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                match found {
+                    Some(st) => steps.push(st),
+                    None => return Err(wrong(x.value.span, "an exploded view's step", Ty::Check, &v)),
+                }
+            }
+            if steps.is_empty() {
+                return Err(Error::MissingArg {
+                    span,
+                    func: name,
+                    arg: "step",
+                });
+            }
+            doc(ev).explodes.push(crate::explode::View { name: id.clone(), steps });
+            Ok(asm(AsmVal::Item(id)))
+        }
+        "bom" => {
+            let a = Args::bind(ev, name, &["columns", "level"], args, span)?;
+            let bad = |span: Span, why: String| Error::Bom { span, why };
+            let id = ev.take_id(name, span)?;
+            let mut spec = crate::bom::Spec {
+                span: Some(span),
+                id: (!id.contains('@')).then_some(id),
+                ..Default::default()
+            };
+            if let Some(v) = a.opt("columns") {
+                let sp = a.span("columns");
+                let Value::List(items) = &v else {
+                    return Err(wrong(sp, "a BOM's columns", Ty::List, &v));
+                };
+                spec.columns.clear();
+                for it in items.iter() {
+                    let Value::Str(w) = it else {
+                        return Err(wrong(sp, "a BOM column", Ty::Str, it));
+                    };
+                    let c = crate::bom::Column::of(w).ok_or_else(|| {
+                        bad(
+                            sp,
+                            format!(
+                                "no column \"{w}\": one of {}, or custom.NAME",
+                                crate::bom::Column::words().join(", ")
+                            ),
+                        )
+                    })?;
+                    if spec.columns.contains(&c) {
+                        return Err(bad(sp, format!("the column \"{w}\" twice")));
+                    }
+                    spec.columns.push(c);
+                }
+                if spec.columns.is_empty() {
+                    return Err(bad(sp, "no columns".into()));
+                }
+            }
+            if let Some(v) = a.opt("level") {
+                spec.level = match &v {
+                    Value::Str(s) if &**s == "flat" => crate::bom::Level::Flat,
+                    Value::Str(s) if &**s == "top" => crate::bom::Level::Top,
+                    Value::Str(s) => {
+                        return Err(bad(a.span("level"), format!("no level \"{s}\": \"top\" or \"flat\"")));
+                    }
+                    o => return Err(wrong(a.span("level"), "a BOM's level", Ty::Str, o)),
+                };
+            }
+            if doc(ev).bom.is_some() {
+                return Err(bad(span, "a second bom(..): a document has one".into()));
+            }
+            doc(ev).bom = Some(spec);
+            Ok(Value::Bool(true))
+        }
         // `ground(X)`: an occurrence, or a body of this document, held where it is written
         "ground" => {
             let (args, ends) = with_body_ends(ev, args)?;
@@ -3372,6 +3497,11 @@ pub struct AsmOut {
     pub occ_anchors: Vec<Option<Arc<crate::anchors::Anchors>>>,
     /// The document's wire harnesses, routed on the solved assembly.
     pub harnesses: Vec<crate::harness::HarnessOut>,
+    /// The bill of materials' columns and level the document asks for (`bom(..)`), else the
+    /// default's.
+    pub bom_spec: crate::bom::Spec,
+    /// The document's saved exploded views, by name.
+    pub explodes: Vec<crate::explode::View>,
     /// With `Options::kin`: the bodies, joints and relations as solved, for an export.
     pub kin: Option<crate::kin::Kin>,
 }
@@ -4496,6 +4626,8 @@ pub fn finish(
         }
     }
     out.bom = bom.into_iter().collect();
+    out.bom_spec = d.bom.clone().unwrap_or_default();
+    out.explodes = d.explodes.clone();
     let placed: BTreeMap<String, (Frame, &fa::PartRef)> = sol
         .occurrences
         .iter()

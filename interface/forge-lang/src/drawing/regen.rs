@@ -160,6 +160,25 @@ impl Drawing {
     pub fn view(&self, id: &str) -> Option<&ViewOut> {
         self.views.iter().find(|v| v.id == id)
     }
+
+    /// The units page `k`'s sheet writes its dimensions in (what its DXF is in).
+    pub fn page_units(&self, k: usize) -> doc::Units {
+        let id = self.sheets.get(k);
+        self.doc
+            .items
+            .iter()
+            .find_map(|it| match &it.kind {
+                doc::ItemKind::Sheet(s) if Some(&it.id) == id => Some(s.units),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    /// Page `k` as a DXF in its sheet's units.
+    pub fn page_dxf(&self, k: usize) -> Option<String> {
+        let p = self.pages.get(k)?;
+        Some(forge_draw::dxf::dxf_units(p, self.page_units(k) == doc::Units::In))
+    }
 }
 
 fn warn(problem: Problem, span: Span, fixes: Vec<DrawOp>) -> DrawError {
@@ -235,6 +254,7 @@ fn component_model(run: &crate::Run, file: &str, name: &str) -> Option<Model> {
         files: vec![format!("{file}{key}"); n],
         grounded: vec![],
         threads: vec![Default::default(); n],
+        explodes: vec![],
     })
 }
 
@@ -429,8 +449,16 @@ fn is_hardware(file: &str) -> bool {
 /// How far each occurrence moves when the assembly is drawn `t` of the way apart: the app's
 /// exploded view's plan (`forge_lang::explode`), units by the part files' folders (frame, panels,
 /// casters..) and subassemblies, hardware backing out along its own axis.
-fn explode_offsets(model: &Model, t: f64) -> Vec<Vec3> {
+fn explode_offsets(model: &Model, t: f64, view: Option<&str>) -> Vec<Vec3> {
     let n = model.bodies.len();
+    // a saved view: its steps, all of them
+    if let Some(v) = view.and_then(|name| model.explodes.iter().find(|v| v.name == name)) {
+        let paths: Vec<&str> = model.paths.iter().map(String::as_str).collect();
+        return crate::explode::manual_at(v, &paths, t as f32)
+            .into_iter()
+            .map(|d| Vec3::new(d[0] as f64, d[1] as f64, d[2] as f64))
+            .collect();
+    }
     if t == 0.0 || n < 2 {
         return vec![Vec3::ZERO; n];
     }
@@ -571,11 +599,12 @@ impl Ctx {
                     toward,
                     up,
                     explode,
+                    explode_view,
                 } => (|| {
                     let m = self.model_of(model)?;
                     let view = View::new(*toward, *up)?;
                     let mo = &self.models[m].model;
-                    let offs = explode_offsets(mo, *explode);
+                    let offs = explode_offsets(mo, *explode, explode_view.as_deref());
                     let insts: Vec<(Arc<Body>, Frame, usize)> = (0..mo.bodies.len())
                         .filter(|&k| !def.hide.iter().any(|h| under(&mo.paths[k], h)))
                         .map(|k| {
@@ -686,11 +715,35 @@ impl Ctx {
                 toward,
                 up,
                 explode,
+                explode_view,
             } => {
                 let m = self.model_of(model)?;
                 let view = View::new(*toward, *up)?;
                 let mo = &self.models[m].model;
-                let offs = explode_offsets(mo, *explode);
+                if let Some(n) = explode_view
+                    && !mo.explodes.iter().any(|v| &v.name == n)
+                {
+                    let had: Vec<&str> = mo.explodes.iter().map(|v| v.name.as_str()).collect();
+                    let why = if had.is_empty() {
+                        format!("{model} has no exploded view {n:?} (it saves none); drawn by the automatic one")
+                    } else {
+                        format!(
+                            "{model} has no exploded view {n:?}: it has {}; drawn by the automatic one",
+                            had.join(", ")
+                        )
+                    };
+                    self.errors.push(warn(
+                        Problem::BadValue {
+                            func: "view",
+                            arg: "explode".into(),
+                            why,
+                        },
+                        item.span,
+                        vec![],
+                    ));
+                }
+                let mo = &self.models[m].model;
+                let offs = explode_offsets(mo, *explode, explode_view.as_deref());
                 let insts: Vec<(Arc<Body>, Frame, usize)> = (0..mo.bodies.len())
                     .filter(|&k| !def.hide.iter().any(|h| under(&mo.paths[k], h)))
                     .map(|k| {
@@ -1457,8 +1510,18 @@ struct Annotator<'a> {
     page: &'a mut Page,
 }
 
-fn fmt_len(v: f64) -> String {
-    number(v, 2)
+/// A length (mm) as a dimension's units write it at `places`, the other unit after it in
+/// brackets when `dual` (`.500 [12.7]`).
+fn len_text(v: f64, u: doc::Units, places: usize, dual: bool) -> String {
+    let p = u.length(v, places);
+    if !dual {
+        return p;
+    }
+    let other = match u {
+        doc::Units::Mm => doc::Units::In,
+        doc::Units::In => doc::Units::Mm,
+    };
+    format!("{p} [{}]", other.length(v, other.places()))
 }
 
 /// Lays out one annotation on its sheet; the measured value, or why it could not be.
@@ -1537,10 +1600,17 @@ fn annotate(
         .sheets
         .get(v.sheet)
         .map_or(forge_draw::gdt::Standard::Asme, |s| s.1.standard);
-    let places = a.places.unwrap_or(2);
+    // the sheet's units, or the dimension's own
+    let (units, dual) = ctx
+        .sheets
+        .get(v.sheet)
+        .map_or((doc::Units::Mm, false), |s| (s.1.units, s.1.dual));
+    let (units, dual) = (a.units.unwrap_or(units), a.dual.unwrap_or(dual));
+    let places = a.places.unwrap_or(units.places());
+    let fmt_len = |x: f64| len_text(x, units, places, dual);
     // the value as written: symbol, number, unit, then its tolerance
     let text = |sym: &str, val: f64, unit: &str, errors: &mut Vec<DrawError>| -> String {
-        match tol_text(sym, val, unit, places, a) {
+        match tol_text(sym, val, unit, places, a, units, dual) {
             Ok(t) => t,
             Err(why) => {
                 errors.push(fail(
@@ -2346,34 +2416,64 @@ fn attach_point(
     }
 }
 
-/// A signed deviation as written: `+0.021`, `-0.007`, `0`.
-fn signed(x: f64, places: usize) -> String {
-    let t = number(x, places.max(3));
-    if x > 0.0 && t != "0" { format!("+{t}") } else { t }
+/// A signed deviation as written: `+0.021`, `-0.007`, `0` (`+.001` in inches).
+fn signed(x: f64, places: usize, u: doc::Units) -> String {
+    let t = match u {
+        doc::Units::Mm => number(x, places.max(3)),
+        doc::Units::In => u.length(x, places.max(3)),
+    };
+    let zero = t.trim_start_matches('-').chars().all(|c| c == '0' || c == '.');
+    if x > 0.0 && !zero { format!("+{t}") } else { t }
 }
 
 /// A dimension's text: `prefix SYM value UNIT suffix` with its tolerance (in the markup
 /// `annot::dim_text` draws: stacked deviations or limits, the basic box).
-fn tol_text(sym: &str, v: f64, unit: &str, places: usize, a: &AnnotDef) -> Result<String, String> {
+fn tol_text(
+    sym: &str,
+    v: f64,
+    unit: &str,
+    places: usize,
+    a: &AnnotDef,
+    units: doc::Units,
+    dual: bool,
+) -> Result<String, String> {
+    // a length in the dimension's units; an angle (its unit written) as it is
+    let num = |x: f64, p: usize| {
+        if unit.is_empty() {
+            units.length(x, p)
+        } else {
+            number(x, p)
+        }
+    };
+    let other = || {
+        if !dual || !unit.is_empty() {
+            return String::new();
+        }
+        let o = match units {
+            doc::Units::Mm => doc::Units::In,
+            doc::Units::In => doc::Units::Mm,
+        };
+        format!(" [{}]", o.length(v, o.places()))
+    };
     let base = match &a.text {
         Some(t) => t.clone(),
-        None => format!("{sym}{}{unit}", number(v, places)),
+        None => format!("{sym}{}{unit}{}", num(v, places), other()),
     };
     let base = format!("{}{base}{}", a.prefix, a.suffix);
     let (s, u) = (annot::STACK, annot::UNDER);
     Ok(match &a.tol {
         None => base,
-        Some(doc::TolSpec::Symmetric(t)) => format!("{base} \u{b1}{}", number(*t, places.max(2))),
+        Some(doc::TolSpec::Symmetric(t)) => format!("{base} \u{b1}{}", num(*t, places.max(2))),
         Some(doc::TolSpec::Deviation(hi, lo)) => {
-            format!("{base}{s}{}{u}{}", signed(*hi, places), signed(*lo, places))
+            format!("{base}{s}{}{u}{}", signed(*hi, places, units), signed(*lo, places, units))
         }
         Some(doc::TolSpec::Limits(hi, lo)) => {
             let p = places.max(3);
             format!(
                 "{}{s}{sym}{}{unit}{u}{sym}{}{unit}",
                 a.prefix,
-                number(v + hi, p),
-                number(v + lo, p)
+                num(v + hi, p),
+                num(v + lo, p)
             )
         }
         Some(doc::TolSpec::Max) => format!("{base} MAX"),
@@ -2382,7 +2482,7 @@ fn tol_text(sym: &str, v: f64, unit: &str, places: usize, a: &AnnotDef) -> Resul
         Some(doc::TolSpec::Reference) => format!("({base})"),
         Some(doc::TolSpec::Fit(c)) => {
             let (hi, lo) = forge_draw::fits::deviations(v, c).map_err(|e| e.text())?;
-            format!("{base} {c}{s}{}{u}{}", signed(hi, 3), signed(lo, 3))
+            format!("{base} {c}{s}{}{u}{}", signed(hi, 3, units), signed(lo, 3, units))
         }
     })
 }
@@ -2922,6 +3022,8 @@ fn make_with(
                 h,
                 third_angle: true,
                 fields: Default::default(),
+                units: Default::default(),
+                dual: false,
             },
         ));
     }

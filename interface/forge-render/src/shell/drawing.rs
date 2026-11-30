@@ -22,6 +22,8 @@ pub const TABS: [&str; 4] = ["Place Views", "Annotate", "Sketch", "Manage"];
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DwgCmd {
     BaseView,
+    /// A sheet metal model's flat pattern (`flat_view`), placed by a click.
+    FlatView,
     Projected,
     Auxiliary,
     Section,
@@ -61,6 +63,7 @@ impl DwgCmd {
     pub fn name(self) -> &'static str {
         match self {
             DwgCmd::BaseView => "Base",
+            DwgCmd::FlatView => "Flat Pattern",
             DwgCmd::Projected => "Projected",
             DwgCmd::Auxiliary => "Auxiliary",
             DwgCmd::Section => "Section",
@@ -102,6 +105,7 @@ impl DwgCmd {
         use DwgCmd::*;
         match (self, step) {
             (BaseView, _) => "Click on the sheet to place the base view",
+            (FlatView, _) => "Click on the sheet to place the flat pattern",
             (Projected | Section | Detail | Auxiliary | Crop | Break | AutoBalloon | CenterMarks, 0) => {
                 "Select a view"
             }
@@ -632,6 +636,16 @@ impl DrawingEnv {
             .unwrap_or_else(|| "sheet".into())
     }
 
+    /// The first model the drawing has that is sheet metal (it has a flat pattern).
+    pub fn sheet_model(&self) -> Option<String> {
+        self.made
+            .as_ref()?
+            .models
+            .iter()
+            .find(|m| !m.patterns.is_empty())
+            .map(|m| m.id.clone())
+    }
+
     fn model_id(&self) -> Option<String> {
         self.doc().items.iter().find_map(|i| match i.kind {
             ItemKind::Model { .. } => Some(i.id.clone()),
@@ -998,7 +1012,7 @@ impl DrawingEnv {
                 let bytes = if ext == "dwg" {
                     forge_draw::dwg::dwg(p)
                 } else {
-                    forge_draw::dxf::dxf(p).into_bytes()
+                    d.page_dxf(k).unwrap_or_else(|| forge_draw::dxf::dxf(p)).into_bytes()
                 };
                 last = forge_dirs::fs::write(&out, bytes).map(|_| out);
             }
@@ -1031,6 +1045,14 @@ impl DrawingEnv {
         let item = self.item_at(q);
         let sheet = self.sheet_id();
         match tool {
+            FlatView => {
+                let Some(model) = self.sheet_model() else {
+                    self.message = "The drawing has no sheet metal model to flatten".into();
+                    return;
+                };
+                self.add("flat", format!("flat_view({model}, sheet: {sheet}, at: {})", pt(q)));
+                self.cancel();
+            }
             BaseView => {
                 let Some(model) = self.model_id() else {
                     self.message = "The drawing has no model: File > New Drawing from a part".into();
@@ -1617,6 +1639,7 @@ impl Shell {
                     "Create",
                     vec![
                         (BaseView, "dwgbase"),
+                        (FlatView, "flatpattern"),
                         (Projected, "dwgproj"),
                         (Auxiliary, "dwgaux"),
                         (Section, "dwgsect"),

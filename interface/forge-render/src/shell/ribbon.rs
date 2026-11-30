@@ -277,7 +277,9 @@ fn groups(s: &Shell) -> Vec<Group> {
     if let Some(env) = &s.drawing {
         // the Drawing environment's: a tool it has not got is drawn off
         let tool = |(c, icon): (super::drawing::DwgCmd, &'static str)| {
-            if c == super::drawing::DwgCmd::BreakOut {
+            if c == super::drawing::DwgCmd::BreakOut
+                || (c == super::drawing::DwgCmd::FlatView && env.sheet_model().is_none())
+            {
                 off(c.name(), icon)
             } else {
                 go(c.name(), icon, Action::Dwg(c), env.tool == Some(c))
@@ -623,6 +625,7 @@ fn groups(s: &Shell) -> Vec<Group> {
 fn why_off(name: &str) -> Option<&'static str> {
     Some(match name {
         "Decal" => "not yet: the kernel has no image projection onto faces",
+        "Flat Pattern" => "the drawing has no sheet metal model to flatten",
         "Smooth (G2)" => {
             "not yet: the sketch solver has no curvature tie at a joint (Tangent holds G1 meanwhile)"
         }

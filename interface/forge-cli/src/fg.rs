@@ -1011,6 +1011,9 @@ impl Session {
                 png: Some(zip),
             });
         }
+        if a.words.first().is_some_and(|w| w == "bom") {
+            return self.export_bom(a);
+        }
         if a.words
             .first()
             .is_some_and(|w| forge_lang::meshfile::Format::of(w).is_some())
@@ -1103,6 +1106,60 @@ impl Session {
     /// `stl|3mf|obj [tol MM] [angle DEG] [ascii] [normals] [faces] [flat]`: the part's mesh, one
     /// object per solid (an assembly's: per part, placed at each occurrence), each checked closed,
     /// manifold and facing out.
+    /// `export F bom [csv|xlsx] [top|flat]`: an assembly's bill of materials, with the columns
+    /// and level its `bom(..)` asks for (a level word here overrides it).
+    fn export_bom(&mut self, a: &Args) -> Result<Reply, String> {
+        use forge_lang::bom;
+        let mut xlsx = false;
+        let (run, _) = self.built(&a.file)?;
+        let Some(out) = run.asm.as_ref() else {
+            return Err(format!("{} is a part: a bill of materials is an assembly's", a.file));
+        };
+        let mut spec = out.bom_spec.clone();
+        for w in &a.words[1..] {
+            match w.as_str() {
+                "csv" => xlsx = false,
+                "xlsx" => xlsx = true,
+                "top" => spec.level = bom::Level::Top,
+                "flat" => spec.level = bom::Level::Flat,
+                o => return Err(format!("export FILE bom [csv|xlsx] [top|flat]: no {o:?}")),
+            }
+        }
+        let t = bom::table(out, &spec);
+        let name = Path::new(&a.file)
+            .file_stem()
+            .map_or_else(|| "BOM".into(), |n| n.to_string_lossy().into_owned());
+        let bytes = if xlsx {
+            bom::xlsx(&t, &name)
+        } else {
+            bom::csv(&t).into_bytes()
+        };
+        let json = Json::obj(vec![
+            ("ok", true.into()),
+            (
+                "mime",
+                if xlsx {
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                } else {
+                    "text/csv"
+                }
+                .into(),
+            ),
+            ("level", spec.level.word().into()),
+            (
+                "columns",
+                Json::Arr(spec.columns.iter().map(|c| c.word().into()).collect()),
+            ),
+            ("rows", t.rows.len().into()),
+        ]);
+        Ok(Reply {
+            ok: true,
+            text: format!("{} lines, {} columns, {}", t.rows.len(), t.headings.len(), spec.level.word()),
+            json,
+            png: Some(bytes),
+        })
+    }
+
     fn export_mesh(&mut self, a: &Args) -> Result<Reply, String> {
         use forge_lang::meshfile;
         let o = meshfile::Options::parse(&a.words)?;

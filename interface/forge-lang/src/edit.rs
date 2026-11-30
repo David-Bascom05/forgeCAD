@@ -498,6 +498,7 @@ fn precheck(prog: &[Stmt], op: &Op, dim_of: &dyn Fn(&ParamKey) -> Option<Dim>) -
         Op::SetArg { id, arg, text } => crate::edit_ops::precheck_set_arg(prog, id, arg, text),
         Op::Rename { from, to } => crate::edit_ops::precheck_rename(prog, from, to),
         Op::SetProperty { .. } | Op::Suppress { .. } | Op::Unsuppress { .. } | Op::Respell { .. } => Ok(()),
+        Op::ReplaceOccurrence { .. } => Ok(()),
         Op::AddFeature { before, text } => {
             let new = syntax::parse(text)?;
             let names = bound(&new);
@@ -620,6 +621,9 @@ pub(crate) fn apply_with(src: &str, op: &Op, dim_of: &dyn Fn(&ParamKey) -> Optio
     }
     if let Op::Respell { span, to } = op {
         return crate::edit_ops::apply_respell(src, *span, to);
+    }
+    if let Op::ReplaceOccurrence { id, file, remap } = op {
+        return crate::replace::apply(src, id, file, remap);
     }
     if let Op::Unsuppress { id } = op {
         return crate::edit_ops::apply_unsuppress(src, id);
@@ -861,6 +865,7 @@ fn apply_in(src: &str, prog: &[Stmt], op: &Op, end: Option<u32>) -> R<String> {
         Op::Suppress { id } => crate::edit_ops::apply_suppress(src, &prog, id),
         Op::Unsuppress { id } => crate::edit_ops::apply_unsuppress(src, id),
         Op::Respell { span, to } => crate::edit_ops::apply_respell(src, *span, to),
+        Op::ReplaceOccurrence { id, file, remap } => crate::replace::apply(src, id, file, remap),
         Op::SetParam { param, value } => {
             let s = param_stmt(&prog, param).ok_or(Error::UnknownParam { param: param.clone() })?;
             let r = rhs(s).span;
@@ -1053,7 +1058,11 @@ pub fn apply_ast_at(src: &str, op: &Op, at: &At) -> R<Vec<Stmt>> {
     if reserved
         || matches!(
             op,
-            Op::SetProperty { .. } | Op::Suppress { .. } | Op::Unsuppress { .. } | Op::Respell { .. }
+            Op::SetProperty { .. }
+                | Op::Suppress { .. }
+                | Op::Unsuppress { .. }
+                | Op::Respell { .. }
+                | Op::ReplaceOccurrence { .. }
         )
     {
         return syntax::parse(&apply_at(src, op, at)?);
@@ -1096,7 +1105,11 @@ fn ast_in(prog: &mut Vec<Stmt>, op: &Op) -> R<()> {
     match op {
         Op::SetArg { id, arg, text } => crate::edit_ops::ast_set_arg(prog, id, arg, text)?,
         Op::Rename { from, to } => crate::edit_ops::ast_rename(prog, from, to),
-        Op::SetProperty { .. } | Op::Suppress { .. } | Op::Unsuppress { .. } | Op::Respell { .. } => {
+        Op::SetProperty { .. }
+        | Op::Suppress { .. }
+        | Op::Unsuppress { .. }
+        | Op::Respell { .. }
+        | Op::ReplaceOccurrence { .. } => {
             unreachable!("parsed from its text above")
         }
         Op::SetParamText { param, text } => {

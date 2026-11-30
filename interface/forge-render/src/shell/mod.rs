@@ -8,6 +8,7 @@ pub mod agent_settings;
 pub mod asmdrag;
 pub mod asmglyph;
 pub mod asmpart;
+pub mod asmreplace;
 pub mod asmtools;
 mod banner;
 pub mod bendsim;
@@ -53,6 +54,7 @@ pub mod markup;
 pub mod materials;
 mod measure_ui;
 pub mod occedit;
+pub mod offer;
 pub mod panel;
 pub mod pcb;
 pub(crate) mod placed;
@@ -362,6 +364,8 @@ pub struct Shell {
     pub tab: usize,
     pub name: String,
     pub status: String,
+    /// A file made to keep, waiting for the host to ask where (`offer::Offer`).
+    pub offer: Option<offer::Offer>,
     /// The status line's two layers: what a standing state last wrote there (`state_status`),
     /// and a command's own words over it, with when they came. An event is never written over
     /// by a state the next frame: it shows ~4 s or until the next press, then the state is back.
@@ -499,6 +503,7 @@ impl Default for Shell {
             waiting: None,
             status_shown: String::new(),
             status: String::new(),
+            offer: None,
             status_state: String::new(),
             status_event: None,
             view: ViewState::default(),

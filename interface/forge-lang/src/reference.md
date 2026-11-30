@@ -1367,6 +1367,28 @@ hinge = revolute(lid.hp, base.hp, turn: open)         # naming bodies makes them
   occurrence, `#root`, held where the document makes them.
 - **Expects:** part measures (`volume`, `valid`, ..) are of the document's model as made; the
   assembly measures below of the solve; `x(lid)`, `z(lid)` take a body component.
+- **Replace a component:** `{"op":"ReplaceOccurrence","id":"peg","file":"stem.fg","remap":[{"from":
+  "pin.start.center","to":"stem.start.center"}]}` places `peg` from another file and rewrites each
+  reference into it (`peg.pin.start.center`) as `remap` says. `forge_lang::replace::plan` (the
+  app's Replace…, on an occurrence's menu) proposes it: a reference the new part resolves is kept,
+  one it doesn't is remapped to the same role on the new part's only feature of the old one's
+  kind, the rest are listed with the new part's names to pick from; a new part that doesn't
+  build is `PartFile`. One op, one undo step; its inverse puts the file and references back.
+- **Exploded views:** `service = explode(step(lid, along: Z, by: 40), step([bolts, nut], along:
+  -X, by: 15))`: steps in turn, each moving its occurrences (and what is placed under them: a
+  subassembly's parts, a pattern's copies) `by` along a direction (`X`, `-Z`, `(1, 1, 0)`). A step
+  with no `by:` or an empty view is `MissingArg`, a zero direction `BadValue`. The app's Explode
+  window plays a saved view or the automatic one, draws each part's trail by its steps' corners,
+  and adds a step (the browser's occurrence, ±X ±Y ±Z, a distance) to the view shown, or makes
+  `exploded = explode(..)`. A drawing's `base_view(.., explode: "service")` draws that view (a
+  name the assembly lacks: a warning naming the ones it has, drawn by the automatic plan);
+  `explode: 1` is the automatic one, as before.
+- **Drawing units:** `sheet("B", units: "in")` writes the sheet's dimensions in inches as ASME
+  Y14.5 does: 3 places unless `places:` says, no zero before the point, trailing zeros kept
+  (`.500`, `2.362`), tolerances alike; `dual: true` adds the other unit in brackets (`2.362
+  [60]`). A dimension's own `units:` and `dual:` win over its sheet's; a word other than "mm"
+  or "in" is `BadValue`. An inch sheet's DXF is in inches (`$INSUNITS` 1, coordinates and text
+  heights / 25.4); a measured value (`fg query`, fixes) stays in mm.
 - **Drawings in the file:** `drawing NAME(..) { .. }` at the top level, any number: the drawing
   language (as a drawing file's) over this document; `part()` with no file draws this document's
   model, `part(component: "lid")` one of its components on its own, `part("x.fg")` any file. The
@@ -1408,6 +1430,16 @@ expect clearance(arm, post) >= 2 at crank.turn = 90deg
   `subassembly(FILE, at:, ..)`. `at:` is a pose: `pose(at: (x, y, z), z: DIR, x: DIR, rz: ANGLE)`,
   a point, or a plane. Written poses are where the solve starts, not design numbers: no
   literals-in-params lint. A reference instance is checked but not counted in the BOM.
+- **Bill of materials:** `bill = bom(columns: ["item", "qty", "part_number", "description",
+  "material", "mass", "file"], level: "flat")` says what the BOM's table holds. Columns are
+  `item qty file material mass`, any iProperty key (`vendor`, `stock_number`, ..) and
+  `custom.NAME` for a custom property; `level: "flat"` lists every part multiplied out through
+  subassemblies, `"top"` this document's own lines (a subassembly is one line, by its file).
+  Without it the table is those seven columns, flat. A column or level it has no word for, a
+  column twice or a second `bom(..)` is `Bom`, with the words. `forgecad export F bom [csv|xlsx]
+  [top|flat] [-o F-bom.xlsx]` writes it (CSV per RFC 4180; XLSX a one-sheet workbook, headings
+  frozen); the app's Bill of Materials dialog chooses the level and columns, saves them to the
+  document (`bill = bom(..)`, or SetArg on it) and exports the same two files.
 - **Standard parts:** `std(FAMILY, size: S, length: L, thread: "modelled"|"cosmetic", grade: G,
   sheet: T, at:, ground:, ..)` places a part made from the standard parts library's table
   (`stdparts/`): `std("ISO 4762", size: "M6", length: 20, grade: "10.9")`. Its thread is modelled

@@ -210,6 +210,11 @@ pub fn rename_in(op: &Op, from: &str, to: &str) -> Result<Op, Refusal> {
             },
         },
         Op::Respell { .. } => op.clone(),
+        Op::ReplaceOccurrence { id: i, file, remap } => Op::ReplaceOccurrence {
+            id: id(i),
+            file: file.clone(),
+            remap: remap.clone(),
+        },
     })
 }
 
