@@ -37,10 +37,13 @@ const cli = (dir, args) => JSON.parse(execFileSync(t.bins.forgecad, ["simplify",
 // the recipe's line, its source revision aside (it hashes where the source is)
 // FORGE_WEB_SHOTS=DIR keeps the page as it stands
 const snap = async (p, name) => {
-  const dir = process.env.FORGE_WEB_SHOTS;
-  if (!dir) return;
-  fs.mkdirSync(dir, { recursive: true });
-  await p.screenshot({ path: path.join(dir, `${name}.png`) });
+  if (!process.env.FORGE_WEB_SHOTS) return;
+  // the app's own frame (the page draws offscreen: a page screenshot is blank)
+  for (let i = 0; i < 3; i++) {
+    await p.evaluate(() => window.forgecad.fc.app_wake());
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  t.shot(`${name}.png`, await t.pixels(p));
 };
 const unrevised = (text) => text.replace(/"revision":"[0-9a-f]{32}"/, '"revision":"…"');
 
