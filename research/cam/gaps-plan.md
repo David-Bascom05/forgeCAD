@@ -250,6 +250,20 @@ worker.**
     `examples/machine/*.toml`, against a checked-in expectation list (`examples/machined/CERTIFY`):
     each example must certify as listed, and a regression fails the step.
 
+## Batches (the owner's direction, 2026-11-30)
+
+The order below is kept, landed as three PRs:
+
+| PR | Branch | Areas |
+|---|---|---|
+| A, posts and gate | `claude/repo-review-mbdrlj-camgaps-posts` | 1 units, 2 gate, 3 custom posts, 4 overrides, 5 stops (waits for the safety PR), 6 comp |
+| B, geometry and setups | `claude/repo-review-mbdrlj-camgaps-setups` | 7 chains, 8 side faces, 9 probing, 10 second op, 11 machine bodies, 12 holding |
+| C | `claude/repo-review-mbdrlj-camgaps-axes` | 13 live tooling, 14 freeform, 15 5-axis (design first); then idle for the owner's review |
+
+Every extension of the `.fg` language in a PR extends its Lean in the same PR: its row in
+research/forge-lang/lean/COVERAGE.md, and where it applies the CAM Lean in verify/forge-cam.
+All functionality is our own; nothing is added as a dependency.
+
 ## Order
 
 | # | Area (branch suffix) | Items | Size | Blocked on |

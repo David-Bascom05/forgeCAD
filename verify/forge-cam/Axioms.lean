@@ -157,3 +157,13 @@ import ForgeCam
 #print axioms ForgeCam.IvalZero.mul_zero_encl
 #print axioms ForgeCam.IvalZero.zero_mul_encl
 #print axioms ForgeCam.IvalZero.exact_inside
+#print axioms ForgeCam.Units.toMm_mm
+#print axioms ForgeCam.Units.toMm_inch
+#print axioms ForgeCam.Units.half_step
+#print axioms ForgeCam.Units.inch_within
+#print axioms ForgeCam.Units.mm_within
+#print axioms ForgeCam.Units.inch4
+#print axioms ForgeCam.Units.inch_feed_ok_iff
+#print axioms ForgeCam.Units.inch_feed_nonpos_ok
+#print axioms ForgeCam.Units.inch_feed_ok_of_enclosure
+#print axioms ForgeCam.Units.css_within
