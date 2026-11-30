@@ -563,8 +563,15 @@ impl Shell {
                     }
                 }
                 if let Some(run) = &w.run {
-                    for e in &run.errors {
+                    for (k, e) in run.errors.iter().enumerate() {
+                        let r0 = ui.cursor().min.y;
                         note(ui, e, width, t.error);
+                        // the ops it names, as the document writes them, on hover
+                        let codes = op_codes(e);
+                        if !codes.is_empty() {
+                            let r = Rect::from_min_max(pos2(area.left(), r0), pos2(area.left() + width, ui.cursor().min.y));
+                            ui.interact(r, ui.scope_id().with(("cam-error", k)), Sense::hover()).on_hover_text(codes);
+                        }
                     }
                 }
                 // why a program can't be released: one sentence, the next step; the code and the
@@ -4000,6 +4007,24 @@ fn text_window(ctx: &egui::Context, t: &Theme, v: Rect, w: &mut CamWs, places: &
 /// What the workspace said, as shown: a file it wrote or exported by its own name, not its
 /// folders ("Wrote /a/b/bracket_cam-sheet.html" → "Wrote bracket_cam-sheet.html"), and whether it
 /// is a thing done (shown in the note's ink) rather than one refused or failed (amber).
+/// The ops a sentence names by their ribbon words ("Waterline", "3D Rough"), each with the
+/// function the document writes for it: "Waterline: `waterline(..)`", one a line.
+pub fn op_codes(s: &str) -> String {
+    // the longest words first, each taken out once found ("3D Rough" is not also "Rough")
+    let mut specs: Vec<&schema::OpSpec> = schema::OPS.iter().chain(schema::TURN_OPS).collect();
+    specs.sort_by_key(|x| std::cmp::Reverse(x.label.len()));
+    let mut left = s.to_string();
+    let mut out: Vec<(usize, String)> = vec![];
+    for spec in specs {
+        if let Some(at) = left.find(spec.label) {
+            left.replace_range(at..at + spec.label.len(), &" ".repeat(spec.label.len()));
+            out.push((at, format!("{}: `{}(..)`", spec.label, spec.func)));
+        }
+    }
+    out.sort();
+    out.into_iter().map(|x| x.1).collect::<Vec<_>>().join("\n")
+}
+
 pub fn said_words(s: &str) -> (String, bool) {
     let name = |p: &str| p.trim_end_matches('/').rsplit(['/', '\\']).next().unwrap_or(p).to_string();
     for done in ["Wrote ", "Exported ", "Downloaded "] {
@@ -4694,6 +4719,15 @@ mod tests {
         assert!(r.ok, "{:?}", r.errors);
         assert!(r.ops.iter().all(|o| o.status == "built"));
         assert_eq!(cert_of(r.ok, &r.certification), Cert::Unchecked("G4"), "{}", r.certification);
+    }
+
+    #[test]
+    fn a_sentence_s_ops_by_their_functions() {
+        assert_eq!(
+            op_codes("use a 3D op for that height, Waterline or 3D Rough"),
+            "Waterline: `waterline(..)`\n3D Rough: `zlevel(..)`"
+        );
+        assert_eq!(op_codes("the tool is too short"), "");
     }
 
     #[test]

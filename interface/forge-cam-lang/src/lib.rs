@@ -9753,7 +9753,7 @@ impl Words for forge_cam::section::SectionError {
     fn words(&self) -> String {
         match self {
             forge_cam::section::SectionError::NotPrism { face } => format!(
-                "the part's face {face} is not straight-sided (a wall along z) there, so a 2.5D op cannot cut it: use a 3D op for that height: Waterline (`waterline`) or 3D Rough (`zlevel`)"
+                "the part's face {face} is not straight-sided (a wall along z) there, so a 2.5D op cannot cut it: use a 3D op for that height, Waterline or 3D Rough"
             ),
             forge_cam::section::SectionError::Open { at } => format!(
                 "the part's section there does not close into loops (it is open near ({}, {}))",
@@ -14123,67 +14123,4 @@ mod adaptive_memo_tests {
         forge_dirs::fs::create_dir_all(&dir).unwrap();
         let part = forge_dirs::fs::read_to_string(src_dir.join("deep_open_slot.fg")).unwrap();
         forge_dirs::fs::write(dir.join("deep_open_slot.fg"), &part).unwrap();
-        let doc = "machining\nf = part(\"deep_open_slot.fg\", group: \"P\")\nm = machine(\"generic-vmc3\")\nt1 = tool(\"flat-6\", t: 1, stickout: 30, holder: \"bt40-er32\")\nop1 = setup(f, machine: m, stock: box(margin: (3, 3, 1)), origin: \"top-corner\", tol: 0.01)\nskim = facing(op1, tool: t1, to: 20, step: 1)\nrough = adaptive(op1, tool: t1, from: 20, to: 5.2, step: 15, engagement: 40)\nprog = program(op1, post: \"fanuc\", number: 5008)\n";
-        let reply = |cam: &super::Cam| {
-            let mut t = cam.json().to_string();
-            for p in &cam.programs {
-                t.push_str(&format!("\n{:?}", p.text));
-            }
-            t
-        };
-        let run = |d: &str| {
-            let before = super::ADAPTIVE.computed();
-            let cam = super::run(d, &dir);
-            assert!(cam.errors.is_empty(), "{:?}", cam.errors);
-            assert!(cam.ops[1].moves > 0, "adaptive cut nothing");
-            (super::ADAPTIVE.computed() - before, reply(&cam))
-        };
-        let fresh = |d: &str| {
-            super::memo::bypass(true);
-            let cam = super::run(d, &dir);
-            super::memo::bypass(false);
-            reply(&cam)
-        };
-        let (n, first) = run(doc);
-        assert_eq!(n, 1);
-        assert_eq!(run(doc), (0, first.clone()), "the same text cut it again");
-        let r = run(&doc.replace("number: 5008", "number: 5009"));
-        assert_eq!(r.0, 0, "the program's number: cut again");
-        // the tool's stickout and holder: adaptive does not read them (only the certificate
-        // does), so the path is taken from the memo, and the run is still the fresh one
-        for (what, d) in [
-            ("stickout", doc.replace("stickout: 30", "stickout: 34")),
-            ("holder", doc.replace(", holder: \"bt40-er32\"", "")),
-        ] {
-            let (n, got) = run(&d);
-            assert_eq!(n, 0, "{what}: cut again");
-            assert_eq!(got, fresh(&d), "{what}: not the fresh run");
-        }
-        for (what, d) in [
-            ("engagement", doc.replace("engagement: 40", "engagement: 35")),
-            // read only by adaptive itself (not the feeds, as engagement is)
-            (
-                "step length",
-                doc.replace("engagement: 40)", "engagement: 40, step_length: 0.6)"),
-            ),
-            ("level", doc.replace("to: 5.2", "to: 6")),
-            ("step", doc.replace("step: 15", "step: 7.5")),
-            ("tool", doc.replace("\"flat-6\"", "\"flat-10\"")),
-            (
-                "stock before it",
-                doc.replace("to: 20, step: 1)", "to: 19.5, step: 1)"),
-            ),
-        ] {
-            let (n, got) = run(&d);
-            assert_eq!(n, 1, "{what}: not cut anew");
-            assert_eq!(got, fresh(&d), "{what}: not the fresh run");
-        }
-        let edited = part.replacen("shared w = 12", "shared w = 13", 1);
-        assert_ne!(edited, part, "the part's slot width moved");
-        forge_dirs::fs::write(dir.join("deep_open_slot.fg"), &edited).unwrap();
-        let (n, got) = run(doc);
-        assert_eq!(n, 1, "part: not cut anew");
-        assert_eq!(got, fresh(doc), "part: not the fresh run");
-        let _ = forge_dirs::fs::remove_dir_all(&dir);
-    }
-}
+        let doc = "machining\nf = part(\"deep_open_slot.fg\", group: \"P\")\nm = machine(\"generic-vmc3\")\nt1 = tool(\"flat-6\", t: 1, stickout: 30, holder: \"bt40-er32\")\nop1 = setup(
