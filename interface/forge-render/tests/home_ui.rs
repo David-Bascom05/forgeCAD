@@ -464,8 +464,8 @@ fn served(tag: &str) -> Served {
     let pid = std::process::id();
     let srv = std::env::temp_dir().join(format!("fg-home-srv-{tag}-{pid}"));
     let _ = std::fs::remove_dir_all(&srv);
-    std::fs::create_dir_all(srv.join("acme/purchased")).unwrap();
-    for f in ["acme/frame.fg", "acme/purchased/bolt.fg"] {
+    std::fs::create_dir_all(srv.join("pump/purchased")).unwrap();
+    for f in ["pump/frame.fg", "pump/purchased/bolt.fg"] {
         std::fs::write(srv.join(f), PLATE).unwrap();
     }
     let acc = Accounts::new(Box::new(
@@ -494,10 +494,10 @@ fn served(tag: &str) -> Served {
         ca: None,
     };
     for body in [
-        r#"{"scope":"acme","name":"ana","role":"editor"}"#,
-        r#"{"scope":"acme/frame.fg","name":"bo","role":"viewer"}"#,
-        r#"{"scope":"acme/purchased"}"#,
-        r#"{"scope":"acme/purchased","name":"ana","role":"editor"}"#,
+        r#"{"scope":"pump","name":"ana","role":"editor"}"#,
+        r#"{"scope":"pump/frame.fg","name":"bo","role":"viewer"}"#,
+        r#"{"scope":"pump/purchased"}"#,
+        r#"{"scope":"pump/purchased","name":"ana","role":"editor"}"#,
     ] {
         let path = if body.contains("role") {
             "/api/sharing/grants"
@@ -510,8 +510,8 @@ fn served(tag: &str) -> Served {
     // ana's clone of the served folder, kept for her in remotes.toml
     let clone = scratch(&format!("clone-{tag}"));
     std::fs::create_dir_all(clone.join(".forgecad")).unwrap();
-    std::fs::create_dir_all(clone.join("acme")).unwrap();
-    std::fs::write(clone.join("acme/frame.fg"), PLATE).unwrap();
+    std::fs::create_dir_all(clone.join("pump")).unwrap();
+    std::fs::write(clone.join("pump/frame.fg"), PLATE).unwrap();
     std::fs::write(clone.join(".forgecad/remote.toml"), "remote = \"acme\"\n").unwrap();
     let user = std::env::temp_dir().join(format!("fg-home-remotes-{tag}-{pid}/remotes.toml"));
     let _ = std::fs::remove_dir_all(user.parent().unwrap());
@@ -541,7 +541,7 @@ fn account_and_a_server_place() {
     assert!(h.placed("home:where:acme").is_some());
 
     // the server's place: its projects, then acme's documents with their badges
-    let a_thumb = s.clone.join("acme/frame.fg");
+    let a_thumb = s.clone.join("pump/frame.fg");
     forge_render::home_thumb::make(a_thumb.to_str().unwrap(), PLATE).unwrap();
     forge_render::home_thumb::upload(a_thumb.to_str().unwrap(), PLATE);
     let bo = forge_remote::Remote {
@@ -552,11 +552,11 @@ fn account_and_a_server_place() {
             .0,
         ca: None,
     };
-    let _bo_here = forge_remote::Session::start(&bo, "acme/frame.fg", None).unwrap();
+    let _bo_here = forge_remote::Session::start(&bo, "pump/frame.fg", None).unwrap();
     assert!(h.click("docs:place:server:acme"));
-    wait(&mut h, "acme listed", |g| listed(g, "acme"));
-    h.gui.shell.home.docs.dir = Some("acme".into());
-    wait(&mut h, "acme's documents with their badges", |g| {
+    wait(&mut h, "acme's projects", |g| listed(g, "pump"));
+    h.gui.shell.home.docs.dir = Some("pump".into());
+    wait(&mut h, "pump's documents with their badges", |g| {
         listed(g, "frame.fg")
             && g.shell
                 .home
@@ -570,16 +570,25 @@ fn account_and_a_server_place() {
     assert!(frame.badges.shared, "shared with bo");
     assert!(frame.thumb.is_some(), "the thumbnail the save sent");
     let purchased = docs.entries.iter().find(|e| e.name == "purchased").unwrap();
-    assert_eq!(purchased.badges.restricted_at.as_deref(), Some("acme/purchased"));
+    assert_eq!(purchased.badges.restricted_at.as_deref(), Some("pump/purchased"));
     h.step();
     assert!(h.placed("docs:lock:purchased").is_some(), "the lock badge");
+    // the server once, then the folders: acme › pump
+    assert_eq!(h.gui.shell.home.docs.crumbs, ["acme", "pump"]);
     shot(&mut h, "home-server");
     assert!(h.click("docs:view:grid"));
     h.step();
     shot(&mut h, "home-server-grid");
     assert!(h.click("docs:view:list"));
-    // a server place's file operations and Import: off, with why
-    assert!(h.gui.shell.docs_op_why("delete").is_some());
+    h.step();
+    assert!(h.click("docs:row:purchased"));
+    h.step();
+    h.key(Key::Enter);
+    wait(&mut h, "into purchased", |g| listed(g, "bolt.fg"));
+    h.step();
+    assert_eq!(h.gui.shell.home.docs.crumbs, ["acme", "pump", "purchased"]);
+    h.key(Key::Backspace);
+    wait(&mut h, "back in pump", |g| listed(g, "frame.fg"));
 
     // Account
     assert!(h.click("home:nav:account"));
@@ -949,6 +958,26 @@ fn import_picks_drops_keeps_both_cancels_and_refuses_in_words() {
     h.step();
     assert!(h.until(finished));
     assert!(d.join("fixtures/jig.fg").exists());
+    // two jig.fg rows: one into the folder, one into fixtures (each says where); the same file
+    // again into the folder is a clash, with Keep both
+    let dests: Vec<_> = h
+        .gui
+        .shell
+        .home
+        .docs
+        .import
+        .rows
+        .iter()
+        .filter(|r| r.name == "jig.fg")
+        .map(|r| r.dest.clone())
+        .collect();
+    assert_eq!(dests, [d.clone(), d.join("fixtures")]);
+    h.gui.shell.home_import(vec![pick("jig.fg")], d.clone());
+    assert!(h.until(finished));
+    match state(&h, "jig.fg") {
+        State::Refused { keep_both, .. } => assert_eq!(keep_both.as_deref(), Some("jig-2.fg")),
+        s => panic!("{s:?}"),
+    }
     // a drop on the listing: the folder shown
     let list = h.gui.shell.home.docs.listing_rect.unwrap();
     h.move_to(list.center().x, list.bottom() - 10.0);
@@ -987,6 +1016,29 @@ fn import_picks_drops_keeps_both_cancels_and_refuses_in_words() {
         s => panic!("{s:?}"),
     }
     assert!(d.join("pump.FCStd").exists(), "the original kept");
+    let (words, warn) = forge_render::shell::home::import::made_words(&state(&h, "pump.FCStd"));
+    assert!(warn, "a body that failed: the warning colour");
+    assert!(words.starts_with("\u{2192} 1 part (1 didn't build: "), "{words}");
+    // the summary counts what the rows show
+    let rows = &h.gui.shell.home.docs.import.rows;
+    let made_parts: usize = rows
+        .iter()
+        .map(|r| match r.state() {
+            State::Made { made, .. } => made.len(),
+            _ => 0,
+        })
+        .sum();
+    assert!(
+        h.gui
+            .shell
+            .home
+            .docs
+            .import
+            .summary()
+            .starts_with(&format!("{made_parts} parts made")),
+        "{}",
+        h.gui.shell.home.docs.import.summary()
+    );
     h.step();
     shot(&mut h, "home-import-result");
     // Cancel leaves nothing: cancelled before its turn, the folder is as it was

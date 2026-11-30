@@ -221,58 +221,33 @@ impl Import {
     /// The result in words, plural-aware: "3 parts and 1 assembly made, originals kept beside
     /// them; 1 refused".
     pub fn summary(&self) -> String {
-        let (mut parts, mut asms, mut drawings, mut docs, mut copied, mut refused, mut cancelled) =
-            (0, 0, 0, 0, 0, 0, 0);
-        let mut converted = false;
+        let mut c = Counts::default();
+        let (mut refused, mut cancelled, mut converted) = (0, 0, false);
         for r in &self.rows {
-            match r.state() {
-                State::Made {
-                    made,
-                    copied: c,
-                    converted: v,
-                    ..
-                } => {
-                    converted |= v;
-                    copied += c;
-                    for (_, k) in made {
-                        match k {
-                            DocKind::Part | DocKind::SheetMetal => parts += 1,
-                            DocKind::Assembly => asms += 1,
-                            DocKind::Drawing => drawings += 1,
-                            _ => docs += 1,
-                        }
-                    }
-                }
+            let st = r.state();
+            let k = counts(&st);
+            c.parts += k.parts;
+            c.asms += k.asms;
+            c.drawings += k.drawings;
+            c.docs += k.docs;
+            c.copied += k.copied;
+            match st {
+                State::Made { converted: v, .. } => converted |= v,
                 State::Refused { .. } => refused += 1,
                 State::Cancelled => cancelled += 1,
                 _ => {}
             }
         }
-        let mut made: Vec<String> = vec![];
-        for (n, one, many) in [
-            (parts, "part", "parts"),
-            (asms, "assembly", "assemblies"),
-            (drawings, "drawing", "drawings"),
-            (docs, "document", "documents"),
-        ] {
-            if n > 0 {
-                made.push(count(n, one, many));
-            }
-        }
         let mut out: Vec<String> = vec![];
-        if !made.is_empty() {
-            let list = match made.len() {
-                1 => made[0].clone(),
-                n => format!("{} and {}", made[..n - 1].join(", "), made[n - 1]),
-            };
+        if let Some(list) = made_list(&c) {
             out.push(if converted {
                 format!("{list} made, originals kept beside them")
             } else {
                 format!("{list} made")
             });
         }
-        if copied > 0 {
-            out.push(format!("{} copied", count(copied, "file", "files")));
+        if c.copied > 0 {
+            out.push(format!("{} copied", count(c.copied, "file", "files")));
         }
         if refused > 0 {
             out.push(format!("{refused} refused"));
@@ -286,6 +261,80 @@ impl Import {
             out.join("; ")
         }
     }
+}
+
+/// What one finished file made, counted as the tray's row and the summary both count it.
+#[derive(Default)]
+struct Counts {
+    parts: usize,
+    asms: usize,
+    drawings: usize,
+    docs: usize,
+    copied: usize,
+}
+
+fn counts(st: &State) -> Counts {
+    let mut c = Counts::default();
+    if let State::Made { made, copied, .. } = st {
+        c.copied = *copied;
+        for (_, k) in made {
+            match k {
+                DocKind::Part | DocKind::SheetMetal => c.parts += 1,
+                DocKind::Assembly => c.asms += 1,
+                DocKind::Drawing => c.drawings += 1,
+                _ => c.docs += 1,
+            }
+        }
+    }
+    c
+}
+
+/// "1 part and 1 assembly", "2 files".
+fn made_list(c: &Counts) -> Option<String> {
+    let made: Vec<String> = [
+        (c.parts, "part", "parts"),
+        (c.asms, "assembly", "assemblies"),
+        (c.drawings, "drawing", "drawings"),
+        (c.docs, "document", "documents"),
+    ]
+    .into_iter()
+    .filter(|x| x.0 > 0)
+    .map(|(n, one, many)| count(n, one, many))
+    .collect();
+    match made.len() {
+        0 => None,
+        1 => Some(made[0].clone()),
+        n => Some(format!("{} and {}", made[..n - 1].join(", "), made[n - 1])),
+    }
+}
+
+/// A finished row's words, and whether part of it failed (the warning colour): "1 part made",
+/// "1 part made, 1 file copied", "→ 1 part (1 didn't build: why)".
+pub fn made_words(st: &State) -> (String, bool) {
+    let State::Made { fold, .. } = st else {
+        return (String::new(), false);
+    };
+    let c = counts(st);
+    let bad: Vec<&String> = fold.iter().filter(|f| f.contains("didn't build")).collect();
+    if !bad.is_empty() || !fold.is_empty() {
+        let mut w = format!("\u{2192} {}", made_list(&c).unwrap_or_else(|| "nothing".into()));
+        if let Some(first) = bad.first() {
+            w.push_str(&format!(
+                " ({} didn't build: {})",
+                bad.len(),
+                first.split(": ").skip(1).collect::<Vec<_>>().join(": ")
+            ));
+        }
+        return (w, !bad.is_empty());
+    }
+    let mut parts: Vec<String> = vec![];
+    if let Some(m) = made_list(&c) {
+        parts.push(format!("{m} made"));
+    }
+    if c.copied > 0 {
+        parts.push(format!("{} copied", count(c.copied, "file", "files")));
+    }
+    (parts.join(", "), false)
 }
 
 /// One file's work, on the worker thread.
@@ -638,26 +687,16 @@ impl Shell {
                                     }
                                 }
                                 State::Made { made, fold, .. } => {
-                                    let words = if fold.is_empty() {
-                                        if made.is_empty() {
-                                            "Copied".to_string()
-                                        } else {
-                                            "Made".to_string()
-                                        }
+                                    let (words, warn) = made_words(&st);
+                                    let into = row
+                                        .dest
+                                        .file_name()
+                                        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                                    ui.label(RichText::new(format!("{words} in {into}")).color(if warn {
+                                        t.warn
                                     } else {
-                                        let bad = fold.iter().filter(|f| f.contains("didn't build")).count();
-                                        let first = fold.iter().find(|f| f.contains("didn't build")).cloned();
-                                        let mut w =
-                                            format!("\u{2192} {}", count(made.len(), "part", "parts"));
-                                        if bad > 0 {
-                                            w.push_str(&format!(
-                                                " ({bad} didn't build: {})",
-                                                first.unwrap_or_default().split(": ").nth(1).unwrap_or("")
-                                            ));
-                                        }
-                                        w
-                                    };
-                                    ui.label(RichText::new(words).color(t.success));
+                                        t.success
+                                    }));
                                     if !fold.is_empty() {
                                         let f = ui.add(
                                             egui::Button::new(if row.fold_open { "Less" } else { "More" })
@@ -679,22 +718,25 @@ impl Shell {
                                         }
                                     }
                                 }
-                                State::Refused { why, keep_both } => {
-                                    ui.add(egui::Label::new(RichText::new(why).color(t.error)).truncate())
-                                        .on_hover_text(why);
-                                    if let Some(n) = keep_both {
-                                        let b = ui.button(format!("Keep both ({n})"));
-                                        places.push((format!("import:keep_both:{}", row.target), b.rect));
-                                        if b.clicked() {
-                                            asks.push((k, "keep_both"));
-                                        }
-                                    }
+                                // a refusal's words wrap under the row (never cut), below
+                                State::Refused { .. } => {
+                                    ui.label(RichText::new("Refused").color(t.error));
                                 }
                                 State::Cancelled => {
                                     ui.label(RichText::new("Cancelled: nothing was written").color(t.ink2));
                                 }
                             }
                         });
+                        if let State::Refused { why, keep_both } = &st {
+                            ui.add(egui::Label::new(RichText::new(why).color(t.error)).wrap());
+                            if let Some(n) = keep_both {
+                                let b = ui.button(format!("Keep both ({n})"));
+                                places.push((format!("import:keep_both:{}", row.target), b.rect));
+                                if b.clicked() {
+                                    asks.push((k, "keep_both"));
+                                }
+                            }
+                        }
                         if row.fold_open
                             && let State::Made { fold, .. } = &st
                         {

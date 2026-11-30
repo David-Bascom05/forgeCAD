@@ -141,6 +141,8 @@ pub struct Docs {
     pub listing_rect: Option<Rect>,
     /// Home › Documents' Import (its tray, its jobs).
     pub import: super::import::Import,
+    /// The breadcrumbs as last drawn ("acme", "pump", "purchased").
+    pub crumbs: Vec<String>,
     /// Imported files seen finished: the listing looks again when more are.
     imported_seen: usize,
     /// New's menu is open; the narrow Places list is open.
@@ -953,6 +955,7 @@ impl Shell {
         let ui = &mut child;
         ui.spacing_mut().item_spacing = vec2(S2, S2);
         let mut places: Vec<(String, Rect)> = vec![];
+        let mut crumb_words: Vec<String> = vec![];
         // the crumbs: place › folder › folder
         ui.horizontal(|ui| {
             ui.set_min_height(h);
@@ -1003,6 +1006,7 @@ impl Shell {
                 }
             }
             let n = crumbs.len();
+            crumb_words = crumbs.iter().map(|c| c.0.clone()).collect();
             for (k, (word, dir)) in crumbs.into_iter().enumerate() {
                 if k > 0 {
                     ui.label(egui::RichText::new("\u{203a}").color(t.ink2));
@@ -1148,6 +1152,7 @@ impl Shell {
         });
         let used = ui.min_rect().height();
         self.places.extend(places);
+        self.home.docs.crumbs = crumb_words;
         used
     }
 
