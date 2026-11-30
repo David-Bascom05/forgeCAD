@@ -540,6 +540,8 @@ pub enum Role {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Error {
+    /// The document changed after the editor checked an edit.
+    StaleEdit,
     Syntax(SyntaxError),
     /// A static rule broken.
     LooseLiteral {
@@ -904,6 +906,7 @@ pub enum Error {
     Asm(Box<crate::asm::AsmNote>),
     /// iProperties and materials (`props.rs`).
     Props(Box<crate::props::PropErr>),
+    Schematic(Box<crate::schematic::Fault>),
 }
 
 impl Error {
@@ -987,12 +990,20 @@ impl Error {
             | NotAStatement { .. }
             | NameTaken { .. }
             | EditDim { .. }
+            | StaleEdit
             | NotFinite { .. } => None,
             Sheet(e) => e.span(),
             Thermo(e) => e.span(),
             Weld(e) => e.span(),
             Use(e) => e.span(),
             Props(e) => e.span(),
+            Schematic(e) => {
+                if e.file.is_none() {
+                    Some(e.span)
+                } else {
+                    None
+                }
+            }
         }
     }
 
@@ -1053,6 +1064,7 @@ impl Error {
             StillRead { .. } => "StillRead",
             EntityStillRead { .. } => "EntityStillRead",
             ShadowsTopLevel { .. } => "ShadowsTopLevel",
+            StaleEdit => "StaleEdit",
             EditDim { .. } => "EditDim",
             NotFinite { .. } => "NotFinite",
             TooLarge { .. } => "TooLarge",
@@ -1061,6 +1073,7 @@ impl Error {
             Weld(e) => e.kind(),
             Use(e) => e.kind(),
             Props(e) => e.kind(),
+            Schematic(e) => e.kind,
             NotWith { .. } => "NotWith",
             TaperOnCurve { .. } => "TaperOnCurve",
             PathGap { .. } => "PathGap",
@@ -1149,7 +1162,27 @@ impl Error {
             Std(e) => e.fixes(),
             Asm(n) => n.fixes(),
             Props(e) => e.fixes(),
+            Schematic(_) => Vec::new(),
             _ => vec![],
+        }
+    }
+
+    /// What a person may want under the text, on hover or in a detail: a failed expect's line as
+    /// written (`expect interferences = 0`), its text being in words.
+    pub fn detail(&self) -> Option<String> {
+        match self {
+            Error::ExpectFailed {
+                metric,
+                cmp,
+                limit,
+                tol,
+                ..
+            } => Some(format!(
+                "expect {}",
+                crate::expect_words::raw(metric.name(), *cmp, *limit, *tol)
+            )),
+            Error::Asm(n) => n.issue.detail(),
+            _ => None,
         }
     }
 
@@ -1299,13 +1332,7 @@ impl Error {
                 limit,
                 tol,
                 ..
-            } => format!(
-                "expect {} {cmp:?} {} +- {}: measured {}",
-                metric.name(),
-                crate::values::fmt(*limit),
-                crate::values::fmt(*tol),
-                crate::values::fmt(*measured)
-            ),
+            } => crate::expect_words::words(metric.name(), *cmp, *limit, *tol, *measured),
             UnknownMetric { metric, .. } => format!("unknown metric {metric}"),
             ExpectCopied { metric, value, .. } => format!(
                 "expect {} is the measured {} exactly: state the intended value and a tolerance",
@@ -1330,6 +1357,7 @@ impl Error {
                 )
             }
             ShadowsTopLevel { name, .. } => format!("{name} is a top-level name; a local may not hide it"),
+            StaleEdit => "The document changed. Apply the edit again on the current version.".into(),
             EditDim { param, want, found } => format!("{param} is a {want:?}; the value is a {found:?}"),
             NotFinite { param, value } => {
                 format!("{param} cannot be set to {value}: only a finite number is written")
@@ -1342,6 +1370,7 @@ impl Error {
             Weld(e) => e.text(),
             Use(e) => e.text(),
             Props(e) => e.text(),
+            Schematic(e) => e.message.clone(),
             NotWith { func, arg, with, .. } => format!("{func}: {arg} does not apply with {with}"),
             TaperOnCurve { sketch, .. } => format!(
                 "sketch {sketch}'s outline has a spline side: a taper has no exact form on it (draw it of lines and arcs, or loft to a smaller outline)"
@@ -1444,6 +1473,7 @@ impl Error {
             ExpectFailed {
                 metric,
                 measured,
+                cmp,
                 limit,
                 tol,
                 ..
@@ -1452,6 +1482,10 @@ impl Error {
                 ("measured", (*measured).into()),
                 ("limit", (*limit).into()),
                 ("tol", (*tol).into()),
+                (
+                    "expect",
+                    s(&crate::expect_words::raw(metric.name(), *cmp, *limit, *tol)),
+                ),
             ],
             Regions { sketch, count, .. } => vec![("sketch", s(sketch)), ("count", (*count as f64).into())],
             SketchConflict { sketch, rows, .. } => vec![
@@ -1481,6 +1515,10 @@ impl Error {
             Weld(e) => e.data(),
             Use(e) => e.data(),
             Props(e) => e.data(),
+            Schematic(e) => vec![
+                ("file", e.file.clone().map_or(Json::Null, Into::into)),
+                ("source_span", span_json(e.span)),
+            ],
             NotWith { func, arg, with, .. } => vec![("func", s(func)), ("arg", s(arg)), ("with", s(with))],
             TaperOnCurve { sketch, .. } => vec![("sketch", s(sketch))],
             PathGap { index, .. } => vec![("index", (*index as f64).into())],

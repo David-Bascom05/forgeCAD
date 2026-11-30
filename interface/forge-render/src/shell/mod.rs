@@ -27,6 +27,7 @@ pub mod dwgdoc;
 mod dwgdoc_edit_ui;
 mod dwgdoc_ui;
 pub mod dwgprops;
+pub mod electronics;
 pub(crate) mod empty;
 pub mod env;
 pub mod fg;
@@ -52,8 +53,10 @@ pub mod materials;
 mod measure_ui;
 pub mod occedit;
 pub mod panel;
+pub mod pcb;
 pub(crate) mod placed;
 mod ribbon;
+mod rule_policy;
 pub mod robot;
 pub mod settings;
 pub mod sheet;
@@ -150,6 +153,11 @@ pub enum Edge {
 pub enum Action {
     /// An untitled Forge part, in a tab.
     New,
+    NewElectronics(bool),
+    NewPcb,
+    Pcb(pcb::Command),
+    AttachDatasheet,
+    Electronics(electronics::Tool),
     Open,
     Undo,
     Redo,
@@ -442,6 +450,8 @@ pub struct Shell {
     pub new_drawing: Option<drawing::NewDrawing>,
     /// A DWG file is open: AutoCAD's layout instead of the model's (`dwgdoc.rs`).
     pub dwgdoc: Option<dwgdoc::DwgDoc>,
+    pub pcb: Option<pcb::Editor>,
+    pub electronics: Option<electronics::Editor>,
     /// A robot document is open: its panel beside its source (`robot_ui.rs`).
     pub robot: Option<robot::RobotPanel>,
     /// A machining document is open: the Manufacture workspace over its part (`cam/`).
@@ -528,6 +538,8 @@ impl Default for Shell {
             drawing: None,
             new_drawing: None,
             dwgdoc: None,
+            pcb: None,
+            electronics: None,
             robot: None,
             cam: None,
             camsim: None,
@@ -822,6 +834,14 @@ impl Shell {
         let s = ctx.content_rect();
         let p = ui.painter().clone();
         p.rect_filled(s, 0.0, t.bg);
+        if self.pcb.is_some() {
+            self.pcb_ui(ui);
+            return;
+        }
+        if self.electronics.is_some() {
+            self.electronics_ui(ui);
+            return;
+        }
         if self.fea_open {
             let top = s.top() + TITLE_H + TABS_H;
             let bottom = (s.bottom() - DOCS_H - STATUS_H).max(top);
@@ -945,6 +965,7 @@ impl Shell {
         self.sheet_ui(&ctx);
         self.machine_ui(&ctx);
         self.build_banner(ui);
+        self.sync_banner(ui);
         self.view_toolbar(&ctx);
         self.sketch_ui(&ctx);
         self.mode_bar(&ctx);
@@ -1199,6 +1220,10 @@ impl Shell {
                 continue;
             }
             let name: String = match k {
+                k if self.pcb.is_some() => ["PCB Layout", "Inspect", "View"][k].into(),
+                k if self.electronics.is_some() => {
+                    electronics::tab_name(self.electronics.as_ref().unwrap().library(), k).to_owned()
+                }
                 k if dwg => dwgdoc::TABS[k].to_string(),
                 k if drawing => drawing::TABS[k].to_string(),
                 SHEET_TAB => "Sheet Metal".into(),
@@ -1351,6 +1376,16 @@ impl Shell {
     /// In an environment, its own tabs then Inspect, View and Manage; else the design's, then
     /// Environments (Thermoform, Flat Pattern and the rest are entered from there).
     pub fn tab_order(&self) -> Vec<usize> {
+        if self.pcb.is_some() {
+            return vec![0, 1, 2];
+        }
+        if let Some(e) = &self.electronics {
+            return if e.library() {
+                vec![0, 1, 2]
+            } else {
+                vec![0, 3, 1, 2]
+            };
+        }
         if let Some(v) = self.env_tabs() {
             return v;
         }
@@ -1704,6 +1739,9 @@ impl Shell {
         // Settings, the modal over everything (not while it takes a key for a command)
         } else if self.prefs.open && self.prefs.capture.is_none() {
             self.prefs.open = false;
+        } else if let Some(b) = self.sheet.bend_sim.as_mut().filter(|b| b.pending_replace.is_some()) {
+            // the bend simulation's re-plan question: Esc is Keep mine (UX-LEAD)
+            b.pending_replace = None;
         } else if let Some(w) = self.cam.as_mut().filter(|w| w.escape_level()) {
             // the Manufacture workspace: its dialog, else its floating window
             w.escape();
@@ -1971,15 +2009,19 @@ impl Shell {
             let model_open = self.fg.is_some() && self.drawing.is_none();
             let mut items = vec![
                 ("New", Some(Action::New)),
+                ("New PCB", Some(Action::NewPcb)),
+                ("New Schematic", Some(Action::NewElectronics(false))),
+                ("New Symbol Library", Some(Action::NewElectronics(true))),
                 ("New Sheet Metal", Some(Action::Sheet(sheet::SheetCmd::NewPart))),
                 ("Open…", Some(Action::Open)),
             ];
             // a Forge file is written when asked (Ctrl+S too)
             items.push((
                 "Save",
-                (model_open || self.fea_open).then_some(Action::Fg(FgCmd::Save)),
+                (model_open || self.fea_open || self.electronics.is_some() || self.pcb.is_some())
+                    .then_some(Action::Fg(FgCmd::Save)),
             ));
-            if self.fea_open {
+            if self.fea_open || self.electronics.is_some() || self.pcb.is_some() {
                 items.push(("Save As…", Some(Action::SaveAs)));
             }
             items.push(("New Drawing…", model_open.then_some(Action::NewDrawing)));

@@ -196,6 +196,9 @@ fn window_chosen(v: &mut View, ids: &crate::render::ViewIds, ask: &WindowAsk) ->
 }
 
 pub struct Gui {
+    /// When the status line last took a sync note (a collaborator's version, a refusal): a build
+    /// summary does not write over it for a few seconds (it came right after and hid it).
+    sync_note_at: Option<crate::plat::Instant>,
     /// A photo of the view on its way back from the GPU (`gui_record.rs`).
     photo: Option<gui_record::PhotoJob>,
     /// A recording under way (`gui_record.rs`).
@@ -373,6 +376,7 @@ impl Gui {
         let warm = ctx.run_ui(warm_input, |ui| warm_shell.ui(ui));
         warm_shell.out.clear();
         Gui {
+            sync_note_at: None,
             audit_shapes: None,
             photo: None,
             recording: None,
@@ -495,6 +499,38 @@ impl Gui {
                 }
             }
             return true;
+        }
+        if path.ends_with(".fg")
+            && let Ok(src) = forge_dirs::fs::read_to_string(path)
+        {
+            if forge_lang::pcb::is_board(&src) {
+                return match crate::shell::pcb::Editor::open(Some(path), src) {
+                    Ok(e) => {
+                        self.shell.pcb = Some(e);
+                        self.shell.name = name_of(path);
+                        self.shell.tab = 0;
+                        true
+                    }
+                    Err(e) => {
+                        self.shell.status = e;
+                        false
+                    }
+                };
+            }
+            if forge_lang::schematic::is_document(&src) {
+                return match crate::shell::electronics::Editor::open(Some(path), src) {
+                    Ok(editor) => {
+                        self.shell.name = name_of(path);
+                        self.shell.electronics = Some(editor);
+                        self.shell.tab = 0;
+                        true
+                    }
+                    Err(msg) => {
+                        self.shell.status = msg;
+                        false
+                    }
+                };
+            }
         }
         // a drawing opens in the Drawing environment
         if path.ends_with(".fg")
@@ -1015,7 +1051,19 @@ impl Gui {
     }
 
     /// The tool calls and view changes the chrome asked for; the window's things go to the host.
+    pub fn attach_pdf(&mut self, path: &str, id: &str, bytes: &[u8]) -> Result<(), String> {
+        self.shell
+            .electronics
+            .as_mut()
+            .ok_or("Select the original document and attach again.")?
+            .attach(path, id, bytes)
+    }
+
     fn apply(&mut self) -> Vec<Action> {
+        if let Some(path) = self.shell.electronics.as_mut().and_then(|e| e.open_file.take()) {
+            self.open_document(&path, true);
+        }
+
         self.versions_frame();
         let mut host = Vec::new();
         for a in std::mem::take(&mut self.shell.out) {
@@ -1109,6 +1157,43 @@ impl Gui {
                 // after the rest, which are this document's
                 Action::Doc(c) => {
                     self.doc_later.push(c);
+                    continue;
+                }
+                Action::NewPcb => {
+                    self.new_typed_document(crate::shell::docs::DocKind::Pcb);
+                    continue;
+                }
+                Action::Undo | Action::Redo if self.shell.pcb.is_some() => {
+                    self.shell.pcb.as_mut().unwrap().step(a == Action::Redo);
+                    self.sync_tab();
+                    continue;
+                }
+                Action::FitAll | Action::Home if self.shell.pcb.is_some() => {
+                    self.shell.pcb.as_mut().unwrap().fit = true;
+                    continue;
+                }
+                Action::NewElectronics(library) => {
+                    self.new_typed_document(if library {
+                        crate::shell::docs::DocKind::SymbolLibrary
+                    } else {
+                        crate::shell::docs::DocKind::Schematic
+                    });
+                    continue;
+                }
+                Action::Undo | Action::Redo if self.shell.electronics.is_some() => {
+                    let e = self.shell.electronics.as_mut().unwrap();
+                    e.step(a == Action::Redo);
+                    self.sync_tab();
+                    continue;
+                }
+                Action::Fg(crate::shell::FgCmd::Save)
+                    if self.shell.electronics.is_some() || self.shell.pcb.is_some() =>
+                {
+                    self.fg_save();
+                    continue;
+                }
+                Action::FitAll | Action::Home if self.shell.electronics.is_some() => {
+                    self.shell.electronics.as_mut().unwrap().fit = true;
                     continue;
                 }
                 Action::New => {
@@ -2487,7 +2572,25 @@ impl Gui {
         let mut posed = None;
         // the anchors a selection was of, and those of the body now
         let mut renamed: Option<(Arc<crate::fg::AnchorView>, Arc<crate::fg::AnchorView>)> = None;
-        for m in s.poll() {
+        let msgs = s.poll();
+        // a SERVED part: collaborators' text, and what the link has to say
+        // (said whether or not a link is live: a pause's reason most of all)
+        if let Some(n) = s.sync_note.take() {
+            self.shell.status = n;
+            self.sync_note_at = Some(crate::plat::Instant::now());
+        }
+        if std::mem::take(&mut s.sync_changed)
+            && let Some(p) = &mut self.shell.fg
+        {
+            p.source = s.src.clone();
+            p.dirty = s.dirty();
+        }
+        if let Some(p) = &mut self.shell.fg
+            && p.sync_paused != s.sync_paused
+        {
+            p.sync_paused = s.sync_paused.clone();
+        }
+        for m in msgs {
             let mut b = match m {
                 crate::fg::Msg::Built(b) => *b,
                 crate::fg::Msg::Posed { poses, .. } => {
@@ -2562,7 +2665,7 @@ impl Gui {
                 }
                 // the edit that asked for this build says what it did first, then the build: on
                 // every build of that edit (its number was kept when it was sent)
-                self.shell.status = match &p.said {
+                let status = match &p.said {
                     Some((w, Some(at))) if *at == b.seq && b.checked && !b.preview => {
                         format!("{w}: done · {}", p.summary)
                     }
@@ -2572,6 +2675,13 @@ impl Gui {
                         p.summary.clone()
                     }
                 };
+                // (a sync note just said stays readable: the summary is in the panel too)
+                if !self
+                    .sync_note_at
+                    .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(5))
+                {
+                    self.shell.status = status;
+                }
             }
             // every mesh so far, moved out rather than copied (a big import's are tens of MB)
             let restaged = b.asm.as_mut().and_then(|a| a.restage.take());
@@ -3833,6 +3943,20 @@ impl Gui {
             self.fea_save_to(&path);
             return;
         }
+        let path = self
+            .shell
+            .pcb
+            .as_ref()
+            .map(|e| e.path.clone())
+            .or_else(|| self.shell.electronics.as_ref().map(|e| e.path.clone()));
+        if let Some(path) = path {
+            if let Some(path) = path {
+                self.save_as(&path);
+            } else {
+                self.shell.out.push(Action::SaveAs);
+            }
+            return;
+        }
         let Some(s) = &mut self.fg else { return };
         // an untitled one: the host asks where
         if s.path.is_none() {
@@ -3845,7 +3969,7 @@ impl Gui {
             Ok(()) => format!("Saved {path}"),
             Err(why) => why.clone(),
         };
-        if saved.is_ok() {
+        if saved.is_ok() && !(cfg!(target_arch = "wasm32") && s.served()) {
             self.versions_saved(&path, None);
         }
         self.fg_text();

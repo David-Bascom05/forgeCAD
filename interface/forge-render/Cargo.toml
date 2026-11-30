@@ -42,6 +42,8 @@ forge-keep = { path = "../forge-keep" }
 forge-wall = { path = "../forge-wall" }
 forge-lang = { path = "../forge-lang" }
 forge-fea-lang = { path = "../forge-fea-lang" }
+# hosted collaboration: the protocol (both hosts); a LOCAL project never runs it
+forge-sync = { path = "../forge-sync" }
 forge-urdf = { path = "../forge-urdf" }
 forge-bend-lang = { path = "../forge-bend-lang" }
 forge-harness = { path = "../../kernel/forge-harness" }
@@ -100,6 +102,8 @@ zune-core = { version = "=0.5.3", default-features = false, features = ["std"] }
 # the desktop's own: file dialogs, egui on a window, the Agent tab's OpenAI-compatible endpoints
 # and their keys in the Secret Service
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# a SERVED project's connection (its own thread and socket)
+forge-remote = { path = "../forge-remote" }
 rfd = { version = "=0.17.2", default-features = false, features = ["xdg-portal", "pollster"] }
 egui-winit = { version = "=0.37.0", default-features = false, features = ["wayland", "x11", "smithay-clipboard"] }
 ureq = { version = "=3.5.0", default-features = false, features = ["rustls"] }
@@ -118,7 +122,9 @@ js-sys = "=0.3.107"
 # the clock (std's Instant panics in a browser), already in winit's tree
 web-time = "=1.1.0"
 # the page: its storage, fetch, workers (already in wgpu's tree)
-web-sys = { version = "=0.3.107", features = ["Window", "Storage", "console", "Navigator", "Clipboard", "Element", "HtmlCanvasElement"] }
+# WebSocket, MessageEvent, BinaryType: a served project's link (src/websync.rs; approved by the
+# coordinator, recorded in docs/interface-design.md)
+web-sys = { version = "=0.3.107", features = ["Window", "Storage", "console", "Navigator", "Clipboard", "Element", "HtmlCanvasElement", "WebSocket", "MessageEvent", "BinaryType"] }
 
 [lints.rust]
 unsafe_code = "forbid"
@@ -133,3 +139,7 @@ zbus-secret-service-keyring-store = { version = "=1.0.1", features = ["crypto-ru
 apple-native-keyring-store = { version = "=1.0.2", features = ["keychain"] }
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store = "=1.1.0"
+
+[dev-dependencies]
+forge-server = { path = "../forge-server" }
+forge-remote = { path = "../forge-remote" }

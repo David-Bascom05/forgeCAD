@@ -2,6 +2,7 @@ mod agent_bridge;
 mod fea;
 mod fg;
 mod model;
+mod simplify;
 mod serve;
 mod web;
 
@@ -44,6 +45,8 @@ fn usage() -> ExitCode {
          forgecad record F [--env E] [--out F.mp4|DIR] [--fps N] [--size WxH] [--seconds S] [--frames]\n       \
            (the environment's timeline, or a turntable, to MP4 by ffmpeg or PNG frames; no window)\n       \
          forgecad build|check|query|measure|render|export FILE.fg [ARGS] [--json] [--labels SEL] [--px N] [--at FEAT] [-o OUT]\n       \
+         forgecad simplify preview|create SOURCE [--holes MM] [--pockets MM] [--bosses MM] [--components MM] [-o DERIVED.fg] [--json]\n       \
+         forgecad simplify refresh|pause|resume|detach DERIVED.fg\n       \
          forgecad edit FILE.fg 'OP'.. [--base VERSION]   (typed ops, as a part's fixes give them; export F.fg stl|3mf|obj|urdf|dxf [SHEET])\n       \
          forgecad fea PART.fg --inspect-boundary CHORD_MM | --inspect-volume CHORD_MM [--vtk MESH.vtk]\n       \
          forgecad fea CASE.inp --check-deck\n       \
@@ -52,6 +55,9 @@ fn usage() -> ExitCode {
          forgecad fea SOLID.fg [--case NAME] [--inspect | --inspect-faces | --mesh-signature | --split-tet ELEMENT | --solid-deck MODEL.inp | --vtk RESULT.vtk]\n       \
          forgecad fea STUDY.fg [--inspect | --compare BASELINE.fg | --preview VIEW.png | --vtk RESULT.vtk | --shell-deck MODEL.inp | --case-deck NAME CASE.inp | --refine displacement|stress LEVELS]   (structural study or assembly binding inspection)\n       \
          forgecad cam FILE.fg [sheet] [--json] [-o OUT]   (a machining document: certified toolpaths, the program or setup sheet)\n       \
+         forgecad export FILE.fg pcb-fab [VARIANT] -o OUTPUT.zip\n       \
+         forgecad pcb FILE.fg [summary|libraries|layers|stackup|finishes|routing|placements|pads|connectivity|ratsnest|artwork LAYER_ID|artwork SIDE FILM|handoff [VARIANT]|repack [fixed=J1,J2] [gap=MM] [rotate] [circuit=REF,REF] [independent] [BLOCK:VERSION@REF=X,Y,DEG ...]|floorplan [variant=ID] [NAME@GROUP=DX,DY ...]|drc] [--json]\n       \
+         forgecad schematic FILE.fg [pin PATH [VARIANT]|tree PATH|sheet PATH|libraries|nets|diff-pairs|links|symbols|board [VARIANT]|erc [VARIANT]] [--json]\n       \
          forgecad bend FILE.fg [sheet|program] [--json] [-o OUT]   (a bending document: simulated; its setup sheet, or its press-brake program where the format is openly specified)\n       \
          forgecad diff A.fg B.fg [volume]   (what B changed from A: features, params, faces, volume)\n       \
          forgecad help [forge | WORD]   (the .fg language, or its sections on WORD)\n       \
@@ -62,6 +68,7 @@ fn usage() -> ExitCode {
          forgecad import FILE.FCStd [-o DIR] [--json]   (each body a part file DIR/<file>.<body>.fg)\n       \
          forgecad import FILE.step|stp|igs|iges|brep|x_t|x_b [-o DIR] [--json]   (the model beside DIR/<file>.fg, which imports it)\n       \
          forgecad convert FILE.step|stp|igs|iges|brep|x_t|x_b -o OUT.step [ap242] [--json]   (its solids as STEP)\n       \
+         forgecad electronics-library install EXECUTABLE   (install a trusted Rust package for this user)\n       \
          forgecad tool import FILE.json|FILE.tools [--project DIR | --user] [--json]   (a Fusion tool library into your own cam/ tools, cited to the file)\n       \
          forgecad machine SETUP.toml [--json]   (posted G-code on a machine: timeline, collisions, removal)\n       \
          forgecad machine list [--json] | new NAME (--from M | --template T) [--project] | check FILE|NAME [--json]   (your own machines)\n       \
@@ -254,6 +261,20 @@ fn main() -> ExitCode {
     match args.get(1).map(String::as_str) {
         None => open_app(&[]),
         Some("open") => open_app(&args[2..]),
+        Some("electronics-library")
+            if matches!(args.get(2).map(String::as_str), Some("install")) && args.len() == 4 =>
+        {
+            match forge_lang::electronics_library::install(std::path::Path::new(&args[3])) {
+                Ok(uri) => {
+                    println!("{uri}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Some("agent") => agent_bridge(&args[2..]),
         Some("update") => update(&args[2..]),
         Some(c @ ("photo" | "record")) => capture(c, &args[2..]),
@@ -296,6 +317,7 @@ fn main() -> ExitCode {
         Some("web") => web::main(&args[2..]),
         Some("import") if args.len() >= 3 => import(&args[2..]),
         Some("convert") if args.len() >= 3 => convert(&args[2..]),
+        Some("simplify") => simplify::run(&args[2..]),
         Some("machine") if args.len() >= 3 => machine(&args[2..]),
         Some("tool") if args.len() >= 4 && args[2] == "import" => tool_import(&args[3..]),
         Some("mesh") if args.len() >= 3 => mesh(&args[2..]),
@@ -790,8 +812,29 @@ fn command(cmd: &str, argv: &[String]) -> ExitCode {
     }
     let r = fg::Session::new(None, true).run(cmd, &a, &forge_agent::json::Json::Null);
     let mut text = if json { r.json.to_string() } else { r.text };
+    if cmd == "schematic"
+        && matches!(
+            a.words.first().map(String::as_str),
+            Some("svg" | "symbol-svg" | "bom-csv")
+        )
+        && let Some(content) = r.json.get("result").and_then(forge_agent::json::Json::str)
+    {
+        if let Some(path) = out.as_deref() {
+            if let Err(e) = std::fs::write(path, content) {
+                eprintln!("writing {path}: {e}");
+                return ExitCode::FAILURE;
+            }
+            if !json {
+                text = format!("wrote {path}");
+            }
+        } else if !json {
+            text = content.to_owned();
+        }
+    }
     if let Some(png) = &r.png {
         let ext = match cmd {
+            "schematic" if a.words == ["pdf"] => "pdf",
+            "export" if a.words.first().is_some_and(|w| w == "pcb-fab") => "zip",
             "export" if a.words.first().is_some_and(|w| w == "dxf") => "dxf",
             "export" if a.words.first().is_some_and(|w| w == "dwg") => "dwg",
             "export" if a.words.first().is_some_and(|w| w == "stl") => "stl",

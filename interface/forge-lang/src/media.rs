@@ -23,11 +23,10 @@ static FONTS: Cache<forge_font::Font> = Mutex::new(None);
 static SOLIDS: Cache<Body> = Mutex::new(None);
 
 const FONT_KINDS: &[&str] = &["ttf", "otf"];
-const SOLID_KINDS: &[&str] = &[
-    "step", "stp", "brep", "igs", "iges", "x_t", "x_b", "xmt_txt", "xmt_bin",
-];
+pub(crate) const SOLID_KINDS: &[&str] = &["step", "stp", "brep", "igs", "iges", "x_t", "x_b", "xmt_txt", "xmt_bin"];
 /// The most a file may be: larger ones are refused unread.
-const LIMIT: u64 = 64 << 20;
+/// Largest media asset that a Forge document can reopen.
+pub const MAX_ASSET_BYTES: u64 = 64 << 20;
 
 /// A file beside the part file. Under a session root (`root`, canonical), nothing outside it is
 /// found: every such refusal is the same `Missing`.
@@ -64,6 +63,8 @@ pub(crate) fn locate(dir: &Path, root: Option<&Path>, file: &str) -> Result<Path
     if root.is_some_and(|r| !p.starts_with(r)) {
         return Err(FileProblem::Outside);
     }
+    // a device, a fifo, a socket, a folder: no file of its kind, never opened; the size is
+    // checked by the read, which records it
     if !forge_dirs::fs::metadata(&p)
         .map_err(|_| FileProblem::Missing)?
         .is_file()
@@ -80,12 +81,12 @@ fn cached<T>(
     parse: impl FnOnce(&[u8]) -> Result<T, FileProblem>,
 ) -> Result<Arc<T>, FileProblem> {
     // a refusal says nothing of what the file holds
-    let data = crate::deps::read_plain(&path, LIMIT).map_err(|r| {
+    let data = crate::deps::read_plain(&path, MAX_ASSET_BYTES).map_err(|r| {
         crate::deps::media_read_failure(&path, &r);
         match r {
             crate::deps::Refused::NotPlain => FileProblem::WrongKind,
             crate::deps::Refused::TooBig(_) => {
-                FileProblem::Unreadable(format!("larger than {} MB", LIMIT >> 20))
+                FileProblem::Unreadable(format!("larger than {} MB", MAX_ASSET_BYTES >> 20))
             }
             crate::deps::Refused::Io(_) => FileProblem::Unreadable("could not be read".into()),
         }
@@ -576,11 +577,11 @@ mod tests {
     fn an_oversized_media_refusal_tracks_length_without_opening_the_payload() {
         let root = dir("size");
         let path = root.join("large.step");
-        fs::File::create(&path).unwrap().set_len(LIMIT + 1).unwrap();
+        fs::File::create(&path).unwrap().set_len(MAX_ASSET_BYTES + 1).unwrap();
         let watch = deps::watch();
         assert!(solid(Some(&root), Some(&root), "large.step", Span::default()).is_err());
         let seen = watch.done();
-        assert!(matches!(seen.0.get(&path),Some(Seen::Big(n,_)) if *n==LIMIT+1));
+        assert!(matches!(seen.0.get(&path),Some(Seen::Big(n,_)) if *n == MAX_ASSET_BYTES + 1));
         assert!(seen.current());
         fs::write(&path, b"replacement").unwrap();
         assert!(!seen.current());

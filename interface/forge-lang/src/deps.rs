@@ -625,14 +625,14 @@ fn modified_nanos(meta: &forge_dirs::fs::Metadata) -> u64 {
 }
 
 /// What a path holds now, looked at as it was when recorded.
-fn now(path: &Path, was: Seen) -> Seen {
+fn now(path: &Path, was: Seen, limit: u64) -> Seen {
     match was {
         Seen::Source { len, .. } => source_now(path, Some(len)).unwrap_or(Seen::UnreadableSource),
         Seen::UnreadableSource => source_now(path, None).unwrap_or(Seen::UnreadableSource),
         Seen::Absent | Seen::There => presence(path),
-        Seen::Bytes(_) => contents(path, LIMIT),
+        Seen::Bytes(_) => contents(path, limit),
         Seen::MediaOpenFailure => {
-            if matches!(open_plain(path, LIMIT), Err(Refused::NotPlain)) {
+            if matches!(open_plain(path, limit), Err(Refused::NotPlain)) {
                 was
             } else {
                 Seen::There
@@ -640,12 +640,12 @@ fn now(path: &Path, was: Seen) -> Seen {
         }
         Seen::MediaReadFailure => {
             use std::io::Read;
-            let failed = open_plain(path, LIMIT)
-                .is_ok_and(|f| std::io::copy(&mut f.take(LIMIT + 1), &mut std::io::sink()).is_err());
+            let failed = open_plain(path, limit)
+                .is_ok_and(|f| std::io::copy(&mut f.take(limit + 1), &mut std::io::sink()).is_err());
             if failed { was } else { Seen::There }
         }
         Seen::Big(..) => match forge_dirs::fs::symlink_metadata(path) {
-            Ok(m) if m.is_file() && m.len() > LIMIT => Seen::Big(m.len(), modified_nanos(&m)),
+            Ok(m) if m.is_file() && m.len() > limit => Seen::Big(m.len(), modified_nanos(&m)),
             _ => presence(path),
         },
     }
@@ -724,6 +724,11 @@ impl Deps {
 
     /// Whether every file still holds what it held (and every missing one is still missing).
     pub fn current(&self) -> bool {
+        self.current_with_limits(|_| LIMIT)
+    }
+
+    /// Check each dependency with the same byte limit its loader used.
+    pub(crate) fn current_with_limits(&self, limit: impl Fn(&Path) -> u64) -> bool {
         // Recheck the original fence before reading any previously admitted
         // target, including when an intermediate directory is now a symlink.
         !self.2.mixed
@@ -731,12 +736,12 @@ impl Deps {
                 .1
                 .iter()
                 .all(|((name, lookup), was)| lookup.resolve(name) == *was)
-            && self.0.iter().all(|(p, h)| now(p, *h) == *h)
+            && self.0.iter().all(|(p, h)| now(p, *h, limit(p)) == *h)
             && self.displaced_media().all(|(p, h)| {
                 !matches!(
                     self.0.get(p),
                     Some(Seen::Bytes(_) | Seen::Big(..) | Seen::MediaOpenFailure | Seen::MediaReadFailure)
-                ) && now(p, h) == h
+                ) && now(p, h, limit(p)) == h
             })
     }
 
@@ -783,7 +788,7 @@ impl Deps {
         bindings
             .into_iter()
             .all(|((path, lookup), target)| lookup.resolve(path) == *target)
-            && files.into_iter().all(|((path, _), seen)| now(path, seen) == seen)
+            && files.into_iter().all(|((path, _), seen)| now(path, seen, LIMIT) == seen)
     }
 
     /// One hash of all of it.

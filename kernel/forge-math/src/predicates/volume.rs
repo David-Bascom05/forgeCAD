@@ -2,7 +2,7 @@
 //! Both filters enclose rounding in coordinate differences as well as products.
 //! When the filter cannot certify a sign, evaluate the original input exactly.
 use crate::{Point3, Vec3};
-use forge_num::Dy;
+use forge_num_core::Dy;
 
 // Every nonzero input in this window is a multiple of 2^-180. Differences of
 // inputs are at most 2^129. Even the degree-five permanent (72 monomials)

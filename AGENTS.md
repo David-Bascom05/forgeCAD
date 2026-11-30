@@ -100,3 +100,14 @@ Machine models, by the repo owner's explicit decision: the machine makers' publi
 committed: per-body meshes under `kernel/forge-machine/data/models/` (Git LFS, excluded from
 normal clones by `.lfsconfig`), test fixtures and regions cut from them, and clips or images
 rendered with them. No licence record is needed for these. Keep raw vendor archives out of main.
+Haas Tooling workholding models likewise (David, of the `haas-tooling-step` upload: "They are totally ok to
+include in the repo I checked."): the STEP files used and their per-body meshes under
+`kernel/forge-workholding/data/models/haas-tooling/` (Git LFS, excluded from normal clones).
+
+
+For PCB work, query `schematic F erc [VARIANT]` and `pcb B handoff [VARIANT]` together.
+Each `signal_paths` entry describes one source-to-receiver branch. Join its terminals to
+the component pads. Use a compatible role as evidence of function. Mismatch and unknown
+point back to the named pins. Get physical constraints from declared rules and stackup.
+Component `derived_attributes` give fitted strap results and their input evidence. The
+`matched` and `default` statuses carry typed values. See [the routing design](research/electronics/routing-strategy.md).

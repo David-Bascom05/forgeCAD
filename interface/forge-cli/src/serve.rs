@@ -18,7 +18,68 @@ type Tool = (
     &'static [(&'static str, &'static str)],
 );
 
-const TOOLS: [Tool; 18] = [
+const TOOLS: &[Tool] = &[
+    (
+        "plan_fulfillment",
+        "Confirm a typed candidate on an existing hand-drawn circuit. Returns one checked edit and the source version.",
+        5,
+        &[
+            ("file", "schematic .fg"),
+            ("want", "qualified consumer pin"),
+            ("give", "qualified provider pin"),
+            ("role", "declared role ID"),
+            ("id", "new relationship identifier"),
+            ("return_from", "optional provider return pin"),
+            ("return_to", "optional consumer return pin"),
+        ],
+    ),
+    (
+        "new_schematic",
+        "Create a new empty native schematic or symbol library under the writable root.",
+        2,
+        &[("file", "new .fg path"), ("kind", "schematic or symbol_library")],
+    ),
+    (
+        "plan_bypass",
+        "From a selected consumer pin, propose a checked symbol placement, supply wire, return wire and typed fulfillment. Send the returned ops and version to edit to commit once.",
+        10,
+        &[
+            ("file", "schematic .fg"),
+            ("want", "qualified consumer pin"),
+            ("return_pin", "qualified return terminal"),
+            ("symbol", "library-qualified capacitor symbol"),
+            ("give", "provider pin key on that symbol"),
+            ("return_key", "return pin key on that symbol"),
+            ("role", "declared bypass role ID"),
+            ("id", "new .fg occurrence name"),
+            ("x_mm", "sheet X in mm"),
+            ("y_mm", "sheet Y in mm"),
+        ],
+    ),
+    (
+        "pcb",
+        "Inspect a rigid PCB document, its stack and authored copper, or repack individual footprints with repack [fixed=J1,J2] [gap=MM] [rotate] [circuit=REF,REF] [independent] [BLOCK:VERSION@REF=X,Y,DEG ...], or compare translated placements with floorplan [variant=ID] [NAME@GROUP=DX,DY ...] in millimetres. Use handoff [VARIANT] for per-branch signal compatibility and fitted component attributes.",
+        1,
+        &[
+            ("file", "path to a PCB .fg"),
+            (
+                "sel",
+                "summary, libraries, layers, stackup, finishes, routing, placements, pads, ratsnest, artwork LAYER_ID, artwork top|bottom mask|paste|silk, artwork copper LAYER, connectivity, handoff [VARIANT], floorplan [variant=ID] [NAME@GROUP=DX,DY ...] or drc",
+            ),
+        ],
+    ),
+    (
+        "schematic",
+        "Inspect a native schematic or symbol library. Typed roles, pin candidates, confirmed links, net partitions, sheet geometry, ERC, rooted wiring and the fitted BOM. The board selector returns signal_paths with active pin contracts and per-branch compatibility, plus derived_attributes for each fitted component. Resolve mismatches in the schematic and keep unknown paths unclassified. Use edit for checked source changes.",
+        1,
+        &[
+            ("file", "path to .fg"),
+            (
+                "sel",
+                "summary, libraries, symbols, symbol ID, sheet PATH, erc, nets, diff-pairs, links, pin PATH [VARIANT], tree PATH, search TERMS, variants, bom [VARIANT], bom-csv [VARIANT], board [VARIANT], erc [VARIANT], plan-reannotate [SHEET], plan-block copy|move SCOPE DX_MM DY_MM OBJECT..., plan-block copy-to SOURCE DESTINATION DX_MM DY_MM OBJECT... or pdf",
+            ),
+        ],
+    ),
     (
         "import",
         "A model file (STEP, IGES, .brep, Parasolid .x_t/.x_b) under the root as a part: the file kept in `out` beside a new `<stem>.fg` that imports it (writable sessions). Replies with its solids and what was refused",
@@ -29,6 +90,20 @@ const TOOLS: [Tool; 18] = [
                 "out",
                 "the directory under the root for the part (default: the model's own)",
             ),
+        ],
+    ),
+    (
+        "simplify",
+        "Preview or create a linked simplified part, or refresh, pause, resume or detach it. Writes require a writable session.",
+        2,
+        &[
+            ("file", "source or derived file under the project root"),
+            ("action", "preview|create|refresh|pause|resume|detach"),
+            (
+                "rules",
+                "array of CLI option strings, for example [\"--holes\",\"1\"]",
+            ),
+            ("out", "derived .fg path under the root, required for create"),
         ],
     ),
     (
@@ -97,7 +172,7 @@ const TOOLS: [Tool; 18] = [
         2,
         &[
             ("file", "path to a .fg part"),
-            ("format", "stl|3mf|obj|step|ap214|ap242|dxf|dwg"),
+            ("format", "stl|3mf|obj|step|ap214|ap242|dxf|dwg|pcb-fab"),
             (
                 "options",
                 "e.g. \"tol 0.05 angle 10\", \"ascii\" (STL), \"normals faces\" (OBJ), \"flat\" (an assembly's 3MF)",
@@ -390,7 +465,75 @@ fn call(forge: &mut fg::Session, name: &str, p: &Json) -> Reply {
     if VERSION_TOOLS.contains(&name) {
         return version_tool(name, p);
     }
-    let a = args(p);
+    let mut a = args(p);
+    if name == "new_schematic" {
+        let result = (|| -> Result<Reply, String> {
+            let (root, writable) = FENCE.get().ok_or("no session root")?;
+            if !writable {
+                return Err("the session is read-only".into());
+            }
+            let src = match p.get("kind").and_then(Json::str) {
+                Some("schematic") => forge_lang::schematic::NEW_SCHEMATIC,
+                Some("symbol_library") => "symbol_library\n",
+                _ => return Err("kind must be schematic or symbol_library".into()),
+            };
+            let path = out_place(root, &a.file)?;
+            if path.extension().and_then(|x| x.to_str()) != Some("fg") {
+                return Err("new document needs a .fg extension".into());
+            }
+            let mut file = std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&path)
+                .map_err(|e| e.to_string())?;
+            if let Err(e) = file.write_all(src.as_bytes()) {
+                drop(file);
+                let _ = std::fs::remove_file(&path);
+                return Err(e.to_string());
+            }
+            a.file = path.to_str().ok_or("expected UTF-8 path")?.into();
+            Ok(forge.run("schematic", &a, p))
+        })();
+        return result.unwrap_or_else(|msg| Reply {
+            text: msg.clone(),
+            json: Json::obj(vec![("ok", false.into()), ("error", msg.into())]),
+            ok: false,
+            png: None,
+        });
+    }
+    if name == "plan_fulfillment" {
+        a.words = vec!["plan-fulfillment".into()];
+        for key in ["want", "give", "role", "id", "return_from", "return_to"] {
+            if let Some(value) = p.get(key).and_then(Json::str) {
+                a.words.push(value.into());
+            } else if !key.starts_with("return_") {
+                return fg::fail(format!("missing {key}"));
+            }
+        }
+        return forge.run("schematic", &a, p);
+    }
+    if name == "plan_bypass" {
+        a.words = vec!["plan-bypass".into()];
+        for key in [
+            "want",
+            "return_pin",
+            "symbol",
+            "give",
+            "return_key",
+            "role",
+            "id",
+            "x_mm",
+            "y_mm",
+        ] {
+            let value = match p.get(key) {
+                Some(Json::Str(s)) => s.clone(),
+                Some(Json::Num(n)) if matches!(key, "x_mm" | "y_mm") => n.to_string(),
+                _ => String::new(),
+            };
+            a.words.push(value);
+        }
+        return forge.run("schematic", &a, p);
+    }
     if name == "vendors" {
         let mut v = vec![];
         match p.get("id").and_then(Json::str) {
@@ -398,6 +541,26 @@ fn call(forge: &mut fg::Session, name: &str, p: &Json) -> Reply {
             None => v.push("list".to_string()),
         }
         return match forge_lang::vendor::tool(&v, Some(std::path::Path::new("."))) {
+            Ok((json, text)) => Reply {
+                ok: true,
+                json,
+                text,
+                png: None,
+            },
+            Err(e) => Reply {
+                ok: false,
+                json: Json::obj(vec![("ok", false.into()), ("error", e.as_str().into())]),
+                text: e,
+                png: None,
+            },
+        };
+    }
+    if name == "simplify" {
+        let result = FENCE
+            .get()
+            .ok_or_else(|| "no session root".into())
+            .and_then(|(root, writable)| crate::simplify::rpc(root, *writable, p));
+        return match result {
             Ok((json, text)) => Reply {
                 ok: true,
                 json,
@@ -621,7 +784,7 @@ fn answer(forge: &mut fg::Session, req: &Json, mcp: bool) -> Option<Json> {
             let r = call(forge, name, &arguments);
             let mut content = Vec::new();
             if let Some(png) = &r.png {
-                if name == "export" {
+                if name == "export" || r.json.get("mime").and_then(Json::str) == Some("application/pdf") {
                     // a file, not a picture: an embedded resource
                     let ext = r
                         .json
@@ -673,7 +836,15 @@ fn answer(forge: &mut fg::Session, req: &Json, mcp: bool) -> Option<Json> {
 fn served(r: Reply) -> Json {
     let Json::Obj(mut f) = r.json else { return r.json };
     if let Some(png) = r.png {
-        f.push(("png".into(), b64(&png).into()));
+        let key = if f
+            .iter()
+            .any(|(k, v)| k == "media_type" && v.str() == Some("application/pdf"))
+        {
+            "data"
+        } else {
+            "png"
+        };
+        f.push((key.into(), b64(&png).into()));
     }
     Json::Obj(f)
 }
@@ -686,8 +857,12 @@ fn tool(t: &Tool) -> Json {
             // an op is an object (or its JSON as text), ops a list of them
             let mut f = vec![("description", (*d).into())];
             match *p {
-                "px" => f.insert(0, ("type", "number".into())),
+                "px" | "x_mm" | "y_mm" => f.insert(0, ("type", "number".into())),
                 "op" | "ops" => {}
+                "rules" if name == "simplify" => {
+                    f.push(("type", "array".into()));
+                    f.push(("items", Json::obj(vec![("type", "string".into())])));
+                }
                 _ => f.insert(0, ("type", "string".into())),
             }
             (p.to_string(), Json::obj(f))
@@ -717,12 +892,7 @@ fn tool(t: &Tool) -> Json {
 /// till it exits, as every process did before. Its own cost: the freeing a run paid before, about
 /// 5,500 instructions a run of a small one-sketch part.
 fn release_sketches() {
-    for x in forge_keep::take_all() {
-        if let Ok(sk) = x.downcast::<std::cell::RefCell<forge_lang::sketch::Sk>>() {
-            let named = std::mem::take(&mut sk.borrow_mut().named);
-            drop(named);
-        }
-    }
+    forge_lang::release_sketches();
 }
 
 #[cfg(test)]

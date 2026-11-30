@@ -132,6 +132,41 @@ pub fn mentions_in(s: &Stmt, closed: bool) -> BTreeSet<String> {
     out
 }
 
+/// A schematic role's target pin and intervening symbol resolve after placements
+/// and libraries are read. They still count as references for renames.
+pub(crate) fn deferred_role_arg(prog: &[Stmt], head: &Expr, arg: &str) -> bool {
+    matches!(arg, "connect_to" | "through")
+        && matches!(&head.kind, ExprKind::Name(n) if n == "role")
+        && matches!(prog.first().map(|s|&s.kind),
+            Some(StmtKind::Expr(Expr {kind: ExprKind::Name(n),..})) if n == "schematic" || n == "symbol_library")
+}
+
+fn ordering_reads(prog: &[Stmt], s: &Stmt, closed: bool) -> BTreeSet<String> {
+    if let StmtKind::Assign { value, .. } = &s.kind
+        && let ExprKind::Call(head, args) = &value.kind
+        && args.iter().any(|a| {
+            a.name
+                .as_ref()
+                .is_some_and(|(key, _)| deferred_role_arg(prog, head, key))
+        })
+    {
+        let mut reads = BTreeSet::new();
+        for arg in args.iter().filter(|a| {
+            !a.name
+                .as_ref()
+                .is_some_and(|(key, _)| deferred_role_arg(prog, head, key))
+        }) {
+            names_expr(&arg.value, false, &mut |e| {
+                if let ExprKind::Name(name) = &e.kind {
+                    reads.insert(name.clone());
+                }
+            });
+        }
+        return reads;
+    }
+    mentions_in(s, closed)
+}
+
 /// Whether `span` is exactly a read of a name: one identifier token, not a binder, a member, a
 /// keyword argument's name or a part of a token (Respell's span).
 pub fn reads_at(prog: &[Stmt], span: Span) -> bool {
@@ -395,8 +430,10 @@ fn precheck(prog: &[Stmt], op: &Op, dim_of: &dyn Fn(&ParamKey) -> Option<Dim>) -
                 // up: it may read nothing that what it passes binds
                 let passed = bound(&prog[to..j]);
                 let closed = crate::edit_ops::calls_closed(prog);
-                let reads: BTreeSet<String> =
-                    prog[j..=k].iter().flat_map(|s| mentions_in(s, closed)).collect();
+                let reads: BTreeSet<String> = prog[j..=k]
+                    .iter()
+                    .flat_map(|s| ordering_reads(prog, s, closed))
+                    .collect();
                 if let Some(n) = passed.iter().find(|n| reads.contains(*n)) {
                     return Err(Error::StillRead {
                         name: n.clone(),
@@ -407,7 +444,7 @@ fn precheck(prog: &[Stmt], op: &Op, dim_of: &dyn Fn(&ParamKey) -> Option<Dim>) -
                 unread(prog, &bound(&prog[j..=k]), prog.len(), prog.len())
             }
         }
-        Op::SetArg { id, text, .. } => crate::edit_ops::precheck_set_arg(prog, id, text),
+        Op::SetArg { id, arg, text } => crate::edit_ops::precheck_set_arg(prog, id, arg, text),
         Op::Rename { from, to } => crate::edit_ops::precheck_rename(prog, from, to),
         Op::SetProperty { .. } | Op::Suppress { .. } | Op::Unsuppress { .. } | Op::Respell { .. } => Ok(()),
         Op::AddFeature { before, text } => {
@@ -423,7 +460,7 @@ fn precheck(prog: &[Stmt], op: &Op, dim_of: &dyn Fn(&ParamKey) -> Option<Dim>) -
             };
             // what it reads must be bound above it
             let closed = crate::edit_ops::calls_closed(prog);
-            let reads: BTreeSet<String> = new.iter().flat_map(|s| mentions_in(s, closed)).collect();
+            let reads: BTreeSet<String> = new.iter().flat_map(|s| ordering_reads(prog, s, closed)).collect();
             let later = bound(&prog[at..]);
             if let Some(n) = reads.iter().find(|n| later.contains(*n) && !names.contains(*n)) {
                 return Err(Error::StillRead {
@@ -448,6 +485,9 @@ fn splice(src: &str, lo: u32, hi: u32, text: &str) -> String {
 
 /// The dimension a param's definition gives, from a check of the document.
 pub(crate) fn param_dim(src: &str, key: &ParamKey, at: &At) -> Option<Dim> {
+    if crate::schematic::is_document(src) || crate::pcb::is_document(src) {
+        return crate::electronics::parameter_dimension(src, key);
+    }
     let (run, _) = crate::run(src, at.options(), Default::default());
     dim_in(&run, key)
 }
@@ -587,7 +627,7 @@ fn apply_scoped(
         return apply_scoped(src, body, &inner, Some(prog[k].span.hi - 1), &|_| None);
     }
     precheck(prog, op, dim_of)?;
-    apply_in(src, prog, op, end, dim_of)
+    apply_in(src, prog, op, end)
 }
 
 /// Whether an op edits a component's header (its defaults), at any depth.
@@ -742,13 +782,7 @@ fn scoped(prog: &[Stmt], op: &Op) -> R<Option<(usize, Op)>> {
 }
 
 /// The op on `prog` (the document, or a component's statements ending at `end`, its `}`).
-fn apply_in(
-    src: &str,
-    prog: &[Stmt],
-    op: &Op,
-    end: Option<u32>,
-    dim_of: &dyn Fn(&ParamKey) -> Option<Dim>,
-) -> R<String> {
+fn apply_in(src: &str, prog: &[Stmt], op: &Op, end: Option<u32>) -> R<String> {
     let prog = prog.to_vec();
     match op {
         Op::SetArg { id, arg, text } => crate::edit_ops::apply_set_arg(src, &prog, id, arg, text),
@@ -759,16 +793,6 @@ fn apply_in(
         Op::Respell { span, to } => crate::edit_ops::apply_respell(src, *span, to),
         Op::SetParam { param, value } => {
             let s = param_stmt(&prog, param).ok_or(Error::UnknownParam { param: param.clone() })?;
-            if let Some(d) = dim_of(param)
-                && d != value.dim
-                && d != Dim::Any
-            {
-                return Err(Error::EditDim {
-                    param: param.clone(),
-                    want: d,
-                    found: value.dim,
-                });
-            }
             let r = rhs(s).span;
             Ok(splice(src, r.lo, r.hi, &value.text()))
         }
@@ -1354,6 +1378,18 @@ pub fn apply_checked_in(src: &str, op: &Op, dir: Option<std::path::PathBuf>) -> 
 /// `apply_checked` for a document in `at`: every evaluation it makes (a param's dimension, the
 /// source's errors, the edited text's) has the document's directory and the session's root.
 pub fn apply_checked_at(src: &str, op: &Op, at: &At) -> R<(String, Option<Reach>)> {
+    if crate::pcb::is_document(src) {
+        let next = apply_at(src, op, at)?;
+        crate::pcb::query(&next, at.dir.as_deref(), at.root.as_deref(), &[])
+            .map_err(|e| Error::Schematic(Box::new(e)))?;
+        return Ok((next, None));
+    }
+    if crate::schematic::is_document(src) {
+        let next = apply_at(src, op, at)?;
+        crate::schematic::compile(&next, at.dir.as_deref(), at.root.as_deref())
+            .map_err(|e| Error::Schematic(Box::new(e)))?;
+        return Ok((next, None));
+    }
     // the source evaluated once, when first asked: for a param's dimension (SetParam) and for the
     // errors the edit is checked against (it was two runs of the same text)
     let opts = at.options();
@@ -1448,7 +1484,39 @@ pub fn apply_all_checked_at(src: &str, ops: &[Op], at: &At) -> R<String> {
     for op in ops {
         text = apply_at(&text, op, at)?;
     }
+    if crate::pcb::is_document(src) {
+        crate::pcb::query(&text, at.dir.as_deref(), at.root.as_deref(), &[])
+            .map_err(|e| Error::Schematic(Box::new(e)))?;
+        return Ok(text);
+    }
     let (before, _) = crate::run(src, at.options(), Default::default());
     checked_against(&before, &text, at.options())?;
     Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setting_a_parameter_reads_its_dimension_once() {
+        let op = Op::SetParam {
+            param: ParamKey::parse("w").unwrap(),
+            value: Literal {
+                value: 2.0,
+                dim: Dim::Length,
+            },
+        };
+        let reads = std::cell::Cell::new(0);
+        let result = apply_with("shared w = 1\n", &op, &|_| {
+            reads.set(reads.get() + 1);
+            Some(Dim::Length)
+        });
+        assert!(result.is_ok());
+        assert_eq!(reads.get(), 1);
+        assert!(matches!(
+            apply_with("shared w = 1\n", &op, &|_| Some(Dim::Angle)),
+            Err(Error::EditDim { .. })
+        ));
+    }
 }

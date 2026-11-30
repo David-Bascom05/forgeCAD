@@ -1055,6 +1055,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "forge-bb"
+version = "0.1.0"
+
+[[package]]
 name = "forge-bend-lang"
 version = "0.1.0"
 dependencies = [
@@ -1077,6 +1081,7 @@ dependencies = [
 name = "forge-brake"
 version = "0.1.0"
 dependencies = [
+ "forge-bb",
  "forge-math",
  "forge-mesh",
  "forge-ops",
@@ -1103,6 +1108,7 @@ dependencies = [
  "forge-post",
  "forge-tooling",
  "forge-topo",
+ "forge-workholding",
 ]
 
 [[package]]
@@ -1140,9 +1146,11 @@ dependencies = [
  "forge-cam-3d",
  "forge-cam-geom",
  "forge-dirs",
+ "forge-git",
  "forge-lang",
  "forge-library",
  "forge-machine",
+ "forge-machine-lang",
  "forge-material",
  "forge-math",
  "forge-memo",
@@ -1150,6 +1158,8 @@ dependencies = [
  "forge-post",
  "forge-sketch",
  "forge-tooling",
+ "forge-workholding",
+ "forge-workholding-builder",
 ]
 
 [[package]]
@@ -1279,8 +1289,10 @@ dependencies = [
  "forge-asm",
  "forge-bool",
  "forge-brake",
+ "forge-cam-geom",
  "forge-dirs",
  "forge-draw",
+ "forge-dwg",
  "forge-font",
  "forge-geom",
  "forge-git",
@@ -1293,6 +1305,7 @@ dependencies = [
  "forge-model",
  "forge-ops",
  "forge-sheet",
+ "forge-simplify",
  "forge-sketch",
  "forge-step",
  "forge-thermo",
@@ -1345,6 +1358,8 @@ dependencies = [
  "forge-machine-builder",
  "forge-math",
  "forge-mesh",
+ "forge-topo",
+ "forge-workholding-builder",
 ]
 
 [[package]]
@@ -1360,7 +1375,7 @@ name = "forge-math"
 version = "0.1.0"
 dependencies = [
  "forge-alloc",
- "forge-num",
+ "forge-num-core",
  "forge-par",
 ]
 
@@ -1395,6 +1410,13 @@ dependencies = [
 [[package]]
 name = "forge-num"
 version = "0.1.0"
+dependencies = [
+ "forge-num-core",
+]
+
+[[package]]
+name = "forge-num-core"
+version = "0.1.0"
 
 [[package]]
 name = "forge-ops"
@@ -1415,6 +1437,16 @@ version = "0.1.0"
 dependencies = [
  "forge-cam-geom",
  "forge-tooling",
+]
+
+[[package]]
+name = "forge-remote"
+version = "0.1.0"
+dependencies = [
+ "forge-dirs",
+ "forge-lang",
+ "forge-sync",
+ "forge-ws",
 ]
 
 [[package]]
@@ -1456,9 +1488,12 @@ dependencies = [
  "forge-ops",
  "forge-par",
  "forge-post",
+ "forge-remote",
+ "forge-server",
  "forge-sheet",
  "forge-sketch",
  "forge-step",
+ "forge-sync",
  "forge-thermo",
  "forge-tooling",
  "forge-tooling-builder",
@@ -1490,6 +1525,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "forge-server"
+version = "0.1.0"
+dependencies = [
+ "forge-agent",
+ "forge-git",
+ "forge-history",
+ "forge-lang",
+ "forge-sync",
+ "forge-ws",
+]
+
+[[package]]
 name = "forge-sheet"
 version = "0.1.0"
 dependencies = [
@@ -1504,6 +1551,15 @@ dependencies = [
 [[package]]
 name = "forge-sheet-core"
 version = "0.1.0"
+
+[[package]]
+name = "forge-simplify"
+version = "0.1.0"
+dependencies = [
+ "forge-geom",
+ "forge-math",
+ "forge-topo",
+]
 
 [[package]]
 name = "forge-sketch"
@@ -1521,6 +1577,17 @@ dependencies = [
  "forge-geom",
  "forge-math",
  "forge-mesh",
+ "forge-topo",
+]
+
+[[package]]
+name = "forge-sync"
+version = "0.1.0"
+dependencies = [
+ "forge-agent",
+ "forge-keep",
+ "forge-lang",
+ "forge-math",
  "forge-topo",
 ]
 
@@ -1647,9 +1714,22 @@ dependencies = [
 name = "forge-workholding-builder"
 version = "0.1.0"
 dependencies = [
+ "forge-cam",
+ "forge-cam-geom",
  "forge-dirs",
  "forge-library",
+ "forge-math",
+ "forge-mesh",
+ "forge-step",
+ "forge-topo",
  "forge-workholding",
+]
+
+[[package]]
+name = "forge-ws"
+version = "0.1.0"
+dependencies = [
+ "forge-git",
 ]
 
 [[package]]
