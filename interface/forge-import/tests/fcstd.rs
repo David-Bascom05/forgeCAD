@@ -1809,3 +1809,28 @@ fn a_linked_part_is_written_the_same_everywhere() {
         ]
     );
 }
+
+#[test]
+fn a_refusal_says_freecads_words_and_what_would_work() {
+    let mut pocket = pad("Pocket", "Pad", "Sketch001", 4.0, &[label("Vent")]);
+    pocket.1 = "PartDesign::Pocket";
+    pocket.2.retain(|p| p.0 != "Type");
+    pocket.2.push(("Type", "<Integer value=\"3\"/>".into()));
+    let d = doc(&[
+        body("Pocket", &["Sketch", "Pad", "Sketch001", "Pocket"]),
+        sketch("Sketch", place(0.0), rect()),
+        pad("Pad", "", "Sketch", 10.0, &[]),
+        sketch("Sketch001", place(10.0), geo(&[circle((20.0, 10.0), 3.0)])),
+        pocket,
+    ]);
+    let b = translate(&file(d)).unwrap().remove(0);
+    assert_eq!(b.status(), "untranslated");
+    assert_eq!((b.done, b.at.as_deref()), (1, Some("Vent (Pocket)")));
+    let (text, raw) = b.problem().unwrap();
+    assert_eq!(
+        text,
+        "Vent (Pocket) runs Up to face, which isn't translated yet: set it to Dimension, Two dimensions, \
+         Through all or To first in FreeCAD, or draw the cut in Forge after import"
+    );
+    assert_eq!(raw.as_deref(), Some("Type = 3"));
+}

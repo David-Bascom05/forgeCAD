@@ -1582,6 +1582,33 @@ fn unsupported<T>(s: impl Into<String>) -> Result<T, Fail> {
     Err(Fail::Unsupported(s.into()))
 }
 
+/// A pad's or pocket's Type, as FreeCAD's property editor names it.
+fn extent(cut: bool, t: i64) -> String {
+    match t {
+        0 => "Dimension".into(),
+        1 if cut => "Through all".into(),
+        1 => "To last".into(),
+        2 => "To first".into(),
+        3 => "Up to face".into(),
+        4 => "Two dimensions".into(),
+        5 => "Up to shape".into(),
+        _ => format!("a type this reader does not know ({t})"),
+    }
+}
+
+/// What would translate instead: the Types this reads, in FreeCAD; or the feature drawn in Forge.
+fn extent_fix(cut: bool, what: &str) -> String {
+    if cut {
+        format!(
+            "set {what} to Dimension, Two dimensions, Through all or To first in FreeCAD, or draw the cut in Forge after import"
+        )
+    } else {
+        format!(
+            "set {what} to Dimension, Two dimensions or To first in FreeCAD, or draw the pad in Forge after import"
+        )
+    }
+}
+
 /// An extrude's one length, where it has one.
 fn ext_len(e: &Ext) -> Option<f64> {
     match e {
@@ -2153,10 +2180,19 @@ impl Tr<'_, '_, '_> {
                 // a length each way: the older TwoLengths
                 (0 | 4, 0) => (4, false),
                 (t, t2) => {
-                    return unsupported(format!("a pad or pocket of two sides, of types {t} and {t2}"));
+                    let (a, b) = (extent(cut, t), extent(cut, t2));
+                    return unsupported(format!(
+                        "runs Two sides, {a} and {b}, which isn't translated yet: {} (Type = {t}, Type2 = {t2})",
+                        extent_fix(cut, "each side")
+                    ));
                 }
             },
-            s => return unsupported(format!("a pad or pocket of side type {s}")),
+            s => {
+                return unsupported(format!(
+                    "runs a side type this reader does not know: {} (SideType = {s})",
+                    extent_fix(cut, "it")
+                ));
+            }
         };
         let mut scaled = false;
         if d.boolean(name, "UseCustomVector")? {
@@ -2211,7 +2247,13 @@ impl Tr<'_, '_, '_> {
             1 if cut && mid => Ext::ThruAll,
             1 if cut => Ext::Thru,
             2 => Ext::Next,
-            _ => return unsupported(format!("a pad or pocket of type {t}")),
+            _ => {
+                return unsupported(format!(
+                    "runs {}, which isn't translated yet: {} (Type = {t})",
+                    extent(cut, t),
+                    extent_fix(cut, "it")
+                ));
+            }
         };
         if !scaled {
             self.srcs = vec![
@@ -3613,21 +3655,19 @@ impl Imported {
     /// Body `i` as `forgecad import` says it without `--json`, its part file at `path`.
     pub fn line(&self, i: usize, path: &str) -> String {
         let b = &self.bodies[i];
-        let why = b.fail.as_ref().map_or("", |f| f.why());
-        let at = b.at.as_ref().map_or(String::new(), |a| format!("{a}: "));
+        let why = b.problem().map_or(String::new(), |(t, raw)| match raw {
+            Some(r) => format!("{t} ({r})"),
+            None => t,
+        });
         if b.fg.is_some() {
-            format!(
-                "{}: {} {path}{}",
-                b.name,
-                b.status(),
-                if why.is_empty() {
-                    String::new()
-                } else {
-                    format!(" ({at}{why})")
-                }
-            )
+            let tail = if why.is_empty() {
+                String::new()
+            } else {
+                format!(" ({why})")
+            };
+            format!("{}: {} {path}{tail}", b.name, b.status())
         } else {
-            format!("{}: {} ({at}{why})", b.name, b.status())
+            format!("{}: {} ({why})", b.name, b.status())
         }
     }
 
@@ -3771,18 +3811,24 @@ fn body_of(doc: &Doc, b: &str) -> Body {
         out.done = t.done;
         out.at = t.at.as_ref().map(|n| {
             let l = doc.label(n);
-            if l == *n {
-                n.clone()
-            } else {
-                format!("{n} \"{l}\"")
-            }
+            if l == *n { n.clone() } else { format!("{l} ({n})") }
         });
         out.names = t.named.clone();
         // a shared param left out is no link
         let used = t.lk.used(&t.blocks);
         let dropped: Vec<&str> =
-            t.lk.shared.iter().zip(&used).filter(|x| !*x.1).map(|x| x.0.0.as_str()).collect();
-        out.links = t.lk.links.iter().filter(|l| !dropped.contains(&l.param.as_str())).cloned().collect();
+            t.lk.shared
+                .iter()
+                .zip(&used)
+                .filter(|x| !*x.1)
+                .map(|x| x.0.0.as_str())
+                .collect();
+        out.links =
+            t.lk.links
+                .iter()
+                .filter(|l| !dropped.contains(&l.param.as_str()))
+                .cloned()
+                .collect();
         out.warnings = t.lk.warnings.clone();
         out.hints = t.hints();
         if !matches!(r, Some(Fail::Unsupported(_) | Fail::Unresolved(_) | Fail::Bug(_))) {

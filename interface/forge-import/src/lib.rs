@@ -91,6 +91,23 @@ pub struct Body {
 }
 
 impl Body {
+    /// Why it did not translate whole, in words, the feature at fault first (`Vent (Pocket001)
+    /// runs Up to face, which isn't translated yet: ..`), and the file's raw value (`Type = 3`) a
+    /// reader may want on hover. None where it translated.
+    pub fn problem(&self) -> Option<(String, Option<String>)> {
+        let why = self.fail.as_ref()?.why();
+        let (text, raw) = match why.strip_suffix(')').and_then(|w| w.rsplit_once(" (")) {
+            Some((t, r)) if r.contains(" = ") => (t, Some(r.to_string())),
+            _ => (why, None),
+        };
+        let text = match &self.at {
+            Some(a) if text.starts_with("runs ") => format!("{a} {text}"),
+            Some(a) => format!("{a}: {text}"),
+            None => text.to_string(),
+        };
+        Some((text, raw))
+    }
+
     pub fn status(&self) -> &'static str {
         match &self.fail {
             None => "translated",

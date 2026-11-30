@@ -318,7 +318,8 @@ impl Lk {
             text.match_indices(name).any(|(i, _)| {
                 let before = text[..i].chars().next_back();
                 let after = text[i + name.len()..].chars().next();
-                let word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
+                let word =
+                    |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
                 !word(before) && !word(after)
             })
         };
@@ -326,7 +327,8 @@ impl Lk {
         for i in (0..self.shared.len()).rev() {
             let name = &self.shared[i].0;
             used[i] = blocks.iter().any(|b| reads(b, name))
-                || (i + 1..self.shared.len()).any(|j| used[j] && reads(self.shared[j].1.split('\n').nth(1).unwrap_or(""), name));
+                || (i + 1..self.shared.len())
+                    .any(|j| used[j] && reads(self.shared[j].1.split('\n').nth(1).unwrap_or(""), name));
         }
         used
     }
