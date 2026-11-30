@@ -19,7 +19,7 @@ Phase 1 is the prototype (`prototype/fea-prism`) merged with main and held to ev
 | Solver | linear static isotropic elasticity, Tet10, four-point stiffness rule, sparse Cholesky; retained factor for load and material edits | `kernel/forge-fea` |
 | General problems | prescribed nonzero displacements, assembled nodal loads, traction and body-force integration of any order, isotropic thermal strain, nodal reactions | `kernel/forge-fea/src/general.rs` |
 | CLI and decks | `forgecad fea`: inspect, solve, VTK, CalculiX decks (solid, shell, assembly) and deck readback | `interface/forge-cli/src/fea` |
-| Mesh controls | swap, split, collapse, smooth and lock as anchored text (`mesh_controls`), replayed after every CAD change with a per-control status; solid splits likewise ([mesh_controls.md](mesh_controls.md)) | `interface/forge-fea-lang/src/mesh_control.rs` |
+| Mesh controls | swap, split, collapse, smooth, lock, region size and CAD-edge size as anchored text (`mesh_controls`), replayed after every CAD change with a per-control status; solid splits likewise ([mesh_controls.md](mesh_controls.md)) | `interface/forge-fea-lang/src/mesh_control.rs` |
 | Editor | structural tabs in the desktop and browser app: mesh, quality, pick, go to element, edge and region mesh controls with their status list, undo/redo, save | `interface/forge-render/src/gui_fea.rs` |
 | Verification | analytic, NAFEMS and MacNeal–Harder cases with outside-solver parity | `verify/forge-fea-verify`, `.github/workflows/fea-verify.yml`, [verification.md](verification.md) |
 
@@ -52,9 +52,9 @@ In the order the owner set:
 
 1. **Manual mesh control as text.** Swap, split, collapse, smooth and lock are recorded as
    anchored controls, replayed after a geometry change, and each reports whether it reattached
-   (landed, [mesh_controls.md](mesh_controls.md)). Still open: per-face, per-edge and per-region
-   *sizes* as anchored controls (today one global size and the rim size), and controls on folded
-   sheets.
+   (landed, [mesh_controls.md](mesh_controls.md)). Shells also take anchored sizes: a graded
+   region size and a CAD-edge size. Still open: per-face sizes on solids (anchored, in the
+   unstructured mesher first) and controls on folded sheets.
 2. **Solver scale.** PCG with AMG or p-multigrid beside the direct solver; memory-lean assembly;
    lift the 12k/24k element cap; about 10⁶ DOF on a laptop, deterministic across thread counts.
 3. **General volume mesher.** The turned hub's boundary recovery; the 18-part survey and import

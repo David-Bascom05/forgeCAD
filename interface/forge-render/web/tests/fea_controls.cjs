@@ -116,6 +116,36 @@ async function shot(p, name, [w, h]) {
       await click(p, "undo");
       await state(p, "smoothing back", (s) => s.fea.controls?.length === 3);
       console.log(`ok - ${size.join("x")}: smooth, collapse at S3 ${found[0]} edge ${found[1]}, lock; listed, marked, removed, undone; saved text meshes natively the same`);
+
+      // sizes: Size here on the worst element, then Edge size on one of its CAD rim edges
+      fs.writeFileSync(study, fs.readFileSync(path.join(examples, "shell_plate_study.fg"), "utf8"));
+      await p.evaluate(() => window.forgecad.mirror.reload("study.fg"));
+      await state(p, "the plain study again", (s) => (s.fea.controls?.length ?? 0) === 0 && place(s, "sample"));
+      const plain = (await p.evaluate(() => window.forgecad.state())).fea.elements;
+      await click(p, "worst");
+      await click(p, "size-here");
+      await state(p, "size listed", (s) => s.fea.controls?.length === 1 && s.fea.controls[0].kind === "size" && s.fea.controls[0].applied && s.fea.elements > plain);
+      await save();
+      await click(p, "worst");
+      const opened = await state(p, "worst selected", (s) => place(s, "edit-edge"));
+      if (!place(opened, "edge-size-mode")) await click(p, "edit-edge");
+      await press(p, "edge-size-mode", "edge size mode", (s) => place(s, "edge-1"));
+      let rim = 0;
+      for (const e of [1, 2, 3]) {
+        const s = await press(p, `edge-${e}`, `edge ${e} weighed`, (s) => s.fea.edge_slot === e);
+        if (place(s, "set-edge-size")) { rim = e; break; }
+      }
+      assert.ok(rim, "no CAD rim edge on the worst element");
+      await click(p, "edge-size");
+      await p.keyboard.type("0.5");
+      await shot(p, "edge-size-offered", size);
+      await click(p, "set-edge-size");
+      await state(p, "edge size listed", (s) => s.fea.controls?.length === 2 && s.fea.controls.every((c) => c.applied));
+      await save();
+      assert.match(fs.readFileSync(study, "utf8"), /\("edge_size", \(/);
+      await click(p, "fit");
+      await shot(p, "sizes-listed", size);
+      console.log(`ok - ${size.join("x")}: size here and edge size written, applied and meshed natively the same`);
       await p.close();
       server.proc.kill();
       server = null;
