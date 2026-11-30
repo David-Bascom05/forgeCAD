@@ -415,6 +415,9 @@ pub struct Eval<'s> {
     pub reads: values::Keys,
     /// Whether the param being defined measured the part (`F.area`, `A.distance(B)`).
     pub measured_now: bool,
+    /// Some `S.region(at:)` was taken: a profile may hold curves cut into pieces, which
+    /// `side(entity)` looks for (else it does not).
+    pub regions_used: bool,
     /// Params whose definitions measure the part: `SetParam` would cut them off it.
     pub measured: BTreeSet<ParamKey>,
     /// Names the chosen configuration's `suppress:` took out of the build, with all that reads
@@ -580,6 +583,7 @@ impl<'s> Eval<'s> {
             lib_call: None,
             props: Default::default(),
             measured_now: false,
+            regions_used: false,
             measured: BTreeSet::new(),
             state_skipped: BTreeSet::new(),
             comps: vec![],
@@ -2081,6 +2085,7 @@ impl<'s> Eval<'s> {
             let at = crate::builtins::pos2(self, p);
             // found now, so a point outside every region is said where it's written
             sk.borrow().region(at, a.span("at"))?;
+            self.regions_used = true;
             // the region kept in the value (not the sketch, which stays its size): its point;
             // an id of its own from the point, so two regions are two entities
             let id = EntityId(at.x.to_bits() ^ at.y.to_bits().rotate_left(29) | 1 << 62);

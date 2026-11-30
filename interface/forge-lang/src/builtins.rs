@@ -3490,8 +3490,9 @@ pub fn side(ev: &mut Eval, f: &Feat, e: &Ent, span: Span) -> R<Value> {
     let mut segs: Vec<u64> = ids.iter().map(|&i| sk.borrow().seg_id(i)).collect();
     // a curve cut into pieces (a region of crossing curves, `S.region(at:)`): each piece's face
     const PIECE: u64 = 0xffff << 48;
-    if let Some(Feature::Extrude { profile, .. } | Feature::Revolve { profile, .. }) =
-        crate::holes::kernel_feature(ev, f.idx)
+    if ev.regions_used
+        && let Some(Feature::Extrude { profile, .. } | Feature::Revolve { profile, .. }) =
+            crate::holes::kernel_feature(ev, f.idx)
     {
         let pieces: Vec<u64> = profile
             .loops
