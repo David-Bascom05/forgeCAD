@@ -669,6 +669,19 @@ impl Shell {
             .collect()
     }
 
+    /// Whether the tool called `name` on ribbon tab `tab` is drawn on (pressed), the tab shown
+    /// or not: what its button says, for tests that hold it to what the view does.
+    pub fn tool_on(&mut self, tab: usize, name: &str) -> Option<bool> {
+        let was = std::mem::replace(&mut self.tab, tab);
+        let on = groups(self)
+            .iter()
+            .flat_map(|g| g.big.iter().chain(&g.small).chain(&g.icons))
+            .find(|x| x.name == name)
+            .map(|x| x.on);
+        self.tab = was;
+        on
+    }
+
     pub(super) fn ribbon(&mut self, ui: &mut Ui, w: f32) {
         let t = self.theme;
         let y = TITLE_H + TABS_H;
