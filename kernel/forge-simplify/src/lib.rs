@@ -763,6 +763,116 @@ pub fn holes(body: &Body) -> Vec<Hole> {
     found
 }
 
+/// A pocket or boss of any shape: the faces bounded by one inner loop of a face (its support),
+/// on a plane or any other surface.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Detail {
+    pub pocket: bool,
+    /// Diagonal of the box round the detail's edges.
+    pub diagonal: f64,
+    pub faces: Vec<Name>,
+    pub support: Name,
+    /// Every face and edge flat and straight on a flat support: `planar_details` finds it too.
+    pub planar: bool,
+    /// Walls standing straight up from a flat support, every other face parallel to it: a
+    /// letter of engraved or embossed text, whatever its outline.
+    pub prismatic: bool,
+}
+
+/// Find pockets and bosses of any shape: for each inner loop of each face, the faces reached
+/// from it without crossing that face again. A region that reaches its support anywhere but the
+/// loop (a through cut, a detail running off the support's edge) is not a detail, nor one of
+/// more than `most` faces.
+pub fn details(body: &Body, most: usize) -> Vec<Detail> {
+    use forge_math::interval::Box3;
+    let mut out = Vec::new();
+    for id in body.face_ids() {
+        let support = body.face(id);
+        for &inner in support.loops.iter().skip(1) {
+            let rim: BTreeSet<EdgeId> = body.lp(inner).coedges().map(|c| body.coedge(c).edge).collect();
+            let mut faces = BTreeSet::new();
+            let mut todo: Vec<FaceId> = rim.iter().filter_map(|&e| other_face(body, e, id)).collect();
+            let mut ok = !todo.is_empty();
+            while let Some(f) = todo.pop() {
+                if !ok || !faces.insert(f) {
+                    continue;
+                }
+                if faces.len() > most {
+                    ok = false;
+                    break;
+                }
+                for e in face_edges(body, f) {
+                    match other_face(body, e, f) {
+                        Some(g) if g == id => ok &= rim.contains(&e),
+                        Some(g) if !faces.contains(&g) => todo.push(g),
+                        _ => {}
+                    }
+                }
+            }
+            if !ok || faces.is_empty() {
+                continue;
+            }
+            // the side of the support it lies on, at the point of it farthest from the support
+            let surface = &support.surface;
+            let mut bounds = Box3::EMPTY;
+            let (mut far, mut side) = (0.0f64, 0.0f64);
+            for &f in &faces {
+                for e in face_edges(body, f) {
+                    for p in body.edge_points(e, 8) {
+                        bounds.include(p);
+                        let foot = surface.eval(surface.project(p));
+                        let d = p.distance(foot);
+                        if d > far
+                            && let Some(n) = body.face_normal_at(id, foot)
+                        {
+                            far = d;
+                            side = n.dot(p - foot);
+                        }
+                    }
+                }
+            }
+            if far <= tol::LINEAR {
+                continue;
+            }
+            let flat = |f: FaceId| matches!(body.face(f).surface, Surface::Plane(_));
+            let straight = |f: FaceId| {
+                face_edges(body, f).all(|e| matches!(body.edge(e).curve, forge_geom::Curve::Line(_)))
+            };
+            let planar =
+                matches!(surface, Surface::Plane(_)) && faces.iter().all(|&f| flat(f) && straight(f));
+            let prismatic = match surface {
+                Surface::Plane(p) => {
+                    let z = p.frame.z();
+                    faces.iter().all(|&f| {
+                        face_edges(body, f).all(|e| {
+                            let x = body.edge(e);
+                            let q = x.curve.eval(x.range.mid());
+                            body.face_normal_at(f, q).is_some_and(|n| {
+                                let along = n.dot(z.get()).abs();
+                                along <= tol::ANGULAR || (along - 1.0).abs() <= tol::ANGULAR
+                            })
+                        })
+                    })
+                }
+                _ => false,
+            };
+            let mut names: Vec<Name> = faces.iter().map(|&f| body.face(f).name).collect();
+            names.sort_unstable();
+            out.push(Detail {
+                pocket: side < 0.0,
+                diagonal: forge_math::Vec3::new(bounds.x.width(), bounds.y.width(), bounds.z.width())
+                    .length(),
+                faces: names,
+                support: support.name,
+                planar,
+                prismatic,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.faces.cmp(&b.faces));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

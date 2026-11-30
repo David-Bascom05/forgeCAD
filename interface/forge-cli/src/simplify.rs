@@ -173,6 +173,9 @@ fn later_limits(r: &Rules) -> Vec<(&'static str, Option<f64>)> {
         r.blind_hole_diameter,
         r.counterbore_diameter,
         r.countersink_diameter,
+        r.curved_pocket_diagonal,
+        r.curved_boss_diagonal,
+        r.text_size,
     ];
     OPTIONAL_LIMITS.iter().copied().zip(values).collect()
 }
@@ -184,6 +187,9 @@ const OPTIONAL_LIMITS: &[&str] = &[
     "blind_hole_diameter",
     "counterbore_diameter",
     "countersink_diameter",
+    "curved_pocket_diagonal",
+    "curved_boss_diagonal",
+    "text_size",
 ];
 
 fn read_rules(j: &Json) -> Result<Rules, String> {
@@ -217,6 +223,9 @@ fn read_rules(j: &Json) -> Result<Rules, String> {
         blind_hole_diameter: limit("blind_hole_diameter")?,
         counterbore_diameter: limit("counterbore_diameter")?,
         countersink_diameter: limit("countersink_diameter")?,
+        curved_pocket_diagonal: limit("curved_pocket_diagonal")?,
+        curved_boss_diagonal: limit("curved_boss_diagonal")?,
+        text_size: limit("text_size")?,
         pocket_diagonal: limit("pocket_diagonal")?,
         boss_diagonal: limit("boss_diagonal")?,
         component_diagonal: limit("component_diagonal")?,
@@ -254,7 +263,8 @@ fn args(args: &[String]) -> Result<Args, String> {
             "--replace-rules" => out.replace_rules = true,
             "-o" => out.out = Some(PathBuf::from(words.next().ok_or("Missing output path")?)),
             "--holes" | "--fillets" | "--chamfers" | "--blind-holes" | "--counterbores"
-            | "--countersinks" | "--pockets" | "--bosses" | "--components" => {
+            | "--countersinks" | "--curved-pockets" | "--curved-bosses" | "--text" | "--pockets"
+            | "--bosses" | "--components" => {
                 let value: f64 = words
                     .next()
                     .ok_or("Missing size limit")?
@@ -270,6 +280,9 @@ fn args(args: &[String]) -> Result<Args, String> {
                     "--blind-holes" => out.rules.blind_hole_diameter = Some(value),
                     "--counterbores" => out.rules.counterbore_diameter = Some(value),
                     "--countersinks" => out.rules.countersink_diameter = Some(value),
+                    "--curved-pockets" => out.rules.curved_pocket_diagonal = Some(value),
+                    "--curved-bosses" => out.rules.curved_boss_diagonal = Some(value),
+                    "--text" => out.rules.text_size = Some(value),
                     "--pockets" => out.rules.pocket_diagonal = Some(value),
                     "--bosses" => out.rules.boss_diagonal = Some(value),
                     _ => out.rules.component_diagonal = Some(value),

@@ -235,3 +235,66 @@ cb = hole(at: top.c, d: 5, depth: thru, cbore: (9, 4))\ncs = hole(at: top.d, d: 
 }
 
 const DIGEST_HOLES: u64 = 0x3b3759be65b2c40;
+
+#[test]
+fn curved_details_and_text_come_off() {
+    use forge_lang::simplify::{Rules, remove_details};
+    let curved = format!(
+        "{BOX}sketch top(on: base.end) {{\n  ob = hull(disc((15, 15), 5), disc((30, 15), 5))\n  round = circle((48, 15), 6)\n}}\npocket = cut(top.ob, 4)\nboss = extrude(top.round, 3)\n"
+    );
+    let shaped = body(&curved);
+    let rules = Rules {
+        curved_pocket_diagonal: Some(30.0),
+        curved_boss_diagonal: Some(30.0),
+        ..Rules::default()
+    };
+    let mut changes = Vec::new();
+    let plain = remove_details(&shaped, "part", &rules, &BTreeSet::new(), &mut changes)
+        .unwrap()
+        .unwrap();
+    let mut acts: Vec<&str> = changes.iter().map(|c| c.action).collect();
+    acts.sort_unstable();
+    assert_eq!(acts, vec!["fill pocket", "remove boss"]);
+    assert_eq!(plain.face_ids().count(), 6);
+    assert!((forge_topo::mass::mass(&plain).unwrap().volume - 18000.0).abs() < 1e-6);
+    // the boss alone: a limit below the pocket's size keeps it
+    let rules = Rules {
+        curved_pocket_diagonal: Some(10.0),
+        curved_boss_diagonal: Some(30.0),
+        ..Rules::default()
+    };
+    let mut changes = Vec::new();
+    remove_details(&shaped, "part", &rules, &BTreeSet::new(), &mut changes).unwrap();
+    let pi = std::f64::consts::PI;
+    assert_eq!(changes.len(), 1);
+    assert!((changes[0].volume.unwrap() + pi * 36.0 * 3.0).abs() < 1e-9 * 18000.0);
+    // engraved and embossed letters, back to the box bit for bit
+    let text = format!(
+        "{BOX}sketch top(on: base.end) {{\n  label = text(\"AB-1\", at: (10, 10), size: 8, font: \"Open Sans\")\n}}\nengraved = cut(top.label, 1)\n\
+sketch under(on: base.start) {{\n  tag = text(\"XO\", at: (20, -25), size: 8, font: \"Open Sans\")\n}}\nembossed = extrude(under.tag, 1)\n"
+    );
+    let lettered = body(&text);
+    let rules = Rules {
+        text_size: Some(15.0),
+        ..Rules::default()
+    };
+    let mut changes = Vec::new();
+    let plain = remove_details(&lettered, "part", &rules, &BTreeSet::new(), &mut changes)
+        .unwrap()
+        .unwrap();
+    assert_eq!(changes.len(), 6, "{changes:?}");
+    assert!(changes.iter().all(|c| c.action == "remove text"));
+    assert!((forge_topo::mass::mass(&plain).unwrap().volume - 18000.0).abs() < 1e-6);
+    assert_eq!(digest(&plain), DIGEST_TEXT, "{:#x}", digest(&plain));
+    // one letter alone on a face is not text
+    let one = body(&format!(
+        "{BOX}sketch top(on: base.end) {{\n  label = text(\"I\", at: (10, 10), size: 8, font: \"Open Sans\")\n}}\nengraved = cut(top.label, 1)\n"
+    ));
+    assert!(
+        remove_details(&one, "part", &rules, &BTreeSet::new(), &mut Vec::new())
+            .unwrap()
+            .is_none()
+    );
+}
+
+const DIGEST_TEXT: u64 = 0xb1a5d223b8d36d09;

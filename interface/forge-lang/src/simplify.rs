@@ -4,8 +4,8 @@ use crate::{Options, deps, drawing::Model, kept};
 use forge_math::{Frame, Point2, Point3, Vec3, hash::hash128};
 use forge_ops::{Profile, delete_faces, extrude};
 use forge_simplify::{
-    BlendGroup, Bottom, ChamferGroup, Hole, HoleKind, blends_except, chamfers, holes, planar_details,
-    through_bores,
+    BlendGroup, Bottom, ChamferGroup, Hole, HoleKind, blends_except, chamfers, details, holes,
+    planar_details, through_bores,
 };
 use forge_topo::{Body, Name, extent::exact_box};
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,6 +24,11 @@ pub struct Rules {
     pub blind_hole_diameter: Option<f64>,
     pub counterbore_diameter: Option<f64>,
     pub countersink_diameter: Option<f64>,
+    /// Pockets and bosses with a curved face, edge or support, by the diagonal of their box.
+    pub curved_pocket_diagonal: Option<f64>,
+    pub curved_boss_diagonal: Option<f64>,
+    /// Engraved or embossed text: two or more prismatic details on one face, each at most this.
+    pub text_size: Option<f64>,
     pub pocket_diagonal: Option<f64>,
     pub boss_diagonal: Option<f64>,
     pub component_diagonal: Option<f64>,
@@ -317,6 +322,9 @@ fn validate(source: &Source, rules: &Rules) -> Result<(), String> {
         rules.blind_hole_diameter,
         rules.counterbore_diameter,
         rules.countersink_diameter,
+        rules.curved_pocket_diagonal,
+        rules.curved_boss_diagonal,
+        rules.text_size,
         rules.pocket_diagonal,
         rules.boss_diagonal,
         rules.component_diagonal,
@@ -448,6 +456,18 @@ pub fn build(source: &Source, rules: &Rules) -> Result<ResultModel, String> {
                 let held: BTreeSet<Name> = protect.union(&remove).copied().collect();
                 let from = rounded.as_ref().unwrap_or(body);
                 remove_holes(from, id, rules, &held, &mut result.changes)?.or(rounded)
+            };
+            let detail_rules = [
+                rules.curved_pocket_diagonal,
+                rules.curved_boss_diagonal,
+                rules.text_size,
+            ];
+            let rounded = if rules.keep.contains(id) || detail_rules.iter().all(Option::is_none) {
+                rounded
+            } else {
+                let held: BTreeSet<Name> = protect.union(&remove).copied().collect();
+                let from = rounded.as_ref().unwrap_or(body);
+                remove_details(from, id, rules, &held, &mut result.changes)?.or(rounded)
             };
             let body = rounded.as_ref().unwrap_or(body);
             if !rules.keep.contains(id)
@@ -769,9 +789,105 @@ fn hole_rule(rules: &Rules, hole: &Hole) -> Option<(Option<f64>, &'static str)> 
     }
 }
 
-/// Fill the blind, counterbored and countersunk holes the rules reach, each a whole feature: all
-/// at once where that heals, else one by one, each refused by name when its gap does not close
-/// or the result fails its checks (it must add material). Returns the healed body, if any went.
+/// A detail to take away with `delete_faces`: its faces, what doing so is called, its size, and
+/// whether it must add material (a filled hole or pocket) or take it away (a boss).
+struct Removal {
+    faces: Vec<Name>,
+    action: &'static str,
+    size: f64,
+    adds: bool,
+}
+
+/// Take away details with `delete_faces`: all at once where that heals, else one by one, each
+/// refused (`refuse`) by name when its gap does not close, the result fails its checks, or the
+/// material goes the wrong way. Returns the healed body, if any went.
+fn remove_each(
+    body: &Body,
+    id: &str,
+    todo: Vec<Removal>,
+    refuse: &'static str,
+    changes: &mut Vec<Change>,
+) -> Result<Option<Body>, String> {
+    if todo.is_empty() {
+        return Ok(None);
+    }
+    let heal =
+        |from: &Body, items: &[Removal], mass: &mut Mass| -> Result<(Body, Vec<Option<f64>>), String> {
+            let faces: Vec<Name> = items.iter().flat_map(|r| r.faces.iter().copied()).collect();
+            let healed = delete_faces(from, &faces).map_err(|e| format!("{e:?}"))?;
+            let details: Vec<&[Name]> = items.iter().map(|r| r.faces.as_slice()).collect();
+            let volumes = verify_each(from, &healed, &details, mass)?;
+            for (r, v) in items.iter().zip(&volumes) {
+                if v.is_some_and(|v| (v > 0.0) != r.adds) {
+                    return Err(format!("material went the wrong way: {v:?} mm3"));
+                }
+            }
+            Ok((healed, volumes))
+        };
+    let change = |r: Removal, action: &'static str, volume: Option<f64>, why: Option<String>| Change {
+        part: id.into(),
+        action,
+        faces: r.faces,
+        size: Some(r.size),
+        volume,
+        why,
+    };
+    let mut mass: Mass = forge_topo::mass::mass(body).ok();
+    let mut tried = mass.clone();
+    if let Ok((healed, volumes)) = heal(body, &todo, &mut tried) {
+        for (r, volume) in todo.into_iter().zip(volumes) {
+            let action = r.action;
+            changes.push(change(r, action, volume, None));
+        }
+        return Ok(Some(healed));
+    }
+    let mut current: Option<Body> = None;
+    let mut same: Option<(String, usize)> = None;
+    for r in todo {
+        if let Some((why, n)) = &same
+            && *n >= 3
+        {
+            let why = format!("not tried: {n} details before it failed alike: {why}");
+            changes.push(change(r, refuse, None, Some(why)));
+            continue;
+        }
+        let from = current.as_ref().unwrap_or(body);
+        let mut tried = mass.clone();
+        let one = [r];
+        match heal(from, &one, &mut tried) {
+            Ok((healed, volumes)) => {
+                same = None;
+                let [r] = one;
+                let action = r.action;
+                changes.push(change(r, action, volumes[0], None));
+                current = Some(healed);
+                mass = tried;
+            }
+            Err(why) => {
+                same = match same.take() {
+                    Some((last, n)) if last == why => Some((last, n + 1)),
+                    _ => Some((why.clone(), 1)),
+                };
+                let [r] = one;
+                changes.push(change(r, refuse, None, Some(why)));
+            }
+        }
+    }
+    Ok(current)
+}
+
+fn kept(id: &str, action: &'static str, faces: Vec<Name>, size: f64) -> Change {
+    Change {
+        part: id.into(),
+        action,
+        faces,
+        size: Some(size),
+        volume: None,
+        why: Some("a kept or picked face is part of it".into()),
+    }
+}
+
+/// Fill the blind, counterbored and countersunk holes the rules reach, each a whole feature.
 pub fn remove_holes(
     body: &Body,
     id: &str,
@@ -779,7 +895,7 @@ pub fn remove_holes(
     held: &BTreeSet<Name>,
     changes: &mut Vec<Change>,
 ) -> Result<Option<Body>, String> {
-    let mut todo: Vec<(Hole, &'static str)> = Vec::new();
+    let mut todo = Vec::new();
     for hole in holes(body) {
         let Some((Some(limit), action)) = hole_rule(rules, &hole) else {
             continue;
@@ -788,69 +904,86 @@ pub fn remove_holes(
             continue;
         }
         if hole.faces.iter().chain(&hole.rims).any(|n| held.contains(n)) {
-            changes.push(Change {
-                part: id.into(),
-                action: "keep hole",
-                faces: hole.faces,
-                size: Some(hole.diameter),
-                volume: None,
-                why: Some("a kept or picked face is part of it".into()),
-            });
+            changes.push(kept(id, "keep hole", hole.faces, hole.diameter));
         } else {
-            todo.push((hole, action));
+            todo.push(Removal {
+                faces: hole.faces,
+                action,
+                size: hole.diameter,
+                adds: true,
+            });
         }
     }
-    if todo.is_empty() {
-        return Ok(None);
-    }
-    let heal = |from: &Body,
-                holes: &[(Hole, &'static str)],
-                mass: &mut Mass|
-     -> Result<(Body, Vec<Option<f64>>), String> {
-        let faces: Vec<Name> = holes.iter().flat_map(|(h, _)| h.faces.iter().copied()).collect();
-        let healed = delete_faces(from, &faces).map_err(|e| format!("{e:?}"))?;
-        let details: Vec<&[Name]> = holes.iter().map(|(h, _)| h.faces.as_slice()).collect();
-        let volumes = verify_each(from, &healed, &details, mass)?;
-        if let Some(v) = volumes.iter().flatten().find(|v| **v <= 0.0) {
-            return Err(format!("filling took material away: {v} mm3"));
-        }
-        Ok((healed, volumes))
-    };
-    let change = |hole: Hole, action: &'static str, volume: Option<f64>, why: Option<String>| Change {
-        part: id.into(),
-        action,
-        faces: hole.faces,
-        size: Some(hole.diameter),
-        volume,
-        why,
-    };
-    let mut mass: Mass = forge_topo::mass::mass(body).ok();
-    let mut tried = mass.clone();
-    if let Ok((healed, volumes)) = heal(body, &todo, &mut tried) {
-        for ((hole, action), volume) in todo.into_iter().zip(volumes) {
-            changes.push(change(hole, action, volume, None));
-        }
-        return Ok(Some(healed));
-    }
-    let mut current: Option<Body> = None;
-    for (hole, action) in todo {
-        let from = current.as_ref().unwrap_or(body);
-        let mut tried = mass.clone();
-        let one = [(hole, action)];
-        match heal(from, &one, &mut tried) {
-            Ok((healed, volumes)) => {
-                let [(hole, action)] = one;
-                changes.push(change(hole, action, volumes[0], None));
-                current = Some(healed);
-                mass = tried;
-            }
-            Err(why) => {
-                let [(hole, _)] = one;
-                changes.push(change(hole, "refuse hole", None, Some(why)));
-            }
+    remove_each(body, id, todo, "refuse hole", changes)
+}
+
+/// Take away the pockets and bosses of any shape the curved rules reach (those with a curved
+/// face, edge or support; flat ones are `pocket_diagonal`'s and `boss_diagonal`'s), and the
+/// letters of engraved or embossed text: two or more prismatic details of at most `text_size` on
+/// one face. A hole the hole rules recognize is never a pocket here.
+pub fn remove_details(
+    body: &Body,
+    id: &str,
+    rules: &Rules,
+    held: &BTreeSet<Name>,
+    changes: &mut Vec<Change>,
+) -> Result<Option<Body>, String> {
+    let hole_faces: BTreeSet<Name> = holes(body).into_iter().flat_map(|h| h.faces).collect();
+    let found: Vec<_> = details(body, body.faces.len() / 2)
+        .into_iter()
+        .filter(|d| d.faces.iter().all(|n| !hole_faces.contains(n)))
+        .collect();
+    // letters: prismatic details within the text size, two or more on one face
+    let mut letters: BTreeMap<Name, usize> = BTreeMap::new();
+    if let Some(limit) = rules.text_size {
+        for d in found.iter().filter(|d| d.prismatic && d.diagonal <= limit) {
+            *letters.entry(d.support).or_default() += 1;
         }
     }
-    Ok(current)
+    let mut chosen: Vec<(forge_simplify::Detail, &'static str)> = Vec::new();
+    for d in found {
+        let text = rules.text_size.is_some_and(|l| d.prismatic && d.diagonal <= l)
+            && letters.get(&d.support).is_some_and(|&n| n >= 2);
+        let curved = if d.pocket {
+            rules.curved_pocket_diagonal
+        } else {
+            rules.curved_boss_diagonal
+        };
+        let action = if text {
+            "remove text"
+        } else if !d.planar && curved.is_some_and(|l| d.diagonal <= l) {
+            if d.pocket { "fill pocket" } else { "remove boss" }
+        } else {
+            continue;
+        };
+        chosen.push((d, action));
+    }
+    // a detail inside another goes with it
+    let all: Vec<BTreeSet<Name>> = chosen
+        .iter()
+        .map(|(d, _)| d.faces.iter().copied().collect())
+        .collect();
+    let mut todo = Vec::new();
+    for (k, (d, action)) in chosen.into_iter().enumerate() {
+        let inside = all
+            .iter()
+            .enumerate()
+            .any(|(j, other)| j != k && other.len() > all[k].len() && all[k].is_subset(other));
+        if inside {
+            continue;
+        }
+        if held.contains(&d.support) || d.faces.iter().any(|n| held.contains(n)) {
+            changes.push(kept(id, "keep detail", d.faces, d.diagonal));
+            continue;
+        }
+        todo.push(Removal {
+            faces: d.faces,
+            action,
+            size: d.diagonal,
+            adds: d.pocket,
+        });
+    }
+    remove_each(body, id, todo, "refuse detail", changes)
 }
 
 fn chamfer_change(

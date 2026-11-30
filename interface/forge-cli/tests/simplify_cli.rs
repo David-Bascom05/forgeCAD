@@ -658,3 +658,42 @@ fn hole_kinds_are_filled_by_their_own_rules() {
     assert_eq!(text, fs::read_to_string(d.join("plain.fg")).unwrap());
     fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn curved_pockets_and_text_have_their_own_rules() {
+    let d = scratch("curved");
+    let shaped = format!(
+        "{PLATE}sketch top(on: plate.end) {{\n  ob = hull(disc((-5, 8), 2), disc((5, 8), 2))\n  label = text(\"OS\", at: (-6, -12), size: 5, font: \"Open Sans\")\n}}\npocket = cut(top.ob, 2)\nengraved = cut(top.label, 0.5)\n"
+    );
+    fs::write(d.join("source.fg"), shaped).unwrap();
+    // the flat rules do not reach curved details
+    assert!(actions(&ok(&d, &["simplify", "preview", "source.fg", "--pockets", "100"])).is_empty());
+    let pocket = ok(
+        &d,
+        &["simplify", "preview", "source.fg", "--curved-pockets", "20"],
+    );
+    let acts = actions(&pocket);
+    assert!(acts.iter().any(|(a, _)| a == "fill pocket"), "{pocket}");
+    let text = ok(
+        &d,
+        &[
+            "simplify",
+            "create",
+            "source.fg",
+            "--text",
+            "10",
+            "-o",
+            "plain.fg",
+        ],
+    );
+    assert_eq!(
+        actions(&text).iter().filter(|(a, _)| a == "remove text").count(),
+        2,
+        "{text}"
+    );
+    let saved = fs::read_to_string(d.join("plain.fg")).unwrap();
+    assert!(saved.contains(r#""text_size":"10""#), "{saved}");
+    ok(&d, &["simplify", "refresh", "plain.fg"]);
+    assert_eq!(saved, fs::read_to_string(d.join("plain.fg")).unwrap());
+    fs::remove_dir_all(d).unwrap();
+}

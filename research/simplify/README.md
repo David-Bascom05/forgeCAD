@@ -106,6 +106,26 @@ its `hole(` features, and everything patterned from them, deleted), 39 parts wit
 right 20, **differs 0**, partial 7 (holes left in place, not recognized: holes in curved faces,
 holes meeting other holes), none 4 (threaded and crossing holes), skipped 8.
 
+## Curved pockets and bosses, text (`--curved-pockets D`, `--curved-bosses D`, `--text S`)
+
+**Recognition** (`forge_simplify::details`). For each inner loop of each face (its support, on any
+surface), the faces reached from the loop without crossing the support again: a region touching
+the support anywhere else (a through cut, a detail running off the support's edge) is not a
+detail, nor one of more than half the body's faces. It is a pocket or a boss by the side of the
+support its farthest point lies on, sized by the diagonal of its box. Nested details go with the
+one round them; an island inside a letter (an O's counter) is part of it. A detail with a curved
+face, edge or support is the curved rules'; flat ones stay `--pockets`/`--bosses`' (their rules and
+results are unchanged). A hole the hole rules recognize is never a pocket here.
+
+**Text**: a prismatic detail (walls standing straight up from a flat support, every other face
+parallel to it) is a letter when two or more of them, each at most S, share a support: engraved
+or embossed lettering, whatever the outline (a sketch's `text`, or an imported part's). One alone
+is not text.
+
+**Healing**: `delete_faces` with the same checks; a pocket must add material, a boss take it.
+Tested on exact cases (forge-lang `simplify_fillets`): an obround pocket and a round boss, engraved
+"AB-1" and embossed "XO", each back to the box bit for bit.
+
 Rerun:
 
     ~/occt-venv/bin/python research/simplify/step_corpus.py target/release/forgecad "--fillets 1000" OUT.jsonl STEP..
