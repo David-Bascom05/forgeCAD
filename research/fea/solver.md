@@ -55,3 +55,19 @@ The reactions balance the 528 N load, and the free residual is 3e-10.
 **Editor:** the solid sheet says how a study will solve, for example "335,565 unknowns · solves
 iteratively (p-multigrid CG)". A solve's report adds a "solver p-multigrid CG" line with its
 iterations and residual.
+
+## The linear level by algebraic multigrid (in progress, branch `claude/repo-review-mbdrlj-fea-amg`)
+
+Past 12,000 corner nodes, the linear level is solved by one smoothed-aggregation V-cycle
+(`kernel/forge-fea/src/amg.rs`) instead of its exact factor. Measured on the same mesh, a blind
+pocket the mesher reached by refining a coarser one (164,873 Tet10), 4 threads:
+
+| Linear level | Wall | Peak | Iterations | Mean inward displacement |
+| --- | --- | --- | --- | --- |
+| Exact factor | 555 s | 1,654 MiB | 218 | 0.000897690050 mm |
+| Algebraic multigrid | 557 s | 1,145 MiB | 295 | 0.000897690050 mm |
+
+The answer is the same, the time is the same, and memory is 31% lower. The iteration count is
+high either way on this mesh, so it is the quadratic level's smoothing on poorly shaped cells,
+not the multigrid, that sets the time here. Next: a stronger smoother for the quadratic level
+on poor meshes, and the multigrid's own scaling (295 against 218).
