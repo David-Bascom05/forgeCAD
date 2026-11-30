@@ -47,10 +47,7 @@ pub fn rebase<'a>(op: &Op, client: &str, since: impl IntoIterator<Item = &'a Ent
 }
 
 pub(crate) fn introduced_keys(op: &Op) -> Vec<ParamKey> {
-    let local = |owner: &[Seg], name: &str| ParamKey {
-        owner: owner.to_vec(),
-        name: name.into(),
-    };
+    let local = |owner: &[Seg], name: &str| ParamKey { owner: owner.to_vec(), name: name.into() };
     match op {
         Op::Rename { to, .. } => vec![ParamKey::shared(to)],
         Op::MakeShared { param } => vec![ParamKey::shared(&param.name)],
@@ -62,10 +59,7 @@ pub(crate) fn introduced_keys(op: &Op) -> Vec<ParamKey> {
         }],
         Op::AddFeature { text, .. } => forge_lang::syntax::parse(text)
             .map(|p| {
-                let mut keys: Vec<_> = forge_lang::edit::bound(&p)
-                    .iter()
-                    .map(|n| ParamKey::shared(n))
-                    .collect();
+                let mut keys: Vec<_> = forge_lang::edit::bound(&p).iter().map(|n| ParamKey::shared(n)).collect();
                 keys.extend(p.iter().filter_map(|stmt| match &stmt.kind {
                     forge_lang::syntax::StmtKind::Param { owner, name, .. } => Some(local(owner, name)),
                     _ => None,

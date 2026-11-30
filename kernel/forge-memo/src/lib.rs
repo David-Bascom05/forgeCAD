@@ -110,12 +110,7 @@ impl<V: Clone> Memo<V> {
 
     /// `get_or` for a value much larger than its key (a height map): kept counting `weigh` of
     /// it as well as its key against the budget.
-    pub fn get_or_weighed(
-        &self,
-        key: String,
-        weigh: impl FnOnce(&V) -> usize,
-        make: impl FnOnce() -> V,
-    ) -> V {
+    pub fn get_or_weighed(&self, key: String, weigh: impl FnOnce(&V) -> usize, make: impl FnOnce() -> V) -> V {
         if key.contains("NaN") || BYPASS.with(|b| b.get()) {
             self.count();
             return make();

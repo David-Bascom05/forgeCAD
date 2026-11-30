@@ -17,13 +17,15 @@
 use crate::OpQ;
 
 /// (document stem, op, rule, value when listed, why and owner).
-pub const KNOWN: &[(&str, &str, &str, f64, &str)] = &[(
-    "rptu1_clear_cam",
-    "nut",
-    "rapids",
-    397.0,
-    "clear round the nut: 397 mm of rapids for 178 mm cut, the slot's far-end trips for the islands' corner arcs (trim_air's box test cannot see they remove nothing; a stock-aware air test, CAM-CORE handoff)",
-)];
+pub const KNOWN: &[(&str, &str, &str, f64, &str)] = &[
+    (
+        "rptu1_clear_cam",
+        "nut",
+        "rapids",
+        397.0,
+        "clear round the nut: 397 mm of rapids for 178 mm cut, the slot's far-end trips for the islands' corner arcs (trim_air's box test cannot see they remove nothing; a stock-aware air test, CAM-CORE handoff)",
+    ),
+];
 
 /// Each bound an op breaks: (rule, value, limit).
 pub fn broken(q: &OpQ) -> Vec<(&'static str, f64, f64)> {

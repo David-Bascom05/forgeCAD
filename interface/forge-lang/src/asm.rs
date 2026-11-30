@@ -1869,10 +1869,7 @@ impl Issue {
                 tol,
                 deg,
                 ..
-            } => Some(format!(
-                "expect {}",
-                crate::expect_words::raw_in(metric, *cmp, *limit, *tol, *deg)
-            )),
+            } => Some(format!("expect {}", crate::expect_words::raw_in(metric, *cmp, *limit, *tol, *deg))),
             Issue::Inside { issue, .. } => issue.detail(),
             _ => None,
         }
@@ -2317,10 +2314,7 @@ fn issue_data(i: &Issue) -> Vec<(&'static str, Json)> {
             ("cmp", s(&format!("{cmp:?}"))),
             ("limit", (*limit).into()),
             ("tol", (*tol).into()),
-            (
-                "expect",
-                s(&crate::expect_words::raw_in(metric, *cmp, *limit, *tol, *deg)),
-            ),
+            ("expect", s(&crate::expect_words::raw_in(metric, *cmp, *limit, *tol, *deg))),
         ],
         Issue::UnknownMetric { metric } => vec![("metric", s(metric))],
         Issue::ExpectUnevaluable { metric, why } => {
