@@ -10713,7 +10713,10 @@ pub fn chain_lines(src: &str, pdir: &Path, text: &str) -> Vec<Vec<[f64; 3]>> {
     let hs = select::handles(body);
     let mut out = vec![];
     for e in body.edge_ids() {
-        if !hs.get(&select::name(body, Ent::Edge(e))).is_some_and(|h| words.contains(&h.as_str())) {
+        if !hs
+            .get(&select::name(body, Ent::Edge(e)))
+            .is_some_and(|h| words.contains(&h.as_str()))
+        {
             continue;
         }
         let ed = body.edge(e);
@@ -10723,7 +10726,7 @@ pub fn chain_lines(src: &str, pdir: &Path, text: &str) -> Vec<Vec<[f64; 3]>> {
                 let (o, x, y) = (c.frame.origin, c.frame.x().get(), c.frame.y().get());
                 let ang = |p: forge_math::Point3| {
                     let d = p - o;
-                    (d.dot(y)).atan2(d.dot(x))
+                    forge_math::dmath::atan2(d.dot(y), d.dot(x))
                 };
                 let t0 = ang(a);
                 let mut sweep = ang(b) - t0;
@@ -10735,7 +10738,9 @@ pub fn chain_lines(src: &str, pdir: &Path, text: &str) -> Vec<Vec<[f64; 3]>> {
                     (0..=n)
                         .map(|k| {
                             let t = t0 + sweep * k as f64 / n as f64;
-                            let p = o + x * (c.radius * t.cos()) + y * (c.radius * t.sin());
+                            let p = o
+                                + x * (c.radius * forge_math::dmath::cos(t))
+                                + y * (c.radius * forge_math::dmath::sin(t));
                             [p.x, p.y, p.z]
                         })
                         .collect(),

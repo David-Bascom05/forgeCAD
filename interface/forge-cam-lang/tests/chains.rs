@@ -120,7 +120,10 @@ fn a_picked_chain_in_words() {
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0].len(), 65);
     for p in &lines[0] {
-        assert!((p[0].hypot(p[1]) - 20.0).abs() < 1e-9 && p[2] == 12.0, "{p:?}");
+        assert!(
+            ((p[0] * p[0] + p[1] * p[1]).sqrt() - 20.0).abs() < 1e-9 && p[2] == 12.0,
+            "{p:?}"
+        );
     }
     // one straight edge of the plate's top: open at both its ends
     let (run, _) = forge_lang::run(
@@ -144,9 +147,15 @@ fn a_picked_chain_in_words() {
     let lh = hs[&forge_agent::select::name(&body, forge_agent::select::Ent::Edge(line))].clone();
     let (closed, words) = forge_cam_lang::chain_words(&src, &dir(), &lh);
     assert!(!closed);
-    assert!(words.starts_with("1 edge \u{b7} not a closed loop yet: open at ("), "{words}");
+    assert!(
+        words.starts_with("1 edge \u{b7} not a closed loop yet: open at ("),
+        "{words}"
+    );
     // an expression counts its edges only once joined
     let (closed, words) = forge_cam_lang::chain_words(&src, &dir(), "edges(of: boss)");
     assert!(!closed);
-    assert!(words.starts_with("the chain \u{b7} its edges are not at one height"), "{words}");
+    assert!(
+        words.starts_with("the chain \u{b7} its edges are not at one height"),
+        "{words}"
+    );
 }
