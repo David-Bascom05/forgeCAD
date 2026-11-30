@@ -1,9 +1,9 @@
-# Hosted collaboration (phase 1): loopback / dev only
+# Hosted collaboration
 
-Phase 1 of research/hosted/DESIGN.md: one `forge-server` process serves a project folder, and
-several clients (the desktop app, browser tabs) edit its parts at once. **It is for loopback and
-development only**: no TLS, dev tokens instead of accounts. Never expose it to a network you do
-not trust; `--insecure-lan` exists for a LAN demo and says so.
+One `forge-server` process serves a project folder, and several clients (the desktop app,
+browser tabs) edit its parts at once (research/hosted/DESIGN.md). forge-server binds this
+machine only, always. **To serve a network, follow docs/deploy.md**: Postgres, accounts, and a
+TLS reverse proxy in front. This page is the loopback dev server: dev tokens, no accounts.
 
 ## Run a server
 
