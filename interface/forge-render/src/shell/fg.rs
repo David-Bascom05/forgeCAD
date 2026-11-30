@@ -1547,7 +1547,7 @@ impl Shell {
                 let params = fg.params.clone();
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, true])
-                    .max_height((v.height() - 140.0).max(200.0))
+                    .max_height((v.height() - 230.0).max(160.0))
                     .show(ui, |ui| {
                         egui::Grid::new("fg-params-grid")
                             .num_columns(5)

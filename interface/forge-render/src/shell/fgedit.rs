@@ -504,8 +504,15 @@ mod tests {
         assert_eq!(e.slots[0].picks, ["a.edges", "b.edges"]);
         assert!(!e.flag("tangent chain"));
         let l = read("l = loft([p.a, p.b, p.c], smooth: true)\n", "l");
-        assert_eq!(l.slots[0].picks, ["p.a", "p.b", "p.c"]);
+        let slot = |t: &FgTool, label: &str| t.slots.iter().find(|s| s.label == label).unwrap().picks.clone();
+        assert_eq!(slot(&l, "Profiles"), ["p.a", "p.b", "p.c"]);
         assert!(l.flag("smooth"));
+        // a loft from a face of the part, tangent: read back as its form writes it
+        let l = read("l = loft([base.end, top], smooth: true, tangent: true)\n", "l");
+        assert_eq!(
+            l.text().unwrap(),
+            "l = loft([base.end, top], smooth: true, tangent: true)\n"
+        );
     }
 
     #[test]
