@@ -2265,7 +2265,11 @@ pub(crate) fn apply<S: crate::imprint::Src>(a: &mut Body, b: &S, plan: &Plan) {
         new_vertex: vec![None; points.len()],
     };
     let mut emap: Vec<Option<EdgeId>> = vec![None; pieces.len()];
-    let shell = if a.shells.is_empty() { a.add_shell() } else { forge_topo::ShellId(0) };
+    let shell = if a.shells.is_empty() {
+        a.add_shell()
+    } else {
+        forge_topo::ShellId(0)
+    };
     let other_shell =
         a.shells.len() > 1 && specs.iter().any(|s| s.side == 0 && a.face(s.from).shell != shell);
     let mut uses = Vec::new();

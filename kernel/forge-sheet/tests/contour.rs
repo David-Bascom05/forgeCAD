@@ -391,7 +391,16 @@ fn refusals_are_typed() {
     assert_eq!(s.walls.len(), 1);
 }
 
-type Case = (usize, f64, f64, Gauge, Vec<(f64, f64, Option<f64>)>, Hand, f64, Vec<Segment>);
+type Case = (
+    usize,
+    f64,
+    f64,
+    Gauge,
+    Vec<(f64, f64, Option<f64>)>,
+    Hand,
+    f64,
+    Vec<Segment>,
+);
 
 /// `fuzz_random_profiles`'s cases, drawn in turn from its seed.
 fn random_profiles() -> Vec<Case> {
@@ -529,7 +538,13 @@ fn fuzz_case_64_contact_at_the_limit_is_decided_quickly() {
     let at = Instant::now();
     let r = build_with(&s, Map::Folded);
     let asked = forge_sheet::build::check_questions() - q0;
-    println!("case 64: {:?} in {:.3} s, {asked} questions", r.as_ref().err().map(|e| format!("{e:?}").chars().take(60).collect::<String>()), at.elapsed().as_secs_f64());
+    println!(
+        "case 64: {:?} in {:.3} s, {asked} questions",
+        r.as_ref()
+            .err()
+            .map(|e| format!("{e:?}").chars().take(60).collect::<String>()),
+        at.elapsed().as_secs_f64()
+    );
     assert!(matches!(r, Err(SheetError::FoldedClash { .. })), "{:?}", r.err());
     assert!(asked < 2_000_000, "{asked} questions");
 }
