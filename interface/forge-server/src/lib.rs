@@ -1086,7 +1086,7 @@ fn connection(
                         });
                     }
                     (_, up) => {
-                        if tx.send(Ev::Up { conn, up }).is_err() {
+                        if tx.send(Ev::Up { conn, up, at: now }).is_err() {
                             break;
                         }
                     }
