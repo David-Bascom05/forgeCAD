@@ -515,8 +515,13 @@ fn joined(k: u32, at_end: bool) -> bool {
     return meets && lens > 0.0 && dot(way, other_way) > JOIN_COS * lens;
 }
 
-// a segment's corner in clip space, half_px wide either side
+// a segment's corner in clip space, half_px wide either side; `join`: no cap where the polyline
+// goes on (drawn lines blend, so caps would bead); the pick keeps every cap, as it always had
 fn line_corner(vi: u32, pl: Placement, half_px: f32) -> vec4f {
+    return line_corner_joined(vi, pl, half_px, true);
+}
+
+fn line_corner_joined(vi: u32, pl: Placement, half_px: f32, join: bool) -> vec4f {
     let s0 = segments[vi / 4u * 2u];
     let s1 = segments[vi / 4u * 2u + 1u];
     var a = g.view_proj * vec4f(place(pl, bitcast<vec3f>(s0.xyz)), 1.0);
@@ -544,7 +549,7 @@ fn line_corner(vi: u32, pl: Placement, half_px: f32) -> vec4f {
     // an end runs on past its point to cover the corner, unless the polyline goes on from it: then
     // the next segment starts there, and two ends over each other would blend twice, a dark bead
     // at every point of a curve
-    let cap = select(1.0, 0.0, joined(vi / 4u, c.x > 0.5));
+    let cap = select(1.0, 0.0, join && joined(vi / 4u, c.x > 0.5));
     let off = (along * (c.x * 2.0 - 1.0) * cap + across * c.y) * half_px * g.px.xy;
     return vec4f(end.xy + off * end.w, end.z * (1.0 + max(LIFT * g.eye.w, LIFT_MIN)), end.w);
 }
@@ -680,7 +685,7 @@ fn surface_pick_vs(@location(0) p: vec3f, @location(2) at: u32, @location(3) fac
 @vertex
 fn line_pick_vs(@builtin(vertex_index) vi: u32, @location(0) at: u32) -> Picked {
     let pl = placements[at];
-    return Picked(line_corner(vi, pl, g.px.z), vec2u(at + 1u, (vi / 4u) | 0x80000000u), line_end_at(vi, pl));
+    return Picked(line_corner_joined(vi, pl, g.px.z, false), vec2u(at + 1u, (vi / 4u) | 0x80000000u), line_end_at(vi, pl));
 }
 
 @fragment
