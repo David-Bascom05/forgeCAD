@@ -5,6 +5,7 @@ redo,Redo,Edit,Ctrl+Shift+Z,
 redo_alt,Redo (second key),Edit,Ctrl+Y,
 open,Open,File,Ctrl+O,
 save,Save,File,Ctrl+S,
+home_page,Home (documents and account),File,Ctrl+Shift+H,,Ctrl+Alt+H
 measure,Measure,Inspect,M,
 rename,Rename the chosen feature,Browser,F2,
 delete,Delete the chosen feature,Browser,Delete,

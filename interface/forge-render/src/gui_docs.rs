@@ -91,7 +91,7 @@ impl OpenDoc {
             sub,
             title,
             dirty: false,
-            kind: Default::default(),
+            kind: DocKind::Part,
             used: 0,
             evicted: false,
             state: None,
@@ -161,6 +161,8 @@ impl Gui {
         if let Some(i) = self.docs.iter().position(|d| d.is(path, sub)) {
             if activate {
                 self.activate(i);
+                // a document already open gets its tab, out of Home
+                self.shell.home.shown = false;
             }
             // opened again after it changed on disk: what's on disk now
             self.check_files();
@@ -212,6 +214,13 @@ impl Gui {
         }
         self.came_up();
         self.sync_tab();
+        // Home's Recent has it first; opening it leaves Home
+        if sub.is_none() {
+            self.shell.home_opened(path);
+        }
+        if activate {
+            self.shell.home.shown = false;
+        }
         let opened = self.active;
         if !activate {
             self.activate(was);
@@ -225,6 +234,7 @@ impl Gui {
         self.new_typed_document(DocKind::Part)
     }
     pub(super) fn new_typed_document(&mut self, kind: DocKind) -> usize {
+        self.shell.home.shown = false;
         if !self.docs.is_empty() {
             self.sync_tab();
             let mut st = Box::<DocState>::default();
@@ -283,6 +293,7 @@ impl Gui {
 
     /// Where the host's dialog said an untitled document goes: written there, its tab named so.
     pub fn save_as(&mut self, path: &str) {
+        self.shell.home_opened(path);
         let saved = if let Some(e) = &mut self.shell.pcb {
             Some(e.save(path))
         } else {
@@ -504,8 +515,14 @@ impl Gui {
                 DocKind::Dwg
             } else if self.shell.drawing.is_some() {
                 DocKind::Drawing
+            } else if self.shell.robot.is_some() {
+                DocKind::Robot
+            } else if self.shell.cam.is_some() {
+                DocKind::Machining
             } else if self.shell.fg.as_ref().is_some_and(|p| p.assembly) {
                 DocKind::Assembly
+            } else if !self.fg_sheets.is_empty() {
+                DocKind::SheetMetal
             } else {
                 DocKind::Part
             };

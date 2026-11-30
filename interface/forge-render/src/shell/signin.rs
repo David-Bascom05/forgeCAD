@@ -93,7 +93,40 @@ pub fn run(f: &SignInForm) -> Result<(), String> {
     } else {
         forge_remote::sign_in(&url, ca.as_deref(), f.name.trim(), &f.password)?.0
     };
-    forge_remote::remember(&f.remote, &url, &token, ca.as_deref(), &f.project)
+    // signed in from Home to a server not yet known: named by its host
+    let name = if f.remote.is_empty() {
+        remote_name(&url)
+    } else {
+        f.remote.clone()
+    };
+    forge_remote::remember(&name, &url, &token, ca.as_deref(), &f.project)
+}
+
+/// A new server's name in remotes.toml: its host, without the port ("forge.example.com").
+pub fn remote_name(url: &str) -> String {
+    let host = url
+        .split("://")
+        .nth(1)
+        .unwrap_or(url)
+        .split('/')
+        .next()
+        .unwrap_or("");
+    let host = host.rsplit_once(':').map_or(host, |(h, p)| {
+        if p.bytes().all(|b| b.is_ascii_digit()) {
+            h
+        } else {
+            host
+        }
+    });
+    host.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '.' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
 }
 
 impl Shell {
@@ -104,7 +137,14 @@ impl Shell {
         let t = self.theme;
         let mut close = false;
         let placed_before = self.places.len();
-        let (_, sizing) = egui::Window::new(format!("Sign in to {}", f.remote))
+        // from Home, with no project behind it: the server, not a project, is what's asked
+        let from_home = f.retry.is_none();
+        let title = if f.remote.is_empty() {
+            "Sign in to a server".to_string()
+        } else {
+            format!("Sign in to {}", f.remote)
+        };
+        let (_, sizing) = egui::Window::new(title)
             .id(egui::Id::unique("signin"))
             .frame(super::fgasm::dialog_frame(&t))
             .collapsible(false)
@@ -114,14 +154,18 @@ impl Shell {
             .auto_sized()
             .show_sizing(ctx, |ui| {
                 ui.set_max_width(400.0);
-                ui.label(
-                    egui::RichText::new(format!(
+                let intro = if from_home {
+                    "Sign in with your account on a ForgeCAD server. The address and sign-in are kept on \
+                     this computer only."
+                        .to_string()
+                } else {
+                    format!(
                         "This project is served by {}. Sign in with your account on that server; \
                          the address and sign-in are kept on this computer only.",
                         f.remote
-                    ))
-                    .font(theme::sans(13.0)),
-                );
+                    )
+                };
+                ui.label(egui::RichText::new(intro).font(theme::sans(13.0)));
                 if !f.why.is_empty() {
                     ui.add_space(4.0);
                     ui.label(egui::RichText::new(&f.why).font(theme::small()).color(t.warn));

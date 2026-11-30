@@ -322,7 +322,7 @@ fn view_camera(center: [f32; 3], radius: f32, parallel: bool, size: (u32, u32)) 
 
 /// A .dwg file, by its name.
 pub fn is_dwg(path: &str) -> bool {
-    path.to_ascii_lowercase().ends_with(".dwg")
+    forge_lang::doc_kind::doc_kind_of(path, b"") == forge_lang::doc_kind::DocKind::Dwg
 }
 
 /// A file's name, as its tab and title show it.
@@ -494,63 +494,59 @@ impl Gui {
             }
             return true;
         }
+        // what the file is: forge_lang's one rule (its header; a part, assembly or sheet metal
+        // part by what it calls), read once
         if path.ends_with(".fg")
             && let Ok(src) = forge_dirs::fs::read_to_string(path)
         {
-            if forge_lang::pcb::is_board(&src) {
-                return match crate::shell::pcb::Editor::open(Some(path), src) {
-                    Ok(e) => {
-                        self.shell.pcb = Some(e);
-                        self.shell.name = name_of(path);
-                        self.shell.tab = 0;
-                        true
-                    }
-                    Err(e) => {
-                        self.shell.status = e;
-                        false
-                    }
-                };
-            }
-            if forge_lang::schematic::is_document(&src) {
-                return match crate::shell::electronics::Editor::open(Some(path), src) {
-                    Ok(editor) => {
-                        self.shell.name = name_of(path);
-                        self.shell.electronics = Some(editor);
-                        self.shell.tab = 0;
-                        true
-                    }
-                    Err(msg) => {
-                        self.shell.status = msg;
-                        false
-                    }
-                };
-            }
-        }
-        // a drawing opens in the Drawing environment
-        if path.ends_with(".fg")
-            && forge_dirs::fs::read_to_string(path).is_ok_and(|s| forge_lang::drawing::is_drawing(&s))
-        {
-            match crate::shell::drawing::DrawingEnv::open(path) {
-                Ok(env) => self.shell.open_drawing(env),
-                Err(e) => {
-                    self.shell.status = e;
-                    return false;
+            use forge_lang::doc_kind::DocKind as K;
+            match forge_lang::doc_kind::doc_kind(&src) {
+                K::Pcb => {
+                    return match crate::shell::pcb::Editor::open(Some(path), src) {
+                        Ok(e) => {
+                            self.shell.pcb = Some(e);
+                            self.shell.name = name_of(path);
+                            self.shell.tab = 0;
+                            true
+                        }
+                        Err(e) => {
+                            self.shell.status = e;
+                            false
+                        }
+                    };
                 }
+                K::Schematic | K::SymbolLibrary => {
+                    return match crate::shell::electronics::Editor::open(Some(path), src) {
+                        Ok(editor) => {
+                            self.shell.name = name_of(path);
+                            self.shell.electronics = Some(editor);
+                            self.shell.tab = 0;
+                            true
+                        }
+                        Err(msg) => {
+                            self.shell.status = msg;
+                            false
+                        }
+                    };
+                }
+                // a drawing opens in the Drawing environment
+                K::Drawing => {
+                    match crate::shell::drawing::DrawingEnv::open(path) {
+                        Ok(env) => self.shell.open_drawing(env),
+                        Err(e) => {
+                            self.shell.status = e;
+                            return false;
+                        }
+                    }
+                    return true;
+                }
+                // a robot document: its source with the Robot panel
+                K::Robot => return self.open_robot(path),
+                // a machining document opens in the Manufacture workspace, over its part (its
+                // header as the CAM language reads it: a first statement `machining`)
+                K::Machining if forge_cam_lang::is_machining(&src) => return self.open_cam(path, &src),
+                _ => {}
             }
-            return true;
-        }
-        // a robot document: its source with the Robot panel
-        if path.ends_with(".fg")
-            && forge_dirs::fs::read_to_string(path).is_ok_and(|s| forge_lang::robot::is_robot(&s))
-        {
-            return self.open_robot(path);
-        }
-        // a machining document opens in the Manufacture workspace, over its part
-        if path.ends_with(".fg")
-            && let Ok(s) = forge_dirs::fs::read_to_string(path)
-            && forge_cam_lang::is_machining(&s)
-        {
-            return self.open_cam(path, &s);
         }
         if path.ends_with(".fg") {
             return self.open_fg(path);
@@ -964,6 +960,10 @@ impl Gui {
             KeyCmd::Redo => return Some(Action::Redo),
             KeyCmd::Open => return Some(Action::Open),
             KeyCmd::Home => return Some(Action::Home),
+            KeyCmd::HomePage => {
+                self.shell.home.show();
+                return None;
+            }
             KeyCmd::FitAll => return Some(Action::FitAll),
             KeyCmd::Measure => {
                 if self.shell.fg.is_some() {
@@ -1064,6 +1064,10 @@ impl Gui {
                 },
                 Action::Settings => {
                     self.shell.prefs.open = !self.shell.prefs.open;
+                    continue;
+                }
+                Action::ShowHome => {
+                    self.shell.home.show();
                     continue;
                 }
                 Action::Look(g) => {
@@ -2526,6 +2530,9 @@ impl Gui {
             self.signin_job = None;
             match got {
                 Ok(()) => {
+                    // Home's servers and account as remotes.toml has them now
+                    self.shell.home.servers = None;
+                    self.shell.home.account.reload();
                     let f = self.shell.signin.take();
                     let remote = f.as_ref().map(|f| f.remote.clone()).unwrap_or_default();
                     self.shell.status = format!("Signed in to {remote}");
@@ -4048,6 +4055,11 @@ impl Gui {
             Ok(()) => format!("Saved {path}"),
             Err(why) => why.clone(),
         };
+        if saved.is_ok() {
+            // Home's thumbnail, drawn off the UI thread from the text just written
+            crate::home_thumb::after_save(&path, &s.src);
+            self.shell.home.docs.rescan();
+        }
         if saved.is_ok() && !(cfg!(target_arch = "wasm32") && s.served()) {
             self.versions_saved(&path, None);
         }
