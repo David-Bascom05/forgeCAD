@@ -229,6 +229,26 @@ impl Gui {
         Some((part, b.face(FaceId(face)).name))
     }
 
+    /// The engine's words as the panel says them, with how many of the faces they name the view
+    /// can draw (only those are claimed to be red).
+    fn simplify_refusal(&self, words: String) -> Refusal {
+        let source = self.shell.simplify.panel.as_ref().map_or(String::new(), |p| {
+            Path::new(&p.source)
+                .file_name()
+                .map_or(p.source.clone(), |n| n.to_string_lossy().to_string())
+        });
+        let mut r = Refusal::of(words, &source);
+        let names: std::collections::HashSet<Name> = self
+            .inspector
+            .data
+            .iter()
+            .flat_map(|d| d.bodies.iter())
+            .flat_map(|b| b.face_ids().map(|f| b.face(f).name))
+            .collect();
+        r.shown = r.faces.iter().filter(|f| names.contains(f)).count();
+        r
+    }
+
     /// The preview's colours on the view's faces, while the panel is up.
     pub(super) fn simplify_colours(&self) -> Option<Vec<FaceColour>> {
         let p = self.shell.simplify.panel.as_ref()?;
@@ -369,9 +389,13 @@ impl Gui {
             && let Ok(got) = r.try_recv()
         {
             self.simp.preview = None;
+            let refused = got.as_ref().err().map(|e| self.simplify_refusal(e.clone()));
             if let Some(p) = &mut self.shell.simplify.panel {
                 p.busy = false;
-                p.shown = Some(got.map(std::sync::Arc::new).map_err(Refusal::of));
+                p.shown = Some(match refused {
+                    Some(r) => Err(r),
+                    None => Ok(std::sync::Arc::new(got.expect("not refused"))),
+                });
             }
             if let Some(v) = &mut self.view {
                 v.mark_dirty();
@@ -406,9 +430,10 @@ impl Gui {
                     self.shell.status = format!("Simplified: {name}");
                 }
                 Err(e) => {
+                    let r = self.simplify_refusal(e);
                     if let Some(p) = &mut self.shell.simplify.panel {
                         p.writing = false;
-                        p.error = Some(Refusal::of(e));
+                        p.error = Some(r);
                     }
                 }
             }

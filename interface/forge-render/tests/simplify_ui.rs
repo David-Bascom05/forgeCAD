@@ -293,9 +293,34 @@ fn a_refusal_is_shown_in_words_and_ok_waits() {
     });
     let p = h.gui.shell.simplify.panel.clone().unwrap();
     let Some(Err(e)) = &p.shown else { unreachable!() };
+    // in words, with its fix; the engine's own words (and the face's key) on hover
     assert!(e.words.contains("deadbeef00000001"), "{}", e.words);
+    assert!(
+        e.said
+            .starts_with("One face you picked isn't in plate.fg any more"),
+        "{}",
+        e.said
+    );
     assert_eq!(e.faces, vec![forge_topo::Name(0xdead_beef_0000_0001)]);
+    // not in the part: not claimed red
+    assert_eq!(e.shown, 0);
+    assert!(h.gui.shell.place("simplify:fix").is_some());
     shot(&mut h, "simplify-6-refused");
+    // the fix: picks cleared, the preview good again
+    assert!(h.click("simplify:fix"));
+    h.step();
+    wait(&mut h, "the preview after the fix", ready);
+    assert!(
+        h.gui
+            .shell
+            .simplify
+            .panel
+            .as_ref()
+            .unwrap()
+            .rules()
+            .remove_faces
+            .is_empty()
+    );
     // OK is off while the preview fails
     assert!(h.click("simplify:ok"));
     h.step();
@@ -388,6 +413,12 @@ fn an_assemblys_components_are_included_excluded_or_boxed_as_the_cli_does() {
     );
     assert!((lo - 50.0).abs() < 1e-6 && (hi - 90.0).abs() < 1e-6, "{lo} {hi}");
     assert!(p.excluded().contains("a"));
+    let (head, _) = forge_render::shell::simplify::summary(
+        p.ready().unwrap(),
+        &p.rules(),
+        forge_render::shell::ux::System::Metric,
+    );
+    assert!(head.ends_with("(a excluded, b enveloped)"), "{head}");
     // a is greyed in the view: every one of its faces coloured
     assert!(!h.gui.fg_flag_colours().is_empty());
     shot(&mut h, "simplify-8-assembly-envelope");

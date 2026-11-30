@@ -97,23 +97,104 @@ pub struct Previewed {
     pub report: String,
 }
 
-/// The engine's refusal, in its words, and the faces it names (each `part`, face).
+/// What a refusal's fix button does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fix {
+    ClearPicks,
+    ResetComponents,
+}
+
+impl Fix {
+    pub fn word(self) -> &'static str {
+        match self {
+            Fix::ClearPicks => "Clear picks",
+            Fix::ResetComponents => "Include every component",
+        }
+    }
+}
+
+/// The engine's refusal: what happened and the fix in words, the engine's own words (on hover),
+/// the faces it names and how many of them the view can draw.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Refusal {
+    pub said: String,
+    pub fix: Option<Fix>,
     pub words: String,
     pub faces: Vec<Name>,
+    /// Of `faces`, those found in the view's bodies (set by the host).
+    pub shown: usize,
 }
 
 impl Refusal {
-    pub fn of(words: String) -> Refusal {
+    /// `source`: the source's file name, for the words.
+    pub fn of(words: String, source: &str) -> Refusal {
         // the faces it names: 16 hex digits standing alone (`face 3f0a…`)
-        let faces = words
+        let faces: Vec<Name> = words
             .split(|c: char| !c.is_ascii_hexdigit())
             .filter(|w| w.len() == 16)
             .filter_map(|w| u64::from_str_radix(w, 16).ok())
             .map(Name)
             .collect();
-        Refusal { words, faces }
+        let n = faces.len().max(1);
+        let one = n == 1;
+        let (said, fix) = if words.contains("missing or ambiguous face") {
+            (
+                format!(
+                    "{} you picked {} in {source} any more (the part changed since you picked {}). \
+                     Clear picks, then pick again.",
+                    if one { "One face" } else { "Faces" },
+                    if one { "isn't" } else { "aren't" },
+                    if one { "it" } else { "them" },
+                ),
+                Some(Fix::ClearPicks),
+            )
+        } else if words.contains("protected face was selected for removal") {
+            (
+                "A face is both kept and picked to remove. Clear picks, then pick again.".into(),
+                Some(Fix::ClearPicks),
+            )
+        } else if words.contains("cannot heal selected faces") {
+            (
+                "The faces picked to remove can't be closed over: the part would be left open. \
+                 Click the last one again to keep it, or clear picks."
+                    .into(),
+                Some(Fix::ClearPicks),
+            )
+        } else if words.contains("protected face") {
+            (
+                "Removing a detail would change a face you kept. Clear picks, or let that detail stay."
+                    .into(),
+                Some(Fix::ClearPicks),
+            )
+        } else if words.contains("is missing in the current source")
+            || words.contains("conflicting component")
+        {
+            (
+                format!(
+                    "A component rule no longer fits {source}. Include every component, then set them again."
+                ),
+                Some(Fix::ResetComponents),
+            )
+        } else if words.contains("excluded every solid") {
+            (
+                "Every component is excluded: nothing would be left. Include at least one.".into(),
+                Some(Fix::ResetComponents),
+            )
+        } else if words.starts_with("Source is incomplete") || words.contains("placements") {
+            (
+                format!("{source} could not be read whole, so Simplify can't trust it: {words}"),
+                None,
+            )
+        } else {
+            (words.clone(), None)
+        };
+        Refusal {
+            said,
+            fix,
+            words,
+            faces,
+            shown: 0,
+        }
     }
 }
 
@@ -419,6 +500,21 @@ pub fn summary(p: &Previewed, rules: &Rules, sys: System) -> (String, String) {
     } else {
         goes.join(" · ")
     };
+    // components out of the feature rules, named: why a count may be lower than the view shows
+    let out: Vec<String> = p
+        .changes
+        .iter()
+        .filter_map(|c| match c.action {
+            "exclude" => Some(format!("{} excluded", c.part)),
+            "envelope" => Some(format!("{} enveloped", c.part)),
+            _ => None,
+        })
+        .collect();
+    let head = match out.len() {
+        0 => head,
+        1..=3 => format!("{head} ({})", out.join(", ")),
+        k => format!("{head} ({}, {} more)", out[..2].join(", "), k - 2),
+    };
     let foot = format!(
         "{} → {} faces{}",
         p.faces_before,
@@ -508,6 +604,7 @@ impl Shell {
         let mut places: Places = Vec::new();
         let mut close = false;
         let mut ok = false;
+        let mut fix = None;
         let area_bottom = super::dialog_area(ctx).bottom();
         let shown = egui::Window::new("Simplify")
             .id(egui::Id::unique("simplify-panel"))
@@ -536,7 +633,7 @@ impl Shell {
                         output(ui, &t, &mut p, places);
                     });
                 ui.add_space(S2);
-                preview_line(ui, &t, &p, sys, places);
+                fix = preview_line(ui, &t, &p, sys, places);
                 legend(ui, &t, places);
                 ui.add_space(S2);
                 ui.horizontal(|ui| {
@@ -561,7 +658,7 @@ impl Shell {
                     }
                 });
                 if let Some(e) = &p.error {
-                    refusal(ui, &t, e);
+                    fix = fix.or(refusal(ui, &t, e, places));
                 }
             });
         if let Some(r) = shown {
@@ -569,6 +666,18 @@ impl Shell {
             places.push(("simplify:panel".into(), r.response.rect));
         }
         self.places.extend(places);
+        match fix {
+            Some(Fix::ClearPicks) => {
+                p.keep_faces.clear();
+                p.remove_faces.clear();
+                p.error = None;
+            }
+            Some(Fix::ResetComponents) => {
+                p.modes.clear();
+                p.error = None;
+            }
+            None => {}
+        }
         if ok {
             p.writing = true;
             p.error = None;
@@ -1065,12 +1174,15 @@ fn output(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, places: &mut Places) {
         );
         places.push(("simplify:name".into(), f.rect));
     });
-    let folder = std::path::Path::new(p.derived.as_deref().unwrap_or(&p.source))
-        .parent()
-        .map_or(String::new(), |d| d.display().to_string());
+    let dir = std::path::Path::new(p.derived.as_deref().unwrap_or(&p.source)).parent();
+    let folder = dir.map_or(String::new(), |d| d.display().to_string());
+    // the folder's last part, the whole path on hover (the status bar's rule for paths)
+    let short = dir
+        .and_then(|d| d.file_name())
+        .map_or(folder.clone(), |n| n.to_string_lossy().to_string());
     ui.horizontal(|ui| {
         ui.label(RichText::new("Folder").font(theme::body()).color(t.ink2));
-        ui.add(egui::Label::new(RichText::new(&folder).font(theme::small()).color(t.ink)).truncate())
+        ui.add(egui::Label::new(RichText::new(&short).font(theme::small()).color(t.ink)).truncate())
             .on_hover_text(format!("{folder} · the source's folder, beside its snapshot"));
     });
     note(
@@ -1121,7 +1233,8 @@ fn legend(ui: &mut Ui, t: &theme::Theme, places: &mut Places) {
     places.push(("simplify:legend".into(), r.rect));
 }
 
-fn preview_line(ui: &mut Ui, t: &theme::Theme, p: &Panel, sys: System, places: &mut Places) {
+fn preview_line(ui: &mut Ui, t: &theme::Theme, p: &Panel, sys: System, places: &mut Places) -> Option<Fix> {
+    let mut fix = None;
     let r = ui
         .vertical(|ui| match &p.shown {
             None => ux::loading(ui, t, "previewing"),
@@ -1139,14 +1252,17 @@ fn preview_line(ui: &mut Ui, t: &theme::Theme, p: &Panel, sys: System, places: &
                 if p.busy {
                     ux::loading(ui, t, "previewing");
                 }
-                refusal(ui, t, e);
+                fix = refusal(ui, t, e, places);
             }
         })
         .response;
     places.push(("simplify:preview".into(), r.rect));
+    fix
 }
 
-fn refusal(ui: &mut Ui, t: &theme::Theme, e: &Refusal) {
+/// A refusal in words, its fix as a button: the button pressed.
+fn refusal(ui: &mut Ui, t: &theme::Theme, e: &Refusal, places: &mut Places) -> Option<Fix> {
+    let mut hit = None;
     egui::Frame::new()
         .fill(t.error.gamma_multiply(0.10))
         .stroke(egui::Stroke::new(1.0, t.error.gamma_multiply(0.5)))
@@ -1158,20 +1274,37 @@ fn refusal(ui: &mut Ui, t: &theme::Theme, e: &Refusal) {
                     .font(theme::semi(12.0))
                     .color(t.error),
             );
-            ui.label(RichText::new(&e.words).font(theme::small()).color(t.ink));
+            let r = ui
+                .label(RichText::new(&e.said).font(theme::small()).color(t.ink))
+                .on_hover_ui(|ui| {
+                    ui.label(RichText::new(&e.words).font(theme::code()));
+                });
+            places.push(("simplify:refusal".into(), r.rect));
             if !e.faces.is_empty() {
-                ui.label(
-                    RichText::new(format!(
-                        "{} named here {} red in the view",
-                        plural(e.faces.len(), "face", "faces"),
-                        if e.faces.len() == 1 { "is" } else { "are" }
-                    ))
-                    .font(theme::caption())
-                    .color(t.ink2),
-                );
+                let n = e.faces.len();
+                let words = if e.shown == n {
+                    format!("Shown in red in the view ({})", plural(n, "face", "faces"))
+                } else if e.shown > 0 {
+                    format!(
+                        "{} of {n} shown in red in the view; the rest can't be found in it",
+                        e.shown
+                    )
+                } else if n == 1 {
+                    "That face can't be shown: it isn't in the part as it stands".to_string()
+                } else {
+                    "Those faces can't be shown: they aren't in the part as it stands".to_string()
+                };
+                ui.label(RichText::new(words).font(theme::caption()).color(t.ink2));
+            }
+            if let Some(f) = e.fix {
+                let b = ui.button(RichText::new(f.word()).font(theme::small()));
+                places.push(("simplify:fix".into(), b.rect));
+                if b.clicked() {
+                    hit = Some(f);
+                }
             }
         });
-    let _ = S3;
+    hit
 }
 
 /// The colour of a tint, straight alpha over the surface.
@@ -1252,10 +1385,13 @@ mod tests {
 
     #[test]
     fn a_refusal_names_the_faces_it_gives() {
-        let r = Refusal::of("part: missing or ambiguous face 00000000000000ff".into());
+        let r = Refusal::of(
+            "part: missing or ambiguous face 00000000000000ff".into(),
+            "plate.fg",
+        );
         assert_eq!(r.faces, vec![Name(0xff)]);
         assert!(
-            Refusal::of("Source is incomplete: entity #12 has no shape".into())
+            Refusal::of("Source is incomplete: entity #12 has no shape".into(), "plate.fg")
                 .faces
                 .is_empty()
         );
