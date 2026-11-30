@@ -697,3 +697,93 @@ fn curved_pockets_and_text_have_their_own_rules() {
     assert_eq!(saved, fs::read_to_string(d.join("plain.fg")).unwrap());
     fs::remove_dir_all(d).unwrap();
 }
+
+const HOLLOW: &str = r#"
+sketch plan(on: xy) {
+  outline = rect(corner: (0, 0), size: (60, 30))
+}
+base = extrude(plan, 10)
+sketch ins(on: offset(xy, 3)) {
+  r = rect(corner: (10, 10), size: (20, 10))
+}
+core = extrude(ins, 4, new: true)
+hollow = subtract(base, tools: core)
+"#;
+
+const CUBE: &str =
+    "sketch plan(on: xy) {\n  outline = rect(corner: (0, 0), size: (10, 10))\n}\ncube = extrude(plan, 10)\n";
+const PIP: &str =
+    "sketch plan(on: xy) {\n  outline = rect(corner: (0, 0), size: (4, 4))\n}\npip = extrude(plan, 2)\n";
+
+#[test]
+fn voids_internal_parts_merge_and_cylinder_envelopes() {
+    let d = scratch("assembly-rules");
+    fs::write(d.join("hollow.fg"), HOLLOW).unwrap();
+    fs::write(d.join("cube.fg"), CUBE).unwrap();
+    fs::write(d.join("pip.fg"), PIP).unwrap();
+    fs::write(
+        d.join("asm.fg"),
+        "a = part(\"hollow.fg\", ground: true)\nb = part(\"pip.fg\", ground: true, at: pose(at: (15, 12, 4)))\nc = part(\"cube.fg\", ground: true, at: pose(at: (100, 0, 0)))\nd = part(\"cube.fg\", ground: true, at: pose(at: (110, 0, 0)))\n",
+    )
+    .unwrap();
+    let volume = |j: &Json| {
+        j.get("part")
+            .and_then(|p| p.get("volume"))
+            .and_then(Json::num)
+            .unwrap()
+    };
+    // the cavity filled: its 20 x 10 x 4 comes back
+    let filled = ok(&d, &["simplify", "preview", "hollow.fg", "--fill-voids"]);
+    assert!(
+        actions(&filled).iter().any(|(a, _)| a == "fill voids"),
+        "{filled}"
+    );
+    assert_eq!(filled.get("faces").and_then(Json::num), Some(6.0));
+    // the pip inside the cavity is internal; the touching cubes fuse into one box
+    let one = ok(
+        &d,
+        &[
+            "simplify",
+            "create",
+            "asm.fg",
+            "--remove-internal",
+            "--merge",
+            "-o",
+            "one.fg",
+        ],
+    );
+    let acts: Vec<String> = actions(&one).into_iter().map(|(a, _)| a).collect();
+    assert!(
+        acts.contains(&"remove internal".into()) && acts.contains(&"merge".into()),
+        "{one}"
+    );
+    assert_eq!(one.get("faces").and_then(Json::num), Some(18.0));
+    let built = ok(&d, &["build", "one.fg"]);
+    assert!((volume(&built) - (17200.0 + 2000.0)).abs() < 1e-6, "{built}");
+    let text = fs::read_to_string(d.join("one.fg")).unwrap();
+    assert!(
+        text.contains(r#""merge":true"#) && text.contains(r#""remove_internal":true"#),
+        "{text}"
+    );
+    assert!(!text.contains("fill_voids") && !text.contains("cylinder_envelopes"));
+    ok(&d, &["simplify", "refresh", "one.fg"]);
+    assert_eq!(text, fs::read_to_string(d.join("one.fg")).unwrap());
+    // a cube's bounding cylinder: the circle round its 10 x 10 face, grown by the mesh's bound
+    let cyl = ok(
+        &d,
+        &[
+            "simplify",
+            "create",
+            "cube.fg",
+            "--envelope-cylinder",
+            "part",
+            "-o",
+            "cyl.fg",
+        ],
+    );
+    assert_eq!(cyl.get("faces").and_then(Json::num), Some(3.0));
+    let r = 50f64.sqrt() + 0.01;
+    let v = volume(&ok(&d, &["build", "cyl.fg"]));
+    assert!((v - std::f64::consts::PI * r * r * 10.0).abs() < 0.06, "{v}");
+    fs::remove_dir_all(d).unwrap();
+}

@@ -150,6 +150,18 @@ fn rules_json(r: &Rules) -> Json {
             fields.push((key, limit_json(value)));
         }
     }
+    if !r.cylinder_envelopes.is_empty() {
+        fields.push(("cylinder_envelopes", strings(&r.cylinder_envelopes)));
+    }
+    for (key, on) in [
+        ("merge", r.merge),
+        ("fill_voids", r.fill_voids),
+        ("remove_internal", r.remove_internal),
+    ] {
+        if on {
+            fields.push((key, true.into()));
+        }
+    }
     Json::obj(fields)
 }
 
@@ -216,6 +228,16 @@ fn read_rules(j: &Json) -> Result<Rules, String> {
         }
         Ok::<_, String>(out)
     };
+    // later sets and switches, left out when empty or off
+    let later_set = |key| match j.get(key) {
+        None => Ok(BTreeSet::new()),
+        Some(_) => set(key),
+    };
+    let switch = |key: &str| match j.get(key) {
+        None => Ok(false),
+        Some(Json::Bool(true)) => Ok(true),
+        _ => Err(format!("Invalid switch {key}")),
+    };
     Ok(Rules {
         hole_diameter: limit("hole_diameter")?,
         fillet_radius: limit("fillet_radius")?,
@@ -232,6 +254,10 @@ fn read_rules(j: &Json) -> Result<Rules, String> {
         keep: set("keep")?,
         exclude: set("exclude")?,
         envelopes: set("envelopes")?,
+        cylinder_envelopes: later_set("cylinder_envelopes")?,
+        merge: switch("merge")?,
+        fill_voids: switch("fill_voids")?,
+        remove_internal: switch("remove_internal")?,
         keep_faces: faces("keep_faces")?,
         remove_faces: faces("remove_faces")?,
     })
@@ -288,11 +314,15 @@ fn args(args: &[String]) -> Result<Args, String> {
                     _ => out.rules.component_diagonal = Some(value),
                 }
             }
-            "--keep" | "--exclude" | "--envelope" => {
+            "--merge" => out.rules.merge = true,
+            "--fill-voids" => out.rules.fill_voids = true,
+            "--remove-internal" => out.rules.remove_internal = true,
+            "--keep" | "--exclude" | "--envelope" | "--envelope-cylinder" => {
                 let set = match word {
                     "--keep" => &mut out.rules.keep,
                     "--exclude" => &mut out.rules.exclude,
-                    _ => &mut out.rules.envelopes,
+                    "--envelope" => &mut out.rules.envelopes,
+                    _ => &mut out.rules.cylinder_envelopes,
                 };
                 set.insert(words.next().ok_or("Missing component name")?.into());
             }

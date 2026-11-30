@@ -29,6 +29,15 @@ pub struct Rules {
     pub curved_boss_diagonal: Option<f64>,
     /// Engraved or embossed text: two or more prismatic details on one face, each at most this.
     pub text_size: Option<f64>,
+    /// Components replaced by their bounding cylinder (along the part's x, y or z, whichever is
+    /// least).
+    pub cylinder_envelopes: BTreeSet<String>,
+    /// One solid out of every kept component: their union, touching bodies fused.
+    pub merge: bool,
+    /// Internal cavities (a part's inner shells) filled.
+    pub fill_voids: bool,
+    /// Components wholly inside the others (their material and the cavities they close) left out.
+    pub remove_internal: bool,
     pub pocket_diagonal: Option<f64>,
     pub boss_diagonal: Option<f64>,
     pub component_diagonal: Option<f64>,
@@ -44,6 +53,7 @@ impl Rules {
         !self.keep.is_empty()
             || !self.exclude.is_empty()
             || !self.envelopes.is_empty()
+            || !self.cylinder_envelopes.is_empty()
             || !self.keep_faces.is_empty()
             || !self.remove_faces.is_empty()
     }
@@ -308,6 +318,7 @@ fn validate(source: &Source, rules: &Rules) -> Result<(), String> {
         .iter()
         .chain(&rules.exclude)
         .chain(&rules.envelopes)
+        .chain(&rules.cylinder_envelopes)
         .chain(rules.keep_faces.keys())
         .chain(rules.remove_faces.keys())
     {
@@ -368,6 +379,11 @@ pub fn build(source: &Source, rules: &Rules) -> Result<ResultModel, String> {
         parts: Vec::new(),
         changes: Vec::new(),
     };
+    let internal = if rules.remove_internal {
+        internal_parts(source)?
+    } else {
+        BTreeSet::new()
+    };
     for part in &source.parts {
         let id = &part.id;
         let body = &part.body;
@@ -378,15 +394,25 @@ pub fn build(source: &Source, rules: &Rules) -> Result<ResultModel, String> {
         let diagonal = size.length();
         let protected = rules.keep.contains(id) || !keep.is_empty();
         let exclude = rules.exclude.contains(id);
-        let envelope = rules.envelopes.contains(id);
-        if (exclude || envelope) && (protected || !remove.is_empty() || (exclude && envelope)) {
+        let cylinder = rules.cylinder_envelopes.contains(id);
+        let envelope = rules.envelopes.contains(id) || cylinder;
+        if (exclude || envelope)
+            && (protected
+                || !remove.is_empty()
+                || (exclude && envelope)
+                || (cylinder && rules.envelopes.contains(id)))
+        {
             return Err(format!("{id}: conflicting component and face rules"));
         }
         let small = source.parts.len() > 1 && rules.component_diagonal.is_some_and(|limit| diagonal <= limit);
-        if !protected && (exclude || (small && !envelope && remove.is_empty())) {
+        if !protected && (exclude || (small && !envelope && remove.is_empty()) || internal.contains(id)) {
             result.changes.push(Change {
                 part: id.clone(),
-                action: "exclude",
+                action: if internal.contains(id) && !exclude && !small {
+                    "remove internal"
+                } else {
+                    "exclude"
+                },
                 faces: vec![],
                 size: Some(diagonal),
                 volume: None,
@@ -394,7 +420,18 @@ pub fn build(source: &Source, rules: &Rules) -> Result<ResultModel, String> {
             });
             continue;
         }
-        let edited = if envelope {
+        let edited = if cylinder {
+            let (solid, radius, axis) = cylinder_envelope(body, id)?;
+            result.changes.push(Change {
+                part: id.clone(),
+                action: "envelope cylinder",
+                faces: vec![],
+                size: Some(2.0 * radius),
+                volume: None,
+                why: Some(format!("along the part's {axis}")),
+            });
+            Some(solid)
+        } else if envelope {
             let plane = Frame::WORLD.with_origin(Point3::new(bounds.x.lo, bounds.y.lo, bounds.z.lo));
             let profile = Profile {
                 plane,
@@ -540,6 +577,26 @@ pub fn build(source: &Source, rules: &Rules) -> Result<ResultModel, String> {
                 Some(solid)
             }
         };
+        let edited = match (rules.fill_voids, edited) {
+            (true, edited) => {
+                let from = edited.as_ref().unwrap_or(body);
+                match fill_voids(from) {
+                    Some((filled, faces)) => {
+                        result.changes.push(Change {
+                            part: id.clone(),
+                            action: "fill voids",
+                            faces,
+                            size: None,
+                            volume: None,
+                            why: None,
+                        });
+                        Some(filled)
+                    }
+                    None => edited,
+                }
+            }
+            (false, edited) => edited,
+        };
         let shaped = edited.as_ref().unwrap_or(body);
         checked(shaped, id)?;
         result
@@ -561,6 +618,33 @@ pub fn build(source: &Source, rules: &Rules) -> Result<ResultModel, String> {
     }
     if result.parts.is_empty() {
         return Err("The rules excluded every solid".into());
+    }
+    if rules.merge && result.parts.len() > 1 {
+        // each occurrence's names made its own: one part file placed twice has the same names
+        let own = |id: &str, mut b: Body| {
+            b.faces.iter_mut().for_each(|f| f.name = f.name.with_str(id));
+            b.edges.iter_mut().for_each(|e| e.name = e.name.with_str(id));
+            b.vertices.iter_mut().for_each(|v| v.name = v.name.with_str(id));
+            b
+        };
+        let mut parts = std::mem::take(&mut result.parts).into_iter();
+        let (first, body) = parts.next().expect("a kept part");
+        let mut one = own(&first, body);
+        for (id, body) in parts {
+            let body = own(&id, body);
+            one = forge_bool::boolean(&one, &body, forge_bool::Op::Union, Name::NONE.with_str("merge").0)
+                .map_err(|e| format!("{id}: cannot merge: {e:?}"))?;
+        }
+        checked(&one, "merged")?;
+        result.changes.push(Change {
+            part: "merged".into(),
+            action: "merge",
+            faces: vec![],
+            size: None,
+            volume: None,
+            why: None,
+        });
+        result.parts.push(("merged".into(), one));
     }
     Ok(result)
 }
@@ -1119,4 +1203,166 @@ pub(crate) fn verify_each(
     }
     *mass = Some(m1);
     Ok(volumes)
+}
+
+/// A part's bounding cylinder along its own x, y or z, whichever holds it in the least volume:
+/// the smallest circle round its mesh's points seen along that axis, grown by the mesh's chord
+/// bound so that it holds the part itself, and its exact extent along the axis.
+fn cylinder_envelope(body: &Body, id: &str) -> Result<(Body, f64, char), String> {
+    let quality = forge_mesh::tessellate::Quality::default();
+    let mesh = forge_mesh::tessellate::tessellate(body, &quality)
+        .map_err(|e| format!("{id}: cannot mesh: {e:?}"))?;
+    let bounds = exact_box(body);
+    let mut best: Option<(f64, Frame, Point2, f64, f64, char)> = None;
+    for (axis, z) in [('x', Vec3::X), ('y', Vec3::Y), ('z', Vec3::Z)] {
+        let (lo, hi) = match axis {
+            'x' => (bounds.x.lo, bounds.x.hi),
+            'y' => (bounds.y.lo, bounds.y.hi),
+            _ => (bounds.z.lo, bounds.z.hi),
+        };
+        let z = z.normalize().expect("unit axis");
+        let frame = Frame::from_z(Point3::ORIGIN, z).with_origin(Point3::ORIGIN);
+        let points: Vec<Point2> = mesh
+            .positions
+            .iter()
+            .map(|&p| {
+                let q = frame.point_to_local(p);
+                Point2::new(q.x, q.y)
+            })
+            .collect();
+        let (c, r) = enclosing_circle(&points);
+        let r = points.iter().map(|p| p.distance(c)).fold(r, f64::max) + quality.chord;
+        let volume = std::f64::consts::PI * r * r * (hi - lo);
+        if best.as_ref().is_none_or(|b| volume < b.0) {
+            let base = frame.with_origin(frame.point_to_world(Point3::new(0.0, 0.0, 0.0)) + z.get() * lo);
+            best = Some((volume, base, c, r, hi - lo, axis));
+        }
+    }
+    let (_, plane, c, r, h, axis) = best.ok_or("no axis")?;
+    let profile = Profile {
+        plane,
+        loops: vec![Profile::circle(c, r, 0)],
+    };
+    let solid = extrude(&profile, h, Name::NONE.with_str(id).0)
+        .map_err(|e| format!("{id}: cannot make envelope: {e:?}"))?;
+    Ok((solid, r, axis))
+}
+
+/// The smallest circle holding every point (Welzl's, iterative, in a fixed order): its centre and
+/// radius.
+fn enclosing_circle(points: &[Point2]) -> (Point2, f64) {
+    // a fixed shuffle: the expected linear time without randomness
+    let mut p: Vec<Point2> = points.to_vec();
+    let n = p.len();
+    let mut k = 0x9e37_79b9_7f4a_7c15u64;
+    for i in (1..n).rev() {
+        k ^= k << 13;
+        k ^= k >> 7;
+        k ^= k << 17;
+        p.swap(i, (k % (i as u64 + 1)) as usize);
+    }
+    let inside = |c: Point2, r: f64, q: Point2| q.distance(c) <= r * (1.0 + 1e-12) + 1e-12;
+    let two = |a: Point2, b: Point2| {
+        (
+            Point2::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0),
+            a.distance(b) / 2.0,
+        )
+    };
+    let three = |a: Point2, b: Point2, c: Point2| {
+        let (bx, by, cx, cy) = (b.x - a.x, b.y - a.y, c.x - a.x, c.y - a.y);
+        let d = 2.0 * (bx * cy - by * cx);
+        if d.abs() < 1e-300 {
+            // in a line: the widest pair
+            let pairs = [two(a, b), two(a, c), two(b, c)];
+            return pairs
+                .into_iter()
+                .fold(pairs[0], |m, x| if x.1 > m.1 { x } else { m });
+        }
+        let (b2, c2) = (bx * bx + by * by, cx * cx + cy * cy);
+        let o = Point2::new(a.x + (cy * b2 - by * c2) / d, a.y + (bx * c2 - cx * b2) / d);
+        (o, o.distance(a))
+    };
+    let Some(&first) = p.first() else {
+        return (Point2::ORIGIN, 0.0);
+    };
+    let (mut c, mut r) = (first, 0.0);
+    for i in 1..n {
+        if inside(c, r, p[i]) {
+            continue;
+        }
+        (c, r) = (p[i], 0.0);
+        for j in 0..i {
+            if inside(c, r, p[j]) {
+                continue;
+            }
+            (c, r) = two(p[i], p[j]);
+            for q in 0..j {
+                if !inside(c, r, p[q]) {
+                    (c, r) = three(p[i], p[j], p[q]);
+                }
+            }
+        }
+    }
+    (c, r)
+}
+
+/// The body with its inner shells (cavities: shells bounding negative volume) gone, and the
+/// faces that went; None when it has none.
+fn fill_voids(body: &Body) -> Option<(Body, Vec<Name>)> {
+    let body = body.compact();
+    let voids: Vec<forge_topo::ShellId> = (0..body.shells.len() as u32)
+        .map(forge_topo::ShellId)
+        .filter(|&s| !body.shell(s).faces.is_empty() && forge_topo::mass::shell_volume(&body, s) < 0.0)
+        .collect();
+    if voids.is_empty() {
+        return None;
+    }
+    let mut out = body.clone();
+    let mut faces = Vec::new();
+    for s in voids {
+        for &f in &body.shell(s).faces {
+            faces.push(body.face(f).name);
+            out.kill_face(f);
+        }
+    }
+    faces.sort_unstable();
+    Some((out.compact(), faces))
+}
+
+/// The components wholly inside the others: inside their material or a cavity they close, so
+/// nothing of them shows from outside. Each is tested against the union of all the others, their
+/// cavities filled: nothing of it may be left when that is taken away.
+fn internal_parts(source: &Source) -> Result<BTreeSet<String>, String> {
+    let mut out = BTreeSet::new();
+    if source.parts.len() < 2 {
+        return Ok(out);
+    }
+    let placed: Vec<Body> = source
+        .parts
+        .iter()
+        .map(|p| forge_asm::check::rigid_copy(&p.body, &p.frame))
+        .collect();
+    for (k, part) in source.parts.iter().enumerate() {
+        let mut others: Option<Body> = None;
+        for (j, b) in placed.iter().enumerate() {
+            if j == k {
+                continue;
+            }
+            others = Some(match others {
+                None => b.clone(),
+                Some(u) => match forge_bool::boolean(&u, b, forge_bool::Op::Union, 0) {
+                    Ok(u) => u,
+                    Err(_) => return Ok(out),
+                },
+            });
+        }
+        let Some(others) = others else { continue };
+        let others = fill_voids(&others).map_or(others, |(b, _)| b);
+        if let Ok(left) = forge_bool::boolean(&placed[k], &others, forge_bool::Op::Subtract, 0)
+            && left.face_ids().next().is_none()
+        {
+            out.insert(part.id.clone());
+        }
+    }
+    Ok(out)
 }

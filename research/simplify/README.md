@@ -126,6 +126,44 @@ is not text.
 Tested on exact cases (forge-lang `simplify_fillets`): an obround pocket and a round boss, engraved
 "AB-1" and embossed "XO", each back to the box bit for bit.
 
+## Envelopes, merge, voids, internal parts
+
+- **Cylinder envelopes** (`cylinder_envelopes`, `--envelope-cylinder COMP`; the box envelope stays
+  `--envelope`). Along the part's x, y or z, whichever holds it in the least volume: the smallest
+  circle round its mesh's vertices seen along that axis (Welzl's, in a fixed order), grown by the
+  mesher's chord bound (`Quality::chord`, 0.01 mm), so it holds the part itself: a point of the
+  part lies within the chord bound of a triangle, and a triangle's distance from the axis is
+  greatest at a vertex. Its extent along the axis is the part's exact box. Reported as
+  `envelope cylinder` with the diameter and the axis.
+- **Merge** (`merge`, `--merge`): the kept components' union, touching bodies fused, as one solid
+  `merged` (`forge_bool` union; each occurrence's names qualified by its id first, as one part file
+  placed twice has the same names).
+- **Fill voids** (`fill_voids`, `--fill-voids`): a part's inner shells (shells bounding negative
+  volume) go, their faces reported.
+- **Remove internal parts** (`remove_internal`, `--remove-internal`): a component is internal when
+  taking away the union of the others, their cavities filled, leaves nothing of it: it is inside
+  their material or inside a cavity they close, so nothing of it shows. Reported as
+  `remove internal`.
+
+Tested with exact numbers (forge-cli `voids_internal_parts_merge_and_cylinder_envelopes`).
+
+## Model states and view representations: what exists, what Simplify would need
+
+forgeCAD has no named configurations, model states or view representations. What it has:
+- feature suppression, an edit (`Suppress {id}` comments the statement and its dependants out,
+  `Unsuppress` puts them back): a different file, which Simplify takes as its source like any;
+- `part(FILE, suppressed: true)` in an assembly: Simplify already leaves such an instance out
+  (Model::of has no body for it);
+- `part(FILE, reference: true)`: checked, not in the BOM; Simplify includes it today (unchanged).
+
+To take a model state as input, the language would first need named states in the document, say
+`state NAME { suppress: [ids], params: {..}, instances: {occ: suppressed|visible}, view: {..} }`,
+evaluated by the build as a variant of the document (as `schematic F erc VARIANT` does for
+electronics), with a `--state NAME` on build and query. Simplify would then take `source:
+"F.fg#NAME"`, record the state in the recipe, and refresh against that state's revision. A view
+representation's hidden components would map to `exclude` picks. Not built here: it is a language
+decision, reported to the coordinator.
+
 Rerun:
 
     ~/occt-venv/bin/python research/simplify/step_corpus.py target/release/forgecad "--fillets 1000" OUT.jsonl STEP..
