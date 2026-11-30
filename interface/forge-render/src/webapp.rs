@@ -520,6 +520,16 @@ impl Host {
                 Action::SaveAs => page_save_as(&self.gui.shell.name),
                 // File > Export STL / 3MF / OBJ: built here and handed to the browser's downloads
                 // (it did nothing: the desktop's file dialog has no page counterpart)
+                // a board's fabrication package or a schematic's PDF, to the browser's downloads
+                Action::Eda(c) => {
+                    self.gui.shell.status = match self.gui.eda_export(c) {
+                        Ok((name, bytes, said)) => {
+                            page_download(&name, Uint8Array::from(&bytes[..]));
+                            format!("Downloaded {name}: {said}")
+                        }
+                        Err(e) => format!("Not exported: {e}"),
+                    };
+                }
                 Action::ExportMesh(f) => {
                     let Some(s) = &self.gui.fg else { continue };
                     let name = format!("{}.{}", self.gui.shell.name.trim_end_matches(".fg"), f.ext());
@@ -1092,6 +1102,24 @@ fn state_json(g: &Gui, canvas: Json) -> String {
             num(g.view.as_ref().map_or(0, |v| v.nav.selected.len()) as f64),
         ),
         ("status", crate::shell::shown(&g.shell.status).into_owned().into()),
+        // the open board, for the electronics tests: its footprints and tracks, its checks shown
+        (
+            "pcb",
+            g.shell.pcb.as_ref().map_or(Json::Null, |e| {
+                let (footprints, tracks) = e.counts();
+                let (nets, offered) = e.offered();
+                Json::obj(vec![
+                    ("nets", num(nets as f64)),
+                    ("offered", num(offered as f64)),
+                    ("footprints", num(footprints as f64)),
+                    ("tracks", num(tracks as f64)),
+                    ("checks", e.checks_shown().into()),
+                    ("dirty", e.dirty().into()),
+                ])
+            }),
+        ),
+        ("schematic", g.shell.electronics.is_some().into()),
+        ("name", g.shell.name.clone().into()),
         // the section view: what the view draws cut, and what the View and Inspect tabs'
         // Section buttons say (tests/view_state.rs, web/tests/view_state.cjs)
         (
@@ -1214,6 +1242,10 @@ fn state_json(g: &Gui, canvas: Json) -> String {
                             || n.starts_with("fg:row:")
                             || n.starts_with("fg:param:")
                             || n.starts_with("fg:tool:")
+                            || n.starts_with("pcb:")
+                            || n.starts_with("eda:")
+                            || n.starts_with("file")
+                            || n.starts_with("doc:")
                     })
                     .map(|(n, r)| {
                         Json::obj(vec![

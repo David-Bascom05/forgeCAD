@@ -27,6 +27,7 @@ pub mod dwgdoc;
 mod dwgdoc_edit_ui;
 mod dwgdoc_ui;
 pub mod dwgprops;
+pub mod eda;
 pub mod electronics;
 pub(crate) mod empty;
 pub mod env;
@@ -159,6 +160,8 @@ pub enum Action {
     NewElectronics(bool),
     NewPcb,
     Pcb(pcb::Command),
+    /// An electronics document's Manage / File asks: exports and links.
+    Eda(eda::Cmd),
     AttachDatasheet,
     Electronics(electronics::Tool),
     Open,
@@ -1211,7 +1214,13 @@ impl Shell {
                 continue;
             }
             let name: String = match k {
-                k if self.pcb.is_some() => ["PCB Layout", "Inspect", "View"][k].into(),
+                k if self.pcb.is_some() => match k {
+                    0 => "PCB Layout",
+                    1 => "Inspect",
+                    2 => "View",
+                    _ => "Manage",
+                }
+                .into(),
                 k if self.electronics.is_some() => {
                     electronics::tab_name(self.electronics.as_ref().unwrap().library(), k).to_owned()
                 }
@@ -1367,14 +1376,15 @@ impl Shell {
     /// In an environment, its own tabs then Inspect, View and Manage; else the design's, then
     /// Environments (Thermoform, Flat Pattern and the rest are entered from there).
     pub fn tab_order(&self) -> Vec<usize> {
+        // the same tabs as a part's where they apply: Manage (Save, Open, exports, Settings) too
         if self.pcb.is_some() {
-            return vec![0, 1, 2];
+            return vec![0, 1, 2, eda::MANAGE_TAB];
         }
         if let Some(e) = &self.electronics {
             return if e.library() {
-                vec![0, 1, 2]
+                vec![0, 1, 2, eda::MANAGE_TAB]
             } else {
-                vec![0, 3, 1, 2]
+                vec![0, 3, 1, 2, eda::MANAGE_TAB]
             };
         }
         if let Some(v) = self.env_tabs() {
@@ -1688,6 +1698,68 @@ impl Shell {
             self.places.push((name.into(), r));
             if resp.clicked() {
                 fg.issues_list = !fg.issues_list;
+            }
+            return;
+        }
+        // a board's design rules or a schematic's electrical checks: the same chip, its click
+        // showing them in the properties column
+        let counts = self
+            .pcb
+            .as_ref()
+            .map(|e| e.issue_counts())
+            .or_else(|| self.electronics.as_ref().map(|e| e.issue_counts()));
+        if let Some((errors, warnings)) = counts {
+            let text = format!(
+                "{} · {}",
+                fg::plural(errors, "error"),
+                fg::plural(warnings, "warning")
+            );
+            let g = ui.fonts_mut(|f| f.layout_no_wrap(text, sans(12.0), Color32::WHITE));
+            let right = Self::units_chip(&units, ui, &p, st) - theme::S2;
+            let r = Rect::from_min_max(
+                pos2(right - g.size().x - 22.0, st.top() + 2.0),
+                pos2(right, st.bottom() - 2.0),
+            );
+            let what = if self.pcb.is_some() {
+                "Show the design-rule findings"
+            } else {
+                "Show the electrical checks"
+            };
+            let resp = ui
+                .interact(r, ui.scope_id().with("status-issues"), Sense::click())
+                .on_hover_text(what);
+            p.rect_filled(
+                r,
+                theme::R1,
+                Color32::from_white_alpha(if resp.hovered() { 32 } else { 14 }),
+            );
+            let ink = if errors > 0 {
+                t.error
+            } else if warnings > 0 {
+                fg::WARN
+            } else {
+                Color32::WHITE
+            };
+            icons::draw(
+                &p,
+                pos2(r.left() + 3.0, r.center().y - 7.0),
+                14.0,
+                "warning",
+                1.5,
+                ink,
+            );
+            p.galley(
+                pos2(r.left() + 20.0, r.center().y - g.size().y * 0.5),
+                g,
+                Color32::WHITE,
+            );
+            self.places.push(("eda:issues".into(), r));
+            if resp.clicked() {
+                if let Some(e) = &mut self.pcb {
+                    e.show_checks();
+                } else if let Some(e) = &mut self.electronics {
+                    e.show_checks();
+                }
             }
             return;
         }
@@ -2023,7 +2095,13 @@ impl Shell {
             if self.electronics.is_some() || self.pcb.is_some() {
                 items.push(("Save As…", Some(Action::SaveAs)));
             }
-            items.push(("New Drawing…", model_open.then_some(Action::NewDrawing)));
+            // a board's or schematic's own exports, in place of the part's drawing and meshes,
+            // which don't apply to it (they were drawn off "for want of a part" while one was open)
+            let eda = eda::active(self);
+            items.extend(eda::file_items(self));
+            if !eda {
+                items.push(("New Drawing…", model_open.then_some(Action::NewDrawing)));
+            }
             // the part's mesh for printing and viewers: natively where the file dialog says, in a
             // page to the browser's downloads
             {
@@ -2034,7 +2112,10 @@ impl Shell {
                     (if page { "Export STL" } else { "Export STL…" }, Format::Stl),
                     (if page { "Export 3MF" } else { "Export 3MF…" }, Format::ThreeMf),
                     (if page { "Export OBJ" } else { "Export OBJ…" }, Format::Obj),
-                ] {
+                ]
+                .into_iter()
+                .filter(|_| !eda)
+                {
                     items.push((label, model_open.then_some(Action::ExportMesh(f))));
                 }
             }

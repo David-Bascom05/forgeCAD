@@ -503,7 +503,8 @@ impl Shell {
         let ctx = ui.ctx().clone();
         let s = ctx.content_rect();
         let t = self.theme;
-        if !ctx.egui_wants_keyboard_input() {
+        // an open menu has the keys first: Esc closes it (STANDARD §9) rather than the tool
+        if !ctx.egui_wants_keyboard_input() && !self.file_menu {
             let e = self.electronics.as_ref().unwrap();
             let mut tools = vec![Tool::Select];
             let specific = if e.library() {
@@ -593,7 +594,8 @@ impl Shell {
         } else {
             (s.width() * 0.25).clamp(320., 380.).min(s.width() * 0.8)
         };
-        let view = Rect::from_min_max(pos2(left, top), pos2(s.width() - right, (bottom - 29.).max(top)));
+        // the grid strip under the view: tall enough for its button (at 29 px it was cut off)
+        let view = Rect::from_min_max(pos2(left, top), pos2(s.width() - right, (bottom - 32.).max(top)));
         self.view_rect = view;
         self.view_owned = true;
         let pane = |ui: &mut Ui, id: &str, r: Rect| {
@@ -611,7 +613,15 @@ impl Shell {
         }
         editor.canvas(ui, view, &t, &mut self.places);
         let strip = Rect::from_min_max(view.left_bottom(), pos2(view.right(), bottom));
-        let mut grid_ui = pane(ui, "electronics-grid", strip);
+        ui.painter().rect_filled(strip, 0., t.surface);
+        let inner = strip.shrink2(vec2(10., 3.));
+        let mut grid_ui = ui.new_child(
+            UiBuilder::new()
+                .id_salt("electronics-grid")
+                .max_rect(inner)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        grid_ui.set_clip_rect(inner);
         editor.grid_controls(&mut grid_ui, &mut self.places);
         if right > 0. {
             let r = Rect::from_min_max(pos2(view.right(), top), pos2(s.width(), bottom));
