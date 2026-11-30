@@ -345,6 +345,24 @@ pub fn http_get(remote: &Remote, path: &str) -> Result<(u16, String), String> {
 
 /// One API request on the remote's server (with the remote's token, if any): (status, body).
 fn http(remote: &Remote, method: &str, path: &str, body: Option<&str>) -> Result<(u16, String), String> {
+    let (status, got) = http_raw(
+        remote,
+        method,
+        path,
+        body.map(|b| ("application/json", b.as_bytes())),
+    )?;
+    let (host, _) = split_url(&remote.url)?;
+    let text = String::from_utf8(got).map_err(|_| format!("{host}: the answer is not text"))?;
+    Ok((status, text))
+}
+
+/// One request with a body of any type (a thumbnail's PNG), its answer's bytes as they came.
+fn http_raw(
+    remote: &Remote,
+    method: &str,
+    path: &str,
+    body: Option<(&str, &[u8])>,
+) -> Result<(u16, Vec<u8>), String> {
     use std::io::{Read, Write};
     let (host, _) = split_url(&remote.url)?;
     let address = host
@@ -367,15 +385,18 @@ fn http(remote: &Remote, method: &str, path: &str, body: Option<&str>) -> Result
     if !remote.token.is_empty() {
         req.push_str(&format!("Authorization: Bearer {}\r\n", remote.token));
     }
-    if let Some(b) = body {
+    if let Some((kind, b)) = body {
         req.push_str(&format!(
-            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            "Content-Type: {kind}\r\nContent-Length: {}\r\n",
             b.len()
         ));
     }
     req.push_str("\r\n");
-    req.push_str(body.unwrap_or(""));
-    s.write_all(req.as_bytes()).map_err(|e| format!("{host}: {e}"))?;
+    let mut bytes = req.into_bytes();
+    if let Some((_, b)) = body {
+        bytes.extend_from_slice(b);
+    }
+    s.write_all(&bytes).map_err(|e| format!("{host}: {e}"))?;
     let mut got = vec![];
     s.take(MAX_HTTP as u64 + 1)
         .read_to_end(&mut got)
@@ -383,14 +404,32 @@ fn http(remote: &Remote, method: &str, path: &str, body: Option<&str>) -> Result
     if got.len() > MAX_HTTP {
         return Err(format!("{host}: the answer is over {} MiB", MAX_HTTP >> 20));
     }
-    let text = String::from_utf8(got).map_err(|_| format!("{host}: the answer is not text"))?;
-    let (head, body) = text.split_once("\r\n\r\n").ok_or_else(|| format!("{host}: no answer"))?;
+    let at = got
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| format!("{host}: no answer"))?;
+    let head = String::from_utf8_lossy(&got[..at]).into_owned();
     let status = head
         .split(' ')
         .nth(1)
         .and_then(|c| c.parse().ok())
         .ok_or_else(|| format!("{host}: not an HTTP answer"))?;
-    Ok((status, body.to_string()))
+    Ok((status, got[at + 4..].to_vec()))
+}
+
+/// One request whose body and answer are bytes (`PUT /api/thumbs` with a PNG, `GET` of one).
+pub fn http_bytes(
+    remote: &Remote,
+    method: &str,
+    path: &str,
+    body: Option<(&str, &[u8])>,
+) -> Result<(u16, Vec<u8>), String> {
+    http_raw(remote, method, path, body)
+}
+
+/// A query value, `%XX`-escaped.
+pub fn query_value(s: &str) -> String {
+    encode(s)
 }
 
 /// `%XX` for everything but unreserved characters (a query value).
