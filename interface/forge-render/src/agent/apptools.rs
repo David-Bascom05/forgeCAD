@@ -329,6 +329,12 @@ pub const NAMES: &[(&str, &str, &str, &[&str])] = &[
         &["confirmed"],
     ),
     (
+        "project_import",
+        "Import a FreeCAD document (.FCStd) or a model file (STEP, IGES, .brep, Parasolid .x_t/.x_b) of the project as part files, as File > Import and `forgecad import` do: a FreeCAD body each becomes `<file>.<body>.fg` (all bodies, or those named in `bodies`), translated feature by feature; a model becomes `<stem>.fg` reading it. Written to `folder` (default: the file's own folder). Answers each body as `forgecad import --json` does: status, why, the FreeCAD feature at fault, features translated, names, linked params, warnings.",
+        r#"{"file":{"type":"string"},"bodies":{"type":"array","items":{"type":"string"}},"folder":{"type":"string"}}"#,
+        &["file"],
+    ),
+    (
         "project_mkdir",
         "Create project subdirectories, such as parts, assemblies, drawings or docs. Never creates a Git repository.",
         r#"{"path":{"type":"string"}}"#,

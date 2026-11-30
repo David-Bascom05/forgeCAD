@@ -1,0 +1,19 @@
+# A can with a label wrapped round it: the image's width is measured along the surface, so a
+# 90 mm label spans 90 mm of the circumference whatever the radius. research/render/decal.md
+shared r = 26
+shared h = 70
+param lid.t = 2
+param top.wall = 3
+param label.tall = 24
+param label.z = 32
+param label.turn = 0deg
+
+sketch plan(on: xy) {
+  rim = circle((0, 0), r)
+}
+can = extrude(plan.rim, h)
+sketch top(on: can.end) {
+  lip = circle((0, 0), r - wall)
+}
+lid = cut(top.lip, t)
+label = decal("label.png", on: can.side(plan.rim), map: "cylinder", at: (90deg, z), height: tall, rotate: turn)

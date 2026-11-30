@@ -182,6 +182,12 @@ fn random_program(r: &mut Lcg, dialect: &str) -> Program {
         }
     }
     recs.extend([Rec::Coolant(Coolant::Off), Rec::SpindleStop]);
+    // a second setup, as forge-cam-lang posts one: a program stop, its own work offset, a move
+    // (only where the dialect states a stop and writes offsets)
+    let d = Dialect::get(dialect).unwrap();
+    if !d.template("program_stop").is_empty() && !d.template("wcs").is_empty() {
+        recs.extend([Rec::Stop, Rec::Wcs(1), Rec::Rapid([0.0, 0.0, 25.0])]);
+    }
     Program {
         number: 1001,
         title: "diff".into(),
@@ -279,9 +285,12 @@ fn as_motions(evs: &[Ev], c: &Control) -> Vec<Motion> {
                 }
             }
             Ev::Comment(_) | Ev::NotModelled { .. } | Ev::Comp { .. } | Ev::Frame(_) => {}
+            // the work offset (G54 is forge-post's 0) and a program stop (not GRBL's M0, which
+            // is its manual tool change)
+            Ev::Wcs(n) => out.push(Motion::Wcs(n - 54)),
+            Ev::Stop { optional: false } if c.lex.tool_comment.is_none() => out.push(Motion::Stop),
             Ev::Select(_)
             | Ev::Length(_)
-            | Ev::Wcs(_)
             | Ev::Clamp(_)
             | Ev::Stop { .. }
             | Ev::End

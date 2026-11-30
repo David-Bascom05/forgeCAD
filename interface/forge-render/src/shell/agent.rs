@@ -1306,6 +1306,7 @@ pub fn tool_summary(name: &str, input: &Json) -> (String, String) {
         "project_info" => ("Listed the project files".into(), whole()),
         "project_enable_history" => ("Turned on project history".into(), whole()),
         "project_mkdir" => (format!("Created {}", s(input, "path")), whole()),
+        "project_import" => (format!("Imported {}", s(input, "file")), whole()),
         "project_read" => (format!("Read {}", s(input, "file")), whole()),
         "project_write" => (format!("Wrote {}", s(input, "file")), whole()),
         "fg_history" => (format!("Read the history of {}", s(input, "file")), whole()),

@@ -772,6 +772,10 @@ fn lean_family_lists_are_the_rusts() {
     assert_eq!(lean(&src, "turnStmt"), rust("turn"), "Families.turnStmt");
     assert_eq!(lean(&src, "turnExpr"), rust("turn-expr"), "Families.turnExpr");
     assert_eq!(lean(&weld, "weld"), rust("weld"), "Builtins.weld");
+    // the decal built-in, one of the wired family's names (`Builtins.decal`)
+    let decal: BTreeSet<String> = ["decal".to_string()].into();
+    assert_eq!(lean(&weld, "decal"), decal, "Builtins.decal");
+    assert!(rust("wired").contains("decal"), "decal is a wired built-in");
     assert_eq!(
         lean(&src, "robotAssign"),
         rust("robot-assign"),

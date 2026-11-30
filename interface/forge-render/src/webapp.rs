@@ -33,6 +33,9 @@ extern "C" {
     /// The page's: File > Open (the project's files, or one from the computer).
     #[wasm_bindgen(js_namespace = window, js_name = forge_pick)]
     fn page_pick();
+    /// The page's: File > Import…, a file from the computer picked (its bytes to `app_import`).
+    #[wasm_bindgen(js_namespace = window, js_name = forge_import)]
+    fn page_import();
     /// The page's: a file handed to the person as a download (a photo, a recording).
     #[wasm_bindgen(js_namespace = window, js_name = forge_download)]
     fn page_download(name: &str, bytes: Uint8Array);
@@ -96,6 +99,10 @@ enum Ask {
     /// A picture pasted or dropped on the page, for the agent (`app_agent_picture`).
     AgentPicture(Vec<u8>),
     Studio(String),
+    /// A file picked for File > Import (its name and bytes): the Import dialog.
+    Import(String, Vec<u8>),
+    /// The Import dialog's job held from starting (tests, screenshots), or let go.
+    ImportHold(bool),
 }
 
 thread_local! {
@@ -498,6 +505,7 @@ impl Host {
         for a in out.host {
             match a {
                 Action::Open | Action::Sheet(crate::shell::sheet::SheetCmd::NewPart) => page_pick(),
+                Action::Import => page_import(),
                 Action::AttachDatasheet => {
                     if let Some((p, id)) = self
                         .gui
@@ -563,6 +571,16 @@ impl Host {
         for a in INBOX.with(|b| std::mem::take(&mut *b.borrow_mut())) {
             match a {
                 Ask::Open(p) => self.gui.open(&p),
+                // a page's part files go to its project's folder, where it keeps its files
+                Ask::Import(name, bytes) => {
+                    self.gui
+                        .import_bytes(&name, bytes, crate::agent::bridge::MOUNT.into(), true)
+                }
+                Ask::ImportHold(on) => {
+                    if let Some(d) = &mut self.gui.shell.import {
+                        d.hold = on;
+                    }
+                }
                 Ask::Waiting(f) => {
                     self.gui.shell.status = crate::shell::empty::waiting_words(&f);
                     self.gui.shell.waiting = Some(f);
@@ -954,6 +972,60 @@ fn agent_json(a: &crate::shell::agent::AgentTab) -> Json {
     ])
 }
 
+/// File > Import's dialog as the tests read it: where it is, its bodies, and its report.
+fn import_json(g: &Gui) -> Json {
+    use crate::shell::import_ui::Stage;
+    let Some(d) = &g.shell.import else {
+        return Json::Null;
+    };
+    let (stage, report) = match &d.stage {
+        Stage::Choose => ("choose", Json::Null),
+        Stage::Asked => ("asked", Json::Null),
+        Stage::Running => ("running", Json::Null),
+        Stage::Done(Err(e)) => ("failed", Json::from(e.as_str())),
+        Stage::Done(Ok(r)) => (
+            "done",
+            Json::obj(vec![
+                ("summary", r.summary.as_str().into()),
+                (
+                    "parts",
+                    Json::Arr(r.parts.iter().map(|p| p.as_str().into()).collect()),
+                ),
+                (
+                    "rows",
+                    Json::Arr(
+                        r.rows
+                            .iter()
+                            .map(|w| {
+                                Json::obj(vec![
+                                    ("title", w.title.as_str().into()),
+                                    ("detail", w.detail.as_str().into()),
+                                    ("problem", w.problem.as_deref().map_or(Json::Null, Json::from)),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ),
+            ]),
+        ),
+    };
+    Json::obj(vec![
+        ("file", d.file.as_str().into()),
+        ("stage", stage.into()),
+        ("loading_drawn", num(d.loading_drawn as f64)),
+        (
+            "bodies",
+            Json::Arr(
+                d.bodies
+                    .iter()
+                    .map(|b| Json::obj(vec![("name", b.info.name.as_str().into()), ("on", b.on.into())]))
+                    .collect(),
+            ),
+        ),
+        ("report", report),
+    ])
+}
+
 fn state_json(g: &Gui, canvas: Json) -> String {
     let doc = g.fg.as_ref();
     let built = g.last_built.as_ref().map(|b| {
@@ -977,6 +1049,7 @@ fn state_json(g: &Gui, canvas: Json) -> String {
     }
     Json::obj(audit.into_iter().chain(vec![
         ("ready", true.into()),
+        ("import", import_json(g)),
         ("first_frame_ms", num(FIRST_FRAME.with(|f| f.get()))),
         // frames drawn so far: a test waits on this, not on pictures, for a change to be drawn
         ("frames", num(FRAMES.with(|f| f.get()) as f64)),
@@ -1209,6 +1282,14 @@ fn cam_words(g: &mut Gui, words: &str) -> Result<(), String> {
             }
         }
         "allow-uncertified" => w.allow_uncertified = rest != "off",
+        // the document's whole text replaced (an edit, undoable), generated again
+        "text" => {
+            w.command(Cmd::Text(rest.replace("\\n", "\n")));
+            w.command(Cmd::Generate);
+        }
+        // the K-th refusal's fix made; its field shown
+        "fix" => w.command(Cmd::Fix(rest.parse().map_err(|_| "fix K")?)),
+        "show-fix" => w.command(Cmd::ShowFix(rest.parse().map_err(|_| "show-fix K")?)),
         "close" => {
             w.op_dlg = None;
             w.setup_dlg = None;
@@ -1241,6 +1322,26 @@ fn cam_json(g: &Gui) -> Json {
         ("dirty", w.dirty().into()),
         ("text", w.text.clone().into()),
         ("said", w.said.clone().map_or(Json::Null, Json::from)),
+        // the run's refusals the panel reads, each with its fix (shell::cam::fixes)
+        (
+            "fixes",
+            Json::Arr(
+                w.run
+                    .as_ref()
+                    .map(crate::shell::cam::fixes::of_run)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|f| {
+                        Json::obj(vec![
+                            ("code", f.code.clone().into()),
+                            ("stmt", f.stmt.clone().into()),
+                            ("field", f.field.clone().into()),
+                            ("label", f.label.clone().into()),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
         // the status bar's words in Manufacture (what was refused first)
         ("status_line", crate::shell::cam::status_line(w).into()),
         ("release_block", crate::shell::cam::release_block(w).map_or(Json::Null, Json::from)),
@@ -1496,6 +1597,20 @@ pub fn app_cam(words: String) {
 #[wasm_bindgen]
 pub fn app_type(text: String, enter: bool) {
     ask(Ask::Type(text, enter));
+}
+
+/// File > Import's file, picked in the page (its name and bytes): the Import dialog, its part
+/// files going to the project.
+#[wasm_bindgen]
+pub fn app_import(name: String, bytes: Vec<u8>) {
+    ask(Ask::Import(name, bytes));
+}
+
+/// The Import dialog's job held from starting while `on` (its loading state stays up: tests and
+/// screenshots), or let go.
+#[wasm_bindgen]
+pub fn app_import_hold(on: bool) {
+    ask(Ask::ImportHold(on));
 }
 
 /// A picture pasted or dropped on the page (its bytes): the Agent tab's, for its next message.
