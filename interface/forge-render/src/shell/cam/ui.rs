@@ -2149,13 +2149,17 @@ fn post_window(ctx: &egui::Context, t: &Theme, v: Rect, w: &mut CamWs, places: &
                 .and_then(|r| r.program(&id));
             match &res {
                 Some(p) => {
-                    fact(
+                    fact_words_r(
                         ui,
                         t,
-                        "Lines · round trip",
-                        &format!("{} · {}", p.lines, if p.round_trip { "exact" } else { "no" }),
+                        "Program",
+                        &format!(
+                            "{} lines · {}",
+                            grouped(p.lines),
+                            if p.round_trip { "read back exactly" } else { "does not read back" }
+                        ),
                         width,
-                        t.ink,
+                        if p.round_trip { t.ink } else { t.error },
                     );
                     fact(
                         ui,
@@ -4213,6 +4217,38 @@ fn fact(ui: &mut Ui, t: &Theme, k: &str, v: &str, w: f32, ink: Color32) {
     fact_r(ui, t, k, v, w, ink);
 }
 
+/// A whole number with its digits grouped by thousands: 24,408.
+fn grouped(n: usize) -> String {
+    let d = n.to_string();
+    let mut out = String::new();
+    for (i, c) in d.chars().enumerate() {
+        if i > 0 && (d.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// `fact` whose value is a sentence: in the body font, wrapped under its label when long.
+fn fact_words_r(ui: &mut Ui, t: &Theme, k: &str, v: &str, w: f32, ink: Color32) -> egui::Response {
+    let pad = 14.0;
+    let kg = ui.painter().layout_no_wrap(k.to_string(), sans(12.0), t.ink2);
+    let vg = ui.painter().layout_no_wrap(v.to_string(), sans(12.0), ink);
+    if kg.size().x + vg.size().x + 16.0 <= w - 2.0 * pad {
+        let (r, resp) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
+        ui.painter().galley(pos2(r.left() + pad, r.center().y - kg.size().y * 0.5), kg, t.ink2);
+        ui.painter().galley(pos2(r.right() - pad - vg.size().x, r.center().y - vg.size().y * 0.5), vg, ink);
+        return resp;
+    }
+    let (r, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
+    ui.painter().galley(pos2(r.left() + pad, r.center().y - kg.size().y * 0.5), kg, t.ink2);
+    let wg = ui.painter().layout(v.to_string(), sans(12.0), ink, w - 2.0 * pad);
+    let (r, resp) = ui.allocate_exact_size(vec2(w, wg.size().y + 6.0), Sense::hover());
+    ui.painter().galley(pos2(r.left() + pad, r.top() + 2.0), wg, ink);
+    resp
+}
+
 /// `fact`, its response (for a hover).
 fn fact_r(ui: &mut Ui, t: &Theme, k: &str, v: &str, w: f32, ink: Color32) -> egui::Response {
     let pad = 14.0;
@@ -4467,16 +4503,28 @@ fn release_panel(ui: &mut Ui, t: &Theme, w: &CamWs, width: f32, places: &mut Pla
     let Some((ran_on, rel)) = &w.release else { return };
     let stale = w.run.as_ref().is_none_or(|r| &r.text != ran_on);
     heading(ui, t, "Release check", width);
+    let n = rel.violations.len();
     let (words, colour) = match rel.exit(false) {
-        0 => ("Released: certified in full, no violation".to_string(), t.success),
-        3 => ("In part: no violation, but not every check ran".to_string(), t.warn),
-        _ => (format!("Refused: {} violation(s)", rel.violations.len()), t.error),
+        0 => ("Released · fully certified, no violations".to_string(), t.success),
+        3 => ("In part · no violations, but not every check ran".to_string(), t.warn),
+        _ => (
+            format!("Refused · {} violation{}", grouped(n), if n == 1 { "" } else { "s" }),
+            t.error,
+        ),
     };
-    let r = fact_r(ui, t, "Verdict", &words, width, colour);
+    // sentences in the body font (§ type): the value column's mono is for numbers
+    let r = fact_words_r(ui, t, "Verdict", &words, width, colour);
     places.push(("cam:release:verdict".into(), r.rect));
-    fact(ui, t, "Certification", &rel.certification, width, t.ink2);
+    fact_words_r(ui, t, "Certification", &rel.certification, width, t.ink2);
     for (su, prog, pairs, _) in &rel.machine {
-        fact(ui, t, &format!("Machine · {su}"), &format!("{prog}: {pairs} body pairs, no contact"), width, t.ink2);
+        fact_words_r(
+            ui,
+            t,
+            &format!("Machine run · {prog}"),
+            &format!("{su} · no contact ({} body pairs checked)", grouped(*pairs)),
+            width,
+            t.ink2,
+        );
     }
     for v in &rel.violations {
         note(ui, &format!("{} · {}: {}", v.at, v.rule, v.what), width, t.error);
