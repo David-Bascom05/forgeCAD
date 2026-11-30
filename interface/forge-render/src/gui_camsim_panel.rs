@@ -1034,7 +1034,14 @@ fn verdict(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::Theme) {
     let refused = cam.ops.iter().filter(|o| o.status != "built").count();
     let plural = |n: usize| if n == 1 { "" } else { "s" };
     let (c, s) = if !cam.ok && !cam.errors.is_empty() {
-        let n = cam.errors.len();
+        // the problems, not what only follows from one (a statement waiting on a refused one)
+        let named: Vec<&str> = cam.errors.iter().filter_map(|e| crate::shell::cam::fixes::who_of(e)).collect();
+        let n = cam
+            .errors
+            .iter()
+            .filter(|e| !named.iter().any(|x| e.ends_with(&format!("unknown name `{x}`"))))
+            .count()
+            .max(1);
         (
             t.error,
             format!(
@@ -1092,12 +1099,50 @@ fn verdict(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::Theme) {
     }
     // the document's problems: one line each (its line, then what), the first few shown, the
     // rest behind "more"; the whole message on hover
-    let shown = if st.all_errors {
-        cam.errors.len()
-    } else {
-        cam.errors.len().min(3)
+    // a safety refusal (shell::cam::fixes) in plain words, its line, code and syntax on hover;
+    // what only follows from a refused statement (`unknown name `op1``) one line under it
+    use crate::shell::cam::fixes;
+    let code_of = |k: usize, e: &str| {
+        cam.error_codes
+            .iter()
+            .find(|(i, _)| *i == k)
+            .map(|x| x.1.clone())
+            .or_else(|| fixes::code_in(e).map(str::to_string))
+            .filter(|c| fixes::CODES.contains(&c.as_str()))
     };
-    for e in &cam.errors[..shown] {
+    let refused: Vec<String> = cam
+        .errors
+        .iter()
+        .enumerate()
+        .filter(|(k, e)| code_of(*k, e).is_some())
+        .filter_map(|(_, e)| fixes::who_of(e).map(str::to_string))
+        .collect();
+    let waits = |x: &str| format!("unknown name `{x}`");
+    let items: Vec<usize> = (0..cam.errors.len())
+        .filter(|&k| !refused.iter().any(|x| cam.errors[k].ends_with(&waits(x))))
+        .collect();
+    let shown = if st.all_errors { items.len() } else { items.len().min(3) };
+    for &k in &items[..shown] {
+        let e = &cam.errors[k];
+        if let Some(code) = code_of(k, e) {
+            let who = fixes::who_of(e).map(|w| format!("{w}: ")).unwrap_or_default();
+            ui.add(egui::Label::new(egui::RichText::new(format!("{who}{}", fixes::person(&code, e))).color(t.error)).wrap())
+                .on_hover_text(format!("{code} \u{b7} {e}"));
+            if let Some(x) = fixes::who_of(e) {
+                let n = cam.errors.iter().filter(|e| e.ends_with(&waits(x))).count();
+                if n > 0 {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{n} operation{} wait{} on {x}'s fix",
+                            if n == 1 { "" } else { "s" },
+                            if n == 1 { "s" } else { "" }
+                        ))
+                        .color(t.ink2),
+                    );
+                }
+            }
+            continue;
+        }
         let (at, what) = problem(e);
         let what = crate::camsim::tidy(&what);
         ui.horizontal(|ui| {
@@ -1108,7 +1153,7 @@ fn verdict(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::Theme) {
                 .on_hover_text(e);
         });
     }
-    if cam.errors.len() > shown && ui.link(format!("{} more", cam.errors.len() - shown)).clicked() {
+    if items.len() > shown && ui.link(format!("{} more", items.len() - shown)).clicked() {
         st.all_errors = true;
     }
 }

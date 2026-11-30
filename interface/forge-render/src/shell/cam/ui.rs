@@ -1369,7 +1369,7 @@ fn refusal(ui: &mut Ui, t: &Theme, k: usize, f: &super::fixes::Fix, width: f32, 
     let who = if f.stmt.is_empty() { String::new() } else { format!("{}: ", f.stmt) };
     // the sentence; its code and the Forge syntax of its fix on hover (UX-LEAD)
     let y0 = ui.cursor().min.y;
-    note(ui, &format!("{who}{}", super::fixes::plain(&f.why)), width, t.error);
+    note(ui, &format!("{who}{}", f.person), width, t.error);
     let r = Rect::from_min_max(pos2(ui.min_rect().left(), y0), pos2(ui.min_rect().left() + width, ui.cursor().min.y));
     ui.interact(r, ui.scope_id().with(("cam-refusal", k)), Sense::hover())
         .on_hover_text(format!("{} · {}", f.code, f.why));
@@ -3962,8 +3962,9 @@ pub fn status_line(w: &CamWs) -> String {
         (None, Some(Cert::Unchecked(g))) => format!("{built}/{n} ops certified \u{b7} {}", unchecked_chip(g)),
         _ => format!("{built}/{n} ops certified"),
     };
+    // the workspace named: the window and its tab show the part, the status the CAM document
     format!(
-        "{} \u{b7} {cert}{machining}{}",
+        "Manufacture \u{b7} {} \u{b7} {cert}{machining}{}",
         w.path.rsplit('/').next().unwrap_or(""),
         if w.dirty() { " \u{b7} unsaved" } else { "" }
     )

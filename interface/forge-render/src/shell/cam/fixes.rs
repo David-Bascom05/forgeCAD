@@ -33,8 +33,10 @@ pub struct Fix {
     /// The field: the statement's keyword argument (the one holding it, when the value is inside
     /// another call: a vise's clearance is the setup's `fixture`).
     pub field: String,
-    /// The refusal in words, its code and statement prefix off.
+    /// The refusal as the language says it, its code and statement prefix off: the hover.
     pub why: String,
+    /// The refusal for a person (`person`): what the value is and what it must be, no syntax.
+    pub person: String,
     /// What the button does; None where the refusal names no one value (the field is shown).
     pub edit: Option<Edit>,
     /// The button's words.
@@ -49,6 +51,11 @@ pub fn code_in(e: &str) -> Option<&str> {
     let words = strip_who(e).1;
     let (head, _) = words.split_once(": ")?;
     (CODES.contains(&head)).then_some(head)
+}
+
+/// The statement an error is about (`line 3, `op1` (setup): ..` is op1), if it names one.
+pub fn who_of(e: &str) -> Option<&str> {
+    strip_who(e).0
 }
 
 /// (`name` of the statement, the words after its prefix) of `line N, `name` (func): words`.
@@ -197,6 +204,7 @@ fn fix_for(code: &str, stmts: &[Stmt], stmt: &str, words: &str) -> Option<Fix> {
         stmt: stmt.into(),
         field,
         why: words.trim_start_matches(&format!("{code}: ")).to_string(),
+        person: person(code, words),
         edit,
         label,
         error: None,
@@ -254,6 +262,7 @@ pub fn of_run(run: &Run) -> Vec<Fix> {
                 stmt: prog.clone(),
                 field: "split".into(),
                 why: e.to_string(),
+                person: person(code, e),
                 edit: Some(Edit::Set {
                     id: prog.clone(),
                     arg: "split".into(),
@@ -268,6 +277,7 @@ pub fn of_run(run: &Run) -> Vec<Fix> {
                 stmt: prog.clone(),
                 field: String::new(),
                 why: e.to_string(),
+                person: person(code, e),
                 edit: None,
                 label: String::new(),
                 error: None,
@@ -294,6 +304,100 @@ pub fn words_of(key: &str) -> &str {
     }
 }
 
+/// A keyword's unit as a value of it is said, if any.
+fn unit_of(key: &str) -> &'static str {
+    match key {
+        "feed" | "f" | "link_feed" | "plunge_feed" | "ramp_feed" | "lead_in_feed" | "min_feed"
+        | "max_feed" => " mm/min",
+        "vc" => " m/min",
+        "rpm" => " rpm",
+        "passes" | "wcs" => "",
+        _ => " mm",
+    }
+}
+
+/// A number as the words wrote it, for a person: a real minus sign.
+fn signed(v: &str) -> String {
+    match v.strip_prefix('-') {
+        Some(r) => format!("\u{2212}{r}"),
+        None => v.to_string(),
+    }
+}
+
+/// `text` from `from` to the next `to`, if both are there.
+fn between<'a>(text: &'a str, from: &str, to: &str) -> Option<&'a str> {
+    let i = text.find(from)? + from.len();
+    let j = text[i..].find(to)? + i;
+    Some(&text[i..j])
+}
+
+/// The first `key: value` the words quote (`` `clearance: -1` `` or `chuck(.., jaw: -15)`).
+fn quoted_kv(words: &str) -> Option<(&str, &str)> {
+    let q = between(words, "`", "`").or_else(|| between(words, "(.., ", ")"))?;
+    let (k, v) = q.split_once(": ")?;
+    Some((k.trim(), v.trim()))
+}
+
+fn cap(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map_or(String::new(), |f| {
+        f.to_uppercase().collect::<String>() + c.as_str()
+    })
+}
+
+/// A refusal for a person (UX-LEAD): what the value is and what it must be, in plain words, no
+/// Forge syntax, no code, no reason the check gives (those stay on the hover: `why`).
+pub fn person(code: &str, words: &str) -> String {
+    let words = strip_who(words).1;
+    let words = words.strip_prefix(&format!("{code}: ")).unwrap_or(words);
+    match code {
+        "BadLimit" | "BadValue" => {
+            let Some((k, v)) = quoted_kv(words) else { return plain(words).to_string() };
+            let label = cap(words_of(k));
+            if v.parse::<f64>().map_or(true, |x| !x.is_finite()) {
+                return format!("{label} is not a number. It must be a finite number.");
+            }
+            let unit = unit_of(k);
+            let rule = if let Some(most) = between(words, "over 0 and at most ", " mm") {
+                format!("It must be more than 0 and at most {most} mm.")
+            } else if let Some(most) = between(words, "from 0 to ", " mm") {
+                format!("It must be from 0 to {most} mm.")
+            } else if words.contains("at least 0") {
+                "It must be 0 or more.".to_string()
+            } else {
+                "It must be more than 0.".to_string()
+            };
+            format!("{label} is {}{unit}. {rule}", signed(v))
+        }
+        "BadWcs" => match quoted_kv(words) {
+            Some((_, v)) => format!("Work offset {} doesn't exist. It must be 0 (G54) to 5 (G59).", signed(v)),
+            None => plain(words).to_string(),
+        },
+        "SameWorkOffset" => {
+            let names: Vec<&str> = words.split('`').skip(1).step_by(2).take(2).collect();
+            let g = between(words, "both run in ", ":").unwrap_or("one work offset");
+            match names.as_slice() {
+                [a, b] => format!("{b} runs in {g}, as {a} does. Each setup in one program needs its own work offset."),
+                _ => plain(words).to_string(),
+            }
+        }
+        "LowClear" => {
+            if let (Some(c), Some(r)) = (between(words, "(z = ", ")"), between(words, "reach z = ", ",")) {
+                format!("The clear height is {c} mm, but the part, stock and workholding reach {r} mm. Tools come down from it after a tool change and between paths, so it must be higher.")
+            } else if let (Some(c), Some(r)) = (between(words, "holes at z = ", ","), between(words, "must miss (z = ", ")")) {
+                format!("Its drilling cycle moves between holes at {c} mm, below the work at {r} mm. The retract height must be higher.")
+            } else {
+                plain(words).to_string()
+            }
+        }
+        "NoWorkOffsets" => "This post writes no work offsets, so these setups can't run in one program.".into(),
+        "NoProgramStop" => "This post has no program stop to refixture the part, so these setups can't run in one program.".into(),
+        "IndexNotClear" => "The tool-change point is too close to the work: the tools pass the part, bar or chuck on their way to it.".into(),
+        "SetupSequence" => "The posted program doesn't keep its setups apart. This is a fault in the post, not in your document: please report it.".into(),
+        _ => plain(words).to_string(),
+    }
+}
+
 /// A refusal's words for a person: the sentence, its `SetArg ..` syntax left for the hover (the
 /// fix's button says it in words).
 pub fn plain(why: &str) -> &str {
@@ -305,7 +409,7 @@ pub fn flags(run: &Run, stmt: &str) -> Vec<(String, String)> {
     of_run(run)
         .into_iter()
         .filter(|f| f.stmt == stmt && !f.field.is_empty())
-        .map(|f| (f.field, plain(&f.why).to_string()))
+        .map(|f| (f.field, f.person))
         .collect()
 }
 
@@ -336,6 +440,67 @@ mod tests {
             "chuck(face: -70, grip: 30, jaw: 15)"
         );
         assert!(replace_kw("f(xclearance: 2)", "clearance", "1").is_none());
+    }
+
+    #[test]
+    fn refusals_read_for_a_person() {
+        assert_eq!(
+            person(
+                "BadLimit",
+                "`clearance: -1` must be a length over 0 and at most 1000 mm: a check never takes a negative, zero, infinite or NaN limit as slack. SetArg clearance: 0.1"
+            ),
+            "Clearance is \u{2212}1 mm. It must be more than 0 and at most 1000 mm."
+        );
+        assert_eq!(
+            person(
+                "BadLimit",
+                "`tol: 5` must be a length from 0 to 0.5 mm: x. SetArg tol: 0.01"
+            ),
+            "Tolerance is 5 mm. It must be from 0 to 0.5 mm."
+        );
+        assert_eq!(
+            person(
+                "BadValue",
+                "`step: 0` must be more than 0. SetArg step: a value over 0"
+            ),
+            "Step is 0 mm. It must be more than 0."
+        );
+        assert_eq!(
+            person(
+                "BadValue",
+                "`step: NaN` is not a finite number. SetArg step: a number"
+            ),
+            "Step is not a number. It must be a finite number."
+        );
+        assert_eq!(
+            person(
+                "BadValue",
+                "BadValue: chuck(.., jaw: -15) must be a length over 0 mm. SetArg jaw: the chuck's own"
+            ),
+            "Jaw is \u{2212}15 mm. It must be more than 0."
+        );
+        assert_eq!(
+            person(
+                "BadWcs",
+                "`wcs: 6` is the work offset's number from 0 (G54) to 5 (G59). SetArg wcs: 0"
+            ),
+            "Work offset 6 doesn't exist. It must be 0 (G54) to 5 (G59)."
+        );
+        assert_eq!(
+            person(
+                "SameWorkOffset",
+                "Setups `op1` and `opj` both run in G54: each setup of one program needs its own work offset, set where its part sits. SetArg wcs: 1 on setup `opj` (G55)"
+            ),
+            "opj runs in G54, as op1 does. Each setup in one program needs its own work offset."
+        );
+        assert!(person("LowClear", "Setup `op1`'s clear height (z = 17.5) is not above everything a tool must miss (the part, the stock and the workholding reach z = 20.001, with the clearance): x. SetArg clear: 1").starts_with("The clear height is 17.5 mm, but the part, stock and workholding reach 20.001 mm."));
+        for (c, w) in [
+            ("BadLimit", "`clearance: -1` must be .. SetArg clearance: 0.1"),
+            ("SameWorkOffset", "Setups `a` and `b` both run in G54: x"),
+        ] {
+            let p = person(c, w);
+            assert!(!p.contains('`') && !p.contains("SetArg") && !p.contains(c), "{p}");
+        }
     }
 
     #[test]

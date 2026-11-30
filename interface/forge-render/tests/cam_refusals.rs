@@ -128,6 +128,11 @@ fn a_negative_clearance_is_refused_in_words_with_its_fix_and_its_field() {
             ("BadLimit", "op1", "clearance")
         );
         assert_eq!(fx[0].label, "Set clearance to 0.1");
+        // in plain words: what it is and what it must be (the syntax and the code on hover)
+        assert_eq!(
+            fx[0].person,
+            "Clearance is \u{2212}1 mm. It must be more than 0 and at most 1000 mm."
+        );
         assert!(
             forge_render::shell::cam::fixes::of_run(r)
                 .iter()
@@ -137,6 +142,12 @@ fn a_negative_clearance_is_refused_in_words_with_its_fix_and_its_field() {
     // its field: the setup's dialog opens at the tab that holds it, the field outlined, the
     // refusal under it
     assert!(on_screen(&mut h, "cam:fix:0") && on_screen(&mut h, "cam:fix:show:0"));
+    // the status bar names the workspace and its document (the window shows the part)
+    let line = forge_render::shell::cam::status_line(h.gui.shell.cam.as_ref().unwrap());
+    assert!(
+        line.starts_with("Manufacture \u{b7} doc_cam.fg \u{b7} "),
+        "{line}"
+    );
     shot(&mut h, "cam-refusal-limit");
     tap(&mut h, "cam:fix:show:0");
     assert!(
