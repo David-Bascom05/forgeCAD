@@ -10,7 +10,7 @@ fn repeated_solid_definitions_stay_local_under_rotation_and_track_unsaved_manife
         .replace("../../machined/bracket.fg", "bracket.fg");
     let bracket = include_str!("../../../examples/machined/bracket.fg");
     let study = include_str!("../../../examples/machined/bracket_fea.fg");
-    let root = std::env::temp_dir().join(format!("tet10-solid-scene-{}", std::process::id()));
+    let root = forge_dirs::temp_dir().join(format!("tet10-solid-scene-{}", forge_dirs::process_id()));
     fs::create_dir_all(&root).unwrap();
     fs::write(root.join("bracket.fg"), bracket).unwrap();
     fs::write(root.join("bracket_fea.fg"), study).unwrap();

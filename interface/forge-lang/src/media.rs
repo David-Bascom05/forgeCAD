@@ -525,7 +525,7 @@ mod tests {
     use std::fs;
 
     fn dir(name: &str) -> PathBuf {
-        let path = std::env::temp_dir().join(format!("forge-media-{name}-{}", std::process::id()));
+        let path = forge_dirs::temp_dir().join(format!("forge-media-{name}-{}", forge_dirs::process_id()));
         fs::create_dir_all(&path).unwrap();
         path.canonicalize().unwrap()
     }
