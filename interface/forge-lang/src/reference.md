@@ -1565,7 +1565,9 @@ ik LINK to X Y Z [rpy R P Y] [tool X Y Z] [from J V]..
                                joints at a limit; or why not (OutOfReach, JointLimits, Singular
                                with the aligned joints, NoConvergence) with the nearest found;
                                schema forgecad.ik/1; NoChain (no such link, a planar joint on
-                               the way)
+                               the way). Over MCP, also the `ik` tool with typed arguments
+                               (`file`, `link`, `target` [x, y, z], `rpy`, `tool`, `from`
+                               {joint: value}) and the same reply
 ```
 
 `bendsim`: T is a standard tooling set (`std-eu`, `std-us`) or a `.json` tooling file; V a vendor

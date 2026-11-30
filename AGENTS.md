@@ -78,7 +78,9 @@ export F sdf|mjcf [the urdf words]  the same robot for Gazebo (SDFormat 1.6) or 
                             them against the published schemas; research/export/sim.md
 query F ik LINK to X Y Z [rpy R P Y] [tool X Y Z] [from J V]..
                             the joint values that put LINK's tool point there within the limits,
-                            or why not (OutOfReach, JointLimits, Singular, NoConvergence); typed
+                            or why not (OutOfReach, JointLimits, Singular, NoConvergence); typed;
+                            over MCP also the `ik` tool (link, target [x,y,z], rpy, tool, from
+                            {joint: v}), the same reply
 help forge
 ```
 SEL: `faces|edges|verts`, then filters: plane cyl cone .. | line circle | convex concave |

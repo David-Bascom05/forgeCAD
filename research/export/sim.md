@@ -73,3 +73,22 @@ Tests:
   Unsupported refusal
 - `forge-cli` `tests/sim_cli.rs`: the folder, the ZIP, URDF's refusals with nothing written, the
   schemas
+
+## IK over MCP
+
+`query F ik` answers on the CLI and through MCP's `query` tool. The owner chose MCP over an
+`ik(..)` value in `.fg`, so MCP also has an `ik` tool with typed arguments:
+
+- `file` and `link` are required.
+- `target` is `[x, y, z]` mm, required.
+- `rpy` is `[roll, pitch, yaw]` degrees, for a full pose.
+- `tool` is the point in the link's frame.
+- `from` is `{"joint": value}`.
+
+The tool builds `query`'s words and replies with the same `forgecad.ik/1` reply: reachable, the
+joints, the residual and the reason. `tests/fg_mcp.rs` checks that the two replies are the same.
+
+A session kept to its root reads no project material library (`props::libraries`). So a robot whose
+parts use project materials, such as `examples/urdf/desk_arm`, does not build over MCP. Its parts
+are refused with `UnknownMaterial`, on any tool. `examples/urdf/arm2` uses ForgeCAD's own
+materials and does build.
