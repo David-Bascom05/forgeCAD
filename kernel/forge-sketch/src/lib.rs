@@ -10,6 +10,7 @@ pub mod profile;
 pub mod project;
 pub mod sketch;
 pub mod solve;
+pub mod space;
 mod winding;
 
 pub use arrange::{RegionError, region_at};
