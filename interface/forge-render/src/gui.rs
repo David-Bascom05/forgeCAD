@@ -992,7 +992,6 @@ impl Gui {
             }
             _ => v.nav.key(code, &v.scene),
         };
-        self.shell.view.section = v.nav.section.is_some();
         v.dirty |= changed;
         None
     }
@@ -1441,7 +1440,6 @@ impl Gui {
             }
             Action::Section => {
                 v.nav.key(winit::keyboard::KeyCode::KeyS, &v.scene);
-                self.shell.view.section = v.nav.section.is_some();
             }
             Action::Tool(t) => v.nav.tool = t,
             _ => {}
@@ -1498,6 +1496,7 @@ impl Gui {
             self.shell.camera = Some((v.nav.camera, v.size));
         }
         self.sync_tab();
+        self.mode_view_frame();
         let shell = &mut self.shell;
         let mut output = self.ctx.run_ui(raw, |ui| shell.ui(ui));
         if let Some(a) = &mut self.audit_shapes {
@@ -1523,6 +1522,7 @@ impl Gui {
         self.env_frame();
         self.bendsim_frame();
         self.machine_frame();
+        self.mode_view_frame();
         self.fg_hole_guess();
         self.fg_preview();
         if self.explode_tick() {
@@ -1627,9 +1627,7 @@ impl Gui {
             self.view = Some(v);
         }
         let t1 = now_ms();
-        if self.view.as_ref().is_some_and(|v| v.dirty) {
-            self.inspect_section();
-        }
+        self.inspect_section();
         let (extra, extra_behind) = if self.view.as_ref().is_some_and(|v| v.dirty) {
             self.overlay_world()
         } else {
