@@ -58,6 +58,18 @@ async function picture(p, name) {
   if (f.colours < 8) throw new Error(`${name}: a blank frame`);
 }
 
+/// Waits until `f()` holds: the page writes to `forgecad web`'s files a moment after it says so.
+async function landed(f, what, ms = 60000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    try {
+      if (f()) return;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  throw new Error(`timed out waiting for ${what} on disk`);
+}
+
 const built = (s) => s.urdf && s.urdf.open && s.urdf.built && s.env === "urdf";
 
 (async () => {
@@ -98,6 +110,7 @@ const built = (s) => s.urdf && s.urdf.open && s.urdf.built && s.env === "urdf";
       await click(p, "urdf:limit:override");
       await click(p, "urdf:limit:apply");
       s = await t.until(p, (s) => s.urdf && !s.urdf.pending && s.urdf.built, "the setup written");
+      await landed(() => /joint\(src\.shoulder, limit: /.test(fs.readFileSync(setup, "utf8")), "the limit");
       const text = fs.readFileSync(setup, "utf8");
       assert.match(text, /\nurdf\n/);
       assert.match(text, /src = source\("arm2\.fg"\)/);
@@ -137,7 +150,9 @@ const built = (s) => s.urdf && s.urdf.open && s.urdf.built && s.env === "urdf";
       const mine = path.join(ex, "arm2_urdf");
       const c = cli(example, path.join(dir, "cli-example"));
       assert.ok(c.ok, c.text);
-      assert.deepEqual(tree(mine), tree(path.join(dir, "cli-example")), "the page's files are the CLI's");
+      const want = tree(path.join(dir, "cli-example"));
+      await landed(() => JSON.stringify(tree(mine)) === JSON.stringify(want), "the page's export, as the CLI's").catch(() => {});
+      assert.deepEqual(tree(mine), want, "the page's files are the CLI's");
       assert.equal(fs.readFileSync(example, "utf8"), exampleText, "opening and exporting changed nothing");
       // the environment by its key
       await p.evaluate(() => window.forgecad.fc.app_env("exit"));
