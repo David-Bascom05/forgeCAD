@@ -109,7 +109,7 @@ fn simplify_previews_keeps_a_click_writes_the_clis_document_and_updates_from_its
     let d = scratch("plate");
     let file = d.join("plate.fg");
     std::fs::write(&file, PLATE).unwrap();
-    let Some(mut h) = open((1500.0, 1000.0), &file) else {
+    let Some(mut h) = open((1400.0, 860.0), &file) else {
         return;
     };
     shot(&mut h, "simplify-0-before");
@@ -156,7 +156,8 @@ fn simplify_previews_keeps_a_click_writes_the_clis_document_and_updates_from_its
     shot(&mut h, "simplify-1-holes");
     // the details list: hover lights it, a click keeps it
     assert!(h.gui.shell.place("simplify:detail:0").is_some());
-    assert!(h.click("simplify:detail:0"));
+    // as the page clicks: no hover first
+    assert!(h.tap("simplify:detail:0"));
     h.step();
     wait(&mut h, "the kept preview", |g| {
         ready(g)

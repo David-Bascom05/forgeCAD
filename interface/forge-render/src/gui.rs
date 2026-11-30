@@ -1524,7 +1524,10 @@ impl Gui {
         self.sync_tab();
         self.save_settings();
         self.inspect_tick();
-        self.simplify_tick();
+        // an answer came: drawn again, so the panel lays out what it says
+        if self.simplify_tick() {
+            animating = true;
+        }
         self.sheet_frame();
         self.env_frame();
         self.bendsim_frame();
@@ -2364,6 +2367,25 @@ impl Headless {
     }
 
     /// Queues a click at the middle of what the shell last drew under this name.
+    /// A click on what's noted as `name` as the page's `app_click` gives it: the press and the
+    /// release in one frame, carrying their place, with no hover first, then the pointer gone.
+    pub fn tap(&mut self, name: &str) -> bool {
+        let Some(r) = self.placed(name) else {
+            return false;
+        };
+        for pressed in [true, false] {
+            self.pending.push(egui::Event::PointerButton {
+                pos: r.center(),
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+        }
+        self.pending.push(egui::Event::PointerGone);
+        self.step();
+        true
+    }
+
     pub fn click(&mut self, name: &str) -> bool {
         let Some(r) = self.placed(name) else {
             return false;

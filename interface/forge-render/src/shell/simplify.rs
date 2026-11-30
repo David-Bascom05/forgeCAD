@@ -508,6 +508,7 @@ impl Shell {
         let mut places: Places = Vec::new();
         let mut close = false;
         let mut ok = false;
+        let area_bottom = super::dialog_area(ctx).bottom();
         let shown = egui::Window::new("Simplify")
             .id(egui::Id::unique("simplify-panel"))
             .title_bar(false)
@@ -521,7 +522,9 @@ impl Shell {
             .constrain_to(super::dialog_area(ctx))
             .show_placed(ctx, &mut places, |ui, places| {
                 close = super::fgasm::dialog_head(ui, &t, "simplify", "Simplify", "simplify", places);
-                let max_h = (v.height() - 120.0).max(240.0);
+                // what the window can hold under the ribbon, less its head and foot: the window
+                // never grows past the app (it would clip OK), the sections scroll instead
+                let max_h = (area_bottom - v.top() - 230.0).max(160.0);
                 egui::ScrollArea::vertical()
                     .max_height(max_h)
                     .auto_shrink([false, true])
@@ -529,6 +532,7 @@ impl Shell {
                         ui.set_width(PANEL_W - 8.0);
                         input(ui, &t, &mut p, sys, places);
                         features(ui, &t, &mut p, sys, places);
+                        unsupported(ui, &t, places);
                         output(ui, &t, &mut p, places);
                     });
                 ui.add_space(S2);
@@ -582,6 +586,12 @@ impl Shell {
             return 0.0;
         };
         let t = self.theme;
+        // its source is looked at every few seconds (gui_simplify.rs): a page draws only when
+        // asked, so ask for the frame that looks
+        if l.problem.is_none() && !l.paused {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(1000));
+        }
         let mut places: Places = Vec::new();
         let mut asks = vec![];
         let mut edit = false;
@@ -854,6 +864,36 @@ fn unavailable(ui: &mut Ui, t: &theme::Theme, label: &str, why: &str, places: &m
     });
 }
 
+/// What Inventor users look for that the engine has not got yet, after what it has.
+fn unsupported(ui: &mut Ui, t: &theme::Theme, places: &mut Places) {
+    note(
+        ui,
+        t,
+        "Through holes, and pockets and bosses with flat faces and straight edges",
+    );
+    unavailable(
+        ui,
+        t,
+        "Fillets",
+        "Not yet available: the engine does not recognise fillets yet",
+        places,
+    );
+    unavailable(
+        ui,
+        t,
+        "Chamfers",
+        "Not yet available: the engine does not recognise chamfers yet",
+        places,
+    );
+    unavailable(
+        ui,
+        t,
+        "Embossed text",
+        "Not yet available: text has curved edges, which recognition does not take yet",
+        places,
+    );
+}
+
 fn features(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, sys: System, places: &mut Places) {
     section(ui, t, "Features to remove");
     limit_row(
@@ -884,32 +924,6 @@ fn features(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, sys: System, places: &
         "bosses of a box diagonal",
         "bosses",
         sys,
-        places,
-    );
-    note(
-        ui,
-        t,
-        "Through holes, and pockets and bosses with flat faces and straight edges",
-    );
-    unavailable(
-        ui,
-        t,
-        "Fillets",
-        "Not yet available: the engine does not recognise fillets yet",
-        places,
-    );
-    unavailable(
-        ui,
-        t,
-        "Chamfers",
-        "Not yet available: the engine does not recognise chamfers yet",
-        places,
-    );
-    unavailable(
-        ui,
-        t,
-        "Embossed text",
-        "Not yet available: text has curved edges, which recognition does not take yet",
         places,
     );
     ui.add_space(S1);
@@ -957,75 +971,75 @@ fn features(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, sys: System, places: &
     ui.add_space(S1);
     let mut hover = None;
     let mut click = None;
-    egui::ScrollArea::vertical()
-        .id_salt("simplify-details")
-        .max_height(160.0)
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            for (n, (k, c)) in rows.iter().enumerate() {
-                let goes = matches!(c.action, "fill bore" | "fill pocket" | "remove boss");
-                let size = c.size.map_or(String::new(), |s| {
-                    let sz = ux::show(s, Qty::Length, sys);
-                    if kind(c.action) == "hole" {
-                        format!("Ø{sz}")
-                    } else {
-                        sz
-                    }
-                });
-                let picked_off = p
-                    .remove_faces
-                    .get(&c.part)
-                    .is_some_and(|r| c.faces.iter().any(|f| r.contains(f)));
-                let state = if goes {
-                    "removed"
-                } else if picked_off {
-                    "picked to remove"
-                } else if p.kept_by_pick(c) {
-                    "kept by you"
+    // in the panel's own scroll (a second scroll area inside it took a click as a drag)
+    ui.scope(|ui| {
+        for (n, (k, c)) in rows.iter().enumerate() {
+            let goes = matches!(c.action, "fill bore" | "fill pocket" | "remove boss");
+            let size = c.size.map_or(String::new(), |s| {
+                let sz = ux::show(s, Qty::Length, sys);
+                if kind(c.action) == "hole" {
+                    format!("Ø{sz}")
                 } else {
-                    "kept: over the limit"
-                };
-                let who = if p.assembly {
-                    format!(" · {}", c.part)
-                } else {
-                    String::new()
-                };
-                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
-                if resp.hovered() || p.hover == Some(*k) {
-                    ui.painter().rect_filled(r, theme::R1, t.hover);
+                    sz
                 }
-                let dot = if goes || picked_off {
-                    t.warn
-                } else if p.kept_by_pick(c) {
-                    t.success
-                } else {
-                    t.ink2
-                };
-                ui.painter()
-                    .circle_filled(pos2(r.left() + 6.0, r.center().y), 3.5, dot);
-                ui.painter().text(
-                    pos2(r.left() + 16.0, r.center().y),
-                    egui::Align2::LEFT_CENTER,
-                    format!("{} {size}{who}", capital(kind(c.action))),
-                    theme::small(),
-                    t.ink,
-                );
-                ui.painter().text(
-                    pos2(r.right() - 4.0, r.center().y),
-                    egui::Align2::RIGHT_CENTER,
-                    state,
-                    theme::caption(),
-                    t.ink2,
-                );
-                places.push((format!("simplify:detail:{n}"), r));
-                if resp.hovered() {
-                    hover = Some(*k);
-                }
-                if resp.clicked() {
-                    click = Some((c.part.clone(), c.faces[0]));
-                }
+            });
+            let picked_off = p
+                .remove_faces
+                .get(&c.part)
+                .is_some_and(|r| c.faces.iter().any(|f| r.contains(f)));
+            let state = if goes {
+                "removed"
+            } else if picked_off {
+                "picked to remove"
+            } else if p.kept_by_pick(c) {
+                "kept by you"
+            } else {
+                "kept: over the limit"
+            };
+            let who = if p.assembly {
+                format!(" · {}", c.part)
+            } else {
+                String::new()
+            };
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+            let resp = ui.interact(r, egui::Id::new(("simplify-detail", n)), Sense::click());
+            if resp.hovered() || p.hover == Some(*k) {
+                ui.painter().rect_filled(r, theme::R1, t.hover);
             }
-        });
+            let dot = if goes || picked_off {
+                t.warn
+            } else if p.kept_by_pick(c) {
+                t.success
+            } else {
+                t.ink2
+            };
+            ui.painter()
+                .circle_filled(pos2(r.left() + 6.0, r.center().y), 3.5, dot);
+            ui.painter().text(
+                pos2(r.left() + 16.0, r.center().y),
+                egui::Align2::LEFT_CENTER,
+                format!("{} {size}{who}", capital(kind(c.action))),
+                theme::small(),
+                t.ink,
+            );
+            ui.painter().text(
+                pos2(r.right() - 4.0, r.center().y),
+                egui::Align2::RIGHT_CENTER,
+                state,
+                theme::caption(),
+                t.ink2,
+            );
+            if ui.clip_rect().contains_rect(r) {
+                places.push((format!("simplify:detail:{n}"), r));
+            }
+            if resp.hovered() {
+                hover = Some(*k);
+            }
+            if resp.clicked() {
+                click = Some((c.part.clone(), c.faces[0]));
+            }
+        }
+    });
     p.hover = hover;
     if let Some((part, face)) = click {
         p.toggle(&part, face);

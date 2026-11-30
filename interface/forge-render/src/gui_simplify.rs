@@ -34,7 +34,12 @@ pub struct SimplifyHost {
 }
 
 /// How often a derived document's source is looked at again while it's open.
-const CHECK_EVERY_MS: f64 = 4000.0;
+const CHECK_EVERY_MS: f64 = if crate::plat::INLINE_JOBS {
+    // a page with one thread builds the source between frames: less often
+    15000.0
+} else {
+    4000.0
+};
 
 fn hash(s: &str) -> u64 {
     forge_math::hash::hash128(s.as_bytes()) as u64
@@ -82,12 +87,13 @@ pub fn output_path(source: &str, name: &str) -> PathBuf {
 
 impl Gui {
     /// Each frame: the link of the document in view, the panel's preview, its clicks, its asks.
-    pub(super) fn simplify_tick(&mut self) {
+    /// True when an answer came this frame: the panel needs another frame to lay it out.
+    pub(super) fn simplify_tick(&mut self) -> bool {
         self.simplify_link();
         self.simplify_preview();
         self.simplify_clicks();
         self.simplify_asks();
-        self.simplify_answers();
+        self.simplify_answers()
     }
 
     /// The open document's link, read again whenever its saved text changes; its source looked at
@@ -357,7 +363,8 @@ impl Gui {
         });
     }
 
-    fn simplify_answers(&mut self) {
+    fn simplify_answers(&mut self) -> bool {
+        let mut came = false;
         if let Some(r) = &self.simp.preview
             && let Ok(got) = r.try_recv()
         {
@@ -369,11 +376,13 @@ impl Gui {
             if let Some(v) = &mut self.view {
                 v.mark_dirty();
             }
+            came = true;
         }
         if let Some(r) = &self.simp.ok
             && let Ok(got) = r.try_recv()
         {
             self.simp.ok = None;
+            came = true;
             match got {
                 Ok(path) => {
                     let open = self
@@ -408,6 +417,7 @@ impl Gui {
             && let Ok((path, got)) = r.try_recv()
         {
             self.simp.relink = None;
+            came = true;
             // the document changed on disk: read it again, and its link with it
             self.check_files();
             self.simp.link_of = None;
@@ -426,6 +436,7 @@ impl Gui {
             && let Ok((path, got)) = r.try_recv()
         {
             self.simp.check = None;
+            came = true;
             if let Some(l) = self.shell.simplify.link.as_mut().filter(|l| l.path == path) {
                 l.checking = false;
                 match got {
@@ -434,5 +445,6 @@ impl Gui {
                 }
             }
         }
+        came
     }
 }

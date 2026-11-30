@@ -269,7 +269,16 @@ fn publish(path: &Path, bytes: &[u8], old: Option<&[u8]>) -> Result<(), String> 
             .ok_or_else(|| std::io::Error::other("File needs a parent"))?;
         let mut attempt = 0;
         let (tmp, mut file) = loop {
-            let tmp = parent.join(format!(".forge-simplify-{}-{attempt}.tmp", std::process::id()));
+            // hidden natively; a page's project keeps no hidden files (`forgecad web` refuses them)
+            let dot = if cfg!(all(target_arch = "wasm32", target_os = "unknown")) {
+                ""
+            } else {
+                "."
+            };
+            let tmp = parent.join(format!(
+                "{dot}forge-simplify-{}-{attempt}.tmp",
+                forge_dirs::process_id()
+            ));
             match OpenOptions::new().write(true).create_new(true).open(&tmp) {
                 Ok(file) => break (tmp, file),
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => attempt += 1,

@@ -24,7 +24,15 @@ sketch plan(on: xy) {
 plate = extrude(plan, t)
 `;
 
-const click = (p, name) => p.evaluate((n) => window.forgecad.fc.app_click(n, 0, false), name);
+// a click as the tests' hand gives it, after a few frames: a real pointer moving to the
+// row draws those (the panel lays out a new preview's rows over a frame or two)
+const click = async (p, name) => {
+  for (let i = 0; i < 3; i++) {
+    await p.evaluate(() => window.forgecad.fc.app_wake());
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  await p.evaluate((n) => window.forgecad.fc.app_click(n, 0, false), name);
+};
 const cli = (dir, args) => JSON.parse(execFileSync(t.bins.forgecad, ["simplify", ...args, "--json"], { cwd: dir }).toString());
 // the recipe's line, its source revision aside (it hashes where the source is)
 // FORGE_WEB_SHOTS=DIR keeps the page as it stands
