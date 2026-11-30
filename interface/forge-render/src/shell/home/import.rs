@@ -1,0 +1,876 @@
+//! Documents' Import (research/hosted/HOME.md §3.5, with the UX lead's decisions): files picked or
+//! dropped come into the folder shown (or the folder row they were dropped on), converted in the
+//! app, never on a server:
+//!
+//! - STEP, IGES, Parasolid and BREP: `<stem>.fg` holding `body = import("<file>")` beside the file
+//!   (`forge_import::model`, the importer the CLI shares);
+//! - FreeCAD `.FCStd`: one `.fg` per body (`forge_import::fcstd`), each building or saying why;
+//! - a zipped project: its files, paths checked (`forge_import::project`);
+//! - `.fg`, DXF, DWG, STL, 3MF, OBJ and images: copied as they are.
+//!
+//! The original is always kept beside what was made from it, and nothing is overwritten. Each
+//! source file is one `forge_lang::files::plan_write`, applied all or nothing, after a pre-check
+//! (its type, its size, a name already there) that writes nothing: a clash offers "Keep both".
+//! The work runs on a worker thread; the tray at the bottom of Documents shows each file's bar
+//! and result, and a chip in the status bar says how it goes.
+
+use super::super::Shell;
+use super::super::theme::{self, S1, S2};
+use super::{Section, count, size};
+use crate::shell::docs::DocKind;
+use egui::{Color32, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// The most one file and one import may be (the server's defaults, §3.5).
+pub const FILE_MAX: u64 = 200 << 20;
+pub const TOTAL_MAX: u64 = 1 << 30;
+
+/// What Import reads, as its hover and a refusal list them.
+pub const READS: &str = ".fg, STEP, IGES, Parasolid, BREP, FreeCAD (.FCStd), DXF, DWG, STL, 3MF, OBJ, PNG, JPEG, SVG and zipped projects (.zip)";
+
+/// How a file comes in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum How {
+    Model,
+    Fcstd,
+    Zip,
+    Copy,
+}
+
+fn how(name: &str) -> Option<How> {
+    if forge_import::model::is_model_name(name) {
+        return Some(How::Model);
+    }
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "fcstd" => Some(How::Fcstd),
+        "zip" => Some(How::Zip),
+        "fg" | "dxf" | "dwg" | "stl" | "3mf" | "obj" | "png" | "jpg" | "jpeg" | "svg" => Some(How::Copy),
+        _ => None,
+    }
+}
+
+/// A file's state in the tray.
+#[derive(Clone, Debug, PartialEq)]
+pub enum State {
+    Waiting,
+    Working,
+    /// Done: the documents made (path, kind), the files copied as they are, the lines of a fold
+    /// (a FreeCAD file's bodies), and whether anything was converted (its original kept beside).
+    Made {
+        made: Vec<(String, DocKind)>,
+        copied: usize,
+        fold: Vec<String>,
+        converted: bool,
+    },
+    /// Refused before anything was written: why, and the name that would keep both.
+    Refused {
+        why: String,
+        keep_both: Option<String>,
+    },
+    Cancelled,
+}
+
+impl State {
+    pub fn finished(&self) -> bool {
+        !matches!(self, State::Waiting | State::Working)
+    }
+}
+
+/// One file of an import.
+pub struct Row {
+    pub src: PathBuf,
+    pub name: String,
+    pub size: u64,
+    /// The folder it goes into, and the name it is written as there.
+    pub dest: PathBuf,
+    pub target: String,
+    pub state: Arc<Mutex<State>>,
+    /// Bytes done (read, converted, written).
+    pub done: Arc<AtomicU64>,
+    pub cancel: Arc<AtomicBool>,
+    pub fold_open: bool,
+}
+
+impl Row {
+    pub fn state(&self) -> State {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+#[derive(Default)]
+pub struct Import {
+    pub rows: Vec<Row>,
+    /// The tray open (else its header only).
+    pub open: bool,
+    /// A result not yet seen: the status chip stays until the tray is looked at.
+    pub unread: bool,
+    /// Rows to start at the next frame (so a Cancel in between leaves nothing).
+    queued: Vec<usize>,
+}
+
+impl Import {
+    /// Files to bring into `dest`, started at the next frame.
+    pub fn add(&mut self, files: Vec<PathBuf>, dest: PathBuf) {
+        for src in files {
+            let name = src
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            let size = std::fs::metadata(&src).map_or(0, |m| m.len());
+            self.queued.push(self.rows.len());
+            self.rows.push(Row {
+                target: name.clone(),
+                src,
+                name,
+                size,
+                dest: dest.clone(),
+                state: Arc::new(Mutex::new(State::Waiting)),
+                done: Arc::default(),
+                cancel: Arc::default(),
+                fold_open: false,
+            });
+        }
+        // the tray opens with its first files, and stays as it was left after that
+        if self.rows.len() == self.queued.len() {
+            self.open = true;
+        }
+        self.unread = true;
+    }
+
+    pub fn running(&self) -> bool {
+        self.rows.iter().any(|r| !r.state().finished())
+    }
+
+    /// Cancel one file, or all still to finish: a cancelled file leaves nothing behind.
+    pub fn cancel(&self, k: usize) {
+        if let Some(r) = self.rows.get(k) {
+            r.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub fn cancel_all(&self) {
+        for r in &self.rows {
+            r.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// "Keep both": the refused file again, under the free name offered.
+    pub fn keep_both(&mut self, k: usize) {
+        let Some(r) = self.rows.get_mut(k) else { return };
+        let State::Refused {
+            keep_both: Some(name),
+            ..
+        } = r.state()
+        else {
+            return;
+        };
+        r.target = name;
+        r.cancel.store(false, Ordering::Relaxed);
+        r.done.store(0, Ordering::Relaxed);
+        *r.state.lock().unwrap_or_else(|e| e.into_inner()) = State::Waiting;
+        self.queued.push(k);
+        self.unread = true;
+    }
+
+    /// The queued rows started, on one worker thread, in turn.
+    fn start(&mut self, ctx: &egui::Context) {
+        if self.queued.is_empty() {
+            return;
+        }
+        let jobs: Vec<Job> = std::mem::take(&mut self.queued)
+            .into_iter()
+            .filter_map(|k| self.rows.get(k))
+            .map(|r| Job {
+                src: r.src.clone(),
+                dest: r.dest.clone(),
+                target: r.target.clone(),
+                size: r.size,
+                state: r.state.clone(),
+                done: r.done.clone(),
+                cancel: r.cancel.clone(),
+            })
+            .collect();
+        let waker = ctx.clone();
+        let run = move || {
+            let mut total = 0u64;
+            for j in jobs {
+                total += j.size;
+                let st = if j.cancel.load(Ordering::Relaxed) {
+                    State::Cancelled
+                } else {
+                    *j.state.lock().unwrap_or_else(|e| e.into_inner()) = State::Working;
+                    j.run(total)
+                };
+                *j.state.lock().unwrap_or_else(|e| e.into_inner()) = st;
+                waker.request_repaint();
+            }
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = std::thread::Builder::new().name("home-import".into()).spawn(run);
+        }
+        #[cfg(target_arch = "wasm32")]
+        run();
+    }
+
+    /// The result in words, plural-aware: "3 parts and 1 assembly made, originals kept beside
+    /// them; 1 refused".
+    pub fn summary(&self) -> String {
+        let (mut parts, mut asms, mut drawings, mut docs, mut copied, mut refused, mut cancelled) =
+            (0, 0, 0, 0, 0, 0, 0);
+        let mut converted = false;
+        for r in &self.rows {
+            match r.state() {
+                State::Made {
+                    made,
+                    copied: c,
+                    converted: v,
+                    ..
+                } => {
+                    converted |= v;
+                    copied += c;
+                    for (_, k) in made {
+                        match k {
+                            DocKind::Part | DocKind::SheetMetal => parts += 1,
+                            DocKind::Assembly => asms += 1,
+                            DocKind::Drawing => drawings += 1,
+                            _ => docs += 1,
+                        }
+                    }
+                }
+                State::Refused { .. } => refused += 1,
+                State::Cancelled => cancelled += 1,
+                _ => {}
+            }
+        }
+        let mut made: Vec<String> = vec![];
+        for (n, one, many) in [
+            (parts, "part", "parts"),
+            (asms, "assembly", "assemblies"),
+            (drawings, "drawing", "drawings"),
+            (docs, "document", "documents"),
+        ] {
+            if n > 0 {
+                made.push(count(n, one, many));
+            }
+        }
+        let mut out: Vec<String> = vec![];
+        if !made.is_empty() {
+            let list = match made.len() {
+                1 => made[0].clone(),
+                n => format!("{} and {}", made[..n - 1].join(", "), made[n - 1]),
+            };
+            out.push(if converted {
+                format!("{list} made, originals kept beside them")
+            } else {
+                format!("{list} made")
+            });
+        }
+        if copied > 0 {
+            out.push(format!("{} copied", count(copied, "file", "files")));
+        }
+        if refused > 0 {
+            out.push(format!("{refused} refused"));
+        }
+        if cancelled > 0 {
+            out.push(format!("{cancelled} cancelled"));
+        }
+        if out.is_empty() {
+            "Nothing imported yet".into()
+        } else {
+            out.join("; ")
+        }
+    }
+}
+
+/// One file's work, on the worker thread.
+struct Job {
+    src: PathBuf,
+    dest: PathBuf,
+    target: String,
+    size: u64,
+    state: Arc<Mutex<State>>,
+    done: Arc<AtomicU64>,
+    cancel: Arc<AtomicBool>,
+}
+
+/// The next free "frame-2.step" (and "frame-2.fg") in `dest`.
+fn free_name(dest: &Path, name: &str, derived: &dyn Fn(&str) -> Vec<String>) -> Option<String> {
+    let (stem, ext) = match name.split_once('.') {
+        Some((s, e)) => (s.to_string(), format!(".{e}")),
+        None => (name.to_string(), String::new()),
+    };
+    (2..1000)
+        .map(|n| format!("{stem}-{n}{ext}"))
+        .find(|c| !dest.join(c).exists() && derived(c).iter().all(|d| !dest.join(d).exists()))
+}
+
+impl Job {
+    fn run(&self, total: u64) -> State {
+        let name = self.target.clone();
+        let refuse = |why: String| State::Refused { why, keep_both: None };
+        let Some(how) = how(&name) else {
+            let ext = name
+                .rsplit_once('.')
+                .map_or(String::new(), |(_, e)| format!(".{e}"));
+            return refuse(format!(
+                "{name}: ForgeCAD can't read {}. It imports {READS}.",
+                if ext.is_empty() {
+                    "a file with no extension".to_string()
+                } else {
+                    ext
+                }
+            ));
+        };
+        if self.size > FILE_MAX {
+            return refuse(format!(
+                "{name} is {}: past the {} a file may be. Split it, or import it from the CLI.",
+                size(self.size),
+                size(FILE_MAX)
+            ));
+        }
+        if total > TOTAL_MAX {
+            return refuse(format!(
+                "{name} would take this import past the {} an import may be. Import it on its own.",
+                size(TOTAL_MAX)
+            ));
+        }
+        // the names it would write, for the clash check and Keep both's offer
+        let derived = |n: &str| -> Vec<String> {
+            match how {
+                How::Model => forge_import::model::part_name(n).into_iter().collect(),
+                _ => vec![],
+            }
+        };
+        let clash = std::iter::once(name.clone())
+            .chain(derived(&name))
+            .find(|n| self.dest.join(n).exists());
+        if let Some(n) = clash {
+            return State::Refused {
+                why: format!("{n}: a file of that name is already here."),
+                keep_both: free_name(&self.dest, &name, &derived),
+            };
+        }
+        let data = match std::fs::read(&self.src) {
+            Ok(d) => d,
+            Err(e) => {
+                return refuse(format!(
+                    "{name} could not be read: {e}. Check it is there and readable."
+                ));
+            }
+        };
+        self.done.store(self.size / 3, Ordering::Relaxed);
+        let mut writes: Vec<(String, Vec<u8>)> = vec![];
+        let mut made: Vec<(String, DocKind)> = vec![];
+        let mut fold: Vec<String> = vec![];
+        let mut copied = 0;
+        let converted = how != How::Copy;
+        match how {
+            How::Model => {
+                let imp = match forge_import::model::read(&name, &data) {
+                    Ok(i) => i,
+                    Err(why) => return refuse(format!("{why}. Check it opens in the program that made it.")),
+                };
+                let part = match forge_import::model::part_name(&name) {
+                    Ok(p) => p,
+                    Err(why) => return refuse(why),
+                };
+                let text = forge_import::model::part_text(&name, &imp);
+                made.push((part.clone(), DocKind::Part));
+                writes.push((name.clone(), data));
+                writes.push((part, text.into_bytes()));
+            }
+            How::Fcstd => {
+                let bodies = match forge_import::fcstd::translate(&data) {
+                    Ok(b) => b,
+                    Err(why) => return refuse(format!("{name}: FreeCAD's file would not read ({why}).")),
+                };
+                let stem = name.split('.').next().unwrap_or("part");
+                let files = forge_import::fcstd::part_files(stem, &bodies);
+                for (b, f) in bodies.iter().zip(&files) {
+                    match (&b.fail, &b.fg) {
+                        (None, Some(fg)) => {
+                            made.push((f.clone(), forge_lang::doc_kind::doc_kind(fg)));
+                            writes.push((f.clone(), fg.clone().into_bytes()));
+                            fold.push(format!("{}: {f}", b.name));
+                        }
+                        (Some(fail), _) => fold.push(format!("{} didn't build: {}", b.name, fail.why())),
+                        (None, None) => fold.push(format!("{} didn't build: nothing to make of it", b.name)),
+                    }
+                }
+                if made.is_empty() {
+                    return refuse(format!(
+                        "{name}: none of its {} built. {}",
+                        count(bodies.len(), "body", "bodies"),
+                        fold.join("; ")
+                    ));
+                }
+                writes.insert(0, (name.clone(), data));
+            }
+            How::Zip => {
+                let entries = match forge_import::project::unpack(&name, &data) {
+                    Ok(e) => e,
+                    Err(why) => return refuse(format!("{why}. Nothing from it was written.")),
+                };
+                for (p, b) in &entries {
+                    if p.to_ascii_lowercase().ends_with(".fg") {
+                        made.push((
+                            p.clone(),
+                            forge_lang::doc_kind::doc_kind(&String::from_utf8_lossy(b)),
+                        ));
+                    } else {
+                        copied += 1;
+                    }
+                }
+                writes.push((name.clone(), data));
+                writes.extend(entries);
+            }
+            How::Copy => {
+                if name.to_ascii_lowercase().ends_with(".fg") {
+                    made.push((
+                        name.clone(),
+                        forge_lang::doc_kind::doc_kind(&String::from_utf8_lossy(&data)),
+                    ));
+                } else {
+                    copied = 1;
+                }
+                writes.push((name.clone(), data));
+            }
+        }
+        self.done.store(self.size * 2 / 3, Ordering::Relaxed);
+        // the last moment to stop: nothing has been written yet
+        if self.cancel.load(Ordering::Relaxed) {
+            return State::Cancelled;
+        }
+        let mut tree = forge_lang::files::DiskTree::new(&self.dest);
+        let done = forge_lang::files::plan_write(&tree, writes)
+            .and_then(|p| forge_lang::files::apply(&mut tree, &p));
+        if let Err(e) = done {
+            let keep_both = matches!(e, forge_lang::files::FileError::Exists { .. })
+                .then(|| free_name(&self.dest, &name, &derived))
+                .flatten();
+            return State::Refused {
+                why: super::super::collab::sentence(&e.text()),
+                keep_both,
+            };
+        }
+        self.done.store(self.size, Ordering::Relaxed);
+        let dest = self.dest.clone();
+        State::Made {
+            made: made
+                .into_iter()
+                .map(|(p, k)| (dest.join(p).to_string_lossy().into_owned(), k))
+                .collect(),
+            copied,
+            fold,
+            converted,
+        }
+    }
+}
+
+/// Where Import puts files now, and why it can't if it can't.
+pub enum Dest {
+    Here(PathBuf, String),
+    Off(String),
+}
+
+impl Shell {
+    /// Files brought into Documents' folder (what Import's picker and a drop do).
+    pub fn home_import(&mut self, files: Vec<PathBuf>, dest: PathBuf) {
+        self.home.docs.import.add(files, dest);
+    }
+
+    /// Where Import goes: the folder shown, named ("Import into fixtures › frames").
+    pub(super) fn import_dest(&self) -> Dest {
+        let d = &self.home.docs;
+        match (&d.place, &d.dir) {
+            _ if d.everywhere && !d.search.trim().is_empty() => {
+                Dest::Off("Clear the search first: Import goes into the folder shown.".into())
+            }
+            (super::documents::Place::Folder(root), Some(dir)) => {
+                let base = Path::new(root)
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                let rel = Path::new(dir)
+                    .strip_prefix(root)
+                    .map(|r| r.to_string_lossy().replace('/', " \u{203a} "))
+                    .unwrap_or_default();
+                let words = if rel.is_empty() {
+                    base
+                } else {
+                    format!("{base} \u{203a} {rel}")
+                };
+                Dest::Here(PathBuf::from(dir), words)
+            }
+            (super::documents::Place::Server(name), _) => Dest::Off(format!(
+                "Not in this version yet: importing into {name}'s projects is coming. Import into its project folder on this computer for now."
+            )),
+            _ => {
+                Dest::Off("Choose a folder in Places first: Recent lists documents from many folders.".into())
+            }
+        }
+    }
+
+    /// The tray's height, for the listing above it.
+    pub(super) fn import_tray_h(&self, room: f32) -> f32 {
+        let im = &self.home.docs.import;
+        if im.rows.is_empty() {
+            0.0
+        } else if im.open {
+            (64.0 + 44.0 * im.rows.len() as f32).min(room * 0.45).max(110.0)
+        } else {
+            34.0
+        }
+    }
+
+    /// The Import tray at the bottom of Documents: a header with the limits, a row per file, a
+    /// total line with Cancel all.
+    pub(super) fn import_tray(&mut self, ui: &mut egui::Ui, r: Rect) {
+        let ctx = ui.ctx().clone();
+        self.home.docs.import.start(&ctx);
+        if self.home.docs.import.running() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        if self.home.docs.import.open {
+            self.home.docs.import.unread = false;
+        }
+        let t = self.theme;
+        ui.painter().rect_filled(r, theme::R1, t.surface);
+        ui.painter()
+            .rect_stroke(r, theme::R1, Stroke::new(1.0, t.line), StrokeKind::Inside);
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(r.shrink2(vec2(S2, S1)))
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        let ui = &mut child;
+        ui.spacing_mut().item_spacing = vec2(S2, S1);
+        let mut places: Vec<(String, Rect)> = vec![];
+        let im = &mut self.home.docs.import;
+        let rows = im.rows.len();
+        let finished = im.rows.iter().filter(|r| r.state().finished()).count();
+        let all: u64 = im.rows.iter().map(|r| r.size).sum();
+        let done: u64 = im.rows.iter().map(|r| r.done.load(Ordering::Relaxed)).sum();
+        let mut asks: Vec<(usize, &'static str)> = vec![];
+        let mut open_now: Option<String> = None;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Import").strong());
+            let h = ui.add(egui::Button::new(if im.open { "Hide" } else { "Show" }).frame(false));
+            places.push(("import:tray".into(), h.rect));
+            if h.clicked() {
+                im.open = !im.open;
+            }
+            let line = if im.running() {
+                format!(
+                    "{finished} of {} \u{b7} {} of {}",
+                    count(rows, "file", "files"),
+                    size(done),
+                    size(all)
+                )
+            } else {
+                im.summary()
+            };
+            ui.label(RichText::new(line).color(t.ink2));
+            ui.label(
+                RichText::new(format!(
+                    "Up to {} a file, {} an import",
+                    size(FILE_MAX),
+                    size(TOTAL_MAX)
+                ))
+                .font(theme::small())
+                .color(t.ink2),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if im.running() {
+                    let c = ui.button("Cancel all");
+                    places.push(("import:cancel_all".into(), c.rect));
+                    if c.clicked() {
+                        asks.push((usize::MAX, "cancel_all"));
+                    }
+                } else {
+                    let c = ui.button("Clear");
+                    places.push(("import:clear".into(), c.rect));
+                    if c.clicked() {
+                        asks.push((usize::MAX, "clear"));
+                    }
+                }
+            });
+        });
+        if im.open {
+            egui::ScrollArea::vertical()
+                .id_salt("home-import")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for (k, row) in im.rows.iter_mut().enumerate() {
+                        let st = row.state();
+                        ui.horizontal(|ui| {
+                            ui.allocate_ui_with_layout(
+                                vec2(180.0, 18.0),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.set_min_width(180.0);
+                                    ui.add(egui::Label::new(RichText::new(&row.target).strong()).truncate());
+                                },
+                            );
+                            let got = row.done.load(Ordering::Relaxed);
+                            let frac = if row.size == 0 {
+                                if st.finished() { 1.0 } else { 0.0 }
+                            } else {
+                                got as f32 / row.size as f32
+                            };
+                            match &st {
+                                State::Waiting | State::Working => {
+                                    ui.label(
+                                        RichText::new(format!("{} of {}", size(got), size(row.size)))
+                                            .font(theme::small())
+                                            .color(t.ink2),
+                                    );
+                                    ui.add(egui::ProgressBar::new(frac).desired_width(160.0));
+                                    let c = ui.button("Cancel");
+                                    places.push((format!("import:cancel:{}", row.target), c.rect));
+                                    if c.clicked() {
+                                        asks.push((k, "cancel"));
+                                    }
+                                }
+                                State::Made { made, fold, .. } => {
+                                    let words = if fold.is_empty() {
+                                        if made.is_empty() {
+                                            "Copied".to_string()
+                                        } else {
+                                            "Made".to_string()
+                                        }
+                                    } else {
+                                        let bad = fold.iter().filter(|f| f.contains("didn't build")).count();
+                                        let first = fold.iter().find(|f| f.contains("didn't build")).cloned();
+                                        let mut w =
+                                            format!("\u{2192} {}", count(made.len(), "part", "parts"));
+                                        if bad > 0 {
+                                            w.push_str(&format!(
+                                                " ({bad} didn't build: {})",
+                                                first.unwrap_or_default().split(": ").nth(1).unwrap_or("")
+                                            ));
+                                        }
+                                        w
+                                    };
+                                    ui.label(RichText::new(words).color(t.success));
+                                    if !fold.is_empty() {
+                                        let f = ui.add(
+                                            egui::Button::new(if row.fold_open { "Less" } else { "More" })
+                                                .frame(false),
+                                        );
+                                        places.push((format!("import:fold:{}", row.target), f.rect));
+                                        if f.clicked() {
+                                            row.fold_open = !row.fold_open;
+                                        }
+                                    }
+                                    for (path, _) in made.iter().take(3) {
+                                        let n = Path::new(path)
+                                            .file_name()
+                                            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                                        let o = ui.button(format!("Open {n}"));
+                                        places.push((format!("import:open:{n}"), o.rect));
+                                        if o.clicked() {
+                                            open_now = Some(path.clone());
+                                        }
+                                    }
+                                }
+                                State::Refused { why, keep_both } => {
+                                    ui.add(egui::Label::new(RichText::new(why).color(t.error)).truncate())
+                                        .on_hover_text(why);
+                                    if let Some(n) = keep_both {
+                                        let b = ui.button(format!("Keep both ({n})"));
+                                        places.push((format!("import:keep_both:{}", row.target), b.rect));
+                                        if b.clicked() {
+                                            asks.push((k, "keep_both"));
+                                        }
+                                    }
+                                }
+                                State::Cancelled => {
+                                    ui.label(RichText::new("Cancelled: nothing was written").color(t.ink2));
+                                }
+                            }
+                        });
+                        if row.fold_open
+                            && let State::Made { fold, .. } = &st
+                        {
+                            for l in fold {
+                                ui.label(
+                                    RichText::new(format!("    {l}"))
+                                        .font(theme::small())
+                                        .color(t.ink2),
+                                );
+                            }
+                        }
+                    }
+                });
+        }
+        self.places.extend(places);
+        if let Some(p) = open_now {
+            self.open_paths.push(p);
+        }
+        for (k, what) in asks {
+            let im = &mut self.home.docs.import;
+            match what {
+                "cancel_all" => im.cancel_all(),
+                "cancel" => im.cancel(k),
+                "keep_both" => im.keep_both(k),
+                "clear" => {
+                    im.rows.clear();
+                    im.unread = false;
+                }
+                _ => {}
+            }
+        }
+        self.home.docs.rescan_if_imported();
+    }
+
+    /// The status bar's chip while an import runs or has a result not seen: "Importing 3 of 5 ·
+    /// 44 %", "Imported: 1 refused". A click opens Documents with the tray open.
+    pub(in crate::shell) fn import_chip(&mut self, ui: &mut egui::Ui, right: f32, st: Rect) -> f32 {
+        let im = &self.home.docs.import;
+        if im.rows.is_empty() || !(im.running() || im.unread) {
+            return right;
+        }
+        let words = if im.running() {
+            let n = im.rows.len();
+            let fin = im.rows.iter().filter(|r| r.state().finished()).count();
+            let all: u64 = im.rows.iter().map(|r| r.size).sum::<u64>().max(1);
+            let done: u64 = im.rows.iter().map(|r| r.done.load(Ordering::Relaxed)).sum();
+            format!(
+                "Importing {} of {n} \u{b7} {} %",
+                (fin + 1).min(n),
+                done * 100 / all
+            )
+        } else {
+            format!("Imported: {}", im.summary())
+        };
+        let t = self.theme;
+        let g = ui.fonts_mut(|f| f.layout_no_wrap(words.clone(), theme::small(), Color32::WHITE));
+        let w = g.size().x + 2.0 * S2;
+        let r = Rect::from_min_size(pos2(right - w - S2, st.top() + 2.0), vec2(w, st.height() - 4.0));
+        let resp = ui.interact(r, ui.scope_id().with("import-chip"), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &words));
+        ui.painter().rect_filled(
+            r,
+            theme::R1,
+            if resp.hovered() {
+                t.accent.gamma_multiply(1.15)
+            } else {
+                t.accent
+            },
+        );
+        ui.painter().galley(
+            pos2(r.left() + S2, r.center().y - g.size().y * 0.5),
+            g,
+            Color32::WHITE,
+        );
+        self.note("import:chip", r);
+        if resp.clicked() {
+            self.home.show();
+            self.home.section = Section::Documents;
+            self.home.docs.import.open = true;
+            self.home.docs.import.unread = false;
+        }
+        r.left()
+    }
+}
+
+impl Shell {
+    /// Files dragged over Documents: the highlight follows the pointer (a folder row, else the
+    /// folder shown) and says where they would go, or why not in the refusal colour; a drop there
+    /// imports them.
+    pub(super) fn docs_drop(&mut self, ui: &mut egui::Ui) {
+        let (hovered, dropped, at) = ui.ctx().input(|i| {
+            (
+                i.raw
+                    .hovered_files
+                    .iter()
+                    .filter_map(|f| f.path.clone())
+                    .collect::<Vec<_>>(),
+                // a page's drop has the file's name only, not where it is: not imported from here
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .map(|f| f.path().to_path_buf())
+                    .filter(|p| p.is_absolute())
+                    .collect::<Vec<_>>(),
+                i.pointer.latest_pos(),
+            )
+        });
+        if hovered.is_empty() && dropped.is_empty() {
+            return;
+        }
+        let d = &self.home.docs;
+        let on_row = at.and_then(|p| d.folder_rows.iter().find(|(r, _)| r.contains(p)).cloned());
+        let target: Result<(PathBuf, String, Rect), (String, Rect)> = match (on_row, self.import_dest()) {
+            (Some((r, path)), Dest::Here(..)) => {
+                let name = Path::new(&path)
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                Ok((PathBuf::from(path), name, r))
+            }
+            (_, Dest::Here(dir, words)) => Ok((dir, words, d.listing_rect.unwrap_or(Rect::NOTHING))),
+            (_, Dest::Off(why)) => Err((why, d.listing_rect.unwrap_or(Rect::NOTHING))),
+        };
+        let t = self.theme;
+        if !hovered.is_empty() {
+            let (r, words, ink) = match &target {
+                Ok((_, w, r)) => (*r, format!("Drop to import into {w}"), t.accent),
+                Err((why, r)) => (*r, why.clone(), t.error),
+            };
+            let p = ui.painter();
+            p.rect_filled(r, theme::R1, ink.gamma_multiply(0.12));
+            p.rect_stroke(r, theme::R1, Stroke::new(2.0, ink), StrokeKind::Inside);
+            let g = ui.fonts_mut(|f| f.layout_no_wrap(words, theme::body(), Color32::WHITE));
+            let chip = Rect::from_min_size(
+                pos2(r.left() + S2, r.top() + S1),
+                g.size() + vec2(2.0 * S2, S1 * 2.0),
+            );
+            ui.painter().rect_filled(chip, theme::R1, ink);
+            ui.painter().galley(chip.min + vec2(S2, S1), g, Color32::WHITE);
+            self.note("docs:drop", r);
+        }
+        if !dropped.is_empty() {
+            match target {
+                Ok((dest, _, _)) => self.home_import(dropped, dest),
+                Err((why, _)) => self.status = why,
+            }
+        }
+    }
+}
+
+impl Shell {
+    /// Files dragged over an open document's view: a drop there opens them in tabs of their own,
+    /// as File › Open does, and the view says so (Home's Documents imports into a project).
+    pub(in crate::shell) fn view_drop_note(&mut self, ui: &mut egui::Ui) {
+        let hovering = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
+        if !hovering || self.view_rect.width() < 10.0 {
+            return;
+        }
+        let t = self.theme;
+        let r = self.view_rect.shrink(S2);
+        let p = ui.painter();
+        p.rect_stroke(r, theme::R1, Stroke::new(2.0, t.accent), StrokeKind::Inside);
+        let words = "Drop to open it in a tab of its own, as File \u{203a} Open does. To bring files into a project, drop them on Home \u{203a} Documents.";
+        let g = ui.fonts_mut(|f| {
+            f.layout(
+                words.to_string(),
+                theme::body(),
+                Color32::WHITE,
+                r.width() - 4.0 * S2,
+            )
+        });
+        let chip = Rect::from_min_size(
+            pos2(r.left() + S2, r.top() + S2),
+            g.size() + vec2(2.0 * S2, 2.0 * S1),
+        );
+        p.rect_filled(chip, theme::R1, t.accent);
+        p.galley(chip.min + vec2(S2, S1), g, Color32::WHITE);
+        self.note("view:drop", chip);
+    }
+}

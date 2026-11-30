@@ -189,6 +189,28 @@ pub fn pick_file(title: Option<&str>, kind: &str, exts: &[&str]) -> Option<Strin
     }
 }
 
+/// Files to bring in, by the system's picker (natively; none in a page, whose own picker answers).
+pub fn pick_files(title: &str) -> Vec<String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if no_picker() {
+            return vec![];
+        }
+        rfd::FileDialog::new()
+            .set_title(title)
+            .pick_files()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = title;
+        vec![]
+    }
+}
+
 /// A folder, by the system's picker (natively; the browser's downloads have no folder: None).
 pub fn pick_folder(title: &str) -> Option<String> {
     #[cfg(not(target_arch = "wasm32"))]

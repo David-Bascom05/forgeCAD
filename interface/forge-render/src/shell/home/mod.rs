@@ -8,6 +8,8 @@
 
 pub mod account;
 pub mod documents;
+pub mod fileops;
+pub mod import;
 
 use super::theme::{self, S1, S2, S3};
 use super::{Action, DOCS_H, STATUS_H, Shell, TITLE_H};
@@ -214,14 +216,23 @@ pub fn date(t: u64) -> String {
     format!("{d} {} {y}", MONTHS[(m - 1) as usize])
 }
 
-/// A size with its unit: "1 byte", "640 bytes", "12.5 KB", "3.1 MB".
+/// A size with its unit: "1 byte", "640 bytes", "12.5 KB", "3.1 MB", "200 MB", "1 GB".
 pub fn size(n: u64) -> String {
+    let one = |v: f64, unit: &str| {
+        if v >= 100.0 || v.fract() == 0.0 {
+            format!("{v:.0} {unit}")
+        } else {
+            format!("{v:.1} {unit}")
+        }
+    };
     if n < 1024 {
         count(n as usize, "byte", "bytes")
-    } else if n < 1024 * 1024 {
-        format!("{:.1} KB", n as f64 / 1024.0)
+    } else if n < 1 << 20 {
+        one(n as f64 / 1024.0, "KB")
+    } else if n < 1 << 30 {
+        one(n as f64 / f64::from(1u32 << 20), "MB")
     } else {
-        format!("{:.1} MB", n as f64 / (1024.0 * 1024.0))
+        one(n as f64 / f64::from(1u32 << 30), "GB")
     }
 }
 
@@ -377,8 +388,9 @@ impl Shell {
             let consume = if self.file_menu {
                 self.file_menu = false;
                 true
-            } else if self.home.docs.confirm.is_some() {
+            } else if self.home.docs.confirm.is_some() || self.home.docs.new_folder.is_some() {
                 self.home.docs.confirm = None;
+                self.home.docs.new_folder = None;
                 true
             } else if self.home.docs.new_menu || self.home.docs.places_open {
                 self.home.docs.new_menu = false;
@@ -704,7 +716,10 @@ mod tests {
         assert_eq!(grouped(12345), "12\u{2009}345");
         assert_eq!(size(1), "1 byte");
         assert_eq!(size(640), "640 bytes");
-        assert_eq!(size(2048), "2.0 KB");
+        assert_eq!(size(2048), "2 KB");
+        assert_eq!(size(2560), "2.5 KB");
+        assert_eq!(size(200 << 20), "200 MB");
+        assert_eq!(size(1 << 30), "1 GB");
         assert_eq!(ago(1000, 990), "just now");
         assert_eq!(ago(10_000, 10_000 - 120), "2 minutes ago");
         assert_eq!(ago(100_000, 100_000 - 3600), "1 hour ago");

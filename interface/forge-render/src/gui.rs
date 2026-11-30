@@ -2007,6 +2007,22 @@ impl Drop for Headless {
     }
 }
 
+/// A file dropped on the headless window: its path, read when asked.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+struct PathDrop(std::path::PathBuf);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl egui::DroppedFile for PathDrop {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub struct Headless {
     pub gui: Gui,
@@ -2018,6 +2034,9 @@ pub struct Headless {
     queue: wgpu::Queue,
     time: f64,
     pending: Vec<egui::Event>,
+    /// Files dragged over the window, and dropped on it, for the next frame.
+    hovering: Vec<egui::HoveredFile>,
+    dropping: Vec<egui::DroppedFileHandle>,
     pointer: egui::Pos2,
     /// Each step's frame on the UI thread (ms, the GPU's wait after it left out), while `Some`:
     /// the big-model bench's (research/big-render).
@@ -2063,6 +2082,8 @@ impl Headless {
             queue,
             time: 0.0,
             pending: Vec::new(),
+            hovering: Vec::new(),
+            dropping: Vec::new(),
             pointer: egui::Pos2::ZERO,
             frame_log: None,
         })
@@ -2130,6 +2151,8 @@ impl Headless {
             time: Some(self.time),
             focused: true,
             events: std::mem::take(&mut self.pending),
+            hovered_files: std::mem::take(&mut self.hovering),
+            dropped_files: std::mem::take(&mut self.dropping),
             ..Default::default()
         };
         self.time += 1.0 / 60.0;
@@ -2299,6 +2322,25 @@ impl Headless {
     /// Ctrl+C and Ctrl+X, as the window turns them into egui's own events.
     pub fn copy(&mut self) {
         self.pending.push(egui::Event::Copy);
+    }
+
+    /// Files held over the window at the pointer, for the next frame (as a drag from outside).
+    pub fn hover_files(&mut self, paths: &[&std::path::Path]) {
+        self.hovering = paths
+            .iter()
+            .map(|p| egui::HoveredFile {
+                path: Some(p.to_path_buf()),
+                ..Default::default()
+            })
+            .collect();
+    }
+
+    /// Files dropped on the window at the pointer, in the next frame.
+    pub fn drop_files(&mut self, paths: &[&std::path::Path]) {
+        self.dropping = paths
+            .iter()
+            .map(|p| -> egui::DroppedFileHandle { Arc::new(PathDrop(p.to_path_buf())) })
+            .collect();
     }
 
     pub fn cut(&mut self) {

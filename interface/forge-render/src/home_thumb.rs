@@ -33,7 +33,7 @@ pub fn text_hash(bytes: &[u8]) -> u128 {
 }
 
 /// The project a file belongs to: the repository it is in, else its own folder.
-fn project_of(file: &Path) -> Option<PathBuf> {
+pub fn project_of(file: &Path) -> Option<PathBuf> {
     let dir = file.parent()?;
     let repo = dir.ancestors().find(|a| forge_dirs::fs::exists(a.join(".git")));
     Some(repo.unwrap_or(dir).to_path_buf())
@@ -66,7 +66,7 @@ pub fn lookup(file: &str) -> Option<(u128, crate::thumb::Image)> {
 }
 
 /// An RGBA PNG of a square, back to its pixels.
-fn decode(bytes: &[u8]) -> Option<crate::thumb::Image> {
+pub fn decode(bytes: &[u8]) -> Option<crate::thumb::Image> {
     let mut d = png::Decoder::new(std::io::Cursor::new(bytes));
     d.set_transformations(png::Transformations::EXPAND);
     let mut r = d.read_info().ok()?;
@@ -170,6 +170,43 @@ pub fn make(file: &str, src: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A served document's thumbnail sent to its server (`PUT /api/thumbs?path=&hash=`) with the hash
+/// of the text saved, so the server's listing shows it to everyone who sees the file. Quiet when
+/// the project is not served or the server can't be reached (the next save sends it again).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn upload(file: &str, src: &str) {
+    let f = Path::new(file);
+    let Some(root) = f
+        .ancestors()
+        .skip(1)
+        .find(|d| d.join(".forgecad").join("remote.toml").is_file())
+    else {
+        return;
+    };
+    let Some(Ok(remote)) = forge_remote::remote(root) else {
+        return;
+    };
+    let Some((png, _)) = paths(file) else { return };
+    let Ok(bytes) = std::fs::read(png) else { return };
+    let Ok(rel) = f.strip_prefix(root) else { return };
+    let rel = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/");
+    let path = format!(
+        "/api/thumbs?path={}&hash={:032x}",
+        forge_remote::query_value(&rel),
+        text_hash(src.as_bytes())
+    );
+    crate::tls::install();
+    match forge_remote::http_bytes(&remote, "PUT", &path, Some(("image/png", &bytes))) {
+        Ok((200, _)) => {}
+        Ok((st, _)) => eprintln!("forge-app: {rel}'s thumbnail not stored on {}: {st}", remote.name),
+        Err(why) => eprintln!("forge-app: {rel}'s thumbnail not sent: {why}"),
+    }
+}
+
 /// After a save: the thumbnail drawn on a worker thread (never the UI's), so a save is no slower.
 pub fn after_save(file: &str, src: &str) {
     #[cfg(not(target_arch = "wasm32"))]
@@ -177,10 +214,9 @@ pub fn after_save(file: &str, src: &str) {
         let (file, src) = (file.to_string(), src.to_string());
         let _ = std::thread::Builder::new()
             .name("home-thumb".into())
-            .spawn(move || {
-                if let Err(why) = make(&file, &src) {
-                    eprintln!("forge-app: no thumbnail for {file}: {why}");
-                }
+            .spawn(move || match make(&file, &src) {
+                Ok(()) => upload(&file, &src),
+                Err(why) => eprintln!("forge-app: no thumbnail for {file}: {why}"),
             });
     }
     #[cfg(target_arch = "wasm32")]

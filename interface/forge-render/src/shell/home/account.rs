@@ -11,12 +11,6 @@ use egui::{Color32, Rect, RichText, vec2};
 use forge_agent::json::Json;
 use std::sync::mpsc::Receiver;
 
-/// The display name's row, until the server keeps one (`POST /api/me`).
-pub const DISPLAY_WHY: &str =
-    "Not on this server yet: display names need a newer server. Your name shows for now.";
-/// A session's client and address, until the server lists them.
-pub const CLIENT_WHY: &str = "This server does not list each session's client and address yet.";
-
 /// A passkey on the account.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Passkey {
@@ -33,6 +27,9 @@ pub struct Token {
     pub label: String,
     pub created: u64,
     pub last_seen: u64,
+    /// A session's client ("desktop", "browser") and the address it signed in from.
+    pub client: Option<String>,
+    pub address: Option<String>,
     /// The one this computer signed in with.
     pub this: bool,
 }
@@ -43,6 +40,7 @@ pub enum Ask {
     Load,
     Password { old: String, new: String },
     Mint { label: String },
+    Display { display: String },
     Revoke { id: u64, session: bool },
     RemovePasskey { id: u64 },
     SignOut,
@@ -54,6 +52,8 @@ pub enum Reply {
     Loaded {
         name: String,
         role: String,
+        display: String,
+        version: String,
         passkeys: Vec<Passkey>,
         tokens: Vec<Token>,
     },
@@ -71,6 +71,11 @@ pub struct Account {
     pub server: Option<String>,
     pub name: String,
     pub role: String,
+    /// The display name as the server keeps it, and as it is being typed.
+    pub display: String,
+    pub display_edit: String,
+    /// The server's build (`/api/info`).
+    pub version: String,
     pub passkeys: Vec<Passkey>,
     pub tokens: Vec<Token>,
     pub loaded: bool,
@@ -85,6 +90,8 @@ pub struct Account {
     pub busy: bool,
     /// Load again at the next frame.
     want_load: bool,
+    /// Asked while another ask ran: sent when it is answered.
+    next: Option<Ask>,
     job: Option<Receiver<Reply>>,
     /// The app had focus last frame: coming back (from the browser's passkey page) reloads.
     focused: bool,
@@ -190,8 +197,11 @@ pub fn run(server: &str, ask: &Ask) -> Reply {
                 let name = text(&me, "name");
                 let pk = call("GET", "/api/passkeys", None)?;
                 let tk = call("GET", &format!("/api/accounts/{name}/tokens"), None)?;
+                let info = call("GET", "/api/info", None).ok();
                 Ok(Reply::Loaded {
                     role: text(&me, "role"),
+                    display: text(&me, "display"),
+                    version: info.as_ref().map(|i| text(i, "version")).unwrap_or_default(),
                     passkeys: list(&pk, "passkeys")
                         .iter()
                         .map(|p| Passkey {
@@ -207,7 +217,12 @@ pub fn run(server: &str, ask: &Ask) -> Reply {
                             kind: text(t, "kind"),
                             label: text(t, "label"),
                             created: num(t, "created"),
-                            last_seen: num(t, "last_seen"),
+                            last_seen: t
+                                .get("last_used")
+                                .and_then(Json::num)
+                                .map_or_else(|| num(t, "last_seen"), |v| v as u64),
+                            client: t.get("client").and_then(Json::str).map(str::to_string),
+                            address: t.get("address").and_then(Json::str).map(str::to_string),
                             this: matches!(t.get("this"), Some(Json::Bool(true))),
                         })
                         .collect(),
@@ -225,6 +240,22 @@ pub fn run(server: &str, ask: &Ask) -> Reply {
                 )?;
                 Ok(Reply::Done {
                     said: format!("Your password on {server} is changed."),
+                    minted: None,
+                })
+            }
+            Ask::Display { display } => {
+                let got = call(
+                    "POST",
+                    "/api/me",
+                    Some(Json::obj(vec![("display", display.as_str().into())])),
+                )?;
+                let d = text(&got, "display");
+                Ok(Reply::Done {
+                    said: if d.is_empty() {
+                        "Your display name is cleared: your name shows.".into()
+                    } else {
+                        format!("Your display name on {server} is now \u{201c}{d}\u{201d}.")
+                    },
                     minted: None,
                 })
             }
@@ -303,7 +334,11 @@ impl Shell {
 
     fn account_send(&mut self, ctx: &egui::Context, server: &str, ask: Ask) {
         let a = &mut self.home.account;
+        // one at a time: an ask made while another runs goes next (never dropped)
         if a.job.is_some() {
+            if ask != Ask::Load {
+                a.next = Some(ask);
+            }
             return;
         }
         a.busy = true;
@@ -347,11 +382,18 @@ impl Shell {
                         Reply::Loaded {
                             name,
                             role,
+                            display,
+                            version,
                             passkeys,
                             tokens,
                         } => {
                             a.name = name;
                             a.role = role;
+                            if a.display_edit == a.display {
+                                a.display_edit = display.clone();
+                            }
+                            a.display = display;
+                            a.version = version;
                             a.passkeys = passkeys;
                             a.tokens = tokens;
                             a.loaded = true;
@@ -387,6 +429,13 @@ impl Shell {
                     a.busy = false;
                 }
             }
+        }
+        let a = &mut self.home.account;
+        if a.job.is_none()
+            && let Some(n) = a.next.take()
+        {
+            self.account_send(ctx, server, n);
+            return;
         }
         let a = &mut self.home.account;
         if a.job.is_none() && (a.want_load || (!a.loaded && a.error.is_none())) {
@@ -455,7 +504,13 @@ impl Shell {
                         ui.add(egui::Spinner::new().size(14.0).color(t.ink2));
                     }
                 });
-                ui.label(RichText::new(&sv.web).font(theme::small()).color(t.ink2));
+                let version = &self.home.account.version;
+                let at = if version.is_empty() {
+                    sv.web.clone()
+                } else {
+                    format!("{} \u{b7} ForgeCAD server {version}", sv.web)
+                };
+                ui.label(RichText::new(at).font(theme::small()).color(t.ink2));
                 if signed_in.len() > 1 {
                     ui.horizontal_wrapped(|ui| {
                         for n in &signed_in {
@@ -500,11 +555,24 @@ impl Shell {
                             ui.label(&a.role);
                             ui.end_row();
                             ui.label(RichText::new("Display name").color(t.ink2));
-                            let mut shown = a.name.clone();
-                            let d = ui
-                                .add_enabled(false, egui::TextEdit::singleline(&mut shown).desired_width(240.0))
-                                .on_disabled_hover_text(DISPLAY_WHY);
-                            places.push(("account:display".into(), d.rect));
+                            ui.horizontal(|ui| {
+                                let d = ui.add(
+                                    egui::TextEdit::singleline(&mut a.display_edit)
+                                        .hint_text(a.name.as_str())
+                                        .desired_width(200.0),
+                                );
+                                places.push(("account:display".into(), d.rect));
+                                let changed = a.display_edit.trim() != a.display && !a.busy;
+                                let b = ui
+                                    .add_enabled(changed, egui::Button::new("Save"))
+                                    .on_disabled_hover_text("Type a new display name first");
+                                places.push(("account:display:save".into(), b.rect));
+                                if b.clicked() {
+                                    ask = Some(Ask::Display {
+                                        display: a.display_edit.trim().to_string(),
+                                    });
+                                }
+                            });
                             ui.end_row();
                         });
                     }
@@ -613,15 +681,10 @@ impl Shell {
                         ui.horizontal(|ui| {
                             let l = ui.add(egui::TextEdit::singleline(&mut a.label).hint_text("what it's for, e.g. build server").desired_width(240.0));
                             places.push(("account:token:label".into(), l.rect));
-                            // the server lets an owner or admin mint (a member's own is not allowed yet)
-                            let may = a.role != "member";
-                            let ok = may && !a.label.trim().is_empty() && !a.busy;
-                            let why = if may {
-                                "Say what the token is for first".to_string()
-                            } else {
-                                format!("Only an owner or admin of {} makes device tokens for now. Ask one to make yours.", sv.name)
-                            };
-                            let m = ui.add_enabled(ok, egui::Button::new("Make token")).on_disabled_hover_text(why);
+                            let ok = !a.label.trim().is_empty() && !a.busy;
+                            let m = ui
+                                .add_enabled(ok, egui::Button::new("Make token"))
+                                .on_disabled_hover_text("Say what the token is for first");
                             places.push(("account:token:mint".into(), m.rect));
                             if m.clicked() {
                                 ask = Some(Ask::Mint { label: a.label.trim().to_string() });
@@ -631,11 +694,16 @@ impl Shell {
                     4 => {
                         head(ui, "Active sessions");
                         let sessions: Vec<Token> = a.sessions().cloned().collect();
-                        ui.label(RichText::new(format!("{} signed in. {CLIENT_WHY}", count(sessions.len(), "session", "sessions"))).font(theme::small()).color(t.ink2));
+                        ui.label(RichText::new(format!("{} signed in.", count(sessions.len(), "session", "sessions"))).font(theme::small()).color(t.ink2));
                         for s in &sessions {
                             ui.horizontal(|ui| {
-                                let word = if s.label.is_empty() { "session".to_string() } else { s.label.clone() };
+                                let word = s.client.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| {
+                                    if s.label.is_empty() { "session".to_string() } else { s.label.clone() }
+                                });
                                 ui.label(RichText::new(word).strong());
+                                if let Some(at) = &s.address {
+                                    ui.label(RichText::new(format!("from {at}")).color(t.ink2));
+                                }
                                 if s.this {
                                     ui.label(RichText::new("This one").color(t.accent));
                                 }

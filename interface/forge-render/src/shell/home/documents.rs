@@ -7,7 +7,6 @@ use super::super::theme::{self, S1, S2, S3};
 use super::super::{Action, Shell, sheet};
 use super::{ago, now_s, size};
 use crate::shell::docs::{DocKind, kind_icon};
-use crate::shell::placed::Placed;
 use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -41,7 +40,25 @@ pub struct Entry {
     pub missing: bool,
     /// Its thumbnail, when the one kept matches the file (its text's hash).
     pub thumb: Option<(u128, Arc<crate::thumb::Image>)>,
+    /// What a server says of it: who changed it last, the restriction over it, its sharing, who
+    /// has it open, the caller's role.
+    pub badges: Badges,
 }
+
+/// A server entry's badges (§3.2); none for a file on this computer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Badges {
+    /// The server it is on (its path is then relative to the server's root).
+    pub server: Option<String>,
+    pub by: Option<String>,
+    pub restricted_at: Option<String>,
+    pub shared: bool,
+    pub here: u32,
+    pub role: Option<String>,
+}
+
+/// A listing, and why its server could not be reached (if it could not).
+type Scanned = (Vec<Entry>, Option<String>);
 
 /// What a scan was asked for: a listing is made again only when this changes (or is asked).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -56,26 +73,9 @@ struct Want {
     nonce: u64,
 }
 
-/// The off actions (§3.4) until the file operations land: shown, never hidden, each with its
-/// reason. New folder, Copy and Delete wait for the gaps worker's `forge_lang::files` (their
-/// `plan_new_folder`, `plan_copy` and `plan_remove`); Rename/Move, Pack and Go and Where used
-/// are their PR C's dialogs.
-pub const OFF: [(&str, &str, &str); 6] = [
-    (
-        "docs:new_folder",
-        "New folder",
-        "Not in this version yet: making folders here is coming. Make one in your file manager for now.",
-    ),
-    (
-        "docs:copy",
-        "Copy",
-        "Not in this version yet: copying documents is coming. Copy the file in your file manager for now.",
-    ),
-    (
-        "docs:delete",
-        "Delete",
-        "Not in this version yet: deleting documents is coming. Delete the file in your file manager for now.",
-    ),
+/// The actions that stay off (§3.4) until the gaps worker's dialogs land (their PR C: Rename/Move,
+/// Pack and Go, Where used): shown, never hidden, each with its reason.
+pub const OFF: [(&str, &str, &str); 3] = [
     (
         "docs:rename",
         "Rename or move",
@@ -89,7 +89,7 @@ pub const OFF: [(&str, &str, &str); 6] = [
     (
         "docs:where_used",
         "Where used",
-        "Not in this version yet: Where used is coming. Search the project's files for its name for now.",
+        "Not in this version yet: Where used is coming. Delete shows a document's users meanwhile.",
     ),
 ];
 
@@ -98,8 +98,8 @@ pub fn why_off(name: &str) -> Option<&'static str> {
     OFF.iter().find(|o| o.0 == name).map(|o| o.2)
 }
 
-/// A server's place, until served listings land (§3.5): its row is there, and says so.
-pub const SERVER_WHY: &str = "Not in this version yet: a server's documents are listed here soon. Open a served project's folder from This computer for now.";
+/// A server's files are changed by the server's own plan and apply (§3.6), not here yet.
+pub const SERVER_OPS_WHY: &str = "Not in this version yet for a server's files: the server makes, copies and deletes them itself soon. Do it in its project folder on this computer for now.";
 
 /// New's kinds: today's File menu.
 const NEW: [(&str, &str, Action); 5] = [
@@ -130,8 +130,19 @@ pub struct Docs {
     pub entries: Vec<Entry>,
     pub selected: Option<usize>,
     pub scanning: bool,
-    /// The Delete confirmation, for this path.
-    pub confirm: Option<String>,
+    /// The Delete confirmation: what would go, and who uses it.
+    pub confirm: Option<super::fileops::Confirm>,
+    /// New folder's name being typed (its dialog is up while Some).
+    pub new_folder: Option<(String, Option<String>)>,
+    /// A server place that could not be reached: why, in words.
+    pub offline: Option<String>,
+    /// Folder rows as drawn last frame (where a drop lands), and the listing's rect.
+    pub folder_rows: Vec<(Rect, String)>,
+    pub listing_rect: Option<Rect>,
+    /// Home › Documents' Import (its tray, its jobs).
+    pub import: super::import::Import,
+    /// Imported files seen finished: the listing looks again when more are.
+    imported_seen: usize,
     /// New's menu is open; the narrow Places list is open.
     pub new_menu: bool,
     pub places_open: bool,
@@ -145,7 +156,7 @@ pub struct Docs {
     last_click: Option<(usize, f64)>,
     want: Want,
     asked: Option<Want>,
-    job: Option<Receiver<(Want, Vec<Entry>)>>,
+    job: Option<Receiver<(Want, Scanned)>>,
     nonce: u64,
     /// The thumbnails seen made: a new one looks again.
     made_seen: u64,
@@ -156,6 +167,15 @@ impl Docs {
     /// Look again (off the UI thread) at the next frame.
     pub fn rescan(&mut self) {
         self.nonce += 1;
+    }
+
+    /// An import finished more files since last looked: the listing again.
+    pub fn rescan_if_imported(&mut self) {
+        let n = self.import.rows.iter().filter(|r| r.state().finished()).count();
+        if n != self.imported_seen {
+            self.imported_seen = n;
+            self.rescan();
+        }
     }
 
     /// The rows the search shows, as indices into `entries`.
@@ -169,7 +189,8 @@ impl Docs {
     pub fn go(&mut self, p: Place) {
         self.dir = match &p {
             Place::Folder(f) => Some(f.clone()),
-            _ => None,
+            Place::Server(_) => Some(String::new()),
+            Place::Recent => None,
         };
         self.place = p;
         self.selected = None;
@@ -179,6 +200,13 @@ impl Docs {
 
     /// Up a folder (Backspace): never above the place's root.
     pub fn up(&mut self) {
+        if let (Place::Server(_), Some(d)) = (&self.place, &self.dir)
+            && !d.is_empty()
+        {
+            self.dir = Some(d.rsplit_once('/').map_or(String::new(), |x| x.0.to_string()));
+            self.selected = None;
+            return;
+        }
         if let (Place::Folder(root), Some(d)) = (&self.place, &self.dir)
             && d != root
             && let Some(parent) = std::path::Path::new(d).parent()
@@ -205,7 +233,8 @@ impl Docs {
         };
         if let Some(rx) = &self.job {
             match rx.try_recv() {
-                Ok((w, entries)) => {
+                Ok((w, (entries, offline))) => {
+                    self.offline = offline;
                     self.job = None;
                     self.scanning = false;
                     if self
@@ -344,6 +373,7 @@ fn entry(path: &str, with_place: bool) -> Entry {
             place,
             missing: true,
             thumb: None,
+            badges: Badges::default(),
         };
     };
     let modified = m
@@ -362,6 +392,7 @@ fn entry(path: &str, with_place: bool) -> Entry {
             place,
             missing: false,
             thumb: None,
+            badges: Badges::default(),
         };
     }
     let head = head(path);
@@ -381,6 +412,7 @@ fn entry(path: &str, with_place: bool) -> Entry {
         place,
         missing: false,
         thumb,
+        badges: Badges::default(),
     }
 }
 
@@ -464,7 +496,7 @@ fn find_under(root: &str, words: &str, out: &mut Vec<Entry>) {
 }
 
 /// The listing a `Want` asks for (off the UI thread).
-fn scan(w: &Want) -> Vec<Entry> {
+fn scan(w: &Want) -> Scanned {
     if let Some(words) = &w.everywhere {
         let mut out: Vec<Entry> = w
             .recent
@@ -477,13 +509,119 @@ fn scan(w: &Want) -> Vec<Entry> {
         }
         let mut seen = std::collections::HashSet::new();
         out.retain(|e| seen.insert(e.path.clone()));
-        return out;
+        return (out, None);
     }
     match &w.place {
-        Place::Recent => w.recent.iter().map(|p| entry(p, true)).collect(),
-        Place::Folder(root) => list_dir(w.dir.as_deref().unwrap_or(root)),
-        Place::Server(_) => vec![],
+        Place::Recent => (w.recent.iter().map(|p| entry(p, true)).collect(), None),
+        Place::Folder(root) => (list_dir(w.dir.as_deref().unwrap_or(root)), None),
+        Place::Server(name) => match server_list(name, w.dir.as_deref().unwrap_or("")) {
+            Ok(v) => (v, None),
+            Err(why) => (vec![], Some(why)),
+        },
     }
+}
+
+/// A server folder's listing (`GET /api/files?dir=`): what the account sees, with its badges and
+/// thumbnails. Err: why it can't be listed now, in words (it is offline, or signed out).
+#[cfg(not(target_arch = "wasm32"))]
+fn server_list(name: &str, dir: &str) -> Result<Vec<Entry>, String> {
+    use forge_agent::json::Json;
+    let Some(r) = forge_remote::user_remotes().into_iter().find(|r| r.name == name) else {
+        return Err(format!(
+            "{name} is not among this computer's servers any more. Sign in to it again."
+        ));
+    };
+    if !r.signed_in() {
+        return Err(format!(
+            "You are signed out of {name}. Sign in to see its documents."
+        ));
+    }
+    crate::tls::install();
+    let remote = r.remote();
+    let q = forge_remote::query_value(dir);
+    let (status, body) = forge_remote::http_send(&remote, "GET", &format!("/api/files?dir={q}"), None)
+        .map_err(|_| {
+            format!("{name} is offline: it could not be reached. Its documents show again when it is back.")
+        })?;
+    if status == 401 {
+        return Err(format!(
+            "Your sign-in to {name} has ended. Sign in again to see its documents."
+        ));
+    }
+    if status != 200 {
+        return Err(format!(
+            "{name} did not list {}: it answered {status}.",
+            if dir.is_empty() { "its projects" } else { dir }
+        ));
+    }
+    let j = Json::parse(&body)
+        .map_err(|_| format!("{name}'s listing was not understood. Ask its owner which version it runs."))?;
+    let Some(Json::Arr(list)) = j.get("entries") else {
+        return Ok(vec![]);
+    };
+    let text = |e: &Json, k: &str| e.get(k).and_then(Json::str).map(str::to_string);
+    let mut out = vec![];
+    for e in list.iter().take(5000) {
+        let path = text(e, "path").unwrap_or_default();
+        let dir = matches!(e.get("is_dir"), Some(Json::Bool(true)));
+        let name_ = text(e, "name").unwrap_or_else(|| file_name(&path));
+        let kind = if dir {
+            DocKind::Other
+        } else {
+            forge_lang::doc_kind::doc_kind_of(&path, b"")
+        };
+        // a .fg's kind as the server read its header
+        let kind = match text(e, "kind").as_deref() {
+            Some("assembly") => DocKind::Assembly,
+            Some("drawing") => DocKind::Drawing,
+            Some("sheet_metal") => DocKind::SheetMetal,
+            Some("schematic") => DocKind::Schematic,
+            Some("symbol_library") => DocKind::SymbolLibrary,
+            Some("footprint_library") => DocKind::FootprintLibrary,
+            Some("pcb") => DocKind::Pcb,
+            Some("robot") => DocKind::Robot,
+            Some("machining") => DocKind::Machining,
+            _ => kind,
+        };
+        let thumb = text(e, "thumb").and_then(|h| {
+            let (st, png) = forge_remote::http_bytes(
+                &remote,
+                "GET",
+                &format!("/api/thumbs?path={}", forge_remote::query_value(&path)),
+                None,
+            )
+            .ok()?;
+            let img = (st == 200).then(|| crate::home_thumb::decode(&png)).flatten()?;
+            Some((crate::home_thumb::text_hash(h.as_bytes()), Arc::new(img)))
+        });
+        out.push(Entry {
+            name: name_,
+            path,
+            dir,
+            kind,
+            size: e.get("size").and_then(Json::num).unwrap_or(0.0) as u64,
+            modified: e.get("modified").and_then(Json::num).map(|m| m as u64),
+            place: String::new(),
+            missing: false,
+            thumb,
+            badges: Badges {
+                server: Some(name.to_string()),
+                by: text(e, "by"),
+                restricted_at: text(e, "restricted_at"),
+                shared: matches!(e.get("shared"), Some(Json::Bool(true))),
+                here: e.get("here").and_then(Json::num).unwrap_or(0.0) as u32,
+                role: text(e, "role"),
+            },
+        });
+    }
+    Ok(out)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn server_list(name: &str, _dir: &str) -> Result<Vec<Entry>, String> {
+    Err(format!(
+        "In a page, {name}'s documents are its own console's for now."
+    ))
 }
 
 /// What the listing's chrome asked, done after it's drawn.
@@ -495,6 +633,10 @@ enum Ask {
     Crumb(String),
     AddFolder,
     Act(Action),
+    /// New folder, Copy or Delete.
+    Op(&'static str),
+    /// Import's picker.
+    Import,
 }
 
 impl Shell {
@@ -518,8 +660,24 @@ impl Shell {
         let inner = list_r.shrink2(vec2(S3, S2));
         let toolbar_h = self.docs_toolbar(ui, inner, &mut asks);
         let body = Rect::from_min_max(pos2(inner.left(), inner.top() + toolbar_h + S2), inner.max);
+        let tray_h = self.import_tray_h(body.height());
+        let listing = Rect::from_min_max(
+            body.min,
+            pos2(
+                body.right(),
+                body.bottom() - tray_h - if tray_h > 0.0 { S2 } else { 0.0 },
+            ),
+        );
         self.docs_keys(&ctx, &mut asks);
-        self.docs_listing(ui, body, &mut asks);
+        self.docs_listing(ui, listing, &mut asks);
+        self.home.docs.listing_rect = Some(listing);
+        if tray_h > 0.0 {
+            self.import_tray(
+                ui,
+                Rect::from_min_max(pos2(body.left(), body.bottom() - tray_h), body.max),
+            );
+        }
+        self.docs_drop(ui);
         if narrow && self.home.docs.places_open {
             self.places_popup(&ctx, inner, &mut asks);
         }
@@ -557,6 +715,17 @@ impl Shell {
                 d.new_menu = false;
                 self.out.push(a);
             }
+            Ask::Op("new_folder") => self.docs_new_folder(),
+            Ask::Op("copy") => self.docs_copy(),
+            Ask::Op(_) => self.docs_delete(),
+            Ask::Import => {
+                if let super::import::Dest::Here(dest, words) = self.import_dest() {
+                    let files = crate::plat::pick_files(&format!("Import into {words}"));
+                    if !files.is_empty() {
+                        self.home_import(files.into_iter().map(std::path::PathBuf::from).collect(), dest);
+                    }
+                }
+            }
             Ask::Open(k) => {
                 let Some(e) = d.entries.get(k).cloned() else {
                     return;
@@ -569,6 +738,25 @@ impl Shell {
                 } else if e.dir {
                     d.dir = Some(e.path);
                     d.selected = None;
+                } else if let Some(server) = &e.badges.server {
+                    // a served document opens from its project's folder on this computer
+                    match super::servers()
+                        .into_iter()
+                        .find(|s| s.name == *server)
+                        .and_then(|s| {
+                            s.projects
+                                .iter()
+                                .map(|p| std::path::Path::new(p).join(&e.path))
+                                .find(|p| p.is_file())
+                        }) {
+                        Some(local) => self.open_paths.push(local.to_string_lossy().into_owned()),
+                        None => {
+                            self.status = format!(
+                                "{} is on {server} but not in its project folder on this computer. Get the project there first, then open it.",
+                                e.name
+                            )
+                        }
+                    }
                 } else if e.kind.is_forge() || e.kind == DocKind::Dwg {
                     // a document already open gets its tab; a second copy never opens
                     self.open_paths.push(e.path);
@@ -657,8 +845,19 @@ impl Shell {
             y += 20.0;
             let row = Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), 28.0));
             let name = format!("docs:place:server:{}", sv.name);
-            let state = if sv.signed_in { "Signed in" } else { "Signed out" };
             let place = Place::Server(sv.name.clone());
+            let offline = current == place && self.home.docs.offline.is_some();
+            let state = if !sv.signed_in {
+                "Sign in"
+            } else if offline {
+                "Offline"
+            } else {
+                "Synced"
+            };
+            let tip = match &self.home.docs.offline {
+                Some(why) if offline => why.clone(),
+                _ => format!("{}'s projects, as your account there sees them", sv.name),
+            };
             if place_row(
                 ui,
                 &t,
@@ -667,7 +866,7 @@ impl Shell {
                 "folder",
                 &format!("Projects \u{b7} {state}"),
                 current == place,
-                SERVER_WHY,
+                &tip,
             ) {
                 asks.push(Ask::Go(place));
             }
@@ -739,6 +938,11 @@ impl Shell {
     /// The toolbar: breadcrumbs, search, the view toggle, then the actions. Returns its height.
     fn docs_toolbar(&mut self, ui: &mut egui::Ui, r: Rect, asks: &mut Vec<Ask>) -> f32 {
         let t = self.theme;
+        let import_dest = self.import_dest();
+        let op_whys: Vec<(&str, Option<String>)> = ["new_folder", "copy", "delete"]
+            .into_iter()
+            .map(|o| (o, self.docs_op_why(o)))
+            .collect();
         let narrow = self.home.narrow;
         let h = theme::CONTROL_H;
         let mut child = ui.new_child(
@@ -764,7 +968,24 @@ impl Shell {
             match &d.place {
                 _ if d.everywhere && !d.search.trim().is_empty() => crumbs.push(("Everywhere".into(), None)),
                 Place::Recent => crumbs.push(("Recent".into(), None)),
-                Place::Server(s) => crumbs.push((s.clone(), None)),
+                Place::Server(s) => {
+                    crumbs.push((s.clone(), Some(String::new())));
+                    let mut at = String::new();
+                    for c in d
+                        .dir
+                        .as_deref()
+                        .unwrap_or("")
+                        .split('/')
+                        .filter(|c| !c.is_empty())
+                    {
+                        at = if at.is_empty() {
+                            c.to_string()
+                        } else {
+                            format!("{at}/{c}")
+                        };
+                        crumbs.push((c.to_string(), Some(at.clone())));
+                    }
+                }
                 Place::Folder(root) => {
                     crumbs.push((file_name(root), Some(root.clone())));
                     if let Some(dir) = &d.dir
@@ -884,6 +1105,40 @@ impl Shell {
             if o.clicked() {
                 asks.push(Ask::Act(Action::Open));
             }
+            // Import into the folder shown, named; off (with why) where there is none
+            match &import_dest {
+                super::import::Dest::Here(_, words) => {
+                    let b = ui
+                        .button("Import\u{2026}")
+                        .on_hover_text(format!("Import into {words}. It reads {}.", super::import::READS));
+                    places.push(("docs:import".into(), b.rect));
+                    if b.clicked() {
+                        asks.push(Ask::Import);
+                    }
+                }
+                super::import::Dest::Off(why) => {
+                    let b = ui
+                        .add_enabled(false, egui::Button::new("Import\u{2026}"))
+                        .on_disabled_hover_text(why.as_str());
+                    places.push(("docs:import".into(), b.rect));
+                }
+            }
+            for (name, op, word) in [
+                ("docs:new_folder", "new_folder", "New folder"),
+                ("docs:copy", "copy", "Copy"),
+                ("docs:delete", "delete", "Delete"),
+            ] {
+                let why = op_whys.iter().find(|w| w.0 == op).and_then(|w| w.1.clone());
+                let b = ui.add_enabled(why.is_none(), egui::Button::new(word));
+                let b = match &why {
+                    Some(w) => b.on_disabled_hover_text(w.as_str()),
+                    None => b,
+                };
+                places.push((name.into(), b.rect));
+                if b.clicked() {
+                    asks.push(Ask::Op(op));
+                }
+            }
             for (name, word, why) in OFF {
                 let b = ui
                     .add_enabled(false, egui::Button::new(word))
@@ -953,11 +1208,8 @@ impl Shell {
         if back {
             d.up();
         }
-        if del
-            && let Some(e) = d.selected.and_then(|k| d.entries.get(k))
-            && !e.dir
-        {
-            d.confirm = Some(e.path.clone());
+        if del && d.selected.is_some() {
+            self.docs_delete();
         }
     }
 
@@ -979,16 +1231,26 @@ impl Shell {
             });
             ui.ctx().request_repaint();
         }
-        if let Place::Server(name) = &self.home.docs.place
+        if let Some(why) = self.home.docs.offline.clone()
             && !self.home.docs.everywhere
         {
-            ui.add_space(S3);
-            ui.label(
-                egui::RichText::new(format!("{name}'s documents"))
-                    .font(theme::title())
-                    .color(t.ink),
+            let name = match &self.home.docs.place {
+                Place::Server(n) => n.clone(),
+                _ => String::new(),
+            };
+            let mut places = vec![];
+            let hit = crate::shell::ux::empty_state(
+                ui,
+                &t,
+                &format!("{name} is offline"),
+                &why,
+                &["Try again"],
+                &mut places,
             );
-            ui.label(egui::RichText::new(SERVER_WHY).color(t.ink2));
+            self.places.extend(places);
+            if hit.is_some() {
+                self.home.docs.rescan();
+            }
             return;
         }
         let shown = self.home.docs.shown();
@@ -1044,6 +1306,7 @@ impl Shell {
             vec![None; entries.len()]
         };
         let mut places: Vec<(String, Rect)> = vec![];
+        let mut folder_rows: Vec<(Rect, String)> = vec![];
         let clip = ui.max_rect();
         if !grid {
             // the columns' heads
@@ -1098,6 +1361,9 @@ impl Shell {
                                 let resp = tile(ui, &t, e, tex, selected == Some(k));
                                 if resp.rect.intersects(clip) {
                                     places.push((format!("docs:tile:{}", e.name), resp.rect.intersect(clip)));
+                                    if e.dir && e.badges.server.is_none() {
+                                        folder_rows.push((resp.rect.intersect(clip), e.path.clone()));
+                                    }
                                 }
                                 if reveal && selected == Some(k) {
                                     resp.scroll_to_me(None);
@@ -1113,6 +1379,9 @@ impl Shell {
                         let resp = row(ui, &t, e, selected == Some(k), with_place, narrow, now);
                         if resp.rect.intersects(clip) {
                             places.push((format!("docs:row:{}", e.name), resp.rect.intersect(clip)));
+                            if e.dir && e.badges.server.is_none() {
+                                folder_rows.push((resp.rect.intersect(clip), e.path.clone()));
+                            }
                         }
                         if reveal && selected == Some(k) {
                             resp.scroll_to_me(None);
@@ -1122,59 +1391,16 @@ impl Shell {
                 }
             });
         self.places.extend(places);
-    }
-
-    /// The Delete confirmation (the Delete key, and the menu's once Delete lands): Esc or Cancel
-    /// close it. Delete is off until the file operations land, with its reason.
-    pub(super) fn docs_confirm(&mut self, ctx: &egui::Context) {
-        let Some(path) = self.home.docs.confirm.clone() else {
-            return;
-        };
-        let name = file_name(&path);
-        let t = self.theme;
-        let mut close = false;
-        let mut places = std::mem::take(&mut self.places);
-        egui::Window::new(format!("Delete {name}?"))
-            .id(egui::Id::unique("home-delete"))
-            .frame(super::super::fgasm::dialog_frame(&t))
-            .collapsible(false)
-            .resizable(false)
-            .order(egui::Order::Foreground)
-            .anchor(Align2::CENTER_CENTER, vec2(0.0, -40.0))
-            .auto_sized()
-            .show_placed(ctx, &mut places, |ui, places| {
-                ui.set_max_width(380.0);
-                ui.label(
-                    egui::RichText::new(format!("{name} would be deleted from {}.", place_of(&path)))
-                        .font(theme::body()),
-                );
-                ui.add_space(S1);
-                ui.label(
-                    egui::RichText::new(why_off("docs:delete").unwrap_or_default())
-                        .font(theme::small())
-                        .color(t.ink2),
-                );
-                ui.add_space(S2);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = S2;
-                    let c = ui.button("Cancel");
-                    places.push(("docs:confirm:cancel".into(), c.rect));
-                    close |= c.clicked();
-                    // never the default, red, and off for now
-                    let d = ui
-                        .add_enabled(
-                            false,
-                            egui::Button::new(egui::RichText::new("Delete").color(Color32::WHITE))
-                                .fill(t.error),
-                        )
-                        .on_disabled_hover_text(why_off("docs:delete").unwrap_or_default());
-                    places.push(("docs:confirm:delete".into(), d.rect));
-                });
-            });
-        self.places = places;
-        if close {
-            self.home.docs.confirm = None;
+        // the lock badges, for their hover (a test finds them by name)
+        for e in &entries {
+            if let Some(r) = ui
+                .ctx()
+                .data(|d| d.get_temp::<Rect>(egui::Id::unique(("home-lock", e.name.clone()))))
+            {
+                self.places.push((format!("docs:lock:{}", e.name), r));
+            }
         }
+        self.home.docs.folder_rows = folder_rows;
     }
 }
 
@@ -1235,7 +1461,7 @@ fn row(
     let h = if with_place { 40.0 } else { 30.0 };
     let w = ui.available_width();
     let (r, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
-    let p = ui.painter();
+    let p = ui.painter().clone();
     let fill = if on {
         t.selection.gamma_multiply(0.35)
     } else if resp.hovered() {
@@ -1249,7 +1475,7 @@ fn row(
     }
     let ink = if e.missing { t.ink2 } else { t.ink };
     let icon = if e.dir { "folder" } else { kind_icon(e.kind) };
-    super::super::icons::draw(p, pos2(r.left() + S2, r.center().y - 9.0), 18.0, icon, 1.4, ink);
+    super::super::icons::draw(&p, pos2(r.left() + S2, r.center().y - 9.0), 18.0, icon, 1.4, ink);
     let right = if narrow {
         r.right() - 130.0
     } else {
@@ -1270,12 +1496,18 @@ fn row(
         p.galley(pos2(r.left() + 34.0, r.top() + 22.0), g, t.ink2);
     } else {
         let g = cut(&e.name, theme::body(), ink);
+        let end = r.left() + 34.0 + g.size().x;
         p.galley(pos2(r.left() + 34.0, r.center().y - g.size().y * 0.5), g, ink);
+        badges(ui, t, &e.badges, pos2(end + S2, r.center().y), &e.name);
     }
     let when = if e.missing {
         "Not found".to_string()
     } else {
-        e.modified.map_or_else(String::new, |m| ago(now, m))
+        let at = e.modified.map_or_else(String::new, |m| ago(now, m));
+        match &e.badges.by {
+            Some(by) => format!("{at} \u{b7} {by}"),
+            None => at,
+        }
     };
     if narrow {
         p.text(
@@ -1310,6 +1542,41 @@ fn row(
         format!("{word} \u{b7} {}", e.path)
     };
     resp.on_hover_text(tip)
+}
+
+/// A server entry's badges after its name, left to right from `at` (its middle): a lock on a
+/// restricted one (its hover says where), Shared, and who has it open ("2 here"). Each is a word or
+/// carries one; the lock's place key is `docs:lock:NAME`.
+fn badges(ui: &mut egui::Ui, t: &theme::Theme, b: &Badges, at: egui::Pos2, name: &str) {
+    let mut x = at.x;
+    let p = ui.painter().clone();
+    if let Some(r) = &b.restricted_at {
+        let rr = Rect::from_center_size(pos2(x + 8.0, at.y), vec2(16.0, 16.0));
+        super::super::icons::draw(&p, rr.min, 16.0, "lock", 1.4, t.warn);
+        let resp = ui.interact(rr, ui.scope_id().with(("lock", name)), Sense::hover());
+        resp.on_hover_text(format!("Restricted at {r}: geometry only"));
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::unique(("home-lock", name.to_string())), rr));
+        x += 16.0 + S1;
+    }
+    let mut chip = |word: String, ink: Color32| {
+        let g = ui.fonts_mut(|f| f.layout_no_wrap(word, theme::caption(), ink));
+        let r = Rect::from_min_size(pos2(x, at.y - 9.0), vec2(g.size().x + 2.0 * S1 + 2.0, 18.0));
+        p.rect_stroke(
+            r,
+            9.0,
+            Stroke::new(1.0, ink.gamma_multiply(0.6)),
+            StrokeKind::Inside,
+        );
+        p.galley(pos2(r.left() + S1 + 1.0, r.center().y - g.size().y * 0.5), g, ink);
+        x = r.right() + S1;
+    };
+    if b.shared {
+        chip("Shared".into(), t.ink2);
+    }
+    if b.here > 0 {
+        chip(format!("{} here", b.here), t.success);
+    }
 }
 
 /// A grid tile: the thumbnail, or the type's icon on a tile of the same size (never blank), and
@@ -1348,6 +1615,10 @@ fn tile(
         Stroke::new(1.0, t.line)
     };
     p.rect_stroke(pic, theme::R2, stroke, StrokeKind::Inside);
+    if e.badges.restricted_at.is_some() || e.badges.here > 0 || e.badges.shared {
+        badges(ui, t, &e.badges, pos2(pic.left() + S1, pic.top() + 14.0), &e.name);
+    }
+    let p = ui.painter();
     if e.missing {
         p.text(
             pic.center_bottom() - vec2(0.0, 8.0),

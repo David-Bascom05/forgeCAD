@@ -934,6 +934,7 @@ impl Shell {
             self.column_chip(ui);
         }
         self.side_splitter(ui, side, s.width());
+        self.view_drop_note(ui);
         self.docs_and_status(ui, s, bottom);
         if !self.view_owned {
             self.navbar(&ctx);
@@ -1115,7 +1116,9 @@ impl Shell {
         }
         // a Forge file with edits not yet written says so, as File > Save clears it
         let dirty = self.drawing.is_none() && self.fg.as_ref().is_some_and(|f| f.dirty);
-        let name = if dirty {
+        let name = if self.home_active() {
+            "Home".to_string()
+        } else if dirty {
             format!("{} (unsaved)", self.name)
         } else {
             self.name.clone()
@@ -1452,12 +1455,14 @@ impl Shell {
         let x = self.voice_status(ui, 6.0, st);
         // an environment owns the status bar too
         let env_line = self.env_status();
-        let status = shown(&self.status);
+        let status = shown(&self.status).to_string();
         // markup for the agent, on or off
         let mr = Rect::from_min_size(
             pos2(s.width() - 330.0, st.top() + 2.0),
             vec2(78.0, STATUS_H - 4.0),
         );
+        // an import running or with a result not seen: its chip, left of Markup
+        let mr_left = self.import_chip(ui, mr.left(), st);
         let full = if let Some(l) = &env_line {
             l.as_str()
         } else if self.status.is_empty() && self.unshown {
@@ -1483,7 +1488,7 @@ impl Shell {
         let fix_w = fix_g.as_ref().map_or(0.0, |g| 12.0 + g.size().x + 16.0);
         // the words on one row, short of the fix and Markup (in a narrow window they ran on under
         // Markup and the issues): cut between their parts (" · "), the details last, then "…"
-        let room = (mr.left() - theme::S2 - fix_w - (x + 4.0)).max(0.0);
+        let room = (mr_left - theme::S2 - fix_w - (x + 4.0)).max(0.0);
         // too little room for any of the words beside a fix (a narrow window): the fix alone, the
         // words on its hover (a lone "…" said nothing)
         let wordless = fix.is_some() && room < 60.0;
