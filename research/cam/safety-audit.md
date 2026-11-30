@@ -144,10 +144,10 @@ shape the rapids, which are checked against part, stock and fixture.
 |---|---|---|
 | lathe: the first G00 of each op (the link from the last tool) | **never checked** (bug 2) | checked with the new tool; links go one axis at a time through the index point (PR 1) |
 | lathe: the turret index itself | indexed wherever the last op ended | at the index point, clear of the work (PR 1) |
-| lathe: the last tool to the home (`G28 U0. W0.`) | from the last op's end, unchecked, both axes at once | out to the index point one axis at a time first, checked; the home's own move goes from there (PR 2). Not modelled: the home position (machine data) |
-| lathe: a two-axis G00 inside an op | checked as a straight line. A control with non-linear rapids (Fanuc parameter 1401 bit 1 = 0, each axis at its own rate) moves along a dog-leg inside the move's box | **open**: post every two-axis G00 as single-axis legs in a safe order (out first), or check the box. The links between ops are already single-axis |
-| mill: a G00 that moves Z with X/Y (the first approach after a tool change, some links) | checked as a straight line. Same dog-leg question on a non-linear-rapid control | **open**, as above: split into XY at the higher Z, then Z |
-| mill: the move from a tool change to the path's start | `G91 G28 Z0.` before M06 leaves the tool at machine Z top over the last XY; the first `G0 X Y Z` to the path's start is not a move of any span (the span starts at the start), like bug 2 | **open**: it is safe when the start is at or above every obstacle under the move (the paths start at their clear height), but that is not checked. Check it as a move from the last XY at the highest Z the setup's machine and placement give, or post XY first at the clear height and refuse a start below it |
+| lathe: the last tool to the home (`G28 U0. W0.`), the first from it | from the last op's end, unchecked, both axes at once; the first G00 from the home to the first op's start unchecked | the first tool goes to the index point first and the last goes out to it, one axis at a time, checked (PR 2). Between the home and the index point, in any axis order, the tool stays in the region at or beyond the index point on both axes. `post::home_clear` checks that each obstacle (part, bar, chuck, other workholding) lies below that region in ρ or behind it in z, with the rapid clearance, for each body's reach; else `IndexNotClear`. With a placed machine, the home (the travel's far end) is checked beyond the index point. The default index point clears every tool's reach behind its tip (`post::default_index`) |
+| lathe: a two-axis G00 inside an op | none in the shipped programs: the ops' own rapids are single-axis, and only the approach from the home was diagonal (now through the index point) | the links between ops and to and from the home are single-axis (PR 1, PR 2) |
+| mill: a G00 below everything that moves two or more axes | checked as a straight line. A control with non-linear rapids (Fanuc parameter 1401 bit 1 = 0, each axis at its own rate) moves along a dog-leg inside the move's box | `rapid_legs` (PR 2). A rapid wholly at or above `safe_z` (the top of part, stock and fixture, with μ, plus the clearance) is one move: the tool's lowest point is above everything on every path in the box, so every axis order is clear (Heights.lean `apart_of_heights`). Below it, the rapid is posted one axis at a time (up first, then X, then Y; or X, then Y, then down), each leg certified. A canned cycle's traverse between holes, which the control makes in its own axis order, is refused below `safe_z` |
+| mill: the move from a tool change (or the last path) to the path's start | `G91 G28 Z0.` leaves the tool at machine Z top over the last XY; the first `G0 X Y Z` to the path's start was a move of no span, like bug 2. Between paths of one tool, the move from the last path's end was not checked either | PR 2. Every path ends at or above its clear height (the way up a checked move of the path) and is entered at its clear height over its start (the way down a checked move). The move between, from the Z home or the last path's end, stays at or above the clear height in any axis order. The clear height must be above everything (`safe_z`), or the program is refused (`LowClear`, with the fix). The probing-macro paths too, before their Z home |
 | G1, arcs, helices | swept (forge-cam-geom), proven (verify/forge-cam) | no finding |
 | probe moves | touch windows exempt from part and stock only, never the fixture | no finding |
 | peck / chip-break cycles | expanded and checked for any retract parameter in range (`CYCLE_PARAMS`) | no finding |
@@ -175,22 +175,37 @@ shape the rapids, which are checked against part, stock and fixture.
   The hypothesis "every motion of the text is in some op's checked moves" holds by construction
   (each motion after the first goes into the op it follows).
 - **Bug 3.** Certification assumed each op runs in its setup's work offset, and no statement
-  covered it: G6's Lean model is rapids, feeds, arcs and tool changes only. It is now a
+  covered it: G6's Lean model was rapids, feeds, arcs and tool changes only. It is now a
   run-time check on the round-tripped records (`setup_records`), and forge-post's round trip
-  compares offsets and stops. **Open:** add `wcs` and `stop` records to `Post.lean`'s model.
-  They are modal state like `tool`, and the round-trip proof extends by the same cases.
+  compares offsets and stops. `Post.lean` (PR 2) models them as records: `wcs n` (the axes
+  stated again after it, as the printer now does in Rust too) and `stop`. `round_trip` holds
+  with them. `marks_round_trip` shows the text read back has exactly the records' offsets and
+  stops, in order, so `setup_records` checks the text.
 - **G1 at leave ≤ tol** (found in passing): `G1` is stated with the unsigned distance,
   `δ − ε_in ≤ dist x y`. At δ ≤ ε_in (a finish, leave 0) it holds for any path, and
-  `G1_of_closedForm`'s first branch proves exactly that. The runtime is stronger (signed distance
-  ≥ −tol, or turning's dist(tool, P ⊖ B_tol) ≥ leave), but the proven statement says nothing about
-  finishing gouges. **Open:** state G1 against the part eroded by ε_in (as turning's check does)
-  and prove `G1_of_closedForm` for it.
+  `G1_of_closedForm`'s first branch proves exactly that. So the proven statement said nothing
+  about finishing gouges. PR 2 adds `G1in` (Spec.lean): the cutter's ε_in-core (its points deeper
+  than ε_in inside it) never meets the part. A cutter plunged deeper than ε_in into the part fails
+  it. `core_disjoint_of_frontier` / `G1in_of_frontier` derive it from the runtime face check
+  (every face point at signed distance ≥ −tol from the cutter). They need three hypotheses:
+  - H1, the face check itself (as before);
+  - H2, a connected core: a rising-side cutter (tool.rs) wider than the tolerance has one, and
+    `certify_with` now refuses a cutter no wider (`bad_limit`; tests/g1in.rs);
+  - H3, a core point outside the part: the core reaches up to the cutter's top slice, which the
+    containment check proves above the part's faces for the whole tool (the cutter's top
+    slice itself is argued, not machine-checked: a cutter wholly buried in the part would also
+    fail its face checks where it entered).
+- **c = 0**: the support face under the stock when no workholding is declared is checked at
+  fclear 0 ("no penetration"). `G1in` covers it as a special case (its face checks at −0), with
+  H2 and H3 as above.
 
 ### Shipped examples after the fixes
 
-Every machining document in examples/machined was run (forge-cam-lang `run`, forge-turn-lang `run`
-and `run_checked`). collar, hub, nut and shaft turn certify in full on both stock models. block_m6,
+Every machining document in examples/machined was run after PR 1 and again after PR 2
+(forge-cam-lang `run`, forge-turn-lang `run` and `run_checked`). collar, hub, nut and shaft turn certify in full on both stock models. block_m6,
 bracket, flange, mold_core, mold_core_finish, plate_break, plate_mark, slot_plate and well_island
 certify. manifold_cam refuses as before, by design (SHOP-PARTS.md: tools and 3D roughing). No
-example newly refuses. examples/machine/*.toml (simulations of their own G-code) pass
+example newly refuses after either PR. The kept programs (examples/machined/*_cam.nc) post the
+same text after PR 2: their rapids under `safe_z` were already single-axis and their paths
+already start and end at the clear height. The lathe programs change, through the index point. examples/machine/*.toml (simulations of their own G-code) pass
 forge-machine-lang's tests/examples.rs.

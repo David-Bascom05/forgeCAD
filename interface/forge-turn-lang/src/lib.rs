@@ -637,10 +637,19 @@ impl TurnCam {
                 let post_name = text(a, "post", None)?;
                 let number = num(a, "number", Some(1.0))? as u32;
                 // the turret's index point between ops: `index: (X diameter, Z)` of the
-                // programmed point, by default 2 mm outside the bar and 2 mm before its front
+                // programmed point, by default 2 mm outside the bar and before its front by 2 mm or
+                // by the tools' reach behind their tips (post::default_index)
                 let s = &self.setups[si].1;
                 let index = match a.get("index") {
-                    None => [s.bar_r + 2.0, s.bar_front + 2.0],
+                    None => {
+                        let tools: Vec<&forge_turn::insert::TurnTool> = self
+                            .paths
+                            .iter()
+                            .filter(|p| p.1 == si)
+                            .map(|p| &p.2.tool)
+                            .collect();
+                        post::default_index(s, &tools)
+                    }
                     Some(V::Tuple(t)) => match t.as_slice() {
                         [V::Num(x), V::Num(z)] if x.is_finite() && z.is_finite() && *x >= 0.0 => {
                             [0.5 * x, *z]
@@ -689,6 +698,27 @@ impl TurnCam {
                     .map_err(|e| format!("{e:?}"))?;
                 let (text, motions) = post::round_trip(&q, &d)?;
                 let posted = post::posted_moves(&motions, &job, &d);
+                // the first tool from the home to the index point, the last back: through the
+                // region beyond the index point, which must be clear; and the home (the travel's
+                // far end on both axes, when the setup is placed) beyond the index point
+                for op in [job.first(), job.last()].into_iter().flatten() {
+                    post::home_clear(s, &op.tool, index)
+                        .map_err(|e| format!("IndexNotClear: {e}. SetArg index: (X, Z) farther out and in front"))?;
+                    if let (Some(m), Some(pl)) = (&s.machine, &s.place)
+                        && let (Some(x), Some(z)) = (m.x, m.z)
+                        && let Some((_, off)) = pl.tools.iter().find(|(t, _)| *t == op.t)
+                        && (index[0] + off[0] > x[1] || index[1] + pl.z0 + off[1] > z[1])
+                    {
+                        return Err(format!(
+                            "IndexNotClear: the index point (X{} Z{}) is beyond the machine's home for T{} (travel X {:?} Z {:?}): the tool would not come to it from home along one axis at a time out of the work. SetArg index: within the travel",
+                            2.0 * index[0],
+                            index[1],
+                            op.t,
+                            x,
+                            z
+                        ));
+                    }
+                }
                 let rep = certify_memo(s, &job, &posted, self.exact)?;
                 Ok((text, rep))
             });
