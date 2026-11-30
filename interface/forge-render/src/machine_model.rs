@@ -117,10 +117,7 @@ mod tests {
         assert_eq!(placed_points(&t, &m).len(), 3);
         // an STL's bytes under a Parasolid name: read as what its name says, and refused
         let e = read("part.x_t", stl).unwrap_err();
-        assert!(
-            e.starts_with("part.x_t couldn't be read as a Parasolid model\n"),
-            "{e}"
-        );
+        assert!(e.starts_with("part.x_t couldn't be read as a Parasolid model\n"), "{e}");
         let (head, why) = headline(&e);
         assert_eq!(head, "part.x_t couldn't be read as a Parasolid model");
         assert!(!why.is_empty());

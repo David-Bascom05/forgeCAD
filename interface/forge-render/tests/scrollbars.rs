@@ -55,10 +55,7 @@ fn bar_fills(t: &Theme, solid: bool) -> Vec<(Rect, Color32)> {
         o.textures_delta.clear();
         out = Some(o);
     }
-    let strip = Rect::from_min_max(
-        egui::pos2(area.right() - 14.0, area.top()),
-        egui::pos2(area.right() + 20.0, area.bottom()),
-    );
+    let strip = Rect::from_min_max(egui::pos2(area.right() - 14.0, area.top()), egui::pos2(area.right() + 20.0, area.bottom()));
     let o = out.unwrap();
     if std::env::var_os("SB_DEBUG").is_some() {
         eprintln!("area {area:?}");
@@ -70,7 +67,8 @@ fn bar_fills(t: &Theme, solid: bool) -> Vec<(Rect, Color32)> {
             }
         }
     }
-    o.shapes
+    o
+        .shapes
         .iter()
         .filter_map(|c| match &c.shape {
             Shape::Rect(RectShape { rect, fill, .. })
@@ -88,15 +86,9 @@ fn every_scroll_bars_handle_shows_against_its_track_in_both_themes() {
     for (name, t) in [("dark", DARK), ("light", LIGHT)] {
         for solid in [true, false] {
             let fills = bar_fills(&t, solid);
-            assert!(
-                fills.len() >= 2,
-                "{name} solid={solid}: no track and handle drawn: {fills:?}"
-            );
+            assert!(fills.len() >= 2, "{name} solid={solid}: no track and handle drawn: {fills:?}");
             // the track is the tallest; the handle is drawn over it
-            let track = fills
-                .iter()
-                .max_by(|a, b| a.0.height().total_cmp(&b.0.height()))
-                .unwrap();
+            let track = fills.iter().max_by(|a, b| a.0.height().total_cmp(&b.0.height())).unwrap();
             let handle = fills.iter().rev().find(|f| f.0 != track.0).unwrap();
             // a translucent handle is seen as blended over the track; a floating bar's track
             // is clear at rest, so its handle is seen over the panel

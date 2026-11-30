@@ -1,8 +1,8 @@
 mod agent_bridge;
 mod fg;
 mod model;
-mod serve;
 mod simplify;
+mod serve;
 mod web;
 
 use fg::{Args, COMMANDS};

@@ -528,10 +528,7 @@ fn retries_are_answered_by_marks_and_refused_ids() {
     // A process restart before compaction replays only commits 1 and 3.
     let mut seq = Sequencer::open(&mut st, "part.fg", DOC, None).unwrap();
     let retry = seq.submit(&mut st, "ada", "ada/c", 1, 2, &bad);
-    assert!(
-        matches!(retry, Err(forge_sync::Refusal::Lang { .. })),
-        "{retry:?}"
-    );
+    assert!(matches!(retry, Err(forge_sync::Refusal::Lang { .. })), "{retry:?}");
     // in the log: the same entry again
     let again = seq.submit(&mut st, "ada", "ada/c", 0, 1, &set_w(41.0)).unwrap();
     assert!(again.duplicate && again.entry.seq == 1);
@@ -646,21 +643,11 @@ fn a_saved_client_restores_its_pending_ops_and_ids() {
         back.outbox
     );
     back.outbox.clear();
-    assert!(matches!(
-        back.edit(set_w(43.0)),
-        Err(forge_lang::error::Error::StaleEdit)
-    ));
+    assert!(matches!(back.edit(set_w(43.0)), Err(forge_lang::error::Error::StaleEdit)));
     for id in [1, 2] {
-        back.receive(Down::Refused {
-            id,
-            refusal: forge_sync::Refusal::AlreadyCommitted { seq: 5 },
-        });
+        back.receive(Down::Refused { id, refusal: forge_sync::Refusal::AlreadyCommitted { seq: 5 } });
     }
-    assert_eq!(
-        back.edit(set_w(43.0)).unwrap(),
-        3,
-        "op ids continue after the pending operations settle"
-    );
+    assert_eq!(back.edit(set_w(43.0)).unwrap(), 3, "op ids continue after the pending operations settle");
     assert!(Client::restore("part.fg", "t", "not json").is_none());
 }
 
@@ -764,37 +751,18 @@ fn an_old_undo_follows_a_collaborators_rename_after_pending_edits_land() {
     sim.drain(&mut rng);
     let base = sim.clients[0].seq();
     let before = sim.clients[0].text().to_owned();
-    sim.clients[1]
-        .edit(Op::Rename {
-            from: "w".into(),
-            to: "width".into(),
-        })
-        .unwrap();
-    sim.clients[1]
-        .edit(Op::AddFeature {
-            before: None,
-            text: "shared w = 5".into(),
-        })
-        .unwrap();
+    sim.clients[1].edit(Op::Rename { from: "w".into(), to: "width".into() }).unwrap();
+    sim.clients[1].edit(Op::AddFeature { before: None, text: "shared w = 5".into() }).unwrap();
     sim.flush(1);
     sim.drain(&mut rng);
     let c = &mut sim.clients[0];
     let stale = forge_sync::Edit::Batch(vec![set_w(50.0), set_w(55.0)]);
     let after = stale.apply(&before, &Default::default()).unwrap();
-    assert!(matches!(
-        c.local_on(base, &before, stale, after),
-        Err(forge_lang::error::Error::StaleEdit)
-    ));
+    assert!(matches!(c.local_on(base, &before, stale, after), Err(forge_lang::error::Error::StaleEdit)));
     assert!(c.outbox.is_empty());
     for value in [13., 14.] {
-        let Op::SetParam { value, .. } = set_w(value) else {
-            unreachable!()
-        };
-        c.edit(Op::SetParam {
-            param: forge_lang::error::ParamKey::parse("h").unwrap(),
-            value,
-        })
-        .unwrap();
+        let Op::SetParam { value, .. } = set_w(value) else { unreachable!() };
+        c.edit(Op::SetParam { param: forge_lang::error::ParamKey::parse("h").unwrap(), value }).unwrap();
     }
     sim.flush(0);
     sim.drain(&mut rng);

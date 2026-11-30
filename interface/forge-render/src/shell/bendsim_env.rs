@@ -139,9 +139,7 @@ pub(super) fn why_off(s: &Shell, name: &str) -> Option<String> {
     match name {
         "First Bend" | "Previous Bend" if b.step == 0 => Some("already at bend 1".into()),
         "Next Bend" | "Last Bend" if b.step + 1 >= n => Some(format!("already at the last bend ({n})")),
-        "Write Program" if b.doc.is_some() => {
-            Some("the program is written: its document is open in the browser".into())
-        }
+        "Write Program" if b.doc.is_some() => Some("the program is written: its document is open in the browser".into()),
         _ => None,
     }
 }
@@ -190,11 +188,7 @@ pub(super) fn infeasible(b: &BendSimUi) -> Option<String> {
             // the bend by its name (its index in the part is not the step the panel numbers)
             "{} fails: {} (best tried: {} on {})",
             sim.names[k.bend],
-            if rules.is_empty() {
-                "its checks".to_string()
-            } else {
-                rules.join("; ")
-            },
+            if rules.is_empty() { "its checks".to_string() } else { rules.join("; ") },
             super::bendsim_cards::tool_short(cat, &k.punch, true),
             super::bendsim_cards::tool_short(cat, &k.die, false)
         )
@@ -207,9 +201,7 @@ pub(super) fn infeasible(b: &BendSimUi) -> Option<String> {
 
 pub(super) fn groups(s: &Shell) -> Vec<Group> {
     let b = s.sheet.bend_sim.as_deref();
-    let n = b
-        .and_then(|b| b.sim.as_ref().ok())
-        .map_or(0, |x| x.plan.steps.len());
+    let n = b.and_then(|b| b.sim.as_ref().ok()).map_or(0, |x| x.plan.steps.len());
     let at_first = b.is_some_and(|b| b.step == 0);
     let at_last = b.is_some_and(|b| b.step + 1 >= n);
     let ran = b.is_some_and(|b| b.sim.is_ok());
@@ -265,12 +257,7 @@ pub(super) fn groups(s: &Shell) -> Vec<Group> {
             )],
             vec![
                 tool("First Bend", "first", cmd(FIRST).filter(|_| !at_first), false),
-                tool(
-                    "Previous Bend",
-                    "stepback",
-                    cmd(BACK).filter(|_| !at_first),
-                    false,
-                ),
+                tool("Previous Bend", "stepback", cmd(BACK).filter(|_| !at_first), false),
                 tool("Next Bend", "stepfwd", cmd(NEXT).filter(|_| !at_last), false),
                 tool("Last Bend", "last", cmd(LAST).filter(|_| !at_last), false),
             ],
@@ -281,12 +268,7 @@ pub(super) fn groups(s: &Shell) -> Vec<Group> {
             vec![
                 tool("Follow Bend", "eye", cmd(FOLLOW), b.is_some_and(|b| b.follow)),
                 tool("See Through", "hide", cmd(SEE), b.is_some_and(|b| b.see_through)),
-                tool(
-                    "Collisions",
-                    "warning",
-                    cmd(COLLIDE),
-                    b.is_some_and(|b| b.collisions),
-                ),
+                tool("Collisions", "warning", cmd(COLLIDE), b.is_some_and(|b| b.collisions)),
             ],
         ),
     ]
@@ -598,12 +580,7 @@ pub struct Chip {
 
 /// The stations' chips, where they stand on the screen (UX-LEAD: the overview labelled, a click
 /// selects): each over its die's middle at the bed, the working station's in the accent.
-pub fn chips(
-    ui: &Ui,
-    view: Rect,
-    camera: Option<(crate::camera::Camera, (u32, u32))>,
-    b: &BendSimUi,
-) -> Vec<Chip> {
+pub fn chips(ui: &Ui, view: Rect, camera: Option<(crate::camera::Camera, (u32, u32))>, b: &BendSimUi) -> Vec<Chip> {
     let (Some((cam, size)), Ok(sim)) = (camera, b.sim.as_ref()) else {
         return vec![];
     };
@@ -622,7 +599,10 @@ pub fn chips(
         let cat = b.catalog.as_ref().and_then(|c| c.as_ref().ok());
         let keys = format!(
             "punch stack {:.0} mm · die stack {:.0} mm\npunch {} · die {}",
-            st.punch_length, st.die_length, sim.tooling.punches[st.punch].id, sim.tooling.dies[st.die].id
+            st.punch_length,
+            st.die_length,
+            sim.tooling.punches[st.punch].id,
+            sim.tooling.dies[st.die].id
         );
         // the stacks' lengths too: why the same tools stand at two stations (the coordinator)
         let text = format!(
@@ -635,31 +615,17 @@ pub fn chips(
             if bends.is_empty() {
                 "no bends".to_string()
             } else {
-                format!(
-                    "bend{} {}",
-                    if bends.len() == 1 { "" } else { "s" },
-                    bends.join(", ")
-                )
+                format!("bend{} {}", if bends.len() == 1 { "" } else { "s" }, bends.join(", "))
             }
         );
         // the die's foot on the bed, at the station's middle
-        let at = [
-            0.0f32,
-            st.y as f32,
-            -(sim.tooling.dies[st.die].height as f32) - 10.0,
-        ];
-        let Some((x, y)) = cam.pixel_of(at, size.0, size.1) else {
-            continue;
-        };
+        let at = [0.0f32, st.y as f32, -(sim.tooling.dies[st.die].height as f32) - 10.0];
+        let Some((x, y)) = cam.pixel_of(at, size.0, size.1) else { continue };
         let q = egui::pos2(view.left() + x / ppp, view.top() + y / ppp);
         if !view.contains(q) {
             continue;
         }
-        let g = ui.painter().layout_no_wrap(
-            text.clone(),
-            egui::FontId::proportional(12.0),
-            egui::Color32::WHITE,
-        );
+        let g = ui.painter().layout_no_wrap(text.clone(), egui::FontId::proportional(12.0), egui::Color32::WHITE);
         // hung under its station's place, clear of the tools
         let sz = g.size() + egui::vec2(12.0, 6.0);
         let rect = Rect::from_min_size(egui::pos2(q.x - 0.5 * sz.x, q.y + 14.0), sz);
@@ -695,11 +661,7 @@ fn station_chips(
     let p = ui.painter_at(view);
     let mut go = None;
     for c in &list {
-        let r = ui.interact(
-            c.rect,
-            egui::Id::unique("bendsim-station-chip").with(c.station),
-            egui::Sense::click(),
-        );
+        let r = ui.interact(c.rect, egui::Id::unique("bendsim-station-chip").with(c.station), egui::Sense::click());
         let fill = if c.here {
             t.accent
         } else if r.hovered() {
@@ -709,10 +671,7 @@ fn station_chips(
         };
         if !c.rect.contains(c.at) {
             let from = egui::pos2(c.rect.center().x, c.rect.top());
-            p.line_segment(
-                [from, c.at],
-                egui::Stroke::new(1.0, egui::Color32::from_black_alpha(170)),
-            );
+            p.line_segment([from, c.at], egui::Stroke::new(1.0, egui::Color32::from_black_alpha(170)));
             p.circle_filled(c.at, 3.0, fill);
         }
         p.rect_filled(c.rect, 9.0, fill);
@@ -798,3 +757,4 @@ mod timeline_tests {
         assert_eq!((b.step, b.t), (1, 1.0));
     }
 }
+

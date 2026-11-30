@@ -753,11 +753,7 @@ fn a_part_the_check_faults_says_so_and_fixing_the_part_clears_it() {
     assert!(h.menu_item("fg:row:corners", "fg:menu:delete:corners"));
     settle(&mut h);
     assert!(
-        h.until(|g| g
-            .shell
-            .fg
-            .as_ref()
-            .is_some_and(|p| p.summary.starts_with("valid · "))),
+        h.until(|g| g.shell.fg.as_ref().is_some_and(|p| p.summary.starts_with("valid · "))),
         "{}\n{}",
         summary(&h),
         std::fs::read_to_string(&file).unwrap()

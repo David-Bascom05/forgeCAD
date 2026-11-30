@@ -66,10 +66,7 @@ fn faces_left_out_of_the_drawing_are_a_warning_in_words_with_show() {
             .face_ids()
             .find(|&f| matches!(body.face(f).surface, forge_geom::Surface::Plane(_)))
             .unwrap();
-        let left = [forge_render::tess::LeftOut {
-            face: cap.0,
-            why: "ConstraintsIntersect { .. }".into(),
-        }];
+        let left = [forge_render::tess::LeftOut { face: cap.0, why: "ConstraintsIntersect { .. }".into() }];
         let fg = h.gui.shell.fg.as_mut().unwrap();
         fg.undrawn = forge_render::fg::undrawn_of(&body, &left);
         fg.issues_list = true;
@@ -78,44 +75,25 @@ fn faces_left_out_of_the_drawing_are_a_warning_in_words_with_show() {
         h.step();
     }
     let fg = h.gui.shell.fg.as_ref().unwrap();
-    assert_eq!(
-        fg.counts(),
-        (e0, w0 + 1),
-        "one warning for the part, however many faces"
-    );
+    assert_eq!(fg.counts(), (e0, w0 + 1), "one warning for the part, however many faces");
     let line = fg.undrawn.line("crank.fg");
     assert_eq!(
         line,
         "crank.fg: 1 face couldn't be drawn and is left out of the view. The part itself is unchanged."
     );
-    assert!(
-        !line.contains("Constraint"),
-        "the mesher's reason is the hover's, not the line's"
-    );
+    assert!(!line.contains("Constraint"), "the mesher's reason is the hover's, not the line's");
     assert!(fg.undrawn.detail().contains(": Mesher: ConstraintsIntersect"));
     assert!(!fg.undrawn.faces[0].edges.is_empty());
-    let show = h
-        .gui
-        .shell
-        .place("fg:undrawn:show")
-        .expect("Show beside the warning");
+    let show = h.gui.shell.place("fg:undrawn:show").expect("Show beside the warning");
     assert!(h.gui.shell.place("fg:undrawn:line").is_some());
     shot(&mut h, "undrawn-issues");
     // Show frames the faces left out: the view turns to their place
-    let eye0 = h
-        .gui
-        .view
-        .as_ref()
-        .map(|v| (v.nav.camera.target, v.nav.camera.dist));
+    let eye0 = h.gui.view.as_ref().map(|v| (v.nav.camera.target, v.nav.camera.dist));
     h.click_at(show.center().x, show.center().y);
     for _ in 0..30 {
         h.step();
     }
-    let eye1 = h
-        .gui
-        .view
-        .as_ref()
-        .map(|v| (v.nav.camera.target, v.nav.camera.dist));
+    let eye1 = h.gui.view.as_ref().map(|v| (v.nav.camera.target, v.nav.camera.dist));
     assert_ne!(eye0, eye1, "Show moved the view to the faces left out");
     h.gui.shell.fg.as_mut().unwrap().issues_list = false;
     shot(&mut h, "undrawn-show");
@@ -123,23 +101,14 @@ fn faces_left_out_of_the_drawing_are_a_warning_in_words_with_show() {
 
 #[test]
 fn past_the_limit_the_warning_says_nothing_is_drawn() {
-    let u = Undrawn {
-        faces: vec![],
-        none_drawn: true,
-    };
+    let u = Undrawn { faces: vec![], none_drawn: true };
     assert!(u.any());
     assert_eq!(
         u.line("big.fg"),
         "big.fg couldn't be drawn: its faces couldn't be meshed. The part itself is unchanged."
     );
     assert_eq!(u.place(), None, "nothing to frame");
-    let one = Undrawn {
-        faces: vec![two_faces().faces[0].clone()],
-        none_drawn: false,
-    };
-    assert!(
-        one.line("p.fg")
-            .starts_with("p.fg: 1 face couldn't be drawn and is left out")
-    );
+    let one = Undrawn { faces: vec![two_faces().faces[0].clone()], none_drawn: false };
+    assert!(one.line("p.fg").starts_with("p.fg: 1 face couldn't be drawn and is left out"));
     assert!(!Undrawn::default().any());
 }

@@ -21,6 +21,7 @@ pub mod edit;
 pub mod edit_ops;
 mod electronics;
 pub mod electronics_library;
+pub mod standard_library;
 pub mod error;
 pub mod eval;
 pub mod expect_words;
@@ -53,7 +54,6 @@ pub mod shapes;
 pub mod sheet;
 pub mod simplify;
 pub mod sketch;
-pub mod standard_library;
 /// Every host that runs forge-lang frees what its runs kept, between runs (`sketch::release_sketches`).
 pub use sketch::{ReleaseOnDrop, release_sketches};
 pub mod sketch_text;

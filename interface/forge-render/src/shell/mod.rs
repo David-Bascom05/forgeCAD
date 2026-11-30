@@ -57,8 +57,8 @@ pub mod panel;
 pub mod pcb;
 pub(crate) mod placed;
 mod ribbon;
-pub mod robot;
 mod rule_policy;
+pub mod robot;
 pub mod settings;
 pub mod sheet;
 mod sheetui;
@@ -637,9 +637,9 @@ impl Shell {
         // short of the view cube: a narrow view (a small window, the properties column open)
         // shows the switches that fit left of it (all of them stay in Settings)
         let ppp = ctx.pixels_per_point();
-        let limit = self.cube_place.map_or(self.view_rect.right(), |c| {
-            self.view_rect.min.x + c.at.0 / ppp - 8.0
-        });
+        let limit = self
+            .cube_place
+            .map_or(self.view_rect.right(), |c| self.view_rect.min.x + c.at.0 / ppp - 8.0);
         let r = egui::Area::new(egui::Id::unique("view-toolbar"))
             .fixed_pos(at)
             .order(egui::Order::Middle)
@@ -690,12 +690,7 @@ impl Shell {
     /// whose words are kept a while first (UX-LEAD: a reply is never swallowed by a state).
     pub fn state_status(&mut self, ctx: &egui::Context, state: String) {
         let now = ctx.input(|i| i.time);
-        let pressed = ctx.input(|i| {
-            i.pointer.any_pressed()
-                || i.events
-                    .iter()
-                    .any(|e| matches!(e, egui::Event::Key { pressed: true, .. }))
-        });
+        let pressed = ctx.input(|i| i.pointer.any_pressed() || i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. })));
         if self.status != self.status_state && !self.status.trim().is_empty() {
             self.status_event = Some((self.status.clone(), now));
         } else if pressed || self.status_event.as_ref().is_some_and(|(_, at)| now - at > 4.0) {
@@ -879,11 +874,7 @@ impl Shell {
             self.column_shown = true;
         }
         self.view_hidden = self.props_alternate && self.column_shown;
-        let view_right = if self.props_alternate {
-            s.width()
-        } else {
-            s.width() - props_w
-        };
+        let view_right = if self.props_alternate { s.width() } else { s.width() - props_w };
         self.view_rect = Rect::from_min_max(
             pos2(snap(side_w + 1.0), snap(top)),
             pos2(snap(view_right), snap(bottom)),
@@ -1290,13 +1281,7 @@ impl Shell {
         if open || resp.hovered() {
             p.rect_filled(more, up, t.hover);
         }
-        p.text(
-            more.center(),
-            Align2::CENTER_CENTER,
-            "\u{00bb}",
-            sans(15.0),
-            t.ink,
-        );
+        p.text(more.center(), Align2::CENTER_CENTER, "\u{00bb}", sans(15.0), t.ink);
         self.note("tabs:more", more);
         if resp.clicked() {
             ui.data_mut(|d| d.insert_temp(open_id, !open));
@@ -1675,10 +1660,7 @@ impl Shell {
             );
             if checking {
                 let at = Rect::from_center_size(pos2(r.left() + 20.0 + 6.0, r.center().y), vec2(12.0, 12.0));
-                egui::Spinner::new()
-                    .size(12.0)
-                    .color(Color32::WHITE)
-                    .paint_at(ui, at);
+                egui::Spinner::new().size(12.0).color(Color32::WHITE).paint_at(ui, at);
             }
             p.galley(
                 pos2(r.left() + 20.0 + spin, r.center().y - g.size().y * 0.5),
@@ -1731,12 +1713,7 @@ impl Shell {
         // Settings, the modal over everything (not while it takes a key for a command)
         } else if self.prefs.open && self.prefs.capture.is_none() {
             self.prefs.open = false;
-        } else if let Some(b) = self
-            .sheet
-            .bend_sim
-            .as_mut()
-            .filter(|b| b.pending_replace.is_some())
-        {
+        } else if let Some(b) = self.sheet.bend_sim.as_mut().filter(|b| b.pending_replace.is_some()) {
             // the bend simulation's re-plan question: Esc is Keep mine (UX-LEAD)
             b.pending_replace = None;
         } else if let Some(w) = self.cam.as_mut().filter(|w| w.escape_level()) {
@@ -1767,12 +1744,7 @@ impl Shell {
             self.inspect.props = None;
         } else if self.inspect.section_open {
             self.inspect.section_open = false;
-        } else if let Some(a) = self
-            .fg
-            .as_mut()
-            .and_then(|p| p.asm.as_mut())
-            .filter(|a| a.explode_open)
-        {
+        } else if let Some(a) = self.fg.as_mut().and_then(|p| p.asm.as_mut()).filter(|a| a.explode_open) {
             a.explode_open = false;
         } else if self.versions.dialog.is_some() {
             self.versions.dialog = None;
@@ -1789,12 +1761,7 @@ impl Shell {
             p.params_open = false;
         } else if let Some(p) = self.fg.as_mut().filter(|p| p.cutlist_open) {
             p.cutlist_open = false;
-        } else if let Some(a) = self
-            .fg
-            .as_mut()
-            .and_then(|p| p.asm.as_mut())
-            .filter(|a| a.bom_open)
-        {
+        } else if let Some(a) = self.fg.as_mut().and_then(|p| p.asm.as_mut()).filter(|a| a.bom_open) {
             a.bom_open = false;
         } else if let Some(p) = self.fg.as_mut().filter(|p| p.occ_edit.is_some()) {
             p.occ_edit = None;
@@ -2307,10 +2274,7 @@ pub fn brief(s: &str) -> String {
             let path = (core.starts_with('/') || core.starts_with("~/") || core.get(1..3) == Some(":\\"))
                 && core.len() > 1
                 || (core.matches('/').count() >= 1
-                    && core
-                        .rsplit('/')
-                        .next()
-                        .is_some_and(|f| f.contains('.') && !f.ends_with('.'))
+                    && core.rsplit('/').next().is_some_and(|f| f.contains('.') && !f.ends_with('.'))
                     && !core.contains("://"));
             match core.rsplit(['/', '\\']).next() {
                 // a file's name has letters (not a ratio like 1/2.5)
@@ -2426,20 +2390,11 @@ mod brief_tests {
 
     #[test]
     fn a_path_is_said_by_its_file_name() {
-        assert_eq!(
-            brief("Saved /tmp/fg-ui-audit-5005/sketch/run/plate.fg"),
-            "Saved plate.fg"
-        );
+        assert_eq!(brief("Saved /tmp/fg-ui-audit-5005/sketch/run/plate.fg"), "Saved plate.fg");
         assert_eq!(brief("Wrote out/a.nc, out/b.nc"), "Wrote a.nc, b.nc");
-        assert_eq!(
-            brief("Saved weldments/gate_frame-cutlist.csv"),
-            "Saved gate_frame-cutlist.csv"
-        );
+        assert_eq!(brief("Saved weldments/gate_frame-cutlist.csv"), "Saved gate_frame-cutlist.csv");
         // not paths: units, ratios, links
         assert_eq!(brief("F 3726 mm/min · 1/2.5 turn"), "F 3726 mm/min · 1/2.5 turn");
-        assert_eq!(
-            brief("see https://example.com/a.html"),
-            "see https://example.com/a.html"
-        );
+        assert_eq!(brief("see https://example.com/a.html"), "see https://example.com/a.html");
     }
 }

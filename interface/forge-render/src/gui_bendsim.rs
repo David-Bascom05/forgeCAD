@@ -504,11 +504,7 @@ pub fn overview_samples(bodies: &[Body]) -> Vec<[f32; 3]> {
         let mx = 0.5 * (a[0] + c[0]);
         let mz = 0.5 * (a[2] + c[2]);
         // the die's top, the punch's foot: where the work is
-        let edge = if die {
-            c[2] - 0.1 * (c[2] - a[2])
-        } else {
-            a[2] + 0.1 * (c[2] - a[2])
-        };
+        let edge = if die { c[2] - 0.1 * (c[2] - a[2]) } else { a[2] + 0.1 * (c[2] - a[2]) };
         for f in [0.15f32, 0.5, 0.85] {
             let y = a[1] + f * (c[1] - a[1]);
             out.push([mx, y, mz]);
@@ -788,11 +784,7 @@ impl Gui {
         let step = b.step.min(n - 1);
         // (the Collisions switch in the key: turned, the bodies are drawn again)
         // the simulation by its identity, not its address (an address comes back for a new one)
-        let key = (
-            b.made as usize,
-            step * 2 + usize::from(b.collisions),
-            b.t.to_bits(),
-        );
+        let key = (b.made as usize, step * 2 + usize::from(b.collisions), b.t.to_bits());
         if self.bend.shown == Some(key) && b.frame.is_none() {
             self.bendsim_follow();
             self.bendsim_see_through();
@@ -824,8 +816,7 @@ impl Gui {
                     ) && c.unchecked.is_none()
                         && (!c.pass || c.near.is_some())
                 };
-                let rules: Vec<forge_brake::Rule> =
-                    st.checks.iter().filter(|c| verdict(c)).map(|c| c.rule).collect();
+                let rules: Vec<forge_brake::Rule> = st.checks.iter().filter(|c| verdict(c)).map(|c| c.rule).collect();
                 if rules.is_empty() {
                     return Vec::new();
                 }
@@ -1035,12 +1026,7 @@ impl Gui {
         let cam = v.nav.camera;
         let eye = cam.eye();
         let overview = b.overview;
-        let key = (
-            eye.map(f32::to_bits),
-            b.see_through,
-            b.opacity.to_bits(),
-            overview,
-        );
+        let key = (eye.map(f32::to_bits), b.see_through, b.opacity.to_bits(), overview);
         if self.bend.derived == Some(key) && !self.bend.fading {
             return;
         }
@@ -1091,15 +1077,18 @@ impl Gui {
         let see = b.see_through;
         let mut blocks: std::collections::HashSet<String> = Default::default();
         if !aims.is_empty() {
-            for x in working.iter().filter(|x| {
-                cut_level(&x.name) == 0.0
-                    && if overview {
-                        // the overview: only the press's body is seen through, the tools stay
-                        matches!(x.look, Look::Frame | Look::Gauge)
-                    } else {
-                        xray_candidate(x, zone)
-                    }
-            }) {
+            for x in working
+                .iter()
+                .filter(|x| {
+                    cut_level(&x.name) == 0.0
+                        && if overview {
+                            // the overview: only the press's body is seen through, the tools stay
+                            matches!(x.look, Look::Frame | Look::Gauge)
+                        } else {
+                            xray_candidate(x, zone)
+                        }
+                })
+            {
                 if roi_blocked(&x.mesh, eye, &aims) >= need {
                     blocks.insert(x.name.clone());
                 }

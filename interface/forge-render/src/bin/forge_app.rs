@@ -234,10 +234,7 @@ fn args() -> Result<Args, String> {
             "--bench" => a.bench = true,
             "--set" => {
                 let name = it.next().ok_or("--set PARAM VALUE")?;
-                let v = it
-                    .next()
-                    .and_then(|v| v.parse().ok())
-                    .ok_or("--set PARAM VALUE")?;
+                let v = it.next().and_then(|v| v.parse().ok()).ok_or("--set PARAM VALUE")?;
                 a.steps.push(Step::Set(name, v));
             }
             "--times" => a.times = true,
@@ -494,10 +491,7 @@ fn hover(h: &mut Headless, x: f32, y: f32) {
 fn frame_report(step: &str, log: &[[f64; 5]]) {
     for (k, what) in ["frame", "ui", "tess", "view", "draw"].iter().enumerate() {
         let v: Vec<f64> = log.iter().map(|r| r[k]).collect();
-        println!(
-            "{}",
-            forge_render::bench::report_split(&format!("{step} {what}"), &v)
-        );
+        println!("{}", forge_render::bench::report_split(&format!("{step} {what}"), &v));
     }
 }
 
@@ -678,10 +672,7 @@ fn run() -> Result<(), String> {
             }
             Step::Set(name, v) => {
                 let key = h.gui.shell.fg.as_ref().and_then(|p| {
-                    p.params
-                        .iter()
-                        .find(|r| r.key.name == *name)
-                        .map(|r| r.key.clone())
+                    p.params.iter().find(|r| r.key.name == *name).map(|r| r.key.clone())
                 });
                 let Some(key) = key else {
                     return Err(format!("no param {name}"));

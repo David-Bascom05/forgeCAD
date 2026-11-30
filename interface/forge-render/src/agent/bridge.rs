@@ -6,8 +6,8 @@
 //! in the page's filesystem quietly (they're on the machine already) and told as `FileChanged`,
 //! so a turn's edits are one undo step as on the desktop.
 
-use super::Event;
 use super::claude::Parser;
+use super::Event;
 use forge_agent::json::Json;
 
 /// Where the page keeps the project (web/app.js `MOUNT`).
@@ -149,10 +149,7 @@ mod page {
                 let mut load = |path: &str, text: &str, etag: &str| {
                     let before = forge_dirs::fs::read_to_string(path).ok();
                     crate::webapp::fs_load(path, text.as_bytes());
-                    page_adopt(
-                        path.strip_prefix(MOUNT).unwrap_or(path).trim_start_matches('/'),
-                        etag,
-                    );
+                    page_adopt(path.strip_prefix(MOUNT).unwrap_or(path).trim_start_matches('/'), etag);
                     before
                 };
                 let said = take_line(&mut crate::plat::lock(&parser), &line, &mut load);
@@ -255,11 +252,7 @@ mod page {
             );
             let out = self.out.clone();
             wasm_bindgen_futures::spawn_local(async move {
-                let (status, j) = call(
-                    "answer",
-                    Json::obj(vec![("id", id.into()), ("answer", word.into())]),
-                )
-                .await;
+                let (status, j) = call("answer", Json::obj(vec![("id", id.into()), ("answer", word.into())])).await;
                 if status != 200 {
                     out.send(Event::Note {
                         text: format!("The answer didn't reach Claude Code: {}", why(status, &j)),
