@@ -122,9 +122,7 @@ fn create_decal_places_the_logo_on_the_face_picked() {
         assert!(h.until(ready));
         let text = src(&h);
         assert!(
-            text.contains(
-                "decal1 = decal(\"logo.png\", on: base.end, width: width, rotate: turn, opacity: opacity)"
-            ),
+            text.contains("decal1 = decal(\"logo.png\", on: base.end, width: width)"),
             "{text}"
         );
         assert!(text.contains("param decal1.width = 16"), "{text}");

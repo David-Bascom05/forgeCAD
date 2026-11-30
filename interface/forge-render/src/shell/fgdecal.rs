@@ -482,7 +482,10 @@ mod tests {
         t.params.iter_mut().find(|p| p.name == "opacity").unwrap().text = "80".into();
         t.choose("Map", 1);
         let text = t.text().unwrap();
-        assert!(text.contains("param decal1.opacity = ratio(0.8)"), "{text}");
+        assert!(
+            text.contains("param decal1.opacity = ratio(0.8)") && text.contains("param decal1.turn = 0deg"),
+            "{text}"
+        );
         assert!(
             text.contains("decal1 = decal(\"logo.png\", on: base.end, map: \"cylinder\", width: width, rotate: turn, opacity: opacity)"),
             "{text}"
@@ -492,5 +495,13 @@ mod tests {
         assert_eq!(e.choice("Map"), "Cylinder");
         assert_eq!(e.params.iter().find(|p| p.name == "opacity").unwrap().text, "80");
         assert_eq!(e.text().unwrap(), text);
+        // written by hand, its defaults left out: the dialog holds it
+        let e = FgTool::edit(
+            "logo",
+            "param logo.w = 16\nlogo = decal(\"logo.png\", on: base.end, width: w)\n",
+        )
+        .unwrap_or_else(|e| panic!("{}", e.text()));
+        assert_eq!(e.params.iter().find(|p| p.name == "width").unwrap().text, "16");
+        assert_eq!(e.params.iter().find(|p| p.name == "opacity").unwrap().text, "100");
     }
 }

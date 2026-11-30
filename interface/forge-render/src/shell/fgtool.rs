@@ -1692,8 +1692,21 @@ impl FgTool {
                     ""
                 };
                 let mirror = if self.flag("mirror") { ", mirror: true" } else { "" };
+                // the defaults left out, as a hand-written decal leaves them: no turn and fully
+                // opaque; either set, both written (one form the dialog reads back)
+                let turned = self.value("turn").is_some_and(|v| v != 0.0);
+                let opaque = self.params.iter().find(|p| p.name == "opacity").is_some_and(|p| {
+                    p.expr.is_none() && p.text.trim().trim_end_matches('%').trim().parse::<f64>() == Ok(100.0)
+                });
+                let (turn, opacity) = if turned || !opaque {
+                    (", rotate: turn", ", opacity: opacity")
+                } else {
+                    skip.push("turn");
+                    skip.push("opacity");
+                    ("", "")
+                };
                 format!(
-                    "{n} = decal({image:?}, on: {}{at}{map}, width: width, rotate: turn, opacity: opacity{mirror})",
+                    "{n} = decal({image:?}, on: {}{at}{map}, width: width{turn}{opacity}{mirror})",
                     self.all("Faces", " + ")?,
                 )
             }
