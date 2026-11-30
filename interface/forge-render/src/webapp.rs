@@ -991,6 +991,21 @@ fn import_json(g: &Gui) -> Json {
                     "parts",
                     Json::Arr(r.parts.iter().map(|p| p.as_str().into()).collect()),
                 ),
+                (
+                    "rows",
+                    Json::Arr(
+                        r.rows
+                            .iter()
+                            .map(|w| {
+                                Json::obj(vec![
+                                    ("title", w.title.as_str().into()),
+                                    ("detail", w.detail.as_str().into()),
+                                    ("problem", w.problem.as_deref().map_or(Json::Null, Json::from)),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ),
             ]),
         ),
     };

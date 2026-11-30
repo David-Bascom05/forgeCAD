@@ -221,7 +221,7 @@ impl Shell {
                             .color(t.ink2),
                     );
                 } else if let Stage::Done(r) = &d.stage
-                    && report(ui, &t, r, &d.dir, &mut places)
+                    && report(ui, &t, r, &d, &mut places)
                 {
                     close = true;
                 }
@@ -407,7 +407,7 @@ fn report(
     ui: &mut egui::Ui,
     t: &theme::Theme,
     r: &Result<Report, String>,
-    dir: &str,
+    d: &ImportDlg,
     places: &mut Vec<(String, egui::Rect)>,
 ) -> bool {
     ui.add_space(S2);
@@ -426,9 +426,13 @@ fn report(
             let s = ui.label(RichText::new(&rep.summary).font(theme::body()).color(t.ink));
             places.push(("import:summary".into(), s.rect));
             ui.label(
-                RichText::new(format!("In {}", rep.dir))
-                    .font(theme::caption())
-                    .color(t.ink2),
+                RichText::new(if d.dir_fixed {
+                    "In the project's folder".to_string()
+                } else {
+                    format!("In {}", rep.dir)
+                })
+                .font(theme::caption())
+                .color(t.ink2),
             );
             ui.add_space(S2);
             egui::ScrollArea::vertical()
@@ -456,7 +460,7 @@ fn report(
                         };
                         line(ui, &row.detail, t.ink2);
                         match &row.part {
-                            Some(p) => line(ui, &format!("Part file: {}", file_words(p, dir)), t.ink2),
+                            Some(p) => line(ui, &format!("Part file: {}", file_words(p, &d.dir)), t.ink2),
                             None => line(ui, "No part file written", t.ink2),
                         }
                         if let Some(p) = &row.problem {

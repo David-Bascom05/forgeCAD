@@ -25,7 +25,10 @@ const body = (name, shown, tip, group) => [name, "PartDesign::Body", [label(show
   ["Group", `<LinkList count="${group.length}">${group.map((g) => `<Link value="${g}"/>`).join("")}</LinkList>`]]];
 const sketch = (name, z, g) => [name, "Sketcher::SketchObject", [["Placement", place(z)], ["Geometry", g]]];
 const feature = (name, shown, kind, base, sk, length, ty) => [name, kind, [label(shown), ["BaseFeature", `<Link value="${base}"/>`],
-  ["Profile", `<LinkSub value="${sk}"/>`], ["Length", `<Float value="${length}"/>`], ["Type", `<Integer value="${ty}"/>`]]];
+  ["Profile", `<LinkSub value="${sk}"/>`], ["Length", `<Float value="${length}"/>`], ["Type", `<Integer value="${ty}"/>`],
+  ["Shape", `<Part file="Shape.brp"/>`]]];
+// one straight edge, as FreeCAD stores a shape (forge-import's tests' own)
+const EDGE = "DBRep_DrawableShape\n\nCASCADE Topology V1, (c) Matra-Datavision\nLocations 0\nCurve2ds 0\nCurves 1\n1 0 -20 10 1 0 0\nPolygon3D 0\nPolygonOnTriangulations 0\nSurfaces 0\nTriangulations 0\n\nTShapes 3\nVe\n1e-07\n-30 -20 10\n0 0\n\n0101101\n*\nVe\n1e-07\n30 -20 10\n0 0\n\n0101101\n*\nEd\n 1e-07 1 1 0\n1  1 0 -30 30\n0\n\n0101000\n+3 0 -2 0 *\n\n+1 0\n";
 function documentXml() {
   const objs = [
     body("Body", "Bracket", "Pocket", ["Sketch", "Pad", "Sketch001", "Pocket"]),
@@ -50,7 +53,12 @@ const SIZES = process.env.FORGE_WEB_SHOTS ? [[1400, 860], [1600, 1000], [1024, 7
 (async () => {
   const root = path.resolve(process.argv[2] ?? "web/out");
   const { zip } = await import(path.join(root, "zip.js"));
-  const fcstd = Buffer.from(zip([{ path: "Document.xml", bytes: new TextEncoder().encode(documentXml()) }]));
+  const enc = new TextEncoder();
+  const made = zip([
+    { path: "Document.xml", bytes: enc.encode(documentXml()) },
+    { path: "Shape.brp", bytes: enc.encode(EDGE) },
+  ]);
+  const fcstd = Buffer.from(made instanceof Blob ? await made.arrayBuffer() : made);
   // the CLI's files, to compare with, where the binary is
   let cli = null;
   if (fs.existsSync(t.bins.forgecad)) {
@@ -114,7 +122,7 @@ const SIZES = process.env.FORGE_WEB_SHOTS ? [[1400, 860], [1600, 1000], [1024, 7
       await keep(p, `web-${tag}-3-loading.png`);
       await p.evaluate(() => window.forgecad.fc.app_import_hold(false));
       st = await t.until(p, (st) => st.import?.stage === "done", "the report", 120000);
-      assert.deepEqual(st.import.report.parts, ["/project/Bracket.Body.fg"]);
+      assert.deepEqual(st.import.report.parts, ["/project/Bracket.Body.fg"], JSON.stringify(st.import.report));
       assert.match(st.import.report.summary, /^Imported 1 of 1 body · 2 of 2 features translated/);
       // the part file in the project, opened and built
       const text = await p.evaluate(() => new TextDecoder().decode(window.forgecad.fc.fs_read("/project/Bracket.Body.fg")));

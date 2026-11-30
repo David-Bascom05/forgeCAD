@@ -588,3 +588,49 @@ fn the_report_names_what_was_refused_and_esc_closes_it() {
     assert!(h.gui.shell.import.is_none(), "Esc left the report up");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_step_model_imports_through_the_same_dialog_and_opens() {
+    let step = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/rack18u/asm/order/RACK-322_latch_base.step");
+    let Ok(data) = std::fs::read(&step) else {
+        eprintln!("skipped: no {}", step.display());
+        return;
+    };
+    let mut h = match Headless::new((1400.0, 860.0), 1.0) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("skipped: {e}");
+            return;
+        }
+    };
+    h.step();
+    let dir = scratch("step-ui");
+    h.gui
+        .import_bytes("RACK-322_latch_base.step", data, dir.display().to_string(), false);
+    h.step();
+    h.step();
+    assert_eq!(h.gui.shell.import.as_ref().unwrap().kind, Kind::Model);
+    assert!(
+        h.gui.shell.place("import:body:Body").is_none(),
+        "a model has no bodies to choose"
+    );
+    assert!(h.click("import:ok"));
+    assert!(
+        h.until(|g| matches!(stage(g), Some(Stage::Done(_)))),
+        "never done: {}",
+        h.gui.shell.status
+    );
+    assert!(
+        matches!(stage(&h.gui), Some(Stage::Done(Ok(_)))),
+        "{:?}",
+        stage(&h.gui)
+    );
+    assert!(
+        h.until(|g| g.fg.as_ref().is_some_and(|s| s.done == s.seq) && g.view.is_some()),
+        "the part never built: {}",
+        h.gui.shell.status
+    );
+    assert_eq!(h.gui.shell.name, "RACK-322_latch_base.fg");
+    let _ = std::fs::remove_dir_all(&dir);
+}
