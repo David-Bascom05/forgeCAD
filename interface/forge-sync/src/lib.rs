@@ -396,16 +396,32 @@ pub fn path_ok(n: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "_.[],".contains(c))
 }
 
-/// A run's errors counted by kind: what an op's check compares (a new error is one of a kind
-/// the head had fewer of).
-pub type Counts = std::collections::BTreeMap<&'static str, usize>;
+/// What a check keeps of the head's evaluation for the next op on it: its errors counted by
+/// kind (what an op's check compares: a new error is one of a kind the head had fewer of) and
+/// its params' values and dimensions (what applying a `SetParam` checks, and what its inverse
+/// sets back), so the head is not evaluated again per op.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Counts {
+    errors: std::collections::BTreeMap<&'static str, usize>,
+    params: Vec<(forge_lang::error::ParamKey, Option<forge_lang::error::Literal>)>,
+}
+
+impl Counts {
+    /// How many errors of this kind.
+    pub fn get(&self, kind: &str) -> Option<&usize> {
+        self.errors.get(kind)
+    }
+}
 
 fn counts(r: &forge_lang::Run) -> Counts {
-    let mut c = Counts::new();
+    let mut errors = std::collections::BTreeMap::new();
     for e in &r.errors {
-        *c.entry(e.kind()).or_default() += 1;
+        *errors.entry(e.kind()).or_default() += 1;
     }
-    c
+    Counts {
+        errors,
+        params: forge_lang::edit::param_values(r),
+    }
 }
 
 /// forge-lang's check of an op on `head` (as `edit::apply_checked`, without the reach): applied,
@@ -439,25 +455,23 @@ pub fn validate_edit(
         kind: e.kind().into(),
         text: e.text(),
     };
-    let (text, inv) = op
-        .apply_inverse(
-            head,
-            &forge_lang::edit::At {
-                dir: dir.clone(),
-                root: root.clone(),
-            },
-        )
-        .map_err(lang)?;
+    let at = forge_lang::edit::At {
+        dir: dir.clone(),
+        root: root.clone(),
+    };
     let opts = forge_lang::Options {
         build: false,
         dir,
         root,
         ..forge_lang::Options::default()
     };
+    // the head as its last check found it (else evaluated once here): its params' values spare
+    // applying the op, and its inverse, an evaluation of the head each
     let before = match head_counts {
         Some(c) => c.clone(),
         None => counts(&forge_lang::run(head, opts.clone(), Default::default()).0),
     };
+    let (text, inv) = op.apply_inverse(head, &at, &before.params).map_err(lang)?;
     let (after, _) = forge_lang::run(&text, opts, Default::default());
     let now = counts(&after);
     if let Some(e) = after
