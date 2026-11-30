@@ -1602,6 +1602,9 @@ p = lathe_program(op1, post: "fanuc-lathe", units: "inch")     # feeds in/rev, s
 decimals; a dialect with no cited inch code refuses it, with the fix. Read back to mm exactly and
 certified as the mm program; an inch step coarser than the setup's `tol:` is a warning.
 
+Any op takes its own `coolant:` (`"flood"`, `"mist"`, `"through"`, `"off"`), over the program's;
+a turning op also its own `feed:` (mm/rev), `vc:` (m/min) and fixed `rpm:`.
+
 `post: "NAME"` that is no built-in post reads the project's own post, `cam/posts/NAME.toml` beside
 the document: a built-in's table (`forgecad post show fanuc`) renamed and changed, read as data
 only (its keys and placeholders those of the built-ins, at most 64 KiB, no code), posted, read

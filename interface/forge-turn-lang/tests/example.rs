@@ -365,3 +365,67 @@ fn an_inch_step_coarser_than_the_tolerance_is_said_and_a_finish_past_it_refused(
         cam.warnings
     );
 }
+
+#[test]
+fn an_op_takes_its_own_feed_speed_and_coolant() {
+    // the shaft's rough at its own feed and surface speed, flooded; its face at a fixed 800 rpm
+    let d = dir();
+    let src = std::fs::read_to_string(d.join("shaft_turn.fg"))
+        .unwrap()
+        .replace(
+            "rough = turn_rough(op1, tool: t1, leave: 0.3, step: 2, to: -56)",
+            "rough = turn_rough(op1, tool: t1, leave: 0.3, step: 2, to: -56, feed: 0.21, vc: 151, coolant: \"flood\")",
+        )
+        .replace("face  = turn_face(op1, tool: t1, to: 0, step: 1)", "face  = turn_face(op1, tool: t1, to: 0, step: 1, rpm: 800)");
+    assert!(src.contains("feed: 0.21") && src.contains("rpm: 800"));
+    let cam = forge_turn_lang::run(&src, &d);
+    assert!(cam.ok, "{:?} {:?}", cam.errors, cam.ops);
+    assert_eq!(cam.certification(), "full");
+    let t = cam.program_text().unwrap();
+    assert!(t.contains("G97 S800 M03"), "{t}");
+    assert!(t.contains("G96 S151 M03"), "{t}");
+    assert!(t.contains("F0.21"), "{t}");
+    let i8 = t.find("M08").expect("flood on");
+    let i9 = t.find("M09").expect("flood off");
+    assert!(i8 < i9);
+    // the reply's cutting data says the op set them
+    let rough = cam.ops.iter().find(|o| o.name == "rough").unwrap();
+    let c = rough.cutting.as_ref().unwrap();
+    assert_eq!((c.f, c.vc), (0.21, 151.0));
+    assert!(c.source.contains("the op's feed"), "{}", c.source);
+    // every lathe dialect reads its coolant back
+    for (post, _) in forge_turn::post::DIALECTS {
+        let s = src.replace("post: \"fanuc-lathe\"", &format!("post: \"{post}\""));
+        let cam = forge_turn_lang::run(&s, &d);
+        assert!(cam.program_text().is_some(), "{post}: {:?}", cam.errors);
+    }
+}
+
+#[test]
+fn a_coolant_the_machine_or_post_lacks_is_refused() {
+    let d = dir();
+    let base = std::fs::read_to_string(d.join("shaft_turn.fg")).unwrap();
+    let src = base.replace(
+        "rough = turn_rough(op1, tool: t1, leave: 0.3, step: 2, to: -56)",
+        "rough = turn_rough(op1, tool: t1, leave: 0.3, step: 2, to: -56, coolant: \"through\")",
+    );
+    let cam = forge_turn_lang::run(&src, &d);
+    assert!(!cam.ok);
+    assert!(
+        cam.errors.iter().any(|e| e.contains("through")),
+        "{:?}",
+        cam.errors
+    );
+    let src = base.replace(
+        "rough = turn_rough(op1, tool: t1, leave: 0.3, step: 2, to: -56)",
+        "rough = turn_rough(op1, tool: t1, leave: 0.3, step: 2, to: -56, feed: -1)",
+    );
+    let cam = forge_turn_lang::run(&src, &d);
+    assert!(
+        cam.errors
+            .iter()
+            .any(|e| e.contains("`feed:` is a number above 0")),
+        "{:?}",
+        cam.errors
+    );
+}

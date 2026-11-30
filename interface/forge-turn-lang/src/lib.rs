@@ -265,6 +265,39 @@ impl TurnCam {
             t.source = c.source.clone();
             self.pending_cut = Some(c);
         }
+        // the op's own cutting data, over the tool's or the data's: `feed:` mm/rev, `vc:` m/min
+        let own = |k: &str| -> Result<Option<f64>, String> {
+            match a.get(k) {
+                None => Ok(None),
+                Some(V::Num(x)) if x.is_finite() && *x > 0.0 => Ok(Some(*x)),
+                Some(v) => Err(format!("`{k}:` is a number above 0, not {v:?}")),
+            }
+        };
+        // with no data for the stock, the op's own values are its cutting data, said as the op's
+        if (a.contains_key("feed") || a.contains_key("vc")) && self.pending_cut.is_none() {
+            self.pending_cut = Some(Cutting {
+                vc: t.vc,
+                f: t.f,
+                ap: t.ap,
+                source: "the tool's".into(),
+            });
+        }
+        if let Some(f) = own("feed")? {
+            t.f = f;
+            t.source = format!("{}; f: the op's feed", t.source);
+            if let Some(c) = self.pending_cut.as_mut() {
+                c.f = f;
+                c.source = format!("{}; f: the op's feed", c.source);
+            }
+        }
+        if let Some(vc) = own("vc")? {
+            t.vc = vc;
+            t.source = format!("{}; vc: the op's", t.source);
+            if let Some(c) = self.pending_cut.as_mut() {
+                c.vc = vc;
+                c.source = format!("{}; vc: the op's", c.source);
+            }
+        }
         Ok((t, st))
     }
 
@@ -357,7 +390,36 @@ impl TurnCam {
     fn call(&mut self, name: &str, f: &str, a: &BTreeMap<String, V>, dir: &Path) -> Result<V, String> {
         let op =
             |me: &mut TurnCam, kind: &str, r: Result<OpPath, ops::OpError>, s: usize| -> Result<V, String> {
-                let p = r.map_err(|e| format!("{kind}: {e:?}"))?;
+                let mut p = r.map_err(|e| format!("{kind}: {e:?}"))?;
+                // the op's own spindle speed (G97, constant rpm) and coolant
+                match a.get("rpm") {
+                    None => {}
+                    Some(V::Num(n)) if n.is_finite() && *n >= 1.0 && n.fract() == 0.0 => {
+                        p.spindle = ops::Spindle::Rpm(*n)
+                    }
+                    Some(v) => return Err(format!("`rpm:` is a whole number of rpm, not {v:?}")),
+                }
+                if let Some(c) = a.get("coolant") {
+                    // by the words' table (forge-turn's), never a match on built-in-like words
+                    let c = match c {
+                        V::Str(w) => forge_turn::post::coolant_of_word(w)
+                            .ok_or("coolant: \"flood\", \"mist\", \"through\" or \"off\"")?,
+                        _ => return Err("coolant: \"flood\", \"mist\", \"through\" or \"off\"".into()),
+                    };
+                    let w = forge_turn::post::coolant_word(c);
+                    if let Some(m) = &me.setups[s].1.machine
+                        && c != forge_post::Coolant::Off
+                        && !m.coolants.is_empty()
+                        && !m.coolants.iter().any(|x| x == w)
+                    {
+                        return Err(format!(
+                            "coolant: the machine `{}` has no {w} coolant (it has: {})",
+                            m.name,
+                            m.coolants.join(", ")
+                        ));
+                    }
+                    p.coolant = Some(c);
+                }
                 me.paths.push((name.to_string(), s, p));
                 me.ops.push(OpOut {
                     name: name.into(),

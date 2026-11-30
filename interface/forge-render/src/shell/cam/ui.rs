@@ -1330,11 +1330,13 @@ fn arg_field_tip(
     places: &mut Places,
 ) {
     row(ui, t, label, DLG_W, 30.0, |ui| {
+        // room for the unit as it measures (`mm/rev`, `m/min` are wider than `mm`), never cut
+        let uw = ui.painter().layout_no_wrap(unit.to_string(), sans(12.0), t.ink2).size().x;
         let r = ui.add(
             egui::TextEdit::singleline(v)
                 .font(sans(13.0))
                 .hint_text(hint)
-                .desired_width(ui.available_width() - 40.0)
+                .desired_width(ui.available_width() - (uw + 12.0).max(40.0))
                 .margin(vec2(7.0, 5.0)),
         );
         if !tip.is_empty() {
@@ -1494,6 +1496,7 @@ fn op_dialog(
                     Kind::Deg => arg_field_tip(ui, t, f.label, &mut val, &hint, &tip, "\u{b0}", &key, places),
                     Kind::Z => arg_field(ui, t, f.label, &mut val, &hint, "mm z", &key, places),
                     Kind::Count => arg_field(ui, t, f.label, &mut val, &hint, "", &key, places),
+                    Kind::Num(unit) => arg_field_tip(ui, t, f.label, &mut val, &hint, &tip, unit, &key, places),
                     Kind::Text => arg_field(ui, t, f.label, &mut val, &hint, "", &key, places),
                     Kind::Choice(words) => {
                         let mut items: Vec<(String, String)> = vec![];
@@ -1526,7 +1529,12 @@ fn op_dialog(
                                 fact(ui, t, "Feed", &format!("{} mm/min", num(fd.round())), DLG_W, t.ink);
                             }
                             if let (Some(vc), Some(fz)) = (o.vc, o.fz) {
-                                fact(ui, t, "Cutting speed · per tooth", &format!("{} m/min · {} mm", num(vc.round()), num(fz)), DLG_W, t.ink);
+                                // a lathe's insert feeds per revolution, a mill's cutter per tooth
+                                if super::schema::is_turning_op(spec.func) {
+                                    fact(ui, t, "Cutting speed · per rev", &format!("{} m/min · {} mm/rev", num(vc.round()), num(fz)), DLG_W, t.ink);
+                                } else {
+                                    fact(ui, t, "Cutting speed · per tooth", &format!("{} m/min · {} mm", num(vc.round()), num(fz)), DLG_W, t.ink);
+                                }
                             }
                             if let Some(h) = o.hex {
                                 fact(ui, t, "Chip thickness (thinned)", &format!("{} mm", num(h)), DLG_W, t.ink);

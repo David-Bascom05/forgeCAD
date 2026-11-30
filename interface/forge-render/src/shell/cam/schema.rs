@@ -46,6 +46,8 @@ pub enum Kind {
     Z,
     /// A count (passes).
     Count,
+    /// A number in this unit (a feed per revolution, a surface speed, a spindle speed).
+    Num(&'static str),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -98,6 +100,8 @@ use Kind::{Choice, Count, Deg, Hole, Len, Sketch, Text, Z};
 use Tab::{Geometry, Heights, Linking, Passes};
 
 const TOOL: Field = req("tool", "Tool", Tab::Tool, Kind::Tool);
+/// A milling op's own coolant (over the program's).
+const COOL: Field = f("coolant", "Coolant", Tab::Tool, Kind::Choice(&["flood", "mist", "through", "off"]), "the program's");
 
 pub const OPS: &[OpSpec] = &[
     OpSpec {
@@ -111,6 +115,7 @@ pub const OPS: &[OpSpec] = &[
             f("to", "Bottom height", Heights, Len, "the part's top"),
             f("step", "Max stepdown", Passes, Len, "half the tool's diameter"),
             f("leave_axial", "Axial stock to leave", Passes, Len, "0 (floors)"),
+            COOL,
         ],
     },
     OpSpec {
@@ -128,6 +133,7 @@ pub const OPS: &[OpSpec] = &[
             f("leave", "Radial stock to leave", Passes, Len, "0 (walls)"),
             f("leave_axial", "Axial stock to leave", Passes, Len, "0 (floors)"),
             f("ramp", "Helical ramp angle", Linking, Deg, "plunge"),
+            COOL,
         ],
     },
     OpSpec {
@@ -226,6 +232,7 @@ pub const OPS: &[OpSpec] = &[
                 "where the path starts",
             ),
             f("overlap", "Overlap", Linking, Len, "0"),
+            COOL,
         ],
     },
     OpSpec {
@@ -250,6 +257,7 @@ pub const OPS: &[OpSpec] = &[
             f("leave", "Radial stock to leave", Passes, Len, "0 (walls)"),
             f("leave_axial", "Axial stock to leave", Passes, Len, "0 (floors)"),
             f("ramp", "Helical ramp angle", Linking, Deg, "plunge"),
+            COOL,
         ],
     },
     OpSpec {
@@ -263,6 +271,7 @@ pub const OPS: &[OpSpec] = &[
             f("at", "Top height", Heights, Len, "the part's top"),
             req("size", "Chamfer size", Passes, Len),
             f("tip_offset", "Tip offset", Passes, Len, "0.2"),
+            COOL,
         ],
     },
     OpSpec {
@@ -279,6 +288,7 @@ pub const OPS: &[OpSpec] = &[
             f("step", "Max stepdown", Passes, Len, "half the tool's diameter"),
             f("offset", "Sideways offset", Passes, Len, "0 (+ left, − right)"),
             f("axial_offset", "Axial offset", Passes, Len, "0"),
+            COOL,
         ],
     },
     OpSpec {
@@ -290,6 +300,7 @@ pub const OPS: &[OpSpec] = &[
         fields: &[
             req("#1", "Hole feature", Geometry, Hole),
             f("plan", "Plan", Passes, Choice(&["auto", "drill"]), "auto"),
+            COOL,
         ],
     },
     OpSpec {
@@ -313,6 +324,7 @@ pub const OPS: &[OpSpec] = &[
             f("hand", "Hand", Passes, Choice(&["right", "left"]), "right"),
             f("starts", "Starts", Passes, Count, "1"),
             f("lead", "Lead in", Linking, Choice(&["line", "arc"]), "line"),
+            COOL,
         ],
     },
     OpSpec {
@@ -330,6 +342,7 @@ pub const OPS: &[OpSpec] = &[
             f("leave", "Radial stock to leave", Passes, Len, "0 (walls)"),
             f("leave_axial", "Axial stock to leave", Passes, Len, "0 (floor)"),
             f("ramp", "Helical ramp angle", Linking, Deg, "3 (at most 30)"),
+            COOL,
         ],
     },
     // opt-in: last of its group (a small button); nothing picks it in Clear's place
@@ -355,6 +368,7 @@ pub const OPS: &[OpSpec] = &[
             f("sweep", "Pass direction", Passes, Deg, "0 (from +x)"),
             f("leave", "Radial stock to leave", Passes, Len, "0 (walls)"),
             f("step_length", "Step length", Linking, Len, "the engine's"),
+            COOL,
         ],
     },
     // 3D (forge-cam-3d's surfacing, docs/cam.md): rough by levels, then finish
@@ -373,6 +387,7 @@ pub const OPS: &[OpSpec] = &[
             f("stepover", "Stepover", Passes, Len, "the language's default"),
             f("leave", "Stock to leave", Passes, Len, "the language's default"),
             f("grid", "Grid", Passes, Len, "the language's default"),
+            COOL,
         ],
     },
     OpSpec {
@@ -394,6 +409,7 @@ pub const OPS: &[OpSpec] = &[
                 "the language's default",
             ),
             f("leave", "Stock to leave", Passes, Len, "the language's default"),
+            COOL,
         ],
     },
     OpSpec {
@@ -409,6 +425,7 @@ pub const OPS: &[OpSpec] = &[
             f("to", "Bottom height", Heights, Len, "the language's default"),
             f("step", "Stepdown", Passes, Len, "the language's default"),
             f("grid", "Grid", Passes, Len, "the language's default"),
+            COOL,
         ],
     },
     OpSpec {
@@ -435,6 +452,7 @@ pub const OPS: &[OpSpec] = &[
                 Len,
                 "the language's default",
             ),
+            COOL,
         ],
     },
     OpSpec {
@@ -464,6 +482,7 @@ pub const OPS: &[OpSpec] = &[
             f("from", "Top height", Heights, Len, "the language's default"),
             f("to", "Bottom height", Heights, Len, "the language's default"),
             f("grid", "Grid", Passes, Len, "the language's default"),
+            COOL,
         ],
     },
     OpSpec {
@@ -489,11 +508,17 @@ pub const OPS: &[OpSpec] = &[
             f("margin", "Grow by", Passes, Len, "the language's default"),
             f("angle", "Row angle", Passes, Deg, "the language's default"),
             f("grid", "Grid", Passes, Len, "the language's default"),
+            COOL,
         ],
     },
 ];
 
 const LTOOL: Field = req("tool", "Tool", Tab::Tool, Kind::Tool);
+/// A turning op's own cutting data and coolant (over the tool's and the stock's data).
+const LFEED: Field = f("feed", "Feed per revolution", Tab::Tool, Kind::Num("mm/rev"), "the tool's data");
+const LVC: Field = f("vc", "Surface speed", Tab::Tool, Kind::Num("m/min"), "the tool's data");
+const LRPM: Field = f("rpm", "Spindle speed (fixed)", Tab::Tool, Kind::Num("rpm"), "constant surface speed");
+const LCOOL: Field = f("coolant", "Coolant", Tab::Tool, Kind::Choice(&["flood", "mist", "through", "off"]), "none");
 
 /// Turning (forge-turn-lang, docs/cam-turning.md): z along the spindle, diameters across it.
 pub const TURN_OPS: &[OpSpec] = &[
@@ -507,6 +532,10 @@ pub const TURN_OPS: &[OpSpec] = &[
             LTOOL,
             req("to", "Face to Z", Geometry, Z),
             f("step", "Max depth per pass", Passes, Len, "the tool's ap"),
+            LFEED,
+            LVC,
+            LRPM,
+            LCOOL,
         ],
     },
     OpSpec {
@@ -521,6 +550,10 @@ pub const TURN_OPS: &[OpSpec] = &[
             f("top", "From diameter", Geometry, Len, "the bar"),
             f("step", "Depth of cut", Passes, Len, "the tool's ap"),
             f("leave", "Stock to leave", Passes, Len, "0"),
+            LFEED,
+            LVC,
+            LRPM,
+            LCOOL,
         ],
     },
     OpSpec {
@@ -533,6 +566,10 @@ pub const TURN_OPS: &[OpSpec] = &[
             LTOOL,
             f("to", "To Z", Geometry, Z, "the part's back"),
             f("leave", "Stock to leave", Passes, Len, "0"),
+            LFEED,
+            LVC,
+            LRPM,
+            LCOOL,
         ],
     },
     OpSpec {
@@ -547,6 +584,10 @@ pub const TURN_OPS: &[OpSpec] = &[
             f("to", "To Z", Geometry, Z, "the bore's bottom"),
             f("step", "Depth of cut", Passes, Len, "the tool's ap"),
             f("leave", "Stock to leave", Passes, Len, "0"),
+            LFEED,
+            LVC,
+            LRPM,
+            LCOOL,
         ],
     },
     OpSpec {
@@ -560,6 +601,10 @@ pub const TURN_OPS: &[OpSpec] = &[
             req("from", "From Z", Geometry, Z),
             req("to", "To Z", Geometry, Z),
             req("r", "Bottom radius", Geometry, Len),
+            LFEED,
+            LVC,
+            LRPM,
+            LCOOL,
         ],
     },
     OpSpec {
@@ -575,6 +620,10 @@ pub const TURN_OPS: &[OpSpec] = &[
             req("from", "From Z", Geometry, Z),
             req("to", "To Z", Geometry, Z),
             f("passes", "Passes", Passes, Count, "8"),
+            LFEED,
+            LVC,
+            LRPM,
+            LCOOL,
         ],
     },
     OpSpec {
@@ -587,6 +636,10 @@ pub const TURN_OPS: &[OpSpec] = &[
             LTOOL,
             req("to", "To Z", Geometry, Z),
             f("peck", "Peck", Passes, Len, "0 (none)"),
+            LFEED,
+            LVC,
+            LRPM,
+            LCOOL,
         ],
     },
     OpSpec {
@@ -595,7 +648,7 @@ pub const TURN_OPS: &[OpSpec] = &[
         group: "Turning",
         icon: "cam_chamfer",
         what: "The blade's side on the part's back face at Z, through the centre",
-        fields: &[LTOOL, req("at", "At Z", Geometry, Z)],
+        fields: &[LTOOL, req("at", "At Z", Geometry, Z), LFEED, LVC, LRPM, LCOOL],
     },
 ];
 

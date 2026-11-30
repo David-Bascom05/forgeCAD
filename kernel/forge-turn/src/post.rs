@@ -110,6 +110,17 @@ impl Dialect {
         Ok(d)
     }
 
+    /// The code for a coolant (`coolant_flood`, `coolant_mist`, `coolant_through`,
+    /// `coolant_off`); empty where the dialect has none.
+    pub fn coolant(&self, c: forge_post::Coolant) -> &str {
+        self.s(match c {
+            forge_post::Coolant::Flood => "coolant_flood",
+            forge_post::Coolant::Mist => "coolant_mist",
+            forge_post::Coolant::Through => "coolant_through",
+            forge_post::Coolant::Off => "coolant_off",
+        })
+    }
+
     /// The code that sets the program's units (`{units}` in `safe_start`).
     fn units(&self) -> &str {
         if self.inch {
@@ -156,6 +167,8 @@ pub enum QRec {
         max_rpm: Q,
     },
     Rpm(Q),
+    /// The op's coolant (the dialect's `coolant_flood` .. `coolant_off`).
+    Coolant(forge_post::Coolant),
     Rapid([Q; 2]),
     Feed([Q; 2], Q),
     /// The centre's X is a diameter too, of the start's parity.
@@ -187,12 +200,34 @@ pub enum Motion {
     Tool(u32),
     Css(Q, Q),
     Rpm(Q),
+    Coolant(forge_post::Coolant),
     Rapid([Q; 2]),
     Feed([Q; 2], Q),
     Arc { to: [Q; 2], c: [Q; 2], cw: bool, f: Q },
     Thread { to: [Q; 2], pitch: Q },
     Stop,
     Home,
+}
+
+/// The coolants as the language says them.
+pub const COOLANT_WORDS: [(&str, forge_post::Coolant); 4] = [
+    ("flood", forge_post::Coolant::Flood),
+    ("mist", forge_post::Coolant::Mist),
+    ("through", forge_post::Coolant::Through),
+    ("off", forge_post::Coolant::Off),
+];
+
+/// A coolant as the language says it.
+pub fn coolant_word(c: forge_post::Coolant) -> &'static str {
+    COOLANT_WORDS
+        .iter()
+        .find(|(_, k)| *k == c)
+        .map_or("off", |(w, _)| w)
+}
+
+/// The coolant a word names.
+pub fn coolant_of_word(w: &str) -> Option<forge_post::Coolant> {
+    COOLANT_WORDS.iter().find(|(n, _)| *n == w).map(|(_, k)| *k)
 }
 
 fn q(x: f64, k: u32) -> Result<Q, PostError> {
@@ -230,6 +265,16 @@ pub fn quantize(ops: &[OpPath], number: u32, title: &str, d: &Dialect) -> Result
                 max_rpm: q(max_rpm, 0)?,
             }),
             Spindle::Rpm(r) => recs.push(QRec::Rpm(q(r, 0)?)),
+        }
+        if let Some(c) = op.coolant {
+            if d.coolant(c).is_empty() {
+                return Err(PostError::Dialect(format!(
+                    "{} has no code for {} coolant (coolant: \"off\", or another)",
+                    d.name,
+                    coolant_word(c)
+                )));
+            }
+            recs.push(QRec::Coolant(c));
         }
         let tip = op.tool.tip;
         let pos = |p: [f64; 2]| -> Result<[Q; 2], PostError> {
@@ -281,6 +326,12 @@ pub fn quantize(ops: &[OpPath], number: u32, title: &str, d: &Dialect) -> Result
             }
             recs.push(r);
         }
+        // the op's coolant off with its spindle
+        if op.coolant.is_some_and(|c| c != forge_post::Coolant::Off)
+            && !d.coolant(forge_post::Coolant::Off).is_empty()
+        {
+            recs.push(QRec::Coolant(forge_post::Coolant::Off));
+        }
         recs.push(QRec::Stop);
     }
     recs.push(QRec::Home);
@@ -300,6 +351,7 @@ pub fn motions(p: &QProgram) -> Vec<Motion> {
             QRec::Tool { t, .. } => Motion::Tool(*t),
             QRec::Css { vc, max_rpm } => Motion::Css(*vc, *max_rpm),
             QRec::Rpm(r) => Motion::Rpm(*r),
+            QRec::Coolant(c) => Motion::Coolant(*c),
             QRec::Rapid(p) => Motion::Rapid(*p),
             QRec::Feed(p, f) => Motion::Feed(*p, *f),
             QRec::Arc { to, c, cw, f } => Motion::Arc {
@@ -406,6 +458,7 @@ pub fn print(p: &QProgram, d: &Dialect) -> String {
                     emit(fill(&l, &[("rpm", r.to_string())]), &mut lines);
                 }
             }
+            QRec::Coolant(c) => emit(d.coolant(*c).to_string(), &mut lines),
             QRec::Rapid(v) | QRec::Feed(v, _) | QRec::Thread { to: v, .. } | QRec::Arc { to: v, .. } => {
                 let (g, force) = match r {
                     QRec::Rapid(_) => ("G00", false),
@@ -613,6 +666,19 @@ pub fn read(text: &str, d: &Dialect) -> Result<Vec<Motion>, ReadError> {
         }
         if line == d.s("spindle_stop") {
             out.push(Motion::Stop);
+            continue;
+        }
+        // a coolant code, as the dialect writes it
+        if let Some(c) = [
+            forge_post::Coolant::Flood,
+            forge_post::Coolant::Mist,
+            forge_post::Coolant::Through,
+            forge_post::Coolant::Off,
+        ]
+        .into_iter()
+        .find(|c| !d.coolant(*c).is_empty() && line == d.coolant(*c))
+        {
+            out.push(Motion::Coolant(c));
             continue;
         }
         // the units: the dialect's code for the other system is a program this post did not

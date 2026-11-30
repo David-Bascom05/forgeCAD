@@ -1245,3 +1245,84 @@ fn units_choose_inches_and_back() {
     h.step();
     assert!(!text(&h).contains("units:"), "{}", text(&h));
 }
+
+/// The op sheet's Tool tab: Coolant chooses the op's own (`coolant: "mist"` written), over the
+/// program's; generated again it posts M07 for that op.
+#[test]
+fn an_ops_coolant_is_chosen_in_its_sheet() {
+    let Some((mut h, _)) = open("coolant") else { return };
+    assert!(h.click("cam:row:skim"));
+    h.step();
+    h.gui.shell.cam.as_mut().unwrap().command(forge_render::shell::cam::Cmd::Edit("skim".into()));
+    for _ in 0..4 {
+        h.step();
+    }
+    assert!(h.placed("cam:op:ok").is_some(), "the op dialog");
+    tap(&mut h, "cam:op:tab:0");
+    tap(&mut h, "cam:op:arg:coolant");
+    shot(&mut h, "cam-op-coolant-open");
+    // items: the default, then flood, mist, through, off
+    tap(&mut h, "cam:op:arg:coolant:2");
+    h.step();
+    shot(&mut h, "cam-op-coolant");
+    tap(&mut h, "cam:op:ok");
+    h.step();
+    assert!(text(&h).contains("coolant: \"mist\""), "{}", text(&h));
+    settle(&mut h);
+    let w = h.gui.shell.cam.as_ref().unwrap();
+    let p = w.run.as_ref().unwrap().program("prog").expect("posted");
+    assert!(p.text.as_deref().is_some_and(|t| t.contains("M07")), "{:?}", p.error);
+}
+
+/// A turning op's sheet offers its own feed, surface speed, fixed spindle speed and coolant.
+#[test]
+fn a_turning_ops_sheet_offers_its_cutting_data_and_coolant() {
+    let spec = forge_render::shell::cam::schema::spec("turn_rough").unwrap();
+    for a in ["feed", "vc", "rpm", "coolant"] {
+        assert!(spec.fields.iter().any(|f| f.arg == a), "turn_rough offers no `{a}`");
+    }
+    for s in forge_render::shell::cam::schema::OPS {
+        if s.group != "Turning" {
+            assert!(s.fields.iter().any(|f| f.arg == "coolant"), "{} offers no coolant", s.func);
+        }
+    }
+}
+
+/// A turning op's sheet, its Tool tab: its own feed, surface speed, fixed speed and coolant.
+#[test]
+fn a_turning_ops_sheet_shows_its_cutting_fields() {
+    let ex = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/machined"));
+    let dir = std::env::temp_dir().join(format!("fg-cam-ui-{}-turncut", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["shaft.fg", "shaft_turn.fg"] {
+        std::fs::copy(ex.join(f), dir.join(f)).unwrap();
+    }
+    let mut h = match Headless::new((1500.0, 1000.0), 1.0) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("skipped: {e}");
+            return;
+        }
+    };
+    h.step();
+    h.gui.open(dir.join("shaft_turn.fg").to_str().unwrap());
+    let t = std::time::Instant::now();
+    while t.elapsed().as_secs() < 120 && !h.until(generated) {}
+    assert!(generated(&h.gui), "never generated: {}", h.gui.shell.status);
+    h.gui.shell.cam.as_mut().unwrap().command(forge_render::shell::cam::Cmd::Select("rough".into()));
+    h.gui.shell.cam.as_mut().unwrap().command(forge_render::shell::cam::Cmd::Edit("rough".into()));
+    for _ in 0..6 {
+        h.step();
+    }
+    tap(&mut h, "cam:op:tab:0");
+    for a in ["feed", "vc", "rpm", "coolant"] {
+        assert!(h.placed(&format!("cam:op:arg:{a}")).is_some(), "no {a} field");
+    }
+    tap(&mut h, "cam:op:arg:feed");
+    h.text("0.21");
+    h.step();
+    shot(&mut h, "cam-turn-rough-cutting");
+    tap(&mut h, "cam:op:ok");
+    h.step();
+    assert!(text(&h).contains("feed: 0.21"), "{}", text(&h));
+}

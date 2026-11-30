@@ -55,6 +55,14 @@ spheres and tori about it. Any other face (a flat, a cross hole) is refused by n
 | `turn_thread(op, tool:, d:, pitch:, from:, to:, passes: 8)` | an ISO metric thread (60°), radial infeed of equal chip area; the thread is a declared removal. External with a thread insert (the part shows the major diameter); internal with an ID thread insert (the part shows the minor diameter, d − 5H/4, H = p·√3/2) |
 | `part_off(op, tool:, at: Z)` | the blade's side on the part's back face at Z, through the centre |
 | `turn_drill(op, tool:, to: Z, peck: 0)` | a drill on the centre line |
+
+Every turning op also takes its own cutting data and coolant, over the tool's and the stock's
+data. `feed:` is mm/rev and `vc:` is m/min, both above 0; the op's cutting data then names them
+as the op's. `rpm:` is a fixed spindle speed (G97 in place of constant surface speed, held to
+the spindle's range by G5). `coolant:` is `"flood"`, `"mist"`, `"through"` or `"off"`: it is
+posted after the op's spindle code and turned off with it, and it is refused if the machine or
+the post has no such code (the lathe posts write `M08`/`M09`; fanuc-lathe and linuxcnc-lathe
+also have mist).
 | `lathe_program(op, post:, number:, units:)` | posts and certifies the setup's ops: `fanuc-lathe`, `haas-lathe`, `linuxcnc-lathe`. `units: "inch"`: G20, X and Z in inches (4 decimals), feeds in inch/rev (4), the thread lead in inches (6), the constant surface speed in ft/min (vc / 0.3048); read back to mm exactly and certified. An inch step (0.00254 mm) coarser than the setup's `tol:` (0.002 by default) is a warning: a finish exact in mm may post past the tolerance and is then refused (`tol: 0.006`, or mm) |
 
 The built-in tools: `od-rough-cnmg` (CNMG120408 in PCLNR2525M12), `od-finish-dnmg` (DNMG150404 in
