@@ -2763,8 +2763,7 @@ impl Shell {
                     &t,
                     v,
                     a,
-                    &fg.source,
-                    &fg.path,
+                    (&fg.source, &fg.path),
                     &mut out,
                     &mut places,
                 ));

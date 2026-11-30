@@ -86,13 +86,12 @@ impl super::Shell {
         t: &super::theme::Theme,
         v: Rect,
         a: &mut AsmPanel,
-        src: &str,
-        doc: &str,
+        (src, doc): (&str, &str),
         out: &mut Vec<FgAct>,
         places: &mut Vec<(String, Rect)>,
     ) -> Option<Rect> {
         use super::theme::{mono, sans};
-        let Some(r) = a.replacing.as_mut() else { return None };
+        let r = a.replacing.as_mut()?;
         let mut close = false;
         let mut send = None;
         let mut chosen = None;
