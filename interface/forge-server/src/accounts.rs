@@ -336,6 +336,12 @@ pub struct Accounts {
     fails: Mutex<Fails>,
 }
 
+impl std::fmt::Debug for Accounts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Accounts")
+    }
+}
+
 impl Accounts {
     pub fn new(db: Box<dyn Db>) -> Accounts {
         Accounts {

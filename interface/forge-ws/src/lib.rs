@@ -30,6 +30,10 @@ pub enum Role {
 /// An upgrade request as the server read it.
 #[derive(Clone, Debug, Default)]
 pub struct Request {
+    /// GET, POST, ... (as sent).
+    pub method: String,
+    /// HTTP/1.1 (as sent).
+    pub version: String,
     pub path: String,
     pub query: String,
     pub headers: Vec<(String, String)>,
@@ -53,36 +57,24 @@ impl Request {
 /// A refusal of an upgrade: the HTTP status and a short reason (sent as the body).
 pub struct Refuse(pub u16, pub &'static str);
 
-/// Reads the upgrade request on `s`, asks `check` whether to accept it, and answers. On a
-/// refusal the HTTP answer is written and the error says why.
-pub fn accept(
-    s: TcpStream,
-    max: usize,
-    check: impl FnOnce(&Request) -> Result<(), Refuse>,
-) -> io::Result<(Reader, Writer, Request)> {
+/// Reads a request's head on `s` (at most [`MAX_HEAD`]): the reader (which may hold the start of
+/// a body), the writing half and the request. [`upgrade`] then answers a WebSocket upgrade;
+/// another request (a server's HTTP API) is the caller's to answer, with [`respond`].
+pub fn read_request(s: TcpStream) -> io::Result<(BufReader<TcpStream>, TcpStream, Request)> {
     let mut r = BufReader::new(s.try_clone()?);
-    let mut w = s;
     let head = read_head(&mut r)?;
-    let refuse = |w: &mut TcpStream, code: u16, why: &str| -> io::Error {
-        let body = why.as_bytes();
-        let _ = write!(
-            w,
-            "HTTP/1.1 {code} {}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            reason(code),
-            body.len()
-        );
-        let _ = w.write_all(body);
-        io::Error::new(io::ErrorKind::PermissionDenied, format!("{code} {why}"))
-    };
     let mut lines = head.split("\r\n");
     let first = lines.next().unwrap_or_default();
     let mut words = first.split(' ');
-    let (method, target, version) = (words.next(), words.next().unwrap_or(""), words.next());
-    if method != Some("GET") || version != Some("HTTP/1.1") {
-        return Err(refuse(&mut w, 400, "a WebSocket upgrade is GET ... HTTP/1.1"));
-    }
+    let (method, target, version) = (
+        words.next().unwrap_or(""),
+        words.next().unwrap_or(""),
+        words.next().unwrap_or(""),
+    );
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let q = Request {
+        method: method.into(),
+        version: version.into(),
         path: path.into(),
         query: query.into(),
         headers: lines
@@ -90,6 +82,67 @@ pub fn accept(
             .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
             .collect(),
     };
+    Ok((r, s, q))
+}
+
+/// An HTTP answer with a body, then the connection is closed (`Connection: close`). `headers`
+/// are extra lines (a Set-Cookie, say).
+pub fn respond(
+    w: &mut TcpStream,
+    code: u16,
+    content_type: &str,
+    headers: &[(&str, String)],
+    body: &[u8],
+) -> io::Result<()> {
+    let mut head = format!(
+        "HTTP/1.1 {code} {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\n\
+         X-Content-Type-Options: nosniff\r\nConnection: close\r\n",
+        reason(code),
+        body.len()
+    );
+    for (k, v) in headers {
+        // a header's value never carries a line break (no response splitting)
+        if v.contains(['\r', '\n']) || k.contains(['\r', '\n', ':']) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a header with a line break",
+            ));
+        }
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    head.push_str("\r\n");
+    w.write_all(head.as_bytes())?;
+    w.write_all(body)?;
+    w.flush()
+}
+
+/// Reads the upgrade request on `s`, asks `check` whether to accept it, and answers. On a
+/// refusal the HTTP answer is written and the error says why.
+pub fn accept(
+    s: TcpStream,
+    max: usize,
+    check: impl FnOnce(&Request) -> Result<(), Refuse>,
+) -> io::Result<(Reader, Writer, Request)> {
+    let (r, w, q) = read_request(s)?;
+    upgrade(r, w, q, max, check)
+}
+
+/// Answers an upgrade request already read ([`read_request`]): refused (an HTTP error, and the
+/// error says why) unless it is a WebSocket upgrade `check` accepts.
+pub fn upgrade(
+    r: BufReader<TcpStream>,
+    mut w: TcpStream,
+    q: Request,
+    max: usize,
+    check: impl FnOnce(&Request) -> Result<(), Refuse>,
+) -> io::Result<(Reader, Writer, Request)> {
+    let refuse = |w: &mut TcpStream, code: u16, why: &str| -> io::Error {
+        let _ = respond(w, code, "text/plain", &[], why.as_bytes());
+        io::Error::new(io::ErrorKind::PermissionDenied, format!("{code} {why}"))
+    };
+    if q.method != "GET" || q.version != "HTTP/1.1" {
+        return Err(refuse(&mut w, 400, "a WebSocket upgrade is GET ... HTTP/1.1"));
+    }
     let has = |k: &str, token: &str| {
         q.header(k)
             .is_some_and(|v| v.split(',').any(|t| t.trim().eq_ignore_ascii_case(token)))

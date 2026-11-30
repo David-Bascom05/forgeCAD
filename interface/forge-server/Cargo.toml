@@ -19,6 +19,8 @@ forge-history = { path = "../forge-history" }
 forge-git = { path = "../../kernel/forge-git" }
 # third-party, server only (docs/dependencies.md): Argon2id passwords, the OS's CSPRNG
 argon2 = "0.6"
+# the Postgres store and accounts (--db); its async runtime stays inside its blocking API
+postgres = "0.19"
 getrandom = "0.4"
 
 [features]
