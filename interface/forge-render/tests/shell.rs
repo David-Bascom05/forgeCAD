@@ -529,6 +529,58 @@ fn in_a_sketch_faces_do_not_answer_the_pointer_and_orbiting_stays_put_until_look
     );
 }
 
+/// Frames by the clock till a view change is over.
+fn settle(h: &mut Headless) {
+    for _ in 0..200 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        if !h.gui.view.as_ref().unwrap().nav.moving() {
+            break;
+        }
+    }
+    step_some(h);
+}
+
+/// A sketch is drawn square on and by a parallel lens even when the user's views are in
+/// perspective: a hole is a circle, its bore unseen, wherever it sits. Turned away while
+/// sketching, it stays parallel; closed, the view goes back to where it was, in perspective.
+#[test]
+fn a_sketch_is_seen_square_on_by_a_parallel_lens_and_closing_it_goes_back() {
+    let Some((mut h, _)) = file_part(BLOCK) else {
+        return;
+    };
+    h.gui.shell.out.push(Action::Parallel(false));
+    settle(&mut h);
+    let before = h.gui.view.as_ref().unwrap().nav.camera;
+    assert!(!before.parallel);
+    sketch_on(&mut h, "xy");
+    settle(&mut h);
+    let c = h.gui.view.as_ref().unwrap().nav.camera;
+    assert!(c.parallel, "a sketch by a parallel lens");
+    assert!(c.axes().0[2] < -0.9999, "square on to xy: {:?}", c.axes().0);
+    assert!(!h.gui.shell.view.parallel, "the user's own choice is kept");
+    // turned away, still parallel
+    h.gui.view.as_mut().unwrap().nav.camera.yaw += 0.7;
+    step_some(&mut h);
+    assert!(h.gui.view.as_ref().unwrap().nav.camera.parallel);
+    h.gui.shell.out.push(Action::CancelSketch);
+    settle(&mut h);
+    assert!(h.gui.shell.sketch.is_none());
+    let back = h.gui.view.as_ref().unwrap().nav.camera;
+    assert!(!back.parallel, "back in perspective");
+    for (a, b) in [
+        (back.yaw, before.yaw),
+        (back.pitch, before.pitch),
+        (back.fovy, before.fovy),
+    ] {
+        assert!((a - b).abs() < 1e-4, "{back:?} {before:?}");
+    }
+    assert!(
+        (back.dist - before.dist).abs() < before.dist * 1e-4,
+        "{back:?} {before:?}"
+    );
+}
+
 fn esc(h: &mut Headless) {
     h.key(egui::Key::Escape);
     step_some(h);
