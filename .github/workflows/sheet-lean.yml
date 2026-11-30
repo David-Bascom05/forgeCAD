@@ -10,10 +10,14 @@ on:
   push:
     branches: [main]
     paths: ["verify/sheet/**", "verify/ieee754/**", "verify/winding2d/**", "kernel/forge-sheet/**", "interface/forge-lang/src/sheet*",
-      "interface/forge-lang/tests/sheet_lean_diff*", ".github/workflows/sheet-lean.yml"]
+      "interface/forge-lang/tests/sheet_lean_diff*", ".github/workflows/sheet-lean.yml",
+      # sheet_lean_diff walks examples/ and parts/sheet into its digest, evaluated through forge-lang and forge-sheet-core
+      "examples/**/*.fg", "interface/forge-lang/parts/sheet/**", "kernel/forge-sheet-core/**", "interface/forge-lang/src/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/**"]
   pull_request:
     paths: ["verify/sheet/**", "verify/ieee754/**", "verify/winding2d/**", "kernel/forge-sheet/**", "interface/forge-lang/src/sheet*",
-      "interface/forge-lang/tests/sheet_lean_diff*", ".github/workflows/sheet-lean.yml"]
+      "interface/forge-lang/tests/sheet_lean_diff*", ".github/workflows/sheet-lean.yml",
+      # sheet_lean_diff walks examples/ and parts/sheet into its digest, evaluated through forge-lang and forge-sheet-core
+      "examples/**/*.fg", "interface/forge-lang/parts/sheet/**", "kernel/forge-sheet-core/**", "interface/forge-lang/src/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/**"]
   workflow_dispatch:
 
 # A new push to a pull request cancels that pull request's runs still queued or running for its
