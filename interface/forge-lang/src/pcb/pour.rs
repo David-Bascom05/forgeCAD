@@ -190,10 +190,36 @@ fn islands(r: &Region, span: Span) -> Result<Vec<Vec<Vec<Point>>>> {
 }
 impl Board {
     pub fn refill(&mut self) -> Result<()> {
-        let mut result = BTreeMap::new();
         let mut zones: Vec<_> = self.layout.zones.iter().collect();
         zones.sort_by_key(|(id, z)| (std::cmp::Reverse(z.priority), *id));
-        for (k, (id, z)) in zones.iter().enumerate() {
+        // each zone's fill reads the board and the higher zones' boundaries, never another fill:
+        // the zones fill on all cores, the islands taken in zone order (the first fault is the
+        // first zone's, as one at a time)
+        let this = &*self;
+        let filled = crate::par::map(zones.len(), |k| this.fill(&zones, k));
+        let mut result = BTreeMap::new();
+        for (k, fill) in filled.into_iter().enumerate() {
+            let (id, z) = zones[k];
+            for (index, triangles) in fill?.into_iter().enumerate() {
+                result.insert(
+                    format!("{id}#{index}"),
+                    Island {
+                        layer: z.layer.clone(),
+                        net: z.net.clone(),
+                        triangles,
+                        span: z.span,
+                    },
+                );
+            }
+        }
+        self.layout.fills = result;
+        Ok(())
+    }
+
+    /// Zone k's islands (its legal copper, triangulated), zones in fill order.
+    fn fill(&self, zones: &[(&String, &Zone)], k: usize) -> Result<Vec<Vec<Vec<Point>>>> {
+        let z = zones[k].1;
+        {
             let gap = z
                 .gap
                 .max(self.process.as_ref().map_or(0, |p| p.min_spacing_nm))
@@ -307,19 +333,7 @@ impl Board {
                     }
                 }
             }
-            for (index, triangles) in islands(&fill, z.span)?.into_iter().enumerate() {
-                result.insert(
-                    format!("{id}#{index}"),
-                    Island {
-                        layer: z.layer.clone(),
-                        net: z.net.clone(),
-                        triangles,
-                        span: z.span,
-                    },
-                );
-            }
+            islands(&fill, z.span)
         }
-        self.layout.fills = result;
-        Ok(())
     }
 }
