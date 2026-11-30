@@ -8,12 +8,14 @@
 //! (or one in `--origin`) and say `Content-Type: application/json`, which a cross-site form
 //! cannot (CSRF).
 //!
-//!   GET  /api/info                               → {passkeys, sharing, me, shares} (no sign-in needed:
-//!                                                what the console offers; me: null when signed out;
-//!                                                shares: this account may read GET /api/sharing)
+//!   GET  /api/info                               → {passkeys, sharing, me, shares, version, kernel}
+//!                                                (no sign-in needed: what the console offers; me:
+//!                                                null when signed out; shares: this account may read
+//!                                                GET /api/sharing; version: this build and its kernel)
 //!   POST /api/signin {name, password, client?}   → {token, name, role, expires} + Set-Cookie
 //!   POST /api/signout
-//!   GET  /api/me                                 → {name, role, via}
+//!   GET  /api/me                                 → {name, role, via, display}
+//!   POST /api/me {display}                       → {display} (one's own display name)
 //!   POST /api/password {old, new}
 //!   POST /api/reset {code, password}             (a one-time code from an owner or admin)
 //!   GET  /api/accounts                           (owner, admin)
@@ -21,7 +23,8 @@
 //!   POST /api/accounts/NAME/reset                → {code}
 //!   POST /api/accounts/NAME/disabled {disabled}
 //!   GET  /api/accounts/NAME/tokens
-//!   POST /api/accounts/NAME/tokens {label, days?} → {token}   (a device token)
+//!   POST /api/accounts/NAME/tokens {label, days?} → {token}   (a device token: one's own, or an
+//!                                                owner or admin for another)
 //!   POST /api/accounts/NAME/tokens/ID/revoke
 //!   GET  /api/passkeys                           this account's passkeys
 //!   POST /api/passkeys/register/begin            → options for navigator.credentials.create
@@ -115,6 +118,23 @@ fn relative(from: &std::path::Path, to: &std::path::Path) -> String {
             .map(|c| c.as_os_str().to_string_lossy().into_owned()),
     );
     parts.join("/")
+}
+
+/// This build: the server's version and its kernel's short form ("0.1.0 (kernel 1a2b3c4d, lang
+/// 5e6f7a8b)"; the whole id is `forge_sync::KERNEL`).
+pub fn version() -> String {
+    let short: Vec<String> = forge_sync::KERNEL
+        .split('/')
+        .filter(|part| !part.starts_with("rust-"))
+        .map(|part| match part.split_once('-') {
+            Some((what, id)) => {
+                let (id, dirty) = id.split_once('+').map_or((id, ""), |(i, _)| (i, "+dirty"));
+                format!("{what} {}{dirty}", &id[..8.min(id.len())])
+            }
+            None => part.to_string(),
+        })
+        .collect();
+    format!("{} ({})", env!("CARGO_PKG_VERSION"), short.join(", "))
 }
 
 /// A part built and exported once per (its text, this kernel): STEP text, anchors JSON, hash.
@@ -337,6 +357,8 @@ fn handle(r: &mut std::io::BufReader<TcpStream>, q: &forge_ws::Request, api: &Ap
             // asks nothing of the caller: a missing or ended sign-in is `me: null`, not a 401
             let p = cred.as_ref().and_then(|(t, _)| api.accounts.verify(t).ok());
             Ok(ok(Json::obj(vec![
+                ("version", version().into()),
+                ("kernel", forge_sync::KERNEL.into()),
                 (
                     "passkeys",
                     webauthn::Rp::from_origins(api.origins).is_some().into(),
@@ -362,11 +384,27 @@ fn handle(r: &mut std::io::BufReader<TcpStream>, q: &forge_ws::Request, api: &Ap
         }
         ("GET", ["me"]) => {
             let p = who()?;
+            let display = api
+                .accounts
+                .account(p.account)
+                .map_err(auth_err)?
+                .and_then(|a| a.display);
             Ok(ok(Json::obj(vec![
                 ("name", p.name.as_str().into()),
                 ("role", p.role.word().into()),
                 ("via", p.via.word().into()),
+                ("display", display.map_or(Json::Null, Json::from)),
             ])))
+        }
+        ("POST", ["me"]) => {
+            let p = who()?;
+            let raw = body
+                .get("display")
+                .and_then(Json::str)
+                .ok_or_else(|| err(400, "send {display}"))?;
+            let d = api.accounts.set_display(&p, raw).map_err(auth_err)?;
+            audit(api, &p.name, "display", &p.name, &d);
+            Ok(ok(Json::obj(vec![("display", d.into())])))
         }
         ("POST", ["password"]) => {
             let p = who()?;
@@ -452,6 +490,23 @@ fn handle(r: &mut std::io::BufReader<TcpStream>, q: &forge_ws::Request, api: &Ap
                                 ("created", (t.created as f64).into()),
                                 ("expires", t.expires.map_or(Json::Null, |e| (e as f64).into())),
                                 ("last_seen", (t.last_seen as f64).into()),
+                                ("last_used", (t.last_seen as f64).into()),
+                                (
+                                    "client",
+                                    if t.kind == crate::accounts::TokenKind::Session {
+                                        t.label.as_str().into()
+                                    } else {
+                                        Json::Null
+                                    },
+                                ),
+                                (
+                                    "address",
+                                    if t.addr.is_empty() {
+                                        Json::Null
+                                    } else {
+                                        t.addr.as_str().into()
+                                    },
+                                ),
                                 ("this", (t.id == p.token).into()),
                             ])
                         })
@@ -592,7 +647,7 @@ fn handle(r: &mut std::io::BufReader<TcpStream>, q: &forge_ws::Request, api: &Ap
                 .ok_or_else(|| auth_err(AuthError::Denied))?;
             let (token, p) = api
                 .accounts
-                .session_for(&a, &s("client").unwrap_or_else(|| "browser".into()))
+                .session_for(&a, &s("client").unwrap_or_else(|| "browser".into()), &api.addr)
                 .map_err(auth_err)?;
             Ok(signed_in(token, &p, q.header("origin").is_some()))
         }
