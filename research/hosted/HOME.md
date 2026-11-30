@@ -397,7 +397,8 @@ The UX lead's rules hold throughout:
 - **Q2.** Yes: the console is the app's wasm build, one implementation. The master said `--web`
   is off by default. The UX lead's constraint (§5) asks that a stock server still has a graphical
   admin, so the packaged web build is served at `/console/` by default, with `--no-web` to turn
-  it off. This is put back to the master to confirm.
+  it off. The master confirmed this: `--web DIR` points it elsewhere, both flags go in
+  docs/deploy.md, and the JS screens go in H2 together with the new console, not before.
 - **Q3.** Yes: Add passkey on desktop opens the system browser. No new crates.
 - **Q4.** Yes: release is allowed to anyone with editor by default ("allowed by default no
   nonsense"). Admins-only is a per-project opt-in in `.forgecad/project.toml`.
