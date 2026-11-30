@@ -1389,3 +1389,63 @@ fn a_stop_is_placed_in_an_ops_sheet() {
     let t = p.text.as_deref().unwrap_or_default();
     assert!(t.contains("(Clear the chips)") && t.contains("M00"), "{:?}", p.error);
 }
+
+/// NC Programs' Release Check: the whole document as `forgecad cam F certify` checks it, its
+/// verdict in words and colour, what each setup's machine run checked, and what was not.
+#[test]
+fn release_check_shows_the_verdict() {
+    let Some((mut h, _)) = open("release") else { return };
+    tap(&mut h, "tool:NC Programs");
+    h.step();
+    // a tab's click can be taken by a frame that lays the column out again: clicked again until
+    // the panel is open (as nc_programs_post_export_and_go_stale)
+    for k in 0.. {
+        if h.gui.shell.cam.as_ref().is_some_and(|w| w.programs_open) && h.placed("cam:programs:release").is_some() {
+            break;
+        }
+        tap(&mut h, "cam:dock:programs");
+        for _ in 0..20 {
+            h.step();
+        }
+        assert!(k < 6, "NC Programs never opened");
+    }
+    tap(&mut h, "cam:programs:release");
+    h.step();
+    let w = h.gui.shell.cam.as_ref().unwrap();
+    let (_, rel) = w.release.as_ref().expect("checked");
+    assert_eq!(rel.exit(false), 0, "{:?}", rel.violations.iter().map(|v| &v.what).collect::<Vec<_>>());
+    assert!(!rel.machine.is_empty(), "the machine run");
+    assert!(h.placed("cam:release:verdict").is_some());
+    shot(&mut h, "cam-release-check");
+    // an edit makes it out of date: said
+    let w = h.gui.shell.cam.as_mut().unwrap();
+    w.edit(&forge_render::shell::cam::doc::Edit::Set { id: "prof".into(), arg: "leave".into(), text: "0.2".into() });
+    settle(&mut h);
+    let w = h.gui.shell.cam.as_ref().unwrap();
+    assert_ne!(w.release.as_ref().unwrap().0, w.run.as_ref().unwrap().text);
+}
+
+/// The post dialog: New Post from This writes the built-in's table as the project's own
+/// (cam/posts/fanuc-shop.toml) and posts with it; Check Post reads it as data and round-trips
+/// its sample program.
+#[test]
+fn a_project_post_is_made_and_checked_in_the_post_dialog() {
+    let Some((mut h, file)) = open("projpost") else { return };
+    tap(&mut h, "tool:Post Process");
+    h.step();
+    tap(&mut h, "cam:post:new");
+    h.step();
+    let made = file.with_file_name("cam").join("posts").join("fanuc-shop.toml");
+    assert!(made.exists(), "{made:?}");
+    assert!(text(&h).contains("post: \"fanuc-shop\""), "{}", text(&h));
+    settle(&mut h);
+    let w = h.gui.shell.cam.as_ref().unwrap();
+    assert!(forge_render::shell::cam::project_posts(&w.path).contains(&"fanuc-shop".to_string()));
+    let p = w.run.as_ref().unwrap().program("prog").expect("posted");
+    assert!(p.text.is_some(), "{:?}", p.error);
+    tap(&mut h, "cam:post:check");
+    h.step();
+    let w = h.gui.shell.cam.as_ref().unwrap();
+    assert!(matches!(w.post_check, Some((ref n, Ok(_))) if n == "fanuc-shop"), "{:?}", w.post_check);
+    shot(&mut h, "cam-project-post");
+}

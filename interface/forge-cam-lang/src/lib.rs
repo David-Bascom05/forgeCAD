@@ -34,6 +34,7 @@ pub mod machines;
 pub use forge_memo as memo;
 pub mod probing;
 pub mod prof;
+pub mod release;
 pub mod sim;
 pub mod toollog;
 pub mod toolstore;
