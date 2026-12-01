@@ -342,6 +342,8 @@ speed (an order hint: which face this thread tests first; the answer, every face
 no-output (looked up by key only: get, entry, insert, contains)  @ forge-cam-geom/src/boolean.rs|hash-order|type Made = HashMap<(u64, u64, u8), Vec<(Region, Region, Result<Vec<OLoop>, OffsetError>)>>;
 speed (cache answering a function of its own key)  @ forge-cam-geom/src/boolean.rs|static|static MADE: Mutex<Option<Made>> = Mutex::new(None);
 speed (the held answers' budget: whether an answer is kept, never what it is)  @ forge-cam-geom/src/check.rs|atomic|static HELD_TOTAL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+speed (a patch cell's halves, made on first need: a function of the cell and the patch alone; two threads make the same)  @ forge-cam-geom/src/check.rs|lazy|kids: std::sync::OnceLock::new(),
+speed (a patch cell's halves, made on first need: a function of the cell and the patch alone; two threads make the same)  @ forge-cam-geom/src/check.rs|lazy|kids: std::sync::OnceLock<Box<[PCell; 2]>>,
 no-output (a shortcut of the value comparison beside it: one Arc has one kind and digest)  @ forge-cam-geom/src/check.rs|pointer|std::sync::Arc::ptr_eq(&self.0, &o.0)
 no-output (constant tables or print switches)  @ forge-cam-geom/src/check.rs|env|*ON.get_or_init(|| std::env::var_os("FORGE_CAM_CELLS").is_some())
 speed (cache answering a function of its own key: a face box's holds answer, the box alone; looked up by key only)  @ forge-cam-geom/src/check.rs|hash-order|pub struct Held(std::sync::Mutex<std::collections::HashMap<[u64; 4], i32>>);

@@ -437,35 +437,65 @@ impl<'a> Surfacer<'a> {
         let n = (((cap.z1 - cap.zc) / (r / 3.0)).ceil().max(0.0) as usize).min(64);
         // the distance to each face's own nearest point (its surface's projection, the
         // parameters clamped to the face's): the face, not the surface it lies on extended
-        let meets = |zt: f64| -> Option<bool> {
+        // whether the ball at tip height zt meets a face, and, where every core point was shown
+        // away by the surface's implicit alone, by how much more than the radius (its slack: the
+        // implicit's absolute value is 1-Lipschitz, so the ball that much lower is away too)
+        let meets_by = |zt: f64| -> Option<(bool, f64)> {
+            let mut slack = f64::INFINITY;
             for f in &faces {
                 let p = f.patch.as_ref()?;
                 for k in 0..=n {
                     let zc = zt + cap.zc + (cap.z1 - cap.zc) * k as f64 / n.max(1) as f64;
                     let c = [x, y, zc];
-                    // away from the whole surface: away from the face
-                    if p.0.dist_lower(c).is_some_and(|l| l >= r) {
+                    // away from the face's box (it holds the face): away from the face
+                    let gap = {
+                        let mut g2 = Ival::pt(0.0);
+                        for (i, ci) in c.iter().enumerate() {
+                            let b = f.bbox[i];
+                            let d = if *ci < b.lo {
+                                Ival::pt(b.lo).sub(Ival::pt(*ci))
+                            } else if *ci > b.hi {
+                                Ival::pt(*ci).sub(Ival::pt(b.hi))
+                            } else {
+                                Ival::pt(0.0)
+                            };
+                            g2 = g2.add(d.sqr());
+                        }
+                        g2.sqrt().lo
+                    };
+                    if gap >= r {
+                        slack = slack.min(gap - r);
                         continue;
                     }
+                    // away from the whole surface: away from the face
+                    if let Some(l) = p.0.dist_lower(c)
+                        && l >= r
+                    {
+                        slack = slack.min(l - r);
+                        continue;
+                    }
+                    slack = 0.0;
                     let q = p.0.nearest(c, f.p, f.q)?;
                     let d = ((c[0] - q[0]).ipow(2) + (c[1] - q[1]).ipow(2) + (c[2] - q[2]).ipow(2)).sqrt();
                     if d < r {
-                        return Some(true);
+                        return Some((true, 0.0));
                     }
                     // the projection may land on another branch: a face it says is away must be
                     // shown away by its own boxes (a small search); else it is taken as met (the
                     // path higher, never lower)
                     let cb = [Ival::pt(c[0]), Ival::pt(c[1]), Ival::pt(c[2])];
-                    if forge_cam_geom::contact::box_clear(&*p.0, f.p, f.q, cb, r, 400).is_none() {
-                        return Some(true);
+                    if forge_cam_geom::contact::box_clear(p, f.p, f.q, cb, r, 400).is_none() {
+                        return Some((true, 0.0));
                     }
                 }
             }
-            Some(false)
+            Some((false, slack))
         };
+        let meets = |zt: f64| meets_by(zt).map(|m| m.0);
         let step = 0.25 * r;
         let mut z = top + r;
-        if meets(z)? {
+        let (met, mut slack) = meets_by(z)?;
+        if met {
             return Some(z);
         }
         loop {
@@ -473,7 +503,15 @@ impl<'a> Surfacer<'a> {
             if zn < self.floor - step {
                 return Some(self.floor);
             }
-            if meets(zn)? {
+            // a height the last one's slack already shows away (less a margin for the implicit's
+            // own rounding): not met, as `meets` would say, without asking the surface
+            if slack.is_finite() && step + 1e-6 * (1.0 + r) <= slack {
+                slack -= step;
+                z = zn;
+                continue;
+            }
+            let (met, s) = meets_by(zn)?;
+            if met {
                 let (mut lo, mut hi) = (zn, z);
                 while hi - lo > self.tol / 16.0 {
                     let m = 0.5 * (lo + hi);
@@ -485,6 +523,7 @@ impl<'a> Surfacer<'a> {
                 }
                 return Some(hi);
             }
+            slack = s;
             z = zn;
         }
     }

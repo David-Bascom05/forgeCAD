@@ -96,7 +96,7 @@ fn verdict(f: &Face, mv: &Move) -> Verdict {
 
 fn faces(lipschitz: bool) -> (Face, Face) {
     let plane = Face::new_patch(
-        PatchRef(Arc::new(Plane { lipschitz })),
+        PatchRef::new(Arc::new(Plane { lipschitz })),
         Ival::new(-50.0, 50.0),
         Ival::new(-50.0, 50.0),
         1e-5,
@@ -104,7 +104,7 @@ fn faces(lipschitz: bool) -> (Face, Face) {
     );
     // the sphere's upper cap (latitude 45° to 90°), longitude a quarter turn at a time
     let sphere = Face::new_patch(
-        PatchRef(Arc::new(Sphere { lipschitz })),
+        PatchRef::new(Arc::new(Sphere { lipschitz })),
         Ival::new(-0.75, 0.75),
         Ival::new(0.785, std::f64::consts::FRAC_PI_2),
         1e-5,

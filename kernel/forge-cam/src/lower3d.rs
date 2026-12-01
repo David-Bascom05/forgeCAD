@@ -76,7 +76,8 @@ fn patch(body: &Body, fid: forge_topo::FaceId, k: usize, out: &mut Vec<Face>) ->
     let scale = [bb.x.lo, bb.y.lo, bb.z.lo, bb.x.hi, bb.y.hi, bb.z.hi]
         .iter()
         .fold(0.0f64, |m, x| m.max(x.abs()));
-    let pr = forge_cam_geom::check::PatchRef(std::sync::Arc::new(crate::patch::ProcPatch::new(p.clone())));
+    let pr =
+        forge_cam_geom::check::PatchRef::new(std::sync::Arc::new(crate::patch::ProcPatch::new(p.clone())));
     out.push(Face::new_patch(
         pr,
         Ival::new(d.u.lo, d.u.hi),

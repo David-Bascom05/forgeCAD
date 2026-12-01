@@ -93,9 +93,92 @@ pub trait Patch: Send + Sync + std::fmt::Debug {
     }
 }
 
-/// A shared `Patch`: equal when it is the same one, printed by kind and digest.
+/// A shared `Patch`: equal when it is the same one, printed by kind and digest. With it, its
+/// subdivision (`PatchTree`): the cells `contact::box_clear` splits its parameter box into and
+/// their enclosures, made once and shared by every query of it.
 #[derive(Clone)]
-pub struct PatchRef(pub std::sync::Arc<dyn Patch>);
+pub struct PatchRef(pub std::sync::Arc<dyn Patch>, pub std::sync::Arc<PatchTree>);
+
+impl PatchRef {
+    pub fn new(p: std::sync::Arc<dyn Patch>) -> PatchRef {
+        PatchRef(p, std::sync::Arc::default())
+    }
+}
+
+/// A patch's parameter cells as `contact::box_clear` splits them, each with its enclosure: a
+/// cell's split (the parameter whose lower half's image is wider, p on a tie) is a function of
+/// the cell and the patch alone, never of a query, so the tree is the same for every query and
+/// each cell's enclosure is computed once (on first need: two threads at once compute the same).
+/// One tree per parameter box asked of it (a face's own).
+#[derive(Default)]
+pub struct PatchTree {
+    roots: std::sync::RwLock<Vec<(Ival, Ival, std::sync::Arc<PCell>)>>,
+}
+
+/// A parameter cell, its enclosure, and its two halves once split.
+pub struct PCell {
+    pub p: Ival,
+    pub q: Ival,
+    pub e: [Ival; 3],
+    kids: std::sync::OnceLock<Box<[PCell; 2]>>,
+}
+
+impl PCell {
+    fn new(p: Ival, q: Ival, e: [Ival; 3]) -> PCell {
+        PCell {
+            p,
+            q,
+            e,
+            kids: std::sync::OnceLock::new(),
+        }
+    }
+    /// Its halves (lower first), split on the parameter whose lower half's image is wider.
+    pub fn kids(&self, patch: &dyn Patch) -> &[PCell; 2] {
+        self.kids.get_or_init(|| {
+            let (pc, qc) = (self.p, self.q);
+            let (pm, qm) = (pc.mid(), qc.mid());
+            let ep = patch.enclose(Ival::new(pc.lo, pm), qc);
+            let eq = patch.enclose(pc, Ival::new(qc.lo, qm));
+            let w = |i: Ival| i.hi - i.lo;
+            let size = |e: &[Ival; 3]| w(e[0]).max(w(e[1])).max(w(e[2]));
+            Box::new(if size(&ep) >= size(&eq) {
+                let hi = Ival::new(pm, pc.hi);
+                [
+                    PCell::new(Ival::new(pc.lo, pm), qc, ep),
+                    PCell::new(hi, qc, patch.enclose(hi, qc)),
+                ]
+            } else {
+                let hi = Ival::new(qm, qc.hi);
+                [
+                    PCell::new(pc, Ival::new(qc.lo, qm), eq),
+                    PCell::new(pc, hi, patch.enclose(pc, hi)),
+                ]
+            })
+        })
+    }
+}
+
+impl PatchTree {
+    /// The root cell over (p, q).
+    pub fn root(&self, patch: &dyn Patch, p: Ival, q: Ival) -> std::sync::Arc<PCell> {
+        let same = |a: Ival, b: Ival| a.lo.to_bits() == b.lo.to_bits() && a.hi.to_bits() == b.hi.to_bits();
+        let find = |v: &[(Ival, Ival, std::sync::Arc<PCell>)]| {
+            v.iter()
+                .find(|r| same(r.0, p) && same(r.1, q))
+                .map(|r| r.2.clone())
+        };
+        if let Some(c) = find(&self.roots.read().unwrap_or_else(|e| e.into_inner())) {
+            return c;
+        }
+        let mut w = self.roots.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = find(&w) {
+            return c;
+        }
+        let c = std::sync::Arc::new(PCell::new(p, q, patch.enclose(p, q)));
+        w.push((p, q, c.clone()));
+        c
+    }
+}
 
 impl PartialEq for PatchRef {
     fn eq(&self, o: &PatchRef) -> bool {

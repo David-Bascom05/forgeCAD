@@ -126,7 +126,12 @@ rust = { file = "kernel/forge-cam-geom/src/contact.rs", fn = "clear" }
 # its centre less the cell's half diagonal (verify/forge-cam Patch.lean implicit_le_dist,
 # cell_lower, capsule_clear), a small cell by `box_clear` (the gap between the cell's box and the
 # patch's guaranteed enclosures); the Clear gate (lo >= limit + mu) unchanged
-reviewed_at = "45ff35547ffea9f1"
+# 2026-12-01 (camgaps C, speed): re-read. `clear` hands `patch_lower` the PatchRef (its cell tree
+# with it): `box_clear` walks the patch's cells from that tree, the same cells and enclosures it
+# made itself before (a cell's split is a function of the cell and the patch alone); a small cell
+# whose centre's implicit already clears is split rather than boxed. Each cell is still proven by
+# one of the two bounds, so the gate's lemma is untouched
+reviewed_at = "3eecfdd07546a296"
 level = "L1"
 hyp = "H.contact (verify/forge-cam/RESUME.md)"
 lemmas = []

@@ -160,6 +160,6 @@ pub fn mapped(
     id: u32,
 ) -> Option<forge_cam_geom::check::Face> {
     let inner = f.patch.clone()?;
-    let pr = PatchRef(std::sync::Arc::new(Mapped { inner, perm, t }));
+    let pr = PatchRef::new(std::sync::Arc::new(Mapped { inner, perm, t }));
     Some(forge_cam_geom::check::Face::new_patch(pr, f.p, f.q, mu, id))
 }

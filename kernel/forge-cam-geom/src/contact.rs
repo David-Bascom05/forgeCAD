@@ -636,7 +636,7 @@ pub fn clear(body: &Body, f: &Face, mv: &Move, limit: f64) -> Option<Verdict> {
     let c = capsule(body)?;
     let lim_clear = Ival::pt(limit).add(Ival::pt(f.mu)).hi;
     let lo = match &f.patch {
-        Some(pr) => patch_lower(&c, &*pr.0, f.p, f.q, a, b, lim_clear)?,
+        Some(pr) => patch_lower(&c, pr, f.p, f.q, a, b, lim_clear)?,
         None => lower(&c, f, a, b)?,
     };
     if lo >= lim_clear {
@@ -658,7 +658,7 @@ pub fn clear(body: &Body, f: &Face, mv: &Move, limit: f64) -> Option<Verdict> {
 /// (a disc capsule's core is not a segment).
 fn patch_lower(
     c: &Capsule,
-    p: &dyn crate::check::Patch,
+    pr: &crate::check::PatchRef,
     pd: Ival,
     qd: Ival,
     a: V3,
@@ -682,6 +682,7 @@ fn patch_lower(
         .fold(c.z1.abs().max(c.zc.abs()), |m, v| m.max(v.abs()));
     let eps = 16.0 * f64::EPSILON * (1.0 + big);
     let need = Ival::pt(target).add(Ival::pt(c.rho)).hi;
+    let p = &*pr.0;
     let mut cells = vec![(0.0f64, 1.0f64, 0.0f64, 1.0f64)];
     let mut least = f64::INFINITY;
     let mut spent = 0usize;
@@ -705,15 +706,17 @@ fn patch_lower(
         }
         let (wt, ws) = ((t1 - t0) * len, (s1 - s0) * h_ax);
         // the surface it lies on, extended past the face, may come nearer than the face (a
-        // wall's foot under a ball on the floor beside it): a small cell is taken against the
-        // face itself, by its boxes over its own parameters (`box_clear`)
-        if wt.max(ws) <= 0.25 * c.rho {
+        // wall's foot under a ball on the floor beside it): a small cell whose centre itself is
+        // that near is taken against the face itself, by its boxes over its own parameters
+        // (`box_clear`). One whose centre is far enough fails only by its own size: it is split
+        // (a ball on the face's own surface, the finishing case)
+        if wt.max(ws) <= 0.25 * c.rho && l < need {
             let cb = [
                 Ival::new(x[0] - half, x[0] + half),
                 Ival::new(x[1] - half, x[1] + half),
                 Ival::new(x[2] - half, x[2] + half),
             ];
-            if let Some(d) = box_clear(p, pd, qd, cb, need, 1000) {
+            if let Some(d) = box_clear(pr, pd, qd, cb, need, 1000) {
                 least = least.min(Ival::pt(d).sub(Ival::pt(c.rho)).lo);
                 continue;
             }
@@ -737,13 +740,14 @@ fn patch_lower(
 /// enclosure is `need` from `cb` (the gap between two boxes is at most the distance between any
 /// two of their points), on a budget of cells and down to images 1e-6 wide.
 pub fn box_clear(
-    p: &dyn crate::check::Patch,
+    pr: &crate::check::PatchRef,
     pd: Ival,
     qd: Ival,
     cb: [Ival; 3],
     need: f64,
     budget: usize,
 ) -> Option<f64> {
+    let p = &*pr.0;
     let gap = |e: &[Ival; 3]| -> f64 {
         let mut g2 = Ival::pt(0.0);
         for k in 0..3 {
@@ -758,16 +762,18 @@ pub fn box_clear(
         }
         g2.sqrt().lo
     };
-    let mut cells = vec![(pd, qd)];
+    // the patch's own cells (PatchRef's tree: the same splits and enclosures for every query)
+    let root = pr.1.root(p, pd, qd);
+    let mut cells: Vec<&crate::check::PCell> = vec![&root];
     let mut least = f64::INFINITY;
     let mut spent = 0usize;
-    while let Some((pc, qc)) = cells.pop() {
+    while let Some(cell) = cells.pop() {
         spent += 1;
         if spent > budget {
             return None;
         }
-        let e = p.enclose(pc, qc);
-        let g = gap(&e);
+        let e = &cell.e;
+        let g = gap(e);
         if g >= need {
             least = least.min(g);
             continue;
@@ -776,18 +782,9 @@ pub fn box_clear(
         if w(e[0]).max(w(e[1])).max(w(e[2])) < 1e-6 {
             return None;
         }
-        // split the parameter whose half moves the image most
-        let (pm, qm) = (pc.mid(), qc.mid());
-        let ep = p.enclose(Ival::new(pc.lo, pm), qc);
-        let eq = p.enclose(pc, Ival::new(qc.lo, qm));
-        let size = |e: &[Ival; 3]| w(e[0]).max(w(e[1])).max(w(e[2]));
-        if size(&ep) >= size(&eq) {
-            cells.push((Ival::new(pc.lo, pm), qc));
-            cells.push((Ival::new(pm, pc.hi), qc));
-        } else {
-            cells.push((pc, Ival::new(qc.lo, qm)));
-            cells.push((pc, Ival::new(qm, qc.hi)));
-        }
+        let [lo, hi] = cell.kids(p);
+        cells.push(lo);
+        cells.push(hi);
     }
     least.is_finite().then_some(least)
 }
