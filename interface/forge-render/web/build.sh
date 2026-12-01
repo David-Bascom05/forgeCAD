@@ -24,16 +24,16 @@ if [ "$THREADS" != only ]; then
 fi
 cp web/index.html web/boot.js web/app.js web/storage.js web/zip.js "$out/"
 # the examples, for a new browser project: the files a part reads (a project's materials/*.toml
-# too), not the pictures and notes; of the pictures, only the images a part's decal names
-# (`decal("logo.png", ..)`, beside it)
+# too), not the pictures and notes; of the pictures, only the images a part's decal or look names
+# (`decal("logo.png", ..)`, `look(.., texture: "checker.png")`, beside it)
 rm -rf "$out/examples"
 mkdir -p "$out/examples"
 (cd ../../examples && {
   find . -type f \( -name '*.fg' -o -name '*.step' -o -name '*.stp' -o -name '*.ttf' \
     -o -name '*.otf' -o -name '*.csv' -o -name '*.dwg' -o -name '*.dxf' -o -path '*/materials/*.toml' \
     -o -path '*/cam/*.toml' \)
-  grep -rlE --include='*.fg' 'decal\("' . | while read -r f; do
-    grep -oE 'decal\("[^"]+"' "$f" | sed 's|^decal("||; s|"$||' | while read -r i; do
+  grep -rlE --include='*.fg' 'decal\("|texture: *"' . | while read -r f; do
+    grep -oE 'decal\("[^"]+"|texture: *"[^"]+"' "$f" | sed -E 's/^(decal\(|texture: *)"//; s/"$//' | while read -r i; do
       if [ -f "$(dirname "$f")/$i" ]; then echo "$(dirname "$f")/$i"; fi
     done
   done

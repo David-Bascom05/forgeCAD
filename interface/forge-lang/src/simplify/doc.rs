@@ -136,7 +136,7 @@ fn limit_json(limit: Option<f64>) -> Json {
 }
 
 fn rules_json(r: &Rules) -> Json {
-    Json::obj(vec![
+    let mut fields = vec![
         ("hole_diameter", limit_json(r.hole_diameter)),
         ("pocket_diagonal", limit_json(r.pocket_diagonal)),
         ("boss_diagonal", limit_json(r.boss_diagonal)),
@@ -146,8 +146,54 @@ fn rules_json(r: &Rules) -> Json {
         ("envelopes", strings(&r.envelopes)),
         ("keep_faces", face_picks(&r.keep_faces)),
         ("remove_faces", face_picks(&r.remove_faces)),
-    ])
+    ];
+    // rules added later are written only when set, so earlier documents read back unchanged
+    for (key, value) in later_limits(r) {
+        if value.is_some() {
+            fields.push((key, limit_json(value)));
+        }
+    }
+    if !r.cylinder_envelopes.is_empty() {
+        fields.push(("cylinder_envelopes", strings(&r.cylinder_envelopes)));
+    }
+    for (key, on) in [
+        ("merge", r.merge),
+        ("fill_voids", r.fill_voids),
+        ("remove_internal", r.remove_internal),
+    ] {
+        if on {
+            fields.push((key, true.into()));
+        }
+    }
+    Json::obj(fields)
 }
+
+/// Limits added after the first documents, each written only when set.
+fn later_limits(r: &Rules) -> Vec<(&'static str, Option<f64>)> {
+    let values = [
+        r.fillet_radius,
+        r.chamfer_size,
+        r.blind_hole_diameter,
+        r.counterbore_diameter,
+        r.countersink_diameter,
+        r.curved_pocket_diagonal,
+        r.curved_boss_diagonal,
+        r.text_size,
+    ];
+    OPTIONAL_LIMITS.iter().copied().zip(values).collect()
+}
+
+/// Limits a document written before they existed leaves out, in `later_limits`' order.
+const OPTIONAL_LIMITS: &[&str] = &[
+    "fillet_radius",
+    "chamfer_size",
+    "blind_hole_diameter",
+    "counterbore_diameter",
+    "countersink_diameter",
+    "curved_pocket_diagonal",
+    "curved_boss_diagonal",
+    "text_size",
+];
 
 fn array<'a>(
     j: &'a Json,
@@ -164,6 +210,7 @@ fn array<'a>(
 fn read_rules(j: &Json) -> Result<Rules, String> {
     let limit = |key| match j.get(key) {
         Some(Json::Null) => Ok(None),
+        None if OPTIONAL_LIMITS.contains(&key) => Ok(None),
         Some(Json::Str(s)) => s
             .parse::<f64>()
             .ok()
@@ -184,14 +231,36 @@ fn read_rules(j: &Json) -> Result<Rules, String> {
         }
         Ok::<_, String>(out)
     };
+    // later sets and switches, left out when empty or off
+    let later_set = |key| match j.get(key) {
+        None => Ok(BTreeSet::new()),
+        Some(_) => set(key),
+    };
+    let switch = |key: &str| match j.get(key) {
+        None => Ok(false),
+        Some(Json::Bool(true)) => Ok(true),
+        _ => Err(format!("Invalid switch {key}")),
+    };
     Ok(Rules {
         hole_diameter: limit("hole_diameter")?,
+        fillet_radius: limit("fillet_radius")?,
+        chamfer_size: limit("chamfer_size")?,
+        blind_hole_diameter: limit("blind_hole_diameter")?,
+        counterbore_diameter: limit("counterbore_diameter")?,
+        countersink_diameter: limit("countersink_diameter")?,
+        curved_pocket_diagonal: limit("curved_pocket_diagonal")?,
+        curved_boss_diagonal: limit("curved_boss_diagonal")?,
+        text_size: limit("text_size")?,
         pocket_diagonal: limit("pocket_diagonal")?,
         boss_diagonal: limit("boss_diagonal")?,
         component_diagonal: limit("component_diagonal")?,
         keep: set("keep")?,
         exclude: set("exclude")?,
         envelopes: set("envelopes")?,
+        cylinder_envelopes: later_set("cylinder_envelopes")?,
+        merge: switch("merge")?,
+        fill_voids: switch("fill_voids")?,
+        remove_internal: switch("remove_internal")?,
         keep_faces: faces("keep_faces")?,
         remove_faces: faces("remove_faces")?,
     })
@@ -222,7 +291,12 @@ fn args(args: &[String]) -> Result<Args, String> {
             "--faces" => out.faces = true,
             "--replace-rules" => out.replace_rules = true,
             "-o" => out.out = Some(PathBuf::from(words.next().ok_or("Missing output path")?)),
-            "--holes" | "--pockets" | "--bosses" | "--components" => {
+            "--merge" => out.rules.merge = true,
+            "--fill-voids" => out.rules.fill_voids = true,
+            "--remove-internal" => out.rules.remove_internal = true,
+            "--holes" | "--fillets" | "--chamfers" | "--blind-holes" | "--counterbores"
+            | "--countersinks" | "--curved-pockets" | "--curved-bosses" | "--text" | "--pockets"
+            | "--bosses" | "--components" => {
                 let value: f64 = words
                     .next()
                     .ok_or("Missing size limit")?
@@ -233,16 +307,25 @@ fn args(args: &[String]) -> Result<Args, String> {
                 }
                 match word {
                     "--holes" => out.rules.hole_diameter = Some(value),
+                    "--fillets" => out.rules.fillet_radius = Some(value),
+                    "--chamfers" => out.rules.chamfer_size = Some(value),
+                    "--blind-holes" => out.rules.blind_hole_diameter = Some(value),
+                    "--counterbores" => out.rules.counterbore_diameter = Some(value),
+                    "--countersinks" => out.rules.countersink_diameter = Some(value),
+                    "--curved-pockets" => out.rules.curved_pocket_diagonal = Some(value),
+                    "--curved-bosses" => out.rules.curved_boss_diagonal = Some(value),
+                    "--text" => out.rules.text_size = Some(value),
                     "--pockets" => out.rules.pocket_diagonal = Some(value),
                     "--bosses" => out.rules.boss_diagonal = Some(value),
                     _ => out.rules.component_diagonal = Some(value),
                 }
             }
-            "--keep" | "--exclude" | "--envelope" => {
+            "--keep" | "--exclude" | "--envelope" | "--envelope-cylinder" => {
                 let set = match word {
                     "--keep" => &mut out.rules.keep,
                     "--exclude" => &mut out.rules.exclude,
-                    _ => &mut out.rules.envelopes,
+                    "--envelope" => &mut out.rules.envelopes,
+                    _ => &mut out.rules.cylinder_envelopes,
                 };
                 set.insert(words.next().ok_or("Missing component name")?.into());
             }
@@ -352,6 +435,8 @@ fn report(model: &simplify::ResultModel, source: &Source, document: Option<&Path
                     ),
                 ),
                 ("size_mm", c.size.map_or(Json::Null, Json::Num)),
+                ("volume_mm3", c.volume.map_or(Json::Null, Json::Num)),
+                ("why", c.why.as_deref().map_or(Json::Null, Json::from)),
             ])
         })
         .collect();
@@ -506,7 +591,7 @@ fn create_from(
 #[derive(Clone, Debug, PartialEq)]
 pub enum Relink {
     /// Simplify the source again: by the saved rules, or by these, which replace them.
-    Refresh(Option<Rules>),
+    Refresh(Option<Box<Rules>>),
     Pause,
     Resume,
     /// Break the link: the document keeps its snapshot imports and loses its recipe.
@@ -597,10 +682,14 @@ pub fn operation(argv: &[String], root: Option<&Path>) -> Result<(Json, String),
                         source
                             .faces()
                             .map(|(part, name, surface)| {
+                                let at = source.face_point(part, name).map_or(Json::Null, |p| {
+                                    Json::Arr(vec![Json::Num(p.x), Json::Num(p.y), Json::Num(p.z)])
+                                });
                                 Json::obj(vec![
                                     ("part", part.into()),
                                     ("face", format!("{:016x}", name.0).into()),
                                     ("surface", surface.into()),
+                                    ("at", at),
                                 ])
                             })
                             .collect(),
@@ -624,7 +713,7 @@ pub fn operation(argv: &[String], root: Option<&Path>) -> Result<(Json, String),
         return Err("Use refresh --replace-rules to replace the saved rules".into());
     }
     let how = match action.as_str() {
-        "refresh" => Relink::Refresh(args.replace_rules.then_some(args.rules)),
+        "refresh" => Relink::Refresh(args.replace_rules.then(|| Box::new(args.rules))),
         "pause" => Relink::Pause,
         "resume" => Relink::Resume,
         _ => Relink::Detach,
@@ -694,7 +783,7 @@ fn relink_named(input: &str, how: Relink, root: Option<&Path>) -> Result<(Json, 
     }
     let source = simplify::load(&source_path, root)?;
     if let Some(rules) = replace {
-        recipe.rules = rules;
+        recipe.rules = *rules;
     } else if source.imported && recipe.revision != source.revision && recipe.rules.uses_picks() {
         return Err("Imported source changed. Review the new component and face picks before refreshing with --replace-rules".into());
     }

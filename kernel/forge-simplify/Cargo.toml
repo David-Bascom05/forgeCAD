@@ -13,3 +13,6 @@ forge-topo = { path = "../forge-topo" }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+forge-ops = { path = "../forge-ops" }

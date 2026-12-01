@@ -227,6 +227,9 @@ pub struct Panel {
     pub unsaved: bool,
     /// The detail row under the pointer (a change's index).
     pub hover: Option<usize>,
+    /// The rules the panel has no row for yet (fillets, chamfers, hole kinds, ..), as the
+    /// document being edited has them: carried through unchanged.
+    pub carried: Rules,
 }
 
 impl Panel {
@@ -254,6 +257,7 @@ impl Panel {
             error: None,
             unsaved: false,
             hover: None,
+            carried: Rules::default(),
         }
     }
 
@@ -279,6 +283,7 @@ impl Panel {
         }
         p.keep_faces = r.keep_faces.clone();
         p.remove_faces = r.remove_faces.clone();
+        p.carried = r.clone();
         p
     }
 
@@ -311,6 +316,7 @@ impl Panel {
             envelopes: with(Mode::Envelope),
             keep_faces: faces(&self.keep_faces),
             remove_faces: faces(&self.remove_faces),
+            ..self.carried.clone()
         }
     }
 
@@ -1327,6 +1333,8 @@ mod tests {
             action,
             faces: faces.iter().map(|&n| Name(n)).collect(),
             size: Some(size),
+            volume: None,
+            why: None,
         }
     }
 
@@ -1406,5 +1414,13 @@ mod tests {
         let p = Panel::editing("/p/d.fg", "/p/a.fg", true, &r);
         assert_eq!(p.rules(), r);
         assert_eq!(p.name, "d.fg");
+        // rules the panel has no row for yet come back as they were
+        let r = Rules {
+            fillet_radius: Some(1.5),
+            countersink_diameter: Some(9.0),
+            merge: true,
+            ..r
+        };
+        assert_eq!(Panel::editing("/p/d.fg", "/p/a.fg", true, &r).rules(), r);
     }
 }

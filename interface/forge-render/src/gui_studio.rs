@@ -229,8 +229,65 @@ impl Gui {
         }
         host.last_pick = pick;
 
+        // the brush on faces: each face clicked written into the document as a look of the
+        // brush's appearance (the brush's own look extended, else a new one)
+        if st.painting
+            && st.paint_faces
+            && let Some(brush) = st.brush.clone()
+            && !v.nav.selected.is_empty()
+        {
+            for (_, e) in std::mem::take(&mut v.nav.selected) {
+                let crate::render::Entity::Face(k) = e else {
+                    continue;
+                };
+                let anchor = self
+                    .fg_anchors
+                    .as_ref()
+                    .and_then(|a| a.faces.get(k as usize).cloned().flatten());
+                let Some(anchor) = anchor else {
+                    st.said = "This face has no stable name, so a look can't follow it: pick a face a feature names".into();
+                    continue;
+                };
+                let Some(f) = self.shell.fg.as_mut() else { continue };
+                // the brush's look: one of this appearance with nothing else changed
+                let own = f.looks.iter().find(|l| {
+                    l.appearance.as_deref() == Some(brush.as_str())
+                        && l.colour.is_none()
+                        && l.texture.is_none()
+                        && l.metal.is_none()
+                        && l.rough.is_none()
+                        && l.coat.is_none()
+                });
+                let op = match own.map(|l| (l.id.clone(), forge_lang::look::on_with(&f.source, l, &anchor))) {
+                    Some((id, Ok(text))) => forge_lang::error::Op::SetArg {
+                        id,
+                        arg: "on".into(),
+                        text,
+                    },
+                    Some((_, Err(why))) => {
+                        st.said = why;
+                        continue;
+                    }
+                    None => {
+                        let taken: Vec<&str> = f.feats.iter().map(|r| r.id.as_str()).collect();
+                        let id = (1..)
+                            .map(|n| format!("look{n}"))
+                            .find(|n| !taken.contains(&n.as_str()))
+                            .expect("a free name");
+                        forge_lang::error::Op::AddFeature {
+                            before: None,
+                            text: format!("{id} = look({brush:?}, on: {anchor})"),
+                        }
+                    }
+                };
+                f.out.push(crate::shell::fg::FgAct::Apply(op));
+                st.said = format!("{anchor}: {brush}");
+            }
+            v.dirty = true;
+        }
         // the brush: what's clicked in the view while painting takes its appearance
         if st.painting
+            && !st.paint_faces
             && let Some(brush) = st.brush.clone()
             && !v.nav.selected.is_empty()
         {
