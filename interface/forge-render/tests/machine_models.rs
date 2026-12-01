@@ -88,9 +88,12 @@ fn a_users_model_is_kept_in_their_library_placed_drawn_and_checked() {
         .position(|b| b.name == "table")
         .expect("a body named table");
     m.pick = b;
-    let Some(Prim::Box { min, max }) = d.bodies[b].prims.first().cloned() else {
-        panic!("the table's envelope is a box")
-    };
+    // the table's envelope: its primitives' bounds (Haas's table grown by its sag, in boxes)
+    let corners = d.bodies[b].prims.iter().flat_map(|p| match p {
+        Prim::Box { min, max } => vec![*min, *max],
+        _ => panic!("the table's primitives are boxes"),
+    });
+    let (min, max) = forge_machine_builder::models::bounds(corners).unwrap();
     // 5 % longer than the envelope in x, in inches
     let size: [f64; 3] = std::array::from_fn(|k| (max[k] - min[k]) / 25.4);
     let stl = downloads.join("VF2 table.stl");
@@ -158,11 +161,12 @@ fn a_users_model_is_kept_in_their_library_placed_drawn_and_checked() {
     assert!((lo[2] - min[2]).abs() < 1e-6, "{lo:?} {min:?}");
     let mid = |a: f64, b: f64| (a + b) / 2.0;
     assert!((mid(lo[0], hi[0]) - mid(min[0], max[0])).abs() < 1e-6);
-    // 2.5 % past each end in x: it sticks out, and says by how much
+    // 2.5 % past each end in x: it sticks out, and says by how much (at least that: the
+    // envelope's boxes do not fill their bounds)
     let o = m.model_checks[0].clone().unwrap();
     assert!(o.out > 0);
     let past = (max[0] - min[0]) * 0.025;
-    assert!((o.worst - past).abs() < 0.01, "{} vs {past}", o.worst);
+    assert!(o.worst >= past - 0.01, "{} vs {past}", o.worst);
 
     // in the view in the body's place, with its envelope see-through over it
     h.gui.shell.machine = Some(m);

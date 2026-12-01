@@ -22,7 +22,6 @@ pub mod edit;
 pub mod edit_ops;
 mod electronics;
 pub mod electronics_library;
-pub mod standard_library;
 pub mod error;
 pub mod eval;
 pub mod expect_words;
@@ -30,6 +29,7 @@ pub mod explode;
 pub mod export;
 pub mod feat_error;
 pub mod fillets;
+pub mod files;
 pub mod fonts;
 pub mod fuzz;
 pub mod geomemo;
@@ -51,12 +51,13 @@ pub mod query;
 pub mod refactor;
 pub mod release;
 pub mod report;
-pub mod robot;
+pub mod urdf;
 pub mod schematic;
 pub mod shapes;
 pub mod sheet;
 pub mod simplify;
 pub mod sketch;
+pub mod standard_library;
 /// Every host that runs forge-lang frees what its runs kept, between runs (`sketch::release_sketches`).
 pub use sketch::{ReleaseOnDrop, release_sketches};
 pub mod sketch_text;
@@ -332,8 +333,25 @@ pub struct Run {
 }
 
 impl Run {
+    /// No errors: every feature built. Whether what they built is a valid solid is `valid`.
     pub fn ok(&self) -> bool {
         self.errors.is_empty()
+    }
+
+    /// The finished part passes forge-topo's check: its measure's problems, or, where the part
+    /// was not measured (checks off, or its mass not found), the check run on its body here. A
+    /// run with no body has nothing invalid to show.
+    pub fn valid(&self) -> bool {
+        match (&self.measure, &self.body) {
+            (Some(m), _) => m.problems == 0,
+            (None, Some(b)) => forge_topo::check(b).is_empty(),
+            (None, None) => true,
+        }
+    }
+
+    /// The run as a build's verdict: every feature built and the part valid.
+    pub fn succeeded(&self) -> bool {
+        self.ok() && self.valid()
     }
 }
 

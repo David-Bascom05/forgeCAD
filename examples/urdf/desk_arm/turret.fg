@@ -1,0 +1,40 @@
+# The desk arm's turret: a hub turning on the base (`a`, the first axis) and a yoke whose cheeks
+# carry the shoulder (`b`, its axis across them) with the shoulder motor's housing outside one.
+shared r_hub = 50
+shared h_hub = 34
+shared z_sh = 104
+shared r_cheek = 38
+shared foot = 34
+shared gap = 92
+shared t_cheek = 14
+shared r_motor = 32
+shared l_motor = 26
+shared round = 3
+shared foot_r = 12
+shared clear = 160
+shared upright = 90deg
+properties(part_number: "DA6-02", description: "desk arm turret", material: "6061-T6 anodised orange")
+
+sketch plan(on: xy) {
+  c = circle((0, 0), r_hub)
+  o = pt(0, 0)
+  xl = line((0, 0), (r_hub, 0), construction: true)
+}
+hub = extrude(plan.c, h_hub)
+sketch yoke(on: rotate(plan.plane, about: plan.xl, by: upright)) {
+  y = hull(disc((0, z_sh), r_cheek), disc((-foot, h_hub / 2), foot_r), disc((foot, h_hub / 2), foot_r))
+  s = pt(0, z_sh)
+  up = line((0, 0), (0, z_sh), construction: true)
+}
+cheeks = extrude(yoke.y, sym(gap + 2 * t_cheek))
+sketch opening(on: yoke.plane) {
+  r = rect(corner: (-clear / 2, h_hub), size: (clear, 2 * z_sh))
+}
+fork = cut(opening.r, sym(gap))
+sketch motor(on: offset(yoke.plane, gap / 2 + t_cheek)) {
+  c = circle((0, z_sh), r_motor)
+}
+housing = extrude(motor.c, l_motor)
+edge = fillet(edges(of: [cheeks, housing], crease: "convex"), round)
+a = anchor(plane(at: plan.o, normal: plan.plane.normal, x: plan.xl.dir))
+b = anchor(plane(at: yoke.s, normal: yoke.plane.normal, x: yoke.up.dir))

@@ -323,6 +323,8 @@ pub fn write(scene: &Scene, o: &Options) -> Result<Vec<u8>, String> {
 
 /// The run as a mesh file.
 pub fn export(run: &Run, name: &str, dir: Option<&Path>, o: &Options) -> Result<Exported, String> {
+    // a failed build or an invalid solid makes no file (crate::export::refusal)
+    crate::export::gate(run)?;
     let scene = scene(run, name, dir, o)?;
     let bytes = write(&scene, o)?;
     let checks = scene.checks();

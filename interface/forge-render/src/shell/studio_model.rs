@@ -570,12 +570,33 @@ pub(super) fn ui(ui: &mut Ui, s: &Shell, st: &mut StudioUi, lib: &Appearances) {
     let narrow = ui.available_width() < 300.0;
     frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
-        let name = brush.map_or("No appearance chosen", |a| a.name.as_str());
-        let hint = match (st.painting, st.paint_faces) {
-            (true, false) => "click parts in the view · Esc stops",
-            (true, true) => "click faces in the view: each is written as a look · Esc stops",
-            _ if brush.is_some() => "Apply, then click in the view",
-            _ => "choose one below",
+        // none chosen: what the parts show now, their materials' own (a project's finishes named)
+        let finishes: std::collections::BTreeSet<&str> = st
+            .own
+            .iter()
+            .zip(&st.own_project)
+            .filter(|(_, p)| **p)
+            .filter_map(|(n, _)| n.as_deref())
+            .collect();
+        let current = match finishes.len() {
+            0 if st.own.iter().any(Option::is_some) => "Materials' own looks".to_string(),
+            0 => "No appearance chosen".to_string(),
+            1 => "Project materials · 1 finish".to_string(),
+            n => format!("Project materials · {n} finishes"),
+        };
+        let name = brush.map_or(current.as_str(), |a| a.name.as_str());
+        let hint = if st.painting && st.paint_faces {
+            "click faces in the view: each is written as a look · Esc stops"
+        } else if st.painting {
+            "click parts in the view · Esc stops"
+        } else if brush.is_some() && st.paint_faces {
+            "Apply to faces, then click them in the view"
+        } else if brush.is_some() {
+            "Apply to parts, then click them in the view"
+        } else if st.own.iter().any(Option::is_some) {
+            "each part its material's look · choose one below to change it"
+        } else {
+            "choose one below"
         };
         let words = |ui: &mut Ui| {
             ui.vertical(|ui| {
@@ -746,13 +767,19 @@ pub(super) fn ui(ui: &mut Ui, s: &Shell, st: &mut StudioUi, lib: &Appearances) {
             } else {
                 None
             };
-            chip(
-                ui,
-                c,
-                CHIP / 2.0,
-                look.as_deref().and_then(|n| lib.find(n)),
-                t.ink2,
-            );
+            let own_colour = match row {
+                Row::Part(k) => st.own_colour.get(*k).copied().flatten(),
+                _ => None,
+            };
+            match (look.as_deref().and_then(|n| lib.find(n)), own_colour) {
+                // its material's own look: that material's colour, not an empty ring
+                (None, Some(rgb)) if same => {
+                    let p = ui.painter();
+                    p.circle_filled(c, CHIP / 2.0, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+                    p.circle_stroke(c, CHIP / 2.0, Stroke::new(1.0, Color32::from_black_alpha(110)));
+                }
+                (a, _) => chip(ui, c, CHIP / 2.0, a, t.ink2),
+            }
             if !same {
                 ui.painter().circle_filled(c, 2.5, t.ink2);
             }
@@ -765,8 +792,15 @@ pub(super) fn ui(ui: &mut Ui, s: &Shell, st: &mut StudioUi, lib: &Appearances) {
                 Row::Part(k) => st.own.get(*k).cloned().flatten(),
                 _ => None,
             };
+            let project = match row {
+                Row::Part(k) => st.own_project.get(*k).copied().unwrap_or(false),
+                _ => false,
+            };
             let cr = cr.on_hover_text(match (&look, &own) {
                 (Some(l), _) => format!("{l} (click to change)"),
+                (None, Some(m)) if same && project => {
+                    format!("Material's own: {m} · Project (click to change)")
+                }
                 (None, Some(m)) if same => format!("Material's own: {m} (click to change)"),
                 (None, _) if same => "its material's own look (click to change)".into(),
                 _ => "mixed looks (click to set one)".into(),
@@ -815,6 +849,9 @@ pub(super) fn ui(ui: &mut Ui, s: &Shell, st: &mut StudioUi, lib: &Appearances) {
                         .cloned()
                         .unwrap_or_else(|| st.names[*k].clone());
                     match st.own.get(*k).cloned().flatten() {
+                        Some(m) if st.own_project.get(*k).copied().unwrap_or(false) => {
+                            format!("{file} · {m} · Project")
+                        }
                         Some(m) => format!("{file} · {m}"),
                         None => format!("{file} · no material named"),
                     }

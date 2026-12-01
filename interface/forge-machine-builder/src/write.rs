@@ -138,6 +138,9 @@ pub fn machine(m: &MachineDef) -> Result<String, String> {
     let mut o = Out { s: String::new() };
     o.line("[[machine]]");
     o.text("name", &m.name)?;
+    if !m.label.is_empty() {
+        o.text("label", &m.label)?;
+    }
     o.text("kind", m.kind.name())?;
     o.text("control", &m.control)?;
     if let Some(l) = &m.length_joint {
@@ -278,6 +281,9 @@ pub fn machine(m: &MachineDef) -> Result<String, String> {
         o.line("");
         o.line("[[machine.body]]");
         o.text("name", &b.name)?;
+        if !b.label.is_empty() {
+            o.text("label", &b.label)?;
+        }
         o.text("link", &b.link)?;
         if let Some(p) = &b.part {
             o.text("part", p)?;
@@ -285,12 +291,30 @@ pub fn machine(m: &MachineDef) -> Result<String, String> {
         if !b.ignore.is_empty() {
             writeln!(o.s, "ignore = {}", strings(&b.ignore)?).unwrap();
         }
+        if !b.apart.is_empty() {
+            writeln!(o.s, "apart = {}", strings(&b.apart)?).unwrap();
+        }
+        if !b.apart_meshes.is_empty() {
+            let e: Vec<String> = b
+                .apart_meshes
+                .iter()
+                .map(|(other, fs)| {
+                    let f: Vec<String> = fs.iter().map(|(f, h)| format!("{f}={h}")).collect();
+                    format!("{other} {}", f.join(" "))
+                })
+                .collect();
+            writeln!(o.s, "apart_meshes = {}", strings(&e)?).unwrap();
+        }
         o.opt("clearance", b.clearance);
         if b.passes_stock {
             o.text("passes", "stock")?;
         }
         if !b.check {
             o.line("check = false");
+        }
+        if !b.envelope.is_empty() {
+            let v: Vec<f64> = b.envelope.iter().flatten().copied().collect();
+            o.vec("envelope", &v);
         }
         // the reader keeps boxes before cylinders
         for p in &b.prims {

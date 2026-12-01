@@ -1,0 +1,35 @@
+{
+ "about": "Pairs of Haas machine bodies proven apart over their joint's whole travel on Haas's meshes, each grown by its measured sag (forgecad machine model apart MACHINE A B). tools/machines/haas.py records each as the pair's `apart`, its `apart_meshes` (the meshes' hashes: the proof stands only while they are the shipped ones) and its cite. Re-proven by forge-machine-lang tests/apart_proofs.rs where the meshes are here.",
+ "taken": "2026-11-30",
+ "proofs": [
+  {
+   "machine": "haas-umc-750",
+   "a": "cradle",
+   "b": "base",
+   "joint": "B",
+   "range": [
+    -35,
+    120
+   ],
+   "clearance": 1,
+   "least": 1.11,
+   "nearest": 5.49,
+   "at": -11.39,
+   "sags": [
+    3.9,
+    5.4
+   ],
+   "pieces": 85,
+   "meshes": [
+    [
+     "cradle.stl",
+     "1a3a3669844c0ea8"
+    ],
+    [
+     "base.stl",
+     "aa68f976d720b0cb"
+    ]
+   ]
+  }
+ ]
+}

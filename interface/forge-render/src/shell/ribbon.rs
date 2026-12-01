@@ -155,6 +155,17 @@ fn asm_groups(s: &Shell) -> Option<Vec<Group>> {
                 )],
                 vec![],
             ),
+        
+            g(
+                "Simplify",
+                vec![go(
+                    "Simplify",
+                    "simplify",
+                    Action::Fg(FgCmd::Simplify),
+                    s.simplify.panel.is_some(),
+                )],
+                vec![],
+            ),
         ]),
         2 => Some(
             vec![g(
@@ -231,6 +242,9 @@ fn groups(s: &Shell) -> Vec<Group> {
         small,
         icons: vec![],
     };
+    if super::eda::active(s) && s.tab == super::eda::MANAGE_TAB {
+        return super::eda::manage_groups(s);
+    }
     if let Some(editor) = &s.pcb {
         return editor.groups(s.tab);
     }
@@ -439,6 +453,15 @@ fn groups(s: &Shell) -> Vec<Group> {
                         action,
                         on,
                     },
+                    // Inventor's Simplification panel, here with the other commands that make
+                    // a part of another kind from this one (its own group could not fold at
+                    // 480 px: tests/narrow_reach.rs)
+                    go(
+                        "Simplify",
+                        "simplify",
+                        Action::Fg(FgCmd::Simplify),
+                        s.simplify.panel.is_some(),
+                    ),
                 ],
                 vec![],
             )

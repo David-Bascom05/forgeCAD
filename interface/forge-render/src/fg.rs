@@ -253,7 +253,11 @@ impl Built {
         let mut s = match &self.measure {
             Some(m) => format!(
                 "{} · {} · {} faces · ",
-                if m.problems == 0 { "valid" } else { "INVALID" },
+                if m.problems == 0 {
+                    "valid"
+                } else {
+                    "Not a valid solid"
+                },
                 crate::shell::ux::show(m.volume, crate::shell::ux::Qty::Volume, sys),
                 m.faces
             ),
@@ -706,6 +710,32 @@ pub fn rows(run: &Run, src: &str) -> (Vec<FeatRow>, Vec<ParamRow>, Vec<Issue>) {
         }
     };
     let mut issues: Vec<Issue> = run.errors.iter().map(|e| issue(e, Severity::Error)).collect();
+    // a part that built but is no valid solid is a failed build: an error, on the feature that
+    // made the body, which every export refuses (research/kernel-audit/export-integrity.md)
+    if let Some(m) = run.measure.as_ref().filter(|m| m.problems > 0) {
+        let first = m.invalid.first();
+        let feat = first.and_then(|p| run.feats.iter().find(|f| f.id == p.body));
+        let (line, col) = feat.map_or((0, 0), |f| {
+            let (l, c, ..) = f.span.lines(src);
+            (l, c)
+        });
+        let text = first.map_or_else(
+            || "The part isn't a valid solid; it won't export".to_string(),
+            |p| invalid_words(p, m.problems),
+        );
+        issues.push(Issue {
+            severity: Severity::Error,
+            kind: "InvalidSolid".into(),
+            text,
+            line,
+            col,
+            fixes: vec![],
+            feature: feat.map(|f| f.id.clone()),
+            asm: None,
+            stale: false,
+            detail: None,
+        });
+    }
     for w in &run.warnings {
         let (kind, span, text) = match w {
             Warning::Lint(e) => {
@@ -1028,8 +1058,9 @@ pub fn export_mesh(
     let name = out
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    // refused (no file) when the build failed or the part is no valid solid (meshfile::export)
     let (bytes, said) = mesh_file(src, part, &name, f)?;
-    forge_dirs::fs::write(out, &bytes).map_err(|e| format!("{}: {e}", out.display()))?;
+    forge_dirs::fs::write_atomic(out, &bytes).map_err(|e| format!("{}: {e}", out.display()))?;
     Ok(said)
 }
 
@@ -1285,7 +1316,10 @@ impl Worker {
                     .asm_checked_rows
                     .iter()
                     .filter(|r| !issues.iter().any(|i| i.kind == r.kind && i.text == r.text))
-                    .map(|r| Issue { stale: true, ..r.clone() })
+                    .map(|r| Issue {
+                        stale: true,
+                        ..r.clone()
+                    })
                     .collect();
                 issues.extend(kept);
             }
@@ -2733,9 +2767,11 @@ impl Session {
         // Only the sync server may persist the acknowledged document there.
         #[cfg(target_arch = "wasm32")]
         if self.served() {
-            if !self.sync.as_ref().is_some_and(|link| {
-                link.ready() && link.pending() == 0 && link.snapshot().1 == self.src
-            }) {
+            if !self
+                .sync
+                .as_ref()
+                .is_some_and(|link| link.ready() && link.pending() == 0 && link.snapshot().1 == self.src)
+            {
                 return Err("Waiting for the server to confirm these edits.".into());
             }
             self.saved = self.src.clone();
@@ -2802,9 +2838,21 @@ fn closing_before_the_next_poll_keeps_the_offline_edit() {
         token: "test-token".into(),
     };
     let link = forge_remote::Session::start(&remote, "part.fg", None).unwrap();
-    link.local(Op::Rename { from: "w".into(), to: "width".into() }, "shared width = 40\n".into()).unwrap();
+    link.local(
+        Op::Rename {
+            from: "w".into(),
+            to: "width".into(),
+        },
+        "shared width = 40\n".into(),
+    )
+    .unwrap();
     let pending = link.saved();
-    let mut editor = Session::new(Some(path.to_string_lossy().into_owned()), src.into(), None, Arc::new(|| {}));
+    let mut editor = Session::new(
+        Some(path.to_string_lossy().into_owned()),
+        src.into(),
+        None,
+        Arc::new(|| {}),
+    );
     editor.sync_file = Some(file);
     editor.sync = Some(Box::new(link));
     drop(editor);
@@ -2812,6 +2860,65 @@ fn closing_before_the_next_poll_keeps_the_offline_edit() {
     assert_eq!(reopened.kept_client().as_deref(), Some(pending.as_str()));
     drop(reopened);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// An invalid solid's first check problem in plain words, the check's kind left to the issue's
+/// chip: "A face of plate lies on the wrong side of its boundary (where plate meets round); it
+/// won't export. No automatic fix: edit round or plate."
+fn invalid_words(p: &forge_lang::validity::Invalid, problems: usize) -> String {
+    let body = p.body.as_str();
+    // "a face lies ..", "an edge has .." said of the body: "A face of plate lies .."
+    let reason = p.reason.as_str();
+    let said = ["a face's ", "a face ", "an edge ", "a corner "]
+        .iter()
+        .find_map(|lead| {
+            reason.strip_prefix(lead).map(|rest| {
+                let noun = lead.trim_end().trim_end_matches("'s");
+                format!("{noun} of {body} {rest}")
+            })
+        })
+        .unwrap_or_else(|| format!("{reason} (in {body})"));
+    // where: the features whose faces meet there ("the edge between a face made by plate and a
+    // face made by round": where plate meets round)
+    let mut made: Vec<String> = vec![];
+    for a in &p.at {
+        for part in a.split("made by ").skip(1) {
+            let f: String = part
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '[' | ']'))
+                .collect();
+            if !f.is_empty() && !made.contains(&f) {
+                made.push(f);
+            }
+        }
+    }
+    let at = match made.as_slice() {
+        [a, b, ..] => format!(" (where {a} meets {b})"),
+        [a] if a != body => format!(" (at {a})"),
+        _ => String::new(),
+    };
+    let more = if problems > 1 {
+        format!(
+            ", and {} more problem{}",
+            problems - 1,
+            if problems == 2 { "" } else { "s" }
+        )
+    } else {
+        String::new()
+    };
+    let mut fix: Vec<String> = made.iter().rev().cloned().collect();
+    if !fix.contains(&body.to_string()) {
+        fix.push(body.to_string());
+    }
+    let mut c = said.chars();
+    let said: String = c
+        .next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default();
+    format!(
+        "{said}{at}{more}; it won't export. No automatic fix: edit {}",
+        fix.join(" or ")
+    )
 }
 
 #[cfg(test)]
@@ -2825,7 +2932,11 @@ mod undrawn_tests {
     fn a_face_left_out_comes_with_its_border_and_place() {
         let body = crate::load::body("crank").expect("the crank bench part");
         let (_, _, none) = whole(&body, None);
-        assert_eq!(none, crate::shell::fg::Undrawn::default(), "a part that meshes leaves nothing out");
+        assert_eq!(
+            none,
+            crate::shell::fg::Undrawn::default(),
+            "a part that meshes leaves nothing out"
+        );
         let bad = body
             .face_ids()
             .find(|&f| matches!(body.face(f).surface, forge_geom::Surface::Plane(_)))
@@ -2841,10 +2952,19 @@ mod undrawn_tests {
         assert!(!f.why.is_empty());
         assert!(!f.edges.is_empty());
         let drawn: Vec<u32> = mesh.lods[0].edges.iter().map(|e| e.edge).collect();
-        assert!(f.edges.iter().all(|e| drawn.contains(e)), "{:?} in {drawn:?}", f.edges);
+        assert!(
+            f.edges.iter().all(|e| drawn.contains(e)),
+            "{:?} in {drawn:?}",
+            f.edges
+        );
         // its place is its own face's box: the middle inside it, and no bigger than the part
         let b = body.face_box(bad);
         assert!(b.x.lo <= f.center[0] && f.center[0] <= b.x.hi, "{:?}", f.center);
-        assert!(f.radius > 0.0 && (f.radius as f32) < mesh.radius * 2.0, "{}", f.radius);
+        assert!(
+            f.radius > 0.0 && (f.radius as f32) < mesh.radius * 2.0,
+            "{}",
+            f.radius
+        );
     }
 }
+

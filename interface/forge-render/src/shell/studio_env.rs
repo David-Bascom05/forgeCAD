@@ -144,6 +144,10 @@ pub struct StudioUi {
     pub groups: Vec<String>,
     pub counts: Vec<usize>,
     pub own: Vec<Option<String>>,
+    /// Each part's own material's colour, and whether that material is the project's own
+    /// (its folder's materials/*.toml) rather than the library's.
+    pub own_colour: Vec<Option<[u8; 3]>>,
+    pub own_project: Vec<bool>,
     /// The appearance brush, and whether a click in the view applies it.
     pub brush: Option<String>,
     pub painting: bool,
@@ -216,6 +220,8 @@ impl Default for StudioUi {
             groups: Vec::new(),
             counts: Vec::new(),
             own: Vec::new(),
+            own_colour: Vec::new(),
+            own_project: Vec::new(),
             brush: None,
             painting: false,
             find: String::new(),

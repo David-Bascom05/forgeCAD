@@ -27,6 +27,7 @@ pub mod dwgdoc;
 mod dwgdoc_edit_ui;
 mod dwgdoc_ui;
 pub mod dwgprops;
+pub mod eda;
 pub mod electronics;
 pub(crate) mod empty;
 pub mod env;
@@ -60,9 +61,10 @@ pub mod pcb;
 pub(crate) mod placed;
 mod ribbon;
 mod rule_policy;
-pub mod robot;
+pub mod urdf;
 pub mod settings;
 pub mod sheet;
+pub mod simplify;
 mod sheetui;
 pub mod sketching;
 pub mod studio_env;
@@ -159,6 +161,8 @@ pub enum Action {
     NewElectronics(bool),
     NewPcb,
     Pcb(pcb::Command),
+    /// An electronics document's Manage / File asks: exports and links.
+    Eda(eda::Cmd),
     AttachDatasheet,
     Electronics(electronics::Tool),
     Open,
@@ -211,6 +215,9 @@ pub enum Action {
     /// Into an environment (`env/`), from its tile, a deep link or the agent; out of the one in
     /// (its Finish); one of its own ribbon commands.
     EnterEnv(env::EnvId),
+    /// A new URDF setup of the open assembly (`arm.urdf.fg`, or `arm.NAME.urdf.fg` beside
+    /// another), the URDF environment entered on it; written on its first save.
+    NewUrdfSetup,
     ExitEnv,
     Env(env::EnvId, u16),
     /// Photo, Record and their settings (`capture.rs`), on every environment's ribbon.
@@ -277,6 +284,8 @@ pub enum FgCmd {
     Relationships,
     /// The Weldments tab's Cut List panel, up or down.
     CutList,
+    /// Simplify's panel (Assemble › Simplify, 3D Model › Convert), up or down.
+    Simplify,
 }
 
 /// What the view shows, for the buttons that reflect it.
@@ -374,6 +383,9 @@ pub struct Shell {
     pub waiting: Option<String>,
     /// The status line as last drawn: cut between its parts to fit (the tests read it).
     pub status_shown: String,
+    /// A status line's whole story, on its hover, while that line is the status: a refused
+    /// export's said in a sentence, its full chain of reasons here.
+    pub status_detail: Option<(String, String)>,
     pub view: ViewState,
     pub out: Vec<Action>,
     /// Where the viewport is, in logical pixels, snapped to device pixels.
@@ -430,6 +442,8 @@ pub struct Shell {
     pub side_px: Option<f32>,
     /// Place from Content Center: the standard parts library's dialog.
     pub content: content::ContentCenter,
+    /// Simplify: its panel, a derived document's link, and what they ask the host.
+    pub simplify: simplify::Simplify,
     /// A Forge (.fg) part is open: its browser and dialogs.
     pub fg: Option<fg::FgPanel>,
     /// The selected feature's number on the model, on a Forge part (`fgdim.rs`).
@@ -466,8 +480,8 @@ pub struct Shell {
     pub dwgdoc: Option<dwgdoc::DwgDoc>,
     pub pcb: Option<pcb::Editor>,
     pub electronics: Option<electronics::Editor>,
-    /// A robot document is open: its panel beside its source (`robot_ui.rs`).
-    pub robot: Option<robot::RobotPanel>,
+    /// a URDF setup is open: its panel beside its source (`urdf_ui.rs`).
+    pub urdf: Option<urdf::UrdfPanel>,
     /// A machining document is open: the Manufacture workspace over its part (`cam/`).
     pub cam: Option<cam::CamWs>,
     /// A machining document's toolpath and stock simulation (`gui_camsim_panel.rs`).
@@ -505,6 +519,7 @@ impl Default for Shell {
             name: String::new(),
             waiting: None,
             status_shown: String::new(),
+            status_detail: None,
             status: String::new(),
             status_state: String::new(),
             status_event: None,
@@ -537,6 +552,7 @@ impl Default for Shell {
             view_hidden: false,
             side_px: None,
             content: Default::default(),
+            simplify: Default::default(),
             fg: None,
             fg_dim: None,
             fg_decal: None,
@@ -556,7 +572,7 @@ impl Default for Shell {
             dwgdoc: None,
             pcb: None,
             electronics: None,
-            robot: None,
+            urdf: None,
             cam: None,
             camsim: None,
             camsim_job: Default::default(),
@@ -593,12 +609,17 @@ impl Shell {
             self.content.open = !self.content.open;
             return;
         }
+        if c == FgCmd::Simplify {
+            self.simplify_command();
+            return;
+        }
         let Some(fg) = &mut self.fg else { return };
         match c {
             FgCmd::Thermo(c) => fg.thermo_command(c),
             FgCmd::Harness(c) => fg.harness_command(c),
             FgCmd::Parameters => fg.params_open = !fg.params_open,
             FgCmd::CutList => fg.cutlist_open = !fg.cutlist_open,
+            FgCmd::Simplify => {}
             FgCmd::Interference => {
                 if let Some(a) = &mut fg.asm {
                     a.interference = !a.interference;
@@ -957,6 +978,7 @@ impl Shell {
         self.cam_ui(&ctx);
         self.harness_ui(&ctx);
         self.fg_dialog(&ctx);
+        self.simplify_ui(&ctx);
         self.fg_sketches_ui(&ctx);
         self.occ_dialog(&ctx);
         self.asm_windows(&ctx);
@@ -1211,7 +1233,13 @@ impl Shell {
                 continue;
             }
             let name: String = match k {
-                k if self.pcb.is_some() => ["PCB Layout", "Inspect", "View"][k].into(),
+                k if self.pcb.is_some() => match k {
+                    0 => "PCB Layout",
+                    1 => "Inspect",
+                    2 => "View",
+                    _ => "Manage",
+                }
+                .into(),
                 k if self.electronics.is_some() => {
                     electronics::tab_name(self.electronics.as_ref().unwrap().library(), k).to_owned()
                 }
@@ -1367,14 +1395,15 @@ impl Shell {
     /// In an environment, its own tabs then Inspect, View and Manage; else the design's, then
     /// Environments (Thermoform, Flat Pattern and the rest are entered from there).
     pub fn tab_order(&self) -> Vec<usize> {
+        // the same tabs as a part's where they apply: Manage (Save, Open, exports, Settings) too
         if self.pcb.is_some() {
-            return vec![0, 1, 2];
+            return vec![0, 1, 2, eda::MANAGE_TAB];
         }
         if let Some(e) = &self.electronics {
             return if e.library() {
-                vec![0, 1, 2]
+                vec![0, 1, 2, eda::MANAGE_TAB]
             } else {
-                vec![0, 3, 1, 2]
+                vec![0, 3, 1, 2, eda::MANAGE_TAB]
             };
         }
         if let Some(v) = self.env_tabs() {
@@ -1417,6 +1446,9 @@ impl Shell {
         } else if self.is_asm() && self.fg.as_ref().is_some_and(|f| f.asm.is_some()) {
             self.asm_tree(ui, tree);
         } else if self.fg.is_some() {
+            // a derived document's source link over its tree
+            let link = self.simplify_link_ui(ui, tree);
+            let tree = Rect::from_min_max(pos2(tree.left(), tree.top() + link), tree.max);
             self.fg_tree(ui, tree);
         } else {
             p.text(
@@ -1534,6 +1566,13 @@ impl Shell {
         } else {
             None
         };
+        // a refused export's whole chain of reasons, kept with the line it belongs to
+        let detail = detail.or_else(|| {
+            self.status_detail
+                .as_ref()
+                .filter(|(line, _)| *line == self.status)
+                .map(|(_, d)| d.clone())
+        });
         // (a line whose paths were shortened to their names: the whole, paths and all)
         let whole = if pathed { full } else { words };
         let hover = match (cut || pathed, detail) {
@@ -1691,6 +1730,68 @@ impl Shell {
             }
             return;
         }
+        // a board's design rules or a schematic's electrical checks: the same chip, its click
+        // showing them in the properties column
+        let counts = self
+            .pcb
+            .as_ref()
+            .map(|e| e.issue_counts())
+            .or_else(|| self.electronics.as_ref().map(|e| e.issue_counts()));
+        if let Some((errors, warnings)) = counts {
+            let text = format!(
+                "{} · {}",
+                fg::plural(errors, "error"),
+                fg::plural(warnings, "warning")
+            );
+            let g = ui.fonts_mut(|f| f.layout_no_wrap(text, sans(12.0), Color32::WHITE));
+            let right = Self::units_chip(&units, ui, &p, st) - theme::S2;
+            let r = Rect::from_min_max(
+                pos2(right - g.size().x - 22.0, st.top() + 2.0),
+                pos2(right, st.bottom() - 2.0),
+            );
+            let what = if self.pcb.is_some() {
+                "Show the design-rule findings"
+            } else {
+                "Show the electrical checks"
+            };
+            let resp = ui
+                .interact(r, ui.scope_id().with("status-issues"), Sense::click())
+                .on_hover_text(what);
+            p.rect_filled(
+                r,
+                theme::R1,
+                Color32::from_white_alpha(if resp.hovered() { 32 } else { 14 }),
+            );
+            let ink = if errors > 0 {
+                t.error
+            } else if warnings > 0 {
+                fg::WARN
+            } else {
+                Color32::WHITE
+            };
+            icons::draw(
+                &p,
+                pos2(r.left() + 3.0, r.center().y - 7.0),
+                14.0,
+                "warning",
+                1.5,
+                ink,
+            );
+            p.galley(
+                pos2(r.left() + 20.0, r.center().y - g.size().y * 0.5),
+                g,
+                Color32::WHITE,
+            );
+            self.places.push(("eda:issues".into(), r));
+            if resp.clicked() {
+                if let Some(e) = &mut self.pcb {
+                    e.show_checks();
+                } else if let Some(e) = &mut self.electronics {
+                    e.show_checks();
+                }
+            }
+            return;
+        }
         Self::units_chip(&units, ui, &p, st);
     }
 
@@ -1749,6 +1850,8 @@ impl Shell {
         // the dialogs up over the view, each as its Cancel or × (Esc closed none of them)
         } else if self.content.open {
             self.content.open = false;
+        } else if self.simplify.panel.is_some() {
+            self.simplify.panel = None;
         // the windows over the view that had no Esc (the UI audit): after a feature's dialog
         } else if let Some(b) = &mut self.inspect.browser {
             // the narrow browser's details step back to its list first
@@ -1767,7 +1870,9 @@ impl Shell {
         } else if self.inspect.section_open {
             self.inspect.section_open = false;
         } else if let Some(a) = self.fg.as_mut().and_then(|p| p.asm.as_mut()).filter(|a| a.explode_open) {
+            // as its own close: the parts go back with the dialog (its button reads the dialog)
             a.explode_open = false;
+            a.explode = 0.0;
         } else if self.versions.dialog.is_some() {
             self.versions.dialog = None;
         } else if self.versions.release.is_some() {
@@ -2023,7 +2128,13 @@ impl Shell {
             if self.electronics.is_some() || self.pcb.is_some() {
                 items.push(("Save As…", Some(Action::SaveAs)));
             }
-            items.push(("New Drawing…", model_open.then_some(Action::NewDrawing)));
+            // a board's or schematic's own exports, in place of the part's drawing and meshes,
+            // which don't apply to it (they were drawn off "for want of a part" while one was open)
+            let eda = eda::active(self);
+            items.extend(eda::file_items(self));
+            if !eda {
+                items.push(("New Drawing…", model_open.then_some(Action::NewDrawing)));
+            }
             // the part's mesh for printing and viewers: natively where the file dialog says, in a
             // page to the browser's downloads
             {
@@ -2034,7 +2145,10 @@ impl Shell {
                     (if page { "Export STL" } else { "Export STL…" }, Format::Stl),
                     (if page { "Export 3MF" } else { "Export 3MF…" }, Format::ThreeMf),
                     (if page { "Export OBJ" } else { "Export OBJ…" }, Format::Obj),
-                ] {
+                ]
+                .into_iter()
+                .filter(|_| !eda)
+                {
                     items.push((label, model_open.then_some(Action::ExportMesh(f))));
                 }
             }

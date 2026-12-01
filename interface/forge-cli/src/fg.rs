@@ -84,6 +84,24 @@ fn typed(e: &Error, src: &str) -> Reply {
     }
 }
 
+/// An export refused (`forge_lang::export::refusal`): a failed build, naming the feature and with
+/// the build's fixes, or a body that is not a valid solid, with its check problems. No file.
+fn refused(run: &Run, src: &str) -> Option<Reply> {
+    let r = forge_lang::export::refusal(run)?;
+    let mut text = format!("error {}: {}", r.kind(), r.text());
+    for fx in r.fixes() {
+        let mut s = String::new();
+        fx.json().write(&mut s);
+        text.push_str(&format!("\n  fix: {s}"));
+    }
+    Some(Reply {
+        ok: false,
+        text,
+        json: Json::obj(vec![("ok", false.into()), ("error", r.json(src))]),
+        png: None,
+    })
+}
+
 fn obj_push(j: &mut Json, k: &str, v: Json) {
     if let Json::Obj(f) = j {
         f.push((k.into(), v));
@@ -262,7 +280,8 @@ impl Session {
             );
         }
         Reply {
-            ok: run.ok(),
+            // a part that built but is no valid solid is a failed build
+            ok: run.succeeded(),
             text: report::text(run, src),
             json,
             png: None,
@@ -299,8 +318,8 @@ impl Session {
                     }
                     return Ok(r);
                 }
-                if cmd == "build" && forge_lang::robot::is_robot(&src) {
-                    return self.build_robot(a);
+                if cmd == "build" && forge_lang::urdf::is_setup(&src) {
+                    return self.build_setup(a);
                 }
                 let run = self.run_src(&path, &src, cmd == "build");
                 Ok(Self::report(&run, &src))
@@ -322,7 +341,13 @@ impl Session {
                 COMMANDS.join(" ")
             )),
         };
-        r.unwrap_or_else(fail)
+        let mut r = r.unwrap_or_else(fail);
+        // a refused or failed export, program or sheet carries no file: nothing to write, over
+        // MCP or on the command line (research/kernel-audit/export-integrity.md)
+        if !r.ok && matches!(cmd, "export" | "cam" | "bend") {
+            r.png = None;
+        }
+        r
     }
 
     /// `bend F [sheet]`: a bending document's reply (`forgecad.bending/1`): the press-brake
@@ -437,6 +462,10 @@ impl Session {
             }
             c => format!("certification: {c}\n"),
         });
+        // what each placed setup was checked against on its machine, and what that leaves out
+        for m in &cam.machines {
+            text.push_str(&format!("  {}: {}\n", m.setup, m.words()));
+        }
         let file = if a.words.first().is_some_and(|w| w == "sheet") {
             Some(cam.sheet().into_bytes())
         } else {
@@ -699,6 +728,9 @@ impl Session {
                 };
                 return Ok(self.schematic_reply(&path, &src, &words));
             }
+        }
+        if what == "ik" {
+            return self.query_ik(a);
         }
         match what {
             "stat" => return self.built(&a.file).map(|(run, src)| Self::report(&run, &src)),
@@ -971,7 +1003,14 @@ impl Session {
         if a.words.first().is_some_and(|w| w == "urdf") {
             return self.export_urdf(a);
         }
-        let (run, _) = self.built(&a.file)?;
+        if a.words.first().is_some_and(|w| w == "sdf" || w == "mjcf") {
+            return self.export_sim(a);
+        }
+        let (run, src) = self.built(&a.file)?;
+        // a failed build, or a body that is no valid solid, exports nothing (STEP, DXF, DWG)
+        if let Some(r) = refused(&run, &src) {
+            return Ok(r);
+        }
         if let Some(fmt) = a.words.first().filter(|w| *w == "dxf" || *w == "dwg") {
             let dwg = fmt == "dwg";
             let s = match a.words.get(1) {
@@ -1058,6 +1097,9 @@ impl Session {
         use forge_lang::meshfile;
         let o = meshfile::Options::parse(&a.words)?;
         let (mut run, src) = self.built(&a.file)?;
+        if let Some(r) = refused(&run, &src) {
+            return Ok(r);
+        }
         let path = self.path(&a.file)?;
         let dir = path.parent().map(Path::to_path_buf);
         // an assembly's parts' bodies are kept only when asked for
@@ -1170,9 +1212,7 @@ impl Session {
         use forge_urdf as urdf;
         let o = urdf::Options::parse(&a.words)?;
         let (path, src) = self.read(&a.file)?;
-        let name = Path::new(&a.file)
-            .file_stem()
-            .map_or_else(|| "part".into(), |n| n.to_string_lossy().into_owned());
+        let name = forge_urdf::setup::name_of(&a.file, &src);
         let r = self.urdf_of(&path, &src, &name, &o)?;
         Ok(match r {
             Ok(e) => Reply {
@@ -1190,9 +1230,85 @@ impl Session {
         })
     }
 
-    /// A part, an assembly or a robot document (`forge_lang::robot`) as URDF: a robot document's
-    /// source is built and its overrides applied. The outer error is the session's (a file it
-    /// cannot read), the inner the export's typed refusal.
+    /// `sdf|mjcf [the urdf words]`: the robot for Gazebo (SDFormat 1.6) or MuJoCo (MJCF), from
+    /// the same export as `urdf` (forge_urdf::sim), so the same refusals first. The reply's bytes
+    /// are a ZIP of `NAME.sdf` (or `NAME.xml`) and `meshes/*.stl`.
+    fn export_sim(&mut self, a: &Args) -> Result<Reply, String> {
+        use forge_urdf::sim;
+        let format = if a.words[0] == "sdf" { sim::Format::Sdf } else { sim::Format::Mjcf };
+        let words: Vec<String> = a.words[1..].to_vec();
+        let o = forge_urdf::Options::parse(&words)?;
+        let (path, src) = self.read(&a.file)?;
+        let name = forge_urdf::setup::name_of(&a.file, &src);
+        let refused = |e: forge_urdf::UrdfError| Reply {
+            ok: false,
+            text: format!("error {e}"),
+            json: Json::obj(vec![("ok", false.into()), ("error", e.json())]),
+            png: None,
+        };
+        Ok(match self.urdf_of(&path, &src, &name, &o)? {
+            Err(e) => refused(e),
+            Ok(ex) => match sim::export(&ex, format) {
+                Err(e) => refused(e),
+                Ok(s) => Reply {
+                    ok: true,
+                    text: s.text_summary(&ex),
+                    json: s.json(&ex),
+                    png: Some(s.zip),
+                },
+            },
+        })
+    }
+
+    /// `query F ik LINK to X Y Z [rpy R P Y] [tool X Y Z] [from J V]..`: the joint values that put
+    /// the link's tool point there within the joints' limits, or why none do (schema
+    /// `forgecad.ik/1`, forge_urdf::ik). The robot is the file's URDF (a part, an assembly or a
+    /// URDF setup), as `build` makes it: effort and velocity are not needed to solve.
+    fn query_ik(&mut self, a: &Args) -> Result<Reply, String> {
+        let (path, src) = self.read(&a.file)?;
+        let name = forge_urdf::setup::name_of(&a.file, &src);
+        let o = forge_urdf::Options {
+            placeholder: true,
+            ..Default::default()
+        };
+        let refused = |kind: &str, message: String| Reply {
+            ok: false,
+            text: format!("error {kind}: {message}"),
+            json: Json::obj(vec![
+                ("ok", false.into()),
+                ("error", Json::obj(vec![("kind", kind.into()), ("message", message.as_str().into())])),
+            ]),
+            png: None,
+        };
+        let ex = match self.urdf_of(&path, &src, &name, &o)? {
+            Ok(e) => e,
+            Err(e) => {
+                return Ok(Reply {
+                    ok: false,
+                    text: format!("error {e}"),
+                    json: Json::obj(vec![("ok", false.into()), ("error", e.json())]),
+                    png: None,
+                });
+            }
+        };
+        let ask = match forge_urdf::ik::parse(&a.words[1..], Some(&ex.view)) {
+            Ok(x) => x,
+            Err(e) => return Ok(refused("Query", e)),
+        };
+        Ok(match forge_urdf::ik::answer(&ex.view, &ask) {
+            Ok((json, text)) => Reply {
+                ok: true,
+                text,
+                json,
+                png: None,
+            },
+            Err(e) => refused("NoChain", e),
+        })
+    }
+
+    /// A part, an assembly or a URDF setup (`forge_lang::urdf`) as URDF, by the path the app's
+    /// URDF environment takes too (`forge_urdf::setup::export`). The outer error is the
+    /// session's (a file it cannot read), the inner the export's typed refusal.
     fn urdf_of(
         &mut self,
         path: &Path,
@@ -1200,43 +1316,14 @@ impl Session {
         name: &str,
         o: &forge_urdf::Options,
     ) -> Result<Result<forge_urdf::Exported, forge_urdf::UrdfError>, String> {
-        use forge_urdf::{self as urdf, robot};
-        let doc_dir = path.parent().map(Path::to_path_buf);
-        let (robot, src_path, src_text) = if robot::is_robot(src) {
-            let r = match robot::read(src, doc_dir.as_deref()) {
-                Ok(r) => r,
-                Err(es) => {
-                    let t: Vec<String> = es.iter().map(ToString::to_string).collect();
-                    return Ok(Err(urdf::UrdfError::Robot(t.join("; "))));
-                }
-            };
-            let Some(sp) = r.source_path.clone() else {
-                return Ok(urdf::export_unlinked(name, o, &r));
-            };
-            let (sp, text) = self.read(&sp.to_string_lossy())?;
-            (Some(r), sp, text)
-        } else {
-            (None, path.to_path_buf(), src.to_string())
-        };
-        let dir = src_path.parent().map(Path::to_path_buf);
-        let opts = Options {
-            dir: dir.clone(),
-            root: self.root.clone(),
-            render: true,
-            kin: true,
-            overlap: false,
-            ..Options::default()
-        };
-        let run = forge_lang::run(&src_text, opts, Default::default()).0;
-        Ok(urdf::export_robot(&run, name, dir.as_deref(), o, robot.as_ref()))
+        let root = self.root.clone();
+        forge_urdf::setup::export(path, src, name, o, root, &mut |p| self.read(&p.to_string_lossy()))
     }
 
-    /// `build` of a robot document: the export's report, no file.
-    fn build_robot(&mut self, a: &Args) -> Result<Reply, String> {
+    /// `build` of a URDF setup: the export's report, no file.
+    fn build_setup(&mut self, a: &Args) -> Result<Reply, String> {
         let (path, src) = self.read(&a.file)?;
-        let name = Path::new(&a.file)
-            .file_stem()
-            .map_or_else(|| "robot".into(), |n| n.to_string_lossy().into_owned());
+        let name = forge_urdf::setup::name_of(&a.file, &src);
         // a build reports what is missing without refusing on it
         let o = forge_urdf::Options {
             placeholder: true,
