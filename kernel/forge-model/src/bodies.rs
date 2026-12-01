@@ -10,11 +10,11 @@ use crate::{
 };
 use forge_bool::{BoolError, Op, Shape, boolean_into, nary_with};
 use forge_geom::{Cylinder, Plane, Surface};
+use forge_math::hash::MixSet as HashSet;
 use forge_math::{Box3, Frame, Point2, Point3, Vec3, tol};
 use forge_ops::{Profile, ProfileLoop, Segment, extrude};
 use forge_topo::{Body, Name};
 use std::borrow::Cow;
-use std::collections::HashSet;
 
 /// One body of a part: the feature (its place in the history) that made it, and its solid.
 #[derive(Debug, PartialEq)]
