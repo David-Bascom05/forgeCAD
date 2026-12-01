@@ -79,11 +79,21 @@ const t = require("./lib.cjs");
     t.check(p);
     await p.close();
 
-    // a new part made from the empty view while the link waits: kept, and the link said not opened
+    // a new part made while the link waits: kept, and the link said not opened (with nothing open
+    // the app is Home, research/hosted/HOME.md §2: its New > Part, as the empty view's New was)
     p = await t.page(b, `${url}?open=machined/flange_cam.fg&offscreen=1280x800`, slow);
-    await t.until(p, (s) => s.ready && s.status === WAIT, "the empty view, waiting", 60000);
-    await p.evaluate(() => window.forgecad.fc.app_click("empty:new", 0, false));
-    const made = await t.until(p, (s) => s.status !== WAIT, "the new part", 30000);
+    await t.until(p, (s) => s.ready && s.status === WAIT, "Home, waiting", 60000);
+    await p.evaluate(() => window.forgecad.fc.app_click("docs:new", 0, false));
+    // the menu is drawn the frame after: its Part asked for until the part is made
+    const made = await t.until(
+      p,
+      (s) => {
+        if (s.status === WAIT) p.evaluate(() => window.forgecad.fc.app_click("docs:new:part", 0, false)).catch(() => {});
+        return s.status !== WAIT;
+      },
+      "the new part",
+      30000,
+    );
     console.log(`  made meanwhile: path ${made.path}, status "${made.status}"`);
     await p.evaluate(() => window.forgecad.loaded);
     s = await t.until(p, (s) => / not opened: /.test(s.status), "the link said not opened", 30000);
