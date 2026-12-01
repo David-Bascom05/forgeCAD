@@ -81,6 +81,8 @@ files move|copy ROOT FROM TO | rm|mkdir ROOT PATH [--dry-run]
                             its users (--force)
 files pack ROOT DOC [-o OUT.zip|DIR] [--flatten] [--drawings] [--prefix P] [--suffix S]
                             Pack and Go: the document and every file it reads
+merge BASE OURS THEIRS [-o OUT]  three-way, by statement (git's merge driver); exit 1 lists
+                            conflicts, ours kept; a merge that doesn't build is Broken
 help forge
 ```
 SEL: `faces|edges|verts`, then filters: plane cyl cone .. | line circle | convex concave |

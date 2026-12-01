@@ -94,3 +94,27 @@ fn pack_and_go_writes_a_zip_or_a_folder() {
     let (ok, text) = forgecad(&d.join("out"), &["build", "top.fg"]);
     assert!(ok, "{text}");
 }
+
+#[test]
+fn merge_three_ways_as_gits_driver_does() {
+    let d = project("merge");
+    let base = "shared w = 60\nshared t = 6\nsketch s(on: xy) {\n  r = rect(corner: (0, 0), size: (w, 30))\n}\nplate = extrude(s, t)\n";
+    std::fs::write(d.join("base.fg"), base).unwrap();
+    std::fs::write(d.join("ours.fg"), base.replace("w = 60", "w = 80")).unwrap();
+    std::fs::write(d.join("theirs.fg"), base.replace("t = 6", "t = 8")).unwrap();
+    let (ok, text) = forgecad(&d, &["merge", "base.fg", "ours.fg", "theirs.fg"]);
+    assert!(ok, "{text}");
+    let merged = std::fs::read_to_string(d.join("ours.fg")).unwrap();
+    assert!(
+        merged.contains("shared w = 80") && merged.contains("shared t = 8"),
+        "{merged}"
+    );
+    // both changing one: exit 1, ours kept, the conflict said
+    std::fs::write(d.join("ours.fg"), base.replace("w = 60", "w = 80")).unwrap();
+    std::fs::write(d.join("theirs.fg"), base.replace("w = 60", "w = 70")).unwrap();
+    let (ok, text) = forgecad(&d, &["merge", "base.fg", "ours.fg", "theirs.fg", "--json"]);
+    assert!(
+        !ok && text.contains("\"kind\":\"BothChanged\"") && text.contains("\"key\":\"shared w\""),
+        "{text}"
+    );
+}
