@@ -264,10 +264,15 @@ fn two_app_sessions_edit_one_served_part() {
     // builds of the server's text report their hashes: let both settle their builds
     // and the server checks one against its own build of that seq
     let t0 = Instant::now();
-    while h.stats.lock().unwrap().hash_checks < 1 {
+    // both sessions' builds report a hash, and one is checked: wait for all of it, not the first
+    while {
+        let st = h.stats.lock().unwrap();
+        st.hash_checks < 1 || st.hashes < 2
+    } {
         assert!(
             t0.elapsed() < Duration::from_secs(30),
-            "no reported hash was checked"
+            "no reported hash was checked: {:?}",
+            h.stats.lock().unwrap()
         );
         a.poll();
         b.poll();

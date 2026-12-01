@@ -94,7 +94,9 @@ fn addresses(op: &Op, key: &ParamKey) -> bool {
         return rename_in(op, &key.name, "").as_ref() != Ok(op);
     }
     match op {
-        Op::SetParam { param, .. } | Op::MakeShared { param } => param == key,
+        Op::SetParam { param, .. } | Op::SetParamText { param, .. } | Op::MakeShared { param } => {
+            param == key
+        }
         Op::SplitInstance { param, id } => param == key || (id == &key.owner && param.name == key.name),
         Op::AddLocalParam { feature, name, .. } => feature == &key.owner && name == &key.name,
         _ => false,
@@ -174,6 +176,10 @@ pub fn rename_in(op: &Op, from: &str, to: &str) -> Result<Op, Refusal> {
         Op::SetParam { param, value } => Op::SetParam {
             param: key(param),
             value: *value,
+        },
+        Op::SetParamText { param, text: t } => Op::SetParamText {
+            param: key(param),
+            text: text(t),
         },
         Op::AddLocalParam { feature, name, value } => Op::AddLocalParam {
             feature: path(feature),

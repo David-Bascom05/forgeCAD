@@ -235,7 +235,7 @@ pub enum Source {
     Unknown,
     /// The user's own value: when, and what it replaced.
     User(String),
-    /// Linked to another document's value (a robot's joint limit from its assembly): which one.
+    /// Linked to another document's value (a URDF setup's joint limit from its assembly): which one.
     Linked(String),
     /// Given without a source.
     Uncited,

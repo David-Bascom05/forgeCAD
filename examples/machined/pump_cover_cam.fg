@@ -1,0 +1,26 @@
+machining
+# pump_cover.fg on the Haas VF-2 (Haas's own model of the machine), held in Haas's 6 in vise
+# (Haas Tooling 05-0404, the workholding library's `haas-vise-05-0404`, from Haas Tooling's
+# model), one setup from the top: face, rough and finish the bearing recess, bore the shaft hole
+# from its hole feature, profile the plate and drill the bolt holes. 3-axis.
+# Real models: the machine's bodies are checked as Haas's meshes grown by their measured sag
+# where they are downloaded, else as the envelopes holding them (built into forgecad), and the
+# vise as Haas Tooling's model compiled (kernel/forge-workholding/data/check); the reply says
+# which. The meshes are Git LFS, left out of normal clones (.lfsconfig): `forgecad machine model
+# fetch haas-vf-2`, or
+# git lfs pull --include="kernel/forge-machine/data/models/haas/haas-vf-2/**,kernel/forge-workholding/data/models/haas-tooling/**".
+# Not fetched, it is said, not hidden: the reply warns that the machine's models are not
+# downloaded and how to get them, and the simulation draws the envelopes. This plan certifies
+# the same either way.
+shared tol = 0.01
+
+f    = part("pump_cover.fg", material: "6061-T6")
+m    = machine("haas-vf-2")
+t1   = tool("flat-10", t: 1, stickout: 32, holder: "bt40-er32")
+op1  = setup(f, machine: m, stock: box(margin: (3, 3, 2), below: 6), origin: "top-center", tol: tol, at: (-381, -211.6, -471.885), fixture: vise("haas-vise-05-0404", across: "x", clamp: 3))
+skim = facing(op1, tool: t1, to: 16, step: 1)
+rec  = pocket(op1, tool: t1, from: 16, to: 11, stepover: 4, step: 2.5)
+bore = pocket(op1, f.bore_h, tool: t1, stepover: 2.5, step: 3)
+prof = contour(op1, tool: t1, side: "outside", from: 16, to: -0.5, step: 4)
+bolts = drill(op1, f.bolts, plan: "auto")
+prog = program(op1, post: "haas", number: 2101)

@@ -73,6 +73,11 @@ pub enum SweepError {
     CurveGuide {
         index: usize,
     },
+    /// A round corner (before path piece `index`) takes a profile that is one circle centred on
+    /// the path: the corner is then a ball.
+    RoundCorner {
+        index: usize,
+    },
 }
 
 impl From<ProfileError> for SweepError {
@@ -281,6 +286,39 @@ pub fn sweep_stretches(
     path: &[PathSeg],
 ) -> Result<(crate::Profile, Vec<Stretch>), SweepError> {
     stretches(profile, path).map(|(p, s, _)| (p.profile, s))
+}
+
+/// Where a path turns a corner: each piece `i` that starts where the one before ends but not along
+/// it, with the tangents in (`t0`, the piece before's end) and out (`t1`, piece `i`'s start). A
+/// gap or a degenerate piece is no corner (the sweep of the run reports it).
+pub fn sweep_corners(path: &[PathSeg]) -> Vec<(usize, Point3, UnitVec3, UnitVec3)> {
+    let mut out = Vec::new();
+    for i in 1..path.len() {
+        let (Some((_, t0)), Some((t1, _))) = (path[i - 1].tangents(), path[i].tangents()) else {
+            continue;
+        };
+        let (end, start) = (path[i - 1].ends().1, path[i].ends().0);
+        if end.distance(start) <= tol::LINEAR && (t0.cross(t1).length() > tol::ANGULAR || t0.dot(t1) <= 0.0) {
+            out.push((i, start, t0, t1));
+        }
+    }
+    out
+}
+
+/// The profile as a sweep along `path` takes it (prepared for the path's start: its plane's z
+/// along the path) and that plane carried to the path's end.
+pub fn sweep_end(profile: &crate::Profile, path: &[PathSeg]) -> Result<(crate::Profile, Frame), SweepError> {
+    let (prep, _, end) = stretches(profile, path)?;
+    // its loops as drawn (circles whole), on the plane `prepare` took
+    let t0 = path[0].tangents().ok_or(SweepError::Degenerate { index: 0 })?.0;
+    let turned = if profile.plane.z().dot(t0.get()) < 0.0 {
+        crate::skin::mirrored(profile)
+    } else {
+        profile.clone()
+    };
+    let p = turned.normalized()?;
+    debug_assert_eq!(p.plane, prep.profile.plane);
+    Ok((p, end))
 }
 
 /// Each piece's start and end tangents, once the path is found tangent-continuous.

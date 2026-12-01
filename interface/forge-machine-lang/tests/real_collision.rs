@@ -1,8 +1,10 @@
-//! The collision check on the machines' real geometry (forge_machine::mesh through
-//! forge_machine_lang::real_trees): the bound (every point of the real surface inside the boxes
-//! the check takes), a graze under the clearance still reported, a real gain over the envelope
-//! (a small tool down a T-slot: the envelope says contact, the real table proves it clear), a
-//! model from outside the catalogue, and the check's time against the envelopes'.
+//! The collision check on the machines' collision geometry (forge_machine::mesh: real parts
+//! through forge_machine_lang::real_trees, a maker's model's envelope boxes through
+//! collision_trees): the bound (every point of the real surface inside the boxes the check
+//! takes), a graze under the clearance still reported, a gain over the record's primitives
+//! (beside the table: its hull says contact, its envelope proves it clear), what the sag leaves
+//! unproven (a small tool down a T-slot), a model from outside the catalogue, and the check's
+//! time against the primitives'.
 use forge_machine::MachineDef;
 use forge_machine::collide::{self, Verdict};
 use forge_machine::gcode::Control;
@@ -131,13 +133,45 @@ fn table_contacts(r: &collide::Report) -> Vec<&Verdict> {
         .collect()
 }
 
+/// The pairs of the machine against the tool (what these tests are about: the machine's own pairs
+/// are its record's sweep's, tests/real_self_collision.rs), on `trees`, each to its first contact
+/// (as certification's machine check takes them).
+fn tool_pairs(s: &Setup, tl: &sim::Timeline, trees: &collide::Trees) -> collide::Report {
+    let keep = |a: &collide::CBody, b: &collide::CBody| {
+        let tool = |c: &collide::CBody| matches!(c.role, collide::Role::Tool { .. });
+        (a.role == collide::Role::Machine && tool(b)) || (b.role == collide::Role::Machine && tool(a))
+    };
+    collide::check_pairs(
+        s,
+        tl,
+        &[],
+        trees,
+        &collide::Pairs {
+            keep: &keep,
+            first_only: true,
+            max_spans: None,
+        },
+    )
+}
+
+/// `m` checked on its record's primitives alone (no envelope boxes).
+fn prims_only(m: &MachineDef) -> MachineDef {
+    let mut d = m.clone();
+    for b in &mut d.bodies {
+        b.solid = None;
+    }
+    d
+}
+
 #[test]
-fn a_graze_is_reported_and_the_t_slot_is_proven_clear() {
+fn a_graze_is_reported_and_the_envelope_clears_what_the_hull_does_not() {
     let m = machine("haas-vf-2");
     let s = vf2_setup(&m);
-    let (trees, left) = forge_machine_lang::real_trees(&m, None);
-    assert!(left.is_empty(), "{left:?}");
-    assert!(trees.contains_key("table"));
+    let p = prims_only(&m);
+    let sp = Setup { def: &p, ..s.clone() };
+    // the collision geometry without the meshes (as in CI): the envelope boxes
+    let (trees, how) = forge_machine_lang::collision_trees(&m, &forge_machine_lang::HostMeshes::new());
+    assert_eq!(how["table"], forge_machine_lang::Geometry::Envelope);
     let c = m.clearance;
     // a graze: the tool's tip at half the clearance over the table's top, off the slot
     let graze = format!(
@@ -145,18 +179,25 @@ fn a_graze_is_reported_and_the_t_slot_is_proven_clear() {
         0.5 * c
     );
     let tl = sim::simulate(&graze, &s).unwrap();
-    assert!(!table_contacts(&collide::check(&s, &tl, &[])).is_empty());
-    assert!(!table_contacts(&collide::check_with(&s, &tl, &[], &trees)).is_empty());
-    // the gain: a 6 mm tool 5 mm down the table's 16 mm T-slot (14 deep), 5 mm from its walls:
-    // inside the envelope (contact), clear of the real table
+    assert!(!table_contacts(&tool_pairs(&sp, &tl, &collide::Trees::new())).is_empty());
+    assert!(!table_contacts(&tool_pairs(&s, &tl, &trees)).is_empty());
+    // the gain: a 6 mm tool 5 mm down beside the table's long side (y 222: inside its hull, the
+    // record's primitives; 9 mm from its envelope boxes)
+    let side = "G90 G21\nT1 M06\nG54\nG43 H1\nG0 X100. Y222. Z50.\nZ-5.\nX-100.\nZ50.\n";
+    let tl = sim::simulate(side, &s).unwrap();
+    assert!(!table_contacts(&tool_pairs(&sp, &tl, &collide::Trees::new())).is_empty(), "the hull's contact");
+    let real = tool_pairs(&s, &tl, &trees);
+    assert!(table_contacts(&real).is_empty(), "{:?}", real.contacts);
+    // what the sag leaves unproven: the same tool 5 mm down the table's 16 mm T-slot, 5 mm from
+    // its walls, is within the table's sag (6.3 mm: how far Haas's real surface may lie from its
+    // mesh) of them: not proven clear, never a Hit
     let slot = "G90 G21\nT1 M06\nG54\nG43 H1\nG0 X100. Y0 Z50.\nZ-5.\nX-100.\nZ50.\n";
     let tl = sim::simulate(slot, &s).unwrap();
-    let env = collide::check(&s, &tl, &[]);
-    assert!(!table_contacts(&env).is_empty(), "the envelope's contact");
-    let real = collide::check_with(&s, &tl, &[], &trees);
-    assert!(table_contacts(&real).is_empty(), "{:?}", real.contacts);
-    // and the real check never claims a Hit from an envelope's witness
-    let real_graze = collide::check_with(&s, &sim::simulate(&graze, &s).unwrap(), &[], &trees);
+    let real = tool_pairs(&s, &tl, &trees);
+    let v = table_contacts(&real);
+    assert!(!v.is_empty() && v.iter().all(|v| !matches!(v, Verdict::Hit { .. })), "{:?}", real.contacts);
+    // and the check on the envelope never claims a Hit from a primitive's witness
+    let real_graze = tool_pairs(&s, &sim::simulate(&graze, &s).unwrap(), &trees);
     assert!(
         real_graze
             .contacts
@@ -165,14 +206,15 @@ fn a_graze_is_reported_and_the_t_slot_is_proven_clear() {
     );
 }
 
-/// The check's time on a grid of rapids over the VF-2 table, envelopes against real geometry
-/// (the trees compiled once beforehand): printed; the real check may not be slower by more than
-/// a small factor (the speed rule's report is research/cam/real-collision.md).
+/// The check's time on a grid of rapids over the VF-2 table, the record's primitives against
+/// the collision geometry: printed; no contact the primitives did not have.
 #[test]
 fn the_real_check_s_time() {
     let m = machine("haas-vf-2");
     let s = vf2_setup(&m);
-    let (trees, _) = forge_machine_lang::real_trees(&m, None);
+    let p = prims_only(&m);
+    let sp = Setup { def: &p, ..s.clone() };
+    let (trees, _) = forge_machine_lang::collision_trees(&m, &forge_machine_lang::HostMeshes::new());
     let mut prog = String::from("G90 G21\nT1 M06\nG54\nG43 H1\nG0 X0 Y0 Z50.\n");
     for i in 0..40 {
         let x = -300.0 + 15.0 * i as f64;
@@ -180,10 +222,10 @@ fn the_real_check_s_time() {
     }
     let tl = sim::simulate(&prog, &s).unwrap();
     let t0 = std::time::Instant::now();
-    let a = collide::check(&s, &tl, &[]);
+    let a = tool_pairs(&sp, &tl, &collide::Trees::new());
     let te = t0.elapsed().as_secs_f64();
     let t0 = std::time::Instant::now();
-    let b = collide::check_with(&s, &tl, &[], &trees);
+    let b = tool_pairs(&s, &tl, &trees);
     let tr = t0.elapsed().as_secs_f64();
     println!(
         "VF-2 rapid grid, {} segments: envelopes {te:.4} s ({} spans), real {tr:.4} s ({} spans)",
@@ -195,7 +237,7 @@ fn the_real_check_s_time() {
 }
 
 /// The same on the UMC-750: a rapid grid over the platter, then the 3+2 pass of tests/haas.rs
-/// (B30 C90); the real check no slower in spans and no contact the envelopes did not have.
+/// (B30 C90); no contact the primitives did not have.
 #[test]
 fn the_real_check_s_time_on_the_umc() {
     let m = machine("haas-umc-750");
@@ -210,8 +252,10 @@ fn the_real_check_s_time_on_the_umc() {
         cut: Cut::Mill { r: 5.0, corner: 0.0 },
     }];
     s.h = vec![(1, 120.0)];
-    let (trees, left) = forge_machine_lang::real_trees(&m, None);
-    assert!(left.is_empty(), "{left:?}");
+    s.start_tool = Some(1);
+    let p = prims_only(&m);
+    let sp = Setup { def: &p, ..s.clone() };
+    let (trees, _) = forge_machine_lang::collision_trees(&m, &forge_machine_lang::HostMeshes::new());
     let mut prog = String::from("G90 G21\nG54\nG43 H1\nG0 X0 Y0 Z200. B0 C0\n");
     for i in 0..30 {
         let x = -150.0 + 10.0 * i as f64;
@@ -220,10 +264,10 @@ fn the_real_check_s_time_on_the_umc() {
     prog.push_str("G0 B30. C90.\nG1 X-30. Y0 Z120. F1500.\nX30.\nG0 Z250.\nG0 B0 C0\n");
     let tl = sim::simulate(&prog, &s).unwrap();
     let t0 = std::time::Instant::now();
-    let a = collide::check(&s, &tl, &[]);
+    let a = tool_pairs(&sp, &tl, &collide::Trees::new());
     let te = t0.elapsed().as_secs_f64();
     let t0 = std::time::Instant::now();
-    let b = collide::check_with(&s, &tl, &[], &trees);
+    let b = tool_pairs(&s, &tl, &trees);
     let tr = t0.elapsed().as_secs_f64();
     println!(
         "UMC-750 grid + 3+2 pass, {} segments: envelopes {te:.4} s ({} spans, {} contacts), real {tr:.4} s ({} spans, {} contacts)",

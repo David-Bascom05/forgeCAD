@@ -15,6 +15,10 @@ impl Gui {
         }
         // the Machine Builder takes the view for its machine's scene: the host opens it
         if id == EnvId::MachineBuilder && self.shell.machine.is_none() {
+            if let Some(why) = self.shell.env_blocked() {
+                self.shell.status = format!("{}: {why}", id.name());
+                return;
+            }
             if self.shell.env.is_some() {
                 self.env_exit();
             }
@@ -123,18 +127,38 @@ impl Gui {
             return;
         };
         let (views, i) = (&mut self.shell.mode_views, &mut self.shell.inspect);
+        let camera_was = views.last_camera.unwrap_or(v.nav.camera);
         let back = views.switch(now, || ModeView {
             axis: v.nav.section.take(),
             cut: i.cut.take(),
             section_open: std::mem::take(&mut i.section_open),
+            explode: std::mem::take(&mut v.nav.explode_to),
+            measure: i.measure.take(),
+            camera: Some(camera_was),
         });
         if let Some(back) = back {
             i.pick_plane = None;
             v.nav.section = back.axis;
             i.cut = back.cut;
             i.section_open = back.section_open;
+            v.nav.explode_to = back.explode;
+            i.measure = back.measure;
+            if now.is_none()
+                && let Some(c) = back.camera
+            {
+                v.nav.go_to(c);
+            }
             v.dirty = true;
         }
+        views.last_camera = Some(v.nav.camera);
+        // the buttons that show the view's state read the view (the one value), each frame
         self.shell.view.section = v.nav.section.is_some();
+        // a sketch is drawn by a parallel lens for its own while it is open (sketch-ortho): the
+        // projection shown stays the user's own choice, given back to the view after it closes
+        if self.shell.sketch.is_none() && v.sketch_return.is_none() {
+            // where a view change is heading: a glide flips its lens only as it lands
+            self.shell.view.parallel = v.nav.heading_to().parallel;
+        }
+        self.shell.view.tool = v.nav.tool;
     }
 }

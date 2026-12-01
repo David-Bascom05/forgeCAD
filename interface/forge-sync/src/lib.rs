@@ -366,6 +366,7 @@ pub fn check_limits(op: &Op) -> Result<(), Refusal> {
             names.extend([id.as_str(), arg.as_str()]);
             texts.push(text);
         }
+        Op::SetParamText { text, .. } => texts.push(text),
         Op::Rename { from, to } => names.extend([from.as_str(), to.as_str()]),
         Op::SetProperty { key, text } => {
             names.push(key);

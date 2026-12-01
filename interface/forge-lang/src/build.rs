@@ -282,7 +282,7 @@ type Entry = (Rc<Step>, Rc<Stage>, u64);
 #[derive(Default)]
 struct Kept {
     /// By a hash of the key (`bucket`), each entry the full key and its stage.
-    stages: HashMap<u128, Vec<Entry>>,
+    stages: forge_math::hash::MixMap<u128, Vec<Entry>>,
     len: usize,
     tick: u64,
 }
@@ -539,9 +539,17 @@ impl Builder {
 
     /// Adds a feature and, when building, builds it onto the part. Returns its index.
     pub fn push(&mut self, f: Feature, id: u64) -> Result<usize, RegenError> {
-        let i = self.features.len();
         self.features.push(f);
         self.ids.push(id);
+        self.build_last()
+    }
+
+    /// Builds the last feature added to `features` (its id the last of `ids`) onto the part, when
+    /// building. Returns its index. `Eval::push_feature` adds the feature to `features` itself:
+    /// moved once, into the list, not first into a call by value as well.
+    pub fn build_last(&mut self) -> Result<usize, RegenError> {
+        let i = self.features.len() - 1;
+        let id = self.ids[i];
         if !self.building {
             return Ok(i);
         }

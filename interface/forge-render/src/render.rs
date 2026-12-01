@@ -34,7 +34,9 @@ const SELECTED_BIT: u32 = 1 << 31;
 const SECOND_BIT: u32 = 1 << 30;
 /// A marked edge in the warning colour (the border of a face the view could not draw).
 const WARN_BIT: u32 = 1 << 29;
-const GLOBALS: usize = LOOK_AT + LOOK_WORDS * 16;
+const GLOBALS: usize = ANALYSIS_AT + 2 * 16;
+/// Where the analysis shown on the faces is (`Analysis`): its mode and numbers, the pull.
+const ANALYSIS_AT: usize = LOOK_AT + LOOK_WORDS * 16;
 /// Where the look's numbers start in the globals, after the overlay's text (render.wgsl's `hover`
 /// on), and how many vec4s.
 const LOOK_AT: usize = TEXT_AT + HUD_CHARS;
@@ -166,6 +168,35 @@ pub struct Drawn {
     pub cull_ms: f32,
     pub upload_ms: f32,
     pub encode_ms: f32,
+}
+
+/// An analysis shown on the faces in place of their shading (Inspect › Analysis).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Analysis {
+    #[default]
+    None,
+    /// Black and white bands of a striped sky in the reflection: a kink or a bend in them is one
+    /// in the surface's tangent or curvature.
+    Zebra,
+    /// Each face by its draft to `pull` (a unit direction): at least `angle` (radians) towards it
+    /// green, away from it red, too little either way yellow.
+    Draft { pull: [f32; 3], angle: f32 },
+    /// The mesh normals' turning across the surface: convex red, concave blue.
+    Curvature,
+}
+
+impl Analysis {
+    /// Its numbers for the shader (`Globals.analysis`, `.pull`); `reach`, the radius of what's
+    /// shown, sets the curvature at full colour (a tenth of it).
+    fn uniforms(self, reach: f32) -> [f32; 8] {
+        let scale = 10.0 / reach.max(1e-3);
+        match self {
+            Analysis::None => [0.0; 8],
+            Analysis::Zebra => [1.0, 0.0, scale, 12.0, 0.0, 0.0, 1.0, 0.0],
+            Analysis::Draft { pull, angle } => [2.0, angle, scale, 12.0, pull[0], pull[1], pull[2], 0.0],
+            Analysis::Curvature => [3.0, 0.0, scale, 12.0, 0.0, 0.0, 1.0, 0.0],
+        }
+    }
 }
 
 /// How the view draws parts, Inventor's Visual Styles.
@@ -512,6 +543,8 @@ pub struct Renderer {
     /// Occlusion is on (where the style has faces).
     pub ao: bool,
     pub style: VisualStyle,
+    /// An analysis shown on the faces in place of the style's shading.
+    pub analysis: Analysis,
     /// A floor's height to put Realistic's shadow on, over the backdrop's own floor (with none,
     /// and no floor drawn: just under what's shown).
     pub floor_z: Option<f32>,
@@ -1778,6 +1811,7 @@ impl Renderer {
             back_late_img,
             ao: true,
             style: VisualStyle::default(),
+            analysis: Analysis::None,
             floor_z: None,
             surface_skip,
             line_hidden,
@@ -2141,14 +2175,15 @@ impl Renderer {
         self.decals.key
     }
 
-    /// The (placement, decal) pairs a frame draws, written for it: none without decals.
+    /// The (placement, draw) pairs a frame draws (the instance buffer holds each draw's code):
+    /// none without decals.
     fn decal_instances(&self, scene: &Scene) -> Vec<[u32; 2]> {
         let mut out = vec![];
         if self.decals.binds().is_none() {
             return out;
         }
         let live = self.live_part();
-        for (k, (part, _)) in self.decals.draws.iter().enumerate() {
+        for (k, (part, _, _)) in self.decals.draws.iter().enumerate() {
             if Some(*part) == live {
                 continue;
             }
@@ -2176,7 +2211,7 @@ impl Renderer {
         pass.set_vertex_buffer(1, self.decals.instances.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
         for (k, [placement, decal]) in pairs.iter().enumerate() {
-            let Some((part, faces)) = self.decals.draws.get(*decal as usize) else {
+            let Some((part, faces, _)) = self.decals.draws.get(*decal as usize) else {
                 continue;
             };
             let Some(lod) = scene.lod_on_screen(*placement) else {
@@ -3235,7 +3270,12 @@ impl Renderer {
             self.queue.write_buffer(
                 &self.decals.instances,
                 0,
-                &crate::decal::instance_bytes(&decal_pairs),
+                &crate::decal::instance_bytes(
+                    &decal_pairs
+                        .iter()
+                        .map(|[pl, k]| [*pl, self.decals.draws.get(*k as usize).map_or(0, |d| d.2)])
+                        .collect::<Vec<_>>(),
+                ),
             );
         }
 
@@ -3299,6 +3339,10 @@ impl Renderer {
         style_words[3] *= self.line_scale;
         for (k, v) in style_words.iter().chain(&[cx, cy, half, z]).enumerate() {
             bytes[STYLE_AT + k * 4..STYLE_AT + k * 4 + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        // curvature at full colour from a tenth of what's shown's radius
+        for (k, v) in self.analysis.uniforms(sphere.1).iter().enumerate() {
+            bytes[ANALYSIS_AT + k * 4..ANALYSIS_AT + k * 4 + 4].copy_from_slice(&v.to_le_bytes());
         }
         let sun_on = self.look.object_shadows && faces;
         if sun_on {

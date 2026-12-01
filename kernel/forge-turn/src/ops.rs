@@ -198,6 +198,8 @@ pub struct OpPath {
     pub steps: Vec<Step>,
     /// A declared removal (a thread's band): the part as this op is held to is P ∖ Δ.
     pub removal: Option<Region>,
+    /// The op's coolant (`coolant:` on the op), posted after its spindle; None: none written.
+    pub coolant: Option<forge_post::Coolant>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -277,6 +279,7 @@ pub fn face(s: &Setup, tool: &TurnTool, t: u32, z_face: f64, ap: f64) -> Result<
         start,
         steps,
         removal: None,
+        coolant: None,
     })
 }
 
@@ -454,6 +457,7 @@ pub fn rough(
         start,
         steps,
         removal: None,
+        coolant: None,
     })
 }
 
@@ -547,6 +551,7 @@ pub fn rough_up(
         start,
         steps,
         removal: None,
+        coolant: None,
     })
 }
 
@@ -640,6 +645,7 @@ pub fn bore_rough(
         start,
         steps,
         removal: None,
+        coolant: None,
     })
 }
 
@@ -878,6 +884,7 @@ pub fn finish_skip(
         start,
         steps,
         removal: None,
+        coolant: None,
     })
 }
 
@@ -1002,6 +1009,7 @@ pub fn finish_up(
         start,
         steps,
         removal: None,
+        coolant: None,
     })
 }
 
@@ -1052,6 +1060,7 @@ pub fn groove(s: &Setup, tool: &TurnTool, t: u32, z0: f64, z1: f64, rho: f64) ->
         start,
         steps,
         removal: None,
+        coolant: None,
     })
 }
 
@@ -1113,6 +1122,7 @@ pub fn part_off(s: &Setup, tool: &TurnTool, t: u32, z_back: f64) -> Result<OpPat
         start,
         steps,
         removal: None,
+        coolant: None,
     })
 }
 
@@ -1178,6 +1188,7 @@ pub fn thread(
         start,
         steps,
         removal: Some(band),
+        coolant: None,
     })
 }
 
@@ -1244,6 +1255,7 @@ pub fn id_groove(
         start,
         steps,
         removal: None,
+        coolant: None,
     })
 }
 
@@ -1308,6 +1320,7 @@ pub fn id_thread(
         start,
         steps,
         removal: Some(band),
+        coolant: None,
     })
 }
 
@@ -1346,6 +1359,7 @@ pub fn drill(s: &Setup, tool: &TurnTool, t: u32, z_end: f64, peck: f64) -> Resul
         start,
         steps,
         removal: None,
+        coolant: None,
     })
 }
 

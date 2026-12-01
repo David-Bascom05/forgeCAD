@@ -324,7 +324,7 @@ pub(super) type Form = (
 );
 
 /// The tools there are a Forge form for, by the ribbon's kind.
-pub const KINDS: [&str; 42] = [
+pub const KINDS: [&str; 43] = [
     "extrude",
     "revolve",
     "hole",
@@ -360,6 +360,7 @@ pub const KINDS: [&str; 42] = [
     "ucs",
     "movebody",
     "copybody",
+    "scale",
     "facefillet",
     "offsetface",
     "moveface",
@@ -412,7 +413,11 @@ pub(super) fn choices_of(kind: &str) -> Vec<Choice> {
             c("Extents", &[("Angle", "angle"), ("Full", "full")]),
             c("Output", OUTPUT3),
         ],
-        "sweep" | "coil" | "loft" => vec![c("Output", OUTPUT)],
+        "sweep" => vec![
+            c("Corners", &[("Miter", "chamfer"), ("Round", "fillet")]),
+            c("Output", OUTPUT),
+        ],
+        "coil" | "loft" => vec![c("Output", OUTPUT)],
         "hole" => vec![
             c(
                 "Placement",
@@ -470,6 +475,7 @@ pub(super) fn choices_of(kind: &str) -> Vec<Choice> {
             c("Corner", &[("Patch", "chamfer"), ("Point", "point")]),
         ],
         "shell" => vec![c("Direction", &[("Inside", "shellin"), ("Outside", "shellout")])],
+        "scale" => vec![c("Type", &[("Uniform", "scale"), ("Per Axis", "scale")])],
         "combine" => vec![c(
             "Operation",
             &[("Join", "join"), ("Cut", "opcut"), ("Intersect", "intersect")],
@@ -690,8 +696,8 @@ pub(super) fn form_of(kind: &str, c: &dyn Fn(&str) -> &'static str) -> Option<Fo
             ),
         },
         "shell" => (
-            vec![maybe("Remove Faces", K::Faces)],
-            vec![param("t", "2", Dim::Length)],
+            vec![maybe("Remove Faces", K::Faces), maybe("Thicker Faces", K::Faces)],
+            vec![param("t", "2", Dim::Length), param("t2", "4", Dim::Length)],
             vec![],
             vec![],
         ),
@@ -904,6 +910,19 @@ pub(super) fn form_of(kind: &str, c: &dyn Fn(&str) -> &'static str) -> Option<Fo
             vec![],
             vec![],
         ),
+        "scale" => {
+            let slots = vec![slot("Bodies", K::Features), maybe("Base Point", K::Point)];
+            let params = if c("Type") == "Per Axis" {
+                vec![
+                    param("kx", "1", Dim::Ratio),
+                    param("ky", "1", Dim::Ratio),
+                    param("kz", "1", Dim::Ratio),
+                ]
+            } else {
+                vec![param("k", "2", Dim::Ratio)]
+            };
+            (slots, params, vec![], vec![])
+        }
         "movebody" | "copybody" => {
             let mut slots = vec![slot("Bodies", K::Features)];
             let params = if c("Motion") == "Spin" {
@@ -922,10 +941,14 @@ pub(super) fn form_of(kind: &str, c: &dyn Fn(&str) -> &'static str) -> Option<Fo
             vec![],
         ),
         "loft" => (
-            vec![slot("Profiles", K::Profiles)],
+            vec![
+                maybe("Start Face", K::Face),
+                maybe("Profiles", K::Profiles),
+                maybe("End Face", K::Face),
+            ],
             vec![],
             vec![],
-            vec![("smooth", false)],
+            vec![("smooth", false), ("tangent", false)],
         ),
         "coil" => (
             vec![slot("Profile", K::Profile), slot("Axis", K::Line)],
@@ -1512,10 +1535,17 @@ impl FgTool {
                 } else {
                     ""
                 };
-                if open.picks.is_empty() {
-                    format!("{n} = shell(t{out})")
+                // faces whose walls are thicker (or thinner): t2
+                let thick = self.the("Thicker Faces");
+                let walls = if thick.picks.is_empty() {
+                    String::new()
                 } else {
-                    format!("{n} = shell(t, open: {}{out})", open.picks.join(" + "))
+                    format!(", walls: [({}, t2)]", thick.picks.join(" + "))
+                };
+                if open.picks.is_empty() {
+                    format!("{n} = shell(t{out}{walls})")
+                } else {
+                    format!("{n} = shell(t, open: {}{out}{walls})", open.picks.join(" + "))
                 }
             }
             "draft" => format!(
@@ -1793,23 +1823,55 @@ impl FgTool {
                 )
             }
             "sweep" => format!(
-                "{n} = sweep({}, along: {}{})",
+                "{n} = sweep({}, along: {}{}{})",
                 self.one("Profile")?,
                 self.listed("Path")?,
+                if self.choice("Corners") == "Round" {
+                    ", corners: \"round\""
+                } else {
+                    ""
+                },
                 self.output()
             ),
+            "scale" => {
+                let by = if self.choice("Type") == "Per Axis" {
+                    "(kx, ky, kz)"
+                } else {
+                    "k"
+                };
+                let base = self.the("Base Point");
+                let about = match base.picks.first() {
+                    Some(p) => format!(", about: {p}"),
+                    None => String::new(),
+                };
+                format!("{n} = scale(of: {}, by: {by}{about})", self.listed("Bodies")?)
+            }
             "loft" => {
-                let ps = self.the("Profiles");
-                if ps.picks.len() < 2 {
+                // a face of the part first or last, the sketches' profiles between
+                let all: Vec<String> = self
+                    .the("Start Face")
+                    .picks
+                    .iter()
+                    .chain(&self.the("Profiles").picks)
+                    .chain(&self.the("End Face").picks)
+                    .cloned()
+                    .collect();
+                if all.len() < 2 {
                     return Err(ToolError::TooFew {
                         slot: "Profiles",
                         want: 2,
                     });
                 }
+                let smooth = self.flag("smooth") || self.flag("tangent");
                 format!(
-                    "{n} = loft([{}]{}{})",
-                    ps.picks.join(", "),
-                    if self.flag("smooth") { ", smooth: true" } else { "" },
+                    "{n} = loft([{}]{}{}{})",
+                    all.join(", "),
+                    if smooth { ", smooth: true" } else { "" },
+                    if self.flag("tangent") {
+                        ", tangent: true"
+                    } else {
+                        ""
+                    },
                     self.output()
                 )
             }
@@ -2056,6 +2118,39 @@ mod tests {
         assert_eq!(t.error.as_ref().map(ToolError::kind), Some("NoStableName"));
         t.params[0].text = "x".into();
         assert!(matches!(t.text(), Err(ToolError::BadNumber { .. })));
+    }
+
+    #[test]
+    fn the_gaps_forms_write_their_new_arguments() {
+        // scale per axis about a point
+        let mut t = FgTool::new("scale", &[]).unwrap();
+        t.choose("Type", 1);
+        t.take(Ok("base".into()));
+        t.active = 1;
+        t.take(Ok("plan.p0".into()));
+        let text = t.text().unwrap();
+        assert!(
+            text.ends_with("scale1 = scale(of: base, by: (kx, ky, kz), about: plan.p0)\n"),
+            "{text}"
+        );
+        // sweep's round corners
+        let mut t = FgTool::new("sweep", &[]).unwrap();
+        t.take(Ok("sec.c".into()));
+        t.active = 1;
+        t.take(Ok("run.l1".into()));
+        t.choose("Corners", 1);
+        assert!(t.text().unwrap().contains("corners: \"round\""));
+        // loft from a face, tangent
+        let mut t = FgTool::new("loft", &[]).unwrap();
+        t.take(Ok("base.end".into()));
+        t.active = 1;
+        t.take(Ok("top".into()));
+        t.flags.iter_mut().find(|f| f.0 == "tangent").unwrap().1 = true;
+        let text = t.text().unwrap();
+        assert!(
+            text.contains("loft([base.end, top], smooth: true, tangent: true)"),
+            "{text}"
+        );
     }
 
     #[test]
