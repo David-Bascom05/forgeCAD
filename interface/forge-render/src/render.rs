@@ -499,6 +499,9 @@ pub struct Renderer {
     face_mark_exact: wgpu::RenderPipeline,
     face_colour: wgpu::RenderPipeline,
     face_ghost: wgpu::RenderPipeline,
+    /// The decals' faces shaded again with their images (`decal.rs`), and what they draw.
+    decal: wgpu::RenderPipeline,
+    decals: crate::decal::Gpu,
     face_colours: wgpu::Buffer,
     face_ghosts: wgpu::Buffer,
     /// Marked edges over everything, after shading: a dark band, then the colour.
@@ -569,6 +572,9 @@ pub struct Renderer {
     pub gpu_ms: Option<f32>,
     /// Coarsest level whose chord stays under this many pixels.
     pub lod_px: f32,
+    /// The display's pixels per point: lines and marks are this many times as wide in pixels,
+    /// so an edge is as thick to the eye at 2x as at 1x.
+    pub line_scale: f32,
     /// The meshes' segments (bound with the placements), their bytes so far and the most
     /// segments a level has: what an assembly's restage grows (`restage`).
     segments: wgpu::Buffer,
@@ -1139,6 +1145,17 @@ impl Renderer {
         };
         let writes = depth_state(true, wgpu::CompareFunction::GreaterEqual);
         let tests = depth_state(false, wgpu::CompareFunction::GreaterEqual);
+        // a part's faces sit just behind the lines drawn on them (polygon offset): pushed back by
+        // as much as their depth changes across a line's width, so an edge on a face leaning away,
+        // or in a concave corner between two, isn't cut by the faces it lies on
+        let faces_back = |write, compare| {
+            depth_state(write, compare).map(|mut d| {
+                d.bias.slope_scale = -FACE_BIAS_SLOPE;
+                d.bias.clamp = -FACE_BIAS_MOST;
+                d
+            })
+        };
+        let face_writes = faces_back(true, wgpu::CompareFunction::GreaterEqual);
         let always = depth_state(false, wgpu::CompareFunction::Always);
         let back_culled = Some(wgpu::Face::Back);
         // surfaces read the sun's view (objects' shadows); the background, its image
@@ -1206,7 +1223,36 @@ impl Renderer {
             ("surface_vs", "surface_fs"),
             &surface_buffers,
             back_culled,
-            &writes,
+            &face_writes,
+            msaa,
+            &opaque,
+        );
+        // a decal's faces again, at the very depth the surface drew them: shaded as the surface
+        let decals = crate::decal::Gpu::new(&device);
+        let decal_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("decal"),
+            bind_group_layouts: &[Some(&bind_layout), Some(&sun_layout), None, Some(&decals.layout)],
+            immediate_size: 0,
+        });
+        let decal_buffers = [
+            Some(wgpu::VertexBufferLayout {
+                array_stride: VERTEX as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm16x2],
+            }),
+            Some(wgpu::VertexBufferLayout {
+                array_stride: 8,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &wgpu::vertex_attr_array![2 => Uint32, 3 => Uint32],
+            }),
+        ];
+        let decal = pipeline_in(
+            &decal_layout,
+            ("decal_vs", "decal_fs"),
+            &decal_buffers,
+            back_culled,
+            // the very depth the faces drew, offset as theirs is
+            &faces_back(false, wgpu::CompareFunction::Equal),
             msaa,
             &opaque,
         );
@@ -1214,7 +1260,7 @@ impl Renderer {
             ("surface_vs", "surface_cut_fs"),
             &surface_buffers,
             back_culled,
-            &writes,
+            &face_writes,
             msaa,
             &opaque,
         );
@@ -1228,7 +1274,7 @@ impl Renderer {
             ("surface_vs", "surface_depth_fs"),
             &surface_buffers,
             back_culled,
-            &writes,
+            &face_writes,
             msaa,
             &unseen,
         );
@@ -1246,7 +1292,7 @@ impl Renderer {
             ("surface_vs", "cap_fs"),
             &surface_buffers,
             Some(wgpu::Face::Front),
-            &writes,
+            &face_writes,
             msaa,
             &opaque,
         );
@@ -1306,6 +1352,7 @@ impl Renderer {
             ("surface_pick_vs", "pick_fs"),
             &pick_buffers,
             back_culled,
+            // unbiased: a pick reads the point it hit back from this depth
             &writes,
             one,
             &ids,
@@ -1326,7 +1373,8 @@ impl Renderer {
             msaa,
             &over,
         );
-        let same_depth = depth_state(false, wgpu::CompareFunction::Equal);
+        // the very depth the faces drew, offset as theirs is
+        let same_depth = faces_back(false, wgpu::CompareFunction::Equal);
         let face_mark_exact = pipeline(
             ("face_mark_exact_vs", "exact_mark_fs"),
             &mark_buffers,
@@ -1728,6 +1776,8 @@ impl Renderer {
             face_mark_exact,
             face_colour,
             face_ghost,
+            decal,
+            decals,
             face_colours,
             face_ghosts,
             edge_top,
@@ -1780,6 +1830,7 @@ impl Renderer {
             period_ns,
             gpu_ms: None,
             lod_px: LOD_PX,
+            line_scale: 1.0,
             segments,
             bytes,
             line_most: most,
@@ -2113,6 +2164,75 @@ impl Renderer {
     }
 
     /// The part drawn from its faces at the moment, if one is.
+    /// The decals of `part` (`decal.rs`), drawn on every placement of it until others are set;
+    /// the same again does nothing.
+    pub fn set_decals(&mut self, part: u32, decals: &crate::decal::Decals) {
+        self.decals.set(&self.device, &self.queue, part, decals);
+    }
+
+    /// The key of the decals set last (`decal::Decals::key`, mixed with the part): 0 for none.
+    pub fn decals_key(&self) -> u64 {
+        self.decals.key
+    }
+
+    /// The (placement, decal) pairs a frame draws, written for it: none without decals.
+    fn decal_instances(&self, scene: &Scene) -> Vec<[u32; 2]> {
+        let mut out = vec![];
+        if self.decals.binds().is_none() {
+            return out;
+        }
+        let live = self.live_part();
+        for (k, (part, _)) in self.decals.draws.iter().enumerate() {
+            if Some(*part) == live {
+                continue;
+            }
+            for (i, pl) in scene.placements.iter().enumerate() {
+                if pl.part == *part && scene.lod_on_screen(i as u32).is_some() {
+                    out.push([i as u32, k as u32]);
+                }
+            }
+        }
+        out.truncate(crate::decal::INSTANCES);
+        out
+    }
+
+    /// Each decal's faces, of each placement `pairs` names, shaded with its image.
+    fn draw_decals(&self, pass: &mut wgpu::RenderPass<'_>, scene: &Scene, pairs: &[[u32; 2]]) {
+        let Some(binds) = self.decals.binds() else {
+            return;
+        };
+        if pairs.is_empty() {
+            return;
+        }
+        pass.set_pipeline(&self.decal);
+        pass.set_bind_group(3, binds, &[]);
+        pass.set_vertex_buffer(0, self.vertices.slice(..));
+        pass.set_vertex_buffer(1, self.decals.instances.slice(..));
+        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+        for (k, [placement, decal]) in pairs.iter().enumerate() {
+            let Some((part, faces)) = self.decals.draws.get(*decal as usize) else {
+                continue;
+            };
+            let Some(lod) = scene.lod_on_screen(*placement) else {
+                continue;
+            };
+            let (Some(index), Some(l)) = (
+                self.index.get(*part as usize).and_then(|x| x.get(lod as usize)),
+                self.lods.get(*part as usize).and_then(|x| x.get(lod as usize)),
+            ) else {
+                continue;
+            };
+            let k = k as u32;
+            for r in index.faces.iter().filter(|r| faces.contains(&r.face)) {
+                pass.draw_indexed(
+                    l.first_index + r.first_tri * 3..l.first_index + (r.first_tri + r.tris) * 3,
+                    l.base_vertex,
+                    k..k + 1,
+                );
+            }
+        }
+    }
+
     fn live_part(&self) -> Option<u32> {
         self.live.as_ref().filter(|l| l.1.shown).map(|l| l.0)
     }
@@ -2152,7 +2272,7 @@ impl Renderer {
         self.queue
             .write_buffer(&self.instances, 0, scene.visible.as_flattened());
         // the window is PICK_PX pixels across, a pixel of it one of the screen's
-        let mut bytes = globals_bytes(&view, (PICK_PX, PICK_PX), [0.0; 3], "");
+        let mut bytes = globals_bytes(&view, (PICK_PX, PICK_PX), [0.0; 3], "", self.line_scale);
         bytes[88..92].copy_from_slice(&PICK_EDGE_PX.to_le_bytes());
         self.write_section(&mut bytes);
         self.queue.write_buffer(&self.pick.globals, 0, &bytes);
@@ -2349,7 +2469,7 @@ impl Renderer {
         self.upload_moves(scene);
         self.queue
             .write_buffer(&self.instances, 0, scene.visible.as_flattened());
-        let mut bytes = globals_bytes(&view, (w, h), [0.0; 3], "");
+        let mut bytes = globals_bytes(&view, (w, h), [0.0; 3], "", self.line_scale);
         bytes[88..92].copy_from_slice(&PICK_EDGE_PX.to_le_bytes());
         self.write_section(&mut bytes);
         self.queue.write_buffer(&self.pick.globals, 0, &bytes);
@@ -3144,8 +3264,22 @@ impl Renderer {
         self.upload_moves(scene);
         self.queue
             .write_buffer(&self.instances, 0, scene.visible.as_flattened());
+        let decal_pairs = self.decal_instances(scene);
+        if !decal_pairs.is_empty() {
+            self.queue.write_buffer(
+                &self.decals.instances,
+                0,
+                &crate::decal::instance_bytes(&decal_pairs),
+            );
+        }
 
-        let mut bytes = globals_bytes(&view, self.size, self.back_colour, hud.unwrap_or(""));
+        let mut bytes = globals_bytes(
+            &view,
+            self.size,
+            self.back_colour,
+            hud.unwrap_or(""),
+            self.line_scale,
+        );
         let (ground, sphere) = self.write_backdrop(&mut bytes, scene);
         let cube_verts = self.write_cube(camera, &overlay);
         // grown (to the next power of two, up to WORLD_MAX) when a map needs more
@@ -3195,7 +3329,9 @@ impl Renderer {
         let floor = (self.look.ground_shadows && faces && !self.section_end)
             .then(|| self.floor_square(scene, ground));
         let [cx, cy, half, z] = floor.unwrap_or_default();
-        for (k, v) in style.uniforms().iter().chain(&[cx, cy, half, z]).enumerate() {
+        let mut style_words = style.uniforms();
+        style_words[3] *= self.line_scale;
+        for (k, v) in style_words.iter().chain(&[cx, cy, half, z]).enumerate() {
             bytes[STYLE_AT + k * 4..STYLE_AT + k * 4 + 4].copy_from_slice(&v.to_le_bytes());
         }
         // curvature at full colour from a tenth of what's shown's radius
@@ -3587,6 +3723,10 @@ impl Renderer {
                 }
                 pass.set_bind_group(0, &self.binds, &[]);
             }
+            // decals on shaded faces, before what marks them
+            if surface.is_some_and(|s| std::ptr::eq(s, &self.surface) || std::ptr::eq(s, &self.surface_cut)) {
+                self.draw_decals(&mut pass, scene, &decal_pairs);
+            }
             if self.style.occludes() {
                 self.draw_face_list(&mut pass, scene, overlay.face_colours, false);
             }
@@ -3777,7 +3917,7 @@ fn place(rows: &crate::scene::Rows, q: [f32; 3]) -> [f32; 3] {
 }
 
 /// The shader's uniforms for a view.
-fn globals_bytes(view: &View, size: (u32, u32), back: [f32; 3], hud: &str) -> [u8; GLOBALS] {
+fn globals_bytes(view: &View, size: (u32, u32), back: [f32; 3], hud: &str, line_scale: f32) -> [u8; GLOBALS] {
     let mut bytes = [0u8; GLOBALS];
     let vec3 = |v: [f32; 3]| [v[0], v[1], v[2], 0.0];
     let words = view
@@ -3787,8 +3927,8 @@ fn globals_bytes(view: &View, size: (u32, u32), back: [f32; 3], hud: &str) -> [u
         .chain([
             2.0 / size.0 as f32,
             2.0 / size.1 as f32,
-            LINE_HALF_PX,
-            MARK_HALF_PX,
+            LINE_HALF_PX * line_scale,
+            MARK_HALF_PX * line_scale,
         ])
         .chain(vec3(view.right))
         .chain(vec3(view.up))
@@ -3919,8 +4059,18 @@ const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 const AO_REACH: f32 = 0.06;
 /// Half a line's width in pixels.
 const LINE_HALF_PX: f32 = 0.7;
-/// A level's chord may be this many pixels on screen (research/render).
-pub const LOD_PX: f32 = 1.0;
+/// How far a part's faces are pushed back behind their lines, in their own depth change per pixel:
+/// a line's widest half (an Illustration line at a scale of 2 with its feather, 2.85 px) along a
+/// slope at its steepest across both axes (sqrt 2), so no face cuts a line lying on it.
+const FACE_BIAS_SLOPE: f32 = 4.0;
+/// And no further than this much depth: the depth at the camera's target is its near plane over
+/// its distance, 0.01 (camera.rs), so this is half a percent of the distance there. A face seen
+/// nearly edge on (a small hole's bore, far off) would otherwise go back behind the far end of the
+/// hole and show the edge there through it.
+const FACE_BIAS_MOST: f32 = 5e-5;
+/// A level's chord may be this many pixels on screen (research/render). Three quarters: at a whole
+/// one a boss's crisp rim showed its corners (research/ui-audit/edge-render).
+pub const LOD_PX: f32 = 0.75;
 
 /// The background's picture, if any: what reads it, and its size in pixels (0: none).
 struct BackImage {

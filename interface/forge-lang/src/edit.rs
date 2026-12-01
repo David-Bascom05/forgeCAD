@@ -16,28 +16,12 @@ fn stmt_name(s: &Stmt) -> Option<&str> {
     }
 }
 
-fn param_stmt<'a>(prog: &'a [Stmt], key: &ParamKey) -> Option<&'a Stmt> {
+pub(crate) fn param_stmt<'a>(prog: &'a [Stmt], key: &ParamKey) -> Option<&'a Stmt> {
     prog.iter().find(|s| match &s.kind {
         StmtKind::Shared { name, .. } => key.owner.is_empty() && *name == key.name,
         StmtKind::Param { owner, name, .. } => *owner == key.owner && *name == key.name,
         _ => false,
     })
-}
-
-/// A param's definition written as text: one expression, nothing after it.
-fn param_expr(text: &str) -> R<Expr> {
-    let stmts = syntax::parse(&format!("shared x_ = {}", text.trim()))?;
-    match &stmts[..] {
-        [s] => match &s.kind {
-            StmtKind::Shared { value, .. } => Ok(value.clone()),
-            _ => unreachable!("parsed as a shared param"),
-        },
-        _ => Err(Error::Syntax(crate::error::SyntaxError::Expected {
-            what: "one expression",
-            expected: syntax::TermSet::default(),
-            span: Span::default(),
-        })),
-    }
 }
 
 /// Whether `e` reads a member or calls a method that measures the part.
@@ -368,30 +352,6 @@ fn precheck(prog: &[Stmt], op: &Op, dim_of: &dyn Fn(&ParamKey) -> Option<Dim>) -
             .ok_or(Error::UnknownParam { param: p.clone() })
     };
     match op {
-        Op::SetParamText { param, text } => {
-            known(param)?;
-            let e = param_expr(text)?;
-            // it reads only what is bound above its statement, and never itself
-            let k = prog
-                .iter()
-                .position(|s| std::ptr::eq(s, param_stmt(prog, param).expect("known")))
-                .expect("in the program");
-            let mut reads = BTreeSet::new();
-            syntax::walk_expr(&e, &mut |x| {
-                if let ExprKind::Name(n) = &x.kind {
-                    reads.insert(n.clone());
-                }
-            });
-            let later = bound(&prog[k..]);
-            match reads.iter().find(|n| later.contains(*n)) {
-                Some(n) => Err(Error::StillRead {
-                    name: n.clone(),
-                    reader: param.to_string(),
-                    span: Span::default(),
-                }),
-                None => Ok(()),
-            }
-        }
         Op::SetParam { param, value } => {
             // a used file's param is edited in that file, never in this one
             if param_stmt(prog, param).is_none()
@@ -414,6 +374,15 @@ fn precheck(prog: &[Stmt], op: &Op, dim_of: &dyn Fn(&ParamKey) -> Option<Dim>) -
                 }),
                 _ => Ok(()),
             }
+        }
+        Op::SetParamText { param, text } => {
+            if param_stmt(prog, param).is_none()
+                && let Some(e) = crate::uses::edit_target(prog, param)
+            {
+                return Err(e);
+            }
+            known(param)?;
+            crate::edit_ops::precheck_param_text(prog, param, text)
         }
         Op::AddLocalParam { feature, name, value } => {
             if !value.value.is_finite() {
@@ -575,6 +544,43 @@ fn dim_in(run: &crate::Run, key: &ParamKey) -> Option<Dim> {
         })
 }
 
+/// Every param of an evaluation of the document, with its value and dimension as [`handles`]
+/// and `apply` read them (`None`: not a number): for a caller that evaluated the text already
+/// and edits it again (a server's head), so neither [`apply_known`] nor an inverse need
+/// evaluate it a second time.
+pub fn param_values(run: &crate::Run) -> Vec<(ParamKey, Option<Literal>)> {
+    run.shared
+        .iter()
+        .chain(&run.locals)
+        .map(|p| {
+            let l = match &p.value {
+                crate::eval::Value::Num(n) => Some(Literal {
+                    value: if n.dim == Dim::Angle {
+                        n.v.to_degrees()
+                    } else {
+                        n.v
+                    },
+                    dim: n.dim,
+                }),
+                _ => None,
+            };
+            (p.key.clone(), l)
+        })
+        .collect()
+}
+
+/// [`apply_at`], a param's dimension read from `known` ([`param_values`] of an evaluation of
+/// `src` in `at`): the document is evaluated only for a param not among them.
+pub fn apply_known(src: &str, op: &Op, at: &At, known: &[(ParamKey, Option<Literal>)]) -> R<String> {
+    if crate::schematic::is_document(src) || crate::pcb::is_document(src) {
+        return apply_at(src, op, at);
+    }
+    apply_with(src, op, &|k| match known.iter().find(|(p, _)| p == k) {
+        Some((_, l)) => l.as_ref().map(|l| l.dim),
+        None => param_dim(src, k, at),
+    })
+}
+
 /// `Rename` of a reserved word: on the tokens, so it mends a text that no longer parses.
 fn rename(src: &str, from: &str, to: &str) -> R<String> {
     let toks = syntax::lex(src)?;
@@ -610,8 +616,9 @@ pub fn apply_at(src: &str, op: &Op, at: &At) -> R<String> {
     apply_with(src, op, &|k| param_dim(src, k, at))
 }
 
-/// `apply`, a param's dimension in `src` asked of `dim_of` (one who already evaluated `src`).
-pub(crate) fn apply_with(src: &str, op: &Op, dim_of: &dyn Fn(&ParamKey) -> Option<Dim>) -> R<String> {
+/// `apply`, a param's dimension in `src` asked of `dim_of` (one who already evaluated `src`; `|_|
+/// None` checks none, for a use that compares texts only).
+pub fn apply_with(src: &str, op: &Op, dim_of: &dyn Fn(&ParamKey) -> Option<Dim>) -> R<String> {
     // a reserved word used as a name: the text does not parse, so the rename is on its tokens
     if let Op::Rename { from, to } = op
         && syntax::RESERVED.contains(&from.as_str())
@@ -1053,7 +1060,11 @@ pub fn apply_ast_at(src: &str, op: &Op, at: &At) -> R<Vec<Stmt>> {
     if reserved
         || matches!(
             op,
-            Op::SetProperty { .. } | Op::Suppress { .. } | Op::Unsuppress { .. } | Op::Respell { .. }
+            Op::SetProperty { .. }
+                | Op::Suppress { .. }
+                | Op::Unsuppress { .. }
+                | Op::Respell { .. }
+                | Op::SetParamText { .. }
         )
     {
         return syntax::parse(&apply_at(src, op, at)?);
@@ -1096,16 +1107,12 @@ fn ast_in(prog: &mut Vec<Stmt>, op: &Op) -> R<()> {
     match op {
         Op::SetArg { id, arg, text } => crate::edit_ops::ast_set_arg(prog, id, arg, text)?,
         Op::Rename { from, to } => crate::edit_ops::ast_rename(prog, from, to),
-        Op::SetProperty { .. } | Op::Suppress { .. } | Op::Unsuppress { .. } | Op::Respell { .. } => {
+        Op::SetProperty { .. }
+        | Op::Suppress { .. }
+        | Op::Unsuppress { .. }
+        | Op::Respell { .. }
+        | Op::SetParamText { .. } => {
             unreachable!("parsed from its text above")
-        }
-        Op::SetParamText { param, text } => {
-            let k = find_param(prog, param).ok_or(Error::UnknownParam { param: param.clone() })?;
-            let e = param_expr(text)?;
-            match &mut prog[k].kind {
-                StmtKind::Shared { value: v, .. } | StmtKind::Param { value: v, .. } => *v = e,
-                _ => unreachable!("a param statement"),
-            }
         }
         Op::SetParam { param, value } => {
             let k = find_param(prog, param).ok_or(Error::UnknownParam { param: param.clone() })?;
@@ -1410,23 +1417,9 @@ pub fn handles(src: &str) -> Vec<(ParamKey, Literal)> {
         ..crate::Options::default()
     };
     let (run, _) = crate::run(src, opts, Default::default());
-    run.shared
-        .iter()
-        .chain(&run.locals)
-        .filter_map(|p| match &p.value {
-            crate::eval::Value::Num(n) => Some((
-                p.key.clone(),
-                Literal {
-                    value: if n.dim == Dim::Angle {
-                        n.v.to_degrees()
-                    } else {
-                        n.v
-                    },
-                    dim: n.dim,
-                },
-            )),
-            _ => None,
-        })
+    param_values(&run)
+        .into_iter()
+        .filter_map(|(k, l)| Some((k, l?)))
         .collect()
 }
 
@@ -1600,6 +1593,36 @@ mod tests {
         assert!(matches!(
             apply_with("shared w = 1\n", &op, &|_| Some(Dim::Angle)),
             Err(Error::EditDim { .. })
+        ));
+    }
+
+    #[test]
+    fn a_string_param_takes_its_new_text_and_reads_back() {
+        let src = "shared sec = \"SHS 40x40x3\"\nshared w = 2\n";
+        let op = Op::SetParamText {
+            param: ParamKey::parse("sec").unwrap(),
+            text: "\"SHS 50x50x3\"".into(),
+        };
+        assert_eq!(
+            apply(src, &op).unwrap(),
+            "shared sec = \"SHS 50x50x3\"\nshared w = 2\n"
+        );
+        assert!(apply_ast(src, &op).is_ok());
+        // its JSON round trip, as an agent sends it
+        assert_eq!(Op::from_json(&op.json()), Some(op));
+        // what isn't one expression, a name read before it is bound, an unknown param: refused
+        let bad = |p: &str, t: &str| Op::SetParamText {
+            param: ParamKey::parse(p).unwrap(),
+            text: t.into(),
+        };
+        assert!(apply(src, &bad("sec", "\"SHS")).is_err());
+        assert!(matches!(
+            apply(src, &bad("sec", "w")),
+            Err(Error::StillRead { .. })
+        ));
+        assert!(matches!(
+            apply(src, &bad("nope", "1")),
+            Err(Error::UnknownParam { .. })
         ));
     }
 }

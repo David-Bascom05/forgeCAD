@@ -70,8 +70,7 @@ impl Link for forge_remote::Session {
         forge_remote::Session::local_on(self, base, before, op, after)
     }
     fn undo(&self) -> Option<Result<(), String>> {
-        forge_remote::Session::undo(self)
-            .map(|r| r.map(|_| ()).map_err(|e| format!("{}: {}", e.kind(), e.text())))
+        forge_remote::Session::undo(self).map(|r| r.map(|_| ()).map_err(|e| e.text()))
     }
     fn built(&self, seq: u64, hash: u64) {
         forge_remote::Session::built(self, seq, hash)
@@ -221,10 +220,7 @@ impl SyncFile {
             paused: None,
         };
         if kept.is_some_and(|h| h != now) {
-            f.paused = Some(format!(
-                "{doc} was edited outside the app since it last synced: not synced, your edit kept \
-                 (bring it in by hand; merging such edits comes later)"
-            ));
+            f.paused = Some(changed_on_disk(file));
         }
         // no mark (the first open since the project was served): attached only once the
         // server's text is seen to be the file's (`verify`)
@@ -245,9 +241,9 @@ impl SyncFile {
         let h = forge_sync::text_hash(server);
         if forge_sync::text_hash(&on_disk) != h || forge_sync::text_hash(editor) != h {
             return Err(format!(
-                "{} differs from the server's copy: not synced, your file kept (bring it in by hand, \
-                 or make it the server's text, then open it again)",
-                self.path.display()
+                "{} differs from the server's copy, so your edits stay here and aren't shared. To \
+                 sync it, make the file the server's copy and open it again.",
+                file_name(&self.path)
             ));
         }
         self.write_mark(h).map_err(|e| e.to_string())?;
@@ -303,10 +299,7 @@ impl SyncFile {
         let on_disk =
             std::fs::read_to_string(&self.path).map_err(|e| format!("{}: {e}", self.path.display()))?;
         if forge_sync::text_hash(&on_disk) != self.last {
-            return Err(format!(
-                "{} was edited outside the app: syncing paused, your edit kept",
-                self.path.display()
-            ));
+            return Err(changed_on_disk(&self.path));
         }
         if settled {
             let t = text();
@@ -317,10 +310,7 @@ impl SyncFile {
                 let now = std::fs::read_to_string(&self.path)
                     .map_err(|e| format!("{}: {e}", self.path.display()))?;
                 if forge_sync::text_hash(&now) != self.last {
-                    return Err(format!(
-                        "{} was edited outside the app: syncing paused, your edit kept",
-                        self.path.display()
-                    ));
+                    return Err(changed_on_disk(&self.path));
                 }
                 put(&self.path, t.as_bytes()).map_err(|e| format!("{}: {e}", self.path.display()))?;
                 self.last = h;
@@ -329,6 +319,25 @@ impl SyncFile {
         }
         Ok(())
     }
+}
+
+/// The file's name, as the pause reason says it (the whole path is on the banner's hover).
+#[cfg(not(target_arch = "wasm32"))]
+fn file_name(path: &std::path::Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+/// Why a served part stopped syncing after a hand edit, and what to do (UX-LEAD's wording).
+#[cfg(not(target_arch = "wasm32"))]
+fn changed_on_disk(path: &std::path::Path) -> String {
+    format!(
+        "{} changed on disk since it last synced, so your edits stay here and aren't shared. To \
+         share them, put the file back as it was synced, open it again and make the change in the app.",
+        file_name(path)
+    )
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -351,14 +360,21 @@ mod tests {
         // no mark yet: nothing taken up, though a kept client is there
         let mut first = SyncFile::open(&file, text).unwrap();
         first.keep_pending("{\"client\":\"one\"}".into());
-        assert!(first.kept_client().is_none(), "no mark: not where the ops were made");
+        assert!(
+            first.kept_client().is_none(),
+            "no mark: not where the ops were made"
+        );
         first.verify(text, text).unwrap();
         assert_eq!(first.kept_client().as_deref(), Some("{\"client\":\"one\"}"));
         // a second instance, while the first holds the document
         let mut second = SyncFile::open(&file, text).unwrap();
         assert!(second.kept_client().is_none(), "the first instance's");
         second.keep_pending("{\"client\":\"two\"}".into());
-        assert_eq!(first.kept_client().as_deref(), Some("{\"client\":\"one\"}"), "not written over");
+        assert_eq!(
+            first.kept_client().as_deref(),
+            Some("{\"client\":\"one\"}"),
+            "not written over"
+        );
         drop((first, second));
         // the first gone: the next open takes it up
         let again = SyncFile::open(&file, text).unwrap();

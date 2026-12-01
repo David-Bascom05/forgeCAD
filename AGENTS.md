@@ -39,7 +39,8 @@ anchors like `base.end`, `base.side(plan.outline[2])`, `hole.bore`; one copy of 
 place of a hole: `edges(of: bolts[1], crease: "convex")`. Features: extrude cut revolve
 sweep loft coil thread hole fillet (circular, or conic: `fillet(E, r, conic: ratio(0.5))`) chamfer
 shell draft rib pattern, text (in a sketch:
-`label = text("AB-1", at: (x, y), size: s, font: "Open Sans")`, then `extrude(sk.label, h)`), bodies,
+`label = text("AB-1", at: (x, y), size: s, font: "Open Sans")`, then `extrude(sk.label, h)`), decals (appearance only: `logo = decal("logo.png", on: base.end,
+width: 16)`), bodies,
 sheet metal, weldments (`members` along a layout's segments with a standard or sketched section,
 `end_trim`, `end_cap`, `corner_plate`), components and assemblies (`help forge`).
 
@@ -86,7 +87,7 @@ Ops, as a reply's `fixes` give them; send a fix back unchanged:
 {"op":"SetArg","id":"bolt","arg":"depth","text":"thru"}
 {"op":"Rename","from":"round","to":"blend"}
 ```
-Also SetParamText (`{"op":"SetParamText","param":"h","text":"w / 4 + 2"}`), AddLocalParam, MakeShared, SplitInstance, DeleteFeature, ReplaceFeature, MoveFeature,
+Also SetParamText (an equation or what isn't a number: `"text":"w / 4 + 2"`, `"text":"\"SHS 50x50x3\""`), AddLocalParam, MakeShared, SplitInstance, DeleteFeature, ReplaceFeature, MoveFeature,
 LiftLiteral, SetProperty; `{"op":"Undo"}` and `{"op":"Redo"}` step through the file's edits. A
 refusal is a typed error and nothing is written; a round too big comes back with a SetParam fix to
 the largest that builds. Errors and lints

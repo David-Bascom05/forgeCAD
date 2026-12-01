@@ -264,6 +264,7 @@ dependencies = [
  "forge-lang",
  "forge-math",
  "forge-mesh",
+ "forge-sync",
  "forge-topo",
 ]
 
