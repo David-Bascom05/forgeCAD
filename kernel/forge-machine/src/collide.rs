@@ -149,7 +149,8 @@ fn cells_clear(
         crate::def::JointType::Rotary => OWN_CELL_DEG,
         _ => OWN_CELL_MM,
     };
-    // each body's shape (its name, primitives, tree, link, what it ignores), hashed once a check
+    // each body's shape (its name, primitives, link, role, and its tree's content, never its
+    // address: a freed tree's address may be another's), hashed once a check
     let mut shape = |c: &CBody| -> u64 {
         if let Some(h) = shapes.get(&c.name) {
             return *h;
@@ -157,12 +158,20 @@ fn cells_clear(
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         format!("{:?} {:?} {:?} {:?} {}", c.name, c.prims, c.link, c.role, c.superset).hash(&mut h);
-        c.tree.as_ref().map_or(0, |t| std::sync::Arc::as_ptr(t) as usize).hash(&mut h);
+        c.tree.as_ref().map_or(0, |t| t.content_hash()).hash(&mut h);
         let v = h.finish();
         shapes.insert(c.name.clone(), v);
         v
     };
     let (sa, sb) = (shape(a), shape(b));
+    // the machine as it moves (its joints: a record edited in this process is another machine)
+    let kin = *shapes.entry("\0joints".into()).or_insert_with(|| {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        format!("{:?}", def.joints).hash(&mut h);
+        h.finish()
+    });
+    let machine = format!("{} {kin:016x}", def.name);
     // the pair over the whole travel of those joints at once, first: proven, every move inside
     // the travel is
     let whole = q_span(seg, 0.0, 1.0);
@@ -170,7 +179,7 @@ fn cells_clear(
         .iter()
         .all(|&j| def.joints[j].range.is_some_and(|r| r[0] <= whole[j].lo && whole[j].hi <= r[1]));
     if inside {
-        let key: Key = (def.name.clone(), sa, sb, clearance.to_bits(), vec![i64::MIN]);
+        let key: Key = (machine.clone(), sa, sb, clearance.to_bits(), vec![i64::MIN]);
         let hit = proven.lock().unwrap().get(&key).copied();
         let ok = match hit {
             Some(ok) => ok,
@@ -215,7 +224,7 @@ fn cells_clear(
     }
 
     let mut cell_ok = |idx: &[i64]| -> bool {
-        let key: Key = (def.name.clone(), sa, sb, clearance.to_bits(), idx.to_vec());
+        let key: Key = (machine.clone(), sa, sb, clearance.to_bits(), idx.to_vec());
         if let Some(ok) = proven.lock().unwrap().get(&key).copied() {
             return ok;
         }

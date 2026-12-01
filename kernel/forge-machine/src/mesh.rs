@@ -83,6 +83,35 @@ impl Tree {
         Ok(t)
     }
 
+    /// A hash of what it holds (FNV-1a over the bits of its boxes, probes, triangles, whether
+    /// solid, and its fill's): two trees with the same answers hash alike, wherever they live.
+    /// What a cache of its verdicts is keyed by (collide's cells), never its address.
+    pub fn content_hash(&self) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut eat = |x: u64| {
+            for b in x.to_le_bytes() {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        let v3s = |vs: &mut dyn Iterator<Item = V3>, eat: &mut dyn FnMut(u64)| {
+            for v in vs {
+                for x in v {
+                    eat(x.to_bits());
+                }
+            }
+        };
+        eat(self.boxes.len() as u64);
+        v3s(&mut self.boxes.iter().flat_map(|(lo, hi)| [*lo, *hi]), &mut eat);
+        eat(self.probes.len() as u64);
+        v3s(&mut self.probes.iter().copied(), &mut eat);
+        eat(self.tris.len() as u64);
+        v3s(&mut self.tris.iter().flatten().copied(), &mut eat);
+        eat(self.solid as u64);
+        eat(self.fill.as_ref().map_or(0, |f| f.content_hash()));
+        h
+    }
+
     /// This tree with `fill`, a solid tree holding its body, for the inside test.
     pub fn with_fill(mut self, fill: std::sync::Arc<Tree>) -> Tree {
         self.fill = Some(fill);
@@ -228,6 +257,22 @@ fn build(b: &mut [(V3, V3)], offset: usize, nodes: &mut Vec<Node>) -> usize {
 
 #[cfg(test)]
 mod tests {
+    /// A tree's content hash is what it holds: the same boxes in another allocation hash alike,
+    /// other boxes (or the same as a surface, not a solid) differently.
+    #[test]
+    fn a_content_hash_follows_what_a_tree_holds_not_where() {
+        let b = |x: f64| vec![([0.0, 0.0, 0.0], [x, 1.0, 1.0]), ([2.0, 0.0, 0.0], [3.0, 1.0, 1.0])];
+        let one = super::Tree::solid(b(1.0)).unwrap();
+        let again = std::sync::Arc::new(super::Tree::solid(b(1.0)).unwrap());
+        assert_eq!(one.content_hash(), again.content_hash());
+        assert_ne!(one.content_hash(), super::Tree::solid(b(1.5)).unwrap().content_hash());
+        let mut surface = super::Tree::solid(b(1.0)).unwrap();
+        surface.solid = false;
+        assert_ne!(one.content_hash(), surface.content_hash());
+        let filled = super::Tree::solid(b(1.0)).unwrap().with_fill(again);
+        assert_ne!(one.content_hash(), filled.content_hash());
+    }
+
     use super::*;
     use std::sync::Arc;
 
