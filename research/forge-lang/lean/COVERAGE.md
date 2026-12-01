@@ -298,6 +298,7 @@ scope).
 | not-names | `interface/forge-cam-lang/src/toollog.rs::VALUED` | | the `toollog` command's options that take a value (`--tool`, ..), command-line words, not .fg | not a namespace |
 | not-names | `interface/forge-lang/src/anchors.rs::FACE_ROLES` | | members a feature's faces are found by (read after `.`), not names in scope | not a namespace |
 | not-names | `interface/forge-lang/src/asm.rs::METRICS` | | an assembly's `expect` metrics: the word after `expect`, not a name in scope | not a namespace |
+| not-names | `interface/forge-lang/src/simplify/doc.rs::OPTIONAL_LIMITS` | | the limit keys a simplify rules document written before they existed may leave out (`fillet_radius`, ..): JSON keys of the document, never names in scope | map keys |
 | not-names | `interface/forge-lang/src/asm.rs::PLACES` | | calls that make a file an assembly (`has_components`), a subset of the assembly family | not a namespace |
 | not-names | `interface/forge-lang/src/bench.rs::NAMES` | | benchmark part files | not a namespace |
 | not-names | `interface/forge-bend-lang/src/lib.rs::FORMATS` | | press-brake program formats written: the string value of `program(format:)`, not a name in scope | not a namespace |
