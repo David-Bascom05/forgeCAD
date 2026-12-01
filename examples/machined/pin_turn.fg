@@ -3,7 +3,8 @@ machining
 # from a Ø22 bar: face and turn, then with the spindle held at C a flat, a hole into the flat and
 # a hole in the front face off the centre line. The turned part is pin.fg up to `body`; the rest
 # is the live ops', each checked on the finished part turned to its C. Posted on LinuxCNC's lathe dialect, whose live-tool
-# words are cited (Haas's and Fanuc's are not: those dialects refuse a live op).
+# words are cited (Haas's and Fanuc's are not: those dialects refuse a live op). Placed (Z0 at
+# machine Z 100, every station's offsets 0): G5 is checked in full, the live moves' X, Y and Z too.
 shared bar = 22
 
 f     = part("pin.fg", turned: "body")
@@ -13,7 +14,8 @@ dr    = live_tool("drill-6.6", t: 6)
 d5    = live_tool("drill-5", t: 8)
 em    = live_tool("flat-6", t: 7)
 jaws  = chuck(face: -60, grip: 15, jaw: 12)
-op1   = lathe_setup(f, bar: bar, front: 2, chuck: jaws, machine: "generic-live-lathe")
+op1   = lathe_setup(f, bar: bar, front: 2, chuck: jaws, machine: "generic-live-lathe", at: 100,
+                    offsets: ((1, 0, 0), (2, 0, 0), (6, 0, 0), (7, 0, 0), (8, 0, 0)))
 face  = turn_face(op1, tool: t1, to: 0, step: 1)
 rough = turn_rough(op1, tool: t1, leave: 0.3, step: 1, to: -41)
 fin   = turn_finish(op1, tool: t2, to: -40)

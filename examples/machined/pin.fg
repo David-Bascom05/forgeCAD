@@ -1,7 +1,7 @@
 # A pin for live tooling: Ø20 x 40 turned; a flat 8 from the axis on its +x side from z = -35 to
 # -25; a Ø6.6 hole 6 deep into the flat at z = -30; a Ø5 hole 8 deep in the front face at
 # radius 5 on the +y side. Frame: z along the axis, Z0 on the front face (the part lies in z ≤ 0).
-# `body` is the turned part; the rest is the live tools' (pin_live.fg: part(.., turned: "body")).
+# `body` is the turned part; the rest is the live tools' (pin_turn.fg: part(.., turned: "body")).
 shared d = 20
 shared l = 40
 shared xf = 8

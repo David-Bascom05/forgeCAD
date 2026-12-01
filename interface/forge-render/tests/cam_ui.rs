@@ -1600,7 +1600,7 @@ fn a_project_post_is_made_and_checked_in_the_post_dialog() {
     shot(&mut h, "cam-project-post");
 }
 
-/// Live tools on a lathe (examples/machined/pin_live.fg): the ribbon's Live Tools, a new cross
+/// Live tools on a lathe (examples/machined/pin_turn.fg): the ribbon's Live Tools, a new cross
 /// hole's sheet offering only the document's live tools, the tool library's live tools, the
 /// lathe setup's Turned up to, and the section view drawing the live ops.
 #[test]
@@ -1608,7 +1608,7 @@ fn live_tools_are_offered_on_a_lathe_with_c() {
     let ex = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/machined"));
     let dir = std::env::temp_dir().join(format!("fg-cam-ui-{}-live", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    for f in ["pin.fg", "pin_live.fg"] {
+    for f in ["pin.fg", "pin_turn.fg"] {
         std::fs::copy(ex.join(f), dir.join(f)).unwrap();
     }
     let mut h = match Headless::new((1500.0, 1000.0), 1.0) {
@@ -1619,7 +1619,7 @@ fn live_tools_are_offered_on_a_lathe_with_c() {
         }
     };
     h.step();
-    h.gui.open(dir.join("pin_live.fg").to_str().unwrap());
+    h.gui.open(dir.join("pin_turn.fg").to_str().unwrap());
     let t = std::time::Instant::now();
     while t.elapsed().as_secs() < 120 && !h.until(generated) {}
     assert!(generated(&h.gui), "never generated: {}", h.gui.shell.status);

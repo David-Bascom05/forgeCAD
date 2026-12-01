@@ -81,7 +81,7 @@ spindle, Y and live tools, speaking `linuxcnc-lathe`; placeholders).
 
 A driven tool in the turret makes what turning cannot: a hole across the part, a hole in the face
 off the centre line, a flat. The spindle is held at an angle C while it does. Example:
-`examples/machined/pin_live.fg` (the part `pin.fg`).
+`examples/machined/pin_turn.fg` (the part `pin.fg`).
 
 - **The machine says how.** A live op needs the setup's `machine:` to be a lathe whose record has
   a C axis on its spindle (`c_joint`) and live tools (its turret's `live`), and for a flat a Y

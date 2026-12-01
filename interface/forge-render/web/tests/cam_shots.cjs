@@ -7,7 +7,7 @@ const root = process.argv[2];
 const TURN = "/project/examples/machined/shaft_turn.fg";
 const SHOP = "/project/examples/machined/flange_shop_cam.fg";
 const MOULD = "/project/examples/machined/mold_core_cam.fg";
-const LIVE = "/project/examples/machined/pin_live.fg";
+const LIVE = "/project/examples/machined/pin_turn.fg";
 const SHOTS = [
   ["cam-32-quality.png", ["quality"], (s) => s.cam.dialogs.includes("quality")],
   ["cam-33-op-quality.png", ["select top"], (s) => s.cam.selected === "top"],

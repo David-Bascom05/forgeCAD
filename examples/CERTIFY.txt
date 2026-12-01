@@ -21,6 +21,7 @@
 0  examples/machined/collar_turn.fg
 0  examples/machined/hub_turn.fg
 0  examples/machined/nut_turn.fg
+0  examples/machined/pin_turn.fg              live tools: a flat, a hole into it, a hole in the face
 0  examples/machined/shaft_turn.fg
 0  examples/machine/lathe_turn.toml
 0  examples/machine/millturn_2ch.toml

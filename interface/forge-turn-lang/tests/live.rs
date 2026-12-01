@@ -1,4 +1,4 @@
-//! Live tooling in a turning document (examples/machined/pin_live.fg): a cross hole and a flat
+//! Live tooling in a turning document (examples/machined/pin_turn.fg): a cross hole and a flat
 //! with C held, certified on the finished part turned to C, posted on linuxcnc-lathe; a dialect
 //! with no cited live codes refuses; a hole the part does not have is refused by the checker.
 use std::path::Path;
@@ -8,7 +8,7 @@ fn dir() -> std::path::PathBuf {
 }
 
 fn doc() -> String {
-    std::fs::read_to_string(dir().join("pin_live.fg")).unwrap()
+    std::fs::read_to_string(dir().join("pin_turn.fg")).unwrap()
 }
 
 fn show(cam: &forge_turn_lang::TurnCam) {
@@ -29,6 +29,8 @@ fn the_pin_s_flat_and_holes_are_certified_and_posted() {
     show(&cam);
     assert!(cam.ok, "{:?}", cam.errors);
     assert!(cam.ops.iter().all(|o| o.status == "built"));
+    // placed: G5 in full, the live moves' travel too
+    assert_eq!(cam.certification(), "full");
     let text = cam.program_text().unwrap();
     if std::env::var("FORGE_TURN_SHOW").is_ok() {
         eprintln!("{text}");
@@ -76,7 +78,7 @@ fn a_hole_across_the_round_is_refused_with_why() {
     std::fs::write(tmp.join("pin.fg"), pin).unwrap();
     let src = doc().replace(
         "prog  =",
-        "xr    = cross_hole(op1, tool: d5, z: -15, c: -90, to: -10.5, rpm: 1500, feed: 120)\nprog  =",
+        "xr    = cross_hole(op1, tool: d5, z: -15, c: -90, to: -9, rpm: 1500, feed: 120)\nprog  =",
     );
     let cam = forge_turn_lang::run(&src, &tmp);
     show(&cam);
@@ -143,4 +145,18 @@ fn a_round_notched_by_a_flat_lowers_to_exactly_its_strips() {
             assert_eq!(inside(a, h), !notch, "angle {a} height {h}");
         }
     }
+}
+
+#[test]
+fn a_live_move_past_the_lathe_s_travel_is_refused() {
+    // through the axis to radius -10.5: the generic live lathe's X (a radius) reaches -10
+    let src = doc().replace(
+        "prog  =",
+        "xt    = cross_hole(op1, tool: d5, z: -30, c: 0, to: -10.5, rpm: 1500, feed: 120)\nprog  =",
+    );
+    let cam = forge_turn_lang::run(&src, &dir());
+    let xt = cam.ops.iter().find(|o| o.name == "xt").unwrap();
+    assert_eq!(xt.status, "refused");
+    let why = xt.refusal.as_deref().unwrap_or("");
+    assert!(why.contains("travel (live)") && why.contains("-10"), "{why}");
 }

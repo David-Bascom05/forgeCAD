@@ -581,10 +581,9 @@ impl TurnCam {
                     name: name.into(),
                     kind: kind.into(),
                     status: "planned".into(),
-                    moves: me
-                        .paths
-                        .last()
-                        .map_or(0, |p| p.2.live.as_ref().map_or(p.2.steps.len(), |l| l.moves.len())),
+                    moves: me.paths.last().map_or(0, |p| {
+                        p.2.live.as_ref().map_or(p.2.steps.len(), |l| l.moves.len())
+                    }),
                     refusal: None,
                     cutting: me.pending_cut.take(),
                 });
@@ -1290,9 +1289,46 @@ impl TurnCam {
                 forge_turn::check::Obstacle::of(n, r, 0.0).map_err(|e| format!("{e:?}"))?,
             ));
         }
+        // G5 for the live moves: Y against its travel; X and Z through the station's offsets when
+        // the setup is placed (joint = tip + offset; X a radius), as the turning moves are
+        let travel = |i: usize, p: [f64; 3]| -> Option<String> {
+            let m = s.machine.as_ref()?;
+            if let Some(Some([lo, hi])) = m.y
+                && !(p[1] >= lo && p[1] <= hi)
+            {
+                return Some(format!("Y {} outside the travel {lo} to {hi} (move {i})", p[1]));
+            }
+            let pl = s.place.as_ref()?;
+            let (_, off) = pl.tools.iter().find(|(t, _)| *t == op.t)?;
+            if let Some([lo, hi]) = m.x {
+                let x = p[0] + off[0];
+                if !(x >= lo && x <= hi) {
+                    return Some(format!(
+                        "X (radius) {x} outside the travel {lo} to {hi} (move {i})"
+                    ));
+                }
+            }
+            if let Some([lo, hi]) = m.z {
+                let z = p[2] + pl.z0 + off[1];
+                if !(z >= lo && z <= hi) {
+                    return Some(format!("Z {z} outside the travel {lo} to {hi} (move {i})"));
+                }
+            }
+            None
+        };
         let mut at = [posted.0[0], posted.0[2]];
         for (i, m) in posted.1.iter().enumerate() {
             let (LStep::Rapid(p) | LStep::Feed(p)) = *m;
+            if let Some(why) = travel(i, p) {
+                out.push(ops::Refusal {
+                    op: 0,
+                    step: i,
+                    body: "live tool".into(),
+                    rule: "travel (live)".into(),
+                    verdict: why,
+                    at: [p[0], p[2]],
+                });
+            }
             let mv = forge_turn::check::Move::Line {
                 a: at,
                 b: [p[0], p[2]],
