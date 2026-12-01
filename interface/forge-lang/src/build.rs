@@ -923,25 +923,25 @@ pub(crate) fn merges(body: &Body, was: impl Fn(Name) -> bool) -> Vec<(Name, Name
     if body.joins.aliases.is_empty() {
         return Vec::new();
     }
-    // the pieces that were faces before, first (most aliases are older merges: none of them)
-    let was_faces: Vec<(Name, Name)> = body
+    // a piece that was a face before, first (most aliases are older merges: none of them); no
+    // copy is made of them, and the body's names are sorted only when there is one
+    if !body
         .joins
         .aliases
         .iter()
-        .filter(|&&(piece, whole)| piece != whole && was(piece))
-        .copied()
-        .collect();
-    if was_faces.is_empty() {
+        .any(|&(piece, whole)| piece != whole && was(piece))
+    {
         return Vec::new();
     }
-    // then those that are no face now (the body's own names: `face_by_name` would follow the
-    // alias to the whole), the names sorted only when there are any to look up
+    // (the body's own names: `face_by_name` would follow the alias to the whole)
     let mut now: Vec<Name> = body.face_ids().map(|f| body.face(f).name).collect();
     now.sort_unstable();
-    let mut out: Vec<(Name, Name)> = was_faces
-        .into_iter()
-        .filter(|(piece, _)| now.binary_search(piece).is_err())
-        .map(|(piece, whole)| (whole, piece))
+    let mut out: Vec<(Name, Name)> = body
+        .joins
+        .aliases
+        .iter()
+        .filter(|&&(piece, whole)| piece != whole && was(piece) && now.binary_search(&piece).is_err())
+        .map(|&(piece, whole)| (whole, piece))
         .collect();
     out.sort_unstable();
     out.dedup();
