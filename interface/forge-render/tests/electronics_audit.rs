@@ -66,10 +66,11 @@ fn audit_states() {
         return;
     };
     shot(&mut h, "state-00-empty");
-    assert!(h.click("file"));
+    // nothing open is Home (HOME.md §2): a new board from its New menu
+    assert!(h.click("docs:new"));
     h.step();
-    shot(&mut h, "state-01-file-menu-empty");
-    assert!(h.click("file-menu:New PCB"));
+    shot(&mut h, "state-01-new-menu-empty");
+    assert!(h.click("docs:new:pcb"));
     assert!(h.until(|g| g.shell.pcb.is_some()));
     shot(&mut h, "state-02-new-pcb");
     assert!(h.click("file"));

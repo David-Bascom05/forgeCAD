@@ -189,6 +189,28 @@ pub fn pick_file(title: Option<&str>, kind: &str, exts: &[&str]) -> Option<Strin
     }
 }
 
+/// Files to bring in, by the system's picker (natively; none in a page, whose own picker answers).
+pub fn pick_files(title: &str) -> Vec<String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if no_picker() {
+            return vec![];
+        }
+        rfd::FileDialog::new()
+            .set_title(title)
+            .pick_files()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = title;
+        vec![]
+    }
+}
+
 /// A folder, by the system's picker (natively; the browser's downloads have no folder: None).
 pub fn pick_folder(title: &str) -> Option<String> {
     #[cfg(not(target_arch = "wasm32"))]
@@ -205,6 +227,33 @@ pub fn pick_folder(title: &str) -> Option<String> {
     {
         let _ = title;
         None
+    }
+}
+
+/// The last address `open_url` was asked for (what a test checks: under `NO_PICKER` no browser
+/// is started).
+pub static OPENED_URL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// A web address in the system's browser (natively; in a page, a new tab).
+pub fn open_url(url: &str) {
+    *OPENED_URL.lock().unwrap_or_else(|e| e.into_inner()) = Some(url.to_string());
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if NO_PICKER.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let opener = if cfg!(target_os = "macos") {
+            "open"
+        } else if cfg!(windows) {
+            "explorer"
+        } else {
+            "xdg-open"
+        };
+        let _ = std::process::Command::new(opener).arg(url).spawn();
+    }
+    #[cfg(target_arch = "wasm32")]
+    if let Some(w) = web_sys::window() {
+        let _ = w.open_with_url_and_target(url, "_blank");
     }
 }
 

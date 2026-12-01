@@ -8,7 +8,12 @@
 pub mod arrangement;
 pub mod fcexpr;
 pub mod fcstd;
+/// Other systems' B-rep files (STEP, IGES, Parasolid, BREP) as a part beside the file: the one
+/// importer the CLI and the app share.
+pub mod model;
 pub mod names;
+/// A zipped project's members, their paths checked, for writing into a project.
+pub mod project;
 mod py;
 /// The part a program builds, and the Forge selections that name its edges and faces (also for
 /// tools/find-parts/recreate's importers, through forge-proof's `topo`).
