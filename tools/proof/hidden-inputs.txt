@@ -678,6 +678,10 @@ no-output (FFI buffer or a local identity of one object)  @ forge-sheet/src/regi
 no-output (looked up by key only: get, entry, insert, contains)  @ forge-sketch/src/profile.rs|hash-order|let mut grid: std::collections::HashMap<(i64, i64), Vec<usize>> = std::collections::HashMap::new();
 no-output (looked up by key only: get, entry, insert, contains)  @ forge-sketch/src/solve.rs|hash-order|let mut rows_of: std::collections::HashMap<ConstraintId, Vec<usize>> =
 no-output (looked up by key only: get, entry, insert, contains)  @ forge-step/src/heal.rs|hash-order|let mut owner: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+no-output (looked up by key only: one vertex per place, in the mesh's order)  @ forge-step/src/mesh.rs|hash-order|let mut at: HashMap<[i64; 3], usize> = HashMap::new();
+no-output (looked up by key only; iterated once to count the edges with no neighbour, a count)  @ forge-step/src/mesh.rs|hash-order|let mut by_edge: HashMap<(usize, usize), usize> = HashMap::with_capacity(tris.len() * 3);
+no-output (looked up by key only: an edge made once per pair of ends, in the loops' order)  @ forge-step/src/mesh.rs|hash-order|let mut edge_of: HashMap<(usize, usize), usize> = HashMap::new();
+no-output (looked up by key only: the boundary edges leaving a vertex, each list in the edges' order)  @ forge-step/src/mesh.rs|hash-order|let mut from: HashMap<usize, Vec<usize>> = HashMap::new();
 speed (lazy field or constant table)  @ forge-step/src/nurbs.rs|lazy|grids: Vec<OnceLock<Box<[Point3]>>>,
 speed (lazy field or constant table)  @ forge-step/src/nurbs.rs|lazy|let grids = (0..cells).map(|_| OnceLock::new()).collect();
 speed (lazy field or constant table)  @ forge-step/src/nurbs.rs|lazy|let middles = (0..cells).map(|_| OnceLock::new()).collect();
