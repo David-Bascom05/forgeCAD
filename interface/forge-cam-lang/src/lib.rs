@@ -54,6 +54,11 @@ use std::path::{Path, PathBuf};
 #[doc(hidden)]
 pub static FULL_STOCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Runs the G5 machine check (`Cam::machine_checks`). Off only in tests/stock_skip.rs: G5 reads the
+/// posted text, not the staged stock, and the test compares the text. On by default.
+#[doc(hidden)]
+pub static MACHINE_CHECK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
 /// The peck retract and chip-break lift (mm) the posted cycles are read with: the controls'
 /// usual values by default; tests/peck.rs sets others to show the verdicts do not depend on them.
 #[doc(hidden)]
@@ -2933,7 +2938,9 @@ fn run_shared(src: &str, dir: &Path, lib: std::sync::Arc<Library>) -> Cam {
     }
     {
         let _sp = prof::span(|| "machine\t-\t-".to_string());
-        cam.machine_checks();
+        if MACHINE_CHECK.load(std::sync::atomic::Ordering::Relaxed) {
+            cam.machine_checks();
+        }
     }
     if cam.ops.iter().any(|o| o.status != "built") || cam.programs.iter().any(|p| p.error.is_some()) {
         cam.ok = false;
