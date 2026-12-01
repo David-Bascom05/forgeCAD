@@ -67,6 +67,25 @@ fn until(ss: &mut [&mut Session], what: &str, done: impl Fn(&[&mut Session]) -> 
     }
 }
 
+/// The app's edit path, as a person retries it: an edit checked against a text that a
+/// collaborator's edit replaced in the same instant is refused `StaleEdit` (made again on the
+/// new text, it goes through).
+fn apply(s: &mut Session, op: Op) {
+    let t0 = Instant::now();
+    loop {
+        match s.apply(op.clone()) {
+            Err(forge_lang::error::Error::StaleEdit) if t0.elapsed() < Duration::from_secs(10) => {
+                s.poll();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            r => {
+                r.unwrap();
+                return;
+            }
+        }
+    }
+}
+
 fn synced(ss: &[&mut Session]) -> bool {
     // (a first open attaches once the server's text is seen to be the file's)
     if ss.iter().any(|s| s.sync.is_none()) {
@@ -146,16 +165,20 @@ fn two_app_sessions_edit_one_served_part() {
         value: v,
         dim: forge_lang::values::Dim::Length,
     };
-    a.apply(Op::SetParam {
-        param: ParamKey::parse("w").unwrap(),
-        value: lit(55.0),
-    })
-    .unwrap();
-    b.apply(Op::SetParam {
-        param: ParamKey::parse("h").unwrap(),
-        value: lit(7.0),
-    })
-    .unwrap();
+    apply(
+        &mut a,
+        Op::SetParam {
+            param: ParamKey::parse("w").unwrap(),
+            value: lit(55.0),
+        },
+    );
+    apply(
+        &mut b,
+        Op::SetParam {
+            param: ParamKey::parse("h").unwrap(),
+            value: lit(7.0),
+        },
+    );
     until(&mut [&mut a, &mut b], "both params", synced);
     assert!(
         a.src.contains("shared w = 55") && a.src.contains("shared h = 7"),
@@ -164,17 +187,42 @@ fn two_app_sessions_edit_one_served_part() {
     );
     // the server checks reported hashes against its own builds
 
+    // an apply-all (a dialog's several edits) is one edit: one seq, on both (M5)
+    let before_group = a.sync.as_ref().unwrap().seq();
+    a.apply_all(vec![
+        Op::SetParam {
+            param: ParamKey::parse("w").unwrap(),
+            value: lit(57.0),
+        },
+        Op::SetParam {
+            param: ParamKey::parse("h").unwrap(),
+            value: lit(8.0),
+        },
+    ])
+    .unwrap();
+    until(&mut [&mut a, &mut b], "the group", synced);
+    assert_eq!(b.sync.as_ref().unwrap().seq(), before_group + 1, "one edit");
+    assert!(
+        b.src.contains("shared w = 57") && b.src.contains("shared h = 8"),
+        "{}",
+        b.src
+    );
+
     // a Rename race: one wins, both show the same
-    a.apply(Op::Rename {
-        from: "boss".into(),
-        to: "hub".into(),
-    })
-    .unwrap();
-    b.apply(Op::Rename {
-        from: "boss".into(),
-        to: "pin".into(),
-    })
-    .unwrap();
+    apply(
+        &mut a,
+        Op::Rename {
+            from: "boss".into(),
+            to: "hub".into(),
+        },
+    );
+    // (refused here at once if a's rename reached b first: then b is told by its own edit path)
+    let lost_here = b
+        .apply(Op::Rename {
+            from: "boss".into(),
+            to: "pin".into(),
+        })
+        .is_err();
     until(&mut [&mut a, &mut b], "the rename race", synced);
     assert!(
         a.src.contains("hub = extrude") ^ a.src.contains("pin = extrude"),
@@ -182,24 +230,28 @@ fn two_app_sessions_edit_one_served_part() {
         a.src
     );
     assert!(
-        a.sync_note.is_some() || b.sync_note.is_some(),
+        lost_here || a.sync_note.is_some() || b.sync_note.is_some(),
         "the loser is told"
     );
 
     // hosted undo: a's last op taken back, b's edit stays
     let renamed = if a.src.contains("hub = ") { "hub" } else { "pin" };
-    b.apply(Op::SetParam {
-        param: ParamKey::parse(&format!("{renamed}.d")).unwrap(),
-        value: lit(9.5),
-    })
-    .unwrap();
+    apply(
+        &mut b,
+        Op::SetParam {
+            param: ParamKey::parse(&format!("{renamed}.d")).unwrap(),
+            value: lit(9.5),
+        },
+    );
     until(&mut [&mut a, &mut b], "b's edit", synced);
     let before_undo = a.src.clone();
-    a.apply(Op::SetParam {
-        param: ParamKey::parse("w").unwrap(),
-        value: lit(61.0),
-    })
-    .unwrap();
+    apply(
+        &mut a,
+        Op::SetParam {
+            param: ParamKey::parse("w").unwrap(),
+            value: lit(61.0),
+        },
+    );
     until(&mut [&mut a, &mut b], "a's edit", synced);
     assert!(a.undo());
     until(&mut [&mut a, &mut b], "the undo", synced);
@@ -284,11 +336,13 @@ fn two_app_sessions_edit_one_served_part() {
     // H2(a): an edit unacked when the app closes (the server is down) is kept beside the file,
     // and sent when the part opens again: the server commits it once
     h.stop();
-    b.apply(Op::SetParam {
-        param: ParamKey::parse("w").unwrap(),
-        value: lit(73.0),
-    })
-    .unwrap();
+    apply(
+        &mut b,
+        Op::SetParam {
+            param: ParamKey::parse("w").unwrap(),
+            value: lit(73.0),
+        },
+    );
     for _ in 0..5 {
         b.poll();
         std::thread::sleep(Duration::from_millis(20));
@@ -314,7 +368,11 @@ fn two_app_sessions_edit_one_served_part() {
     let kept = std::fs::read_to_string(&pending).unwrap();
     // kept with the server it is for (forge-remote's wrapper), the client inside
     let j = forge_sync::wire::read(&kept).expect("json");
-    assert!(j.get("server").and_then(|v| v.str()).is_some_and(|s| s.starts_with("ws://")));
+    assert!(
+        j.get("server")
+            .and_then(|v| v.str())
+            .is_some_and(|s| s.starts_with("ws://"))
+    );
     let inner = j.get("client").and_then(|v| v.str()).expect("the client");
     let back = forge_sync::Client::restore("parts/part.fg", TOKEN, inner).expect("a saved client");
     assert_eq!(back.pending().len(), 1, "kept: the op");
@@ -359,7 +417,7 @@ fn two_app_sessions_edit_one_served_part() {
     assert!(
         a.sync_paused
             .as_deref()
-            .is_some_and(|n| n.contains("edited outside")),
+            .is_some_and(|n| n.contains("changed on disk since it last synced")),
         "{:?}",
         a.sync_paused
     );

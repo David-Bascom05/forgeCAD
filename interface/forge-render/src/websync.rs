@@ -42,7 +42,8 @@ pub fn app_sync_config(url: String, token: String) -> Result<(), JsValue> {
         .map_or(host, |x| x.0)
         .trim_start_matches('[')
         .trim_end_matches(']');
-    let loopback = bare.eq_ignore_ascii_case("localhost") || bare.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    let loopback = bare.eq_ignore_ascii_case("localhost")
+        || bare.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
     if !loopback {
         return Err(JsValue::from_str(
             "?sync= must be this machine (phase 1 has no TLS: a token sent elsewhere would cross the network in clear)",
@@ -70,8 +71,29 @@ struct Inner {
 }
 
 impl Inner {
+    /// The server refused for good: the link stops here, not when the server's close arrives.
+    /// No retry is armed or left armed, the socket is closed, and nothing more is sent (the
+    /// callbacks stay held until the link drops: one of them may be the caller).
+    fn halt(&mut self) {
+        self.stopped = true;
+        self.connected = false;
+        if let (Some(w), Some(timer)) = (web_sys::window(), self.retry_timer.take()) {
+            w.clear_timeout_with_handle(timer);
+        }
+        self.retry_callback = None;
+        if let Some(ws) = self.ws.take() {
+            ws.set_onopen(None);
+            ws.set_onclose(None);
+            let _ = ws.close();
+        }
+        self.client.outbox.clear();
+    }
+
     fn flush(&mut self) {
         let msgs = std::mem::take(&mut self.client.outbox);
+        if self.stopped {
+            return;
+        }
         if let (true, Some(ws)) = (self.connected, &self.ws) {
             for m in msgs {
                 if ws.send_with_str(&m.text()).is_err() {
@@ -124,6 +146,9 @@ fn connect(inner: &Rc<RefCell<Inner>>) {
         let i = inner.clone();
         Closure::<dyn FnMut(JsValue)>::new(move |_| {
             let mut s = i.borrow_mut();
+            if s.stopped {
+                return;
+            }
             s.connected = true;
             // Hello from the last seq applied, and every pending op again
             s.client.reconnect();
@@ -140,11 +165,13 @@ fn connect(inner: &Rc<RefCell<Inner>>) {
             let waker = {
                 let mut s = i.borrow_mut();
                 let ev = s.client.receive(d);
-                if ev.iter().any(|e| matches!(e, Event::Stopped(_))) {
-                    s.stopped = true;
-                }
+                let stop = ev.iter().any(|e| matches!(e, Event::Stopped(_)));
                 s.events.extend(ev);
-                s.flush();
+                if stop {
+                    s.halt();
+                } else {
+                    s.flush();
+                }
                 s.waker.clone()
             };
             waker();
@@ -183,6 +210,7 @@ fn retry(inner: &Rc<RefCell<Inner>>) {
     let again = Closure::<dyn FnMut()>::new(move || {
         if let Some(i) = weak.upgrade() {
             i.borrow_mut().retry_timer = None;
+            // (connect does nothing once stopped)
             connect(&i);
         }
     });
@@ -227,7 +255,7 @@ impl Link for WebLink {
         let mut s = self.0.borrow_mut();
         let r = s.client.undo();
         s.flush();
-        r.map(|r| r.map(|_| ()).map_err(|e| format!("{}: {}", e.kind(), e.text())))
+        r.map(|r| r.map(|_| ()).map_err(|e| e.text()))
     }
     fn built(&self, seq: u64, hash: u64) {
         let mut s = self.0.borrow_mut();

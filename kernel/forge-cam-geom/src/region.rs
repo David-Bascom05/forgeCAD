@@ -335,12 +335,27 @@ fn validate_anew(cx: &mut Ctx, rg: &Region) -> Result<Exact, RegionError> {
         l += 1;
     }
     let ex = exact(cx, rg)?;
-    // pieces meet only at shared ends
+    // a region of many loops: each verdict that depends on one loop, or on two, known from an
+    // earlier region with those loops passes again (the memo's doc); only when every check
+    // passes is that the answer. Any failure: the checks below, in order, for its first error
+    if rg.loops.len() >= MEMO_LOOPS && validate_memo(cx, rg, &ex) {
+        return Ok(ex);
+    }
+    // pieces meet only at shared ends (each pair whose coarse boxes are apart meets nowhere,
+    // arr::meet's own first test: only the others are asked, in the same order)
     let n = ex.elems.len();
+    let grid = coarse_grid(cx, &ex);
+    let mut near: Vec<u32> = Vec::new();
     let mut i = 0;
     while i < n {
-        let mut j = i + 1;
-        while j < n {
+        grid.query(grid.get(i), &mut near);
+        let mut c = 0;
+        while c < near.len() {
+            let j = near[c] as usize;
+            c += 1;
+            if j <= i {
+                continue;
+            }
             let (ei, ej) = (ex.elems[i], ex.elems[j]);
             let mut on_i = Vec::new();
             let mut on_j = Vec::new();
@@ -357,7 +372,6 @@ fn validate_anew(cx: &mut Ctx, rg: &Region) -> Result<Exact, RegionError> {
                 }
                 k += 1;
             }
-            j += 1;
         }
         i += 1;
     }
@@ -385,6 +399,9 @@ fn validate_anew(cx: &mut Ctx, rg: &Region) -> Result<Exact, RegionError> {
         l += 1;
     }
     // sense against depth
+    // (a point whose box is apart from a loop's is outside it: inside_loop's crossings of a
+    // closed loop from a point beyond its box are even, so it is not asked)
+    let lboxes = loop_boxes(cx, &ex);
     let mut l = 0;
     while l < ex.loops.len() {
         let ccw = loop_ccw(cx, &ex, l);
@@ -393,7 +410,7 @@ fn validate_anew(cx: &mut Ctx, rg: &Region) -> Result<Exact, RegionError> {
         while k < ex.loops.len() {
             if k != l {
                 let q = ex.elems[ex.loops[l].0].piece.s;
-                if inside_loop(cx, &ex, k, q) {
+                if !crate::boxes::apart(pt_box(cx, q), lboxes[k]) && inside_loop(cx, &ex, k, q) {
                     depth += 1;
                 }
             }
@@ -405,6 +422,737 @@ fn validate_anew(cx: &mut Ctx, rg: &Region) -> Result<Exact, RegionError> {
         l += 1;
     }
     Ok(ex)
+}
+
+/// The grid of the elements' coarse boxes (arr::meet's first test), by element.
+pub fn coarse_grid(cx: &Ctx, ex: &Exact) -> crate::boxes::Grid {
+    let mut b = Vec::with_capacity(ex.elems.len());
+    let mut i = 0;
+    while i < ex.elems.len() {
+        b.push(arr::coarse_box(cx, &ex.elems[i].piece));
+        i += 1;
+    }
+    crate::boxes::Grid::new(b)
+}
+
+/// The grid of the elements' boxes (arr::piece_box: each holds its piece), by element.
+pub fn piece_grid(cx: &Ctx, ex: &Exact) -> crate::boxes::Grid {
+    let mut b = Vec::with_capacity(ex.elems.len());
+    let mut i = 0;
+    while i < ex.elems.len() {
+        b.push(arr::piece_box(cx, &ex.elems[i].piece));
+        i += 1;
+    }
+    crate::boxes::Grid::new(b)
+}
+
+/// Each loop's box: its pieces' boxes together.
+pub fn loop_boxes(cx: &Ctx, ex: &Exact) -> Vec<crate::boxes::Bx> {
+    let mut out = Vec::with_capacity(ex.loops.len());
+    let mut l = 0;
+    while l < ex.loops.len() {
+        let (a, b) = ex.loops[l];
+        let mut bx = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        let mut i = a;
+        while i < b {
+            let p = arr::piece_box(cx, &ex.elems[i].piece);
+            // (NaN carried: a box with NaN is never apart)
+            bx.0 = if p.0 < bx.0 || p.0.is_nan() { p.0 } else { bx.0 };
+            bx.1 = if p.1 < bx.1 || p.1.is_nan() { p.1 } else { bx.1 };
+            bx.2 = if p.2 > bx.2 || p.2.is_nan() { p.2 } else { bx.2 };
+            bx.3 = if p.3 > bx.3 || p.3.is_nan() { p.3 } else { bx.3 };
+            i += 1;
+        }
+        out.push(bx);
+        l += 1;
+    }
+    out
+}
+
+/// The point's box: its coordinates' enclosures.
+pub fn pt_box(cx: &Ctx, q: Pt) -> crate::boxes::Bx {
+    let (x, y) = (cx.iv(q.x), cx.iv(q.y));
+    (x.lo, y.lo, x.hi, y.hi)
+}
+
+impl Exact {
+    /// The exact pieces of the given loops alone (by index, ascending), as `exact` makes them
+    /// for the region of those loops: the same pieces, loops and pieces renumbered.
+    pub fn subset(&self, loops: &[usize]) -> Exact {
+        let mut elems = Vec::new();
+        let mut ranges = Vec::with_capacity(loops.len());
+        let mut k = 0;
+        while k < loops.len() {
+            let (a, b) = self.loops[loops[k]];
+            let first = elems.len();
+            let mut i = a;
+            while i < b {
+                let mut e = self.elems[i];
+                e.lp = k;
+                e.piece.tag = elems.len() as u32;
+                elems.push(e);
+                i += 1;
+            }
+            ranges.push((first, elems.len()));
+            k += 1;
+        }
+        let ycuts = vec![Cell::new(0); elems.len()];
+        Exact {
+            elems,
+            loops: ranges,
+            ycuts,
+        }
+    }
+}
+
+/// Every piece of the region is a line.
+pub fn lines_only(rg: &Region) -> bool {
+    let mut l = 0;
+    while l < rg.loops.len() {
+        let s = &rg.loops[l].segs;
+        let mut i = 0;
+        while i < s.len() {
+            if matches!(s[i], Seg::Arc { .. }) {
+                return false;
+            }
+            i += 1;
+        }
+        l += 1;
+    }
+    true
+}
+
+/// validate_anew's checks before the exact pieces: loops there, closed, no point arc.
+pub fn structural(rg: &Region) -> bool {
+    if rg.loops.is_empty() {
+        return false;
+    }
+    let mut l = 0;
+    while l < rg.loops.len() {
+        let s = &rg.loops[l].segs;
+        if s.is_empty() {
+            return false;
+        }
+        let mut i = 0;
+        while i < s.len() {
+            let next = s[(i + 1) % s.len()];
+            if s[i].end() != next.start() {
+                return false;
+            }
+            if let Seg::Arc { a, b, .. } = s[i]
+                && a == b
+                && s.len() != 1
+            {
+                return false;
+            }
+            i += 1;
+        }
+        l += 1;
+    }
+    true
+}
+
+/// Each loop's box, for a region of lines: its vertices' (a line piece's box is its ends', and
+/// a literal's enclosure is its f64), as loop_boxes gives it from the exact pieces.
+pub fn line_loop_boxes(rg: &Region) -> Vec<crate::boxes::Bx> {
+    let mut out = Vec::with_capacity(rg.loops.len());
+    let mut l = 0;
+    while l < rg.loops.len() {
+        let s = &rg.loops[l].segs;
+        let mut bx = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        let mut i = 0;
+        while i < s.len() {
+            let (a, b) = (s[i].start(), s[i].end());
+            let p = (a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y));
+            bx.0 = if p.0 < bx.0 || p.0.is_nan() { p.0 } else { bx.0 };
+            bx.1 = if p.1 < bx.1 || p.1.is_nan() { p.1 } else { bx.1 };
+            bx.2 = if p.2 > bx.2 || p.2.is_nan() { p.2 } else { bx.2 };
+            bx.3 = if p.3 > bx.3 || p.3.is_nan() { p.3 } else { bx.3 };
+            i += 1;
+        }
+        out.push(bx);
+        l += 1;
+    }
+    out
+}
+
+/// Whether a region of lines (`structural` already true) passes every check of validate_anew,
+/// with exact pieces made only for the loops `need` marks and those a memo verdict is not known
+/// for (validate_memo's verdicts, by loop content). Some: it passes; the exact pieces of those
+/// loops (a region of them alone, Exact::subset's numbering) and which loops they are,
+/// ascending. None: a check fails, or the memo cannot be had: validate for the answer.
+pub fn validate_local(
+    cx: &mut Ctx,
+    rg: &Region,
+    lboxes: &[crate::boxes::Bx],
+    need: &[bool],
+) -> Option<(Exact, Vec<usize>)> {
+    let nl = rg.loops.len();
+    let mut hashes = Vec::with_capacity(nl);
+    let mut l = 0;
+    while l < nl {
+        hashes.push(loop_hash(&rg.loops[l]));
+        l += 1;
+    }
+    let mut ids = Vec::with_capacity(nl);
+    let mut ccw: Vec<Option<bool>> = Vec::with_capacity(nl);
+    {
+        let mut g = MEMO.lock().ok()?;
+        let m = g.get_or_insert_with(|| Memo {
+            ids: HashMap::new(),
+            held: 0,
+            next: 0,
+            single: HashMap::new(),
+            apart: Default::default(),
+            inside: HashMap::new(),
+        });
+        if m.held + nl > MEMO_MAX {
+            m.ids.clear();
+            m.single.clear();
+            m.apart.clear();
+            m.inside.clear();
+            m.held = 0;
+        }
+        let mut l = 0;
+        while l < nl {
+            let bucket = m.ids.entry(hashes[l]).or_default();
+            let mut id = None;
+            let mut k = 0;
+            while k < bucket.len() {
+                if bucket[k].0 == rg.loops[l] {
+                    id = Some(bucket[k].1);
+                    break;
+                }
+                k += 1;
+            }
+            let id = match id {
+                Some(id) => id,
+                None => {
+                    let id = m.next;
+                    m.next = m.next.wrapping_add(1);
+                    bucket.push((rg.loops[l].clone(), id));
+                    m.held += 1;
+                    id
+                }
+            };
+            ids.push(id);
+            ccw.push(m.single.get(&id).copied());
+            l += 1;
+        }
+    }
+    // the loop pairs whose boxes meet, and each loop's first point against the loops whose boxes
+    // are not apart from it (as validate_memo asks them)
+    let lgrid = crate::boxes::Grid::new(lboxes.to_vec());
+    let mut near: Vec<u32> = Vec::new();
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    let mut asks: Vec<(usize, usize)> = Vec::new();
+    let mut l = 0;
+    while l < nl {
+        lgrid.query(lboxes[l], &mut near);
+        let mut c = 0;
+        while c < near.len() {
+            let k = near[c] as usize;
+            if k > l {
+                pairs.push((l, k));
+            }
+            c += 1;
+        }
+        let q = rg.loops[l].segs[0].start();
+        lgrid.query((q.x, q.y, q.x, q.y), &mut near);
+        let mut c = 0;
+        while c < near.len() {
+            let k = near[c] as usize;
+            if k != l {
+                asks.push((k, l));
+            }
+            c += 1;
+        }
+        l += 1;
+    }
+    let key = |a: u32, b: u32| if a < b { (a, b) } else { (b, a) };
+    let mut known_pair = vec![false; pairs.len()];
+    let mut known_in: Vec<Option<bool>> = vec![None; asks.len()];
+    {
+        let g = MEMO.lock().ok()?;
+        let m = g.as_ref()?;
+        let mut p = 0;
+        while p < pairs.len() {
+            known_pair[p] = m.apart.contains(&key(ids[pairs[p].0], ids[pairs[p].1]));
+            p += 1;
+        }
+        let mut p = 0;
+        while p < asks.len() {
+            known_in[p] = m.inside.get(&(ids[asks[p].0], ids[asks[p].1])).copied();
+            p += 1;
+        }
+    }
+    // the loops given exact pieces
+    let mut want = need.to_vec();
+    let mut l = 0;
+    while l < nl {
+        if ccw[l].is_none() {
+            want[l] = true;
+        }
+        l += 1;
+    }
+    let mut p = 0;
+    while p < pairs.len() {
+        if !known_pair[p] {
+            want[pairs[p].0] = true;
+            want[pairs[p].1] = true;
+        }
+        p += 1;
+    }
+    let mut p = 0;
+    while p < asks.len() {
+        if known_in[p].is_none() {
+            want[asks[p].0] = true;
+        }
+        p += 1;
+    }
+    let mut sub: Vec<usize> = Vec::new();
+    let mut pos: Vec<usize> = vec![usize::MAX; nl];
+    let mut part = Region { loops: Vec::new() };
+    let mut l = 0;
+    while l < nl {
+        if want[l] {
+            pos[l] = sub.len();
+            sub.push(l);
+            part.loops.push(rg.loops[l].clone());
+        }
+        l += 1;
+    }
+    let ex = exact(cx, &part).ok()?;
+    let grid = coarse_grid(cx, &ex);
+    // each new loop alone: its pieces meet only at shared ends, no spike; its sense
+    let mut fresh: Vec<(u32, bool)> = Vec::new();
+    let mut l = 0;
+    while l < nl {
+        if ccw[l].is_some() {
+            l += 1;
+            continue;
+        }
+        let (a, b) = ex.loops[pos[l]];
+        let mut i = a;
+        while i < b {
+            grid.query(grid.get(i), &mut near);
+            let mut c = 0;
+            while c < near.len() {
+                let j = near[c] as usize;
+                c += 1;
+                if j <= i || j >= b {
+                    continue;
+                }
+                let mut on_i = Vec::new();
+                let mut on_j = Vec::new();
+                arr::meet(cx, &ex.elems[i].piece, &ex.elems[j].piece, &mut on_i, &mut on_j);
+                let mut k = 0;
+                while k < on_i.len() {
+                    if !shared_end(cx, &ex, i, j, on_i[k]) {
+                        return None;
+                    }
+                    k += 1;
+                }
+            }
+            let nx = if i + 1 == b { a } else { i + 1 };
+            if nx != i {
+                let m = cx.mark();
+                let tin = elem_tangent(cx, &ex.elems[i], true);
+                let tout = elem_tangent(cx, &ex.elems[nx], false);
+                let c = arr::cross(cx, tin, tout);
+                let d = arr::dot(cx, tin, tout);
+                let spike = cx.sign(c) == Ordering::Equal && cx.sign(d) == Ordering::Less;
+                cx.release(m);
+                if spike {
+                    return None;
+                }
+            }
+            i += 1;
+        }
+        let w = loop_ccw(cx, &ex, pos[l]);
+        ccw[l] = Some(w);
+        fresh.push((ids[l], w));
+        l += 1;
+    }
+    // loops whose boxes meet: their pieces meet nowhere
+    let mut new_pairs: Vec<(u32, u32)> = Vec::new();
+    let mut p = 0;
+    while p < pairs.len() {
+        if known_pair[p] {
+            p += 1;
+            continue;
+        }
+        let (l, k) = pairs[p];
+        let (a, b) = ex.loops[pos[l]];
+        let (ka, kb) = ex.loops[pos[k]];
+        let mut i = a;
+        while i < b {
+            grid.query(grid.get(i), &mut near);
+            let mut c = 0;
+            while c < near.len() {
+                let j = near[c] as usize;
+                c += 1;
+                if j < ka || j >= kb {
+                    continue;
+                }
+                let mut on_i = Vec::new();
+                let mut on_j = Vec::new();
+                arr::meet(cx, &ex.elems[i].piece, &ex.elems[j].piece, &mut on_i, &mut on_j);
+                if !on_i.is_empty() {
+                    return None;
+                }
+            }
+            i += 1;
+        }
+        new_pairs.push(key(ids[l], ids[k]));
+        p += 1;
+    }
+    // sense against depth
+    let mut depth = vec![0usize; nl];
+    let mut new_in: Vec<((u32, u32), bool)> = Vec::new();
+    let mut p = 0;
+    while p < asks.len() {
+        let (k, l) = asks[p];
+        let inside = match known_in[p] {
+            Some(v) => v,
+            None => {
+                let s = rg.loops[l].segs[0].start();
+                let q = arr::pt(cx, s.x, s.y);
+                let v = inside_loop(cx, &ex, pos[k], q);
+                new_in.push(((ids[k], ids[l]), v));
+                v
+            }
+        };
+        if inside {
+            depth[l] += 1;
+        }
+        p += 1;
+    }
+    let mut l = 0;
+    while l < nl {
+        if ccw[l] != Some(depth[l].is_multiple_of(2)) {
+            return None;
+        }
+        l += 1;
+    }
+    if let Ok(mut g) = MEMO.lock()
+        && let Some(m) = g.as_mut()
+    {
+        let mut k = 0;
+        while k < fresh.len() {
+            m.single.insert(fresh[k].0, fresh[k].1);
+            k += 1;
+        }
+        let mut k = 0;
+        while k < new_pairs.len() {
+            m.apart.insert(new_pairs[k]);
+            k += 1;
+        }
+        let mut k = 0;
+        while k < new_in.len() {
+            m.inside.insert(new_in[k].0, new_in[k].1);
+            k += 1;
+        }
+    }
+    Some((ex, sub))
+}
+
+/// Below this many loops a region is validated whole (each time it is new).
+const MEMO_LOOPS: usize = 8;
+
+/// Verdicts of validation that depend on one loop's or two loops' numbers alone, by loop
+/// content. A loop passes alone (its pieces meet only at shared ends, no spike) with the same
+/// sense in any region; two loops' pieces meet nowhere, and a loop's first point is inside
+/// another or not, in any region holding both. A copper pour minus clearance after clearance
+/// is a region of the same loops but one each time: its new loops are checked, the rest known.
+/// Bounded: emptied when MEMO_MAX loops are held.
+struct Memo {
+    ids: HashMap<u64, Vec<(Loop, u32)>>,
+    held: usize,
+    next: u32,
+    /// The loop passed alone; its sense (counter-clockwise).
+    single: HashMap<u32, bool>,
+    /// The two loops' pieces meet nowhere (lesser id first).
+    apart: std::collections::HashSet<(u32, u32)>,
+    /// (k, l): loop l's first point is inside loop k.
+    inside: HashMap<(u32, u32), bool>,
+}
+static MEMO: Mutex<Option<Memo>> = Mutex::new(None);
+const MEMO_MAX: usize = 1 << 17;
+
+fn loop_hash(l: &Loop) -> u64 {
+    // (a word at a time, Fx's mix: the memo compares each hit's loop whole, so a collision costs
+    // a comparison, never a verdict)
+    let mix = |h: u64, w: u64| (h.rotate_left(5) ^ w).wrapping_mul(0x517c_c1b7_2722_0a95);
+    let mut h = mix(0, l.segs.len() as u64);
+    let mut i = 0;
+    while i < l.segs.len() {
+        match l.segs[i] {
+            Seg::Line { a, b } => {
+                h = mix(h, 0);
+                h = mix(h, a.x.to_bits());
+                h = mix(h, a.y.to_bits());
+                h = mix(h, b.x.to_bits());
+                h = mix(h, b.y.to_bits());
+            }
+            Seg::Arc { a, b, c, ccw } => {
+                h = mix(h, 1 + u64::from(ccw));
+                h = mix(h, a.x.to_bits());
+                h = mix(h, a.y.to_bits());
+                h = mix(h, b.x.to_bits());
+                h = mix(h, b.y.to_bits());
+                h = mix(h, c.x.to_bits());
+                h = mix(h, c.y.to_bits());
+            }
+        }
+        i += 1;
+    }
+    h
+}
+
+/// Whether the region passes every check of validate_anew (after `exact`), from the memo's
+/// verdicts and the checks it does not hold. false: some check fails (or the memo is
+/// unavailable): the caller runs the checks in order for the first error.
+fn validate_memo(cx: &mut Ctx, rg: &Region, ex: &Exact) -> bool {
+    let nl = rg.loops.len();
+    let mut hashes = Vec::with_capacity(nl);
+    let mut l = 0;
+    while l < nl {
+        hashes.push(loop_hash(&rg.loops[l]));
+        l += 1;
+    }
+    // the loops' ids, and which passed alone
+    let mut ids = Vec::with_capacity(nl);
+    let mut ccw: Vec<Option<bool>> = Vec::with_capacity(nl);
+    {
+        let Ok(mut g) = MEMO.lock() else {
+            return false;
+        };
+        let m = g.get_or_insert_with(|| Memo {
+            ids: HashMap::new(),
+            held: 0,
+            next: 0,
+            single: HashMap::new(),
+            apart: Default::default(),
+            inside: HashMap::new(),
+        });
+        if m.held + nl > MEMO_MAX {
+            m.ids.clear();
+            m.single.clear();
+            m.apart.clear();
+            m.inside.clear();
+            m.held = 0;
+        }
+        let mut l = 0;
+        while l < nl {
+            let bucket = m.ids.entry(hashes[l]).or_default();
+            let mut id = None;
+            let mut k = 0;
+            while k < bucket.len() {
+                if bucket[k].0 == rg.loops[l] {
+                    id = Some(bucket[k].1);
+                    break;
+                }
+                k += 1;
+            }
+            let id = match id {
+                Some(id) => id,
+                None => {
+                    let id = m.next;
+                    m.next = m.next.wrapping_add(1);
+                    bucket.push((rg.loops[l].clone(), id));
+                    m.held += 1;
+                    id
+                }
+            };
+            ids.push(id);
+            ccw.push(m.single.get(&id).copied());
+            l += 1;
+        }
+    }
+    let grid = coarse_grid(cx, ex);
+    let mut near: Vec<u32> = Vec::new();
+    // each new loop alone: its pieces meet only at shared ends, no spike; its sense
+    let mut fresh: Vec<(u32, bool)> = Vec::new();
+    let mut l = 0;
+    while l < nl {
+        if ccw[l].is_some() {
+            l += 1;
+            continue;
+        }
+        let (a, b) = ex.loops[l];
+        let mut i = a;
+        while i < b {
+            grid.query(grid.get(i), &mut near);
+            let mut c = 0;
+            while c < near.len() {
+                let j = near[c] as usize;
+                c += 1;
+                if j <= i || j >= b {
+                    continue;
+                }
+                let (ei, ej) = (ex.elems[i], ex.elems[j]);
+                let mut on_i = Vec::new();
+                let mut on_j = Vec::new();
+                arr::meet(cx, &ei.piece, &ej.piece, &mut on_i, &mut on_j);
+                let mut k = 0;
+                while k < on_i.len() {
+                    if !shared_end(cx, ex, i, j, on_i[k]) {
+                        return false;
+                    }
+                    k += 1;
+                }
+            }
+            let nx = if i + 1 == b { a } else { i + 1 };
+            if nx != i {
+                let m = cx.mark();
+                let tin = elem_tangent(cx, &ex.elems[i], true);
+                let tout = elem_tangent(cx, &ex.elems[nx], false);
+                let c = arr::cross(cx, tin, tout);
+                let d = arr::dot(cx, tin, tout);
+                let spike = cx.sign(c) == Ordering::Equal && cx.sign(d) == Ordering::Less;
+                cx.release(m);
+                if spike {
+                    return false;
+                }
+            }
+            i += 1;
+        }
+        let w = loop_ccw(cx, ex, l);
+        ccw[l] = Some(w);
+        fresh.push((ids[l], w));
+        l += 1;
+    }
+    // loops whose boxes meet: their pieces meet nowhere (a meet of two loops' pieces is never a
+    // shared end); boxes apart meet nowhere (arr::meet's own first test)
+    let lboxes = loop_boxes(cx, ex);
+    let lgrid = crate::boxes::Grid::new(lboxes.clone());
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    let mut l = 0;
+    while l < nl {
+        lgrid.query(lboxes[l], &mut near);
+        let mut c = 0;
+        while c < near.len() {
+            let k = near[c] as usize;
+            if k > l {
+                pairs.push((l, k));
+            }
+            c += 1;
+        }
+        l += 1;
+    }
+    // each loop's first point against the loops whose boxes are not apart from it
+    let mut asks: Vec<(usize, usize)> = Vec::new();
+    let mut l = 0;
+    while l < nl {
+        let q = ex.elems[ex.loops[l].0].piece.s;
+        lgrid.query(pt_box(cx, q), &mut near);
+        let mut c = 0;
+        while c < near.len() {
+            let k = near[c] as usize;
+            if k != l {
+                asks.push((k, l));
+            }
+            c += 1;
+        }
+        l += 1;
+    }
+    let key = |a: u32, b: u32| if a < b { (a, b) } else { (b, a) };
+    let mut known_pair = vec![false; pairs.len()];
+    let mut known_in: Vec<Option<bool>> = vec![None; asks.len()];
+    if let Ok(g) = MEMO.lock()
+        && let Some(m) = g.as_ref()
+    {
+        let mut p = 0;
+        while p < pairs.len() {
+            known_pair[p] = m.apart.contains(&key(ids[pairs[p].0], ids[pairs[p].1]));
+            p += 1;
+        }
+        let mut p = 0;
+        while p < asks.len() {
+            known_in[p] = m.inside.get(&(ids[asks[p].0], ids[asks[p].1])).copied();
+            p += 1;
+        }
+    }
+    let mut new_pairs: Vec<(u32, u32)> = Vec::new();
+    let mut p = 0;
+    while p < pairs.len() {
+        if known_pair[p] {
+            p += 1;
+            continue;
+        }
+        let (l, k) = pairs[p];
+        let (a, b) = ex.loops[l];
+        let (ka, kb) = ex.loops[k];
+        let mut i = a;
+        while i < b {
+            grid.query(grid.get(i), &mut near);
+            let mut c = 0;
+            while c < near.len() {
+                let j = near[c] as usize;
+                c += 1;
+                if j < ka || j >= kb {
+                    continue;
+                }
+                let mut on_i = Vec::new();
+                let mut on_j = Vec::new();
+                arr::meet(cx, &ex.elems[i].piece, &ex.elems[j].piece, &mut on_i, &mut on_j);
+                if !on_i.is_empty() {
+                    return false;
+                }
+            }
+            i += 1;
+        }
+        new_pairs.push(key(ids[l], ids[k]));
+        p += 1;
+    }
+    // sense against depth
+    let mut depth = vec![0usize; nl];
+    let mut new_in: Vec<((u32, u32), bool)> = Vec::new();
+    let mut p = 0;
+    while p < asks.len() {
+        let (k, l) = asks[p];
+        let inside = match known_in[p] {
+            Some(v) => v,
+            None => {
+                let q = ex.elems[ex.loops[l].0].piece.s;
+                let v = inside_loop(cx, ex, k, q);
+                new_in.push(((ids[k], ids[l]), v));
+                v
+            }
+        };
+        if inside {
+            depth[l] += 1;
+        }
+        p += 1;
+    }
+    let mut l = 0;
+    while l < nl {
+        if ccw[l] != Some(depth[l].is_multiple_of(2)) {
+            return false;
+        }
+        l += 1;
+    }
+    if let Ok(mut g) = MEMO.lock()
+        && let Some(m) = g.as_mut()
+    {
+        let mut k = 0;
+        while k < fresh.len() {
+            m.single.insert(fresh[k].0, fresh[k].1);
+            k += 1;
+        }
+        let mut k = 0;
+        while k < new_pairs.len() {
+            m.apart.insert(new_pairs[k]);
+            k += 1;
+        }
+        let mut k = 0;
+        while k < new_in.len() {
+            m.inside.insert(new_in[k].0, new_in[k].1);
+            k += 1;
+        }
+    }
+    true
 }
 
 /// Whether x is an end that elements i and j share as neighbours in a loop.

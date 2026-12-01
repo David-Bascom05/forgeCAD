@@ -36,10 +36,10 @@ pub mod gui_docs;
 mod gui_env;
 #[path = "gui_explode.rs"]
 mod gui_explode;
-#[path = "gui_record.rs"]
-pub mod gui_record;
 #[path = "gui_fgmarks.rs"]
 mod gui_fgmarks;
+#[path = "gui_import.rs"]
+mod gui_import;
 #[path = "gui_inspect.rs"]
 pub mod gui_inspect;
 #[path = "gui_machine.rs"]
@@ -48,6 +48,8 @@ pub mod gui_machine;
 pub mod gui_markup;
 #[path = "gui_overlay.rs"]
 mod gui_overlay;
+#[path = "gui_record.rs"]
+pub mod gui_record;
 #[path = "gui_robot.rs"]
 pub mod gui_robot;
 #[path = "gui_sheet.rs"]
@@ -104,6 +106,8 @@ pub struct View {
     clicks: u32,
     /// What of the origin was drawn last: its picture changes with this.
     origin_was: Vec<(crate::origin::Item, bool)>,
+    /// The view before a sketch squared it on, to go back to when the sketch closes.
+    sketch_return: Option<Camera>,
 }
 
 /// A frame's times, in milliseconds.
@@ -239,6 +243,8 @@ pub struct Gui {
     window_out: Option<WindowAsk>,
     /// A message with marks, sent once the frame showing them is drawn.
     markup_job: Option<(String, Vec<String>, Vec<crate::agent::Picture>)>,
+    /// File > Import's job, out (`gui_import.rs`).
+    import_job: Option<Receiver<Result<crate::import::Report, String>>>,
     /// A message with marks taken, waiting on its names; an assembly's occurrences' own names,
     /// by the text they were found for, and the thread finding them.
     markup_wait: Option<Box<gui_markup::Waiting>>,
@@ -265,6 +271,9 @@ pub struct Gui {
     pub fg_walls: Vec<crate::thermo_view::Gfx>,
     /// What Forge names each face and edge of the part: what a pick becomes.
     pub fg_anchors: Option<Arc<crate::fg::AnchorView>>,
+    /// The last click on the part in the view with no tool waiting: when, and what Forge names
+    /// it. A second on the same within half a second is a double click.
+    pub view_click_last: Option<(f64, String)>,
     /// An assembly's occurrences and their placements' poses as solved.
     pub fg_asm: Option<AsmPlaced>,
     /// A part's anchors being found, for the instance chosen.
@@ -399,6 +408,7 @@ impl Gui {
             mark_held: None,
             window_out: None,
             markup_job: None,
+            import_job: None,
             markup_wait: None,
             markup_occ: None,
             markup_occ_rx: None,
@@ -414,6 +424,7 @@ impl Gui {
             fg_sheets: Vec::new(),
             fg_walls: Vec::new(),
             fg_anchors: None,
+            view_click_last: None,
             fg_asm: None,
             fg_asm_anchors: None,
             fg_asm_located: None,
@@ -475,6 +486,11 @@ impl Gui {
 
     /// Opens a part in a tab of its own, or brings up the tab it's in.
     pub fn open(&mut self, path: &str) {
+        // a FreeCAD document is imported, not opened: its Import dialog (as File > Import)
+        if crate::import::kind_of(path) == Some(crate::import::Kind::FreeCad) {
+            self.import_file(path);
+            return;
+        }
         self.open_document(path, true);
     }
 
@@ -619,6 +635,7 @@ impl Gui {
             clicked: Vec::new(),
             clicks: 0,
             origin_was: Vec::new(),
+            sketch_return: None,
         });
         self.shell.view_tex = Some(tex);
         self.shell.name = l.name;
@@ -999,7 +1016,6 @@ impl Gui {
             }
             _ => v.nav.key(code, &v.scene),
         };
-        self.shell.view.section = v.nav.section.is_some();
         v.dirty |= changed;
         None
     }
@@ -1106,7 +1122,11 @@ impl Gui {
                     // Turn on history (a Create there failed with its words never shown)
                     let kept = self.vers_kept();
                     if !kept && matches!(c, VersionsCmd::Create | VersionsCmd::Release) {
-                        let what = if matches!(c, VersionsCmd::Create) { "Create Version" } else { "Release" };
+                        let what = if matches!(c, VersionsCmd::Create) {
+                            "Create Version"
+                        } else {
+                            "Release"
+                        };
                         self.shell.status =
                             format!("{what}: this folder keeps no history. Turn it on in Versions first");
                     }
@@ -1118,7 +1138,9 @@ impl Gui {
                     match c {
                         VersionsCmd::Show => {}
                         VersionsCmd::Create if kept => v.dialog = Some((String::new(), String::new())),
-                        VersionsCmd::Release if kept => v.release = Some((String::new(), String::new(), false)),
+                        VersionsCmd::Release if kept => {
+                            v.release = Some((String::new(), String::new(), false))
+                        }
                         VersionsCmd::Create | VersionsCmd::Release => {}
                         VersionsCmd::UpdateAll => v.out.push(VersionsAct::Update(None)),
                         // the newest version against the working copy
@@ -1448,7 +1470,6 @@ impl Gui {
             }
             Action::Section => {
                 v.nav.key(winit::keyboard::KeyCode::KeyS, &v.scene);
-                self.shell.view.section = v.nav.section.is_some();
             }
             Action::Tool(t) => v.nav.tool = t,
             _ => {}
@@ -1478,9 +1499,13 @@ impl Gui {
         self.take_agent();
         self.take_speech();
         self.take_extras(false);
+        self.import_frame();
         times.events = now_ms() - t0;
         let mut animating = self.camsim_tick();
         if let Some(v) = &mut self.view {
+            if self.shell.sketch.is_none() {
+                sketch_closed(v, self.shell.view.parallel);
+            }
             let was = v.nav.camera;
             if v.nav.tick(now_ms()) {
                 v.dirty = true;
@@ -1505,6 +1530,7 @@ impl Gui {
             self.shell.camera = Some((v.nav.camera, v.size));
         }
         self.sync_tab();
+        self.mode_view_frame();
         let shell = &mut self.shell;
         let mut output = self.ctx.run_ui(raw, |ui| shell.ui(ui));
         if let Some(a) = &mut self.audit_shapes {
@@ -1530,6 +1556,7 @@ impl Gui {
         self.env_frame();
         self.bendsim_frame();
         self.machine_frame();
+        self.mode_view_frame();
         self.fg_hole_guess();
         self.fg_preview();
         if self.explode_tick() {
@@ -1608,6 +1635,10 @@ impl Gui {
                 v.dirty = true;
             }
             v.nav.scale = self.pixels_per_point;
+            if v.renderer.line_scale != self.pixels_per_point {
+                v.renderer.line_scale = self.pixels_per_point;
+                v.dirty = true;
+            }
         }
         if let Some(mut v) = self.view.take() {
             let was = (v.renderer.back_colour, v.renderer.look.clone());
@@ -1635,9 +1666,7 @@ impl Gui {
             self.view = Some(v);
         }
         let t1 = now_ms();
-        if self.view.as_ref().is_some_and(|v| v.dirty) {
-            self.inspect_section();
-        }
+        self.inspect_section();
         let (extra, extra_behind) = if self.view.as_ref().is_some_and(|v| v.dirty) {
             self.overlay_world()
         } else {
@@ -1938,11 +1967,27 @@ fn raw_view(t: &Offscreen) -> wgpu::TextureView {
     })
 }
 
-/// Square on to a plane, as if drawing on a sheet.
+/// Square on to a plane, as if drawing on a sheet, by a parallel lens: what lies on the plane, or
+/// parallel to it, shows its true shape at one scale across the whole frame (a hole is a circle,
+/// its bore unseen, wherever it sits). The view it came from is kept, to go back to when the
+/// sketch closes (`sketch_closed`).
 fn look_at(v: &mut View, plane: forge_math::Frame) {
     let z: forge_math::Vec3 = plane.z().into();
-    let to = crate::nav::sheet_view(v.nav.camera, [z.x as f32, z.y as f32, z.z as f32], &v.nav.orient);
+    let from = v.nav.heading_to();
+    v.sketch_return.get_or_insert(from);
+    let mut to = crate::nav::sheet_view(from, [z.x as f32, z.y as f32, z.z as f32], &v.nav.orient);
+    to.set_parallel(true, v.scene.bounds().1);
     v.nav.go_to(to);
+    v.dirty = true;
+}
+
+/// No sketch open any more: back to the view from before it, by the projection now chosen.
+fn sketch_closed(v: &mut View, parallel: bool) {
+    let Some(mut back) = v.sketch_return.take() else {
+        return;
+    };
+    back.set_parallel(parallel, v.scene.bounds().1);
+    v.nav.go_to(back);
     v.dirty = true;
 }
 
@@ -2037,8 +2082,17 @@ pub struct Headless {
 #[cfg(not(target_arch = "wasm32"))]
 impl Headless {
     pub fn new(size: (f32, f32), scale: f32) -> Result<Headless, String> {
+        // One headless GPU set-up at a time in a process: the instance, adapter and device
+        // together. Tests make one each, at once. On lavapipe (CI's software Vulkan),
+        // forge-render's test binaries died of SIGSEGV within 2 s of start, before any test
+        // reported: fg_gaps (#79's gpu job), asm_tools (#80), fg (#87). Only the instance was
+        // made one at a time then (`render::native_instance`), while adapters and devices were
+        // made at once. It costs a test the few ms of its own set-up.
+        static SETUP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let held = SETUP.lock().unwrap_or_else(|e| e.into_inner());
         let instance = render::native_instance();
         let (device, queue, adapter) = render::block_on(render::open_device(&instance, None))?;
+        drop(held);
         let px = ((size.0 * scale).round() as u32, (size.1 * scale).round() as u32);
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("window"),
@@ -3438,6 +3492,20 @@ impl Gui {
             p.occ_edit = Some(e);
             return;
         }
+        // a weldment's members statement or one member: its own editor (section, corners, cut,
+        // end treatments)
+        if let Some(w) = crate::shell::weld_ui::WeldEdit::open(&p.feats, id) {
+            if p.tool.is_some() {
+                self.shell.status = "Finish or cancel the dialog that's open first".into();
+                return;
+            }
+            self.shell.status = format!(
+                "Edit Structural Members {}",
+                w.member_id().unwrap_or(w.frame.clone())
+            );
+            p.weld_edit = Some(w);
+            return;
+        }
         let Some(kind) = p.feats.iter().find(|f| f.id == id).map(|f| f.kind.clone()) else {
             return;
         };
@@ -3557,6 +3625,13 @@ impl Gui {
         {
             s.1 = f;
         }
+        // the weldment item a new click is on (a member, an end cap..), by the face it hit or
+        // the face nearest it of the edge it hit: a double click on one opens its editor
+        let weld_hit = if self.view.as_ref().is_some_and(|v| v.nav.clicks != v.clicks) {
+            self.weld_item_clicked()
+        } else {
+            None
+        };
         let Some(v) = &mut self.view else { return };
         if v.nav.clicks == v.clicks {
             return;
@@ -3721,6 +3796,18 @@ impl Gui {
                 Err(e) => format!("Picked: {}", e.text()),
             };
             p.picked = Some(text);
+            // a double click on a weldment's member, end cap, corner plate or end trim opens its
+            // editor, as a double click on its row in the browser does
+            let now = self.ctx.input(|i| i.time);
+            let double = matches!((&self.view_click_last, &weld_hit), (Some((t0, n0)), Some(n)) if now - t0 < 0.5 && n0 == n);
+            self.view_click_last = if double {
+                None
+            } else {
+                weld_hit.clone().map(|n| (now, n))
+            };
+            if double && let Some(id) = weld_hit {
+                self.fg_edit_feature(&id);
+            }
             return;
         };
         let Some(slot) = tool.slots.get(tool.active) else {
@@ -3763,6 +3850,27 @@ impl Gui {
         v.nav.selected.clear();
         v.clicked.clear();
         v.dirty = true;
+    }
+
+    /// The weldment item (`fr[2]`, `foot`) the last click in the view was on: the feature whose
+    /// faces hold the face it hit, or of an edge's faces the one nearest the click.
+    fn weld_item_clicked(&self) -> Option<String> {
+        let v = self.view.as_ref()?;
+        let &(pl, e) = v.nav.selected.last()?;
+        let Some(Entity::Face(f)) = self.face_at(pl, e, v.nav.last_click_at, |_| true) else {
+            return None;
+        };
+        let a = self.fg_anchors.as_deref()?;
+        let feats = &self.shell.fg.as_ref()?.feats;
+        let mut on: Vec<&String> = a
+            .role_faces
+            .iter()
+            .filter(|(k, faces)| k.ends_with(".faces") && faces.contains(&f))
+            .map(|(k, _)| k)
+            .collect();
+        on.sort();
+        on.into_iter()
+            .find_map(|k| crate::shell::weld_ui::weld_item(feats, k))
     }
 
     /// A Forge sketch block opened in the Sketch tab: its rows on its own plane, the part kept in
@@ -3823,9 +3931,7 @@ impl Gui {
             self.shell.status = format!("{} is read-only here: {why}", o.id);
             return;
         }
-        let got = o
-            .write_back(&m.rows, m.kept())
-            .map_err(|e| e.text());
+        let got = o.write_back(&m.rows, m.kept()).map_err(|e| e.text());
         let got = got.and_then(|ops| {
             if ops.is_empty() {
                 return Ok(());

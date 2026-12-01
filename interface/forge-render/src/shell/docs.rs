@@ -63,6 +63,7 @@ per_doc!(
         studio: super::studio_env::StudioUi,
         capture: super::capture::CaptureUi,
         inspect: super::inspect::Inspect,
+        mode_views: super::mode_view::ModeViews,
         drawing: Option<super::drawing::DrawingEnv>,
         new_drawing: Option<super::drawing::NewDrawing>,
         pcb: Option<super::pcb::Editor>,
@@ -77,7 +78,7 @@ per_doc!(
         theme, view, out, view_rect, places, cube_menu, cube_menu_fresh, cube_region, marking, window_box,
         view_blocks, props_alternate, column_shown, view_hidden, view_owned, side_px, overlays, file_menu, style_set, settings,
         prefs, doc_tabs, active_doc, close_ask, open_paths, open_blocks, doc_scroll, doc_drag, agent,
-        machine, waiting, status_shown,
+        machine, waiting, status_shown, import,
     ]
 );
 
@@ -123,6 +124,7 @@ impl ShellDoc {
             studio: Default::default(),
             capture: Default::default(),
             inspect: Default::default(),
+            mode_views: Default::default(),
             drawing: None,
             new_drawing: None,
             pcb: None,

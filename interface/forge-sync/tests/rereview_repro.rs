@@ -88,10 +88,18 @@ fn rename_then_readd(send_real_base: bool) -> String {
     }
     assert!(ada.text().contains("shared w = 5"));
     assert!(!ada.text().contains("shared w = 41"));
-    assert!(matches!(ada.edit(set("w", 42.)), Err(forge_lang::error::Error::StaleEdit)));
+    assert!(matches!(
+        ada.edit(set("w", 42.)),
+        Err(forge_lang::error::Error::StaleEdit)
+    ));
     let confirmed = ada.text().to_owned();
     assert!(matches!(
-        ada.local_on(ada.seq(), &confirmed, set("w", 42.).into(), "invalid optimistic text".into()),
+        ada.local_on(
+            ada.seq(),
+            &confirmed,
+            set("w", 42.).into(),
+            "invalid optimistic text".into()
+        ),
         Err(forge_lang::error::Error::StaleEdit)
     ));
     let ups: Vec<Up> = std::mem::take(&mut ada.outbox);
@@ -268,14 +276,22 @@ fn an_op_from_before_a_compaction_is_rebased_from_the_stores_history() {
 fn queued_set_after_a_lost_name_race_cannot_edit_the_winners_parameter() {
     let mut store = MemStore::default();
     let mut seq = Sequencer::open(&mut store, "part.fg", DOC, None).unwrap();
-    let add = |value| Op::AddFeature { before: None, text: format!("shared x = {value}") };
+    let add = |value| Op::AddFeature {
+        before: None,
+        text: format!("shared x = {value}"),
+    };
     seq.submit(&mut store, "bob", "bob/b", 0, 1, &add(20)).unwrap();
     assert!(seq.submit(&mut store, "ada", "ada/a", 0, 1, &add(10)).is_err());
-    assert!(seq.submit(&mut store, "ada", "ada/a", 0, 2, &set("x", 11.)).is_err());
+    assert!(
+        seq.submit(&mut store, "ada", "ada/a", 0, 2, &set("x", 11.))
+            .is_err()
+    );
     assert!(seq.head().contains("shared x = 20"));
     // An unrelated optimistic edit and a subsequent edit of the confirmed binding still land.
-    seq.submit(&mut store, "ada", "ada/a", 0, 3, &set("w", 41.)).unwrap();
-    seq.submit(&mut store, "ada", "ada/a", seq.seq(), 4, &set("x", 12.)).unwrap();
+    seq.submit(&mut store, "ada", "ada/a", 0, 3, &set("w", 41.))
+        .unwrap();
+    seq.submit(&mut store, "ada", "ada/a", seq.seq(), 4, &set("x", 12.))
+        .unwrap();
 }
 
 #[test]
@@ -285,12 +301,24 @@ fn scoped_names_are_distinct_between_features_and_conflict_within_one_feature() 
     let add = |owner: &str| Op::AddLocalParam {
         feature: ParamKey::parse(&format!("{owner}.x")).unwrap().owner,
         name: "x".into(),
-        value: Literal { value: 20., dim: forge_lang::values::Dim::Length },
+        value: Literal {
+            value: 20.,
+            dim: forge_lang::values::Dim::Length,
+        },
     };
-    seq.submit(&mut store, "bob", "bob/b", 0, 1, &add("plan")).unwrap();
-    assert!(seq.submit(&mut store, "ada", "ada/a", 0, 1, &add("plan")).is_err());
-    assert!(seq.submit(&mut store, "ada", "ada/a", 0, 2, &set("plan.x", 11.)).is_err());
-    seq.submit(&mut store, "ada", "ada/a", 0, 3, &add("ring")).unwrap();
-    seq.submit(&mut store, "ada", "ada/a", 0, 4, &set("ring.x", 11.)).unwrap();
+    seq.submit(&mut store, "bob", "bob/b", 0, 1, &add("plan"))
+        .unwrap();
+    assert!(
+        seq.submit(&mut store, "ada", "ada/a", 0, 1, &add("plan"))
+            .is_err()
+    );
+    assert!(
+        seq.submit(&mut store, "ada", "ada/a", 0, 2, &set("plan.x", 11.))
+            .is_err()
+    );
+    seq.submit(&mut store, "ada", "ada/a", 0, 3, &add("ring"))
+        .unwrap();
+    seq.submit(&mut store, "ada", "ada/a", 0, 4, &set("ring.x", 11.))
+        .unwrap();
     assert!(seq.head().contains("param plan.x = 20"));
 }

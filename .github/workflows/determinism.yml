@@ -33,6 +33,17 @@ on:
       - ".cargo/**"
       - "verify/forge-det/**"
       - ".github/workflows/determinism.yml"
+      # forge-det --corpus walks examples/ (every part, and what the parts read), builds them
+      # with its Cargo path-dependency closure outside kernel/ and forge-lang, and the wasm
+      # settings run under tools/wasi-run.mjs
+      - "examples/**"
+      - "interface/forge-agent/**"
+      - "interface/forge-history/**"
+      - "interface/forge-keep/**"
+      - "interface/forge-units/**"
+      - "verify/forge-refold/**"
+      - "Cargo.toml"
+      - "tools/wasi-run.mjs"
   pull_request:
     paths:
       - "kernel/**"
@@ -43,6 +54,17 @@ on:
       - ".cargo/**"
       - "verify/forge-det/**"
       - ".github/workflows/determinism.yml"
+      # forge-det --corpus walks examples/ (every part, and what the parts read), builds them
+      # with its Cargo path-dependency closure outside kernel/ and forge-lang, and the wasm
+      # settings run under tools/wasi-run.mjs
+      - "examples/**"
+      - "interface/forge-agent/**"
+      - "interface/forge-history/**"
+      - "interface/forge-keep/**"
+      - "interface/forge-units/**"
+      - "verify/forge-refold/**"
+      - "Cargo.toml"
+      - "tools/wasi-run.mjs"
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:
@@ -57,8 +79,14 @@ env:
   CARGO_INCREMENTAL: 0
   FORGECAD_CACHE: "off"
 
+# The full tier (docs: research/ci/tiers.md): on a pull request this runs only for a merge train
+# (claude/repo-review-mbdrlj-merge-*), which tests the exact tree that lands; on main, merge groups,
+# schedules and manual runs it runs as before. A single PR gets the smoke tier (train-gates' guards,
+# hidden, clippy and native on what the diff reaches; clippy.yml; the data guards) and its full run in
+# its train.
 jobs:
   plan:
+    if: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-') }}
     runs-on: ubuntu-latest
     outputs:
       native: ${{ steps.p.outputs.native }}
@@ -104,6 +132,7 @@ jobs:
                   f.write(f"{k}={v}\n")
 
   native:
+    if: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-') }}
     needs: plan
     strategy:
       fail-fast: false
@@ -146,6 +175,7 @@ jobs:
           retention-days: 7
 
   wasm-build:
+    if: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-') }}
     needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -159,6 +189,11 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # the browser build's profile (fat LTO, one codegen unit): the arithmetic a page runs
       - run: cargo build --profile wasm --locked --target wasm32-wasip1 -p forge-det
+      # forge_math::ipow under wasm, in the browser build's profile (its folds are this
+      # profile's): run through Node's WASI (.cargo/config.toml's runner, tools/wasi-run.mjs)
+      - name: ipow under wasm32-wasip1 (forge-math tests/ipow.rs)
+        if: ${{ hashFiles('kernel/forge-math/tests/ipow.rs') != '' }}
+        run: cargo test --profile wasm --locked --target wasm32-wasip1 -p forge-math --test ipow
       - uses: actions/upload-artifact@v4
         if: ${{ needs.plan.outputs.check == 'true' }}
         with:
@@ -168,7 +203,7 @@ jobs:
 
   wasm-node:
     needs: [plan, wasm-build]
-    if: ${{ needs.plan.outputs.check == 'true' }}
+    if: ${{ (github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-')) && (needs.plan.outputs.check == 'true') }}
     strategy:
       fail-fast: false
       matrix:
@@ -200,7 +235,7 @@ jobs:
 
   wasm-browser:
     needs: [plan, wasm-build]
-    if: ${{ needs.plan.outputs.check == 'true' }}
+    if: ${{ (github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-')) && (needs.plan.outputs.check == 'true') }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.browsers) }}
@@ -239,7 +274,7 @@ jobs:
   # a plain pass/fail check: every expected platform present, every line equal to the reference
   compare:
     needs: [plan, native, wasm-node, wasm-browser]
-    if: ${{ !cancelled() && needs.plan.outputs.check == 'true' }}
+    if: ${{ (github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-')) && (!cancelled() && needs.plan.outputs.check == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

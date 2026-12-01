@@ -120,9 +120,16 @@ impl Shell {
         x += hw.x + S2;
         let bw = body.size();
         p.galley(pos2(x, r.center().y - bw.y * 0.5), body, t.ink);
-        // the whole reason, where it's cut short
+        // the whole reason, where it's cut short, and the part's whole path (the reason names
+        // only the file)
+        let path = self.fg.as_ref().map(|f| f.path.clone()).unwrap_or_default();
+        let hover = if path.is_empty() {
+            why.clone()
+        } else {
+            format!("{why}\n\n{path}")
+        };
         ui.interact(r, ui.scope_id().with("sync-banner"), Sense::hover())
-            .on_hover_text(&why);
+            .on_hover_text(hover);
         self.view_blocks.push(r);
         self.note("sync-banner", r);
     }

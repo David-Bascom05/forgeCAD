@@ -382,7 +382,7 @@ pub struct Eval<'s> {
     /// The camera paths (`campath.rs`): presentation only, never in the kernel's history.
     pub campaths: Vec<crate::campath::CamPath>,
     /// The document's lights (`lights.rs`): presentation only, never in the kernel's history.
-    pub lights: Option<crate::lights::DocLights>,
+    pub lights: Option<Box<crate::lights::DocLights>>,
     /// The decals (`decal.rs`): appearance only, never in the kernel's history.
     pub decals: Vec<crate::decal::DecalSpec>,
     /// The looks (`look.rs`): appearance only, never in the kernel's history.

@@ -205,6 +205,7 @@ ops); the text-level theorems (`Print`, `Suppress.suppress_text_closure`) are th
 | Kind | Item | Names | Rust site | Lean |
 |---|---|---|---|---|
 | op | `SetParam` | | `edit.rs` `apply`; text: `syntax::reparse_number` | `Edits.setParam_roundtrip`, `Edits.setParam_ids`, `Edits.sole_driver`, `Print.setLit_text`, `LL1.Lex.num_literal`, `LL1.ReparseModel.reparse_number_correct`, `LL1.Reparse.reparse_parse`; observed literal: a re-run (`Loops.count_prefix`, `Loops.keyed_insert`) |
+| op | `SetParamText` | | `edit.rs` `apply` (the param's right side set to any text, one expression reading nothing bound at or below the param: `edit_ops::precheck_param_text`) | the binding `x = e` becomes `x = e'`, keeping its name: `EditClosure.setParamText_closure` (both documents evaluate: every statement before it, and after it outside the closure of `x`, keeps its fragment and log). GAP: that the edited document evaluates (a re-run of the closure: a designation not in the library is the reader's typed error); the text splice parsing back (checked by reparsing at run time, not proven); a component's param (refused as unknown) |
 | op | `AddLocalParam` | | `edit.rs` (`param F.name = v`) | a name nothing reads: adding its binding is `Complete.add_complete` (a literal binding adds no fragment: the same model; `Scoped.addParam_occ` for a component's). A name `F` already reads (a local param over a shared one of that name): `F` now reads `v`, a ReplaceFeature of `F` keeping its name, so `EditClosure.edit_closure` (everything outside the closure of `F`'s name unchanged). GAP: the local scope itself (one feature's params) is not in the core; that the edited document evaluates |
 | op | `MakeShared` | | `edit.rs` | `Shared.makeShared_complete`, `Shared.makeShared_sound`, `Shared.makeShared_nums` |
 | op | `SplitInstance` | | `edit.rs` | `Split.split_doc`, `Sites.split_independent`, `Sites.split_edit_one`; counterexample `Counter.ValueEdit.split_edit_one` |
@@ -242,6 +243,7 @@ scope).
 | Kind | Item | Names | Why | Lean |
 |---|---|---|---|---|
 | not-names | `interface/forge-cam-lang/src/lib.rs::GEN3D` | | the 3D generator op kinds `Cam::prefetch` makes ahead (a subset of the `cam` family's op names, which name them), not names in scope | not a namespace |
+| not-names | `interface/forge-cam-lang/src/lib.rs::POSITIVE` | | the numeric op arguments `check_op_numbers` refuses at zero or below (`BadValue`), keyword arguments of the `cam` family's ops, not names in scope | argument labels |
 | not-names | `interface/forge-lang/src/pcb/layers.rs::DOT` | | keyword arguments of `layer_dot` | argument labels |
 | not-names | `interface/forge-lang/src/pcb/layers.rs::LINE` | | keyword arguments of `layer_line` | argument labels |
 | not-names | `interface/forge-lang/src/pcb/layers.rs::REGION` | | keyword arguments of `layer_region` | argument labels |
