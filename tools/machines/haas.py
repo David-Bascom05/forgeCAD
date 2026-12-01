@@ -970,6 +970,124 @@ def machine_label(name):
     return "Haas " + model.upper()
 
 
+MODELS_DIR = os.path.join(ROOT, "kernel/forge-machine/data/models/haas")
+
+
+def shipped_hulls(name):
+    """Each body's `hull` in the machine's shipped models index (`forgecad machine model envelope`:
+    coarse boxes holding Haas's model grown by its measured sag), as [(lo, hi)], its sag, and its
+    `envelope` (the fine boxes, flat); {} without."""
+    path = os.path.join(MODELS_DIR, name, "models.toml")
+    if not os.path.exists(path):
+        return {}
+    out = {}
+    for block in open(path).read().split("[[model]]")[1:]:
+        b = re.search(r'^body = "(.*)"$', block, re.M)
+        h = re.search(r"^hull = \[(.*)\]$", block, re.M)
+        e = re.search(r"^envelope = \[(.*)\]$", block, re.M)
+        sag = re.search(r"^sag = (.*)$", block, re.M)
+        if b and h and e:
+            v = [float(x) for x in h.group(1).split(",")]
+            fine = [float(x) for x in e.group(1).split(",")]
+            out[b.group(1)] = ([(v[i:i + 3], v[i + 3:i + 6]) for i in range(0, len(v), 6)], float(sag.group(1)), fine)
+    return out
+
+
+def fg_hull(title, boxes, top):
+    """A body's containing envelope as a part: each box shrunk 1 mm (inside the record's, apart from
+    its neighbours), a top on the part mount's datum `top` kept there."""
+    s = [f"# {title}", "# frame: the machine's base frame at the home pose (forgecad Haas approximation)."]
+    for i, (lo, hi) in enumerate(boxes, 1):
+        l, h = shrink_box(lo, hi)
+        if top is not None and hi[2] == top:
+            h[2] = top
+        s += [f"shared x{i} = {tv(l[0])}", f"shared y{i} = {tv(l[1])}", f"shared z{i} = {tv(l[2])}",
+              f"shared lx{i} = {tv(h[0] - l[0])}", f"shared ly{i} = {tv(h[1] - l[1])}", f"shared lz{i} = {tv(h[2] - l[2])}"]
+    for i in range(1, len(boxes) + 1):
+        s += ["", f"sketch p{i}(on: offset(xy, z{i})) {{", f"  outline = rect(corner: (x{i}, y{i}), size: (lx{i}, ly{i}))", "}",
+              f"b{i} = extrude(p{i}, lz{i})"]
+    return "\n".join(s) + "\n"
+
+
+def contain(r):
+    """Each collision-checked body with a shipped model: its envelope is the hull of Haas's model
+    grown by the sag measured against Haas's own file, so it holds the real body (the meshes, where
+    a host has them, are checked inside it: forge_machine_lang::collision_trees)."""
+    r.envelopes = {}
+    hulls = shipped_hulls(r.name)
+    if not hulls:
+        return
+    for i, (bname, link, prims, ignore, part) in enumerate(r.bodies):
+        if "__display__" in ignore or bname not in hulls:
+            continue
+        boxes, sag, fine = hulls[bname]
+        r.envelopes[bname] = fine
+        top = max(hi[2] for _, hi in boxes)
+        r.bodies[i] = (bname, link, [("box", list(lo), list(hi)) for lo, hi in boxes], ignore,
+                       fg_hull(f"{r.name} {bname} (envelope: Haas's model grown by its measured sag, {sag} mm)",
+                               boxes, top if bname in ("table", "platter") else None))
+        # the part mount's body is cut at its datum (envelope): its top stays there, drawn = checked;
+        # its cite replaced where it stood
+        c = dict(path=f"body.{bname}", status="published", source=MODEL_SRC.get(r.name, MODEL_REPO + r.name),
+                 taken=MODEL_TAKEN,
+                 value=f"{len(boxes)} boxes holding Haas's model of the {BODY_LABELS[bname]} grown by {sag} mm, "
+                       f"the farthest its real surface lies from the model (forgecad machine model sag, envelope)")
+        at = next((j for j, x in enumerate(r.cites) if x["path"] == c["path"]), None)
+        if at is None:
+            r.cites.append(c)
+        else:
+            r.cites[at] = c
+
+
+# Pairs of bodies Haas's construction keeps clear through the whole travel, proven so on their
+# envelopes over the joints' whole travel (forge-machine collide::prove_apart), whose coarse hulls
+# (the record's primitives) meet: `apart`, not checked again per job; re-proven by
+# forge-machine-lang tests/real_self_collision.rs (fast ones) and tests/apart_proofs.rs (slow
+# ones, the slow proof job: .github/workflows/machine-proofs.yml). The UMC-750's pairs that meet
+# in travel (its head against its cradle, platter and right support) are not here: checked per job.
+APART = {"haas-vf-2": {"table": ["base", "column"], "saddle": ["column"]},
+         "haas-umc-750": {"head": ["base", "support-l"], "platter": ["base", "support-l", "support-r"]}}
+# Pairs proven apart on Haas's meshes grown by their sag where their envelopes are too padded to
+# prove (forgecad machine model apart): research/cam/machines/haas/apart-proofs.json, each with the
+# meshes' hashes it stands on (`apart_meshes`).
+APART_PROOFS = os.path.join(ROOT, "research/cam/machines/haas/apart-proofs.json")
+
+
+def mesh_proofs(name):
+    """The pairs of machine `name` proven apart on its meshes: {a: [proof]}."""
+    out = {}
+    for p in json.load(open(APART_PROOFS))["proofs"]:
+        if p["machine"] == name:
+            out.setdefault(p["a"], []).append(p)
+    return out
+
+
+def apart_of(name, bname):
+    """The bodies `bname` of machine `name` is kept apart from: on envelopes, then on meshes."""
+    return APART.get(name, {}).get(bname, []) + [p["b"] for p in mesh_proofs(name).get(bname, [])]
+
+
+def cite_apart(r):
+    """Each `apart` pair's cite (`apart.A.B`): how it was proven, over what travel."""
+    for a, bs in APART.get(r.name, {}).items():
+        for b in bs:
+            r.cites.append(dict(path=f"apart.{a}.{b}", status="estimate",
+                                basis=f"proven apart on the two bodies' containing envelopes (Haas's models grown by "
+                                      f"their measured sag) over the whole travel of the joints between them, at least "
+                                      f"the record's clearance apart (forge-machine collide::prove_apart; re-proven by "
+                                      f"forge-machine-lang's tests). Not published by Haas"))
+    for a, ps in mesh_proofs(r.name).items():
+        for p in ps:
+            files = ", ".join(f"{f} {h}" for f, h in p["meshes"])
+            r.cites.append(dict(path=f"apart.{a}.{p['b']}", status="estimate",
+                                basis=f"proven apart on Haas's meshes, each grown by its measured sag ({a} {p['sags'][0]} mm, "
+                                      f"{p['b']} {p['sags'][1]} mm), over {p['joint']} {p['range'][0]} to {p['range'][1]}: "
+                                      f"at least {p['least']} mm beyond the record's {p['clearance']} mm clearance "
+                                      f"everywhere; the nearest {p['nearest']} mm, at {p['joint']} {p['at']} "
+                                      f"(forgecad machine model apart, {p['pieces']} pieces). It stands on the meshes "
+                                      f"{files} (FNV-1a): with others, the pair is checked per job. Not published by Haas"))
+
+
 def prim_toml(r, bname, link, prims, ignore, part):
     out = [f"[[machine.body]]", f"name = {tv(bname)}", f"label = {tv(BODY_LABELS[bname])}", f"link = {tv(link)}",
            f"part = {tv(f'parts/haas/{r.name}/{bname}.fg')}"]
@@ -977,8 +1095,15 @@ def prim_toml(r, bname, link, prims, ignore, part):
     ignore = [i for i in ignore if i != "__display__"]
     if ignore:
         out.append(f"ignore = {tv(ignore)}")
+    if apart_of(r.name, bname):
+        out.append(f"apart = {tv(apart_of(r.name, bname))}")
+    on = [f"{p['b']} " + " ".join(f"{f}={h}" for f, h in p["meshes"]) for p in mesh_proofs(r.name).get(bname, [])]
+    if on:
+        out.append(f"apart_meshes = {tv(on)}")
     if display:  # drawn, never collision-checked (CAM-MACHINE's `check = false`)
         out.append("check = false")
+    if bname in getattr(r, "envelopes", {}):  # the boxes holding Haas's model grown by its sag
+        out.append(f"envelope = {tv(r.envelopes[bname])}")
     for p in prims:
         if p[0] == "box":
             out += ["[[machine.body.box]]", f"min = {tv(p[1])}", f"max = {tv(p[2])}"]
@@ -1020,6 +1145,8 @@ def main():
             millturn(r)
         else:
             millturn(r, sub=True)
+        contain(r)
+        cite_apart(r)
         text.append("# " + "-" * 93)
         text += r.lines
         os.makedirs(os.path.join(PARTS, name), exist_ok=True)

@@ -11,7 +11,10 @@ shipped (`forgecad machine model ship`, decimated) into
 kernel/forge-machine/data/models/haas/<machine>. All of it in a temporary config folder
 (XDG_CONFIG_HOME): a user's own library is never touched, and nothing of the zip is kept.
 With --sag nothing is shipped: each shipped body's mesh is measured against the same split,
-undecimated (`forgecad machine model sag`), and the bound written into its models.toml as `sag`.
+undecimated (`forgecad machine model sag`), and the bound written into its models.toml as `sag`;
+then each checked body's containing envelope, its mesh grown by that bound in boxes, and their
+coarse hull (`forgecad machine model envelope`: `envelope`, `hull`), which tools/machines/haas.py
+makes the record's bodies. A ship writes each body's ledger (`forgecad machine model ledger`).
 
 Placements (each machine's `place`) put the record's frame origin (the table or platter top
 centre at home) where Haas's model has it, measured on the model: the model's own frame is Y up,
@@ -32,6 +35,11 @@ import sys
 import tempfile
 import zipfile
 
+# Bodies whose mesh in Haas's model is not the whole body: no envelope from it (the record's own
+# part stays its collision geometry, and the ledger names what the mesh leaves out). The VF-5/40's
+# model has the spindle cartridge (z 720..880 at home) and none of the head casting above it (the
+# record's head, z 902..1322), as it has no saddle.
+NOT_WHOLE = {"haas-vf-5-40": ["head"]}
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 OUT = os.path.join(ROOT, "kernel/forge-machine/data/models/haas")
 # extra arguments for `machine model sag` (e.g. FORGECAD_SAG_ARGS="--step 20" for a quick look)
@@ -51,7 +59,7 @@ MACHINES = {
         place={"*": [381, 692.247, -347.72]},
     ),
     "haas-umc-750": dict(
-        zip="rpm_modular_umc_750_solid_models_09_2026.zip",
+        zip="rpl_modular_umc_750_solid_models_09_2026.zip",
         step=r"umc-750.*\.STEP$",
         source="Haas Automation solid model rpl_modular_umc-750_09-2026 1.STEP (haascnc.com download)",
         # a robot cell around the machine: the machine kept, its options' alternatives dropped
@@ -64,7 +72,14 @@ MACHINES = {
         # record's spindle x, y; the X carriage with it in x
         rotate=[90, 0, 180],
         place={"*": [938.05, -645.7, -840.105], "head": [989.2, -677.3, -520.705], "column": [989.2, -645.7, -840.105]},
-        cut=[("cradle", "support-r", 1, 370.0)],
+        # the cradle's B drive housing (it does not tilt) to the right support; and Haas's base
+        # casting's left wall, the left trunnion support the cradle turns in, to the left support
+        # (the record's neighbours: the cradle is borne in it), so the rest of the base is checked
+        # against the cradle and the platter
+        cut=[("cradle", "support-r", 1, 370.0), ("base", "support-l", 1, -400.0, "below")],
+        # sag at a 1 mm step (every other machine's at 2): the cradle turns 20 to 33 mm from the
+        # base through B, which their envelopes hold apart only with the finer bound
+        sag_args=["--step", "1"],
     ),
 }
 
@@ -232,6 +247,9 @@ def auto(name, zips, bin_, cell, sag=False):
         if sag:
             # the shipped meshes measured against these, the undecimated split of Haas's model
             run([bin_, "machine", "model", "sag", name, os.path.join(OUT, name)] + SAG_ARGS, env)
+            # each checked body's containing envelope: the mesh grown by that sag, in boxes
+            run([bin_, "machine", "model", "envelope", name, os.path.join(OUT, name)]
+                + [a for b in NOT_WHOLE.get(name, []) for a in ("--except", b)], env)
             return
         boxes = {}
         for b, ps in pts.items():
@@ -241,6 +259,8 @@ def auto(name, zips, bin_, cell, sag=False):
         dst = os.path.join(OUT, name)
         shutil.rmtree(dst, ignore_errors=True)
         run([bin_, "machine", "model", "ship", name, dst, "--cell", cell, "--source", source], env)
+        # where each checked body's mesh reaches outside it, written into the index (ship drops it)
+        run([bin_, "machine", "model", "ledger", name, dst], env)
         size = sum(os.path.getsize(os.path.join(dst, f)) for f in os.listdir(dst))
         meas = json.load(open(MEASURES)) if os.path.exists(MEASURES) else {}
         meas[name] = dict(file=os.path.basename(step), at_home=at_home, moved=[round(dx, 1), round(dy, 1), round(dz, 1)], nose_over_table=round(sh, 1),
@@ -297,19 +317,47 @@ def models(dir_):
     return t, out
 
 
-def cut(dir_, frm, to, axis, at):
-    """Triangles of body `frm`'s mesh whose centre lies at or past `at` on record axis `axis`
-    moved to body `to` (a model of its own, with the same placement)."""
+def cut(dir_, frm, to, axis, at, side="above"):
+    """Body `frm`'s mesh cut by the plane at `at` on record axis `axis`: what lies at or past it
+    (`side` "below": at or before it) moved to body `to` (a model of its own, with the same
+    placement). A triangle across the plane is clipped into its two sides, so the maker's mesh and
+    the shipped one are cut alike (their sag measured piece by piece)."""
     text, ms = models(dir_)
     m = ms[frm]
     rot = rotation(m["rotate"])
     head, tris = read_stl(os.path.join(dir_, m["file"]))
     keep, move = [], []
+    sgn = 1.0 if side == "above" else -1.0
+
+    def d(p):  # signed distance past the plane, toward the side moved
+        return sgn * (sum(rot[axis][k] * p[k] for k in range(3)) + m["offset"][axis] - at)
+
+    def tri(ps):
+        return struct.pack("<12f", 0.0, 0.0, 0.0, *ps[0], *ps[1], *ps[2]) + b"\0\0"
+
     for t in tris:
         v = struct.unpack("<12f", t[:48])
-        c = [(v[3 + k] + v[6 + k] + v[9 + k]) / 3 for k in range(3)]
-        w = sum(rot[axis][k] * c[k] for k in range(3)) + m["offset"][axis]
-        (move if w >= at else keep).append(t)
+        ps = [v[3:6], v[6:9], v[9:12]]
+        ds = [d(p) for p in ps]
+        if all(x >= 0 for x in ds):
+            move.append(t)
+            continue
+        if all(x <= 0 for x in ds):
+            keep.append(t)
+            continue
+        # the polygon on each side (Sutherland-Hodgman against the plane), fanned into triangles
+        for out, sign in ((move, 1.0), (keep, -1.0)):
+            poly = []
+            for i in range(3):
+                a, b = ps[i], ps[(i + 1) % 3]
+                da, db = sign * ds[i], sign * ds[(i + 1) % 3]
+                if da >= 0:
+                    poly.append(a)
+                if (da > 0 > db) or (da < 0 < db):
+                    u = da / (da - db)
+                    poly.append(tuple(a[k] + u * (b[k] - a[k]) for k in range(3)))
+            for i in range(1, len(poly) - 1):
+                out.append(tri([poly[0], poly[i], poly[i + 1]]))
     write_stl(os.path.join(dir_, m["file"]), head, keep)
     write_stl(os.path.join(dir_, f"{to}.stl"), head, move)
     blk = text.split("[[model]]")
@@ -362,15 +410,18 @@ def main(argv):
             open(os.path.join(lib, "models.toml"), "w").write("[[model]]".join(blocks))
             if sag:
                 # the shipped meshes measured against the undecimated split, cut as they were
-                for (frm, to, axis, at) in m.get("cut", []):
-                    cut(lib, frm, to, axis, at)
-                run([bin_, "machine", "model", "sag", name, os.path.join(OUT, name)] + SAG_ARGS, env)
+                for c in m.get("cut", []):
+                    cut(lib, *c)
+                run([bin_, "machine", "model", "sag", name, os.path.join(OUT, name)] + (SAG_ARGS or m.get("sag_args", [])), env)
+                # each checked body's containing envelope: the mesh grown by that sag, in boxes
+                run([bin_, "machine", "model", "envelope", name, os.path.join(OUT, name)], env)
                 continue
             dst = os.path.join(OUT, name)
             shutil.rmtree(dst, ignore_errors=True)
             run([bin_, "machine", "model", "ship", name, dst, "--cell", cell, "--source", m["source"]], env)
-            for (frm, to, axis, at) in m.get("cut", []):
-                cut(dst, frm, to, axis, at)
+            for c in m.get("cut", []):
+                cut(dst, *c)
+            run([bin_, "machine", "model", "ledger", name, dst], env)
             size = sum(os.path.getsize(os.path.join(dst, f)) for f in os.listdir(dst))
             print(f"{name}: {size / 1e6:.2f} MB in {os.path.relpath(dst, ROOT)}")
 

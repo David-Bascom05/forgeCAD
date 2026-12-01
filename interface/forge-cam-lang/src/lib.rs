@@ -11964,6 +11964,17 @@ impl Cam {
                                 ("machine", Json::Str(m.machine.clone())),
                                 ("checked_against", Json::Str(m.against.clone())),
                                 (
+                                    "geometry",
+                                    Json::Arr(
+                                        m.geometry
+                                            .iter()
+                                            .map(|(b, g)| {
+                                                Json::obj(vec![("body", Json::Str(b.clone())), ("on", Json::Str(g.clone()))])
+                                            })
+                                            .collect(),
+                                    ),
+                                ),
+                                (
                                     "uncontained",
                                     Json::Arr(
                                         m.gaps

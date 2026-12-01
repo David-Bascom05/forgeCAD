@@ -1,22 +1,266 @@
-# haas-dt-2 head: spindle nose cylinder and housing (unpublished sizes, conservative)
+# haas-dt-2 head (envelope: Haas's model grown by its measured sag, 5.8 mm)
 # frame: the machine's base frame at the home pose (forgecad Haas approximation).
-shared ax = 356.5
-shared ay = 211.6
-shared nz = 547
-shared nr = 94
-shared nh = 159
-shared x0 = 167.5
-shared y0 = 22.6
-shared z0 = 706
-shared lx = 378
-shared ly = 608
-shared lz = 419
+shared x1 = 261
+shared y1 = 61
+shared z1 = 526
+shared lx1 = 223
+shared ly1 = 223
+shared lz1 = 1123
+shared x2 = 186
+shared y2 = 211
+shared z2 = 526
+shared lx2 = 73
+shared ly2 = 148
+shared lz2 = 1123
+shared x3 = 486
+shared y3 = 211
+shared z3 = 526
+shared lx3 = 73
+shared ly3 = 148
+shared lz3 = 1123
+shared x4 = 261
+shared y4 = 286
+shared z4 = 526
+shared lx4 = 73
+shared ly4 = 73
+shared lz4 = 1123
+shared x5 = 411
+shared y5 = 286
+shared z5 = 526
+shared lx5 = 73
+shared ly5 = 73
+shared lz5 = 1123
+shared x6 = 186
+shared y6 = 61
+shared z6 = 601
+shared lx6 = 73
+shared ly6 = 148
+shared lz6 = 1048
+shared x7 = 486
+shared y7 = 61
+shared z7 = 601
+shared lx7 = 223
+shared ly7 = 148
+shared lz7 = 223
+shared x8 = 561
+shared y8 = 211
+shared z8 = 601
+shared lx8 = 148
+shared ly8 = 148
+shared lz8 = 148
+shared x9 = 336
+shared y9 = 286
+shared z9 = 601
+shared lx9 = 73
+shared ly9 = 373
+shared lz9 = 823
+shared x10 = 186
+shared y10 = 361
+shared z10 = 601
+shared lx10 = 148
+shared ly10 = 373
+shared lz10 = 373
+shared x11 = 411
+shared y11 = 361
+shared z11 = 601
+shared lx11 = 223
+shared ly11 = 148
+shared lz11 = 223
+shared x12 = 411
+shared y12 = 511
+shared z12 = 601
+shared lx12 = 148
+shared ly12 = 223
+shared lz12 = 373
+shared x13 = 561
+shared y13 = 211
+shared z13 = 751
+shared lx13 = 148
+shared ly13 = 73
+shared lz13 = 73
+shared x14 = 561
+shared y14 = 286
+shared z14 = 751
+shared lx14 = 73
+shared ly14 = 73
+shared lz14 = 73
+shared x15 = 486
+shared y15 = 61
+shared z15 = 826
+shared lx15 = 73
+shared ly15 = 148
+shared lz15 = 823
+shared x16 = 411
+shared y16 = 361
+shared z16 = 826
+shared lx16 = 148
+shared ly16 = 148
+shared lz16 = 823
+shared x17 = 186
+shared y17 = 361
+shared z17 = 976
+shared lx17 = 148
+shared ly17 = 298
+shared lz17 = 448
+shared x18 = 411
+shared y18 = 511
+shared z18 = 976
+shared lx18 = 148
+shared ly18 = 148
+shared lz18 = 448
+shared x19 = 186
+shared y19 = 661
+shared z19 = 976
+shared lx19 = 73
+shared ly19 = 73
+shared lz19 = 598
+shared x20 = 486
+shared y20 = 661
+shared z20 = 976
+shared lx20 = 73
+shared ly20 = 73
+shared lz20 = 598
+shared x21 = 336
+shared y21 = 286
+shared z21 = 1426
+shared lx21 = 73
+shared ly21 = 223
+shared lz21 = 223
+shared x22 = 186
+shared y22 = 361
+shared z22 = 1426
+shared lx22 = 148
+shared ly22 = 148
+shared lz22 = 223
+shared x23 = 186
+shared y23 = 511
+shared z23 = 1426
+shared lx23 = 73
+shared ly23 = 148
+shared lz23 = 223
+shared x24 = 486
+shared y24 = 511
+shared z24 = 1426
+shared lx24 = 73
+shared ly24 = 148
+shared lz24 = 223
 
-sketch plan(on: offset(xy, z0)) {
-  outline = rect(corner: (x0, y0), size: (lx, ly))
+sketch p1(on: offset(xy, z1)) {
+  outline = rect(corner: (x1, y1), size: (lx1, ly1))
 }
-housing = extrude(plan, lz)
-sketch nk(on: offset(xy, nz)) {
-  c = circle((ax, ay), nr)
+b1 = extrude(p1, lz1)
+
+sketch p2(on: offset(xy, z2)) {
+  outline = rect(corner: (x2, y2), size: (lx2, ly2))
 }
-nose = extrude(nk.c, nh)
+b2 = extrude(p2, lz2)
+
+sketch p3(on: offset(xy, z3)) {
+  outline = rect(corner: (x3, y3), size: (lx3, ly3))
+}
+b3 = extrude(p3, lz3)
+
+sketch p4(on: offset(xy, z4)) {
+  outline = rect(corner: (x4, y4), size: (lx4, ly4))
+}
+b4 = extrude(p4, lz4)
+
+sketch p5(on: offset(xy, z5)) {
+  outline = rect(corner: (x5, y5), size: (lx5, ly5))
+}
+b5 = extrude(p5, lz5)
+
+sketch p6(on: offset(xy, z6)) {
+  outline = rect(corner: (x6, y6), size: (lx6, ly6))
+}
+b6 = extrude(p6, lz6)
+
+sketch p7(on: offset(xy, z7)) {
+  outline = rect(corner: (x7, y7), size: (lx7, ly7))
+}
+b7 = extrude(p7, lz7)
+
+sketch p8(on: offset(xy, z8)) {
+  outline = rect(corner: (x8, y8), size: (lx8, ly8))
+}
+b8 = extrude(p8, lz8)
+
+sketch p9(on: offset(xy, z9)) {
+  outline = rect(corner: (x9, y9), size: (lx9, ly9))
+}
+b9 = extrude(p9, lz9)
+
+sketch p10(on: offset(xy, z10)) {
+  outline = rect(corner: (x10, y10), size: (lx10, ly10))
+}
+b10 = extrude(p10, lz10)
+
+sketch p11(on: offset(xy, z11)) {
+  outline = rect(corner: (x11, y11), size: (lx11, ly11))
+}
+b11 = extrude(p11, lz11)
+
+sketch p12(on: offset(xy, z12)) {
+  outline = rect(corner: (x12, y12), size: (lx12, ly12))
+}
+b12 = extrude(p12, lz12)
+
+sketch p13(on: offset(xy, z13)) {
+  outline = rect(corner: (x13, y13), size: (lx13, ly13))
+}
+b13 = extrude(p13, lz13)
+
+sketch p14(on: offset(xy, z14)) {
+  outline = rect(corner: (x14, y14), size: (lx14, ly14))
+}
+b14 = extrude(p14, lz14)
+
+sketch p15(on: offset(xy, z15)) {
+  outline = rect(corner: (x15, y15), size: (lx15, ly15))
+}
+b15 = extrude(p15, lz15)
+
+sketch p16(on: offset(xy, z16)) {
+  outline = rect(corner: (x16, y16), size: (lx16, ly16))
+}
+b16 = extrude(p16, lz16)
+
+sketch p17(on: offset(xy, z17)) {
+  outline = rect(corner: (x17, y17), size: (lx17, ly17))
+}
+b17 = extrude(p17, lz17)
+
+sketch p18(on: offset(xy, z18)) {
+  outline = rect(corner: (x18, y18), size: (lx18, ly18))
+}
+b18 = extrude(p18, lz18)
+
+sketch p19(on: offset(xy, z19)) {
+  outline = rect(corner: (x19, y19), size: (lx19, ly19))
+}
+b19 = extrude(p19, lz19)
+
+sketch p20(on: offset(xy, z20)) {
+  outline = rect(corner: (x20, y20), size: (lx20, ly20))
+}
+b20 = extrude(p20, lz20)
+
+sketch p21(on: offset(xy, z21)) {
+  outline = rect(corner: (x21, y21), size: (lx21, ly21))
+}
+b21 = extrude(p21, lz21)
+
+sketch p22(on: offset(xy, z22)) {
+  outline = rect(corner: (x22, y22), size: (lx22, ly22))
+}
+b22 = extrude(p22, lz22)
+
+sketch p23(on: offset(xy, z23)) {
+  outline = rect(corner: (x23, y23), size: (lx23, ly23))
+}
+b23 = extrude(p23, lz23)
+
+sketch p24(on: offset(xy, z24)) {
+  outline = rect(corner: (x24, y24), size: (lx24, ly24))
+}
+b24 = extrude(p24, lz24)

@@ -595,8 +595,73 @@ fn tool_import(argv: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// `forgecad machine model apart MACHINE A B [--step DEG|MM]`: bodies A and B of a built-in
+/// machine proven apart over the travel of the one joint between them, on its shipped meshes
+/// grown by their sag (forge_machine_lang::apart), to the record's clearance. Prints the proof as
+/// one JSON line (what tools/machines/haas.py records as `apart_meshes` and its cite).
+fn machine_apart(argv: &[String]) -> ExitCode {
+    let (Some(m), Some(a), Some(b)) = (argv.first(), argv.get(1), argv.get(2)) else {
+        eprintln!("usage: forgecad machine model apart MACHINE A B [--step DEG|MM]");
+        return ExitCode::from(2);
+    };
+    let step = match (argv.get(3).map(String::as_str), argv.get(4)) {
+        (None, _) => 0.05,
+        (Some("--step"), Some(v)) => match v.parse::<f64>() {
+            Ok(x) if x > 0.0 => x,
+            _ => {
+                eprintln!("error: --step {v}: a size in degrees (rotary) or mm (linear)");
+                return ExitCode::from(2);
+            }
+        },
+        _ => {
+            eprintln!("usage: forgecad machine model apart MACHINE A B [--step DEG|MM]");
+            return ExitCode::from(2);
+        }
+    };
+    let Some(def) = forge_machine::library::builtin_named(m) else {
+        eprintln!("error: `{m}` is not a built-in machine");
+        return ExitCode::FAILURE;
+    };
+    let meshes = forge_machine_builder::models::shipped_meshes(m);
+    if meshes.is_empty() {
+        eprintln!("error: {m}'s meshes are not here (git lfs pull)");
+        return ExitCode::FAILURE;
+    }
+    match forge_machine_lang::apart::prove_apart_on_meshes(&def, a, b, &meshes, def.clearance, step) {
+        Ok(p) => {
+            let files: Vec<String> = p
+                .hashes
+                .iter()
+                .map(|(f, h)| format!("[{:?}, {:?}]", f, h))
+                .collect();
+            println!(
+                "{{\"machine\": {m:?}, \"a\": {a:?}, \"b\": {b:?}, \"joint\": {:?}, \"range\": [{}, {}], \"clearance\": {}, \"least\": {:.2}, \"nearest\": {:.2}, \"at\": {:.2}, \"sags\": [{}, {}], \"pieces\": {}, \"meshes\": [{}]}}",
+                p.joint,
+                p.range[0],
+                p.range[1],
+                def.clearance,
+                p.least,
+                p.nearest,
+                p.at,
+                p.sags[0],
+                p.sags[1],
+                p.pieces,
+                files.join(", ")
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// Posted G-code simulated on a machine (forge-machine): `list` the machines, or run a setup file.
 fn machine(argv: &[String]) -> ExitCode {
+    if argv.len() >= 2 && argv[0] == "model" && argv[1] == "apart" {
+        return machine_apart(&argv[2..]);
+    }
     let envelopes = |def: &forge_machine_lang::MachineDefRef, dir: &std::path::Path| {
         forge_machine_lang::envelope_checks(def, dir)
     };

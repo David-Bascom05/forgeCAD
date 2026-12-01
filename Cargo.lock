@@ -228,6 +228,7 @@ dependencies = [
  "forge-import",
  "forge-keep",
  "forge-lang",
+ "forge-machine",
  "forge-machine-builder",
  "forge-machine-lang",
  "forge-material",

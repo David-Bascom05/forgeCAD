@@ -1,13 +1,79 @@
-# haas-vf-2 saddle (envelope: unpublished casting)
+# haas-vf-2 saddle (envelope: Haas's model grown by its measured sag, 6.3 mm)
 # frame: the machine's base frame at the home pose (forgecad Haas approximation).
-shared x0 = -15
-shared y0 = -197
-shared z0 = -344.44
-shared lx = 792
-shared ly = 394
-shared lz = 252.44
+shared x1 = -609
+shared y1 = -219
+shared z1 = -409
+shared lx1 = 2068
+shared ly1 = 113
+shared lz1 = 343
+shared x2 = -609
+shared y2 = -104
+shared z2 = -409
+shared lx2 = 458
+shared ly2 = 343
+shared lz2 = 343
+shared x3 = -34
+shared y3 = -104
+shared z3 = -409
+shared lx3 = 1493
+shared ly3 = 343
+shared lz3 = 343
+shared x4 = -149
+shared y4 = 126
+shared z4 = -409
+shared lx4 = 113
+shared ly4 = 113
+shared lz4 = 343
+shared x5 = -724
+shared y5 = -219
+shared z5 = -294
+shared lx5 = 113
+shared ly5 = 458
+shared lz5 = 228
+shared x6 = 1461
+shared y6 = -219
+shared z6 = -294
+shared lx6 = 113
+shared ly6 = 458
+shared lz6 = 228
+shared x7 = -149
+shared y7 = -104
+shared z7 = -294
+shared lx7 = 113
+shared ly7 = 228
+shared lz7 = 228
 
-sketch plan(on: offset(xy, z0)) {
-  outline = rect(corner: (x0, y0), size: (lx, ly))
+sketch p1(on: offset(xy, z1)) {
+  outline = rect(corner: (x1, y1), size: (lx1, ly1))
 }
-block = extrude(plan, lz)
+b1 = extrude(p1, lz1)
+
+sketch p2(on: offset(xy, z2)) {
+  outline = rect(corner: (x2, y2), size: (lx2, ly2))
+}
+b2 = extrude(p2, lz2)
+
+sketch p3(on: offset(xy, z3)) {
+  outline = rect(corner: (x3, y3), size: (lx3, ly3))
+}
+b3 = extrude(p3, lz3)
+
+sketch p4(on: offset(xy, z4)) {
+  outline = rect(corner: (x4, y4), size: (lx4, ly4))
+}
+b4 = extrude(p4, lz4)
+
+sketch p5(on: offset(xy, z5)) {
+  outline = rect(corner: (x5, y5), size: (lx5, ly5))
+}
+b5 = extrude(p5, lz5)
+
+sketch p6(on: offset(xy, z6)) {
+  outline = rect(corner: (x6, y6), size: (lx6, ly6))
+}
+b6 = extrude(p6, lz6)
+
+sketch p7(on: offset(xy, z7)) {
+  outline = rect(corner: (x7, y7), size: (lx7, ly7))
+}
+b7 = extrude(p7, lz7)

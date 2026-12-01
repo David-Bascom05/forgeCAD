@@ -34,6 +34,12 @@ pub struct Tree {
     /// A closed triangle mesh of the body, within the boxes' bands of its surface (each triangle
     /// inside a face box): its ray parity is the solid's at every point outside all the boxes.
     pub tris: Vec<[V3; 3]>,
+    /// The boxes hold the body's whole solid, not only its surface (a containing envelope, made
+    /// of boxes): a point is inside exactly when it is in one.
+    pub solid: bool,
+    /// A solid tree holding the body (its containing envelope): a point outside it is outside the
+    /// body, where `tris` cannot say (a maker's mesh, closed or not, checked as its surface).
+    pub fill: Option<std::sync::Arc<Tree>>,
 }
 
 /// Faces per leaf.
@@ -60,7 +66,27 @@ impl Tree {
             nodes,
             probes,
             tris,
+            solid: false,
+            fill: None,
         })
+    }
+
+    /// A body made of boxes (each `lo <= hi`) holding its solid: the boxes are the solid, its
+    /// probes their centres.
+    pub fn solid(boxes: Vec<(V3, V3)>) -> Result<Tree, String> {
+        let probes = boxes
+            .iter()
+            .map(|(lo, hi)| [0, 1, 2].map(|k| 0.5 * (lo[k] + hi[k])))
+            .collect();
+        let mut t = Tree::new(boxes, probes, Vec::new())?;
+        t.solid = true;
+        Ok(t)
+    }
+
+    /// This tree with `fill`, a solid tree holding its body, for the inside test.
+    pub fn with_fill(mut self, fill: std::sync::Arc<Tree>) -> Tree {
+        self.fill = Some(fill);
+        self
     }
 
     /// Whether `p` (body frame) is in a face box: near the surface, where the mesh's parity may
@@ -90,8 +116,20 @@ impl Tree {
 
     /// Whether `p` is inside the solid: Some by ray parity on the mesh where `p` is away from the
     /// surface (in no face box), None where it is near it or every ray tried grazes an edge.
+    /// A solid tree answers exactly; a point outside the fill is outside.
     pub fn inside(&self, p: V3) -> Option<bool> {
-        if self.tris.is_empty() || self.near(p) {
+        if self.solid {
+            return Some(self.near(p));
+        }
+        if self.near(p) {
+            return None;
+        }
+        if let Some(f) = &self.fill
+            && f.inside(p) == Some(false)
+        {
+            return Some(false);
+        }
+        if self.tris.is_empty() {
             return None;
         }
         // directions with no simple ratio to the axes or each other (a ray along an edge or a
@@ -186,4 +224,37 @@ fn build(b: &mut [(V3, V3)], offset: usize, nodes: &mut Vec<Node>) -> usize {
     let c = build(r, offset + mid, nodes);
     nodes[me].kids = Some((a, c));
     me
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn a_solid_tree_is_inside_exactly_where_a_box_is() {
+        let t = Tree::solid(vec![([0.0; 3], [10.0; 3]), ([10.0, 0.0, 0.0], [20.0, 5.0, 5.0])]).unwrap();
+        assert_eq!(t.inside([5.0; 3]), Some(true));
+        assert_eq!(t.inside([15.0, 2.0, 2.0]), Some(true));
+        assert_eq!(t.inside([15.0, 8.0, 2.0]), Some(false));
+        assert_eq!(t.probes.len(), 2);
+    }
+
+    #[test]
+    fn a_surface_tree_with_a_fill_is_outside_where_the_fill_is() {
+        // a mesh's face boxes (no parity of its own): near its surface it cannot say; away from
+        // it, outside its fill is outside, inside the fill is not known
+        let skin = Tree::new(
+            vec![([0.0, 0.0, 0.0], [10.0, 10.0, 0.5]), ([0.0, 0.0, 9.5], [10.0, 10.0, 10.0])],
+            vec![[0.0; 3]],
+            Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(skin.inside([30.0, 5.0, 5.0]), None);
+        let fill = Arc::new(Tree::solid(vec![([-1.0; 3], [11.0; 3])]).unwrap());
+        let t = skin.with_fill(fill);
+        assert_eq!(t.inside([30.0, 5.0, 5.0]), Some(false));
+        assert_eq!(t.inside([5.0, 5.0, 5.0]), None);
+        assert_eq!(t.inside([5.0, 5.0, 0.2]), None);
+    }
 }

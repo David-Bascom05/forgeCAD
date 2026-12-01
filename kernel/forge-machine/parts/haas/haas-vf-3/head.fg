@@ -1,22 +1,156 @@
-# haas-vf-3 head: spindle nose cylinder and housing (unpublished sizes, conservative)
+# haas-vf-3 head (envelope: Haas's model grown by its measured sag, 6.1 mm)
 # frame: the machine's base frame at the home pose (forgecad Haas approximation).
-shared ax = 507.2
-shared ay = 259.2
-shared nz = 743
-shared nr = 94
-shared nh = 159
-shared x0 = 318.2
-shared y0 = 70.2
-shared z0 = 902
-shared lx = 378
-shared ly = 608
-shared lz = 419
+shared x1 = 296
+shared y1 = 76
+shared z1 = 711
+shared lx1 = 343
+shared ly1 = 343
+shared lz1 = 1378
+shared x2 = 641
+shared y2 = 306
+shared z2 = 711
+shared lx2 = 113
+shared ly2 = 113
+shared lz2 = 1378
+shared x3 = 181
+shared y3 = 536
+shared z3 = 711
+shared lx3 = 573
+shared ly3 = 343
+shared lz3 = 688
+shared x4 = 756
+shared y4 = 651
+shared z4 = 711
+shared lx4 = 113
+shared ly4 = 228
+shared lz4 = 1378
+shared x5 = 641
+shared y5 = 76
+shared z5 = 826
+shared lx5 = 113
+shared ly5 = 228
+shared lz5 = 1263
+shared x6 = 756
+shared y6 = 191
+shared z6 = 826
+shared lx6 = 113
+shared ly6 = 343
+shared lz6 = 113
+shared x7 = 296
+shared y7 = 421
+shared z7 = 826
+shared lx7 = 458
+shared ly7 = 113
+shared lz7 = 1263
+shared x8 = 756
+shared y8 = 191
+shared z8 = 941
+shared lx8 = 113
+shared ly8 = 113
+shared lz8 = 113
+shared x9 = 756
+shared y9 = 421
+shared z9 = 941
+shared lx9 = 113
+shared ly9 = 113
+shared lz9 = 113
+shared x10 = 181
+shared y10 = 536
+shared z10 = 1401
+shared lx10 = 573
+shared ly10 = 228
+shared lz10 = 688
+shared x11 = 181
+shared y11 = 766
+shared z11 = 1401
+shared lx11 = 228
+shared ly11 = 113
+shared lz11 = 688
+shared x12 = 411
+shared y12 = 766
+shared z12 = 1976
+shared lx12 = 343
+shared ly12 = 113
+shared lz12 = 228
+shared x13 = 296
+shared y13 = 536
+shared z13 = 2091
+shared lx13 = 458
+shared ly13 = 228
+shared lz13 = 113
+shared x14 = 296
+shared y14 = 766
+shared z14 = 2091
+shared lx14 = 113
+shared ly14 = 113
+shared lz14 = 113
 
-sketch plan(on: offset(xy, z0)) {
-  outline = rect(corner: (x0, y0), size: (lx, ly))
+sketch p1(on: offset(xy, z1)) {
+  outline = rect(corner: (x1, y1), size: (lx1, ly1))
 }
-housing = extrude(plan, lz)
-sketch nk(on: offset(xy, nz)) {
-  c = circle((ax, ay), nr)
+b1 = extrude(p1, lz1)
+
+sketch p2(on: offset(xy, z2)) {
+  outline = rect(corner: (x2, y2), size: (lx2, ly2))
 }
-nose = extrude(nk.c, nh)
+b2 = extrude(p2, lz2)
+
+sketch p3(on: offset(xy, z3)) {
+  outline = rect(corner: (x3, y3), size: (lx3, ly3))
+}
+b3 = extrude(p3, lz3)
+
+sketch p4(on: offset(xy, z4)) {
+  outline = rect(corner: (x4, y4), size: (lx4, ly4))
+}
+b4 = extrude(p4, lz4)
+
+sketch p5(on: offset(xy, z5)) {
+  outline = rect(corner: (x5, y5), size: (lx5, ly5))
+}
+b5 = extrude(p5, lz5)
+
+sketch p6(on: offset(xy, z6)) {
+  outline = rect(corner: (x6, y6), size: (lx6, ly6))
+}
+b6 = extrude(p6, lz6)
+
+sketch p7(on: offset(xy, z7)) {
+  outline = rect(corner: (x7, y7), size: (lx7, ly7))
+}
+b7 = extrude(p7, lz7)
+
+sketch p8(on: offset(xy, z8)) {
+  outline = rect(corner: (x8, y8), size: (lx8, ly8))
+}
+b8 = extrude(p8, lz8)
+
+sketch p9(on: offset(xy, z9)) {
+  outline = rect(corner: (x9, y9), size: (lx9, ly9))
+}
+b9 = extrude(p9, lz9)
+
+sketch p10(on: offset(xy, z10)) {
+  outline = rect(corner: (x10, y10), size: (lx10, ly10))
+}
+b10 = extrude(p10, lz10)
+
+sketch p11(on: offset(xy, z11)) {
+  outline = rect(corner: (x11, y11), size: (lx11, ly11))
+}
+b11 = extrude(p11, lz11)
+
+sketch p12(on: offset(xy, z12)) {
+  outline = rect(corner: (x12, y12), size: (lx12, ly12))
+}
+b12 = extrude(p12, lz12)
+
+sketch p13(on: offset(xy, z13)) {
+  outline = rect(corner: (x13, y13), size: (lx13, ly13))
+}
+b13 = extrude(p13, lz13)
+
+sketch p14(on: offset(xy, z14)) {
+  outline = rect(corner: (x14, y14), size: (lx14, ly14))
+}
+b14 = extrude(p14, lz14)

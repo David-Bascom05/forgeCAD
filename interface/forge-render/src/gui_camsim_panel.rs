@@ -1193,14 +1193,20 @@ fn verdict(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::Theme) {
             }
             continue;
         }
+        let machine = cam
+            .error_codes
+            .iter()
+            .any(|(i, c)| *i == k && (c == "MachineCollision" || c == "WorkholdingOffTable"));
         let (at, what) = problem(e);
         let what = crate::camsim::tidy(&what);
         ui.horizontal(|ui| {
             if let Some(at) = at {
                 ui.label(egui::RichText::new(at).size(11.0).color(t.ink2));
             }
-            ui.add(egui::Label::new(egui::RichText::new(what).color(t.error)).truncate())
-                .on_hover_text(e);
+            // a machine check's sentence wraps (it is what to do); others keep one line
+            let label = egui::Label::new(egui::RichText::new(what).color(t.error));
+            let label = if machine { label.wrap() } else { label.truncate() };
+            ui.add(label).on_hover_text(e);
         });
     }
     if items.len() > shown && ui.link(format!("{} more", items.len() - shown)).clicked() {
@@ -2216,10 +2222,11 @@ fn machine_lines(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::Theme)
     }
 }
 
-/// A machine note's short words, for the verdict and the Setups chip: "Checked against haas-vf-2's
-/// measured bodies · 4 known gaps".
+/// A machine note's short words, for the verdict and the Setups chip: "Checked against Haas
+/// VF-2's meshes (each grown 6.3 mm for their facets)", "… containing envelopes (meshes not
+/// here)".
 pub fn machine_chip(n: &forge_cam_lang::sim::MachineNote) -> String {
-    let base = format!("Checked against {}'s {}", n.machine_label, n.against);
+    let base = format!("Checked against {}'s {}", n.machine_label, n.short());
     match n.gaps.len() {
         0 => base,
         1 => format!("{base} \u{b7} 1 known gap"),
