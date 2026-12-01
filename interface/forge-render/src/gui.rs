@@ -32,6 +32,8 @@ mod gui_cam;
 pub mod gui_camsim;
 #[path = "gui_docs.rs"]
 pub mod gui_docs;
+#[path = "gui_eda.rs"]
+mod gui_eda;
 #[path = "gui_env.rs"]
 mod gui_env;
 #[path = "gui_explode.rs"]
@@ -308,6 +310,9 @@ pub struct Gui {
     /// A tool to open on the sketch being drawn once it's finished (New Extrude with no sketch
     /// free to extrude starts one, as Inventor's does).
     fg_then: Option<&'static str>,
+    /// The Pastel setting this document's parts were last coloured by: a document switched to
+    /// after the setting changed is coloured again.
+    tinted_pastel: Option<bool>,
     /// The faces the browser lit and tinted when the view was last drawn.
     fg_marks_was: (Vec<u32>, Vec<crate::render::FaceColour>),
     /// The documents open, in their tabs; which is in the window.
@@ -443,6 +448,7 @@ impl Gui {
             fg_previewed: None,
             fg_marks_was: Default::default(),
             fg_then: None,
+            tinted_pastel: None,
             docs: Vec::new(),
             active: 0,
             watch: Default::default(),
@@ -512,6 +518,14 @@ impl Gui {
         if path.ends_with(".fg")
             && let Ok(src) = forge_dirs::fs::read_to_string(path)
         {
+            // a footprint library has no editor yet: said, not opened as an empty part
+            if forge_lang::pcb::is_document(&src) && !forge_lang::pcb::is_board(&src) {
+                self.shell.status = format!(
+                    "{} is a footprint library: the app can't show or edit one yet. Open a board that uses it, or edit its text",
+                    name_of(path)
+                );
+                return false;
+            }
             if forge_lang::pcb::is_board(&src) {
                 return match crate::shell::pcb::Editor::open(Some(path), src) {
                     Ok(e) => {
@@ -646,6 +660,7 @@ impl Gui {
     /// The parts' colours as the setting has them: an assembly's per occurrence's file, a part's
     /// by its own name.
     pub fn part_colours(&mut self) {
+        self.tinted_pastel = Some(self.shell.view.pastel);
         if self.fg_asm.is_some() {
             self.asm_show();
             return;
@@ -973,7 +988,7 @@ impl Gui {
     }
 
     /// A shortcut's command: one the chrome has an action for, or done here on the view.
-    fn key_command(&mut self, k: KeyCmd) -> Option<Action> {
+    pub fn key_command(&mut self, k: KeyCmd) -> Option<Action> {
         use winit::keyboard::KeyCode as K;
         let code = match k {
             KeyCmd::Undo => return Some(Action::Undo),
@@ -995,6 +1010,10 @@ impl Gui {
             KeyCmd::Rename | KeyCmd::Delete | KeyCmd::Markup | KeyCmd::Photo | KeyCmd::Record => return None,
             KeyCmd::FitSelected => K::KeyF,
             KeyCmd::Section => K::KeyS,
+            // an assembly's E is its Explode button: one command, one state, the button saying it
+            KeyCmd::Explode if self.shell.fg.as_ref().is_some_and(|p| p.asm.is_some()) => {
+                return Some(Action::Fg(crate::shell::FgCmd::Explode));
+            }
             KeyCmd::Explode => K::KeyE,
             KeyCmd::Lines | KeyCmd::Ao => K::KeyL,
         };
@@ -1007,7 +1026,10 @@ impl Gui {
                 true
             }
             KeyCmd::Ao => {
-                v.renderer.ao = !v.renderer.ao;
+                // the setting Settings' "Ambient shadows" shows, for every view (it was this
+                // view's own flag, the checkbox left saying on)
+                let s = &mut self.shell.settings;
+                s.ambient_shadows = !s.ambient_shadows;
                 true
             }
             _ => v.nav.key(code, &v.scene),
@@ -1174,6 +1196,8 @@ impl Gui {
                     self.new_typed_document(crate::shell::docs::DocKind::Pcb);
                     continue;
                 }
+                // Manage's links; the exports go on to the host's file dialog or download
+                Action::Eda(c) if self.eda(c) => continue,
                 Action::Undo | Action::Redo if self.shell.pcb.is_some() => {
                     self.shell.pcb.as_mut().unwrap().step(a == Action::Redo);
                     self.sync_tab();

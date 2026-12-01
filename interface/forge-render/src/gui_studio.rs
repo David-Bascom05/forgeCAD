@@ -136,30 +136,37 @@ impl Gui {
         &self.adapter
     }
 
+    /// The Studio's host let go: its pictures freed, the design's colours put back in the view
+    /// it tinted. As the Studio is left, and before its document is switched away from (the
+    /// view tinted is that document's; the host is made again when it comes back).
+    pub(super) fn studio_close(&mut self) {
+        if let Some(h) = self.studio.take() {
+            self.egui.free_texture(&h.tex);
+            self.egui.free_texture(&h.cube_tex);
+            self.shell.view_over_tex = None;
+            self.shell.view_over_alpha = 1.0;
+            if let Some(v) = &mut self.view {
+                self.shell.view_tex = Some(v.tex);
+                // the design's colours again, where the Studio's looks were
+                if let Some((geo, tints)) = h.saved_tints
+                    && geo == v.renderer.geometry()
+                    && tints.len() == v.scene.placements.len()
+                {
+                    for (p, t) in v.scene.placements.iter_mut().zip(tints) {
+                        p.tint = t;
+                    }
+                    v.renderer.set_tints(&v.scene);
+                    v.dirty = true;
+                }
+            }
+        }
+    }
+
     /// One frame of the Studio; true while it has more to do (the window should draw again).
     pub(super) fn studio_frame(&mut self) -> bool {
         let active = self.shell.env == Some(EnvId::RenderStudio);
         if !active {
-            if let Some(h) = self.studio.take() {
-                self.egui.free_texture(&h.tex);
-                self.egui.free_texture(&h.cube_tex);
-                self.shell.view_over_tex = None;
-                self.shell.view_over_alpha = 1.0;
-                if let Some(v) = &mut self.view {
-                    self.shell.view_tex = Some(v.tex);
-                    // the design's colours again, where the Studio's looks were
-                    if let Some((geo, tints)) = h.saved_tints
-                        && geo == v.renderer.geometry()
-                        && tints.len() == v.scene.placements.len()
-                    {
-                        for (p, t) in v.scene.placements.iter_mut().zip(tints) {
-                            p.tint = t;
-                        }
-                        v.renderer.set_tints(&v.scene);
-                        v.dirty = true;
-                    }
-                }
-            }
+            self.studio_close();
             return false;
         }
         // where Render Image and Turntable write when no file is named
