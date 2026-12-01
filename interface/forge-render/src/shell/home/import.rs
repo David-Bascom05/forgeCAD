@@ -87,6 +87,8 @@ pub struct Row {
     pub src: PathBuf,
     pub name: String,
     pub size: u64,
+    /// A server's folder (`dest` its path there).
+    pub server: Option<String>,
     /// The folder it goes into, and the name it is written as there.
     pub dest: PathBuf,
     pub target: String,
@@ -117,6 +119,11 @@ pub struct Import {
 impl Import {
     /// Files to bring into `dest`, started at the next frame.
     pub fn add(&mut self, files: Vec<PathBuf>, dest: PathBuf) {
+        self.add_to(files, dest, None);
+    }
+
+    /// Files to bring into a server's folder `dest`, uploaded in chunks.
+    pub fn add_to(&mut self, files: Vec<PathBuf>, dest: PathBuf, server: Option<String>) {
         for src in files {
             let name = src
                 .file_name()
@@ -128,6 +135,7 @@ impl Import {
                 src,
                 name,
                 size,
+                server: server.clone(),
                 dest: dest.clone(),
                 state: Arc::new(Mutex::new(State::Waiting)),
                 done: Arc::default(),
@@ -188,6 +196,7 @@ impl Import {
             .map(|r| Job {
                 src: r.src.clone(),
                 dest: r.dest.clone(),
+                server: r.server.clone(),
                 target: r.target.clone(),
                 size: r.size,
                 state: r.state.clone(),
@@ -341,6 +350,8 @@ pub fn made_words(st: &State) -> (String, bool) {
 struct Job {
     src: PathBuf,
     dest: PathBuf,
+    /// A server's folder: `dest` is then its path there, and the files are uploaded.
+    server: Option<String>,
     target: String,
     size: u64,
     state: Arc<Mutex<State>>,
@@ -398,7 +409,7 @@ impl Job {
         };
         let clash = std::iter::once(name.clone())
             .chain(derived(&name))
-            .find(|n| self.dest.join(n).exists());
+            .find(|n| self.server.is_none() && self.dest.join(n).exists());
         if let Some(n) = clash {
             return State::Refused {
                 why: format!("{n}: a file of that name is already here."),
@@ -496,6 +507,17 @@ impl Job {
         if self.cancel.load(Ordering::Relaxed) {
             return State::Cancelled;
         }
+        if let Some(server) = &self.server {
+            return match self.upload(server, &name, writes, &derived) {
+                Ok(()) => State::Made {
+                    made,
+                    copied,
+                    fold,
+                    converted,
+                },
+                Err(st) => st,
+            };
+        }
         let mut tree = forge_lang::files::DiskTree::new(&self.dest);
         let done = forge_lang::files::plan_write(&tree, writes)
             .and_then(|p| forge_lang::files::apply(&mut tree, &p));
@@ -522,9 +544,188 @@ impl Job {
     }
 }
 
+impl Job {
+    /// The files into a server's folder: its pre-check (names, clashes, rights, limits) before
+    /// any byte, then each in 1 MiB chunks (Cancel between them drops what was staged), then one
+    /// write planned and applied there.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn upload(
+        &self,
+        server: &str,
+        name: &str,
+        writes: Vec<(String, Vec<u8>)>,
+        derived: &dyn Fn(&str) -> Vec<String>,
+    ) -> Result<(), State> {
+        use super::fileops::{json_text, server_post};
+        use forge_agent::json::Json;
+        let dir = self.dest.to_string_lossy().replace('\\', "/");
+        let at = |p: &str| {
+            if dir.is_empty() {
+                p.to_string()
+            } else {
+                format!("{dir}/{p}")
+            }
+        };
+        let check = |files: &[(String, u64)]| -> Result<Vec<Option<String>>, String> {
+            let body = Json::obj(vec![
+                ("op", "check".into()),
+                (
+                    "files",
+                    Json::Arr(
+                        files
+                            .iter()
+                            .map(|(p, n)| {
+                                Json::obj(vec![
+                                    ("path", at(p).as_str().into()),
+                                    ("size", (*n as f64).into()),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ),
+            ]);
+            let got = server_post(server, "/api/files/plan", &json_text(&body))?;
+            Ok(match got.get("files") {
+                Some(Json::Arr(v)) => v
+                    .iter()
+                    .map(|f| f.get("refused").and_then(Json::str).map(str::to_string))
+                    .collect(),
+                _ => vec![],
+            })
+        };
+        let sizes: Vec<(String, u64)> = writes.iter().map(|(p, b)| (p.clone(), b.len() as u64)).collect();
+        let refused = check(&sizes).map_err(|why| State::Refused { why, keep_both: None })?;
+        if let Some(why) = refused.into_iter().flatten().next() {
+            // a clash offers the next name both it and what it makes are free under
+            let keep_both = why.contains("already here").then(|| {
+                let (stem, ext) = name
+                    .split_once('.')
+                    .map_or((name.to_string(), String::new()), |(s, e)| {
+                        (s.to_string(), format!(".{e}"))
+                    });
+                (2..50).map(|n| format!("{stem}-{n}{ext}")).find(|c| {
+                    let mut names = vec![(c.clone(), 0)];
+                    names.extend(derived(c).into_iter().map(|d| (d, 0)));
+                    check(&names).is_ok_and(|r| r.iter().all(Option::is_none))
+                })
+            });
+            return Err(State::Refused {
+                why,
+                keep_both: keep_both.flatten(),
+            });
+        }
+        let r = forge_remote::user_remotes()
+            .into_iter()
+            .find(|r| r.name == server)
+            .ok_or_else(|| State::Refused {
+                why: format!("You are signed out of {server}. Sign in, then import again."),
+                keep_both: None,
+            })?
+            .remote();
+        let all: u64 = writes.iter().map(|w| w.1.len() as u64).sum::<u64>().max(1);
+        let mut sent = 0u64;
+        let drop_staged = || {
+            for (p, _) in &writes {
+                let _ = forge_remote::http_bytes(
+                    &r,
+                    "DELETE",
+                    &format!("/api/files/upload?path={}", forge_remote::query_value(&at(p))),
+                    None,
+                );
+            }
+        };
+        for (p, bytes) in &writes {
+            let mut off = 0usize;
+            loop {
+                if self.cancel.load(Ordering::Relaxed) {
+                    drop_staged();
+                    return Err(State::Cancelled);
+                }
+                let end = (off + (1 << 20)).min(bytes.len());
+                let url = format!(
+                    "/api/files/upload?path={}&offset={off}",
+                    forge_remote::query_value(&at(p))
+                );
+                let (st, body) = forge_remote::http_bytes(
+                    &r,
+                    "POST",
+                    &url,
+                    Some(("application/octet-stream", &bytes[off..end])),
+                )
+                .map_err(|_| State::Refused {
+                    why: format!(
+                        "{server} could not be reached mid-upload. Import {name} again when it is back."
+                    ),
+                    keep_both: None,
+                })?;
+                if st != 200 {
+                    drop_staged();
+                    let why = Json::parse(&String::from_utf8_lossy(&body))
+                        .ok()
+                        .and_then(|j| j.get("error").and_then(Json::str).map(str::to_string))
+                        .unwrap_or_else(|| format!("{server} refused {p} ({st})."));
+                    return Err(State::Refused { why, keep_both: None });
+                }
+                sent += (end - off) as u64;
+                self.done
+                    .store(self.size * 2 / 3 + self.size / 3 * sent / all, Ordering::Relaxed);
+                off = end;
+                if off >= bytes.len() {
+                    break;
+                }
+            }
+        }
+        if self.cancel.load(Ordering::Relaxed) {
+            drop_staged();
+            return Err(State::Cancelled);
+        }
+        let ask = Json::obj(vec![
+            ("op", "write".into()),
+            (
+                "files",
+                Json::Arr(
+                    writes
+                        .iter()
+                        .map(|(p, _)| Json::obj(vec![("path", at(p).as_str().into())]))
+                        .collect(),
+                ),
+            ),
+        ]);
+        let done = server_post(server, "/api/files/plan", &json_text(&ask)).and_then(|plan| {
+            server_post(
+                server,
+                "/api/files/apply",
+                &format!("{{\"plan\":{}}}", json_text(&plan)),
+            )
+        });
+        if let Err(why) = done {
+            drop_staged();
+            return Err(State::Refused { why, keep_both: None });
+        }
+        self.done.store(self.size, Ordering::Relaxed);
+        Ok(())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn upload(
+        &self,
+        server: &str,
+        _n: &str,
+        _w: Vec<(String, Vec<u8>)>,
+        _d: &dyn Fn(&str) -> Vec<String>,
+    ) -> Result<(), State> {
+        Err(State::Refused {
+            why: format!("In a page, import into {server} from its console for now."),
+            keep_both: None,
+        })
+    }
+}
+
 /// Where Import puts files now, and why it can't if it can't.
 pub enum Dest {
     Here(PathBuf, String),
+    /// A server's folder (its name, the folder's path there, in words).
+    Server(String, String, String),
     Off(String),
 }
 
@@ -535,7 +736,7 @@ impl Shell {
     }
 
     /// Where Import goes: the folder shown, named ("Import into fixtures › frames").
-    pub(super) fn import_dest(&self) -> Dest {
+    pub fn import_dest(&self) -> Dest {
         let d = &self.home.docs;
         match (&d.place, &d.dir) {
             _ if d.everywhere && !d.search.trim().is_empty() => {
@@ -556,9 +757,28 @@ impl Shell {
                 };
                 Dest::Here(PathBuf::from(dir), words)
             }
-            (super::documents::Place::Server(name), _) => Dest::Off(format!(
-                "Not in this version yet: importing into {name}'s projects is coming. Import into its project folder on this computer for now."
-            )),
+            (super::documents::Place::Server(name), Some(dir)) => {
+                let words = if dir.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{name} \u{203a} {}", dir.replace('/', " \u{203a} "))
+                };
+                let here = if dir.is_empty() {
+                    name.clone()
+                } else {
+                    dir.rsplit('/').next().unwrap_or(dir).to_string()
+                };
+                match d.dir_role.as_deref() {
+                    _ if cfg!(target_arch = "wasm32") => {
+                        Dest::Off(format!("In a page, import into {name} from its console for now."))
+                    }
+                    Some("editor" | "admin") => Dest::Server(name.clone(), dir.clone(), words),
+                    Some(r) => Dest::Off(format!("You can't add files to {here}: you're a {r}.")),
+                    None => Dest::Off(format!(
+                        "You can't add files to {here}: you're not an editor there."
+                    )),
+                }
+            }
             _ => {
                 Dest::Off("Choose a folder in Places first: Recent lists documents from many folders.".into())
             }
@@ -707,7 +927,8 @@ impl Shell {
                                             row.fold_open = !row.fold_open;
                                         }
                                     }
-                                    for (path, _) in made.iter().take(3) {
+                                    // a server's files open from its project folder on this computer
+                                    for (path, _) in made.iter().filter(|_| row.server.is_none()).take(3) {
                                         let n = Path::new(path)
                                             .file_name()
                                             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
@@ -849,20 +1070,27 @@ impl Shell {
         }
         let d = &self.home.docs;
         let on_row = at.and_then(|p| d.folder_rows.iter().find(|(r, _)| r.contains(p)).cloned());
-        let target: Result<(PathBuf, String, Rect), (String, Rect)> = match (on_row, self.import_dest()) {
+        type Target = (PathBuf, Option<String>, String, Rect);
+        let target: Result<Target, (String, Rect)> = match (on_row, self.import_dest()) {
             (Some((r, path)), Dest::Here(..)) => {
                 let name = Path::new(&path)
                     .file_name()
                     .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                Ok((PathBuf::from(path), name, r))
+                Ok((PathBuf::from(path), None, name, r))
             }
-            (_, Dest::Here(dir, words)) => Ok((dir, words, d.listing_rect.unwrap_or(Rect::NOTHING))),
+            (_, Dest::Here(dir, words)) => Ok((dir, None, words, d.listing_rect.unwrap_or(Rect::NOTHING))),
+            (_, Dest::Server(server, dir, words)) => Ok((
+                PathBuf::from(dir),
+                Some(server),
+                words,
+                d.listing_rect.unwrap_or(Rect::NOTHING),
+            )),
             (_, Dest::Off(why)) => Err((why, d.listing_rect.unwrap_or(Rect::NOTHING))),
         };
         let t = self.theme;
         if !hovered.is_empty() {
             let (r, words, ink) = match &target {
-                Ok((_, w, r)) => (*r, format!("Drop to import into {w}"), t.accent),
+                Ok((_, _, w, r)) => (*r, format!("Drop to import into {w}"), t.accent),
                 Err((why, r)) => (*r, why.clone(), t.error),
             };
             let p = ui.painter();
@@ -879,7 +1107,7 @@ impl Shell {
         }
         if !dropped.is_empty() {
             match target {
-                Ok((dest, _, _)) => self.home_import(dropped, dest),
+                Ok((dest, server, _, _)) => self.home.docs.import.add_to(dropped, dest, server),
                 Err((why, _)) => self.status = why,
             }
         }

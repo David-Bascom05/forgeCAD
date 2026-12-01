@@ -465,6 +465,8 @@ fn served(tag: &str) -> Served {
     let srv = std::env::temp_dir().join(format!("fg-home-srv-{tag}-{pid}"));
     let _ = std::fs::remove_dir_all(&srv);
     std::fs::create_dir_all(srv.join("pump/purchased")).unwrap();
+    std::fs::create_dir_all(srv.join("shared")).unwrap();
+    std::fs::write(srv.join("shared/spec.fg"), PLATE).unwrap();
     for f in ["pump/frame.fg", "pump/purchased/bolt.fg"] {
         std::fs::write(srv.join(f), PLATE).unwrap();
     }
@@ -498,6 +500,7 @@ fn served(tag: &str) -> Served {
         r#"{"scope":"pump/frame.fg","name":"bo","role":"viewer"}"#,
         r#"{"scope":"pump/purchased"}"#,
         r#"{"scope":"pump/purchased","name":"ana","role":"editor"}"#,
+        r#"{"scope":"shared","name":"ana","role":"viewer"}"#,
     ] {
         let path = if body.contains("role") {
             "/api/sharing/grants"
@@ -589,6 +592,108 @@ fn account_and_a_server_place() {
     assert_eq!(h.gui.shell.home.docs.crumbs, ["acme", "pump", "purchased"]);
     h.key(Key::Backspace);
     wait(&mut h, "back in pump", |g| listed(g, "frame.fg"));
+
+    // the server's files changed from here: a folder, a copy, a delete, an import
+    assert!(
+        h.gui.shell.docs_op_why("new_folder").is_none(),
+        "{:?}",
+        h.gui.shell.docs_op_why("new_folder")
+    );
+    assert!(h.click("docs:new_folder"));
+    h.step();
+    h.text("jigs");
+    h.step();
+    assert!(h.click("docs:folder:make"));
+    wait(&mut h, "jigs made on the server", |g| {
+        listed(g, "jigs") && g.shell.home.docs.server_job.is_none()
+    });
+    assert!(s.srv.join("pump/jigs").is_dir());
+    assert!(h.click("docs:row:frame.fg"));
+    h.step();
+    assert!(h.click("docs:copy"));
+    wait(&mut h, "the copy on the server", |g| listed(g, "frame-copy.fg"));
+    assert!(s.srv.join("pump/frame-copy.fg").is_file());
+    assert!(h.click("docs:row:frame-copy.fg"));
+    h.step();
+    assert!(h.click("docs:delete"));
+    wait(&mut h, "the server's plan", |g| {
+        g.shell.home.docs.confirm.is_some()
+    });
+    assert!(h.gui.shell.home.docs.confirm.as_ref().unwrap().users.is_empty());
+    assert!(h.click("docs:confirm:delete"));
+    wait(&mut h, "deleted on the server", |g| {
+        g.shell.home.docs.server_job.is_none()
+            && !g.shell.home.docs.scanning
+            && !g
+                .shell
+                .home
+                .docs
+                .entries
+                .iter()
+                .any(|e| e.name == "frame-copy.fg")
+    });
+    assert!(!s.srv.join("pump/frame-copy.fg").exists());
+    // Import into the server's folder: uploaded, then written there
+    let src = scratch("srv-import");
+    std::fs::write(src.join("jig.fg"), PLATE).unwrap();
+    let list = h.gui.shell.home.docs.listing_rect.unwrap();
+    h.move_to(list.center().x, list.bottom() - 10.0);
+    h.hover_files(&[&src.join("jig.fg")]);
+    h.step();
+    h.drop_files(&[&src.join("jig.fg")]);
+    h.step();
+    h.step();
+    assert!(h.until(finished), "{}", h.gui.shell.home.docs.import.summary());
+    assert_eq!(std::fs::read_to_string(s.srv.join("pump/jig.fg")).unwrap(), PLATE);
+    assert!(
+        s.srv
+            .join(".forgecad/server/staging")
+            .read_dir()
+            .map_or(true, |d| d
+                .flatten()
+                .all(|a| a.path().read_dir().map_or(true, |mut f| f.next().is_none()))),
+        "nothing left staged"
+    );
+    // the same again: a clash, with Keep both
+    h.gui
+        .shell
+        .home
+        .docs
+        .import
+        .add_to(vec![src.join("jig.fg")], "pump".into(), Some("acme".into()));
+    assert!(h.until(finished));
+    match state(&h, "jig.fg") {
+        forge_render::shell::home::import::State::Refused { keep_both, .. } => {
+            assert_eq!(keep_both.as_deref(), Some("jig-2.fg"))
+        }
+        st => panic!("{st:?}"),
+    }
+    // a folder ana only views: the drop highlight refuses, and the drop isn't taken
+    h.gui.shell.home.docs.dir = Some("shared".into());
+    wait(&mut h, "shared listed", |g| listed(g, "spec.fg"));
+    let rows = h.gui.shell.home.docs.import.rows.len();
+    h.hover_files(&[&src.join("jig.fg")]);
+    h.step();
+    assert!(h.gui.shell.place("docs:drop").is_some());
+    shot(&mut h, "home-server-viewer-drop");
+    match h.gui.shell.import_dest() {
+        forge_render::shell::home::import::Dest::Off(why) => {
+            assert_eq!(why, "You can't add files to shared: you're a viewer.")
+        }
+        _ => panic!("not refused"),
+    }
+    h.drop_files(&[&src.join("jig.fg")]);
+    h.step();
+    h.step();
+    assert_eq!(
+        h.gui.shell.home.docs.import.rows.len(),
+        rows,
+        "the drop isn't taken"
+    );
+    assert!(!s.srv.join("shared/jig.fg").exists());
+    h.gui.shell.home.docs.dir = Some("pump".into());
+    wait(&mut h, "back in pump", |g| listed(g, "frame.fg"));
+    let _ = std::fs::remove_dir_all(&src);
 
     // Account
     assert!(h.click("home:nav:account"));
@@ -1107,8 +1212,7 @@ fn new_folder_copy_and_delete_with_its_users_named() {
     h.step();
     let c = h.gui.shell.home.docs.confirm.as_ref().expect("the confirmation");
     assert_eq!(c.users(), ["frame.fg"]);
-    let w = &c.plan.as_ref().unwrap().warnings[0];
-    assert_eq!((w.file.as_str(), w.line), ("frame.fg", 3));
+    assert!(c.lines[0].starts_with("frame.fg line 3: "), "{:?}", c.lines);
     assert!(h.placed("docs:confirm:delete").is_some());
     shot(&mut h, "home-delete-users");
     assert!(h.click("docs:confirm:delete"));

@@ -58,7 +58,9 @@ pub struct Badges {
 }
 
 /// A listing, and why its server could not be reached (if it could not).
-type Scanned = (Vec<Entry>, Option<String>);
+/// A listing, why its server could not be reached (if not), and the caller's role on the folder
+/// (a server's: what may be added there).
+type Scanned = (Vec<Entry>, Option<String>, Option<String>);
 
 /// What a scan was asked for: a listing is made again only when this changes (or is asked).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -136,6 +138,11 @@ pub struct Docs {
     pub new_folder: Option<(String, Option<String>)>,
     /// A server place that could not be reached: why, in words.
     pub offline: Option<String>,
+    /// The caller's role on the server folder shown ("editor", "viewer"; None: seen only for what
+    /// is inside, or not a server's).
+    pub dir_role: Option<String>,
+    /// A server file operation under way, and its answer.
+    pub server_job: Option<std::sync::mpsc::Receiver<super::fileops::ServerReply>>,
     /// Folder rows as drawn last frame (where a drop lands), and the listing's rect.
     pub folder_rows: Vec<(Rect, String)>,
     pub listing_rect: Option<Rect>,
@@ -235,8 +242,9 @@ impl Docs {
         };
         if let Some(rx) = &self.job {
             match rx.try_recv() {
-                Ok((w, (entries, offline))) => {
+                Ok((w, (entries, offline, role))) => {
                     self.offline = offline;
+                    self.dir_role = role;
                     self.job = None;
                     self.scanning = false;
                     if self
@@ -511,14 +519,14 @@ fn scan(w: &Want) -> Scanned {
         }
         let mut seen = std::collections::HashSet::new();
         out.retain(|e| seen.insert(e.path.clone()));
-        return (out, None);
+        return (out, None, None);
     }
     match &w.place {
-        Place::Recent => (w.recent.iter().map(|p| entry(p, true)).collect(), None),
-        Place::Folder(root) => (list_dir(w.dir.as_deref().unwrap_or(root)), None),
+        Place::Recent => (w.recent.iter().map(|p| entry(p, true)).collect(), None, None),
+        Place::Folder(root) => (list_dir(w.dir.as_deref().unwrap_or(root)), None, None),
         Place::Server(name) => match server_list(name, w.dir.as_deref().unwrap_or("")) {
-            Ok(v) => (v, None),
-            Err(why) => (vec![], Some(why)),
+            Ok((v, role)) => (v, None, role),
+            Err(why) => (vec![], Some(why), None),
         },
     }
 }
@@ -526,7 +534,7 @@ fn scan(w: &Want) -> Scanned {
 /// A server folder's listing (`GET /api/files?dir=`): what the account sees, with its badges and
 /// thumbnails. Err: why it can't be listed now, in words (it is offline, or signed out).
 #[cfg(not(target_arch = "wasm32"))]
-fn server_list(name: &str, dir: &str) -> Result<Vec<Entry>, String> {
+fn server_list(name: &str, dir: &str) -> Result<(Vec<Entry>, Option<String>), String> {
     use forge_agent::json::Json;
     let Some(r) = forge_remote::user_remotes().into_iter().find(|r| r.name == name) else {
         return Err(format!(
@@ -558,8 +566,9 @@ fn server_list(name: &str, dir: &str) -> Result<Vec<Entry>, String> {
     }
     let j = Json::parse(&body)
         .map_err(|_| format!("{name}'s listing was not understood. Ask its owner which version it runs."))?;
+    let dir_role = j.get("role").and_then(Json::str).map(str::to_string);
     let Some(Json::Arr(list)) = j.get("entries") else {
-        return Ok(vec![]);
+        return Ok((vec![], dir_role));
     };
     let text = |e: &Json, k: &str| e.get(k).and_then(Json::str).map(str::to_string);
     let mut out = vec![];
@@ -616,11 +625,11 @@ fn server_list(name: &str, dir: &str) -> Result<Vec<Entry>, String> {
             },
         });
     }
-    Ok(out)
+    Ok((out, dir_role))
 }
 
 #[cfg(target_arch = "wasm32")]
-fn server_list(name: &str, _dir: &str) -> Result<Vec<Entry>, String> {
+fn server_list(name: &str, _dir: &str) -> Result<(Vec<Entry>, Option<String>), String> {
     Err(format!(
         "In a page, {name}'s documents are its own console's for now."
     ))
@@ -646,6 +655,7 @@ impl Shell {
     pub(super) fn documents_ui(&mut self, ui: &mut egui::Ui, r: Rect) {
         let ctx = ui.ctx().clone();
         self.home.docs.poll(&ctx);
+        self.docs_server_poll(&ctx);
         let t = self.theme;
         let narrow = self.home.narrow;
         let mut asks: Vec<Ask> = vec![];
@@ -721,11 +731,15 @@ impl Shell {
             Ask::Op("copy") => self.docs_copy(),
             Ask::Op(_) => self.docs_delete(),
             Ask::Import => {
-                if let super::import::Dest::Here(dest, words) = self.import_dest() {
-                    let files = crate::plat::pick_files(&format!("Import into {words}"));
-                    if !files.is_empty() {
-                        self.home_import(files.into_iter().map(std::path::PathBuf::from).collect(), dest);
-                    }
+                let (dest, server, words) = match self.import_dest() {
+                    super::import::Dest::Here(d, w) => (d, None, w),
+                    super::import::Dest::Server(s, d, w) => (std::path::PathBuf::from(d), Some(s), w),
+                    super::import::Dest::Off(_) => return,
+                };
+                let files = crate::plat::pick_files(&format!("Import into {words}"));
+                if !files.is_empty() {
+                    let files = files.into_iter().map(std::path::PathBuf::from).collect();
+                    self.home.docs.import.add_to(files, dest, server);
                 }
             }
             Ask::Open(k) => {
@@ -1111,7 +1125,7 @@ impl Shell {
             }
             // Import into the folder shown, named; off (with why) where there is none
             match &import_dest {
-                super::import::Dest::Here(_, words) => {
+                super::import::Dest::Here(_, words) | super::import::Dest::Server(_, _, words) => {
                     let b = ui
                         .button("Import\u{2026}")
                         .on_hover_text(format!("Import into {words}. It reads {}.", super::import::READS));
