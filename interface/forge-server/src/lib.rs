@@ -36,6 +36,19 @@ pub mod fsx;
 pub mod git;
 pub mod store;
 
+pub mod accounts;
+pub mod console;
+pub mod http;
+#[cfg(not(target_os = "wasi"))]
+pub mod pg;
+/// WASI has no Postgres driver: `--db` says so (the wasm suite only builds and unit-tests here).
+#[cfg(target_os = "wasi")]
+#[path = "pg_wasi.rs"]
+pub mod pg;
+pub mod sharing;
+pub mod sshsig;
+pub mod util;
+pub mod webauthn;
 #[cfg(feature = "test-hooks")]
 use forge_lang::error::Op;
 use forge_sync::room::{Action, Conn, Room};
@@ -96,6 +109,8 @@ pub enum StoreKind {
     File,
     /// In memory: everything is lost when the process ends (tests, demos).
     Mem,
+    /// Postgres (`Config::pg`): the hosted store (DESIGN §17.1, §17.10).
+    Pg,
 }
 
 #[derive(Clone, Debug)]
@@ -122,9 +137,17 @@ pub struct Config {
     pub handshake: Duration,
     /// A hash-check build running longer is given up on: [`BUILD_BUDGET`] by default.
     pub build_budget: Duration,
-    /// Serve on a non-loopback address with no TLS (the token and every op in clear): a LAN demo
-    /// only, said loudly.
-    pub insecure_lan: bool,
+    /// Accounts (phase 2): sessions and device tokens sign in, and `/api/` answers. None: only
+    /// the dev tokens in `users` (phase 1, a loopback dev server).
+    pub accounts: Option<Arc<accounts::Accounts>>,
+    /// Sharing (phase 2): who may see and edit which documents. None: every signed-in account
+    /// may edit everything (phase 1's rule, and a server with no grants made yet).
+    pub sharing: Option<Arc<sharing::Sharing>>,
+    /// The Postgres connection, for `StoreKind::Pg`.
+    pub pg: Option<Arc<pg::Pg>>,
+    /// The peer is a reverse proxy on this machine (deploy/): the client's address is its
+    /// X-Forwarded-For (for throttling sign-in), and it terminates TLS.
+    pub proxy: bool,
 }
 
 impl Config {
@@ -143,7 +166,10 @@ impl Config {
             checkpoint_idle: Duration::from_secs(300),
             handshake: HANDSHAKE,
             build_budget: BUILD_BUDGET,
-            insecure_lan: false,
+            accounts: None,
+            sharing: None,
+            pg: None,
+            proxy: false,
         }
     }
 }
@@ -610,6 +636,15 @@ impl Shared {
     fn store(&self) -> Result<Box<dyn Store + Send>, String> {
         Ok(match self.c.store {
             StoreKind::Mem => Box::new(SharedMem(self.mem.clone())),
+            #[cfg(target_os = "wasi")]
+            StoreKind::Pg => return Err(pg::UNAVAILABLE.into()),
+            #[cfg(not(target_os = "wasi"))]
+            StoreKind::Pg => Box::new(pg::PgStore(
+                self.c
+                    .pg
+                    .clone()
+                    .ok_or("the Postgres store needs a connection (--db URL)")?,
+            )),
             StoreKind::File => Box::new(
                 store::FileLogStore::new(self.c.root.join(".forgecad/server/log"))
                     .map_err(|e| format!("the store: {e}"))?,
@@ -627,14 +662,14 @@ pub fn start(c: Config) -> Result<Handle, String> {
 
 /// Serves on a listener already bound (tests: port 0).
 pub fn start_on(l: TcpListener, c: Config) -> Result<Handle, String> {
-    if c.users.is_empty() {
-        return Err("no tokens: every client needs one".into());
+    if c.users.is_empty() && c.accounts.is_none() {
+        return Err("no accounts and no dev tokens: every client needs one".into());
     }
     let addr = l.local_addr().map_err(|e| e.to_string())?;
-    if !addr.ip().is_loopback() && !c.insecure_lan {
+    if !addr.ip().is_loopback() {
         return Err(format!(
-            "{addr} is not loopback: phase 1 has no TLS, so the token and every op would cross the network in clear \
-             (insecure_lan / --insecure-lan to do it anyway)"
+            "{addr} is not loopback: forge-server speaks plain HTTP and binds this machine only; \
+             put a TLS reverse proxy (Caddy, deploy/Caddyfile) in front to serve the network"
         ));
     }
     let root = c
@@ -744,7 +779,8 @@ pub fn start_on(l: TcpListener, c: Config) -> Result<Handle, String> {
     })
 }
 
-/// Who a token belongs to: every user is compared (no early exit on a match).
+/// Who a token belongs to: a dev token (every one compared, no early exit on a match), else an
+/// account's session or device token.
 fn author_of(c: &Config, token: &str) -> Option<String> {
     let mut who = None;
     for (name, t) in &c.users {
@@ -752,7 +788,29 @@ fn author_of(c: &Config, token: &str) -> Option<String> {
             who = Some(name.clone());
         }
     }
+    if who.is_none()
+        && let Some(a) = &c.accounts
+    {
+        who = a.verify(token).ok().map(|p| p.name);
+    }
     who
+}
+
+/// The account a token is, for sharing's checks (None for a dev token or no accounts).
+fn principal_of(c: &Config, token: &str) -> Option<accounts::Principal> {
+    c.accounts.as_ref()?.verify(token).ok()
+}
+
+/// The client's address: the peer's, or behind the proxy the last X-Forwarded-For hop it added.
+fn client_addr(c: &Config, peer: Option<std::net::SocketAddr>, q: &forge_ws::Request) -> String {
+    let p = peer.map_or_else(String::new, |p| p.ip().to_string());
+    if c.proxy
+        && peer.is_some_and(|p| p.ip().is_loopback())
+        && let Some(f) = q.header("x-forwarded-for").and_then(|f| f.rsplit(',').next())
+    {
+        return f.trim().to_string();
+    }
+    p
 }
 
 fn connection(
@@ -783,12 +841,74 @@ fn connection(
         }
     }
     let _done = Done(done.clone());
-    let accepted = forge_ws::accept(s, PRE_HELLO_MAX, |q| {
+    let peer = s.peer_addr().ok();
+    let Ok((rd, wr, req)) = forge_ws::read_request(s) else {
+        return;
+    };
+    // the web console (a page, its script and style): a plain GET, never an upgrade
+    if console::is_console(&req.path) && req.header("upgrade").is_none() {
+        let host = req.header("host").unwrap_or("");
+        let mut wr = wr;
+        drop(rd);
+        if !c.proxy && !is_loopback_name(host) {
+            let _ = forge_ws::respond(
+                &mut wr,
+                421,
+                "text/plain",
+                &[],
+                b"this server answers to localhost only",
+            );
+            return;
+        }
+        console::serve(&mut wr, &req);
+        return;
+    }
+    if req.path.starts_with("/api/") {
+        let host = req.header("host").unwrap_or("");
+        let mut wr = wr;
+        if !c.proxy && !is_loopback_name(host) {
+            let _ = forge_ws::respond(
+                &mut wr,
+                421,
+                "text/plain",
+                &[],
+                b"this server answers to localhost only",
+            );
+            return;
+        }
+        match &c.accounts {
+            Some(a) => http::serve(
+                rd,
+                wr,
+                req.clone(),
+                &http::Api {
+                    accounts: a,
+                    origins: &c.origins,
+                    addr: client_addr(c, peer, &req),
+                    sharing: c.sharing.as_deref(),
+                    root: &c.root,
+                },
+            ),
+            None => {
+                let _ = forge_ws::respond(
+                    &mut wr,
+                    404,
+                    "application/json",
+                    &[],
+                    b"{\"error\":\"this server has no accounts (dev tokens only)\"}",
+                );
+            }
+        }
+        return;
+    }
+    // a browser's session cookie, used when its Hello carries no token
+    let cookie = http::cookie_token(req.header("cookie"));
+    let accepted = forge_ws::upgrade(rd, wr, req, PRE_HELLO_MAX, |q| {
         if q.path != "/sync" {
             return Err(forge_ws::Refuse(404, "the sync endpoint is /sync"));
         }
         let host = q.header("host").unwrap_or("");
-        if c.bind.is_loopback() && !is_loopback_name(host) {
+        if c.bind.is_loopback() && !c.proxy && !is_loopback_name(host) {
             return Err(forge_ws::Refuse(421, "this server answers to localhost only"));
         }
         // a browser always says its page's origin; a native client says none
@@ -827,9 +947,14 @@ fn connection(
     else {
         return fail(&mut w, "the first message is hello");
     };
-    let Some(author) = author_of(c, &token) else {
-        return fail(&mut w, "a valid token is needed");
+    let token = match (token.is_empty(), cookie) {
+        (true, Some(k)) => k,
+        _ => token,
     };
+    let Some(author) = author_of(c, &token) else {
+        return fail(&mut w, "sign in: a valid token is needed (this one is unknown, revoked or expired)");
+    };
+    let principal = principal_of(c, &token);
     if proto != forge_sync::PROTOCOL {
         return fail(
             &mut w,
@@ -850,6 +975,25 @@ fn connection(
     if let Err(why) = fsx::canonical_doc(&c.root, &doc) {
         return fail(&mut w, why);
     }
+    // sharing: the document must be visible to this account (never says whether it exists)
+    let shared = c.sharing.clone().zip(principal.clone());
+    if let Some((sh, p)) = &shared
+        && sh.role(p, &doc).is_none()
+    {
+        return fail(&mut w, "you do not have access to this part");
+    }
+    // an assembly built by a client that cannot read every part builds some of them from provided
+    // geometry: its body hashes are not the server's source build's, so they are not compared
+    // (a false divergence otherwise)
+    let partial_asm = shared.as_ref().is_some_and(|(sh, p)| {
+        let is_asm = std::fs::read_to_string(c.root.join(&doc)).is_ok_and(|t| {
+            t.lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty() && !l.starts_with('#'))
+                == Some("assembly")
+        });
+        is_asm && http::documents(&c.root).iter().any(|d| sh.role(p, d).is_none())
+    });
     if client.is_empty()
         || client.len() > 128
         || !client
@@ -897,7 +1041,7 @@ fn connection(
     if tx
         .send(Ev::Join {
             conn,
-            doc,
+            doc: doc.clone(),
             client: key,
             author,
             seq,
@@ -935,6 +1079,44 @@ fn connection(
             Ok(forge_ws::Msg::Close) | Err(_) => break,
         };
         match Up::parse(&m) {
+            // (see partial_asm: not compared)
+            Ok(Up::BuildHash { .. }) if partial_asm => {}
+            // sharing, checked on every message (a role can change while connected): no longer
+            // visible, the connection stops; an edit or a version needs an editor
+            Ok(up)
+                if let Some((sh, p)) = &shared
+                    && sh.role(p, &doc).is_none_or(|r| r < sharing::Role::Editor) =>
+            {
+                match (sh.role(p, &doc), up) {
+                    (None, _) => {
+                        out.stop("your access to this part was removed");
+                        break;
+                    }
+                    (_, Up::Op { id, .. }) => {
+                        let _ = out.down(&Down::Refused {
+                            id,
+                            refusal: Refusal::Invalid {
+                                why: "you can view this part, not edit it".into(),
+                            },
+                        });
+                    }
+                    (_, Up::Version { .. }) => {
+                        let _ = out.down(&Down::Error {
+                            text: "only an editor writes a version".into(),
+                        });
+                    }
+                    (_, Up::Release { .. }) => {
+                        let _ = out.down(&Down::Error {
+                            text: "only an editor releases a part".into(),
+                        });
+                    }
+                    (_, up) => {
+                        if tx.send(Ev::Up { conn, up, at: now }).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
             // (a Resync too: the actor answers at most one per RESYNC_GAP, a later one deferred)
             Ok(up) => {
                 if tx.send(Ev::Up { conn, up, at: now }).is_err() {
@@ -1527,11 +1709,16 @@ impl Actor {
                 self.outs.insert(conn, out);
                 let o = self.room.join(conn, &client, &author, seq);
                 self.send(o);
+                // who is here, to everyone (presence bubbles)
+                let p = self.room.presence();
+                self.send(p);
             }
             DocEv::Leave { conn } => {
                 self.outs.remove(&conn);
                 self.resyncs.remove(&conn);
                 self.room.leave(conn);
+                let p = self.room.presence();
+                self.send(p);
             }
             DocEv::Up {
                 conn, up: Up::Resync, ..
@@ -1677,6 +1864,24 @@ impl Actor {
                     )]),
                 }
             }
+            Action::Release { reason, author, conn } => {
+                let done = self
+                    .write_file()
+                    .and_then(|path| self.release(&path, &reason, &author));
+                match done {
+                    Ok((rev, tag)) => {
+                        self.saved = self.room.seq.seq();
+                        let o = self.room.released(&rev, &tag, &author);
+                        self.send(o);
+                    }
+                    Err(e) => self.send(vec![(
+                        conn,
+                        Down::Error {
+                            text: format!("not released: {e}"),
+                        },
+                    )]),
+                }
+            }
             Action::CheckHash {
                 seq,
                 hash,
@@ -1787,6 +1992,26 @@ impl Actor {
 
     /// A build given up on: its server slot freed now (the build, still running, will not free
     /// it again).
+    /// The part released from the server's folder: exports and a revision by forge-lang's release,
+    /// the releaser the signed-in account, the tag signed with the server's key (sshsig.rs).
+    fn release(
+        &self,
+        path: &std::path::Path,
+        reason: &str,
+        author: &str,
+    ) -> Result<(String, String), String> {
+        let key = sshsig::ReleaseKey::load_or_make(&self.s.c.root.join(".forgecad/server/release-key"))
+            .map_err(|e| format!("the release key: {e}"))?;
+        // the release as the app makes one (forge-lang, its LOCAL code unchanged), the server its
+        // tagger; then its tag re-signed by the server with the releasing account in it
+        git::ensure(&self.s.c.root)?;
+        let r = forge_lang::release::release(path, reason, "", false, None)?;
+        forge_sync::release_sketches();
+        let tag = forge_history::names::release_tag(&r.path, &r.revision);
+        git::sign_release(&self.s.c.root, &tag, author, &|data| key.sign("git", data))?;
+        Ok((r.revision.clone(), tag))
+    }
+
     fn free_build(&self, st: &AtomicU8) {
         if st
             .compare_exchange(0, 2, Ordering::SeqCst, Ordering::SeqCst)

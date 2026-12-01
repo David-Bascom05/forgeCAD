@@ -41,6 +41,16 @@ pub trait Link {
     /// The client as it must outlive the app (its id, op ids, pending ops); empty where the
     /// host keeps none.
     fn saved(&self) -> String;
+    /// True while the connection is up (false: offline, edits wait).
+    fn connected(&self) -> bool;
+    /// The account this client is, as the server named it (empty until welcomed).
+    fn you(&self) -> String;
+    /// What this user has open (a feature's name), for the others' presence bubbles.
+    fn presence(&self, feature: Option<String>);
+    /// The edits the server refused since the last call (the refusal list).
+    fn take_refused(&self) -> Vec<forge_sync::RefusedEdit>;
+    /// Release the server's head of this part (editors only; the server signs the tag).
+    fn release(&self, reason: &str);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -84,6 +94,21 @@ impl Link for forge_remote::Session {
     fn saved(&self) -> String {
         forge_remote::Session::saved(self)
     }
+    fn connected(&self) -> bool {
+        forge_remote::Session::connected(self)
+    }
+    fn you(&self) -> String {
+        forge_remote::Session::you(self)
+    }
+    fn presence(&self, feature: Option<String>) {
+        forge_remote::Session::presence(self, feature)
+    }
+    fn take_refused(&self) -> Vec<forge_sync::RefusedEdit> {
+        forge_remote::Session::take_refused(self)
+    }
+    fn release(&self, reason: &str) {
+        forge_remote::Session::release(self, reason)
+    }
 }
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -123,6 +148,7 @@ pub fn open(
             root.display()
         )));
     }
+    crate::tls::install();
     let remote = match forge_remote::remote(&root)? {
         Ok(r) => r,
         Err(e) => return Some(Err(e)),
@@ -131,6 +157,72 @@ pub fn open(
         forge_remote::Session::resume(&remote, &doc, kept.as_deref(), Some(waker))
             .map(|s| Box::new(s) as Box<dyn Link>),
     )
+}
+
+/// The part files an assembly's text names (its `".fg"` string literals), as written.
+pub fn part_literals(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for (k, seg) in text.split('"').enumerate() {
+        // odd segments are inside quotes (a part path holds no quote or line break)
+        if k % 2 == 1 && seg.ends_with(".fg") && !seg.contains('\n') && !out.iter().any(|s| s == seg) {
+            out.push(seg.to_string());
+        }
+    }
+    out
+}
+
+/// What a part fetch came to: the literal, and whether the user may open the part itself (and if
+/// not, the restricted folder that keeps it, when the server said), or why it could not be had.
+pub type Fetched = (String, Result<(bool, Option<String>), String>);
+
+/// A served assembly's parts that are not in this clone (its user may not read them): each is
+/// asked of the server as built geometry, and provided to forge-lang at the path its build looks
+/// for (`dir/literal`) before the answer is sent. `asked` are literals asked before (not again).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn fetch_missing(
+    path: &str,
+    text: &str,
+    asked: &mut std::collections::HashSet<String>,
+    waker: Arc<dyn Fn() + Send + Sync>,
+) -> Option<std::sync::mpsc::Receiver<Fetched>> {
+    let file = std::path::Path::new(path);
+    let dir = file.parent()?.to_path_buf();
+    let missing: Vec<String> = part_literals(text)
+        .into_iter()
+        .filter(|l| !asked.contains(l) && !l.starts_with('/') && !dir.join(l).exists())
+        .collect();
+    if missing.is_empty() {
+        return None;
+    }
+    let (root, doc) = served_root(file)?;
+    let remote = forge_remote::remote(&root)?.ok()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    for lit in missing {
+        asked.insert(lit.clone());
+        // the part's document path on the server: the assembly's folder, then the literal
+        let mut parts: Vec<&str> = doc.split('/').collect();
+        parts.pop();
+        for seg in lit.split('/') {
+            match seg {
+                "" | "." => {}
+                ".." => {
+                    parts.pop();
+                }
+                s => parts.push(s),
+            }
+        }
+        let part_doc = parts.join("/");
+        let (remote, doc, at, tx, waker) = (remote.clone(), doc.clone(), dir.join(&lit), tx.clone(), waker.clone());
+        std::thread::spawn(move || {
+            let got = forge_remote::fetch_part(&remote, &doc, &part_doc).map(|f| {
+                forge_lang::asm::provide_part(at, Some(f.part));
+                (f.can_open, f.restricted_at)
+            });
+            let _ = tx.send((lit, got));
+            waker();
+        });
+    }
+    Some(rx)
 }
 
 #[cfg(not(target_arch = "wasm32"))]

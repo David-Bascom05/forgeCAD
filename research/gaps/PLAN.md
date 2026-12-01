@@ -54,6 +54,37 @@ Follow-ups, not in PR A:
 - 3c: curvature is from the view's mesh (approximate); exact curvature from the surfaces'
   derivatives at the tessellation's points is a follow-up.
 
+## Status (PR B: assemblies and drawings)
+
+From `claude/repo-review-mbdrlj-gaps-asm-drawing`, stacked on PR A:
+
+| # | Done as | Tests |
+|---|---|---|
+| 4a | `bill = bom(columns: [..], level: "top" \| "flat")`; `forge_lang::bom` table, CSV (RFC 4180) and XLSX of our own (SpreadsheetML zipped by `forge_mesh::zip`); `forgecad export F bom [csv\|xlsx] [top\|flat]`; the BOM dialog's level and columns, Save to Document, Export CSV / Excel (`Shell::offer`) | `bom.rs`, GUI `bom_dialog.rs` |
+| 4b | `ReplaceOccurrence{id, file, remap}` and `replace::plan` (kept, remapped by role on the same kind, or to pick); exact inverse (forge-sync); the occurrence menu's Replace… | `replace.rs`, forge-sync `inverse` test, GUI `asm_replace.rs` |
+| 4c | `NAME = explode((OCC, DIR, D), ..)`; the Explode window plays a saved view, its trails by the steps' corners, Add Step; `base_view(.., explode: "NAME")` | `explode_views.rs`, GUI `explode_ui.rs` |
+| 4d | `ctx = in_context(ASM, REF, at:, normal:, x:)`: a part's plane from its assembly, the frame cached in the call (the part builds alone); Manage › In Context adds one and Update in Context refreshes them | `in_context.rs`, GUI `in_context_ui.rs` |
+| 4e | `NAME = cut(TOOL, through: [..])`: the tool occurrence's posed solid out of what it goes through, after the solve; Assemble › Cut | `asm_cuts.rs`, GUI `asm_cut_ui.rs` |
+| 4f | design: `flexible-subassemblies.md`; built in PR C (`claude/repo-review-mbdrlj-gaps-files`) | |
+| 5a | `sheet(.., units: "in", dual:)` and a dimension's own `units:`/`dual:`; ASME inch text; inch DXF (`dxf_units`) | `drawing_units.rs` |
+| 5b | Place Views › Flat Pattern, off without sheet metal | GUI `drawing_flat.rs` |
+| 5c | `hole_table(view)`: tags and table | `drawing_tables.rs`, GUI |
+| 5d | `bend_table(flat)`: tags, direction, angle, radius, K | `drawing_tables.rs`, GUI |
+| 5e | `rev_table(rows: [..])` / `rev_table(from: "history")` | `drawing_tables.rs`, GUI |
+| 5f | `title_block([(x, y, w, h, label, text), ..])`, `sheet(.., title_block:)`, fields and `{iprop.KEY}`; Title Block tool | `drawing_tables.rs`, GUI |
+| 5g | Export PDF asks where (a download in the page); Print (`lp`, Windows' print verb, the browser's print) | GUI `drawing_flat.rs` |
+
+Follow-ups, not in PR B:
+- 4b: a remap by face role only; anchors declared with `anchor()` are kept by name, not mapped.
+- 4c: steps are written from the Explode window's chips and typed distance; dragging a part's
+  handle to write a step is a follow-up.
+- 4d: a reference is typed (`base.plate.end`); picking it on a ghost of the assembly, and a link
+  chip in the part's browser, are follow-ups.
+- 4e: the cut bodies are made when the assembly is drawn or exported; its mass is the parts'.
+- 5c: the origin is the view's lower left; `origin:` at a picked point is a follow-up.
+- 5f: cells are written as tuples; a `title_block NAME { cell(..) }` block, and a title block in a
+  file of its own, are follow-ups.
+
 Paths below are abbreviated:
 
 | Short | Path |

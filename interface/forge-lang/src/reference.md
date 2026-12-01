@@ -1551,6 +1551,59 @@ hinge = revolute(lid.hp, base.hp, turn: open)         # naming bodies makes them
   occurrence, `#root`, held where the document makes them.
 - **Expects:** part measures (`volume`, `valid`, ..) are of the document's model as made; the
   assembly measures below of the solve; `x(lid)`, `z(lid)` take a body component.
+- **Replace a component:** `{"op":"ReplaceOccurrence","id":"peg","file":"stem.fg","remap":[{"from":
+  "pin.start.center","to":"stem.start.center"}]}` places `peg` from another file and rewrites each
+  reference into it (`peg.pin.start.center`) as `remap` says. `forge_lang::replace::plan` (the
+  app's Replace…, on an occurrence's menu) proposes it: a reference the new part resolves is kept,
+  one it doesn't is remapped to the same role on the new part's only feature of the old one's
+  kind, the rest are listed with the new part's names to pick from; a new part that doesn't
+  build is `PartFile`. One op, one undo step; its inverse puts the file and references back.
+- **Assembly cuts:** `notch = cut(cutter, through: [a, b])` takes the tool occurrence's solid
+  out of each occurrence it goes through (and what is placed under them), where the solve put
+  them; the part files and the BOM are unchanged (place the cutter `reference: true` to keep
+  it out of the BOM), the cut is an assembly feature, and `cut(..)` without `through:` is still
+  the part feature. A cut through its own tool is `BadValue`; one the boolean refuses for an
+  occurrence leaves it uncut with a `NoEffect` warning. The cut bodies are made when the
+  assembly is drawn or exported (`render`); masses are the parts'. Assemble > Cut writes it.
+- **In-context design:** in a part file, `ctx = in_context("frame.fg", "base.plate.end", at:
+  (..), normal: (..), x: (..))` is a plane from an assembly that places this part: the
+  reference's frame where the solve put its occurrence, in this part's own space, cached in the
+  call so the part builds on its own and never runs the assembly (`sketch s(on: ctx)`). With no
+  frame yet it is `BadValue` (Update in Context writes it). Manage > In Context lists the
+  part's in-context planes with their sources, adds one (an assembly beside it that places
+  this part, a reference typed), and Update in Context sets every one's frame from its
+  assembly again, one undo step.
+- **Exploded views:** `service = explode((lid, Z, 40), ([bolts, nut], -X, 15))`: steps in turn, each
+  `(occurrences, direction, distance)` moving its occurrences (and what is placed under them: a
+  subassembly's parts, a pattern's copies) the distance along the direction (`X`, `-Z`, `(1, 1,
+  0)`). A step that isn't such a triple is `WrongType`, an empty view `MissingArg`, a zero
+  direction `BadValue`. The app's Explode
+  window plays a saved view or the automatic one, draws each part's trail by its steps' corners,
+  and adds a step (the browser's occurrence, ±X ±Y ±Z, a distance) to the view shown, or makes
+  `exploded = explode(..)`. A drawing's `base_view(.., explode: "service")` draws that view (a
+  name the assembly lacks: a warning naming the ones it has, drawn by the automatic plan);
+  `explode: 1` is the automatic one, as before.
+- **Drawing units:** `sheet("B", units: "in")` writes the sheet's dimensions in inches as ASME
+  Y14.5 does: 3 places unless `places:` says, no zero before the point, trailing zeros kept
+  (`.500`, `2.362`), tolerances alike; `dual: true` adds the other unit in brackets (`2.362
+  [60]`). A dimension's own `units:` and `dual:` win over its sheet's; a word other than "mm"
+  or "in" is `BadValue`. An inch sheet's DXF is in inches (`$INSUNITS` 1, coordinates and text
+  heights / 25.4); a measured value (`fg query`, fixes) stays in mm.
+- **Drawing tables:** `holes = hole_table(top)` tags each hole the view looks down (a letter a
+  size, largest first: A1, A2, B1 ..) and tables TAG, X, Y (from the view's lower left), SIZE
+  (`⌀8 THRU`, `⌀4 ↓5`); `bends = bend_table(flat)` tags a flat view's bend lines and tables
+  TAG, DIRECTION, ANGLE, RADIUS and the K the allowance was made with (a view that isn't a
+  flat pattern: `BadValue`); `revs = rev_table(rows: [("A", "2026-11-01", "First", "DB"), ..])`
+  or `rev_table(from: "history")` (the model's releases; not both). Each takes `at:` (its lower
+  right on the sheet). Annotate > Table places them, Bend Table off without sheet metal.
+- **Title blocks:** `tb = title_block([(x, y, w, h, "LABEL", "text {title}"), ..])` (mm from
+  its lower left) and `sheet(.., title_block: tb)` (or `"tb"`, a block made further down) draw
+  the drawing's own block at the sheet's lower right: `{title}`, `{number}`, `{rev}`,
+  `{size}`, `{material}`, `{scale}`, `{sheet}`, `{drawn}`, `{date}`, `{mass}`, `{company}`,
+  `{tolerance}` and `{iprop.KEY}` (the model's iProperty or custom property) filled in.
+  Without it the ANSI block is drawn as before. Place Views > Title Block starts one in the
+  ANSI layout. Output > Export PDF asks where (a download in the page); Print sends the sheets
+  to the system's print service (`lp`; Windows' print verb; the browser's print).
 - **Drawings in the file:** `drawing NAME(..) { .. }` at the top level, any number: the drawing
   language (as a drawing file's) over this document; `part()` with no file draws this document's
   model, `part(component: "lid")` one of its components on its own, `part("x.fg")` any file. The
@@ -1592,6 +1645,16 @@ expect clearance(arm, post) >= 2 at crank.turn = 90deg
   `subassembly(FILE, at:, ..)`. `at:` is a pose: `pose(at: (x, y, z), z: DIR, x: DIR, rz: ANGLE)`,
   a point, or a plane. Written poses are where the solve starts, not design numbers: no
   literals-in-params lint. A reference instance is checked but not counted in the BOM.
+- **Bill of materials:** `bill = bom(columns: ["item", "qty", "part_number", "description",
+  "material", "mass", "file"], level: "flat")` says what the BOM's table holds. Columns are
+  `item qty file material mass`, any iProperty key (`vendor`, `stock_number`, ..) and
+  `custom.NAME` for a custom property; `level: "flat"` lists every part multiplied out through
+  subassemblies, `"top"` this document's own lines (a subassembly is one line, by its file).
+  Without it the table is those seven columns, flat. A column or level it has no word for, a
+  column twice or a second `bom(..)` is `Bom`, with the words. `forgecad export F bom [csv|xlsx]
+  [top|flat] [-o F-bom.xlsx]` writes it (CSV per RFC 4180; XLSX a one-sheet workbook, headings
+  frozen); the app's Bill of Materials dialog chooses the level and columns, saves them to the
+  document (`bill = bom(..)`, or SetArg on it) and exports the same two files.
 - **Standard parts:** `std(FAMILY, size: S, length: L, thread: "modelled"|"cosmetic", grade: G,
   sheet: T, at:, ground:, ..)` places a part made from the standard parts library's table
   (`stdparts/`): `std("ISO 4762", size: "M6", length: 20, grade: "10.9")`. Its thread is modelled

@@ -60,6 +60,15 @@ fn candidate(
         },
         Op::Suppress { id } => Op::Unsuppress { id: id.clone() },
         Op::Unsuppress { id } => Op::Suppress { id: id.clone() },
+        // the file it was placed from, every reference written back
+        Op::ReplaceOccurrence { id, remap, .. } => {
+            let was = forge_lang::replace::file_of(before, id)?;
+            Op::ReplaceOccurrence {
+                id: id.clone(),
+                file: was,
+                remap: remap.iter().map(|(a, b)| (b.clone(), a.clone())).collect(),
+            }
+        }
         Op::AddFeature { text, .. } => {
             // the one name the added statement binds
             let names = bound(&syntax::parse(text).ok()?);
@@ -194,6 +203,23 @@ param lid.t = 2
 lid = extrude(tab, t, new: true)
 post = extrude(tab, 9, new: true)
 ";
+
+    #[test]
+    fn a_replaced_occurrence_is_put_back_exactly() {
+        let before = "a = part(\"pin.fg\", ground: true)\nj = fastened(a.pin.start, a.pin.end)\n";
+        let op = Op::ReplaceOccurrence {
+            id: "a".into(),
+            file: "stem.fg".into(),
+            remap: vec![("pin.start".into(), "stem.start".into())],
+        };
+        let after = forge_lang::edit::apply(before, &op).unwrap();
+        assert_eq!(
+            after,
+            "a = part(\"stem.fg\", ground: true)\nj = fastened(a.stem.start, a.pin.end)\n"
+        );
+        let back = inverse(before, &op, &after).expect("exact");
+        assert_eq!(forge_lang::edit::apply(&after, &back).unwrap(), before);
+    }
 
     #[test]
     fn inverses_are_exact() {
