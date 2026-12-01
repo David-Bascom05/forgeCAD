@@ -1,5 +1,5 @@
 //! `forgecad export F urdf` and `forgecad build ROBOT.fg` as a user runs them: the folder written
-//! (the robot and its meshes), the ZIP as it is with `-o X.zip`, a robot document's build listing
+//! (the robot and its meshes), the ZIP as it is with `-o X.zip`, a URDF setup's build listing
 //! its overrides, and refusals as a failing exit with the typed error.
 //! Native only: they start `forgecad` as a process.
 #![cfg(not(target_os = "wasi"))]
@@ -31,7 +31,7 @@ fn forgecad(args: &[&str]) -> (bool, String) {
 
 #[test]
 fn an_assembly_exports_as_a_folder_or_a_zip_and_refuses_without_actuation() {
-    let arm = repo("examples/robot/arm2.fg");
+    let arm = repo("examples/urdf/arm2.fg");
     let arm = arm.to_str().unwrap();
     let d = scratch("arm");
     let out = d.join("arm");
@@ -77,27 +77,27 @@ fn an_assembly_exports_as_a_folder_or_a_zip_and_refuses_without_actuation() {
 }
 
 #[test]
-fn a_robot_document_builds_and_exports() {
-    let r = repo("examples/robot/arm2_robot.fg");
+fn a_urdf_setup_builds_and_exports() {
+    let r = repo("examples/urdf/arm2.urdf.fg");
     let r = r.to_str().unwrap();
     let (ok, text) = forgecad(&["build", r, "--json"]);
     assert!(ok, "{text}");
     assert!(text.contains("\"field\":\"limit\""), "{text}");
     assert!(text.contains("\"linked\":\"(-135deg, 135deg)\""), "{text}");
-    let out = scratch("robot").join("r");
+    let out = scratch("setup").join("r");
     let (ok, text) = forgecad(&["export", r, "urdf", "-o", out.to_str().unwrap()]);
     assert!(ok, "{text}");
-    let urdf = std::fs::read_to_string(out.join("arm2_robot.urdf")).unwrap();
+    let urdf = std::fs::read_to_string(out.join("arm2.urdf")).unwrap();
     assert!(urdf.contains("<link name=\"forearm\">"));
     assert!(urdf.contains("<link name=\"tool0\">"));
     assert!(out.join("meshes/upper_hull.stl").is_file());
 }
 
 #[test]
-fn a_urdf_imports_as_a_robot_document_that_builds_and_exports() {
+fn a_urdf_imports_as_a_setup_that_builds_and_exports() {
     let d = scratch("import");
     let out = d.join("arm");
-    let arm = repo("examples/robot/arm2.fg");
+    let arm = repo("examples/urdf/arm2.fg");
     let (ok, text) = forgecad(&[
         "export",
         arm.to_str().unwrap(),
@@ -118,7 +118,7 @@ fn a_urdf_imports_as_a_robot_document_that_builds_and_exports() {
         doc_dir.to_str().unwrap(),
     ]);
     assert!(ok, "{text}");
-    let doc = doc_dir.join("arm2_robot.fg");
+    let doc = doc_dir.join("arm2.urdf.fg");
     let src = std::fs::read_to_string(&doc).unwrap();
     assert!(src.starts_with("# Imported from URDF robot arm2"), "{src}");
     let (ok, text) = forgecad(&["build", doc.to_str().unwrap()]);
@@ -132,5 +132,26 @@ fn a_urdf_imports_as_a_robot_document_that_builds_and_exports() {
         again.to_str().unwrap(),
     ]);
     assert!(ok, "{text}");
-    assert!(again.join("arm2_robot.urdf").is_file());
+    assert!(again.join("arm2.urdf").is_file());
+}
+
+#[test]
+fn the_old_robot_header_is_refused_with_what_to_write() {
+    let d = scratch("retired");
+    let f = d.join("arm_robot.fg");
+    std::fs::write(&f, "robot\nsrc = source(\"arm.fg\")\n").unwrap();
+    let (ok, text) = forgecad(&["build", f.to_str().unwrap()]);
+    assert!(!ok, "{text}");
+    assert!(text.contains("a URDF setup starts with `urdf`"), "{text}");
+}
+
+#[test]
+fn a_setup_exports_beside_itself_as_its_assembly() {
+    let d = scratch("beside");
+    for f in ["arm2.fg", "arm2.urdf.fg", "base.fg", "link.fg", "finger.fg"] {
+        std::fs::copy(repo(&format!("examples/urdf/{f}")), d.join(f)).unwrap();
+    }
+    let (ok, text) = forgecad(&["export", d.join("arm2.urdf.fg").to_str().unwrap(), "urdf"]);
+    assert!(ok, "{text}");
+    assert!(d.join("arm2_urdf/arm2.urdf").is_file(), "{text}");
 }

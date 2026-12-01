@@ -295,6 +295,8 @@ pub enum Variant {
         name: String,
         args: Vec<(String, Literal)>,
     },
+    /// One of its configurations (`part(FILE, config: "large")`): its table's row.
+    Config(String),
 }
 
 impl Variant {
@@ -309,6 +311,7 @@ impl Variant {
         match self {
             Variant::With(xs) => format!("with:{}", args(xs)),
             Variant::Component { name, args: xs } => format!("{name}({})", args(xs)),
+            Variant::Config(row) => format!("config:{row}"),
         }
     }
 }
@@ -905,6 +908,7 @@ fn asm_call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
                     "suppressed",
                     "with",
                     "version",
+                    "config",
                 ],
                 args,
                 span,
@@ -935,6 +939,20 @@ fn asm_call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
                 }
                 Some(o) => return Err(wrong(a.span("with"), "a file's params by name", Ty::Map, &o)),
             };
+            // one configuration of a part family: `part("plate.fg", config: "large")`
+            let config = match a.opt("config") {
+                None => None,
+                Some(Value::Str(s)) => Some(s.to_string()),
+                Some(o) => return Err(wrong(a.span("config"), "a configuration's name", Ty::Str, &o)),
+            };
+            if config.is_some() && !with.is_empty() {
+                return Err(Error::NotWith {
+                    span: a.span("config"),
+                    func: "part",
+                    arg: "config",
+                    with: "with (give the params in the configuration's row)",
+                });
+            }
             // a file, a used file's component, or a call of a component of this document
             let file_arg = match (a.req("file")?, pinned) {
                 (Value::Str(s), Some(n)) if !s.starts_with('#') => {
@@ -971,7 +989,13 @@ fn asm_call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
                         &Value::Str(s),
                     ));
                 }
-                Value::Str(s) if with.is_empty() => (s.to_string(), Source::File, None),
+                Value::Str(s) if with.is_empty() && config.is_none() => (s.to_string(), Source::File, None),
+                Value::Str(s) if with.is_empty() => {
+                    let v = Variant::Config(config.clone().expect("given"));
+                    let k = format!("{s}|{}", v.key());
+                    doc(ev).variants.insert(k.clone(), v);
+                    (k, Source::File, None)
+                }
                 Value::Str(s) => {
                     let v = Variant::With(with.clone());
                     let k = format!("{s}|{}", v.key());
@@ -1048,6 +1072,8 @@ fn asm_call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
                 (a.flag("ground")?, a.flag("reference")?, a.flag("suppressed")?);
             let auto = source == Source::Inline && a.opt("ground").is_none();
             let id = ev.take_id(name, span)?;
+            // the configuration's state suppresses this occurrence
+            let suppressed = suppressed || crate::configs::instance_state(ev, &id) == Some("suppressed");
             ev.record(
                 &id,
                 if name == "part" { "instance" } else { "subassembly" },
@@ -1439,6 +1465,7 @@ fn std_part(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
     };
     let (ground, reference, suppressed) = (a.flag("ground")?, a.flag("reference")?, a.flag("suppressed")?);
     let id = ev.take_id("part", span)?;
+    let suppressed = suppressed || crate::configs::instance_state(ev, &id) == Some("suppressed");
     crate::stdparts::check(&spec, at).map_err(|err| Located {
         err,
         id: Some(id.clone()),
@@ -1636,6 +1663,10 @@ pub enum FileProblem {
     /// `with:` names a param the file has no shared param for.
     NoParam {
         param: String,
+    },
+    /// `config:` names no row of the file's table of configurations (or it has none).
+    NoConfig {
+        why: String,
     },
     /// A used file has no component of this name.
     NoComponent {
@@ -2047,6 +2078,7 @@ fn issue_text(i: &Issue) -> String {
             FileProblem::Cyclic => format!("{file} contains itself"),
             FileProblem::NoBody { body } => format!("{file} has no body {body}"),
             FileProblem::NoParam { param } => format!("{file} has no shared param {param} for with:"),
+            FileProblem::NoConfig { why } => format!("{file}: config: {why}"),
             FileProblem::NoComponent { name } => format!("{file} has no component {name}"),
             FileProblem::NoHistory => format!("{file} has no versions: its folder keeps no history"),
             FileProblem::NoVersion {
@@ -3201,7 +3233,7 @@ fn variant_text<'d>(
     dir: &Option<std::path::PathBuf>,
     fence: &Option<std::path::PathBuf>,
     file: &str,
-) -> Result<(String, Option<&'d Variant>, Option<String>), String> {
+) -> Result<(String, Option<&'d Variant>, Option<String>), FileProblem> {
     let path = variant_split(file).map_or(file, |x| x.0).to_string();
     let variant = d
         .variants
@@ -3229,9 +3261,12 @@ fn variant_text<'d>(
                     },
                     &here,
                 )
-                .map_err(|_| n.clone())?;
+                .map_err(|_| FileProblem::NoParam { param: n.clone() })?;
             }
             Some(t)
+        }
+        (Some(t), Some(Variant::Config(row))) => {
+            Some(crate::configs::choose(&t, row).map_err(|e| FileProblem::NoConfig { why: e.to_string() })?)
         }
         (t, _) => t,
     };
@@ -4275,12 +4310,12 @@ pub fn finish(
             let source = observed_source(&mut sources, || variant_text(&d, &dir, &fence, file));
             let (path, variant, text) = match source {
                 Ok(x) => x,
-                Err(n) => {
+                Err(problem) => {
                     ev.errors.push(note(
                         span,
                         Issue::PartFile {
                             file: shown.clone(),
-                            problem: FileProblem::NoParam { param: n },
+                            problem,
                         },
                     ));
                     continue;

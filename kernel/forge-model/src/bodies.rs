@@ -3,18 +3,18 @@
 //! lib.rs's single-body regens untouched.
 
 use crate::extent::Target;
-use crate::pattern::{Motion, PatternError, corners, moved};
+use crate::pattern::{Motion, Moving, PatternError, corners};
 use crate::{
     Combine, Edit, Feature, History, RegenError, SHORT_RUN, Tool, cut_root, modifies, modify, op_of,
     part_shape, starts, tools,
 };
 use forge_bool::{BoolError, Op, Shape, boolean_into, nary_with};
 use forge_geom::{Cylinder, Plane, Surface};
+use forge_math::hash::MixSet as HashSet;
 use forge_math::{Box3, Frame, Point2, Point3, Vec3, tol};
 use forge_ops::{Profile, ProfileLoop, Segment, extrude};
 use forge_topo::{Body, Name};
 use std::borrow::Cow;
-use std::collections::HashSet;
 
 /// One body of a part: the feature (its place in the history) that made it, and its solid.
 #[derive(Debug, PartialEq)]
@@ -93,6 +93,12 @@ pub enum Step {
     },
     /// World to this frame.
     Frame(Frame),
+    /// Scaled about `about` by the factors along the world's x, y and z (all one: a uniform
+    /// scale, which composes with the other steps; unequal: a stretch, alone in its steps).
+    Scale {
+        about: Point3,
+        by: Vec3,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -199,8 +205,42 @@ pub(crate) fn one(mut solids: Vec<Solid>) -> Result<Body, RegenError> {
     }
 }
 
-/// The rigid motion the steps make, applied in order.
-pub(crate) fn motion(steps: &[Step]) -> Motion {
+/// The map the steps make, applied in order: rigid, or a similarity when a uniform scale is
+/// among them, or the one stretch.
+pub(crate) fn motion(steps: &[Step]) -> Moving {
+    use crate::pattern::Scale;
+    // a stretch is the feature's one step (`scale(.., by: (kx, ky, kz))`)
+    if let [Step::Scale { about, by }] = steps
+        && !(by.x == by.y && by.y == by.z)
+    {
+        return Moving::Scale(Scale::Stretch(*about, *by));
+    }
+    if steps.iter().any(|s| matches!(s, Step::Scale { .. })) {
+        // a similarity p -> R (k p) + t, kept as (the frame of R and t, k)
+        let (mut f, mut k) = (Frame::WORLD, 1.0);
+        for s in steps {
+            let (g, kg) = match *s {
+                Step::Scale { about, by } => {
+                    let t = (about - Point3::ORIGIN) * (1.0 - by.x);
+                    (Frame::WORLD.with_origin(Point3::ORIGIN + t), by.x)
+                }
+                ref other => match rigid(std::slice::from_ref(other)) {
+                    Motion::Rigid(g) => (g, 1.0),
+                    Motion::Mirror(_) => unreachable!("one rigid step"),
+                },
+            };
+            // g after f: R_g (k_g (R_f (k p) + t_f)) + t_g
+            let t = g.point_to_world(Point3::ORIGIN + (f.origin - Point3::ORIGIN) * kg);
+            f = g.compose(&f).with_origin(t);
+            k *= kg;
+        }
+        return Moving::Scale(Scale::Similar(crate::pattern::Sim::new(f, k)));
+    }
+    Moving::Motion(rigid(steps))
+}
+
+/// The rigid motion steps with no scale make, applied in order.
+fn rigid(steps: &[Step]) -> Motion {
     let mut m = Frame::WORLD;
     for s in steps {
         let f = match *s {
@@ -213,6 +253,7 @@ pub(crate) fn motion(steps: &[Step]) -> Motion {
                 None => Frame::WORLD,
             },
             Step::Frame(f) => f,
+            Step::Scale { .. } => unreachable!("scales are taken above"),
         };
         m = f.compose(&m);
     }
@@ -538,7 +579,7 @@ fn names(f: &Feature) -> Vec<Name> {
         Feature::FaceFillet { first, second, .. } => first.iter().chain(second).copied().collect(),
         Feature::FullRound { side, middle, other } => vec![*side, *middle, *other],
         Feature::Chamfer { edges, .. } => edges.clone(),
-        Feature::Shell { open, .. } => open.clone(),
+        Feature::Shell { open, walls, .. } => open.iter().copied().chain(walls.iter().map(|w| w.0)).collect(),
         Feature::Draft { faces, .. } => faces.clone(),
         Feature::Edit(e) => match e {
             Edit::Offset { faces, .. }
@@ -590,7 +631,10 @@ fn only(f: &Feature, b: &Body) -> Feature {
             setbacks.retain(|s| holds(b, s.0));
         }
         Feature::Chamfer { edges, .. } => edges.retain(|&n| holds(b, n)),
-        Feature::Shell { open, .. } => open.retain(|&n| holds(b, n)),
+        Feature::Shell { open, walls, .. } => {
+            open.retain(|&n| holds(b, n));
+            walls.retain(|w| holds(b, w.0));
+        }
         Feature::Draft { faces, .. } => faces.retain(|&n| holds(b, n)),
         Feature::Edit(
             Edit::Offset { faces, .. }
@@ -663,7 +707,7 @@ fn modify_on(
 }
 
 /// Every name in `b` passed through `rename`.
-fn renamed(b: &Body, rename: impl Fn(Name) -> Name) -> Body {
+pub(crate) fn renamed(b: &Body, rename: impl Fn(Name) -> Name) -> Body {
     let mut out = b.clone();
     out.vertices.iter_mut().for_each(|v| v.name = rename(v.name));
     out.edges.iter_mut().for_each(|e| e.name = rename(e.name));
@@ -715,7 +759,7 @@ fn split_off(mut b: Body, taken: &HashSet<Name>, salt: impl Fn(Name) -> Name) ->
 
 /// A name moved off the names another body holds, by what moved it (the id of the feature
 /// that made that body, or of the feature that moves it).
-fn salted(n: Name, why: &str, id: u64) -> Name {
+pub(crate) fn salted(n: Name, why: &str, id: u64) -> Name {
     n.salted(Name::NONE.with_str(why).with(id))
 }
 
@@ -909,11 +953,13 @@ fn body_feature(
                 let [k] = on[..] else {
                     return Err(bad(BodyError::NotOne));
                 };
-                let body = moved(&solids[k].body.compact(), &m, |n| salted(n, "copy", me)).map_err(pe)?;
+                let body = m
+                    .body(&solids[k].body.compact(), |n| salted(n, "copy", me))
+                    .map_err(pe)?;
                 solids.push(Solid { id: i, body });
             } else {
                 for k in on {
-                    solids[k].body = moved(&solids[k].body.compact(), &m, |n| n).map_err(pe)?;
+                    solids[k].body = m.body(&solids[k].body.compact(), |n| n).map_err(pe)?;
                 }
             }
         }

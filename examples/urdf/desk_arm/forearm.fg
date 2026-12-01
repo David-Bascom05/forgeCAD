@@ -1,0 +1,35 @@
+# The desk arm's forearm: a tapered beam beside the upper arm, turning on the elbow (`a`, its
+# axis this part's z), with the wrist roll's housing at its end (`b`, the roll axis along it).
+shared reach = 150
+shared r_el = 30
+shared r_wr = 22
+shared w = 44
+shared r_roll = 20
+shared l_roll = 18
+shared inset = 40
+shared r_pocket = 8
+shared d_pocket = 3
+shared round = 3
+properties(part_number: "DA6-04", description: "desk arm forearm", material: "6061-T6 anodised orange")
+
+sketch side(on: xy) {
+  o = hull(disc((0, 0), r_el), disc((reach, 0), r_wr))
+  el = pt(0, 0)
+  ax = line((0, 0), (reach, 0), construction: true)
+}
+beam = extrude(side.o, w)
+edge = fillet(edges(of: beam, crease: "convex"), round)
+sketch face(on: beam.end) {
+  p = slot((inset, 0), (reach - inset, 0), r_pocket)
+}
+pocket = cut(face.p, d_pocket)
+sketch centre(on: offset(side.plane, w / 2)) {
+  e = pt(reach, 0)
+  f = pt(reach + r_wr + l_roll, 0)
+}
+sketch roll(on: plane(at: centre.e, normal: side.ax.dir, x: side.plane.normal)) {
+  c = circle((0, 0), r_roll)
+}
+housing = extrude(roll.c, r_wr + l_roll)
+a = anchor(plane(at: side.el, normal: side.plane.normal, x: side.ax.dir))
+b = anchor(plane(at: centre.f, normal: side.ax.dir, x: side.plane.normal))

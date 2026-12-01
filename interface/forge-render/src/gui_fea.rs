@@ -839,7 +839,14 @@ impl Gui {
                     .chain(&session.assembly_issues)
                     .cloned()
                     .collect(),
+                first_error: None,
             });
+            // the study's first issue, as the Issues window lists it (a study has no features)
+            if let Some(b) = &mut self.last_built
+                && !b.ok
+            {
+                b.first_error = b.issues.first().map(|t| (None, t.clone()));
+            }
         }
     }
 

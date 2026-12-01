@@ -36,13 +36,24 @@ fn candidate(
     known: Option<&[(ParamKey, Option<Literal>)]>,
 ) -> Option<Op> {
     Some(match op {
-        Op::SetParam { param, .. } => Op::SetParam {
-            param: param.clone(),
-            value: match known {
-                Some(k) => k.iter().find(|(p, _)| p == param)?.1?,
-                None => literal(before, param)?,
-            },
-        },
+        // a number back as it was (from `known` where given: a component's evaluated value);
+        // an equation written back as its text
+        Op::SetParam { param, .. } | Op::SetParamText { param, .. } => {
+            let value = match known {
+                Some(k) => k.iter().find(|(p, _)| p == param)?.1,
+                None => literal(before, param),
+            };
+            match value {
+                Some(value) => Op::SetParam {
+                    param: param.clone(),
+                    value,
+                },
+                None => Op::SetParamText {
+                    param: param.clone(),
+                    text: rhs_text(before, param)?,
+                },
+            }
+        }
         Op::Rename { from, to } => Op::Rename {
             from: to.clone(),
             to: from.clone(),
@@ -105,6 +116,20 @@ fn candidate(
 }
 
 /// The literal a param is set to in `src`.
+/// A param's right side as `src` writes it.
+fn rhs_text(src: &str, key: &ParamKey) -> Option<String> {
+    let prog = syntax::parse(src).ok()?;
+    prog.iter().find_map(|s| match &s.kind {
+        syntax::StmtKind::Shared { name, value } if key.owner.is_empty() && *name == key.name => src
+            .get(value.span.lo as usize..value.span.hi as usize)
+            .map(str::to_string),
+        syntax::StmtKind::Param { owner, name, value } if *owner == key.owner && *name == key.name => src
+            .get(value.span.lo as usize..value.span.hi as usize)
+            .map(str::to_string),
+        _ => None,
+    })
+}
+
 fn literal(src: &str, key: &ParamKey) -> Option<forge_lang::error::Literal> {
     forge_lang::edit::handles(src)
         .into_iter()

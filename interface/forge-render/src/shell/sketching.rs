@@ -11,8 +11,11 @@ use forge_math::{Frame, Point2};
 use forge_sketch::{Entity, Status};
 use std::collections::HashMap;
 
+mod drag;
 pub mod rows;
 mod tools;
+mod trim;
+pub use drag::Grip;
 mod value;
 use rows::{self as sk, D, Pt, Ref, Row, V, Want};
 pub use tools::More;
@@ -299,6 +302,13 @@ pub struct SketchMode {
     pick_at: Vec<(f64, f64)>,
     pub solved: Option<sk::Solved>,
     pub error: Option<String>,
+    /// What the last change did that isn't plain to see (a shape trimmed into lines): said in
+    /// the status line until the next tool.
+    pub note: Option<String>,
+    /// Geometry being dragged with the solver.
+    pub drag: Option<drag::Drag>,
+    /// The rows (and which opened row each is) before each change, for Ctrl-Z.
+    history: Vec<(Vec<Row>, Vec<usize>)>,
     /// A dimension being given: the row without its value, where its field goes, the text.
     pub asking: Option<(Dimmed, Pos2, String)>,
     /// Numbers for `dist` and the like read through the part's parameters.
@@ -502,6 +512,9 @@ impl SketchMode {
             pick_at: Vec::new(),
             solved: None,
             error: None,
+            note: None,
+            drag: None,
+            history: Vec::new(),
             asking: None,
             params: Vec::new(),
             units: "mm",
@@ -799,8 +812,53 @@ impl SketchMode {
         true
     }
 
-    /// Takes the last row back.
+    /// Flips the chosen geometry between construction and real: every chosen curve becomes
+    /// construction unless all of them already are, then each becomes real again. Points have no
+    /// such form and stay as they are. Kept chosen, so it can be flipped back.
+    pub fn toggle_construction_chosen(&mut self) {
+        let rows: Vec<usize> = self
+            .more
+            .sel
+            .iter()
+            .filter_map(|e| self.row_of(e))
+            .filter(|&k| self.rows[k].is_geometry())
+            .collect();
+        if rows.is_empty() {
+            return;
+        }
+        let real = !rows.iter().all(|&k| self.rows[k].is_cons());
+        let mut next = self.rows.clone();
+        for &k in &rows {
+            let r = next[k].clone();
+            next[k] = if real { r.cons() } else { r.plain().clone() };
+        }
+        match self.build(&next) {
+            Ok(s) => {
+                let was = (std::mem::replace(&mut self.rows, next), self.opened_at.clone());
+                self.remember(was.0, was.1);
+                self.solved = Some(s);
+                self.error = None;
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    /// Keeps the rows as they were before a change, for Ctrl-Z.
+    pub fn remember(&mut self, rows: Vec<Row>, opened_at: Vec<usize>) {
+        if rows != self.rows && self.history.last().is_none_or(|h| h.0 != rows) {
+            self.history.push((rows, opened_at));
+        }
+    }
+
+    /// Takes the last change back: the rows as they were before it, else the last row.
     pub fn undo(&mut self) {
+        if let Some((rows, at)) = self.history.pop() {
+            self.rows = rows;
+            self.opened_at = at;
+            self.solved = None;
+            self.solve();
+            return;
+        }
         if self.rows.pop().is_some() {
             self.opened_at.truncate(self.rows.len());
             self.solved = None;
@@ -811,6 +869,10 @@ impl SketchMode {
     pub fn set_tool(&mut self, t: Option<SkTool>) {
         // a toggle flips, the tool in hand stays
         match t {
+            // with geometry chosen and no tool in hand it flips that geometry; else new geometry
+            Some(SkTool::Construction) if self.tool.is_none() && !self.more.sel.is_empty() => {
+                return self.toggle_construction_chosen();
+            }
             Some(SkTool::Construction) => return self.more.construction = !self.more.construction,
             Some(SkTool::ShowConstraints) => return self.more.hide_glyphs = !self.more.hide_glyphs,
             Some(SkTool::ShowDof) => return self.more.show_dof = !self.more.show_dof,
@@ -819,6 +881,7 @@ impl SketchMode {
         }
         self.more.sel.clear();
         self.more.placing = false;
+        self.note = None;
         self.tool = t;
         self.picks.clear();
         self.pick_at.clear();
@@ -1846,7 +1909,7 @@ impl SketchMode {
     }
 }
 
-/// A line drawn as construction.
+/// A curve drawn as construction.
 fn is_construction(m: &SketchMode, name: &str) -> bool {
     m.rows
         .iter()
@@ -1860,6 +1923,8 @@ impl Shell {
         let t = self.theme;
         let Some((camera, size)) = self.camera else { return };
         let Some(mut m) = self.sketch.take() else { return };
+        // what the rows were, so a change this frame can be taken back with Ctrl-Z
+        let was = (m.rows.clone(), m.opened_at.clone());
         let ppp = ctx.pixels_per_point();
         let view = self.view_rect;
         let plane = m.plane;
@@ -2001,16 +2066,25 @@ impl Shell {
                 } else {
                     (ink, line)
                 };
-                let line = if m.rows.iter().any(Row::is_cons) && is_construction(&m, name) {
-                    Stroke::new(1.0, ink.gamma_multiply(0.6))
+                // construction: thin and dashed, as every CAD draws it
+                let dashed = m.rows.iter().any(Row::is_cons) && is_construction(&m, name);
+                let line = if dashed {
+                    Stroke::new(1.0, ink.gamma_multiply(0.75))
                 } else {
                     line
+                };
+                let curve = |pts: Vec<Pos2>| {
+                    if dashed {
+                        p.extend(egui::Shape::dashed_line(&pts, line, 6.0, 4.0));
+                    } else {
+                        p.add(egui::Shape::line(pts, line));
+                    }
                 };
                 match g.entity(*id) {
                     Some(Entity::Line { a, b }) => {
                         let (pa, pb) = (g.point(a), g.point(b));
                         if let (Some(u), Some(v)) = (screen((pa.x, pa.y)), screen((pb.x, pb.y))) {
-                            p.line_segment([u, v], line);
+                            curve(vec![u, v]);
                             p.circle_filled(u, 2.5, ink);
                             p.circle_filled(v, 2.5, ink);
                         }
@@ -2021,7 +2095,7 @@ impl Shell {
                             .into_iter()
                             .filter_map(|q| screen((q.x, q.y)))
                             .collect();
-                        p.add(egui::Shape::line(pts, line));
+                        curve(pts);
                     }
                     Some(Entity::Circle { center, .. }) => {
                         let (c, r) = (g.point(center), g.radius(*id));
@@ -2034,7 +2108,7 @@ impl Shell {
                                 ))
                             })
                             .collect();
-                        p.add(egui::Shape::line(pts, line));
+                        curve(pts);
                         if let Some(u) = screen((c.x, c.y)) {
                             p.circle_filled(u, 2.5, ink);
                         }
@@ -2062,7 +2136,7 @@ impl Shell {
                                 ))
                             })
                             .collect();
-                        p.add(egui::Shape::line(pts, line));
+                        curve(pts);
                     }
                     Some(Entity::Point { .. }) if name != "o" => {
                         let q = g.point(*id);
@@ -2511,10 +2585,17 @@ impl Shell {
             };
             m.asking = None;
         }
-        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Z))
-            && !ctx.egui_wants_keyboard_input()
-        {
+        let mut undone = false;
+        // Ctrl-Z by the key's own modifiers (Ctrl-Shift-Z is redo, not this)
+        let ctrl_z = ctx.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(e, egui::Event::Key { key: egui::Key::Z, pressed: true, modifiers, .. }
+                    if modifiers.command && !modifiers.shift)
+            })
+        });
+        if ctrl_z && !ctx.egui_wants_keyboard_input() && m.drag.is_none() {
             m.undo();
+            undone = true;
         }
         // a tool's key
         if !ctx.egui_wants_keyboard_input() && self.modal_clear() && m.asking.is_none() {
@@ -2555,7 +2636,25 @@ impl Shell {
                 }
             }
         } else if m.tool.is_none() && self.modal_clear() {
-            // with no tool in hand a click chooses geometry, and Delete takes it out
+            // with no tool in hand a press on geometry drags it with the solver (letting go keeps
+            // where it solved to), a click chooses it, and Delete takes it out
+            let (pressed, down) = ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down()));
+            if pressed
+                && m.drag.is_none()
+                && let Some(at) = cursor
+            {
+                m.drag_begin(at, reach);
+            }
+            if m.drag.is_some() {
+                if down {
+                    if let Some(at) = draft_at {
+                        m.drag_to(at);
+                    }
+                    ctx.request_repaint();
+                } else {
+                    m.drag_end();
+                }
+            }
             if let Some(at) = cursor
                 && ctx.input(|i| i.pointer.primary_clicked())
             {
@@ -2583,6 +2682,8 @@ impl Shell {
             )
         });
         let own = match m.solved.as_ref().map(|s| sk::freedom(s).0) {
+            _ if m.drag_words().is_some() => m.drag_words().unwrap_or_default(),
+            _ if m.note.is_some() => m.note.clone().unwrap_or_default(),
             _ if asks.is_some() => asks.unwrap_or_default().to_string(),
             _ if drawing.is_some() => drawing.unwrap_or_default().to_string(),
             Some(0) => "Fully constrained".to_string(),
@@ -2596,6 +2697,9 @@ impl Shell {
             let chip = Rect::from_min_size(view.min + vec2(12.0, 12.0), g.size() + vec2(14.0, 8.0));
             p.rect_filled(chip, 4.0, t.error);
             p.galley(chip.min + vec2(7.0, 4.0), g, Color32::WHITE);
+        }
+        if !undone {
+            m.remember(was.0, was.1);
         }
         self.sketch = Some(m);
     }
@@ -2725,6 +2829,82 @@ mod tests {
 
     fn mode() -> SketchMode {
         SketchMode::new(SketchFor::New, "xy".into(), Frame::default(), Vec::new())
+    }
+
+    fn place(m: &SketchMode, n: &str) -> (f64, f64) {
+        let p = sk::point(m.solved.as_ref().unwrap(), n).unwrap();
+        (p.x, p.y)
+    }
+
+    #[test]
+    fn a_free_point_drags_with_the_solver_and_letting_go_keeps_it() {
+        // a level line, one end fixed: its free end slides along its level
+        let mut m = mode();
+        m.add(Row::Line(at("0", "0"), at("20", "0")));
+        m.add(Row::Hor(vec![rf("l1")]));
+        m.add(Row::Fix(vec![rf("l1.a")]));
+        assert!(m.drag_begin((20.0, 0.0), 0.5));
+        assert_eq!(m.drag.as_ref().unwrap().grip, Grip::Point("l1.b".into()));
+        m.drag_to((30.0, 4.0));
+        // drawn live where the constraints allow: on the level, as near the pointer as it gets
+        let b = place(&m, "l1.b");
+        assert!((b.0 - 30.0).abs() < 1e-6 && b.1.abs() < 1e-6, "{b:?}");
+        assert!(
+            m.drag_words().unwrap().contains("held by its constraints"),
+            "{:?}",
+            m.drag_words()
+        );
+        assert_eq!(
+            m.rows[0],
+            Row::Line(at("0", "0"), at("20", "0")),
+            "rows wait for the release"
+        );
+        assert!(m.drag_end());
+        assert_eq!(m.rows[0], Row::Line(at("0", "0"), at("30", "0")));
+        assert!(m.error.is_none());
+        // one undo takes the drag back whole
+        m.undo();
+        assert_eq!(m.rows[0], Row::Line(at("0", "0"), at("20", "0")));
+        assert_eq!(m.rows.len(), 3);
+    }
+
+    #[test]
+    fn a_fixed_point_does_not_follow_and_nothing_is_written() {
+        let mut m = mode();
+        m.add(Row::Line(at("0", "0"), at("20", "0")));
+        m.add(Row::Fix(vec![rf("l1.a"), rf("l1.b")]));
+        let before = m.rows.clone();
+        assert!(m.drag_begin((0.0, 0.0), 0.5));
+        m.drag_to((5.0, 5.0));
+        assert_eq!(place(&m, "l1.a"), (0.0, 0.0));
+        assert!(!m.drag_end(), "nothing moved");
+        assert_eq!(m.rows, before);
+    }
+
+    #[test]
+    fn a_line_drags_by_its_body_and_a_circle_by_its_rim() {
+        let mut m = mode();
+        m.add(Row::Line(at("0", "0"), at("10", "0")));
+        m.add(Row::Circle(at("30", "0"), v("4")));
+        m.add(Row::Fix(vec![rf("c1.c")]));
+        // the line's middle: both ends carried
+        assert!(m.drag_begin((5.0, 0.0), 0.5));
+        assert_eq!(m.drag.as_ref().unwrap().grip, Grip::Line("l1".into()));
+        m.drag_to((5.0, 6.0));
+        assert!(m.drag_end(), "{:?} {:?}", m.error, m.rows);
+        assert_eq!(m.rows[0], Row::Line(at("0", "6"), at("10", "6")));
+        // the rim: the radius follows, the centre (fixed) stays
+        assert!(m.drag_begin((34.0, 0.0), 0.5));
+        assert_eq!(m.drag.as_ref().unwrap().grip, Grip::Rim("c1".into()));
+        m.drag_to((39.0, 0.0));
+        assert!(m.drag_end(), "{:?} {:?}", m.error, m.drag_words());
+        assert_eq!(m.rows[1], Row::Circle(at("30", "0"), v("9")));
+        // Esc mid-drag keeps nothing
+        assert!(m.drag_begin((34.0 + 5.0, 0.0), 0.5));
+        m.drag_to((45.0, 0.0));
+        m.drag_cancel();
+        assert_eq!(m.rows[1], Row::Circle(at("30", "0"), v("9")));
+        assert!((sk::freedom(m.solved.as_ref().unwrap()).0) > 0);
     }
 
     #[test]
