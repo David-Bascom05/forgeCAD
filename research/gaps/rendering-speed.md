@@ -1,6 +1,35 @@
 # #111 (rendering) and the speed gate: the electronics `open` lines
 
-## Outcome: the full exact gate is green
+## Outcome on main 3c2a1bcb (train 7): green, every line
+
+After train 7 landed (main 3c2a1bcb), the DRC fix below was on both sides, and two bench lines
+were then over the band: bracket app +0.0328% and bracket edit +0.0349%. That was about 3.2k Ir
+per build, all of it `memcpy`. The rise was not new work: `Eval::push_feature` copied each kernel
+`Feature` into its own frame before handing it to `Builder::push` by value, 20 copies of a large
+enum for bracket. Main's compile had avoided that copy, but with #111's code in the crate LLVM no
+longer did.
+
+The fix removes the copy whatever LLVM decides:
+- `push_feature` now moves the feature into the builder's list first, then checks it there
+  (`sheet::guard`, then the history id), and takes it out again if it is refused. The checks and
+  their order are the same.
+- A new `Builder::build_last` then builds it in place, so the feature is moved once, straight
+  into the `Vec`.
+- `Builder::push` is kept for other callers.
+
+Full exact gate (GATE_JOBS=4), main 3c2a1bcb against #111, judged by `band.py`
+(`rendering-speed/band.txt`):
+- **band.py passes on every line.** The strict total is +0.0005%. The worst strict line is
+  fan-schematic open at +0.0227%, which #111 does not touch.
+- Bracket app is +0.0011%, bracket edit +0.0022%, clamp app +0.0040% and clamp edit +0.0041%.
+- **bits: identical.**
+
+Tried first, and reverted because they made no difference or made it worse:
+- one `Option<Box<..>>` for all of #111's presentation fields in `Eval` and `Run`: bracket app
+  +4,046;
+- `#[inline]` on `Builder::push`: +3,586.
+
+## Earlier, on main a652fa24: the full exact gate was green
 
 On #111 at 8e8d363c (train 5's tree plus a fix in `pcb::spacing::inspect`), the full exact
 callgrind gate (`tools/speed/gate.sh`, GATE_JOBS=4) was run on main a652fa24 and on #111 on the
