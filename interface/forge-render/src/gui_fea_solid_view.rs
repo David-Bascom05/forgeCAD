@@ -206,8 +206,9 @@ fn on_screen(text: String) -> String {
     text.replace('⁻', "¯")
 }
 
+/// The sheet's numbers, legend included, to 3 significant digits (the saved report keeps 4).
 fn sig(v: f64) -> String {
-    on_screen(numbers::sig(v))
+    on_screen(numbers::sig_digits(v, 3))
 }
 
 fn sig_digits(v: f64, digits: usize) -> String {
@@ -215,7 +216,9 @@ fn sig_digits(v: f64, digits: usize) -> String {
 }
 
 fn sig3(v: forge_math::Vec3) -> String {
-    on_screen(numbers::sig3(v))
+    let big = v.x.abs().max(v.y.abs()).max(v.z.abs());
+    let c = |x: f64| if x.abs() <= 1e-9 * big { "0".into() } else { sig(x) };
+    format!("({}, {}, {})", c(v.x), c(v.y), c(v.z))
 }
 
 impl Inspector {
