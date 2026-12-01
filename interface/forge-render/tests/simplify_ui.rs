@@ -492,6 +492,12 @@ fn fillets_are_a_row_their_preview_is_the_clis_and_ok_writes_its_document() {
     assert!(head.starts_with("1 fillet ≤ 1 mm"), "{head}");
     // the removed fillet is tinted in the view, by its kernel names
     assert!(!h.gui.fg_flag_colours().is_empty());
+    // close on the small bore, so the removed 0.5 mm rim reads in the picture
+    if let Some(v) = h.gui.view.as_mut() {
+        v.nav.camera.target = [-10.0, 0.0, 6.0];
+        v.nav.camera.dist /= 5.0;
+        v.mark_dirty();
+    }
     shot(&mut h, "simplify-9-fillets");
     // OK: the document, byte for byte the CLI's for the same rules
     assert!(h.click("simplify:ok"));

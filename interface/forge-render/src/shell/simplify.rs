@@ -822,7 +822,16 @@ impl Shell {
                     let can = p.ready().is_some() && !p.busy && !p.writing && !p.unsaved;
                     let word = if p.derived.is_some() { "Update" } else { "OK" };
                     let b = ui
-                        .add_enabled(can, egui::Button::new(RichText::new(word).font(theme::body())))
+                        // the primary action, in the accent as the feature dialogs draw theirs
+                        .add_enabled(
+                            can,
+                            egui::Button::new(
+                                RichText::new(word)
+                                    .font(theme::medium(13.0))
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(if can { t.accent } else { t.raised }),
+                        )
                         .on_disabled_hover_text(if p.unsaved {
                             "Save the part first: Simplify reads it from its file"
                         } else if p.busy {
@@ -1097,8 +1106,7 @@ fn input(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, sys: System, places: &mut
         ui,
         t,
         "By view representation",
-        "Not yet available: forgeCAD has no view representations or model states to choose \
-         components by; pick each component's row instead",
+        "Needs saved view states, not in this version yet: pick each component's row above",
         places,
     );
 }
@@ -1144,23 +1152,18 @@ fn limit_row(
     });
 }
 
-/// A rule Inventor users look for that the engine has not got: drawn off, the reason on hover.
+/// A rule Inventor users look for that forgeCAD has not got: drawn off, the reason under it (and
+/// on hover).
 fn unavailable(ui: &mut Ui, t: &theme::Theme, label: &str, why: &str, places: &mut Places) {
-    ui.horizontal(|ui| {
-        let mut off = false;
-        let r = ui
-            .add_enabled(
-                false,
-                egui::Checkbox::new(&mut off, RichText::new(label).font(theme::body())),
-            )
-            .on_disabled_hover_text(why);
-        places.push((format!("simplify:na:{label}"), r.rect));
-        ui.label(
-            RichText::new("not yet available")
-                .font(theme::caption())
-                .color(t.ink2),
-        );
-    });
+    let mut off = false;
+    let r = ui
+        .add_enabled(
+            false,
+            egui::Checkbox::new(&mut off, RichText::new(label).font(theme::body())),
+        )
+        .on_disabled_hover_text(why);
+    places.push((format!("simplify:na:{label}"), r.rect));
+    ui.add(egui::Label::new(RichText::new(why).font(theme::caption()).color(t.ink2)).wrap());
 }
 
 /// A group of rows under a header that folds; held open while one of its rules is on.
@@ -1512,7 +1515,7 @@ fn legend(ui: &mut Ui, t: &theme::Theme, places: &mut Places) {
             let excluded = Color32::from_rgb(0x4A, 0x4F, 0x57);
             for (k, (word, c)) in [
                 ("Removed", t.warn),
-                ("Kept", t.success),
+                ("Kept by you", t.success),
                 ("Refused", t.error),
                 ("Excluded", excluded),
             ]
