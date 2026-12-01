@@ -8,8 +8,10 @@ Requires=postgresql.service
 [Service]
 User=forgecad
 Group=forgecad
-# the project folder it serves; the database on this machine (peer authentication on its socket)
-ExecStart=/usr/local/bin/forge-server /srv/forgecad/project --proxy --db postgres://forgecad@%%2Fvar%%2Frun%%2Fpostgresql/forgecad --port 7878 --origin https://cad.example.com
+# the project folder it serves; the database on this machine (peer authentication on its socket);
+# the backup's stamp (read only). The console is the web build beside the binary
+# (/usr/local/share/forgecad/web, deploy/install.sh): --web DIR serves another, --no-web none.
+ExecStart=/usr/local/bin/forge-server /srv/forgecad/project --proxy --db postgres://forgecad@%%2Fvar%%2Frun%%2Fpostgresql/forgecad --port 7878 --origin https://cad.example.com --backup-stamps /backup/forgecad
 Restart=on-failure
 RestartSec=2
 # glibc's allocator, for a process that runs for months: two arenas (not one per thread, each
