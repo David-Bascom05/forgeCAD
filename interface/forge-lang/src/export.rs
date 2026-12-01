@@ -30,9 +30,9 @@ pub fn folded(run: &Run) -> Option<Body> {
     out
 }
 
-fn part(body: &Body, name: &str) -> Result<forge_step::Export, String> {
+fn part(body: &Body, name: &str, schema: forge_step::Schema) -> Result<forge_step::Export, String> {
     let opt = forge_step::Options {
-        schema: forge_step::Schema::Ap214,
+        schema,
         name: name.into(),
         ..forge_step::Options::default()
     };
@@ -41,6 +41,12 @@ fn part(body: &Body, name: &str) -> Result<forge_step::Export, String> {
 
 /// The STEP files of a run, `name` the product's name (the file's stem).
 pub fn step(run: &Run, name: &str) -> Result<Vec<StepFile>, String> {
+    step_as(run, name, forge_step::Schema::Ap214)
+}
+
+/// `step` in a schema of the caller's choosing (AP214 or AP242). An assembly's structure is
+/// written as its solve wrote it.
+pub fn step_as(run: &Run, name: &str, schema: forge_step::Schema) -> Result<Vec<StepFile>, String> {
     if let Some(a) = &run.asm {
         return match &a.step {
             Some(Ok(text)) => Ok(vec![StepFile {
@@ -56,7 +62,7 @@ pub fn step(run: &Run, name: &str) -> Result<Vec<StepFile>, String> {
         Some(e) => format!("the part did not build: {}: {}", e.kind(), e.text()),
         None => "the part has no solid".to_string(),
     })?;
-    let e = part(&body, name)?;
+    let e = part(&body, name, schema)?;
     let mut out = vec![StepFile {
         suffix: String::new(),
         text: e.text,
@@ -65,7 +71,11 @@ pub fn step(run: &Run, name: &str) -> Result<Vec<StepFile>, String> {
     for s in &run.sheets {
         for (id, flat) in &s.unfolds {
             let Some(flat) = flat else { continue };
-            let e = part(&forge_model::finish(flat.clone()), &format!("{name}-{id}"))?;
+            let e = part(
+                &forge_model::finish(flat.clone()),
+                &format!("{name}-{id}"),
+                schema,
+            )?;
             out.push(StepFile {
                 suffix: format!("-{id}"),
                 text: e.text,

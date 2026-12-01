@@ -936,6 +936,51 @@ pub fn mesh_file(
 }
 
 /// `mesh_file`, written to `out`; what to say in the status bar.
+/// File › Export STEP: the part (or assembly) as STEP in `schema`, as one file to keep. A part
+/// with flat patterns is several files, handed over as one zip. What to say when it's taken.
+pub fn step_offer(
+    src: &str,
+    part: Option<&str>,
+    name: &str,
+    ap242: bool,
+) -> Result<crate::shell::offer::Offer, String> {
+    let dir = part.and_then(|p| std::path::Path::new(p).parent().map(std::path::Path::to_path_buf));
+    let opts = forge_lang::Options {
+        dir: dir.clone(),
+        ..forge_lang::Options::default()
+    };
+    let (run, _) = forge_lang::run(src, opts, Cache::default());
+    let stem = std::path::Path::new(part.unwrap_or(name))
+        .file_stem()
+        .map_or_else(|| "part".into(), |s| s.to_string_lossy().into_owned());
+    let schema = if ap242 {
+        forge_step::Schema::Ap242
+    } else {
+        forge_step::Schema::Ap214
+    };
+    let files = forge_lang::export::step_as(&run, &stem, schema)?;
+    let (name, kind, ext, bytes) = match files.as_slice() {
+        [one] => (format!("{stem}.step"), "STEP", "step", one.text.clone().into_bytes()),
+        many => {
+            let members: Vec<(String, Vec<u8>)> = many
+                .iter()
+                .map(|f| (format!("{stem}{}.step", f.suffix), f.text.clone().into_bytes()))
+                .collect();
+            let refs: Vec<(&str, &[u8])> = members.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
+            let zip = forge_mesh::zip::write(&refs).map_err(|e| format!("{e:?}"))?;
+            (format!("{stem}-step.zip"), "Zip archive", "zip", zip)
+        }
+    };
+    Ok(crate::shell::offer::Offer {
+        name,
+        kind,
+        ext,
+        bytes,
+        dir,
+        print: false,
+    })
+}
+
 pub fn export_mesh(
     src: &str,
     part: Option<&str>,

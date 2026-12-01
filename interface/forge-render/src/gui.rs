@@ -1092,6 +1092,17 @@ impl Gui {
                 }
                 a => a,
             };
+            // File › Export STEP: made here, offered as a file to keep (a save dialog, a download)
+            if let Action::ExportStep(ap242) = a {
+                if let Some(s) = &self.fg {
+                    let name = self.shell.name.clone();
+                    match crate::fg::step_offer(&s.src, s.path.as_deref(), &name, ap242) {
+                        Ok(o) => self.shell.offer = Some(o),
+                        Err(e) => self.shell.status = format!("Not exported: {e}"),
+                    }
+                }
+                continue;
+            }
             if let Action::PartColours(on) = a {
                 self.shell.view.pastel = on;
                 self.part_colours();

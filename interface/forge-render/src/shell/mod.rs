@@ -248,6 +248,8 @@ pub enum Action {
     SaveAs,
     /// File > Export STL / 3MF / OBJ: the host's file dialog, then `fg::export_mesh`.
     ExportMesh(forge_lang::meshfile::Format),
+    /// File › Export STEP (AP242 when true): the part or assembly as STEP, offered to keep.
+    ExportStep(bool),
     /// A ground or shadow switch of the View tab, flipped.
     Look(crate::look::Toggle),
 }
@@ -2081,6 +2083,16 @@ impl Shell {
             items.push(("New Drawing…", model_open.then_some(Action::NewDrawing)));
             // the part's mesh for printing and viewers: natively where the file dialog says, in a
             // page to the browser's downloads
+            // STEP for any CAD system: AP214, or AP242 (with its product data)
+            {
+                let page = cfg!(target_arch = "wasm32");
+                for (label, ap242) in [
+                    (if page { "Export STEP" } else { "Export STEP…" }, false),
+                    (if page { "Export STEP AP242" } else { "Export STEP AP242…" }, true),
+                ] {
+                    items.push((label, model_open.then_some(Action::ExportStep(ap242))));
+                }
+            }
             {
                 use forge_lang::meshfile::Format;
                 // ("…" where a file dialog follows: in a page the file downloads at once)
