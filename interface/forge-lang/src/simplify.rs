@@ -71,6 +71,10 @@ pub struct Source {
     pub state: Option<String>,
     /// The occurrences that state hides: left out, as a view would.
     pub hidden: BTreeSet<String>,
+    /// The source's configurations (its `configs(..)` rows) and the one its file chooses: what a
+    /// state can be picked from. Empty for a source with none, and for an exchange file.
+    pub states: Vec<String>,
+    pub chosen: Option<String>,
 }
 
 impl Source {
@@ -233,6 +237,11 @@ pub fn load(named: &Path, root: Option<&Path>) -> Result<Source, String> {
             Some(row) => hash128(format!("{:032x}#{row}", dependencies.digest()).as_bytes()),
             None => dependencies.digest(),
         };
+        let (states, chosen) = run
+            .props
+            .configs
+            .as_ref()
+            .map_or((Vec::new(), None), |t| (t.rows.clone(), Some(t.chosen.clone())));
         return Ok(Source {
             path: path.to_owned(),
             parts,
@@ -241,6 +250,8 @@ pub fn load(named: &Path, root: Option<&Path>) -> Result<Source, String> {
             dependencies,
             state,
             hidden,
+            states,
+            chosen,
         });
     }
 
@@ -306,6 +317,8 @@ pub fn load(named: &Path, root: Option<&Path>) -> Result<Source, String> {
         dependencies,
         state: None,
         hidden: BTreeSet::new(),
+        states: Vec::new(),
+        chosen: None,
     })
 }
 

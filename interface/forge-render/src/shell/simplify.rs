@@ -105,6 +105,9 @@ pub struct Previewed {
     pub faces_before: usize,
     pub faces_after: usize,
     pub report: String,
+    /// The source's states (its configurations) and the one its file chooses.
+    pub states: Vec<String>,
+    pub chosen: Option<String>,
 }
 
 /// What a refusal's fix button does.
@@ -213,6 +216,11 @@ impl Refusal {
 pub struct Panel {
     /// The source document's path.
     pub source: String,
+    /// The state (configuration) simplified: None for the one the file chooses.
+    pub state: Option<String>,
+    /// The source's states, and the one its file chooses, as the last preview found them.
+    pub states: Vec<String>,
+    pub file_chosen: Option<String>,
     /// Editing a derived document's rules: its path (OK refreshes it by these rules).
     pub derived: Option<String>,
     pub assembly: bool,
@@ -263,6 +271,9 @@ impl Panel {
             .map_or("part".into(), |s| s.to_string_lossy().to_string());
         Panel {
             source: source.into(),
+            state: None,
+            states: Vec::new(),
+            file_chosen: None,
             derived: None,
             assembly,
             holes: Limit::new(true, 5.0),
@@ -297,8 +308,9 @@ impl Panel {
     }
 
     /// The panel for a derived document's rules, as its recipe has them.
-    pub fn editing(derived: &str, source: &str, assembly: bool, r: &Rules) -> Panel {
+    pub fn editing(derived: &str, source: &str, state: Option<String>, assembly: bool, r: &Rules) -> Panel {
         let mut p = Panel::new(source, assembly);
+        p.state = state;
         p.derived = Some(derived.into());
         p.name = std::path::Path::new(derived)
             .file_name()
@@ -380,6 +392,14 @@ impl Panel {
             keep_faces: faces(&self.keep_faces),
             remove_faces: faces(&self.remove_faces),
             ..self.carried.clone()
+        }
+    }
+
+    /// The source as the engine is given it: the file, and `#ROW` for a state picked.
+    pub fn named_source(&self) -> String {
+        match &self.state {
+            Some(row) => format!("{}#{row}", self.source),
+            None => self.source.clone(),
         }
     }
 
@@ -503,6 +523,13 @@ pub enum Tint {
     Hover,
     /// Named by the engine's refusal.
     Refused,
+}
+
+/// An exclusion the source's state made (a component it hides), not a rule.
+fn hidden_by_state(c: &Change) -> bool {
+    c.why
+        .as_deref()
+        .is_some_and(|w| w.contains("hidden in configuration"))
 }
 
 /// The engine's actions that take something away.
@@ -656,6 +683,18 @@ pub fn summary(p: &Previewed, rules: &Rules, sys: System) -> (String, String) {
     if picked > 0 {
         goes.push(plural(picked, "picked face", "picked faces"));
     }
+    let hidden_n = p
+        .changes
+        .iter()
+        .filter(|c| c.action == "exclude" && hidden_by_state(c))
+        .count();
+    if hidden_n > 0 {
+        goes.push(plural(
+            hidden_n,
+            "component hidden by the state",
+            "components hidden by the state",
+        ));
+    }
     for (a, one, many) in [
         ("exclude", "component excluded", "components excluded"),
         (
@@ -667,11 +706,13 @@ pub fn summary(p: &Previewed, rules: &Rules, sys: System) -> (String, String) {
         ("envelope cylinder", "cylinder envelope", "cylinder envelopes"),
         ("merge", "merged into one solid", "merged into one solid"),
     ] {
-        if n(a) > 0 {
+        // the state's hidden components are counted apart, above
+        let k = if a == "exclude" { n(a) - hidden_n } else { n(a) };
+        if k > 0 {
             goes.push(if a == "merge" {
                 one.to_string()
             } else {
-                plural(n(a), one, many)
+                plural(k, one, many)
             });
         }
     }
@@ -687,6 +728,7 @@ pub fn summary(p: &Previewed, rules: &Rules, sys: System) -> (String, String) {
         .changes
         .iter()
         .filter_map(|c| match c.action {
+            "exclude" if hidden_by_state(c) => Some(format!("{} hidden", c.part)),
             "exclude" => Some(format!("{} excluded", c.part)),
             "remove internal" => Some(format!("{} inside", c.part)),
             "envelope" | "envelope cylinder" => Some(format!("{} enveloped", c.part)),
@@ -716,6 +758,8 @@ pub fn summary(p: &Previewed, rules: &Rules, sys: System) -> (String, String) {
 pub struct LinkView {
     /// The derived document's own path.
     pub path: String,
+    /// The source's state, when the document was made from one (`plate.fg#bare`).
+    pub state: Option<String>,
     /// Its source, as the recipe records it (relative to the document's folder), and absolute.
     pub source: String,
     pub source_abs: Option<String>,
@@ -762,7 +806,13 @@ impl Shell {
             && l.problem.is_none()
             && let Some(src) = &l.source_abs
         {
-            self.simplify.panel = Some(Panel::editing(&l.path, src, fg.assembly, &l.rules));
+            self.simplify.panel = Some(Panel::editing(
+                &l.path,
+                src,
+                l.state.clone(),
+                fg.assembly,
+                &l.rules,
+            ));
             return;
         }
         if fg.path.is_empty() {
@@ -1044,6 +1094,7 @@ fn input(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, sys: System, places: &mut
                 .color(t.warn),
         );
     }
+    state_row(ui, t, p, places);
     if !p.assembly {
         return;
     }
@@ -1055,8 +1106,16 @@ fn input(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, sys: System, places: &mut
     if parts.is_empty() {
         note(ui, t, "Components are listed once the preview has run");
     }
+    // the components the state hides (the engine leaves them out, saying so)
+    let hidden: BTreeSet<String> = p.ready().map_or_else(BTreeSet::new, |r| {
+        r.changes
+            .iter()
+            .filter(|c| c.action == "exclude" && hidden_by_state(c))
+            .map(|c| c.part.clone())
+            .collect()
+    });
     egui::Grid::new("simplify-components")
-        .num_columns(2)
+        .num_columns(3)
         .spacing(vec2(S2, S1))
         .show(ui, |ui| {
             for (k, (id, d)) in parts.iter().enumerate() {
@@ -1075,6 +1134,13 @@ fn input(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, sys: System, places: &mut
                         }
                     });
                 places.push((format!("simplify:mode:{k}"), c.response.rect));
+                if hidden.contains(id) {
+                    ui.label(
+                        RichText::new("hidden in this state")
+                            .font(theme::caption())
+                            .color(t.ink2),
+                    );
+                }
                 if m != was {
                     if m == Mode::Include {
                         p.modes.remove(id);
@@ -1102,13 +1168,70 @@ fn input(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, sys: System, places: &mut
         )
         .on_hover_text("Components wholly inside the others, and the cavities they close");
     places.push(("simplify:internal".into(), c.rect));
-    unavailable(
-        ui,
-        t,
-        "By view representation",
-        "Needs saved view states, not in this version yet: pick each component's row above",
-        places,
-    );
+}
+
+/// The state (configuration) simplified: the file's own choice, or one of its rows. A derived
+/// document keeps the state it was made from; another state is another document.
+fn state_row(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, places: &mut Places) {
+    let as_saved = |c: &Option<String>| match c {
+        Some(row) => format!("As saved ({row})"),
+        None => "As saved".to_string(),
+    };
+    // a file with no configurations has nothing to pick: no row (none until the first preview)
+    if p.derived.is_none() && p.states.is_empty() {
+        return;
+    }
+    let word = |p: &Panel| match &p.state {
+        Some(row) => row.clone(),
+        None => as_saved(&p.file_chosen),
+    };
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("State").font(theme::body()).color(t.ink2));
+        if p.derived.is_some() {
+            let r = ui
+                .add_enabled(
+                    false,
+                    egui::Button::new(RichText::new(word(p)).font(theme::body())),
+                )
+                .on_disabled_hover_text(
+                    "The state this document was made from; for another state, make another document",
+                );
+            places.push(("simplify:state".into(), r.rect));
+            return;
+        }
+        let mut pick = p.state.clone();
+        let c = egui::ComboBox::from_id_salt("simplify-state")
+            .width(170.0)
+            .selected_text(word(p))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut pick, None, as_saved(&p.file_chosen));
+                for row in &p.states {
+                    ui.selectable_value(&mut pick, Some(row.clone()), row);
+                }
+            });
+        places.push(("simplify:state".into(), c.response.rect));
+        if pick != p.state {
+            // a default name follows the state: `plate-bare-simplified.fg`
+            let stem = std::path::Path::new(&p.source)
+                .file_stem()
+                .map_or("part".into(), |s| s.to_string_lossy().to_string());
+            let named = |st: &Option<String>| match st {
+                Some(row) => format!("{stem}-{row}-simplified.fg"),
+                None => format!("{stem}-simplified.fg"),
+            };
+            if p.name == named(&p.state) {
+                p.name = named(&pick);
+            }
+            p.state = pick;
+        }
+    });
+    if p.state.is_some() {
+        note(
+            ui,
+            t,
+            "The view shows the part as saved; the counts and the result are this state's",
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1150,20 +1273,6 @@ fn limit_row(
         }
         ui.label(RichText::new(unit).font(theme::small()).color(t.ink2));
     });
-}
-
-/// A rule Inventor users look for that forgeCAD has not got: drawn off, the reason under it (and
-/// on hover).
-fn unavailable(ui: &mut Ui, t: &theme::Theme, label: &str, why: &str, places: &mut Places) {
-    let mut off = false;
-    let r = ui
-        .add_enabled(
-            false,
-            egui::Checkbox::new(&mut off, RichText::new(label).font(theme::body())),
-        )
-        .on_disabled_hover_text(why);
-    places.push((format!("simplify:na:{label}"), r.rect));
-    ui.add(egui::Label::new(RichText::new(why).font(theme::caption()).color(t.ink2)).wrap());
 }
 
 /// A group of rows under a header that folds; held open while one of its rules is on.
@@ -1642,6 +1751,8 @@ mod tests {
             faces_before: 10,
             faces_after: 8,
             report: String::new(),
+            states: vec![],
+            chosen: None,
         })));
         p
     }
@@ -1707,7 +1818,7 @@ mod tests {
             ..Rules::default()
         };
         r.envelopes.insert("bolt".into());
-        let p = Panel::editing("/p/d.fg", "/p/a.fg", true, &r);
+        let p = Panel::editing("/p/d.fg", "/p/a.fg", None, true, &r);
         assert_eq!(p.rules(), r);
         assert_eq!(p.name, "d.fg");
         // rules the panel has no row for yet come back as they were
@@ -1717,6 +1828,6 @@ mod tests {
             merge: true,
             ..r
         };
-        assert_eq!(Panel::editing("/p/d.fg", "/p/a.fg", true, &r).rules(), r);
+        assert_eq!(Panel::editing("/p/d.fg", "/p/a.fg", None, true, &r).rules(), r);
     }
 }

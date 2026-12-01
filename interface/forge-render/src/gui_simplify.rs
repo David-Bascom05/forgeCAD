@@ -120,6 +120,8 @@ pub fn previewed(source: &Path, rules: &Rules) -> Result<Previewed, String> {
     }
     Ok(Previewed {
         faces_before: src.faces().count(),
+        states: src.states.clone(),
+        chosen: src.chosen.clone(),
         faces_after: model.parts.iter().map(|(_, b)| b.face_ids().count()).sum(),
         changes: model.changes,
         parts,
@@ -171,13 +173,16 @@ impl Gui {
                 let l = doc::linked(&saved)?;
                 Some(match l {
                     Ok(l) => {
+                        // `plate.fg#bare`: the file, and the state it was made from
+                        let (file, state) = forge_lang::simplify::split_state(&l.source);
                         let abs = Path::new(&path)
                             .parent()
-                            .map(|d| d.join(&l.source))
+                            .map(|d| d.join(&file))
                             .and_then(|p| forge_dirs::fs::canonicalize(p).ok())
                             .map(|p| p.display().to_string());
                         LinkView {
                             path,
+                            state,
                             source: l.source.display().to_string(),
                             problem: abs.is_none().then(|| "The source is missing".to_string()),
                             source_abs: abs,
@@ -190,6 +195,7 @@ impl Gui {
                     }
                     Err(e) => LinkView {
                         path,
+                        state: None,
                         source: String::new(),
                         source_abs: None,
                         paused: false,
@@ -239,7 +245,7 @@ impl Gui {
             _ => (false, 0),
         };
         p.unsaved = unsaved;
-        let key = (p.source.clone(), p.rules(), text);
+        let key = (p.named_source(), p.rules(), text);
         if p.busy || self.simp.preview.is_some() || self.simp.asked.as_ref() == Some(&key) {
             return;
         }
@@ -406,7 +412,7 @@ impl Gui {
                     self.simp.ok = Some(recv);
                     let waker = self.waker.clone();
                     let (source, derived, out, detach) = (
-                        p.source.clone(),
+                        p.named_source(),
                         p.derived.clone(),
                         output_path(&p.source, &p.name),
                         p.break_link,
@@ -466,7 +472,15 @@ impl Gui {
                 p.busy = false;
                 p.shown = Some(match refused {
                     Some(r) => Err(r),
-                    None => Ok(std::sync::Arc::new(got.expect("not refused"))),
+                    None => {
+                        let got = got.expect("not refused");
+                        // the states to pick from; the file's own choice only from a preview of it
+                        p.states = got.states.clone();
+                        if p.state.is_none() {
+                            p.file_chosen = got.chosen.clone();
+                        }
+                        Ok(std::sync::Arc::new(got))
+                    }
                 });
             }
             if let Some(v) = &mut self.view {

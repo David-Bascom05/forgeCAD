@@ -596,3 +596,161 @@ fn a_cylinder_envelope_and_a_merge_are_the_clis() {
     assert!(w < 360.0, "the panel widened to {w}");
     shot(&mut h, "simplify-10-cylinder-merge");
 }
+
+/// A plate with a boss and a bore through it; the bare state has neither (as the CLI's state
+/// test has it).
+const STATES: &str = "shared state = configs(default: \"full\",
+  full: {t: 4},
+  bare: {t: 4, suppress: [\"boss\"]})
+shared t = state.t
+sketch plan(on: xy) {
+  o = rect(corner: (0, 0), size: (40, 20))
+}
+base = extrude(plan, t)
+sketch top(on: base.end) {
+  c = circle((20, 10), 5)
+}
+boss = extrude(top.c, 6)
+sketch bore(on: boss.end) {
+  c = circle((20, 10), 2)
+}
+bore_cut = cut(bore.c, thru)
+";
+
+#[test]
+fn a_state_is_picked_previewed_written_and_kept_as_the_cli_does() {
+    let d = scratch("states");
+    let file = d.join("states.fg");
+    std::fs::write(&file, STATES).unwrap();
+    let Some(mut h) = open((1400.0, 860.0), &file) else {
+        return;
+    };
+    assert!(h.click("tool:Simplify"));
+    wait(&mut h, "a first preview", ready);
+    // the file's states, its own choice first
+    {
+        let p = h.gui.shell.simplify.panel.as_ref().unwrap();
+        assert_eq!(p.states, ["full", "bare"]);
+        assert_eq!(p.file_chosen.as_deref(), Some("full"));
+        assert!(h.gui.shell.place("simplify:state").is_some());
+    }
+    // the bare state (the plate alone: 6 faces): its preview is the CLI's for `states.fg#bare`
+    h.gui.shell.simplify.panel.as_mut().unwrap().state = Some("bare".into());
+    h.gui.shell.simplify.panel.as_mut().unwrap().name = "states-bare-simplified.fg".into();
+    h.step();
+    wait(&mut h, "the bare preview", |g| {
+        ready(g)
+            && g.shell
+                .simplify
+                .panel
+                .as_ref()
+                .unwrap()
+                .named_source()
+                .ends_with("#bare")
+            && g.shell
+                .simplify
+                .panel
+                .as_ref()
+                .unwrap()
+                .ready()
+                .unwrap()
+                .faces_before
+                == 6
+    });
+    let src = file.to_str().unwrap();
+    let named = format!("{src}#bare");
+    let p = h.gui.shell.simplify.panel.clone().unwrap();
+    let want = cli(&["preview", &named, "--holes", "5"]);
+    assert_eq!(p.ready().unwrap().report, want.to_string());
+    shot(&mut h, "simplify-11-state");
+    // OK: the CLI's document for the same state, byte for byte; its link names the state
+    assert!(h.click("simplify:ok"));
+    let derived = d.join("states-bare-simplified.fg");
+    wait(&mut h, "the derived document open", |g| {
+        g.shell.simplify.panel.is_none()
+            && g.fg
+                .as_ref()
+                .and_then(|s| s.path.as_deref())
+                .is_some_and(|p| p.ends_with("states-bare-simplified.fg"))
+    });
+    let cli_doc = d.join("cli-bare.fg");
+    cli(&["create", &named, "--holes", "5", "-o", cli_doc.to_str().unwrap()]);
+    assert_eq!(std::fs::read(&derived).unwrap(), std::fs::read(&cli_doc).unwrap());
+    wait(&mut h, "the link checked", |g| {
+        g.shell
+            .simplify
+            .link
+            .as_ref()
+            .is_some_and(|l| l.problem.is_none() && l.changed == Some(false))
+    });
+    let l = h.gui.shell.simplify.link.clone().unwrap();
+    assert_eq!(l.state.as_deref(), Some("bare"));
+    assert_eq!(l.source, "states.fg#bare");
+    // Edit rules: the state comes back, fixed (another state is another document)
+    assert!(h.click("simplify:link:edit"));
+    h.step();
+    let p = h.gui.shell.simplify.panel.as_ref().expect("the panel, editing");
+    assert_eq!(p.state.as_deref(), Some("bare"));
+    assert!(p.named_source().ends_with("states.fg#bare"));
+}
+
+#[test]
+fn an_assembly_state_says_which_components_it_hides() {
+    let d = scratch("asm-states");
+    std::fs::write(
+        d.join("cube.fg"),
+        "sketch s(on: xy) {\n  r = rect(corner: (0, 0), size: (10, 10))\n}\nc = extrude(s, 10)\n",
+    )
+    .unwrap();
+    let asm = d.join("asm.fg");
+    std::fs::write(
+        &asm,
+        "assembly\nshared view = configs(default: \"all\",\n  all: {},\n  lean: {instances: {b: \"suppressed\", c: \"hidden\"}})\na = part(\"cube.fg\", ground: true)\nb = part(\"cube.fg\", ground: true, at: pose(at: (0, 0, 50)))\nc = part(\"cube.fg\", ground: true, at: pose(at: (0, 0, 100)))\n",
+    )
+    .unwrap();
+    let Some(mut h) = open((1400.0, 860.0), &asm) else {
+        return;
+    };
+    assert!(h.click("tab:Assemble"));
+    h.step();
+    assert!(h.click("tool:Simplify"));
+    wait(&mut h, "a first preview", ready);
+    h.gui.shell.simplify.panel.as_mut().unwrap().state = Some("lean".into());
+    h.step();
+    wait(&mut h, "the lean preview", |g| {
+        ready(g)
+            && g.shell
+                .simplify
+                .panel
+                .as_ref()
+                .unwrap()
+                .ready()
+                .unwrap()
+                .changes
+                .iter()
+                .any(|c| c.part == "c" && c.action == "exclude")
+    });
+    let p = h.gui.shell.simplify.panel.clone().unwrap();
+    let want = cli(&[
+        "preview",
+        &format!("{}#lean", asm.to_str().unwrap()),
+        "--holes",
+        "5",
+    ]);
+    assert_eq!(p.ready().unwrap().report, want.to_string());
+    // c hidden, said so on its row; b suppressed, not a row at all
+    let ids: Vec<String> = p.ready().unwrap().parts.iter().map(|b| b.id.clone()).collect();
+    assert!(!ids.contains(&"b".to_string()), "{ids:?}");
+    let c = p.ready().unwrap().changes.iter().find(|c| c.part == "c").unwrap();
+    assert!(c.why.as_deref().unwrap().contains("hidden in configuration lean"));
+    let (head, _) = forge_render::shell::simplify::summary(
+        p.ready().unwrap(),
+        &p.rules(),
+        forge_render::shell::ux::System::Metric,
+    );
+    assert!(
+        head.contains("1 component hidden by the state") && head.ends_with("(c hidden)"),
+        "{head}"
+    );
+    shot(&mut h, "simplify-12-assembly-state");
+}
