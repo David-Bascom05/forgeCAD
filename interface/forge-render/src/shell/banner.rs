@@ -36,35 +36,85 @@ impl Shell {
         let head = ui.fonts_mut(|f| f.layout_no_wrap("Build failed".into(), theme::medium(13.0), t.error));
         let button_w = 96.0;
         let room = max_w - head.size().x - button_w - 18.0 - 4.0 * S2 - 2.0 * S3;
+        // a narrow view (a 480 px window): the icon, "Build failed" and Show issues on two rows,
+        // the error on hover, and clear of the view's switches (Axes, Grid ..) at its top left
+        let compact = v.width() < max_w + 2.0 * S2 || room < 80.0;
         let body = ui.fonts_mut(|f| {
             let mut job = egui::text::LayoutJob::simple_singleline(what, theme::small(), t.ink);
             job.wrap = egui::text::TextWrapping::truncate_at_width(room.max(40.0));
             f.layout_job(job)
         });
-        let h = theme::CONTROL_H + 2.0 * S1 + 2.0;
-        let w = 2.0 * S3 + 18.0 + S2 + head.size().x + S2 + body.size().x + 2.0 * S2 + button_w;
-        let r = Rect::from_min_size(pos2(v.center().x - w * 0.5, v.top() + 10.0), vec2(w, h));
+        let row = theme::CONTROL_H + 2.0 * S1 + 2.0;
+        let (w, h) = if compact {
+            (
+                (18.0 + S2 + head.size().x).max(button_w) + 2.0 * S3,
+                2.0 * row - S1,
+            )
+        } else {
+            (
+                2.0 * S3 + 18.0 + S2 + head.size().x + S2 + body.size().x + 2.0 * S2 + button_w,
+                row,
+            )
+        };
+        // below the switches when they would be under it
+        let switches = ["view:axes", "view:grid", "view:planes", "view:anchors"]
+            .iter()
+            .filter_map(|n| self.place(n))
+            .reduce(|a, b| a.union(b));
+        // (narrow, below the switches' row in any case: their places may come later this frame)
+        let mut top = if compact {
+            v.top() + 10.0 + theme::CONTROL_H + S2
+        } else {
+            v.top() + 10.0
+        };
+        // (narrow, under the switches at the left: the view cube holds the top right)
+        let mut x0 = if compact {
+            v.left() + S2
+        } else {
+            (v.center().x - w * 0.5).max(v.left() + S2)
+        };
+        if let Some(sw) = switches
+            && Rect::from_min_size(pos2(x0, top), vec2(w, h)).intersects(sw.expand(S1))
+        {
+            top = sw.bottom() + S2;
+            x0 = (v.center().x - w * 0.5).max(v.left() + S2);
+        }
+        let r = Rect::from_min_size(pos2(x0, top), vec2(w, h));
         let p = ui.painter().clone();
         // the panel's own shadow, by hand: this is painted, not a window
         p.rect_filled(r.translate(vec2(0.0, 2.0)).expand(1.0), theme::R2, t.shadow);
         p.rect_filled(r, theme::R2, t.surface);
         p.rect_stroke(r, theme::R2, Stroke::new(1.0, t.error), StrokeKind::Inside);
+        let line = if compact {
+            r.top() + row * 0.5
+        } else {
+            r.center().y
+        };
         let mut x = r.left() + S3;
-        super::icons::draw(&p, pos2(x, r.center().y - 9.0), 18.0, "warning", 1.5, t.error);
+        super::icons::draw(&p, pos2(x, line - 9.0), 18.0, "warning", 1.5, t.error);
         x += 18.0 + S2;
         let hw = head.size();
-        p.galley(pos2(x, r.center().y - hw.y * 0.5), head, t.error);
+        p.galley(pos2(x, line - hw.y * 0.5), head, t.error);
         x += hw.x + S2;
-        let bw = body.size();
-        p.galley(pos2(x, r.center().y - bw.y * 0.5), body, t.ink);
-        let b = Rect::from_min_size(
-            pos2(
-                r.right() - S1 - 2.0 - button_w,
-                r.center().y - theme::CONTROL_H * 0.5,
-            ),
-            vec2(button_w, theme::CONTROL_H),
-        );
-        // the whole of the first error, where it's cut short
+        if !compact {
+            let bw = body.size();
+            p.galley(pos2(x, line - bw.y * 0.5), body, t.ink);
+        }
+        let b = if compact {
+            Rect::from_min_size(
+                pos2(r.left() + S3, r.bottom() - S1 - 2.0 - theme::CONTROL_H),
+                vec2(button_w, theme::CONTROL_H),
+            )
+        } else {
+            Rect::from_min_size(
+                pos2(
+                    r.right() - S1 - 2.0 - button_w,
+                    r.center().y - theme::CONTROL_H * 0.5,
+                ),
+                vec2(button_w, theme::CONTROL_H),
+            )
+        };
+        // the whole of the first error, where it's cut short (or, narrow, not shown)
         ui.interact(r, ui.scope_id().with("build-banner"), Sense::hover())
             .on_hover_text(&first.text);
         let resp = ui.interact(b, ui.scope_id().with("build-banner:issues"), Sense::click());

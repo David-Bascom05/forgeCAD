@@ -21,12 +21,16 @@ on:
       - "verify/aeneas/forge-bool-core/**"
       - "verify/forge-exact/**"
       - ".github/workflows/forge-bool-core-proof.yml"
+      # the Lake cache key (lake-cache.py)
+      - "tools/ci/lake-cache.py"
   pull_request:
     paths:
       - "kernel/forge-bool-core/**"
       - "verify/aeneas/forge-bool-core/**"
       - "verify/forge-exact/**"
       - ".github/workflows/forge-bool-core-proof.yml"
+      # the Lake cache key (lake-cache.py)
+      - "tools/ci/lake-cache.py"
   workflow_dispatch:
 
 # A new push to a pull request cancels that pull request's runs still queued or running for its

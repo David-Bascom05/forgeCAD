@@ -2266,6 +2266,11 @@ fn conic_at(w: f64, th: Turn, v: f64) -> ConicAt {
 }
 
 impl ConicPipe {
+    /// The radius of the pipe the conic is drawn over.
+    pub fn radius(&self) -> f64 {
+        self.pipe.radius
+    }
+
     /// The conic of weight w over `pipe`'s feet; None where the pipe rests on a rail (a rim) or
     /// its contacts come within a degree of folding back on each other (no apex near enough to
     /// bound), anywhere along `range` of its spine, sampled with each sample's slope.

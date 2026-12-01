@@ -34,6 +34,7 @@ pub mod machines;
 pub use forge_memo as memo;
 pub mod probing;
 pub mod prof;
+pub mod release;
 pub mod sim;
 pub mod toollog;
 pub mod toolstore;
@@ -52,6 +53,11 @@ use std::path::{Path, PathBuf};
 /// the skip's differential test). Off by default.
 #[doc(hidden)]
 pub static FULL_STOCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Runs the G5 machine check (`Cam::machine_checks`). Off only in tests/stock_skip.rs: G5 reads the
+/// posted text, not the staged stock, and the test compares the text. On by default.
+#[doc(hidden)]
+pub static MACHINE_CHECK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// The peck retract and chip-break lift (mm) the posted cycles are read with: the controls'
 /// usual values by default; tests/peck.rs sets others to show the verdicts do not depend on them.
@@ -429,6 +435,16 @@ pub struct OpOut {
     pub finish: Option<Finish>,
     /// A probing op's points and what it measures (None for a cutting op).
     pub probe: Option<probing::ProbeOut>,
+    /// The op's own coolant (`coolant:` on the op): over the program's and the path's own.
+    pub coolant: Option<forge_post::Coolant>,
+    /// Cutter radius compensation (`contour(.., comp: "wear", wear: W)`): the side the control
+    /// puts the tool on, and the most the wear register may hold (mm). The path posted is the
+    /// tool centre's; certified as posted, and again with every body grown by what the register
+    /// can move it (`comp_check`).
+    pub comp: Option<(forge_post::CompSide, f64)>,
+    /// A stop the user placed before the op (`stop: "message"`, M00; `optional_stop:`, M01):
+    /// optional or not, and the message for the operator.
+    pub stop: Option<(bool, String)>,
 }
 
 /// `Cam::check`'s answer for one op: clear only if it was posted and every check passed.
@@ -458,6 +474,11 @@ pub struct ProgramOut {
     /// `OutOfOrder`, ..).
     pub code: Option<String>,
     pub round_trip: bool,
+    /// In inches (`units: "inch"`): lengths in 10^-decimals inch, feeds in inch/min.
+    pub inch: bool,
+    /// Posted with the user's own post (a project's `cam/posts/NAME.toml`): its file, relative
+    /// to the document, and its source (the machine run and the timing read the program with it).
+    pub post_file: Option<(String, String)>,
 }
 
 /// Each built-in's arguments: keywords, and `#0`, `#1`.. for positionals. `named_of` refuses any
@@ -536,6 +557,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "max_deflection",
             "min_feed",
             "max_feed",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -567,6 +591,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "max_deflection",
             "min_feed",
             "max_feed",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -600,6 +627,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "max_deflection",
             "min_feed",
             "max_feed",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -646,6 +676,11 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "max_deflection",
             "min_feed",
             "max_feed",
+            "coolant",
+            "comp",
+            "wear",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -678,6 +713,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "max_deflection",
             "min_feed",
             "max_feed",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -696,6 +734,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "tap_vc",
             "tap_rpm",
             "allowance",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -726,6 +767,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "max_deflection",
             "min_feed",
             "max_feed",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -757,6 +801,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "max_deflection",
             "min_feed",
             "max_feed",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -788,6 +835,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "max_deflection",
             "min_feed",
             "max_feed",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -815,6 +865,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "max_deflection",
             "min_feed",
             "max_feed",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -846,6 +899,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "max_deflection",
             "min_feed",
             "max_feed",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -871,13 +927,16 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "split",
             "decimals",
             "feed_decimals",
-            "coolant",
+            "units",
             // read by CAM-UI's export (cam/ui-3 export.rs)
             "file",
             "ext",
             "out",
             "comment",
             "tools",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     // the 3-axis ops (`step` the step-down, `down` its old name until the next train; parallel
@@ -915,6 +974,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "ramp",
             "grid",
             "fit",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -951,6 +1013,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "ramp",
             "stepover",
             "fit",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -986,6 +1051,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "min_feed",
             "max_feed",
             "ramp",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -1026,6 +1094,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "max_feed",
             "ramp",
             "stepover",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -1065,6 +1136,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "min_feed",
             "max_feed",
             "ramp",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -1108,6 +1182,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "min_feed",
             "max_feed",
             "ramp",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -1151,6 +1228,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "min_feed",
             "max_feed",
             "ramp",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -1193,6 +1273,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "min_feed",
             "max_feed",
             "ramp",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -1234,6 +1317,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "min_feed",
             "max_feed",
             "ramp",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -1274,6 +1360,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "min_feed",
             "max_feed",
             "ramp",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -1313,6 +1402,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "min_feed",
             "max_feed",
             "ramp",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     ("box", &["margin", "below", "min", "max"]),
@@ -1416,12 +1508,15 @@ fn edit_distance(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
-/// A program's own post options (`program(.., decimals:, feed_decimals:, coolant:)`).
+/// A program's own post options (`program(.., decimals:, feed_decimals:, coolant:, units:)`).
 #[derive(Clone, Copy, Debug, Default)]
 struct PostOpts {
     decimals: Option<u32>,
     feed_decimals: Option<u32>,
     coolant: Option<forge_post::Coolant>,
+    /// `units: "inch"`: lengths in inches and feeds in inch/min, at the dialect's inch decimals,
+    /// under its cited inch code (refused where it has none).
+    inch: bool,
 }
 
 /// A leftover's boxes, why, radius and lowest tip (as `Leftover` holds them).
@@ -1469,6 +1564,9 @@ pub struct SetupView<'a> {
 }
 
 pub struct Cam {
+    /// Per placed setup on a machine forge-machine defines, what its machine check took
+    /// (sim::MachineNote): the geometry, and what of the real machine it does not hold.
+    pub machines: Vec<sim::MachineNote>,
     pub leftover: Vec<Leftover>,
     pub leftover_done: bool,
     pub ok: bool,
@@ -1499,6 +1597,9 @@ pub struct Cam {
     /// of (`frames_wanted`): such a part is loaded with its anchors and those sketches asked,
     /// so the ops' sketch frames come from that run. Empty for most documents.
     frames: BTreeMap<String, Vec<String>>,
+    /// The project's own posts (`cam/posts/*.toml` beside the document), by file stem: the file
+    /// (relative) and its text, read as data when a program names one (`forge_post::Dialect::user`).
+    posts: BTreeMap<String, (String, String)>,
     /// Set on the prefetch pass only (`prefetch`): the 3D ops' generator calls recorded, not
     /// made; every op stops before its generation.
     prefetch: Option<Vec<Prefetch>>,
@@ -1574,8 +1675,19 @@ impl PartIn {
 /// whole-number limit (< 2^53) times 10^k is an integer, compared with q in u128 (10^22 · 2^53
 /// < 2^127), so F exactly at the limit passes; any other limit scaled in outward-rounded
 /// arithmetic (its lower end), so a pass is never a rounding.
-fn feed_over(q: i64, k: u32, max_feed: f64) -> bool {
+fn feed_over(q: i64, k: u32, inch: bool, max_feed: f64) -> bool {
     let k = k.min(22);
+    if inch {
+        // q · 10^-k inch/min = q · 254 / 10^(k+1) mm/min: over when q · 254 > max · 10^(k+1)
+        if max_feed >= 0.0 && max_feed.fract() == 0.0 && max_feed < 9007199254740992.0 && k < 22 {
+            return q > 0 && (q as u128) * 254 > (max_feed as u128) * 10u128.pow(k + 1);
+        }
+        // otherwise enclosed: over if it may be (q · 254 against max · 10^(k+1), each an interval)
+        let iv = forge_cam_geom::ival::Ival::pt;
+        let fq = iv(q as f64).mul(iv(254.0)).hi;
+        let fmax = iv(max_feed).mul(iv(10f64.ipow(k as i32 + 1))).lo;
+        return fq > fmax || fmax.is_nan();
+    }
     if max_feed >= 0.0 && max_feed.fract() == 0.0 && max_feed < 9007199254740992.0 {
         return q > 0 && (q as u128) > (max_feed as u128) * 10u128.pow(k);
     }
@@ -2550,6 +2662,37 @@ fn get_str(m: &BTreeMap<String, V>, k: &str, default: Option<&str>) -> Result<St
     }
 }
 
+/// The project's own posts: each `cam/posts/NAME.toml` beside the document, its text by NAME
+/// (only files of at most `forge_post::USER_MAX` bytes are read; a bigger one is kept as a text
+/// over the limit, so `Dialect::user` refuses it by its size when a program names it). Through
+/// forge_dirs::fs (the browser has no std file system). Nothing is read unless the folder is.
+fn user_posts(dir: &Path) -> BTreeMap<String, (String, String)> {
+    let mut out = BTreeMap::new();
+    let pdir = dir.join("cam").join("posts");
+    let Ok(rd) = forge_dirs::fs::read_dir(&pdir) else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.extension().and_then(|x| x.to_str()) != Some("toml") {
+            continue;
+        }
+        let Some(stem) = p.file_stem().and_then(|x| x.to_str()) else {
+            continue;
+        };
+        let small = e
+            .metadata()
+            .is_ok_and(|m| m.len() as usize <= forge_post::USER_MAX);
+        let text = if small {
+            forge_dirs::fs::read_to_string(&p).unwrap_or_default()
+        } else {
+            "#".repeat(forge_post::USER_MAX + 1)
+        };
+        out.insert(stem.to_string(), (format!("cam/posts/{stem}.toml"), text));
+    }
+    out
+}
+
 /// The workholding library a document sees: the built-in set (read once, shared), with the
 /// project's `cam/workholding/*.toml` beside the document on top when there are any. A project
 /// file that does not read leaves the built-in set, and says why (the second value), so a
@@ -2664,6 +2807,7 @@ fn run_shared(src: &str, dir: &Path, lib: std::sync::Arc<Library>) -> Cam {
         ok: true,
         errors: vec![],
         error_codes: vec![],
+        machines: vec![],
         warnings: vec![],
         parts: vec![],
         tools: vec![],
@@ -2675,6 +2819,7 @@ fn run_shared(src: &str, dir: &Path, lib: std::sync::Arc<Library>) -> Cam {
         jaws: vec![],
         wh: wh_lib,
         frames: BTreeMap::new(),
+        posts: user_posts(dir),
         prefetch: None,
     };
     if let Some(w) = wh_why {
@@ -2791,6 +2936,12 @@ fn run_shared(src: &str, dir: &Path, lib: std::sync::Arc<Library>) -> Cam {
             ));
         }
     }
+    {
+        let _sp = prof::span(|| "machine\t-\t-".to_string());
+        if MACHINE_CHECK.load(std::sync::atomic::Ordering::Relaxed) {
+            cam.machine_checks();
+        }
+    }
     if cam.ops.iter().any(|o| o.status != "built") || cam.programs.iter().any(|p| p.error.is_some()) {
         cam.ok = false;
     }
@@ -2825,6 +2976,7 @@ impl Cam {
             ok: true,
             errors: vec![],
             error_codes: vec![],
+            machines: vec![],
             warnings: vec![],
             parts: vec![],
             tools: vec![],
@@ -2836,6 +2988,7 @@ impl Cam {
             wh: self.wh.clone(),
             jaws: vec![],
             frames: self.frames.clone(),
+            posts: self.posts.clone(),
             prefetch: Some(Vec::new()),
         };
         prof::muted(|| pre.exec(prog, src, dir));
@@ -2904,6 +3057,21 @@ impl Cam {
                             let _sp = prof::span(|| format!("stmt\t{fname}\t{name}"));
                             self.call(name, fname, &a, dir)?
                         };
+                        // a contour's cutter radius compensation (`comp:`, `wear:`)
+                        if let V::Op(i) = &v
+                            && self.ops[*i].kind == "contour"
+                        {
+                            self.ops[*i].comp = comp_of(&a)?;
+                        }
+                        // a stop the user placed before an op (`stop:` M00, `optional_stop:` M01)
+                        if let V::Op(i) = &v {
+                            self.ops[*i].stop = stop_of(&a)?;
+                        }
+                        // an op's own coolant, over the program's (`coolant:` on any op)
+                        if let (V::Op(i), Some(c)) = (&v, a.get("coolant")) {
+                            let m = self.setups[self.ops[*i].setup].machine.clone();
+                            self.ops[*i].coolant = Some(coolant_of(c, &self.lib, &[m.as_str()])?);
+                        }
                         if let Some(t0) = t0 {
                             eprintln!("{name}: {:?}", t0.elapsed());
                         }
@@ -3037,6 +3205,125 @@ pub fn rapid_legs(from: [f64; 3], to: [f64; 3], zs: f64) -> Vec<[f64; 3]> {
 /// z-level's default floor over a bare support: one posting step above it (0.0001 in, the
 /// coarsest common post's step: a metric post's 0.001 mm rounds it up, an inch post's is it).
 const ZLEVEL_SUPPORT_STEP: f64 = 0.00254;
+
+/// A stop the user placed before an op: `stop: "message"` (a program stop, M00) or
+/// `optional_stop: "message"` (M01, only with the control's optional-stop switch on); the
+/// message is the operator's, written as a comment before it. Not both.
+fn stop_of(a: &BTreeMap<String, V>) -> Result<Option<(bool, String)>, String> {
+    let word = |k: &str| -> Result<Option<String>, String> {
+        match a.get(k) {
+            None => Ok(None),
+            Some(V::Str(m)) if !m.trim().is_empty() => Ok(Some(m.trim().to_string())),
+            Some(_) => Err(format!(
+                "`{k}:` is the message for the operator: `{k}: \"turn the part over\"`"
+            )),
+        }
+    };
+    match (word("stop")?, word("optional_stop")?) {
+        (Some(_), Some(_)) => Err("`stop:` or `optional_stop:`, not both".into()),
+        (Some(m), None) => Ok(Some((false, m))),
+        (None, Some(m)) => Ok(Some((true, m))),
+        (None, None) => Ok(None),
+    }
+}
+
+/// A contour's cutter radius compensation: `comp: "computer"` (the default: the tool centre's
+/// path, no G41/G42), `"wear"` (the same path under G41/G42 with the tool's number as D, so the
+/// control adds only what its wear register holds: at most `wear:`, default 0.1 mm), or
+/// `"inverse_wear"` (the other side, the register's sign reversed). `"control"` (the part's edge
+/// posted, the control offsetting by the whole radius) is refused: its path is the control's to
+/// compute, not certified here. Wear needs each loop's leads to begin and end with a line longer
+/// than the wear (the control's entry and exit move), and no tabs (a tab's vertical move has no
+/// XY motion, which compensation cannot follow).
+fn comp_of(a: &BTreeMap<String, V>) -> Result<Option<(forge_post::CompSide, f64)>, String> {
+    let words = "comp: \"computer\", \"wear\" or \"inverse_wear\"";
+    let mode = match a.get("comp") {
+        None => {
+            if a.contains_key("wear") {
+                return Err("`wear:` is for `comp: \"wear\"` (or \"inverse_wear\")".into());
+            }
+            return Ok(None);
+        }
+        Some(V::Str(m)) => m.as_str(),
+        Some(_) => return Err(words.into()),
+    };
+    let inverse = match mode {
+        "computer" => return Ok(None),
+        "wear" => false,
+        "inverse_wear" => true,
+        "control" => {
+            return Err("comp: \"control\" (the part's edge posted, the control offsetting by the whole tool radius) is not certified: the path would be the control's to compute. Use comp: \"wear\" (the tool centre's path posted; the register holds the wear)".into());
+        }
+        _ => return Err(words.into()),
+    };
+    let wear = get_num(a, "wear", Some(0.1))?;
+    if !(wear.is_finite() && wear > 0.0 && wear <= 5.0) {
+        return Err("wear: the most the wear register may hold, mm, over 0 and at most 5".into());
+    }
+    // the leads: the control enters on the lead-in's line and leaves on the lead-out's
+    let lead = get_str(a, "lead", Some("none"))?;
+    let need = format!(
+        "comp: \"{mode}\" needs a lead whose line is longer than the wear ({wear} mm): add `lead: \"line\"`, or `lead: \"arc\", lead_length: L` with L over {wear} (and lead_radius over it)"
+    );
+    match lead.as_str() {
+        "line" => {
+            if a.get("lead_length").and_then(num).is_some_and(|l| l <= wear) {
+                return Err(need);
+            }
+        }
+        "arc" => {
+            let l = a.get("lead_length").and_then(num).unwrap_or(0.0);
+            let r = a.get("lead_radius").and_then(num);
+            if l <= wear || r.is_some_and(|r| r <= wear) {
+                return Err(need);
+            }
+        }
+        _ => return Err(need),
+    }
+    for k in ["tabs", "tab_spacing", "tab_at"] {
+        if a.contains_key(k) {
+            return Err(format!(
+                "comp: \"{mode}\" and `{k}:`: a tab's vertical move has no XY motion, which the control cannot compensate; cut the tabs without compensation"
+            ));
+        }
+    }
+    // climb puts the part on the tool's right: the tool left of its path (G41)
+    let climb = !matches!(a.get("direction"), Some(V::Str(s)) if s == "conventional");
+    let left = climb != inverse;
+    Ok(Some((
+        if left {
+            forge_post::CompSide::Left
+        } else {
+            forge_post::CompSide::Right
+        },
+        wear,
+    )))
+}
+
+/// A `coolant:` word, checked against each named machine's coolants ("off" always taken).
+fn coolant_of(v: &V, lib: &Library, machines: &[&str]) -> Result<forge_post::Coolant, String> {
+    let words = "coolant: \"flood\", \"mist\", \"through\" or \"off\"";
+    let V::Str(c) = v else { return Err(words.into()) };
+    let k = match c.as_str() {
+        "flood" => forge_post::Coolant::Flood,
+        "mist" => forge_post::Coolant::Mist,
+        "through" => forge_post::Coolant::Through,
+        "off" => forge_post::Coolant::Off,
+        _ => return Err(words.into()),
+    };
+    for m in machines {
+        if let Ok(mr) = lib.machine(m)
+            && c != "off"
+            && !mr.coolants.iter().any(|x| x == c)
+        {
+            return Err(format!(
+                "coolant: the machine `{m}` has no {c} coolant (it has: {})",
+                mr.coolants.join(", ")
+            ));
+        }
+    }
+    Ok(k)
+}
 
 fn line_of(src: &str, at: usize) -> usize {
     src[..at.min(src.len())].bytes().filter(|b| *b == b'\n').count() + 1
@@ -3664,35 +3951,22 @@ impl Cam {
                 };
                 let coolant = match a.get("coolant") {
                     None => None,
-                    Some(V::Str(c)) => {
-                        let k = match c.as_str() {
-                            "flood" => forge_post::Coolant::Flood,
-                            "mist" => forge_post::Coolant::Mist,
-                            "through" => forge_post::Coolant::Through,
-                            "off" => forge_post::Coolant::Off,
-                            _ => return Err("coolant: \"flood\", \"mist\", \"through\" or \"off\"".into()),
-                        };
-                        // the machine must have it
-                        for &si in &su {
-                            let m = &self.setups[si].machine;
-                            if let Ok(mr) = self.lib.machine(m)
-                                && c != "off"
-                                && !mr.coolants.iter().any(|x| x == c)
-                            {
-                                return Err(format!(
-                                    "coolant: the machine `{m}` has no {c} coolant (it has: {})",
-                                    mr.coolants.join(", ")
-                                ));
-                            }
-                        }
-                        Some(k)
+                    Some(v) => {
+                        let ms: Vec<&str> = su.iter().map(|&si| self.setups[si].machine.as_str()).collect();
+                        Some(coolant_of(v, &self.lib, &ms)?)
                     }
-                    Some(_) => return Err("coolant: \"flood\", \"mist\", \"through\" or \"off\"".into()),
+                };
+                let inch = match a.get("units") {
+                    None => false,
+                    Some(V::Str(u)) if u == "mm" => false,
+                    Some(V::Str(u)) if u == "inch" => true,
+                    Some(_) => return Err("units: \"mm\" or \"inch\"".into()),
                 };
                 let opts = PostOpts {
                     decimals: digits("decimals", 6.0)?,
                     feed_decimals: digits("feed_decimals", 4.0)?,
                     coolant,
+                    inch,
                 };
                 // `split: "setup"`: one program per setup, `NAME/SETUP`, numbered on from `number`
                 match a.get("split") {
@@ -6189,6 +6463,9 @@ impl Cam {
             deepest: f64::INFINITY,
             finish: None,
             probe: None,
+            coolant: None,
+            comp: None,
+            stop: None,
         };
         let built = match normal {
             // inspect: one point along its own normal
@@ -6299,6 +6576,9 @@ impl Cam {
             finish: None,
             posted: vec![],
             probe: None,
+            coolant: None,
+            comp: None,
+            stop: None,
         };
         let mut voids: Vec<(Option<Region>, f64)> = vec![];
         let paths: Result<Vec<OpPath>, String> = match kind {
@@ -9324,6 +9604,10 @@ fn mm(x: f64) -> String {
 /// it must keep, and where (the move, its kind, the point). The check itself stays in `checks`,
 /// typed, and its rule is the op's `code`.
 fn check_words(c: &CheckOut) -> String {
+    // the compensation pass's own refusal: no tool grown by the wear could be made exactly
+    if c.rule == "compensation" {
+        return c.other.clone();
+    }
     let kind = match c.phase {
         "cut" => "a cutting move",
         "plunge" => "a plunge",
@@ -10192,7 +10476,13 @@ impl Cam {
     /// `feed_decimals`, so F = q / 10^k exactly) at most its feed limit. Decided exactly: q and
     /// the limits are compared as integers and f64 values scaled in outward-rounded arithmetic
     /// (a limit's scaled lower end), so a pass is never a rounding. The first violation.
-    fn runtime_limits(&self, oi: usize, ms: &[forge_post::Motion], feed_decimals: u32) -> Option<CheckOut> {
+    fn runtime_limits(
+        &self,
+        oi: usize,
+        ms: &[forge_post::Motion],
+        feed_decimals: u32,
+        inch: bool,
+    ) -> Option<CheckOut> {
         let s = &self.setups[self.ops[oi].setup];
         let m = self.lib.machine(&s.machine).ok()?;
         let fail = |value: f64, limit: f64, what: String, i: usize| CheckOut {
@@ -10209,8 +10499,8 @@ impl Cam {
         };
         // 10^k exactly (k ≤ 22, so the power is an exact f64), then the limit times it
         let k = feed_decimals.min(22) as i32;
-        let fs = 10f64.ipow(k);
-        let over = |q: i64| feed_over(q, k as u32, m.max_feed);
+        let fs = if inch { 10f64.ipow(k) / 25.4 } else { 10f64.ipow(k) };
+        let over = |q: i64| feed_over(q, k as u32, inch, m.max_feed);
         for (i, mo) in ms.iter().enumerate() {
             match *mo {
                 // |q| < 2^53: the integer is the f64
@@ -10594,6 +10884,65 @@ impl Cam {
             s.clearance,
             surfacing,
         );
+        // under compensation (`comp: "wear"`) the control moves the tool sideways by what its
+        // wear register holds, at most w, and the cutter in it may be up to w larger: every body
+        // is checked again grown by what that can move it (the cutter by 2w, the rest by w; a
+        // body moved by d lies in it grown by d), against the in-process stock (which holds the
+        // part) and the fixture. The cutter's own cut is the nominal one (the register set to
+        // the cutter's size puts its edge on the posted path's): the pass above.
+        if let Some((_, w0)) = self.ops[oi].comp {
+            // the wear rounded up to a multiple of 2^-20 mm (a larger wear is checked: sound),
+            // so the radii it is added to stay exact
+            let w = (w0 * 1048576.0).ceil() / 1048576.0;
+            let grown = tool.shape.grown(2.0 * w, w).map(|shape| ops::ToolUse {
+                shape,
+                ..tool.clone()
+            });
+            match grown {
+                Some(g) => {
+                    let mut s2 = certify_memo(
+                        posted,
+                        &g,
+                        (
+                            &[],
+                            "none (compensation pass: the in-process stock holds the part)",
+                        ),
+                        (&stages, &stages_key),
+                        (ffaces.as_slice(), &fixture_key),
+                        fclear,
+                        s.tol,
+                        s.clearance,
+                        surfacing,
+                    );
+                    for c in &mut s2.checks {
+                        c.other = format!("under compensation (wear up to {} mm): {}", mm(w0), c.other);
+                    }
+                    sum.clear = sum.clear && s2.clear;
+                    sum.pairs += s2.pairs;
+                    sum.cells += s2.cells;
+                    sum.least = sum.least.min(s2.least);
+                    sum.checks.extend(s2.checks);
+                }
+                None => {
+                    sum.clear = false;
+                    sum.checks.push(ops::CheckOut {
+                        rule: "compensation",
+                        verdict: "undecided",
+                        value: w,
+                        limit: 0.0,
+                        at: [f64::NAN; 3],
+                        tool_part: "tool",
+                        other: format!(
+                            "Cutter compensation: the tool grown by the wear ({} mm) cannot be made exactly (a radius plus the wear rounds); give a wear such as 0.125.",
+                            mm(w0)
+                        ),
+                        phase: "path",
+                        move_index: 0,
+                        path: 0,
+                    });
+                }
+            }
+        }
         if let Some(f) = &s.fixture {
             for c in &mut sum.checks {
                 if c.rule == "fixture_collision"
@@ -10747,8 +11096,35 @@ impl Cam {
             error: None,
             code: None,
             round_trip: false,
+            inch: opts.inch,
+            post_file: None,
         };
-        let mut d = match forge_post::Dialect::get(post) {
+        // a built-in post by name, else the project's own `cam/posts/NAME.toml` (data only,
+        // sandboxed: forge_post::Dialect::user), its name its file's
+        let got = match forge_post::Dialect::get(post) {
+            Err(forge_post::PostError::UnknownDialect { name, mut known }) => match self.posts.get(post) {
+                Some((file, src)) => match forge_post::Dialect::user(src) {
+                    Ok(d) if d.name == post => {
+                        po.post_file = Some((file.clone(), src.clone()));
+                        Ok(d)
+                    }
+                    Ok(d) => Err(forge_post::PostError::Dialect(format!(
+                        "{file} names itself `{}`: a post's name is its file's (`{post}`)",
+                        d.name
+                    ))),
+                    Err(forge_post::PostError::Dialect(why)) => {
+                        Err(forge_post::PostError::Dialect(format!("{file}: {why}")))
+                    }
+                    Err(e) => Err(e),
+                },
+                None => {
+                    known.extend(self.posts.keys().cloned());
+                    Err(forge_post::PostError::UnknownDialect { name, known })
+                }
+            },
+            r => r,
+        };
+        let mut d = match got {
             Ok(d) => d,
             Err(e) => {
                 let (c, w) = post_words(&e, post);
@@ -10757,6 +11133,28 @@ impl Cam {
                 return po;
             }
         };
+        if let Some((f, _)) = &po.post_file {
+            self.warnings.push(format!(
+                "program `{name}` is posted with your own post {f}: its codes are yours, cited by no source; the text is read back and certified as with any post"
+            ));
+        }
+        // inches: the dialect's cited inch code and its inch number formats (refused, with the
+        // fix, where no source gives the code); the text is quantised in inches exactly and read
+        // back to mm exactly (mm_per_unit) before it is certified
+        if opts.inch {
+            d = match d.with(&forge_post::PostOptions {
+                inch: true,
+                ..Default::default()
+            }) {
+                Ok(d) => d,
+                Err(e) => {
+                    let (c, w) = post_words(&e, post);
+                    po.code = Some(c.into());
+                    po.error = Some(w);
+                    return po;
+                }
+            };
+        }
         // the program's own number formats: the text is quantised, read back and certified at
         // them, as at the dialect's
         if let Some(k) = opts.decimals {
@@ -10764,6 +11162,22 @@ impl Cam {
         }
         if let Some(k) = opts.feed_decimals {
             d.feed_decimals = k;
+        }
+        // an inch step coarser than a setup's tolerance: a coordinate exact in mm (a floor, a
+        // wall) may post up to half a step past it, which the certifier then refuses; say why
+        if d.inch {
+            let step = 254.0 / (10.0 * 10f64.ipow(d.decimals as i32));
+            for &si in setups {
+                let tol = self.setups[si].tol;
+                if step > tol {
+                    self.warnings.push(format!(
+                        "program `{name}`: in inches `{post}` writes {} decimals, a step of {step} mm, coarser than setup `{}`'s tol: {tol} mm: a cut may post past the tolerance and be refused (tol: {} or more, or units: \"mm\")",
+                        d.decimals,
+                        self.setups[si].name,
+                        (2.0 * step * 1000.0).ceil() / 1000.0
+                    ));
+                }
+            }
         }
         let mut recs = vec![];
         // a control with no cited probe move but cited probing macros (Renishaw Inspection
@@ -10821,6 +11235,21 @@ impl Cam {
                 current_tool = None;
                 last = None;
             }
+            // a stop the user placed before the op: spindle and coolant off and Z home, as at a
+            // setup's end, the message, then M00 (or M01); the tool is called afresh after it
+            if let Some((optional, msg)) = &op.stop {
+                if current_tool.is_some() {
+                    recs.push(Rec::SpindleStop);
+                    recs.push(Rec::Coolant(forge_post::Coolant::Off));
+                }
+                if post != "grbl" {
+                    recs.push(Rec::Home);
+                }
+                recs.push(Rec::Comment(msg.clone()));
+                recs.push(if *optional { Rec::OptionalStop } else { Rec::Stop });
+                current_tool = None;
+                last = None;
+            }
             recs.push(Rec::Comment(format!("{} ({})", op.name, op.kind)));
             if cur_setup != Some(op.setup) {
                 recs.push(Rec::Wcs(s.wcs));
@@ -10872,7 +11301,8 @@ impl Cam {
                     recs.push(Rec::Coolant(forge_post::Coolant::Off));
                 } else {
                     recs.push(Rec::Spindle { rpm, cw: true });
-                    recs.push(Rec::Coolant(opts.coolant.unwrap_or(p.coolant)));
+                    // the op's own, else the program's, else the path's
+                    recs.push(Rec::Coolant(op.coolant.or(opts.coolant).unwrap_or(p.coolant)));
                 }
                 // in from above: to the clear height over the start (the move from the tool change
                 // or the last path, at or above it, is clear by heights), then down to the start,
@@ -10961,7 +11391,49 @@ impl Cam {
                         }
                     )
                 };
+                // cutter radius compensation (`comp: "wear"`): on before each loop's lead-in line
+                // (the first feed in XY after its plunge), off before its lead-out's last line
+                // (forge-post's rule: comp switches only before a straight feed in XY)
+                let mut comp_on = false;
+                let comp = op.comp.map(|(side, _)| (side, self.tools[p.tool].t));
                 for (mi, m) in p.moves.iter().enumerate() {
+                    if let Some((side, dnum)) = comp {
+                        let cut_line = matches!(
+                            m,
+                            PMove::Line {
+                                phase: Phase::Cut,
+                                ..
+                            }
+                        );
+                        let after_plunge = mi > 0
+                            && matches!(
+                                p.moves[mi - 1],
+                                PMove::Line {
+                                    phase: Phase::Plunge,
+                                    ..
+                                }
+                            );
+                        let loop_ends = matches!(
+                            p.moves.get(mi + 1),
+                            None | Some(PMove::Rapid { .. })
+                                | Some(PMove::Line {
+                                    phase: Phase::Link,
+                                    ..
+                                })
+                        );
+                        if cut_line && after_plunge && !comp_on {
+                            recs.push(Rec::Comp(Some((side, dnum))));
+                            comp_on = true;
+                        } else if cut_line && loop_ends && comp_on {
+                            recs.push(Rec::Comp(None));
+                            comp_on = false;
+                        } else if comp_on && !matches!(m, PMove::Line { .. } | PMove::Arc { .. }) {
+                            refused.get_or_insert(format!(
+                                "{}: cutter compensation is on through a move that is not a feed (comp: \"wear\" needs each loop entered and left by its leads' lines)",
+                                op.name
+                            ));
+                        }
+                    }
                     if is_hop(m) && (mi == 0 || !is_hop(&p.moves[mi - 1])) {
                         let n = p.moves[mi..].iter().take_while(|m| is_hop(m)).count();
                         recs.push(Rec::Comment(format!("HOP {n}")));
@@ -11133,9 +11605,15 @@ impl Cam {
             }
             Err(e) => {
                 po.code = Some("RoundTrip".into());
-                po.error = Some(format!(
-                    "The posted text does not read back as the path it was made from ({e}): a fault in the `{post}` post, not in the document; please report it."
-                ));
+                po.error = Some(match &po.post_file {
+                    // the user's own post: its templates write a text that reads back otherwise
+                    Some((f, _)) => format!(
+                        "The posted text does not read back as the path it was made from ({e}): your post {f} writes codes that mean something else; `forgecad post check {f}` shows where."
+                    ),
+                    None => format!(
+                        "The posted text does not read back as the path it was made from ({e}): a fault in the `{post}` post, not in the document; please report it."
+                    ),
+                });
                 return po;
             }
         }
@@ -11156,8 +11634,23 @@ impl Cam {
         }
         // certify what the text means: each op's records, quantised, as motion, back in the
         // part's frame
-        let scale = 10f64.ipow(d.decimals as i32);
-        let fscale = 10f64.ipow(d.feed_decimals as i32);
+        // one text unit in mm, exactly num / den: 10^-k mm, or 25.4 · 10^-k mm in inches (a
+        // length or feed q is then q · num / den mm, one rounding; for mm the division by 10^k
+        // it always was, bit for bit)
+        let (un, ud) = q.mm_per_unit();
+        let (fun, fud) = forge_post::QProgram {
+            number: 0,
+            title: String::new(),
+            recs: vec![],
+            decimals: d.feed_decimals,
+            feed_decimals: d.feed_decimals,
+            inch: q.inch,
+        }
+        .mm_per_unit();
+        let (un, ud, fun, fud) = (un as f64, ud as f64, fun as f64, fud as f64);
+        let scale = |x: i64| x as f64 * un / ud;
+        let fscale = |x: i64| x as f64 * fun / fud;
+        let to_units = |x: f64| x * ud / un;
         // each path read back and certified on its own (a function of the program's records
         // and the op, reading `self` only), on up to the threads there are; taken into the ops
         // after, in the paths' order, as before (the memos' state carried to the threads)
@@ -11192,9 +11685,9 @@ impl Cam {
                             phase: Phase::Hop,
                             ..
                         } => Some([
-                            (to[0] - o[0]) * scale,
-                            (to[1] - o[1]) * scale,
-                            (to[2] - o[2]) * scale,
+                            to_units(to[0] - o[0]),
+                            to_units(to[1] - o[1]),
+                            to_units(to[2] - o[2]),
                         ]),
                         _ => None,
                     })
@@ -11204,14 +11697,8 @@ impl Cam {
                     Err(k) => (vec![false; ms.len()], Some(k)),
                 };
                 // G5's runtime half: what the text commands the spindle and the feed, as read back
-                let runtime = self.runtime_limits(oi, &ms, d.feed_decimals);
-                let back = |p: [i64; 3]| {
-                    [
-                        p[0] as f64 / scale + o[0],
-                        p[1] as f64 / scale + o[1],
-                        p[2] as f64 / scale + o[2],
-                    ]
-                };
+                let runtime = self.runtime_limits(oi, &ms, d.feed_decimals, q.inch);
+                let back = |p: [i64; 3]| [scale(p[0]) + o[0], scale(p[1]) + o[1], scale(p[2]) + o[2]];
                 let path = &self.ops[oi].paths[pi];
                 // the planned probe moves' overtravel and window, in order (the text carries only
                 // the end of the search)
@@ -11243,25 +11730,21 @@ impl Cam {
                                     + (to[1] - at[1]).ipow(2)
                                     + (to[2] - at[2]).ipow(2))
                                 .sqrt();
-                                let fa = *f as f64 / fscale;
+                                let fa = fscale(*f);
                                 lc += l;
                                 time += if fa > 0.0 { l / fa * 60.0 } else { 0.0 };
                                 probe_from = None;
                                 at = to;
                                 continue;
                             }
-                            (
-                                to,
-                                if hop_at[mk] { Phase::Hop } else { Phase::Cut },
-                                *f as f64 / fscale,
-                            )
+                            (to, if hop_at[mk] { Phase::Hop } else { Phase::Cut }, fscale(*f))
                         }
                         forge_post::Motion::Arc { to, c, cw, f, full } => {
                             let t = back(*to);
                             if start.is_none() {
                                 start = Some(t);
                             }
-                            let cc = [c[0] as f64 / scale + o[0], c[1] as f64 / scale + o[1]];
+                            let cc = [scale(c[0]) + o[0], scale(c[1]) + o[1]];
                             let r = ((at[0] - cc[0]).ipow(2) + (at[1] - cc[1]).ipow(2)).sqrt();
                             // its length: the turn it sweeps (as the control reads it: a whole turn
                             // when `full`), with the height it climbs; its time at its feed
@@ -11280,13 +11763,13 @@ impl Cam {
                             }
                             let l = ((r * sweep).ipow(2) + (t[2] - at[2]).ipow(2)).sqrt();
                             lc += l;
-                            let fa = *f as f64 / fscale;
+                            let fa = fscale(*f);
                             time += if fa > 0.0 { l / fa * 60.0 } else { 0.0 };
                             moves.push(PMove::Arc {
                                 to: t,
-                                c: [c[0] as f64 / scale + o[0], c[1] as f64 / scale + o[1]],
+                                c: [scale(c[0]) + o[0], scale(c[1]) + o[1]],
                                 cw: *cw,
-                                f: *f as f64 / fscale,
+                                f: fscale(*f),
                             });
                             at = t;
                             column = None;
@@ -11296,16 +11779,14 @@ impl Cam {
                         // next protected move names every axis), a protected move is a feed move, a
                         // single-surface measure is a probe move that returns to its start
                         forge_post::Motion::ProbeOn(_) => continue,
-                        forge_post::Motion::ProbeProtected(p, f) => {
-                            (back(*p), Phase::Link, *f as f64 / fscale)
-                        }
+                        forge_post::Motion::ProbeProtected(p, f) => (back(*p), Phase::Link, fscale(*f)),
                         forge_post::Motion::ProbeSurface { axis, at: sv, q, .. } => {
                             let k = *axis as usize;
-                            let surf = *sv as f64 / scale + o[k];
+                            let surf = scale(*sv) + o[k];
                             let sgn = if surf >= at[k] { 1.0 } else { -1.0 };
                             let mut to = at;
                             to[k] = if k == 2 { surf } else { surf - sgn * ball_r };
-                            let over = *q as f64 / scale;
+                            let over = scale(*q);
                             let (_, entry) = planned_probes.next().unwrap_or((0.0, 0.0));
                             let l = (to[k] - at[k]).abs() + over;
                             lc += 2.0 * l;
@@ -11336,7 +11817,7 @@ impl Cam {
                                 at
                             };
                             // the search's time is at most its whole length at its feed
-                            let fa = *f as f64 / fscale;
+                            let fa = fscale(*f);
                             lc += l;
                             time += if fa > 0.0 { l / fa * 60.0 } else { 0.0 };
                             moves.push(PMove::Probe {
@@ -11899,6 +12380,13 @@ impl Cam {
                     ("post", Json::Str(p.post.clone())),
                     ("lines", n(p.lines as f64)),
                     ("round_trip", p.round_trip.into()),
+                    ("units", Json::Str(if p.inch { "inch" } else { "mm" }.into())),
+                    (
+                        "post_file",
+                        p.post_file
+                            .as_ref()
+                            .map_or(Json::Null, |(f, _)| Json::Str(f.clone())),
+                    ),
                     (
                         "certified",
                         Json::Str(
@@ -11944,6 +12432,44 @@ impl Cam {
             ("ops", Json::Arr(ops)),
             ("blocking", Json::Arr(blocking)),
             ("fixes", Json::Arr(fixes)),
+            (
+                "machines",
+                Json::Arr(
+                    self.machines
+                        .iter()
+                        .map(|m| {
+                            Json::obj(vec![
+                                ("setup", Json::Str(m.setup.clone())),
+                                ("machine", Json::Str(m.machine.clone())),
+                                ("checked_against", Json::Str(m.against.clone())),
+                                (
+                                    "geometry",
+                                    Json::Arr(
+                                        m.geometry
+                                            .iter()
+                                            .map(|(b, g)| {
+                                                Json::obj(vec![("body", Json::Str(b.clone())), ("on", Json::Str(g.clone()))])
+                                            })
+                                            .collect(),
+                                    ),
+                                ),
+                                (
+                                    "uncontained",
+                                    Json::Arr(
+                                        m.gaps
+                                            .iter()
+                                            .map(|(b, mm)| {
+                                                Json::obj(vec![("body", Json::Str(b.clone())), ("mm", Json::Num(*mm))])
+                                            })
+                                            .collect(),
+                                    ),
+                                ),
+                                ("words", Json::Str(m.words())),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
             ("suggestions", Json::Arr(suggestions)),
             ("programs", Json::Arr(programs)),
             (
@@ -12240,14 +12766,20 @@ mod feed_tests {
     /// outward-rounded bound.
     #[test]
     fn a_feed_at_the_limit_passes_and_one_step_over_fails() {
-        assert!(!feed_over(100_000, 1, 10_000.0));
-        assert!(feed_over(100_001, 1, 10_000.0));
-        assert!(!feed_over(10_000, 0, 10_000.0));
-        assert!(feed_over(10_001, 0, 10_000.0));
-        assert!(!feed_over(5_000_000, 3, 5_000.0));
-        assert!(feed_over(37_264, 1, 3726.3));
-        assert!(!feed_over(37_262, 1, 3726.3));
-        assert!(feed_over(1, 1, f64::NAN));
+        assert!(!feed_over(100_000, 1, false, 10_000.0));
+        assert!(feed_over(100_001, 1, false, 10_000.0));
+        assert!(!feed_over(10_000, 0, false, 10_000.0));
+        assert!(feed_over(10_001, 0, false, 10_000.0));
+        assert!(!feed_over(5_000_000, 3, false, 5_000.0));
+        assert!(feed_over(37_264, 1, false, 3726.3));
+        assert!(!feed_over(37_262, 1, false, 3726.3));
+        assert!(feed_over(1, 1, false, f64::NAN));
+        // inches: 393.7 in/min is 9999.98 mm/min, 393.8 is 10002.52
+        assert!(!feed_over(3937, 1, true, 10_000.0));
+        assert!(feed_over(3938, 1, true, 10_000.0));
+        assert!(!feed_over(3937, 1, true, 9999.99));
+        assert!(feed_over(3937, 1, true, 9999.979));
+        assert!(feed_over(1, 1, true, f64::NAN));
     }
 }
 

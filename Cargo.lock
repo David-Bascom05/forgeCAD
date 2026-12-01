@@ -470,6 +470,7 @@ dependencies = [
  "forge-lang",
  "forge-library",
  "forge-machine",
+ "forge-machine-builder",
  "forge-machine-lang",
  "forge-material",
  "forge-math",
@@ -527,6 +528,7 @@ dependencies = [
  "forge-import",
  "forge-keep",
  "forge-lang",
+ "forge-machine",
  "forge-machine-builder",
  "forge-machine-lang",
  "forge-material",
@@ -534,6 +536,7 @@ dependencies = [
  "forge-mesh",
  "forge-model",
  "forge-ops",
+ "forge-post",
  "forge-step",
  "forge-tooling-builder",
  "forge-topo",
@@ -749,6 +752,7 @@ name = "forge-machine-builder"
 version = "0.1.0"
 dependencies = [
  "forge-dirs",
+ "forge-geom",
  "forge-lang",
  "forge-library",
  "forge-machine",
@@ -995,6 +999,7 @@ version = "0.1.0"
 dependencies = [
  "forge-geom",
  "forge-math",
+ "forge-ops",
  "forge-topo",
 ]
 
@@ -1137,6 +1142,7 @@ dependencies = [
  "forge-lang",
  "forge-material",
  "forge-memo",
+ "forge-post",
  "forge-tooling",
  "forge-turn",
 ]

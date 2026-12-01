@@ -1,6 +1,6 @@
 //! The environments: those on main (Thermoform, Flat Pattern, Bend Simulation, Render Studio,
 //! Drawing) and the places kept for those still on their branches (Manufacture, Machine Builder,
-//! Robot) or not begun (Simulation), drawn off with the reason.
+//! URDF) or not begun (Simulation), drawn off with the reason.
 
 use super::super::ribbon::{Group, Tool};
 use super::super::sheet::SheetCmd;
@@ -16,7 +16,7 @@ pub(super) fn of(id: EnvId) -> &'static dyn Environment {
         EnvId::Drawing => &Drawing,
         EnvId::Manufacture => &super::workspaces::Manufacture,
         EnvId::MachineBuilder => &super::workspaces::MachineBuilder,
-        EnvId::Robot => &super::robot::Robot,
+        EnvId::Urdf => &super::urdf::Urdf,
         EnvId::Simulation => &Pending(EnvId::Simulation, SIMULATION),
     }
 }
@@ -195,7 +195,7 @@ impl Environment for Pending {
 
     fn tabs(&self) -> &'static [(usize, &'static str)] {
         match self.0 {
-            EnvId::Robot => &[(13, "Robot")],
+            EnvId::Urdf => &[(13, "URDF")],
             _ => &[(14, "Simulation")],
         }
     }

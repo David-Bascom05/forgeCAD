@@ -1,0 +1,49 @@
+# A desk-top six-axis arm with a two-finger gripper, the URDF showcase: each link a part of its
+# own with its material, every joint limited. Its URDF setup is desk_arm.urdf.fg beside it
+# (efforts, velocities, the tool frame); `forgecad export desk_arm.urdf.fg urdf` writes
+# desk_arm_urdf/.
+assembly
+
+param waist.turn = 30deg
+param waist.lo = -170deg
+param waist.hi = 170deg
+param shoulder.turn = -25deg
+param shoulder.lo = -100deg
+param shoulder.hi = 100deg
+param elbow.turn = 110deg
+param elbow.lo = -150deg
+param elbow.hi = 150deg
+param roll.turn = 0deg
+param roll.lo = -180deg
+param roll.hi = 180deg
+param pitch.turn = 50deg
+param pitch.lo = -115deg
+param pitch.hi = 115deg
+param twist.turn = 0deg
+param twist.lo = -180deg
+param twist.hi = 180deg
+param jaw_l.along = 6
+param jaw_r.along = 6
+shared jaw_lo = 0
+shared jaw_hi = 14
+
+base = part("base.fg", ground: true)
+turret = part("turret.fg")
+upper = part("upper_arm.fg")
+fore = part("forearm.fg")
+wrist = part("wrist.fg")
+knuckle = part("knuckle.fg")
+tool = part("flange.fg")
+finger_l = part("finger.fg")
+finger_r = part("finger.fg")
+waist = revolute(turret.a, base.j1, turn: turn, limit: (lo, hi))
+shoulder = revolute(upper.a, turret.b, turn: turn, limit: (lo, hi))
+elbow = revolute(fore.a, upper.b, turn: turn, limit: (lo, hi))
+roll = revolute(wrist.a, fore.b, turn: turn, limit: (lo, hi))
+pitch = revolute(knuckle.a, wrist.b, turn: turn, limit: (lo, hi))
+twist = revolute(tool.a, knuckle.b, turn: turn, limit: (lo, hi))
+jaw_l = slider(finger_l.glide, tool.left, along: along, limit: (jaw_lo, jaw_hi))
+jaw_r = slider(finger_r.glide, tool.right, along: along, limit: (jaw_lo, jaw_hi))
+
+expect interferences = 0
+expect mobility = 0

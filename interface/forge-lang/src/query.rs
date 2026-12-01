@@ -325,6 +325,9 @@ pub fn ask(src: &str, dir: Option<PathBuf>, root: Option<PathBuf>, text: &str) -
             Err(e) => Answer::err(qe("Query", e)),
         };
     }
+    if w.first().is_some_and(|x| x == "campath") {
+        return crate::campath::ask(src, dir, root, &w[1..]);
+    }
     let req = match parse(text) {
         Ok(r) => r,
         Err(e) => return Answer::err(qe("Query", e)),
@@ -1157,17 +1160,32 @@ fn answer(s: &Scene, req: &Request) -> Result<Answer, QueryError> {
             let mut list = Vec::new();
             let mut volume = 0.0;
             let mut unconfirmed = 0usize;
-            for (x, y) in pairs {
-                if !boxes[x].overlaps(&boxes[y]) {
-                    continue;
-                }
+            // the pairs whose boxes meet, each one's exact clash on its own core (answers in pair
+            // order, so the reply is as one at a time made it)
+            let pairs: Vec<(usize, usize)> = pairs
+                .into_iter()
+                .filter(|&(x, y)| boxes[x].overlaps(&boxes[y]))
+                .collect();
+            for &(x, y) in &pairs {
                 for k in [x, y] {
                     if world[k].is_none() {
                         world[k] = Some(forge_asm::check::rigid_copy(&s.items[k].body, &s.items[k].pose));
                     }
                 }
-                let (bx, by) = (world[x].as_ref().expect("made"), world[y].as_ref().expect("made"));
-                let c = match clash_or_refusal(&s.items[x].occ, &s.items[y].occ, || features::clash(bx, by)) {
+            }
+            let refused: Vec<bool> = pairs
+                .iter()
+                .map(|&(x, y)| refused_for_test(&s.items[x].occ, &s.items[y].occ))
+                .collect();
+            let clashes = crate::par::map(pairs.len(), |k| {
+                let (x, y) = pairs[k];
+                if refused[k] {
+                    return Err("refused (forced by a test)".to_string());
+                }
+                features::clash(world[x].as_ref().expect("made"), world[y].as_ref().expect("made"))
+            });
+            for (&(x, y), c) in pairs.iter().zip(clashes) {
+                let c = match c {
                     Ok(Some(c)) => c,
                     Ok(None) => continue,
                     // one pair's boolean refusing is that pair's answer, not the query's: the
@@ -1715,20 +1733,13 @@ pub fn refuse_clash_for_test(a: &str, b: &str) {
     REFUSE.with(|r| r.borrow_mut().push((a.to_string(), b.to_string())));
 }
 
-fn clash_or_refusal(
-    a: &str,
-    b: &str,
-    clash: impl FnOnce() -> Result<Option<features::Clash>, String>,
-) -> Result<Option<features::Clash>, String> {
-    let refused = REFUSE.with(|r| {
+/// Whether this thread's tests take the clash of `a` and `b` as refused.
+fn refused_for_test(a: &str, b: &str) -> bool {
+    REFUSE.with(|r| {
         r.borrow()
             .iter()
             .any(|(x, y)| (x == a && y == b) || (x == b && y == a))
-    });
-    if refused {
-        return Err("refused (forced by a test)".into());
-    }
-    clash()
+    })
 }
 
 /// Where two placed bodies clash, in the world: `features::clash` of their rigid copies.

@@ -1,0 +1,27 @@
+# The desk arm's base: a turned pedestal, a flange with six counterbored M5 holes to bolt it to the
+# bench, and the first axis (`j1`) on its top face.
+shared r_foot = 86
+shared r_top = 50
+shared h = 64
+shared t_flange = 10
+shared step = 14
+shared neck = 10
+shared bolt_r = 76
+shared n_bolts = count(6)
+shared round = 3
+shared a0 = 30deg
+properties(part_number: "DA6-01", description: "desk arm base", material: "6061-T6 anodised graphite")
+
+sketch sec(on: xz) {
+  o = poly([(0, 0), (r_foot, 0), (r_foot, t_flange), (r_top + step, t_flange), (r_top, h - neck), (r_top, h), (0, h)])
+  ax = line((0, 0), (0, h), construction: true)
+  top = pt(0, h)
+}
+body = revolve(sec.o, axis: sec.ax)
+sketch holes(on: body.side(sec.o[2])) {
+  b = pt(bolt_r * cos(a0), bolt_r * sin(a0))
+}
+bolt = hole(at: holes.b, screw: "M5", seat: "cbore", depth: thru)
+bolts = pattern(of: bolt, layout: circ(about: body.axis, n: n_bolts))
+edge = fillet(edges(of: body, crease: "convex", shape: "circle"), round)
+j1 = anchor(plane(at: sec.top, normal: sec.ax.dir, x: sec.o[0].dir))
