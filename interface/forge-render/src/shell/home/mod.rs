@@ -10,6 +10,7 @@ pub mod account;
 pub mod documents;
 pub mod fileops;
 pub mod import;
+pub mod web;
 
 use super::theme::{self, S1, S2, S3};
 use super::{Action, DOCS_H, STATUS_H, Shell, TITLE_H};
@@ -100,9 +101,20 @@ pub fn servers() -> Vec<Server> {
             })
             .collect()
     }
+    // in a page: the server it was told of (`?sync=`), signed in by its cookie
     #[cfg(target_arch = "wasm32")]
     {
-        vec![]
+        web::with(|w| {
+            w.servers
+                .iter()
+                .map(|(name, base, signed_in)| Server {
+                    name: name.clone(),
+                    web: base.clone(),
+                    signed_in: *signed_in,
+                    projects: vec![],
+                })
+                .collect()
+        })
     }
 }
 
@@ -123,6 +135,8 @@ pub struct Home {
     loaded: bool,
     /// `[home]` as last written: written again only when it changed.
     kept: Vec<(String, String)>,
+    /// The page's hand-ins seen (in a page).
+    web_seen: u64,
 }
 
 impl Home {
@@ -287,6 +301,11 @@ impl Shell {
         let d = &mut h.docs;
         d.grid = get("view") == "grid";
         d.folders = list("folders");
+        // in a page, its project's files (kept in this browser, or the folder `forgecad web`
+        // serves) are a place of their own
+        if cfg!(target_arch = "wasm32") && !d.folders.iter().any(|f| f == "/project") {
+            d.folders.insert(0, "/project".into());
+        }
         d.recent = list("recent");
         d.recent.truncate(RECENT_MAX);
         let place = get("place");
@@ -338,6 +357,12 @@ impl Shell {
         let t = self.theme;
         let s = ctx.content_rect();
         self.home_read();
+        // in a page, what its script handed in (the server it signed in to) since: read again
+        let news = web::news();
+        if news != self.home.web_seen {
+            self.home.web_seen = news;
+            self.home.servers = None;
+        }
         if self.home.servers.is_none() {
             self.home.servers = Some(servers());
         }

@@ -36,6 +36,8 @@ node web/tests/import.cjs "$out"
 node web/tests/clipboard.cjs "$out"
 # hosted collaboration: two tabs on one part served by forge-server
 node web/tests/served.cjs "$out"
+# Home's Import into a server folder (the picker and a drop, uploaded with the session cookie)
+node web/tests/home_import.cjs "$out"
 # hosted end to end: two desktop sessions and a tab on one forge-server (research/hosted/STATUS.md)
 cargo build --release --locked --example hosted_peer
 node web/tests/hosted_e2e.cjs "$out"

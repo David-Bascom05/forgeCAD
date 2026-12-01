@@ -58,6 +58,9 @@ pub struct Badges {
 }
 
 /// A listing, and why its server could not be reached (if it could not).
+/// A page's server listing asked for and not yet handed in: what was shown stays meanwhile.
+const PENDING: &str = "\u{0}pending";
+
 /// A listing, why its server could not be reached (if not), and the caller's role on the folder
 /// (a server's: what may be added there).
 type Scanned = (Vec<Entry>, Option<String>, Option<String>);
@@ -169,6 +172,8 @@ pub struct Docs {
     nonce: u64,
     /// The thumbnails seen made: a new one looks again.
     made_seen: u64,
+    /// The page's hand-ins seen (in a page).
+    web_seen: u64,
     textures: HashMap<String, (u128, egui::TextureHandle)>,
 }
 
@@ -176,6 +181,10 @@ impl Docs {
     /// Look again (off the UI thread) at the next frame.
     pub fn rescan(&mut self) {
         self.nonce += 1;
+        // in a page, a server folder's listing is asked for again, not the one handed in before
+        if let (Place::Server(name), Some(dir)) = (&self.place, &self.dir) {
+            super::web::with(|w| w.listings.remove(&(name.clone(), dir.clone())));
+        }
     }
 
     /// An import finished more files since last looked: the listing again.
@@ -232,6 +241,12 @@ impl Docs {
             self.made_seen = made;
             self.nonce += 1;
         }
+        // the page handed something in (a listing): look again, keeping it
+        let news = super::web::news();
+        if news != self.web_seen {
+            self.web_seen = news;
+            self.nonce += 1;
+        }
         self.want = Want {
             place: self.place.clone(),
             dir: self.dir.clone(),
@@ -242,6 +257,12 @@ impl Docs {
         };
         if let Some(rx) = &self.job {
             match rx.try_recv() {
+                Ok((w, (_, Some(p), _))) if p == PENDING => {
+                    // the page is fetching it: the listing as it was until it comes
+                    self.job = None;
+                    self.asked = Some(w);
+                    return;
+                }
                 Ok((w, (entries, offline, role))) => {
                     self.offline = offline;
                     self.dir_role = role;
@@ -535,7 +556,6 @@ fn scan(w: &Want) -> Scanned {
 /// thumbnails. Err: why it can't be listed now, in words (it is offline, or signed out).
 #[cfg(not(target_arch = "wasm32"))]
 fn server_list(name: &str, dir: &str) -> Result<(Vec<Entry>, Option<String>), String> {
-    use forge_agent::json::Json;
     let Some(r) = forge_remote::user_remotes().into_iter().find(|r| r.name == name) else {
         return Err(format!(
             "{name} is not among this computer's servers any more. Sign in to it again."
@@ -564,7 +584,28 @@ fn server_list(name: &str, dir: &str) -> Result<(Vec<Entry>, Option<String>), St
             if dir.is_empty() { "its projects" } else { dir }
         ));
     }
-    let j = Json::parse(&body)
+    let thumb = |path: &str| -> Option<crate::thumb::Image> {
+        let (st, png) = forge_remote::http_bytes(
+            &remote,
+            "GET",
+            &format!("/api/thumbs?path={}", forge_remote::query_value(path)),
+            None,
+        )
+        .ok()?;
+        (st == 200).then(|| crate::home_thumb::decode(&png)).flatten()
+    };
+    parse_listing(name, &body, &thumb)
+}
+
+/// A server folder's listing (`GET /api/files?dir=`'s answer) as rows with their badges, and the
+/// caller's role on the folder; `thumb` fetches a stored thumbnail.
+fn parse_listing(
+    name: &str,
+    body: &str,
+    thumb: &dyn Fn(&str) -> Option<crate::thumb::Image>,
+) -> Result<(Vec<Entry>, Option<String>), String> {
+    use forge_agent::json::Json;
+    let j = Json::parse(body)
         .map_err(|_| format!("{name}'s listing was not understood. Ask its owner which version it runs."))?;
     let dir_role = j.get("role").and_then(Json::str).map(str::to_string);
     let Some(Json::Arr(list)) = j.get("entries") else {
@@ -595,15 +636,10 @@ fn server_list(name: &str, dir: &str) -> Result<(Vec<Entry>, Option<String>), St
             _ => kind,
         };
         let thumb = text(e, "thumb").and_then(|h| {
-            let (st, png) = forge_remote::http_bytes(
-                &remote,
-                "GET",
-                &format!("/api/thumbs?path={}", forge_remote::query_value(&path)),
-                None,
-            )
-            .ok()?;
-            let img = (st == 200).then(|| crate::home_thumb::decode(&png)).flatten()?;
-            Some((crate::home_thumb::text_hash(h.as_bytes()), Arc::new(img)))
+            Some((
+                crate::home_thumb::text_hash(h.as_bytes()),
+                Arc::new(thumb(&path)?),
+            ))
         });
         out.push(Entry {
             name: name_,
@@ -629,10 +665,17 @@ fn server_list(name: &str, dir: &str) -> Result<(Vec<Entry>, Option<String>), St
 }
 
 #[cfg(target_arch = "wasm32")]
-fn server_list(name: &str, _dir: &str) -> Result<(Vec<Entry>, Option<String>), String> {
-    Err(format!(
-        "In a page, {name}'s documents are its own console's for now."
-    ))
+fn server_list(name: &str, dir: &str) -> Result<(Vec<Entry>, Option<String>), String> {
+    // the page fetches it with the session cookie and hands it in; until then, nothing
+    let got = super::web::with(|w| w.listings.get(&(name.to_string(), dir.to_string())).cloned());
+    match got {
+        Some(Ok(body)) => parse_listing(name, &body, &|_| None),
+        Some(Err(why)) => Err(why),
+        None => {
+            super::web::ask_listing(name, dir);
+            Err(PENDING.into())
+        }
+    }
 }
 
 /// What the listing's chrome asked, done after it's drawn.
@@ -656,6 +699,17 @@ impl Shell {
         let ctx = ui.ctx().clone();
         self.home.docs.poll(&ctx);
         self.docs_server_poll(&ctx);
+        // files the page's picker read: into the folder Import names now
+        for files in super::web::with(|w| std::mem::take(&mut w.picked)) {
+            let files = files.into_iter().map(std::path::PathBuf::from).collect();
+            match self.import_dest() {
+                super::import::Dest::Here(d, _) => self.home.docs.import.add_to(files, d, None),
+                super::import::Dest::Server(s, d, _) => {
+                    self.home.docs.import.add_to(files, d.into(), Some(s))
+                }
+                super::import::Dest::Off(why) => self.status = why,
+            }
+        }
         let t = self.theme;
         let narrow = self.home.narrow;
         let mut asks: Vec<Ask> = vec![];
@@ -736,7 +790,14 @@ impl Shell {
                     super::import::Dest::Server(s, d, w) => (std::path::PathBuf::from(d), Some(s), w),
                     super::import::Dest::Off(_) => return,
                 };
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let _ = (dest, server, words);
+                    super::web::ask_pick();
+                }
+                #[cfg(not(target_arch = "wasm32"))]
                 let files = crate::plat::pick_files(&format!("Import into {words}"));
+                #[cfg(not(target_arch = "wasm32"))]
                 if !files.is_empty() {
                     let files = files.into_iter().map(std::path::PathBuf::from).collect();
                     self.home.docs.import.add_to(files, dest, server);
@@ -795,7 +856,11 @@ impl Shell {
         p.text(
             pos2(r.left(), y),
             Align2::LEFT_TOP,
-            "This computer",
+            if cfg!(target_arch = "wasm32") {
+                "This browser"
+            } else {
+                "This computer"
+            },
             theme::caption(),
             t.ink2,
         );

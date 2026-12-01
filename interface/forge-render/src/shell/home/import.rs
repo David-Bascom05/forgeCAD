@@ -84,6 +84,8 @@ impl State {
 
 /// One file of an import.
 pub struct Row {
+    /// This row's id (a page's upload reports by it).
+    pub id: u64,
     pub src: PathBuf,
     pub name: String,
     pub size: u64,
@@ -128,9 +130,11 @@ impl Import {
             let name = src
                 .file_name()
                 .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-            let size = std::fs::metadata(&src).map_or(0, |m| m.len());
+            let size = forge_dirs::fs::metadata(&src).map_or(0, |m| m.len());
             self.queued.push(self.rows.len());
+            static IDS: AtomicU64 = AtomicU64::new(1);
             self.rows.push(Row {
+                id: IDS.fetch_add(1, Ordering::Relaxed),
                 target: name.clone(),
                 src,
                 name,
@@ -148,6 +152,21 @@ impl Import {
             self.open = true;
         }
         self.unread = true;
+    }
+
+    /// A page's uploads: how far each got, and how it ended.
+    pub fn take_web(&mut self) {
+        let (progress, done) =
+            super::web::with(|w| (std::mem::take(&mut w.progress), std::mem::take(&mut w.done)));
+        for r in &self.rows {
+            if let Some(n) = progress.get(&r.id) {
+                r.done.store(*n, Ordering::Relaxed);
+            }
+            if let Some(st) = done.get(&r.id) {
+                *r.state.lock().unwrap_or_else(|e| e.into_inner()) = st.clone();
+                r.done.store(r.size, Ordering::Relaxed);
+            }
+        }
     }
 
     pub fn running(&self) -> bool {
@@ -194,6 +213,7 @@ impl Import {
             .into_iter()
             .filter_map(|k| self.rows.get(k))
             .map(|r| Job {
+                id: r.id,
                 src: r.src.clone(),
                 dest: r.dest.clone(),
                 server: r.server.clone(),
@@ -348,6 +368,9 @@ pub fn made_words(st: &State) -> (String, bool) {
 
 /// One file's work, on the worker thread.
 struct Job {
+    /// Its row's id (a page's upload reports by it).
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    id: u64,
     src: PathBuf,
     dest: PathBuf,
     /// A server's folder: `dest` is then its path there, and the files are uploaded.
@@ -365,9 +388,10 @@ fn free_name(dest: &Path, name: &str, derived: &dyn Fn(&str) -> Vec<String>) -> 
         Some((s, e)) => (s.to_string(), format!(".{e}")),
         None => (name.to_string(), String::new()),
     };
+    let there = |p: &str| forge_dirs::fs::exists(dest.join(p));
     (2..1000)
         .map(|n| format!("{stem}-{n}{ext}"))
-        .find(|c| !dest.join(c).exists() && derived(c).iter().all(|d| !dest.join(d).exists()))
+        .find(|c| !there(c) && derived(c).iter().all(|d| !there(d)))
 }
 
 impl Job {
@@ -409,14 +433,14 @@ impl Job {
         };
         let clash = std::iter::once(name.clone())
             .chain(derived(&name))
-            .find(|n| self.server.is_none() && self.dest.join(n).exists());
+            .find(|n| self.server.is_none() && forge_dirs::fs::exists(self.dest.join(n)));
         if let Some(n) = clash {
             return State::Refused {
                 why: format!("{n}: a file of that name is already here."),
                 keep_both: free_name(&self.dest, &name, &derived),
             };
         }
-        let data = match std::fs::read(&self.src) {
+        let data = match forge_dirs::fs::read(&self.src) {
             Ok(d) => d,
             Err(e) => {
                 return refuse(format!(
@@ -706,18 +730,61 @@ impl Job {
         Ok(())
     }
 
+    /// In a page: the files staged in the app's filesystem and handed to the page, which uploads
+    /// them with the session cookie and says how it ended (`app_import_done`); the row works
+    /// until then.
     #[cfg(target_arch = "wasm32")]
     fn upload(
         &self,
         server: &str,
-        _n: &str,
-        _w: Vec<(String, Vec<u8>)>,
-        _d: &dyn Fn(&str) -> Vec<String>,
+        name: &str,
+        writes: Vec<(String, Vec<u8>)>,
+        derived: &dyn Fn(&str) -> Vec<String>,
     ) -> Result<(), State> {
-        Err(State::Refused {
-            why: format!("In a page, import into {server} from its console for now."),
-            keep_both: None,
-        })
+        use forge_agent::json::Json;
+        let Some(base) = super::web::base_of(server) else {
+            return Err(State::Refused {
+                why: format!("This page doesn't know {server} any more. Reload it, then import again."),
+                keep_both: None,
+            });
+        };
+        let mut files = vec![];
+        for (p, b) in writes {
+            let staged = format!("/.upload/{}/{p}", self.id);
+            forge_dirs::fs::mem::load(&staged, b);
+            files.push(Json::obj(vec![
+                ("path", p.as_str().into()),
+                ("staged", staged.as_str().into()),
+            ]));
+        }
+        // the names Keep both would try: the page checks them on the server
+        let (stem, ext) = name
+            .split_once('.')
+            .map_or((name.to_string(), String::new()), |(s, e)| {
+                (s.to_string(), format!(".{e}"))
+            });
+        let tries: Vec<Json> = (2..20)
+            .map(|n| {
+                let c = format!("{stem}-{n}{ext}");
+                let mut all = vec![Json::from(c.as_str())];
+                all.extend(derived(&c).into_iter().map(Json::from));
+                Json::Arr(all)
+            })
+            .collect();
+        let job = Json::obj(vec![
+            ("id", (self.id as f64).into()),
+            ("server", server.into()),
+            ("base", base.as_str().into()),
+            ("dir", self.dest.to_string_lossy().as_ref().into()),
+            ("name", name.into()),
+            ("size", (self.size as f64).into()),
+            ("files", Json::Arr(files)),
+            ("keep_both", Json::Arr(tries)),
+        ]);
+        let mut text = String::new();
+        job.write(&mut text);
+        super::web::ask_upload(&text);
+        Err(State::Working)
     }
 }
 
@@ -769,8 +836,8 @@ impl Shell {
                     dir.rsplit('/').next().unwrap_or(dir).to_string()
                 };
                 match d.dir_role.as_deref() {
-                    _ if cfg!(target_arch = "wasm32") => {
-                        Dest::Off(format!("In a page, import into {name} from its console for now."))
+                    _ if cfg!(target_arch = "wasm32") && super::web::base_of(name).is_none() => {
+                        Dest::Off(format!("This page doesn't know {name}: reload it from its link."))
                     }
                     Some("editor" | "admin") => Dest::Server(name.clone(), dir.clone(), words),
                     Some(r) => Dest::Off(format!("You can't add files to {here}: you're a {r}.")),
@@ -802,6 +869,7 @@ impl Shell {
     pub(super) fn import_tray(&mut self, ui: &mut egui::Ui, r: Rect) {
         let ctx = ui.ctx().clone();
         self.home.docs.import.start(&ctx);
+        self.home.docs.import.take_web();
         if self.home.docs.import.running() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
@@ -1048,7 +1116,7 @@ impl Shell {
     /// folder shown) and says where they would go, or why not in the refusal colour; a drop there
     /// imports them.
     pub(super) fn docs_drop(&mut self, ui: &mut egui::Ui) {
-        let (hovered, dropped, at) = ui.ctx().input(|i| {
+        let (mut hovered, mut dropped, mut at) = ui.ctx().input(|i| {
             (
                 i.raw
                     .hovered_files
@@ -1065,6 +1133,16 @@ impl Shell {
                 i.pointer.latest_pos(),
             )
         });
+        // a page's: what its script saw dragged over it and dropped (with the bytes read in)
+        let (hover, drops) = super::web::with(|w| (w.hover, std::mem::take(&mut w.dropped)));
+        if let Some((x, y)) = hover {
+            hovered.push(PathBuf::from("(dragged)"));
+            at = Some(pos2(x, y));
+        }
+        if let Some((files, x, y)) = drops.into_iter().next() {
+            dropped = files.into_iter().map(PathBuf::from).collect();
+            at = Some(pos2(x, y));
+        }
         if hovered.is_empty() && dropped.is_empty() {
             return;
         }

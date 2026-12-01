@@ -76,7 +76,7 @@ impl Confirm {
 /// A server file operation's answer, from its worker thread.
 pub enum ServerReply {
     /// A delete's plan: its confirmation.
-    Confirm(Confirm),
+    Confirm(Box<Confirm>),
     Done(String),
     Failed(String),
 }
@@ -196,7 +196,6 @@ fn free_copy(name: &str, taken: &[String]) -> String {
 }
 
 /// A file operation's refusal, as a sentence.
-
 fn worded(e: &files::FileError) -> String {
     super::super::collab::sentence(&e.text())
 }
@@ -349,7 +348,7 @@ impl Shell {
                         .collect();
                     let mut users: Vec<String> = ws.iter().map(|w| f(w, "file")).collect();
                     users.dedup();
-                    ServerReply::Confirm(Confirm {
+                    ServerReply::Confirm(Box::new(Confirm {
                         path,
                         lines,
                         users,
@@ -358,7 +357,7 @@ impl Shell {
                             server,
                             preview: json_text(&p),
                         },
-                    })
+                    }))
                 }
                 Err(why) => ServerReply::Failed(why),
             });
@@ -400,7 +399,7 @@ impl Shell {
             Ok(r) => {
                 self.home.docs.server_job = None;
                 match r {
-                    ServerReply::Confirm(c) => self.home.docs.confirm = Some(c),
+                    ServerReply::Confirm(c) => self.home.docs.confirm = Some(*c),
                     ServerReply::Done(said) => {
                         self.status = said;
                         self.home.docs.rescan();
