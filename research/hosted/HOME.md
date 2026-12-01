@@ -550,7 +550,8 @@ The UX lead's rules hold throughout:
   server".
 - **H2-11. App › Files** is a seventh tab after the six (their indexes kept, so the agent's
   `prefs.tab` still lands): Capture's photo and video sizes and folder (kept in `[capture]`, and
-  kept when Capture's own window changes them), the CAM export folder and the machine models'
+  kept when Capture's own window changes them; Custom with its size typed, 16 to 8192 px a side,
+  as Capture's own window allows), the CAM export folder and the machine models'
   source (the `plat::kv` values they were), and Home's recent count (`[home] recent_max`), list or
   grid, and added folders (Remove). A typed value that is not one stays red in its field with the
   reason under it and nothing is kept.
@@ -578,3 +579,7 @@ The UX lead's rules hold throughout:
 - **H2-17. Organization is asked of each signed-in server** when Home reads its servers
   (`/api/info`: `me.role` owner or admin, or `shares`); Settings › Server follows the site role
   alone. A kept or linked Organization for someone who is not an admin is Documents.
+- **H2-18. `?home=` in a page opens nothing over Home.** With `?home=SECTION` (or an invite's
+  link) the page doesn't open its project's first document, and Home comes up there whatever is
+  open. The ask is taken at the first real frame (not the warm-up frame a Gui draws with a shell
+  it throws away).

@@ -23,13 +23,13 @@ The status bar on Home carries Home's own line. A document's status and its Issu
 - `drop`, `import-result`: the drag's highlight, then the tray's result (copied, a refusal wrapped, a clash with Keep both).
 - `server`: a server folder listed with the session cookie. The page's own project is the server's, so the open part syncs.
 - `viewer-drop`: a folder the account only views refusing a drag.
-- `account`: Account in the page. Since H2 it is the app's own page, asked with the session cookie (it was a link to the server's page in H1).
+- `account`: Account in the page. Since H2 it is the app's own page, asked with the session cookie (it was a link to the server's page in H1); retaken in H2.
 
 In the page, a server's New folder, Copy and Delete are off with "Not in this version of the page yet: use the desktop app or the server's page". A Cancel during an upload says "Cancelling after the current 1 MB…", and `home_import.cjs` checks that nothing is left on the server afterwards.
 
 # Home H2: review shots (research/hosted/HOME.md §5, §6, §9, §11)
 
-Native shots come from `interface/forge-render/tests/home_org.rs` and `tests/home_settings.rs` (`FORGE_SHOTS=DIR`) at 2x, 1400×860 unless the name says narrow (480×800). Web shots come from `web/tests/home_org.cjs` (`FORGE_WEB_SHOTS=DIR`), the app served by forge-server as its console, at 1400×860 and 480×800. Each is quantised to 128 colours. The side column beside Home is folded to its rail of tabs (H2-16).
+Native shots come from `interface/forge-render/tests/home_org.rs` and `tests/home_settings.rs` (`FORGE_SHOTS=DIR`) at 2x, 1400×860 unless the name says narrow (480×800). Web shots come from `web/tests/home_org.cjs` (`FORGE_WEB_SHOTS=DIR`), the app served by forge-server as its console (`--web`), at 1400×860 and 480×800, 1x. Each is quantised to 128 colours. The side column beside Home is folded to its rail of tabs (H2-16).
 
 ## Native
 
@@ -42,7 +42,7 @@ Native shots come from `interface/forge-render/tests/home_org.rs` and `tests/hom
 - `home-invite.png`, `home-invite-made.png`, `home-invite-refused.png`: an invite accepted on the desktop (Account › Use an invite): the two passwords differing, said under them; the account made and this computer signed in (the where row has the server); the same link again, refused in the server's words.
 - `home-settings-app.png`: Settings, App › Appearance: the scopes (App, Project off with no document), the search, each group's header with "This computer, for you".
 - `home-settings-search.png`: a search's hits, each naming its scope.
-- `home-settings-typo.png`, `home-settings-typo-narrow.png`: App › Files: a recent count and a folder that are not ones, red in their fields with the reasons under them, nothing kept.
+- `home-settings-typo.png`, `home-settings-typo-narrow.png`: App › Files (Custom among capture's sizes): a recent count and a folder that are not ones, red in their fields with the reasons under them, nothing kept.
 - `home-settings-project.png`: a local project's settings saved ("… It applies to everyone who opens …"), its libraries with Open.
 - `home-settings-served-project.png`: a served project's settings, saved through the server ("It applies to everyone in acme/pump").
 - `home-settings-server.png`: Settings › Server for the owner: version, storage, free disk (not measured, with why), backups, TLS and proxy, the certificate, the app at /console/, the release key with Rotate.
