@@ -4548,6 +4548,8 @@ pub fn lathe_tool_words(x: &forge_turn::insert::TurnTool) -> String {
         Kind::IdThread => "ID thread 60\u{b0}".to_string(),
         // a drill keeps its diameter as its width (forge-turn drill_tool)
         Kind::Drill => format!("Drill \u{d8}{}", num(x.width)),
+        // a driven tool's section keeps its cutter's diameter as its width (forge_turn::live)
+        Kind::Live => format!("Live tool \u{d8}{}", num(x.width)),
     }
 }
 

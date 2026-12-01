@@ -26,6 +26,14 @@ pub struct Lathe {
     pub stations: Option<u32>,
     /// The coolants it has (its record's `coolants`); empty: not stated.
     pub coolants: Vec<String>,
+    /// The turning spindle's C axis, if it has one (`c_joint`): the sign of its rotation about
+    /// the part's +z (+1 when the joint's axis is the spindle's, -1 when opposite), and its range.
+    pub c: Option<(f64, Option<[f64; 2]>)>,
+    /// A Y axis (`joint Y`): its travel.
+    pub y: Option<Option<[f64; 2]>>,
+    /// Live tooling: the turret drives tools (`live` names a milling spindle), with its speed
+    /// range (None: not stated).
+    pub live: Option<Option<[f64; 2]>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -60,6 +68,16 @@ pub fn from_def(m: &MachineDef) -> Result<Lathe, MachineError> {
         .first()
         .map(|t| t.stations)
         .ok_or_else(|| missing("a turret"))?;
+    let c = spindle.c_joint.as_ref().and_then(|cj| joint(cj)).map(|j| {
+        let d = j.axis[0] * spindle.axis[0] + j.axis[1] * spindle.axis[1] + j.axis[2] * spindle.axis[2];
+        (if d < 0.0 { -1.0 } else { 1.0 }, j.range)
+    });
+    let y = joint("Y").map(|j| j.range);
+    let live = m
+        .turrets
+        .first()
+        .and_then(|t| t.live.as_ref())
+        .map(|l| m.spindles.iter().find(|s| &s.name == l).and_then(|s| s.rpm));
     Ok(Lathe {
         name: m.name.clone(),
         control: m.control.clone(),
@@ -68,6 +86,9 @@ pub fn from_def(m: &MachineDef) -> Result<Lathe, MachineError> {
         rpm: spindle.rpm,
         stations,
         coolants: m.coolants.clone(),
+        c,
+        y,
+        live,
     })
 }
 

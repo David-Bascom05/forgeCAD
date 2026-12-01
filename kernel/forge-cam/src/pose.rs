@@ -142,6 +142,118 @@ pub fn map_box(r: &Rot, lo: [f64; 3], hi: [f64; 3]) -> ([f64; 3], [f64; 3]) {
     )
 }
 
+/// A rotation that is not a quarter turn (a lathe's C angle, a 3+2 tilt): its rows in f64, from
+/// `dmath`'s sines and cosines, so a point it moves is rounded. `eps` bounds that rounding, and
+/// the faces of a part moved by it carry it in their mu (`grow`): a clearance proven against the
+/// computed part by mu more holds against the true one (verify/forge-cam Rotated.lean).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Turn {
+    /// Rows: setup coordinate i = Σ m[i][j] · part coordinate j.
+    pub m: [[f64; 3]; 3],
+}
+
+impl Turn {
+    /// `deg` about the part's +z, counter-clockwise seen from +z.
+    pub fn about_z(deg: f64) -> Turn {
+        // a whole number of quarter turns is exact (as the 24 poses are)
+        let q = deg / 90.0;
+        let (s, c) = if q == q.round() && q.abs() < 1e15 {
+            match (q.round() as i64).rem_euclid(4) {
+                0 => (0.0, 1.0),
+                1 => (1.0, 0.0),
+                2 => (0.0, -1.0),
+                _ => (-1.0, 0.0),
+            }
+        } else {
+            forge_math::dmath::sin_cos(deg.to_radians())
+        };
+        Turn {
+            m: [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]],
+        }
+    }
+
+    /// A quarter turn as a `Turn` (exact: its entries are 0 and ±1).
+    pub fn of(r: &Rot) -> Turn {
+        let mut m = [[0.0; 3]; 3];
+        for (i, row) in m.iter_mut().enumerate() {
+            for (j, x) in row.iter_mut().enumerate() {
+                *x = r[i][j] as f64;
+            }
+        }
+        Turn { m }
+    }
+
+    /// `self` after `b`.
+    pub fn after(&self, b: &Turn) -> Turn {
+        let mut m = [[0.0; 3]; 3];
+        for (i, row) in m.iter_mut().enumerate() {
+            for (j, x) in row.iter_mut().enumerate() {
+                *x = (0..3).map(|k| self.m[i][k] * b.m[k][j]).sum();
+            }
+        }
+        Turn { m }
+    }
+
+    pub fn apply(&self, v: [f64; 3]) -> [f64; 3] {
+        let row = |i: usize| self.m[i][0] * v[0] + self.m[i][1] * v[1] + self.m[i][2] * v[2];
+        [row(0), row(1), row(2)]
+    }
+
+    /// The inverse, as the transpose (of the computed rows: its own rounding is in `eps`).
+    pub fn inverse(&self) -> Turn {
+        let mut m = [[0.0; 3]; 3];
+        for (i, row) in m.iter_mut().enumerate() {
+            for (j, x) in row.iter_mut().enumerate() {
+                *x = self.m[j][i];
+            }
+        }
+        Turn { m }
+    }
+
+    /// A bound on |computed − true| for a point, or a surface's point, of coordinates within
+    /// `reach` of the origin, moved by this turn (and by a copy of the part moved by it, whose
+    /// surfaces are given by points and unit directions each moved so).
+    ///
+    /// Each entry is within 4 ulps of 1 of the true rotation's (the degrees to radians rounds
+    /// once, |θ| ≤ 2π·k turns, sin and cos within 1 ulp, two products composed); a row times a
+    /// vector rounds by at most 3 ulps of the sum of |terms|. A surface's point is an origin plus
+    /// directions scaled by at most `reach` each (at most three of them), so its error is that of
+    /// four moved vectors. The bound takes 64 ulps of 1 for each of the 12 entries it can meet,
+    /// over 3·reach, and one ulp of reach for the sum: about 3.5e-13 mm for a 1 m part, against
+    /// the part's own LINEAR of 1e-5 mm.
+    pub fn eps(&self, reach: f64) -> f64 {
+        let reach = reach.abs().max(1.0);
+        let worst = self.m.iter().flatten().fold(1.0f64, |a, &x| a.max(x.abs()));
+        (64.0 * 12.0 * worst * 3.0 + 1.0) * f64::EPSILON * reach
+    }
+
+    /// Whether it is a rotation to within its own rounding: rows unit and orthogonal, det +1.
+    pub fn is_rotation(&self) -> bool {
+        let d = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let t = 1e-12;
+        let m = self.m;
+        let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+            - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+        (0..3).all(|i| (d(m[i], m[i]) - 1.0).abs() < t)
+            && (d(m[0], m[1]).abs() < t && d(m[0], m[2]).abs() < t && d(m[1], m[2]).abs() < t)
+            && (det - 1.0).abs() < t
+    }
+}
+
+/// The faces of a part moved by a `Turn`, their mu grown by its `eps` over their reach: a
+/// clearance proven against them by mu more holds against the part as truly turned.
+pub fn grow(faces: &mut [forge_cam_geom::check::Face], t: &Turn) {
+    let reach = faces
+        .iter()
+        .flat_map(|f| f.bbox.iter().map(|b| b.lo.abs().max(b.hi.abs())))
+        .fold(0.0f64, f64::max);
+    let e = t.eps(3f64.sqrt() * reach);
+    for f in faces {
+        f.mu += e;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,5 +307,33 @@ mod tests {
                 assert!(crate::leads::area(&m.loops[0].segs) > 0.0, "{up:?} {q}");
             }
         }
+    }
+
+    #[test]
+    fn a_turn_about_z_is_a_rotation_and_quarter_turns_are_exact() {
+        for deg in [0.0, 30.0, 45.0, 90.0, 137.5, -60.0, 359.0] {
+            let t = Turn::about_z(deg);
+            assert!(t.is_rotation(), "{deg}");
+            let back = t.inverse().apply(t.apply([3.0, -4.0, 5.0]));
+            let e = t.eps(10.0);
+            for (a, b) in back.iter().zip([3.0, -4.0, 5.0]) {
+                assert!((a - b).abs() <= 2.0 * e, "{deg}: {back:?}");
+            }
+        }
+        // a quarter turn as a Turn moves points exactly
+        let r = from_up([0, -1, 0], 1);
+        let t = Turn::of(&r);
+        assert_eq!(t.apply([1.5, 2.25, -7.0]), apply(&r, [1.5, 2.25, -7.0]));
+        // whole quarter turns about z are exact
+        assert_eq!(Turn::about_z(90.0).apply([10.0, 0.0, 0.0]), [0.0, 10.0, 0.0]);
+        assert_eq!(Turn::about_z(-180.0).apply([10.0, 2.0, 0.0]), [-10.0, -2.0, 0.0]);
+    }
+
+    #[test]
+    fn eps_is_far_below_the_part_s_own_tolerance() {
+        let t = Turn::about_z(33.0).after(&Turn::of(&from_up([1, 0, 0], 0)));
+        assert!(t.is_rotation());
+        let e = t.eps(1000.0 * 3f64.sqrt());
+        assert!(e > 0.0 && e < 1e-9, "{e}");
     }
 }

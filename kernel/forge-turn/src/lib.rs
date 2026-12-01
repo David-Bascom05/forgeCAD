@@ -6,6 +6,8 @@
 //! - [`machine`]: the lathe (CAM-MACHINE's definition format) and the setup's placement (G5).
 //! - [`ops`]: the lathe setup and ops: face, rough, finish (exact nose-radius compensation),
 //!   groove, part-off, thread, drill on the centre line; the in-process stock; the leftover.
+//! - [`live`]: live tooling: cross holes, holes in the face off the centre line, flats, with C
+//!   held (the tool's section for the turning checks; the caller certifies the milling).
 //! - [`post`]: lathe dialects (diameter mode), exact quantisation, a reader, the round trip.
 #![allow(clippy::too_many_arguments)]
 // `!(x > 0.0)` is deliberate: it refuses NaN as well.
@@ -13,6 +15,7 @@
 
 pub mod check;
 pub mod insert;
+pub mod live;
 pub mod machine;
 pub mod ops;
 pub mod post;
