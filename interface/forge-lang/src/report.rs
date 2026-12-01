@@ -62,6 +62,21 @@ pub fn uses(run: &Run) -> BTreeMap<ParamKey, Vec<String>> {
             }
         }
     }
+    for (id, reads) in run
+        .campaths
+        .iter()
+        .map(|c| (&c.id, &c.reads))
+        .chain(run.lights.iter().map(|l| (&l.id, &l.reads)))
+        .chain(run.decals.iter().map(|d| (&d.id, &d.reads)))
+        .chain(run.looks.iter().map(|l| (&l.id, &l.reads)))
+    {
+        for p in reads {
+            let v = out.entry(p.clone()).or_default();
+            if !v.contains(id) {
+                v.push(id.clone());
+            }
+        }
+    }
     out
 }
 
@@ -131,8 +146,11 @@ pub fn json(run: &Run, src: &str) -> Json {
         })
         .collect();
     let t = &run.timings;
+    // a part that built but is no valid solid is a failed build, said up front
+    let valid = run.valid();
     let mut f = vec![
-        ("ok", run.ok().into()),
+        ("ok", (run.ok() && valid).into()),
+        ("valid", valid.into()),
         (
             "timings_ms",
             Json::obj(vec![
@@ -247,6 +265,27 @@ pub fn json(run: &Run, src: &str) -> Json {
     }
     if !run.welds.is_empty() {
         f.push(("cutlist", crate::weld::json(&run.welds)));
+    }
+    if let Some(l) = &run.lights {
+        f.push(("lights", l.json()));
+    }
+    if !run.campaths.is_empty() {
+        f.push((
+            "camera_paths",
+            Json::Arr(run.campaths.iter().map(crate::campath::CamPath::json).collect()),
+        ));
+    }
+    if !run.looks.is_empty() {
+        f.push((
+            "looks",
+            Json::Arr(run.looks.iter().map(crate::look::LookOut::json).collect()),
+        ));
+    }
+    if !run.decals.is_empty() {
+        f.push((
+            "decals",
+            Json::Arr(run.decals.iter().map(crate::decal::DecalOut::json).collect()),
+        ));
     }
     if !run.thermos.is_empty() {
         f.push((
@@ -438,7 +477,13 @@ pub fn text(run: &Run, src: &str) -> String {
     let t = &run.timings;
     out.push_str(&format!(
         "{} in {:.1} ms (parse {:.2}, check {:.2}, eval+build {:.1} of which kernel {:.1}, measure {:.1}); rebuilt {}, reused {}\n",
-        if run.ok() { "ok" } else { "FAILED" },
+        if !run.ok() {
+            "FAILED"
+        } else if !run.valid() {
+            "FAILED (the part isn't a valid solid)"
+        } else {
+            "ok"
+        },
         t.total_ms,
         t.parse_ms,
         t.check_ms,

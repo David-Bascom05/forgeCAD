@@ -1,0 +1,58 @@
+# The hosted server's long soaks (research/hosted/STATUS.md, DESIGN.md §17.7), nightly: too long
+# for a pull request, so they run here on the real forge-server binary, loopback only.
+#   load    40 documents x 3 app sessions, 2 edits/s each (every 4th an apply-all group),
+#           sessions closed and resumed 4 times a second; fails on an edit lost, on memory still
+#           growing after warm-up past what the in-memory op log accounts for, or on ack p99 > 1 s.
+#   faults  8 documents x 3 sessions, the server SIGKILLed every 3 s and restarted, a session
+#           closed and resumed every 0.7 s; fails unless every session converges, every edit is
+#           in the head and no (client, op id) is committed twice.
+# A dispatch can set the minutes of each; the reports are uploaded.
+name: hosted-soak
+
+on:
+  schedule:
+    - cron: "41 2 * * *"
+  workflow_dispatch:
+    inputs:
+      load_minutes:
+        description: "minutes of the load soak"
+        default: "60"
+      faults_minutes:
+        description: "minutes of the fault soak"
+        default: "30"
+
+env:
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  soak:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo test --release --locked -p forge-server --test load --test faults --no-run
+      - name: load soak
+        env:
+          FORGE_LOAD_DOCS: "40"
+          FORGE_LOAD_PER_DOC: "3"
+          FORGE_LOAD_REPORT: ${{ runner.temp }}/load.json
+        run: |
+          export FORGE_LOAD_SECS=$(( ${{ inputs.load_minutes || '60' }} * 60 ))
+          cargo test --release --locked -p forge-server --test load -- --ignored --nocapture
+      - name: fault soak
+        if: ${{ !cancelled() }}
+        run: |
+          export FORGE_SOAK_SECS=$(( ${{ inputs.faults_minutes || '30' }} * 60 ))
+          cargo test --release --locked -p forge-server --test faults soak -- --ignored --nocapture 2>&1 | tee "$RUNNER_TEMP/faults.txt"
+          test "${PIPESTATUS[0]}" -eq 0
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: hosted-soak
+          path: |
+            ${{ runner.temp }}/load.json
+            ${{ runner.temp }}/faults.txt
+          if-no-files-found: ignore

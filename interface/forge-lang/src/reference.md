@@ -625,7 +625,7 @@ seats = subtract(lower, tools: [bolt, bolt2], keep: true)
 
 ```
 text(STRING, font: FILE, size: d, depth: d, on: PLANE, at: POINT, cut: false, wrap: R)
-import(FILE, op: "new"|"add"|"cut")
+import(FILE, op: "new"|"add"|"cut", solids: [N, ..])
 entity(of: IMPORT, solid: N, id: N)   the face (or edges) a STEP file's entity #id (a Parasolid
                                       file's node index) of solid #solid became
 ```
@@ -634,13 +634,46 @@ Files (.ttf/.otf fonts; .step/.stp/.brep/.igs/.iges and Parasolid .x_t/.x_b soli
 meshes) are found beside the part file. A mesh must be closed and oriented: each object becomes a
 faceted solid, its coplanar triangles merged into planar faces, to model on like any import (an
 open one is `File`, "is no solid: not closed");
-a missing, wrong-kind or unreadable one is `File`. Text: the baseline from the point along the
+a missing, wrong-kind or unreadable one is `File`. A STEP assembly imported whole is every use of
+each part placed where the file puts it (a part used 30 times is 30 solids), never the parts laid
+over each other where each stands in its own coordinates; one whose placements cannot all be read
+is `File`, not guessed at. `solids: [N, ..]` takes only those solids (entities `#N`), where their
+product has them: `forgecad import ASM.step` writes one part file per product so, an assembly file
+per product using others, and each use an occurrence at its placement (`part(.., ground: true,
+at: pose(..))`, `subassembly(..)` for a nested one); a product none of whose solids reads is left
+out and named. Text: the baseline from the point along the
 plane's x, the letters up its y, `depth` along its normal (cut: into the part); `wrap: R` sets
 it round a cylinder about the plane's normal. Members: `T.top` (embossed letter tops),
 `T.floor` (engraved floors).
 
 ```
 mark = text("FORGE-40W", font: "block.ttf", size: size, depth: depth, on: base.end, at: plate.mark_at, cut: true)
+```
+
+## Decals
+
+```
+decal(IMAGE, on: FACES, map: "planar"|"cylinder", along: DIR, at: (x, y) | (A, h) | POINT,
+      width: d | height: d, rotate: A, mirror: false, opacity: ratio(1))
+```
+
+An image (`.png`, `.jpg`, `.jpeg`, beside the part, found as fonts are: `File`) laid on faces:
+appearance only. Nothing of it enters the kernel's history, so the part's geometry, mass and every
+export (STEP, STL) are what they are without it; the view, Render Studio and screenshots draw it.
+`on:` one or more faces (an anchor, `faces(..)`, a list); they are kept by name, so it follows them
+through edits. `map:` planar (default; projected along `along:`, else the face's normal) or
+cylinder (default on a cylinder; wrapped round the axis, arc length true). `at:` its centre:
+planar `(x, y)` in the face's plane (a sketch on that face has the same frame) or a POINT;
+cylinder `(angle, height)` from the cylinder's own frame, or a POINT; default the faces' middle.
+One of `width:`/`height:`, the image's aspect the other (default 0.1 mm a pixel). `rotate:`
+counter-clockwise as seen; `mirror:` left to right; `opacity:` times the image's alpha. A later
+decal lies over an earlier. Warnings (the part builds): `DecalFacesGone` (none of its faces left),
+`DecalOffFace` (its centre on none of them), `DecalMap` (cylinder on faces that are not one; fix
+SetArg map "planar"). `fg build --json` lists them (`decals`). research/render/decal.md.
+
+```
+logo = decal("logo.png", on: base.end, at: (44, W / 2), width: 16)
+label = decal("label.png", on: can.side(plan.rim), map: "cylinder", at: (90deg, 32), height: 24)
 ```
 
 ## Anchors
@@ -1083,7 +1116,8 @@ jlc           partial (JLCCNC, read 2026-11-23): minimum bending edge and hole t
 
 Profiles are searched in the project's `vendors/*.toml` beside the file, then the user's
 `<config>/forgecad/vendors/*.toml` (Linux `~/.config/forgecad/vendors`), then the built-in ones;
-an id found first wins. `forgecad vendor new myshop --from sendcutsend` copies one to edit;
+an id found first wins. A session kept to its root (`serve`, MCP) reads the project's profiles
+inside the root (each file's real path, links resolved, under it) and never the user's. `forgecad vendor new myshop --from sendcutsend` copies one to edit;
 `import F` saves a file into the user's folder, `export ID -o F` writes one out.
 
 The file (format 1), a TOML subset; lengths in its `units` ("in" or "mm"), angles in degrees:
@@ -1159,7 +1193,9 @@ Dates are YYYY-MM-DD (`BadDate`); its numbers are no design numbers (no literals
 `NoSuchBody`), `sheet(.., material: ..)` a sheet's: a body takes its own, else its sheet's, else
 the part's. Names are forge-material's library (`kernel/forge-material/data/materials.toml`), by
 name or alias, ignoring case and punctuation; a project's `materials/*.toml` beside the file and
-the user's `~/.config/forgecad/materials/*.toml` are searched first. An unknown name is
+the user's `~/.config/forgecad/materials/*.toml` are searched first (a session kept to its root
+reads the project's inside the root only, never the user's; a material with no `colour` is drawn
+in its family's). An unknown name is
 `UnknownMaterial` with the nearest names as fixes (SetProperty, or SetArg on a sheet). A
 document with components but no body of its own has no use for a material
 (`MaterialInAssembly`): its parts' give its mass. A body component weighs by its own material,
@@ -1300,6 +1336,154 @@ run on the shape even when the solids fail. Refusals: `NoOpening` (fix: the othe
 offset failed: a round tighter than t, or walls meeting), `ThermoSize` (a size not positive, not
 finite, or out of all proportion to the shape), `UnknownMaterial` (fixes: the shop's materials),
 `NotAWall` and `WallNotUniform` (fix: from "outer"), `WallNotT` (fix: the wall's t), `NotABody`.
+
+## Looks
+
+```
+red   = look(on: base.end, colour: "#B02020", rough: 0.4)
+brass = look("Brass", on: faces(of: boss))
+sides = look(on: faces(of: base, normal: X), texture: "checker.png", map: "box", scale: 8)
+```
+
+An appearance for faces of the part. It is a named top-level statement that makes no solid,
+appearance only like `decal`: the build, the measures and every export are unchanged by it, and
+its numbers are not linted.
+
+- **Faces.** `on:` takes faces, in the selection language. They are kept by their kernel names and
+  found again in the finished part, so a look follows its faces through every edit that keeps
+  them.
+- **Appearance.** The first argument (or `appearance:`) is a name in the appearance library: the
+  project's `materials/appearances.toml`, the user's, then ForgeCAD's. A name not there is drawn
+  as the part's, and Render Studio's Looks says so.
+- **Changes to it.** `colour: "#RRGGBB"`, `metal: true|false`, `rough:` 0 to 1, `coat:
+  true|false`.
+- **Texture.** `texture:` is a PNG or JPEG, found and fenced beside the part as a decal's image is.
+  It is referenced, never embedded, and its bytes are an input of the run. The image multiplies
+  the base colour and repeats every `scale:` mm (default 50), turned by `rotate:`.
+- **`map:`** is how the texture is laid on the faces:
+  - `"planar"`: projected along the first face's normal, or `along:`
+  - `"cylinder"`: wrapped round the faces' cylinder, arc length true
+  - `"box"`: triplanar, the part's x, y and z planes blended by the normal
+  - `"uv"` (the default): each face by its own surface: a plane's frame, a cylinder's angle and
+    height, a sphere's latitude and longitude, anything else boxed
+- **Stacking.** A later look is over an earlier one on a face they share, and decals are over
+  looks (a decal's ink blends into the look under it).
+
+Warnings, on the statement: `LookFacesGone` (none of its faces is left), `LookMap` (`map:
+"cylinder"` on faces that are not one cylinder; boxed instead; fix `SetArg map "box"`).
+Errors: `MissingArg` (no faces, or nothing to change), `BadValue`, `Conflict` (a texture's
+placement with no texture), `UnknownWord`, `File`, `WrongType`. `fg build --json` lists them
+(`looks`).
+
+In the app, Render Studio's Appearance brush has Paint › Faces: a face clicked is written as a
+look of the brush's appearance (that look's `on:` extended, else a new `lookN`). Looks lists the
+document's looks; the one chosen has Appearance, Colour, Roughness, Metal, Clear coat, Texture
+(Choose… copies an image picked elsewhere beside the part), Map and Repeat every, each one
+`SetArg`, and Remove look. The viewport and Render Studio's path tracer both draw them.
+
+## Lights
+
+```
+scene = lights(style: "studio")
+scene = lights(style: "warm_light", key: {dir: (1, -1, 2), frame: "world", strength: 0.7},
+               fill: {colour: "#D2E0FF"}, studio: "softbox", turn: 30deg, strength: 1.5,
+               exposure: 0.5)
+```
+
+A document's lights: how the app lights this part wherever it is opened. It is a named top-level
+statement that makes no solid, and a document has one (a second is `DuplicateId`). It is
+presentation only, like `camera_path`: the build, the measures and every export are unchanged by
+it, and its numbers are not linted. With none, the app's own settings light the part, as before.
+
+Arguments:
+
+- `style:` is the viewport's lighting style: `studio` (the default, and the studio set),
+  `two_lights`, `cool_light`, `warm_light`, `grid_light`, `sharp_highlights`, `soft_light`,
+  `dark_sky`. Each is a key light, a fill light, the room's light from below and above, and the
+  highlights.
+- `key:` and `fill:` change that style's light, each field given:
+  - `dir: (x, y, z)`: toward the light, made unit
+  - `frame: "eye"|"world"`: eye is right, up and back from the view; world is z up
+  - `colour: "#RRGGBB"`
+  - `strength:` 0 to 4
+- `studio:` is Render Studio's lighting: `"softbox"` (the drawn studio), an HDRI by its key or
+  name, or a Radiance `.hdr` file.
+  - `turn:` is its turn about z.
+  - `strength:` is 0.05 to 8 times.
+  - `exposure:` is -4 to 4 stops.
+
+Errors: `UnknownWord` (`style`, `frame`), `UnknownArg` (a light's field), `BadValue` (a zero
+direction, a colour that is not `#RRGGBB`, a value out of its range), `WrongType`, `WrongDim`.
+`fg build --json` lists them (`lights`).
+
+In the app, Render Studio's Lighting fold shows whether the document's lights or the app's
+settings light the part.
+
+- Its Viewport row chooses the style.
+- Save Lights to Document (or Update Document Lights) writes the statement with the Studio's
+  lighting. That is one `AddFeature`, or a `ReplaceFeature` of the one there.
+- The browser lists the statement, and a double click opens Render Studio.
+
+## Camera paths
+
+```
+tour = camera_path(seconds: 8, keys: [{t: 0, view: "iso"},
+                                      {t: 4, view: "front", dist: 300},
+                                      {t: 8, view: "iso", turns: 1}])
+orbit = camera_path(turntable: 1, seconds: 12)
+```
+
+A named top-level statement that makes no solid. It is presentation only, like `properties`:
+the build, its stages, the measures and every export are unchanged by it, and its numbers are not
+design numbers, so there is no loose-literal lint. The app's Capture plays and records it, and so
+does `forgecad record F --path tour`.
+
+The camera is the app's orbit camera, with z up.
+
+- `yaw` is measured from +x toward +y.
+- `pitch` is measured up from the xy plane, from -90deg to 90deg.
+- The eye lies along (cos p cos y, cos p sin y, sin p) from the target.
+
+Arguments:
+
+- `seconds:` is the path's length. Left out, it is the last key's time, or 12 for a turntable
+  with no keys.
+- `keys:` is a list of keyed literals.
+- `turntable: N` turns the whole path N times at a steady rate.
+- `ease: "smooth"|"linear"`. `"smooth"` is a monotone cubic that starts and ends at rest and
+  never overshoots a key.
+
+A key's fields:
+
+- `t` (seconds, required, rising).
+- `view:` (`iso front back right left top bottom`, the eye's direction), or `yaw:` and `pitch:`.
+- `roll:`, `dist:` (mm), `fov:` (the vertical field), `target:` (a POINT or `(x, y, z)`).
+- `turns:` adds whole turns to the yaw on the way into this key. The sign gives the direction.
+
+A value a key leaves out is held from the key before it. Before the first key that gives a value,
+that key's value applies. A value no key gives is the app's: the subject framed as a photo frames
+it (70 %), from the path's direction, and the view's field. Between keys the yaw takes the shorter
+way round.
+
+Errors, each on the statement:
+
+- `MissingArg` (no keys and no turntable; a key without `t`).
+- `BadValue` (times not rising, a time outside `seconds`, a pitch past 90deg, a distance of 0 or
+  less, a field outside 0 to 180deg, `view` with `yaw` or `pitch`).
+- `UnknownWord` (`view`, `ease`), `UnknownArg` (a key field), `WrongDim`, `WrongType`.
+
+`fg build --json` lists the paths (`camera_paths`). A param a key reads counts as used by the
+path.
+
+In the app, Capture Settings › Camera chooses Turntable or a path:
+
+- A path chosen (or its browser row double-clicked) is previewed in the view from a strip at the
+  view's foot: the transport, a scrubber, the time, its keys and Done (or Esc), which brings the
+  settings back. The settings window steps aside so the view is clear. Preview Path opens the
+  strip again.
+- Add Key Here writes the view's camera as a key at the preview's time (one `SetArg` of `keys`,
+  every other key kept as written). A key within 1 ms of that time is replaced.
+- New Path adds `cameraN = camera_path(..)` with the view as its first key.
 
 ## Functions and recursion
 
@@ -1670,9 +1854,10 @@ other byte stays. `fg edit F.fg '{"op":"SetParam","param":"base.t","value":{"val
 ```
 SetParam {param, value}             the param's right side becomes the literal (all it drives)
                                     (a measured param: MeasuredParam)
-SetParamText {param, text}          the param's right side becomes the expression text (`w / 2 +
-                                    1in`): one expression, reading only names bound above it
-                                    (else StillRead); a new param is AddFeature `shared n = ..`
+SetParamText {param, text}          the param's right side becomes the expression text: an equation
+                                    (`w / 2 + 1in`) or what isn't a number (`"SHS 50x50x3"`); one
+                                    expression, reading only names bound above it; a new param is
+                                    AddFeature `shared n = ..`
 AddLocalParam {feature, name, value}   param FEATURE.name = value, above the feature
 MakeShared {param}                  param F.x = v  becomes  shared x = v
 SplitInstance {id, param}           param ID.x = <param's right side>: that instance's own
@@ -1741,6 +1926,21 @@ bendsim [tooling T] [vendor V] [sequence S] [sheet NAME] [uts MPA]
                                tool and place; infeasible: each bend's blocking checks; fixes
 dfm                            each sheet against its vendor or shop: every violation with its
                                rule, measured value, limit and location (Vendor profiles)
+campath [NAME] [at T] [step S] a camera path's keys and its camera at T, or every S seconds (1)
+                               and at each key: yaw, pitch, roll, field (deg), distance and
+                               target (mm, null where the app frames it), the turntable's spin;
+                               schema forgecad.campath/1; NoSuchPath, NotBuilt
+ik LINK to X Y Z [rpy R P Y] [tool X Y Z] [from J V]..
+                               a robot's (a part, assembly or URDF setup, as its URDF) joint
+                               values that put LINK's tool point at the target, mm and degrees,
+                               within the joints' limits: reachable, each joint's value, the
+                               errors, the Jacobian's singular values and manipulability, the
+                               joints at a limit; or why not (OutOfReach, JointLimits, Singular
+                               with the aligned joints, NoConvergence) with the nearest found;
+                               schema forgecad.ik/1; NoChain (no such link, a planar joint on
+                               the way). Over MCP, also the `ik` tool with typed arguments
+                               (`file`, `link`, `target` [x, y, z], `rpy`, `tool`, `from`
+                               {joint: value}) and the same reply
 ```
 
 `bendsim`: T is a standard tooling set (`std-eu`, `std-us`) or a `.json` tooling file; V a vendor
@@ -1768,6 +1968,46 @@ fg reference
 fg query FILE QUERY.. [--json]
 forgecad vendor list | show ID | export ID [-o F] | import F | new ID [--from ID] [--name N] |
                 check F [--json]      sheet-metal vendor profiles (Vendor profiles)
+```
+
+## Machining
+
+A `machining` first statement selects the CAM language: `part(..)`, `machine(..)`, `tool(..)`,
+`setup(..)`, the ops (facing, clear, contour, pocket, drill, the 3D finishes ..) and
+`program(..)`; a `lathe_setup` makes it a turning document (`turn_face`, `turn_rough` ..,
+`lathe_program(..)`). Every op is posted, the text read back, and the path the text means is
+certified. Full reference: docs/cam.md, docs/cam-turning.md.
+
+```
+p = program(op1, post: "fanuc", number: 1000, units: "inch")   # lengths in inches, feeds in/min
+p = lathe_program(op1, post: "fanuc-lathe", units: "inch")     # feeds in/rev, surface speed ft/min
+```
+`units:` is `"mm"` (the default) or `"inch"`: the dialect's cited inch code (G20) and its inch
+decimals; a dialect with no cited inch code refuses it, with the fix. Read back to mm exactly and
+certified as the mm program; an inch step coarser than the setup's `tol:` is a warning.
+
+A contour takes `comp: "wear"` (or `"inverse_wear"`) with `wear: W` (default 0.1): G41/G42 around
+each loop, the tool centre's path posted, certified again with every body grown by the wear;
+it needs a lead line longer than the wear and a post that cites compensation (fanuc, linuxcnc).
+
+Any milling op takes `stop: "message"` (M00 before it) or `optional_stop: "message"` (M01).
+
+Any op takes its own `coolant:` (`"flood"`, `"mist"`, `"through"`, `"off"`), over the program's;
+a turning op also its own `feed:` (mm/rev), `vc:` (m/min) and fixed `rpm:`.
+
+`post: "NAME"` that is no built-in post reads the project's own post, `cam/posts/NAME.toml` beside
+the document: a built-in's table (`forgecad post show fanuc`) renamed and changed, read as data
+only (its keys and placeholders those of the built-ins, at most 64 KiB, no code), posted, read
+back and certified as any post; the reply names its file (docs/posts.md).
+
+```
+forgecad cam F.fg [--json] [-o F.nc]       post and certify; exit 0 full, 3 partial, 1 refused
+forgecad cam F.fg post [PROGRAM] [-o F]    the NC text (refused unless certified)
+forgecad cam F.fg sheet -o F.html          the setup sheet
+forgecad post list | show NAME            the milling posts; a built-in's table
+forgecad post check cam/posts/NAME.toml    a project's own post, checked (docs/posts.md)
+forgecad cam F.fg certify [--strict]       release gate (forgecad.certify/1): every op, program and
+                                           machine run; exit 0 clean, 3 in part, 1 a violation
 ```
 
 ## Schematics and symbol libraries

@@ -39,7 +39,10 @@ anchors like `base.end`, `base.side(plan.outline[2])`, `hole.bore`; one copy of 
 place of a hole: `edges(of: bolts[1], crease: "convex")`. Features: extrude cut revolve
 sweep loft coil thread hole fillet (circular, or conic: `fillet(E, r, conic: ratio(0.5))`) chamfer
 shell draft rib pattern, text (in a sketch:
-`label = text("AB-1", at: (x, y), size: s, font: "Open Sans")`, then `extrude(sk.label, h)`), bodies,
+`label = text("AB-1", at: (x, y), size: s, font: "Open Sans")`, then `extrude(sk.label, h)`), decals (appearance only: `logo = decal("logo.png", on: base.end,
+width: 16)`), looks on faces (`red = look(on: base.end, colour: "#B02020")`, `look("Brass",
+on: faces(of: boss))`, a `texture:` with `map: "planar"|"cylinder"|"box"|"uv"`), camera paths (`tour = camera_path(keys: [{t: 0, view: "iso"}, {t: 4, view: "front"}])`,
+presentation only), a document's lights (`scene = lights(style: "studio")`), bodies,
 sheet metal, weldments (`members` along a layout's segments with a standard or sketched section,
 `end_trim`, `end_cap`, `corner_plate`), components and assemblies (`help forge`).
 
@@ -55,11 +58,15 @@ query F params|features|stat|check
 query F SEL [--at FEAT]     @handles: `faces plane normal +z top`, `edges of boss convex`;
                             --at: the part as it stood after that feature (measure, render too)
 query F holes|aligned|interference|faces|cutlist | section z=67 | gap A B | frame SKETCH | dfm
+query F campath [NAME] [at T]  a camera_path's camera at T (yaw, pitch, dist, target; typed)
 query F bendsim [--tooling T] [--vendor V] [--sequence 3,1,2]
                             a sheet bent on a press brake: order, tooling, every check through
                             each bend's motion, fixes (docs/bendsim.md)
 measure F REF [REF] | mass | wall [exact]
 render F [VIEW] [--labels SEL] [--px N] [-o F.png]
+record F [--path NAME] [--seconds S] [--fps N] [--size WxH] [--frames] [--out F.mp4|DIR]
+                            the app's view, no window: a camera_path, the environment's
+                            timeline, or a turntable, to MP4 (ffmpeg) or PNG frames
 export F [ap214|ap242] [tol MM] [-o F.step] | dxf [SHEET] | dwg [SHEET]
 export F bom [csv|xlsx] [top|flat] [-o F-bom.xlsx]
                             an assembly's bill of materials, its `bom(columns:, level:)`'s table
@@ -71,9 +78,19 @@ export F urdf effort [J] N velocity [J] V [travel MM] [cut J].. [-o DIR|F.zip]
                             a robot: a link per part or rigid group, mass from materials, joints
                             at their values; refused, with fixes: a closed loop (cut J), no
                             effort/velocity (or --placeholder-limits); research/export/urdf.md
-                            a `robot` document (`src = source("arm.fg")` + overrides) builds and
-                            exports the same way (`forgecad import X.urdf` makes an unlinked one);
-                            research/export/urdf-editor.md
+                            a URDF setup, `arm.urdf.fg` (`urdf` first, then `src = source("arm.fg")`
+                            + overrides) builds and exports the same way, to arm_urdf/
+                            (`forgecad import X.urdf` makes an unlinked one); showcase
+                            examples/urdf/desk_arm; research/export/urdf-editor.md
+export F sdf|mjcf [the urdf words]  the same robot for Gazebo (SDFormat 1.6) or MuJoCo (MJCF),
+                            after URDF's refusals; ball/universal native, a motor per joint at
+                            its effort (MJCF); to arm_sdf/ or arm_mjcf/; tools/simcheck checks
+                            them against the published schemas; research/export/sim.md
+query F ik LINK to X Y Z [rpy R P Y] [tool X Y Z] [from J V]..
+                            the joint values that put LINK's tool point there within the limits,
+                            or why not (OutOfReach, JointLimits, Singular, NoConvergence); typed;
+                            over MCP also the `ik` tool (link, target [x,y,z], rpy, tool, from
+                            {joint: v}), the same reply
 files used|uses ROOT PATH  where-used: each use with its kind, call and line
 files move|copy ROOT FROM TO | rm|mkdir ROOT PATH [--dry-run]
                             a file or folder moved (copied: Save As, --retarget F) with every
@@ -97,7 +114,7 @@ Ops, as a reply's `fixes` give them; send a fix back unchanged:
 {"op":"SetArg","id":"bolt","arg":"depth","text":"thru"}
 {"op":"Rename","from":"round","to":"blend"}
 ```
-Also SetParamText (`{"op":"SetParamText","param":"h","text":"w / 4 + 2"}`), AddLocalParam, MakeShared, SplitInstance, DeleteFeature, ReplaceFeature, MoveFeature,
+Also SetParamText (an equation or what isn't a number: `"text":"w / 4 + 2"`, `"text":"\"SHS 50x50x3\""`), AddLocalParam, MakeShared, SplitInstance, DeleteFeature, ReplaceFeature, MoveFeature,
 LiftLiteral, SetProperty; `{"op":"Undo"}` and `{"op":"Redo"}` step through the file's edits. A
 refusal is a typed error and nothing is written; a round too big comes back with a SetParam fix to
 the largest that builds. Errors and lints

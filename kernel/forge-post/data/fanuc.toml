@@ -28,6 +28,8 @@ wcs_first = 54
 wcs_count = 6
 arc = "ijk"
 retract_home = ["G91 G28 Z0.", "G90"]
+program_stop = "M00"     # M00: stop until cycle start (between setups, to refixture)
+optional_stop = "M01"
 coolant_flood = "M08"
 coolant_mist = "M07"
 coolant_off = "M09"
@@ -40,6 +42,64 @@ cycle_tap = "G98 G84 X{x} Y{y} Z{z} R{r} F{f}"
 cycle_ream = "G98 G85 X{x} Y{y} Z{z} R{r} F{f}"
 cycle_next = "X{x} Y{y}"
 cycle_cancel = "G80"
+# cutter radius compensation, as NIST IR 6556 (RS274/NGC v3) states it: G41/G42 D = the slot whose
+# tool-table radius (half its diameter) is the offset; with the nominal path posted (comp: "wear")
+# that entry holds the difference from the intended size, not the tool's size
+comp_left = "G41 D{d}"
+comp_right = "G42 D{d}"
+comp_off = "G40"
+comp_corner = "arc"
+comp_entry = "perpendicular"
+comp_corner_tolerance = 0.0
 source = "forgecad, restated from NIST RS274NGC v3 and common Fanuc practice"
 taken = "2026-11-23"
 note = "verify with your control's manual"
+
+[[dialect.cite]]
+key = "comp_left"
+source = "https://tsapps.nist.gov/publication/get_pdf.cfm?pub_id=823374"
+taken = "2026-11-30"
+where = "Kramer, Proctor, Messina, The NIST RS274NGC Interpreter - Version 3, NISTIR 6556 (August 2000), §3.5.10 p. 28-29; App. B.2.1 and B.2.4, p. 75"
+note = "\"To turn cutter radius compensation on left ... program G41 D... .\" \"If a D number is programmed ... It represents the slot number of the tool whose radius (half the diameter given in the tool table) will be used\" (read from the PDF's text by CAM gaps, 2026-11-30)"
+
+[[dialect.cite]]
+key = "comp_right"
+source = "https://tsapps.nist.gov/publication/get_pdf.cfm?pub_id=823374"
+taken = "2026-11-30"
+where = "Kramer, Proctor, Messina, The NIST RS274NGC Interpreter - Version 3, NISTIR 6556 (August 2000), §3.5.10 p. 29; App. B.2.1 p. 75"
+note = "\"To turn cutter radius compensation on right ... program G42 D... .\" (read from the PDF's text by CAM gaps, 2026-11-30)"
+
+[[dialect.cite]]
+key = "comp_off"
+source = "https://tsapps.nist.gov/publication/get_pdf.cfm?pub_id=823374"
+taken = "2026-11-30"
+where = "Kramer, Proctor, Messina, The NIST RS274NGC Interpreter - Version 3, NISTIR 6556 (August 2000), §3.5.10 p. 28; App. B.2.2 p. 75, B.6 p. 83"
+note = "\"To turn cutter radius compensation off, program G40.\" \"When cutter radius compensation is turned off, no special exit move takes place.\" (read from the PDF's text by CAM gaps, 2026-11-30)"
+
+[[dialect.cite]]
+key = "comp_corner"
+source = "https://tsapps.nist.gov/publication/get_pdf.cfm?pub_id=823374"
+taken = "2026-11-30"
+where = "Kramer, Proctor, Messina, The NIST RS274NGC Interpreter - Version 3, NISTIR 6556 (August 2000), App. B.1 p. 73 (Figure 2), B.6 p. 83"
+note = "\"If a convex corner is on the path, an arc is inserted to go around the corner. The radius of the arc is half the diameter given in the tool table.\" (read from the PDF's text by CAM gaps, 2026-11-30)"
+
+[[dialect.cite]]
+key = "comp_entry"
+source = "https://tsapps.nist.gov/publication/get_pdf.cfm?pub_id=823374"
+taken = "2026-11-30"
+where = "Kramer, Proctor, Messina, The NIST RS274NGC Interpreter - Version 3, NISTIR 6556 (August 2000), App. B.6 p. 82 (Figure 7)"
+note = "the first straight move under compensation ends with the tool tangent, at the programmed point, to the line from that point tangent to the tool at its start: the move's end displaced perpendicular to the move (read from the PDF's text by CAM gaps, 2026-11-30)"
+
+[[dialect.cite]]
+key = "comp_corner_tolerance"
+source = "https://tsapps.nist.gov/publication/get_pdf.cfm?pub_id=823374"
+taken = "2026-11-30"
+where = "Kramer, Proctor, Messina, The NIST RS274NGC Interpreter - Version 3, NISTIR 6556 (August 2000), App. B.5.1 p. 81"
+note = "\"the Interpreter treats concave corners and concave arcs into which the circle will not fit as errors\": no turn is passed straight (0) (read from the PDF's text by CAM gaps, 2026-11-30)"
+
+[[dialect.cite]]
+key = "optional_stop"
+source = "https://tsapps.nist.gov/publication/get_pdf.cfm?pub_id=823374"
+taken = "2026-11-30"
+where = "Kramer, Proctor, Messina, The NIST RS274NGC Interpreter - Version 3, NISTIR 6556 (August 2000), §3.6.1 p. 38 and §2.2.3"
+note = "\"To stop a running program temporarily (but only if the optional stop switch is on), program M1.\" (read from the PDF's text by CAM gaps, 2026-11-30)"

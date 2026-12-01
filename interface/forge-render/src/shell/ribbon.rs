@@ -161,6 +161,17 @@ fn asm_groups(s: &Shell) -> Option<Vec<Group>> {
                 )],
                 vec![],
             ),
+        
+            g(
+                "Simplify",
+                vec![go(
+                    "Simplify",
+                    "simplify",
+                    Action::Fg(FgCmd::Simplify),
+                    s.simplify.panel.is_some(),
+                )],
+                vec![],
+            ),
         ]),
         2 => Some(
             vec![g(
@@ -253,6 +264,9 @@ fn groups(s: &Shell) -> Vec<Group> {
         small,
         icons: vec![],
     };
+    if super::eda::active(s) && s.tab == super::eda::MANAGE_TAB {
+        return super::eda::manage_groups(s);
+    }
     if let Some(editor) = &s.pcb {
         return editor.groups(s.tab);
     }
@@ -418,7 +432,7 @@ fn groups(s: &Shell) -> Vec<Group> {
                         action: s.fg.is_some().then_some(Action::Fg(FgCmd::ImportDxf)),
                         on: s.fg.as_ref().is_some_and(|f| f.dxf.is_some()),
                     },
-                    off("Decal", "decal"),
+                    fg_new("Decal", "decal", "decal"),
                 ],
             ),
             g(
@@ -487,6 +501,15 @@ fn groups(s: &Shell) -> Vec<Group> {
                         action,
                         on,
                     },
+                    // Inventor's Simplification panel, here with the other commands that make
+                    // a part of another kind from this one (its own group could not fold at
+                    // 480 px: tests/narrow_reach.rs)
+                    go(
+                        "Simplify",
+                        "simplify",
+                        Action::Fg(FgCmd::Simplify),
+                        s.simplify.panel.is_some(),
+                    ),
                 ],
                 vec![],
             )
@@ -659,7 +682,6 @@ fn groups(s: &Shell) -> Vec<Group> {
 /// Why a tool Inventor has is greyed here, said in its tooltip.
 fn why_off(name: &str) -> Option<&'static str> {
     Some(match name {
-        "Decal" => "not yet: the kernel has no image projection onto faces",
         "Flat Pattern" => "the drawing has no sheet metal model to flatten",
         "Bend Table" => "the drawing has no sheet metal model: no bends to table",
         "Smooth (G2)" => {

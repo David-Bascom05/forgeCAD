@@ -21,8 +21,16 @@ use forge_lang::syntax::Seg;
 /// after its base, in seq order). The client's own entries are skipped: it had applied them
 /// locally before it made `op`, so `op` already reads their names.
 pub fn rebase<'a>(op: &Op, client: &str, since: impl IntoIterator<Item = &'a Entry>) -> Result<Op, Refusal> {
+    let others: Vec<&Entry> = since.into_iter().filter(|e| e.client != client).collect();
+    rebase_through(op, &others, &[])
+}
+
+/// `op` brought through `others` (other clients' entries, in seq order). `own` are the names the
+/// op's group introduced before it (DESIGN.md §4.2): `op` reads such a name as the group's new
+/// binding, not the one an earlier Rename of that name moved, so those Renames pass it by.
+fn rebase_through(op: &Op, others: &[&Entry], own: &[ParamKey]) -> Result<Op, Refusal> {
     let mut op = op.clone();
-    for e in since.into_iter().filter(|e| e.client != client) {
+    for e in others {
         if span_op(&op) {
             return Err(Refusal::StaleSpan);
         }
@@ -38,7 +46,9 @@ pub fn rebase<'a>(op: &Op, client: &str, since: impl IntoIterator<Item = &'a Ent
                     });
                 }
             }
-            if let Op::Rename { from, to } = committed {
+            if let Op::Rename { from, to } = committed
+                && !own.iter().any(|k| k.is_shared() && &k.name == from)
+            {
                 op = rename_in(&op, from, to)?;
             }
         }
@@ -84,26 +94,39 @@ fn addresses(op: &Op, key: &ParamKey) -> bool {
         return rename_in(op, &key.name, "").as_ref() != Ok(op);
     }
     match op {
-        Op::SetParam { param, .. } | Op::MakeShared { param } => param == key,
+        Op::SetParam { param, .. } | Op::SetParamText { param, .. } | Op::MakeShared { param } => {
+            param == key
+        }
         Op::SplitInstance { param, id } => param == key || (id == &key.owner && param.name == key.name),
         Op::AddLocalParam { feature, name, .. } => feature == &key.owner && name == &key.name,
         _ => false,
     }
 }
 
-/// A dialog may introduce names used later in the same edit. Reapply it on its original
-/// view, or refuse the entire edit if a collaborator changed that view in the meantime.
+/// An edit brought to the head: one op as [`rebase`]; a group (apply-all, DESIGN.md §4.2) op by
+/// op, each through the other clients' entries since the group's base and never through the
+/// group itself (its later ops were made after its earlier ones, on the author's own text). A
+/// name an op of the group introduces is the group's from there on (see
+/// [`rebase_through`]). Any op refused refuses the group: it commits whole or not at all.
 pub fn rebase_edit<'a>(
     edit: &crate::Edit,
     client: &str,
     since: impl IntoIterator<Item = &'a Entry>,
 ) -> Result<crate::Edit, Refusal> {
+    let others: Vec<&Entry> = since.into_iter().filter(|e| e.client != client).collect();
     match edit {
-        crate::Edit::One(op) => rebase(op, client, since).map(crate::Edit::One),
-        crate::Edit::Batch(_) if since.into_iter().any(|e| e.client != client) => Err(Refusal::Invalid {
-            why: "another author edited the document; apply the dialog again on its current contents".into(),
-        }),
-        _ => Ok(edit.clone()),
+        crate::Edit::One(op) => rebase_through(op, &others, &[]).map(crate::Edit::One),
+        crate::Edit::Batch(ops) => {
+            let mut own = vec![];
+            let mut out = Vec::with_capacity(ops.len());
+            for op in ops {
+                // (its own new names too: `Delete a, Add a` adds a new `a`, which a Rename
+                // of the old one must not move)
+                own.extend(introduced_keys(op));
+                out.push(rebase_through(op, &others, &own)?);
+            }
+            Ok(crate::Edit::Batch(out))
+        }
     }
 }
 

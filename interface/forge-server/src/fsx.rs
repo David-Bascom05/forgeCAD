@@ -131,7 +131,11 @@ impl DiskMarks {
     }
 
     pub fn begin(&self, doc: &str, before: &str, after: &str) -> std::io::Result<()> {
-        let intent = format!("{:016x} {:016x}\n", forge_sync::text_hash(before), forge_sync::text_hash(after));
+        let intent = format!(
+            "{:016x} {:016x}\n",
+            forge_sync::text_hash(before),
+            forge_sync::text_hash(after)
+        );
         put(&self.path(doc), intent.as_bytes())
     }
     pub fn set(&self, doc: &str, text: &str) -> std::io::Result<()> {

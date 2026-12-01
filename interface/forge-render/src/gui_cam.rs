@@ -172,7 +172,7 @@ impl Gui {
             {
                 let _ = forge_dirs::fs::create_dir_all(d);
             }
-            match forge_dirs::fs::write(&path, text.as_bytes()) {
+            match forge_dirs::fs::write_atomic(&path, text.as_bytes()) {
                 Ok(()) => {
                     if path == w.path {
                         w.saved = text;

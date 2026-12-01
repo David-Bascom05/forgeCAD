@@ -45,6 +45,9 @@ pub fn param_label(kind: &str, name: &str) -> &'static str {
         "size" if kind == "cornerplate" => "Leg",
         "size" => "Height",
         "wrap" => "Wrap Radius",
+        "width" if kind == "decal" => "Width",
+        "turn" if kind == "decal" => "Rotate",
+        "opacity" => "Opacity",
         "pitch" => "Pitch",
         "turns" => "Revolutions",
         "height" => "Height",
@@ -88,6 +91,7 @@ fn word_label(w: &str) -> &'static str {
         "spec" => "Thread",
         "length" => "Length",
         "file" => "File",
+        "image" => "Image",
         "section" => "Section",
         "align" => "Align",
         "corner_at" => "Corner There",
@@ -123,6 +127,7 @@ pub fn title(kind: &str) -> &'static str {
         "sketchpattern" => "Sketch Driven Pattern",
         "emboss" => "Emboss",
         "import" => "Import",
+        "decal" => "Decal",
         "split" => "Split",
         "thicken" => "Thicken/Offset",
         "direct" => "Direct Edit",
@@ -172,6 +177,7 @@ pub fn tool_icon(kind: &str) -> &'static str {
         "sketchpattern" => "sketchpattern",
         "emboss" => "emboss",
         "import" => "file",
+        "decal" => "decal",
         "direct" | "moveface" => "move",
         "deleteface" => "delete",
         "replaceface" => "replaceface",
@@ -198,7 +204,7 @@ fn value_row(
     name: String,
     measure: Option<&'static str>,
     places: &mut Vec<(String, Rect)>,
-) {
+) -> egui::Response {
     let (row, _) = ui.allocate_exact_size(vec2(DIALOG_W, 30.0), Sense::hover());
     ui.painter().text(
         pos2(row.left(), row.center().y),
@@ -243,6 +249,7 @@ fn value_row(
         );
     }
     places.push((name, field));
+    edit
 }
 
 /// A value field's id: by its place name, so focus can be put in it.
@@ -708,6 +715,7 @@ impl Shell {
         let top = move |c: &super::fgtool::Choice| {
             matches!(c.name, "Method" | "Pattern" | "Action" | "Motion")
                 || (kind == "fillet" && c.name == "Type")
+                || (kind == "decal" && c.name == "Map")
         };
         for c in tool.choices.iter().filter(|c| top(c)) {
             if let Some(k) = choice_row(ui, t, c, false, places) {
@@ -799,31 +807,45 @@ impl Shell {
                     );
                     places.push((format!("fg:tool:word:{w}"), r));
                 }
-                _ => value_row(
-                    ui,
-                    t,
-                    word_label(w),
-                    text,
-                    "",
-                    format!("fg:tool:word:{w}"),
-                    None,
-                    places,
-                ),
+                _ => {
+                    value_row(
+                        ui,
+                        t,
+                        word_label(w),
+                        text,
+                        "",
+                        format!("fg:tool:word:{w}"),
+                        None,
+                        places,
+                    );
+                }
             }
         }
         let kind = tool.kind;
         let flags = tool.flags.clone();
         let row = |ui: &mut egui::Ui, p: &mut super::fgtool::ToolParam, places: &mut Vec<(String, Rect)>| {
-            value_row(
+            // a decal's opacity reads as a percentage; its angle in degrees' sign
+            let percent = super::fgtool::percent(kind, p.name);
+            let shown_unit = if percent {
+                "%"
+            } else if kind == "decal" && p.dim == Dim::Angle {
+                "°"
+            } else {
+                unit(kind, p.name, p.dim)
+            };
+            let r = value_row(
                 ui,
                 t,
                 param_label(kind, p.name),
                 &mut p.text,
-                unit(kind, p.name, p.dim),
+                shown_unit,
                 format!("fg:tool:param:{}", p.name),
                 matches!(p.dim, Dim::Length | Dim::Angle).then_some(p.name),
                 places,
             );
+            if percent {
+                r.on_hover_text("0 % = invisible, 100 % = opaque");
+            }
         };
         for p in tool
             .params
@@ -849,6 +871,14 @@ impl Shell {
         }
         if let Some((name, k)) = chose {
             tool.choose(name, k);
+        }
+        // a decal is appearance: say what it leaves alone
+        if kind == "decal" {
+            ui.label(
+                egui::RichText::new("Appearance only: STEP and STL exports are unchanged")
+                    .font(sans(12.0))
+                    .color(t.ink2),
+            );
         }
 
         if let Some(e) = &tool.error {
@@ -973,6 +1003,7 @@ pub fn offer_lists(t: &mut FgTool, dir: Option<&std::path::Path>) {
     let screws = hole_sizes();
     // every list, whether or not the form has its word yet: a choice may bring it in
     t.offer("font", beside(&["ttf", "otf"]));
+    t.offer("image", beside(forge_lang::decal::IMAGE_KINDS));
     t.offer(
         "file",
         beside(&[

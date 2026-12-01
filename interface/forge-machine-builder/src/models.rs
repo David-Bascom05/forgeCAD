@@ -72,6 +72,28 @@ pub struct Model {
     pub rotate: V3,
     /// Where the file's origin lands in the base frame (mm).
     pub offset: V3,
+    /// Its file's hash (`mesh_hash`), written when it is shipped: what a proof made on the mesh
+    /// (a pair of bodies proven apart, `forgecad machine model apart`) cites, and stands on only
+    /// while it matches.
+    pub hash: Option<String>,
+    /// How far the body's real surface may lie from this mesh (mm): measured against the maker's
+    /// own model (`forgecad machine model sag`). A model with one is the body's collision
+    /// geometry, grown by it (forge_machine_lang::collision_trees); without, it is drawn only.
+    pub sag: Option<f64>,
+    /// Where this mesh reaches outside its collision-checked body (`forgecad machine model
+    /// ledger`): how far at most (mm), and the regions, boxes in the base frame at home
+    /// ([x0, y0, z0, x1, y1, z1]) of the cells its outside points fall in. What the record's
+    /// checked geometry does not hold: named by certification, and a plan's work or tool near one
+    /// warned of. None: inside, or not measured (a display-only body is not).
+    pub uncontained: Option<f64>,
+    pub outside: Vec<[f64; 6]>,
+    /// The body's containing envelope, from this mesh grown by its `sag` (`forgecad machine
+    /// model envelope`): boxes in the base frame at home ([x0, y0, z0, x1, y1, z1]) whose union
+    /// holds the real body's solid. tools/machines/haas.py makes them the record's primitives and
+    /// the body's `.fg` part.
+    pub envelope: Vec<[f64; 6]>,
+    /// Coarse boxes holding `envelope` (few: the record's primitives).
+    pub hull: Vec<[f64; 6]>,
 }
 
 impl Model {
@@ -83,6 +105,12 @@ impl Model {
             scale: 1.0,
             rotate: [0.0; 3],
             offset: [0.0; 3],
+            hash: None,
+            sag: None,
+            uncontained: None,
+            outside: Vec::new(),
+            envelope: Vec::new(),
+            hull: Vec::new(),
         }
     }
 
@@ -290,9 +318,45 @@ fn shipped_any(machine: &str) -> Option<PathBuf> {
     })
 }
 
+include!(concat!(env!("OUT_DIR"), "/indexes.rs"));
+
+/// A mesh file's hash: FNV-1a (64 bits) of its bytes, as 16 hex digits. Not a security hash: it
+/// says a proof's mesh is the shipped one (a re-shipped mesh changes it).
+pub fn mesh_hash(bytes: &[u8]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bytes {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// A built-in machine's shipped index (its models.toml, built into forgecad: the same on every
+/// platform, meshes downloaded or not), where forgecad ships models of it.
+pub fn shipped_index(machine: &str) -> Option<Vec<Model>> {
+    let (_, text) = INDEXES.iter().find(|(m, _)| *m == machine)?;
+    parse(text).ok()
+}
+
 /// A built-in machine's own models folder, where forgecad ships one and it is downloaded.
 pub fn shipped_dir(machine: &str) -> Option<PathBuf> {
     shipped_any(machine).filter(|d| downloaded(d))
+}
+
+/// The mesh files of forgecad's own models of `machine`, read from its folder where downloaded
+/// (none where not, or where a file does not read): what a native host supplies to
+/// forge_machine_lang::collision_trees (a web host fetches the same files).
+pub fn shipped_meshes(machine: &str) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    let (Some(d), Some(ms)) = (shipped_dir(machine), shipped_index(machine)) else {
+        return out;
+    };
+    for m in ms {
+        if let Ok(b) = forge_dirs::fs::read(d.join(&m.file)) {
+            out.insert(m.file.clone(), b);
+        }
+    }
+    out
 }
 
 /// Where forgecad ships models of `machine` that are not downloaded (a clone's LFS pointers): the
@@ -411,6 +475,37 @@ pub fn parse(src: &str) -> Result<Vec<Model>, String> {
                 scale,
                 rotate: v3("rotate", [0.0; 3])?,
                 offset: v3("offset", [0.0; 3])?,
+                hash: text(t, "hash").map(str::to_string),
+                sag: match toml::num(t, "sag") {
+                    Some(x) if x >= 0.0 && x.is_finite() => Some(x),
+                    Some(_) => return Err(format!("model {}: `sag` must be 0 or more", i + 1)),
+                    None => None,
+                },
+                uncontained: toml::num(t, "uncontained"),
+                outside: match nums(t, "outside") {
+                    None => Vec::new(),
+                    Some(v) if v.len() % 6 == 0 => v
+                        .chunks(6)
+                        .map(|c| [c[0], c[1], c[2], c[3], c[4], c[5]])
+                        .collect(),
+                    Some(_) => return Err(format!("model {}: `outside` takes boxes of 6 numbers", i + 1)),
+                },
+                envelope: match nums(t, "envelope") {
+                    None => Vec::new(),
+                    Some(v) if v.len() % 6 == 0 => v
+                        .chunks(6)
+                        .map(|c| [c[0], c[1], c[2], c[3], c[4], c[5]])
+                        .collect(),
+                    Some(_) => return Err(format!("model {}: `envelope` takes boxes of 6 numbers", i + 1)),
+                },
+                hull: match nums(t, "hull") {
+                    None => Vec::new(),
+                    Some(v) if v.len() % 6 == 0 => v
+                        .chunks(6)
+                        .map(|c| [c[0], c[1], c[2], c[3], c[4], c[5]])
+                        .collect(),
+                    Some(_) => return Err(format!("model {}: `hull` takes boxes of 6 numbers", i + 1)),
+                },
             })
         })
         .collect()
@@ -421,7 +516,7 @@ pub fn write(models: &[Model]) -> Result<String, String> {
     let mut s = String::from(
         "# Models attached to this machine in forgecad's Machine Builder: the user's own files,\n\
          # kept here and never in a project. Each is drawn as its body; collisions use the body's\n\
-         # envelope.\n",
+         # own part (or its envelope), never this model.\n",
     );
     for m in models {
         s.push_str("\n[[model]]\n");
@@ -435,6 +530,27 @@ pub fn write(models: &[Model]) -> Result<String, String> {
         s.push_str(&format!("scale = {}\n", num(m.scale)));
         s.push_str(&format!("rotate = {}\n", v3(&m.rotate)));
         s.push_str(&format!("offset = {}\n", v3(&m.offset)));
+        if let Some(h) = &m.hash {
+            s.push_str(&format!("hash = {}\n", string(h)?));
+        }
+        if let Some(x) = m.sag {
+            s.push_str(&format!("sag = {}\n", num(x)));
+        }
+        if let Some(x) = m.uncontained {
+            s.push_str(&format!("uncontained = {}\n", num(x)));
+        }
+        if !m.outside.is_empty() {
+            let b: Vec<String> = m.outside.iter().flatten().map(|x| num(*x)).collect();
+            s.push_str(&format!("outside = [{}]\n", b.join(", ")));
+        }
+        if !m.envelope.is_empty() {
+            let b: Vec<String> = m.envelope.iter().flatten().map(|x| num(*x)).collect();
+            s.push_str(&format!("envelope = [{}]\n", b.join(", ")));
+        }
+        if !m.hull.is_empty() {
+            let b: Vec<String> = m.hull.iter().flatten().map(|x| num(*x)).collect();
+            s.push_str(&format!("hull = [{}]\n", b.join(", ")));
+        }
     }
     Ok(s)
 }

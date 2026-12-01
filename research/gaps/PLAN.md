@@ -65,7 +65,7 @@ From `claude/repo-review-mbdrlj-gaps-asm-drawing`, stacked on PR A:
 | 4c | `NAME = explode((OCC, DIR, D), ..)`; the Explode window plays a saved view, its trails by the steps' corners, Add Step; `base_view(.., explode: "NAME")` | `explode_views.rs`, GUI `explode_ui.rs` |
 | 4d | `ctx = in_context(ASM, REF, at:, normal:, x:)`: a part's plane from its assembly, the frame cached in the call (the part builds alone); Manage › In Context adds one and Update in Context refreshes them | `in_context.rs`, GUI `in_context_ui.rs` |
 | 4e | `NAME = cut(TOOL, through: [..])`: the tool occurrence's posed solid out of what it goes through, after the solve; Assemble › Cut | `asm_cuts.rs`, GUI `asm_cut_ui.rs` |
-| 4f | design: `flexible-subassemblies.md` (built in PR C) | |
+| 4f | design: `flexible-subassemblies.md`; built in PR C (`claude/repo-review-mbdrlj-gaps-files`) | |
 | 5a | `sheet(.., units: "in", dual:)` and a dimension's own `units:`/`dual:`; ASME inch text; inch DXF (`dxf_units`) | `drawing_units.rs` |
 | 5b | Place Views › Flat Pattern, off without sheet metal | GUI `drawing_flat.rs` |
 | 5c | `hole_table(view)`: tags and table | `drawing_tables.rs`, GUI |

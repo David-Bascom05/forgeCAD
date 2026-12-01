@@ -13,7 +13,7 @@
 use crate::check::Move;
 use crate::ops::{OpPath, PMove, Spindle, Step};
 use forge_math::ipow::Powi as _;
-use forge_post::{Point, Q, digits, quant};
+use forge_post::{Point, Q, digits, quant, quant_ratio};
 use forge_tooling::toml::{self, Table, Val};
 
 /// A lathe dialect: its templates and number formats.
@@ -25,6 +25,9 @@ pub struct Dialect {
     pub feed_decimals: u32,
     pub pitch_decimals: u32,
     pub point: Point,
+    /// Lengths in inches, feeds in inch/rev, the surface speed in ft/min (`Dialect::inch`):
+    /// the decimals are then the inch ones and the integer units 10^-k inch.
+    pub inch: bool,
     t: Table,
 }
 
@@ -80,8 +83,57 @@ impl Dialect {
             feed_decimals: d("feed_decimals")?,
             pitch_decimals: d("pitch_decimals")?,
             point,
+            inch: false,
             t,
         })
+    }
+
+    /// The dialect posting in inches: its `units_inch` code in place of `units_mm` (`{units}`
+    /// in `safe_start`), lengths and the thread lead at its inch decimals, feeds in inch/rev,
+    /// the constant surface speed in ft/min. Refused where the dialect states no inch code.
+    pub fn inch(&self) -> Result<Dialect, PostError> {
+        if self.s("units_inch").is_empty() || self.s("units_mm").is_empty() {
+            return Err(PostError::Dialect(format!(
+                "{} states no inch code: post in mm (units: \"mm\")",
+                self.name
+            )));
+        }
+        let mut d = self.clone();
+        let k = |key: &str, mm: u32| match toml::num(&self.t, key) {
+            Some(x) => forge_post::decimals_of(key, x).map_err(PostError::Dialect),
+            None => Ok((mm + 1).min(6)),
+        };
+        d.decimals = k("inch_decimals", self.decimals)?;
+        d.feed_decimals = k("inch_feed_decimals", self.feed_decimals)?;
+        d.pitch_decimals = k("inch_pitch_decimals", self.pitch_decimals)?;
+        d.inch = true;
+        Ok(d)
+    }
+
+    /// The code for a coolant (`coolant_flood`, `coolant_mist`, `coolant_through`,
+    /// `coolant_off`); empty where the dialect has none.
+    pub fn coolant(&self, c: forge_post::Coolant) -> &str {
+        self.s(match c {
+            forge_post::Coolant::Flood => "coolant_flood",
+            forge_post::Coolant::Mist => "coolant_mist",
+            forge_post::Coolant::Through => "coolant_through",
+            forge_post::Coolant::Off => "coolant_off",
+        })
+    }
+
+    /// The code that sets the program's units (`{units}` in `safe_start`).
+    fn units(&self) -> &str {
+        if self.inch {
+            self.s("units_inch")
+        } else {
+            self.s("units_mm")
+        }
+    }
+
+    /// One length unit of the text in mm, exactly (numerator, denominator), at k decimals.
+    pub fn mm_per_unit(&self, k: u32) -> (f64, f64) {
+        let p = 10f64.ipow(k as i32);
+        if self.inch { (254.0, 10.0 * p) } else { (1.0, p) }
     }
 
     fn s(&self, k: &str) -> &str {
@@ -115,6 +167,8 @@ pub enum QRec {
         max_rpm: Q,
     },
     Rpm(Q),
+    /// The op's coolant (the dialect's `coolant_flood` .. `coolant_off`).
+    Coolant(forge_post::Coolant),
     Rapid([Q; 2]),
     Feed([Q; 2], Q),
     /// The centre's X is a diameter too, of the start's parity.
@@ -146,6 +200,7 @@ pub enum Motion {
     Tool(u32),
     Css(Q, Q),
     Rpm(Q),
+    Coolant(forge_post::Coolant),
     Rapid([Q; 2]),
     Feed([Q; 2], Q),
     Arc { to: [Q; 2], c: [Q; 2], cw: bool, f: Q },
@@ -154,33 +209,207 @@ pub enum Motion {
     Home,
 }
 
+/// The coolants as the language says them.
+pub const COOLANT_WORDS: [(&str, forge_post::Coolant); 4] = [
+    ("flood", forge_post::Coolant::Flood),
+    ("mist", forge_post::Coolant::Mist),
+    ("through", forge_post::Coolant::Through),
+    ("off", forge_post::Coolant::Off),
+];
+
+/// A coolant as the language says it.
+pub fn coolant_word(c: forge_post::Coolant) -> &'static str {
+    COOLANT_WORDS
+        .iter()
+        .find(|(_, k)| *k == c)
+        .map_or("off", |(w, _)| w)
+}
+
+/// The coolant a word names.
+pub fn coolant_of_word(w: &str) -> Option<forge_post::Coolant> {
+    COOLANT_WORDS.iter().find(|(n, _)| *n == w).map(|(_, k)| *k)
+}
+
 fn q(x: f64, k: u32) -> Result<Q, PostError> {
     quant(x, k).map_err(|e| PostError::Range(format!("{e:?}")))
 }
 
+/// A length or feed in mm (mm/rev) in the program's units, exactly: in inches x · 10 / 254.
+fn ql(x: f64, k: u32, inch: bool) -> Result<Q, PostError> {
+    if inch {
+        quant_ratio(x, k, 10, 254).map_err(|e| PostError::Range(format!("{e:?}")))
+    } else {
+        q(x, k)
+    }
+}
+
+/// The region a tool may pass through between the machine's home and the index point `index`
+/// (ρ, z of the programmed point): every point at or beyond the index point in both ρ and z, the
+/// rectangle any rapid between two such points stays in, in any axis order. Clear when each of
+/// the setup's obstacles (part, bar, chuck, other workholding) lies, with the rapid clearance,
+/// below that region in ρ or behind it in z, for the tool's bodies reaching from its reference
+/// point. Err names what reaches in. (The home itself, at or beyond the index point on both
+/// axes, is the machine's: checked against the travel when the setup is placed, by the caller.)
+pub fn home_clear(
+    s: &crate::ops::Setup,
+    tool: &crate::insert::TurnTool,
+    index: [f64; 2],
+) -> Result<(), String> {
+    use crate::check::Obstacle;
+    // each body's least reach from the reference point, in ρ and z: over the region, the body
+    // stays at ρ ≥ a and z ≥ b, its own a and b
+    let mut reach: Vec<(String, f64, f64)> = vec![];
+    for b in &tool.bodies {
+        let (lo_r, lo_z) = match &b.cyl {
+            Some(c) => (c.dx - c.r, c.z[0].min(c.z[1])),
+            None => b.core.iter().fold((f64::INFINITY, f64::INFINITY), |(r, z), p| {
+                (r.min(p[0] - b.r), z.min(p[1] - b.r))
+            }),
+        };
+        let (a, bz) = (index[0] - tool.tip[0] + lo_r, index[1] - tool.tip[1] + lo_z);
+        if !(a.is_finite() && bz.is_finite()) {
+            return Err(format!("the tool's {} is not known", b.name));
+        }
+        reach.push((b.name.clone(), a, bz));
+    }
+    let c = s.rapid_clearance;
+    let mut obs: Vec<(String, [f64; 4])> = vec![
+        ("the part".into(), s.part.bbox),
+        (
+            "the bar".into(),
+            [0.0, s.chuck.z_face - s.chuck.grip, s.bar_r, s.bar_front],
+        ),
+    ];
+    let ch = Obstacle::of("chuck", &s.chuck_region(), 0.0).map_err(|e| format!("chuck: {e:?}"))?;
+    obs.push(("the chuck".into(), ch.bbox));
+    for (n, r) in &s.fixtures {
+        let o = Obstacle::of(n, r, 0.0).map_err(|e| format!("{n}: {e:?}"))?;
+        obs.push((n.clone(), o.bbox));
+    }
+    for (n, b) in obs {
+        // bbox: [ρ lo, z lo, ρ hi, z hi]
+        for (bn, a, bz) in &reach {
+            if !(b[2] + c < *a || b[3] + c < *bz) {
+                return Err(format!(
+                    "{n} reaches ρ {:.3}, z {:.3}: the tool's {bn} between its home and the index point sweeps ρ ≥ {a:.3} and z ≥ {bz:.3}",
+                    b[2], b[3]
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The default index point (ρ, z of the programmed point) for the tools: 2 mm outside the bar,
+/// and in front of the bar by 2 mm or, where a tool's bodies reach farther behind its tip, by that
+/// reach and the rapid clearance and 1 mm more, so each tool's bodies there lie in front of the
+/// work (`home_clear`).
+pub fn default_index(s: &crate::ops::Setup, tools: &[&crate::insert::TurnTool]) -> [f64; 2] {
+    let mut z = s.bar_front + 2.0;
+    for t in tools {
+        for b in &t.bodies {
+            let lo_z = match &b.cyl {
+                Some(c) => c.z[0].min(c.z[1]),
+                None => b.core.iter().map(|p| p[1] - b.r).fold(f64::INFINITY, f64::min),
+            };
+            let behind = t.tip[1] - lo_z;
+            if behind.is_finite() {
+                z = z.max(s.bar_front + behind + s.rapid_clearance + 1.0);
+            }
+        }
+    }
+    [s.bar_r + 2.0, z.ceil()]
+}
+
 /// The program for the ops: each op's tool change, spindle, and steps, as the imaginary tip.
+/// The ops are joined as planned (each op's first rapid from where the last one left the tip);
+/// `quantize_indexed` joins them through a tool-change point.
 pub fn quantize(ops: &[OpPath], number: u32, title: &str, d: &Dialect) -> Result<QProgram, PostError> {
+    quantize_indexed(ops, number, title, d, None)
+}
+
+/// `quantize`, and with `index` = (ρ, z) of the programmed point (the imaginary tip, X as a
+/// radius) the turret indexes there, clear of the work: after each op but the last the tip goes
+/// out along Z to the index plane at the X it ended on, then across to the index point; the next
+/// tool comes back across the plane to its start's X and in along Z to its start. Every leg is
+/// one axis at a time, so a control's non-linear (dog-leg) G00 moves along the same line, and
+/// each leg is read back and certified with the tool that makes it.
+pub fn quantize_indexed(
+    ops: &[OpPath],
+    number: u32,
+    title: &str,
+    d: &Dialect,
+    index: Option<[f64; 2]>,
+) -> Result<QProgram, PostError> {
     let k = d.decimals;
+    let inch = d.inch;
     let mut recs = Vec::new();
+    let index = match index {
+        Some(p) => Some([ql(2.0 * p[0], k, inch)?, ql(p[1], k, inch)?]),
+        None => None,
+    };
+    // the last programmed point (X as a diameter), where the next op's tool starts
+    let mut last: Option<[Q; 2]> = None;
     for (i, op) in ops.iter().enumerate() {
+        if let (Some(ix), Some(e)) = (index, last) {
+            // out of the work with the tool that is in it: Z first, then X (both before M05)
+            let stop = recs.pop();
+            let mut at = e;
+            for p in [[e[0], e[1].max(ix[1])], ix] {
+                if p != at {
+                    recs.push(QRec::Rapid(p));
+                    at = p;
+                }
+            }
+            recs.extend(stop);
+            last = Some(ix);
+        }
         recs.push(QRec::Op(i, op.name.clone()));
         recs.push(QRec::Tool {
             t: op.t,
             name: op.tool.id.clone(),
         });
         match op.spindle {
+            // m/min, or ft/min in inches (vc / 0.3048 = vc · 1250 / 381, exactly)
             Spindle::Css { vc, max_rpm } => recs.push(QRec::Css {
-                vc: q(vc, 0)?,
+                vc: if inch {
+                    quant_ratio(vc, 0, 1250, 381).map_err(|e| PostError::Range(format!("{e:?}")))?
+                } else {
+                    q(vc, 0)?
+                },
                 max_rpm: q(max_rpm, 0)?,
             }),
             Spindle::Rpm(r) => recs.push(QRec::Rpm(q(r, 0)?)),
         }
+        if let Some(c) = op.coolant {
+            if d.coolant(c).is_empty() {
+                return Err(PostError::Dialect(format!(
+                    "{} has no code for {} coolant (coolant: \"off\", or another)",
+                    d.name,
+                    coolant_word(c)
+                )));
+            }
+            recs.push(QRec::Coolant(c));
+        }
         let tip = op.tool.tip;
         let pos = |p: [f64; 2]| -> Result<[Q; 2], PostError> {
-            Ok([q(2.0 * (p[0] + tip[0]), k)?, q(p[1] + tip[1], k)?])
+            Ok([ql(2.0 * (p[0] + tip[0]), k, inch)?, ql(p[1] + tip[1], k, inch)?])
         };
-        let f = q(op.f, d.feed_decimals)?;
+        let f = ql(op.f, d.feed_decimals, inch)?;
         let mut at = pos(op.start)?;
+        if let (Some(ix), None) = (index, last) {
+            // the first tool comes from the machine's home to the index point (home_clear: the
+            // region beyond it is clear of the work), then in as the others
+            recs.push(QRec::Rapid(ix));
+            last = Some(ix);
+        }
+        if let (Some(ix), Some(from)) = (index, last) {
+            // in from the index point: across the plane to the start's X, then along Z
+            let via = [at[0], ix[1].max(at[1])];
+            if via != from && via != at {
+                recs.push(QRec::Rapid(via));
+            }
+        }
         recs.push(QRec::Rapid(at));
         for st in &op.steps {
             let r = match *st {
@@ -188,15 +417,16 @@ pub fn quantize(ops: &[OpPath], number: u32, title: &str, d: &Dialect) -> Result
                 Step::Feed(p) => QRec::Feed(pos(p)?, f),
                 Step::Thread { to, pitch } => QRec::Thread {
                     to: pos(to)?,
-                    pitch: q(pitch, d.pitch_decimals)?,
+                    pitch: ql(pitch, d.pitch_decimals, inch)?,
                 },
                 Step::Arc { to, c, ccw } => {
                     let to = pos(to)?;
-                    let cz = q(c[1] + tip[1], k)?;
-                    let mut cx = q(2.0 * (c[0] + tip[0]), k)?;
+                    let cz = ql(c[1] + tip[1], k, inch)?;
+                    let mut cx = ql(2.0 * (c[0] + tip[0]), k, inch)?;
                     if (cx - at[0]).rem_euclid(2) != 0 {
                         // to the start's parity, the nearer way to the true centre
-                        let exact = 2.0 * (c[0] + tip[0]) * 10f64.ipow(k as i32);
+                        let (un, ud) = d.mm_per_unit(k);
+                        let exact = 2.0 * (c[0] + tip[0]) * ud / un;
                         cx += if (exact - cx as f64) >= 0.0 { 1 } else { -1 };
                     }
                     if to == at {
@@ -224,7 +454,27 @@ pub fn quantize(ops: &[OpPath], number: u32, title: &str, d: &Dialect) -> Result
             }
             recs.push(r);
         }
+        // the op's coolant off with its spindle
+        if op.coolant.is_some_and(|c| c != forge_post::Coolant::Off)
+            && !d.coolant(forge_post::Coolant::Off).is_empty()
+        {
+            recs.push(QRec::Coolant(forge_post::Coolant::Off));
+        }
         recs.push(QRec::Stop);
+        last = Some(at);
+    }
+    // the last tool out to the index point the same way before the home (the home's own move is
+    // the machine's, from a known point clear of the work)
+    if let (Some(ix), Some(e)) = (index, last) {
+        let stop = recs.pop();
+        let mut at = e;
+        for p in [[e[0], e[1].max(ix[1])], ix] {
+            if p != at {
+                recs.push(QRec::Rapid(p));
+                at = p;
+            }
+        }
+        recs.extend(stop);
     }
     recs.push(QRec::Home);
     Ok(QProgram {
@@ -243,6 +493,7 @@ pub fn motions(p: &QProgram) -> Vec<Motion> {
             QRec::Tool { t, .. } => Motion::Tool(*t),
             QRec::Css { vc, max_rpm } => Motion::Css(*vc, *max_rpm),
             QRec::Rpm(r) => Motion::Rpm(*r),
+            QRec::Coolant(c) => Motion::Coolant(*c),
             QRec::Rapid(p) => Motion::Rapid(*p),
             QRec::Feed(p, f) => Motion::Feed(*p, *f),
             QRec::Arc { to, c, cw, f } => Motion::Arc {
@@ -303,7 +554,7 @@ pub fn print(p: &QProgram, d: &Dialect) -> String {
         );
     }
     for l in d.lines("safe_start") {
-        emit(l, &mut lines);
+        emit(fill(&l, &[("units", d.units().to_string())]), &mut lines);
     }
     let mut pos: [Option<Q>; 2] = [None, None];
     let mut feed: Option<Q> = None;
@@ -349,6 +600,7 @@ pub fn print(p: &QProgram, d: &Dialect) -> String {
                     emit(fill(&l, &[("rpm", r.to_string())]), &mut lines);
                 }
             }
+            QRec::Coolant(c) => emit(d.coolant(*c).to_string(), &mut lines),
             QRec::Rapid(v) | QRec::Feed(v, _) | QRec::Thread { to: v, .. } | QRec::Arc { to: v, .. } => {
                 let (g, force) = match r {
                     QRec::Rapid(_) => ("G00", false),
@@ -558,6 +810,29 @@ pub fn read(text: &str, d: &Dialect) -> Result<Vec<Motion>, ReadError> {
             out.push(Motion::Stop);
             continue;
         }
+        // a coolant code, as the dialect writes it
+        if let Some(c) = [
+            forge_post::Coolant::Flood,
+            forge_post::Coolant::Mist,
+            forge_post::Coolant::Through,
+            forge_post::Coolant::Off,
+        ]
+        .into_iter()
+        .find(|c| !d.coolant(*c).is_empty() && line == d.coolant(*c))
+        {
+            out.push(Motion::Coolant(c));
+            continue;
+        }
+        // the units: the dialect's code for the other system is a program this post did not
+        // write (its numbers would be read in the wrong unit)
+        let other = if d.inch {
+            d.s("units_mm")
+        } else {
+            d.s("units_inch")
+        };
+        if !other.is_empty() && others.iter().any(|w| w == other) {
+            return Err(err(ln, &format!("`{other}`: the program is not in those units")));
+        }
         if gm.is_none() && x.is_none() && z.is_none() {
             // a setting or a home line
             if d.lines("home").iter().any(|h| h == &line) && !matches!(out.last(), Some(Motion::Home)) {
@@ -680,37 +955,54 @@ pub fn round_trip(p: &QProgram, d: &Dialect) -> Result<(String, Vec<Motion>), St
 /// The posted motions as reference-point moves per op, for certify: (move, cutting, rapid,
 /// step); the step indices count the op's posted moves.
 pub fn posted_moves(ms: &[Motion], ops: &[OpPath], d: &Dialect) -> Vec<Vec<PMove>> {
-    let scale = 10f64.ipow(d.decimals as i32);
+    // one unit in mm, num / den (for mm the division by 10^k, bit for bit)
+    let (un, ud) = d.mm_per_unit(d.decimals);
     let mut out: Vec<Vec<PMove>> = vec![Vec::new(); ops.len()];
     let mut cur: Option<usize> = None;
-    let mut at: Option<[f64; 2]> = None;
+    // the programmed point (the imaginary tip) where the last motion left it: it carries over a
+    // tool change, so each op's first rapid is a move of the new tool from where the last tool
+    // stopped (it was once dropped there, and the move from one op to the next went unchecked:
+    // hub_turn's part-off came out of the bore straight through the wall). After a home its
+    // position is the machine's, not the program's: unknown here, so not a move checked
+    let mut last: Option<[Q; 2]> = None;
     for m in ms {
-        if let Motion::Op(i) = m {
-            cur = Some(*i);
-            at = None;
-            continue;
+        match m {
+            Motion::Op(i) => {
+                cur = Some(*i);
+                continue;
+            }
+            Motion::Home => {
+                last = None;
+                continue;
+            }
+            _ => {}
         }
         let Some(oi) = cur else { continue };
         let tip = ops[oi].tool.tip;
-        let refp = |p: [Q; 2]| [p[0] as f64 / (2.0 * scale) - tip[0], p[1] as f64 / scale - tip[1]];
-        let (to, mv, cut, rapid) = match m {
+        let refp = |p: [Q; 2]| {
+            [
+                p[0] as f64 * un / (2.0 * ud) - tip[0],
+                p[1] as f64 * un / ud - tip[1],
+            ]
+        };
+        let at = last.map(refp);
+        let (mv, cut, rapid) = match m {
             Motion::Rapid(p) => {
                 let b = refp(*p);
-                (b, at.map(|a| Move::Line { a, b }), false, true)
+                (at.map(|a| Move::Line { a, b }), false, true)
             }
             Motion::Feed(p, _) => {
                 let b = refp(*p);
-                (b, at.map(|a| Move::Line { a, b }), true, false)
+                (at.map(|a| Move::Line { a, b }), true, false)
             }
             Motion::Thread { to, .. } => {
                 let b = refp(*to);
-                (b, at.map(|a| Move::Line { a, b }), true, false)
+                (at.map(|a| Move::Line { a, b }), true, false)
             }
             Motion::Arc { to, c, cw, .. } => {
                 let b = refp(*to);
                 let cc = refp(*c);
                 (
-                    b,
                     at.map(|a| Move::Arc {
                         a,
                         b,
@@ -727,7 +1019,11 @@ pub fn posted_moves(ms: &[Motion], ops: &[OpPath], d: &Dialect) -> Vec<Vec<PMove
             let n = out[oi].len();
             out[oi].push((mv, cut, rapid, n));
         }
-        at = Some(to);
+        last = Some(match m {
+            Motion::Rapid(p) | Motion::Feed(p, _) => *p,
+            Motion::Thread { to, .. } | Motion::Arc { to, .. } => *to,
+            _ => unreachable!("only motions reach here"),
+        });
     }
     out
 }

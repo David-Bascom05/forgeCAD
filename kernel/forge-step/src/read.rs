@@ -64,6 +64,9 @@ pub struct Imported {
     pub refusals: Vec<Refusal>,
     /// Each use of a solid in the file's assembly, where it has one (`occurrences`).
     pub occurrences: Vec<Occurrence>,
+    /// The file's products as an assembly: each definition once, with its own solids and its uses
+    /// of others (`products`). Empty where the file has no product structure.
+    pub products: Vec<Product>,
     pub schema: String,
     pub system: String,
     pub stats: Stats,
@@ -1890,11 +1893,11 @@ fn read_file(text: &[u8], lim: &Limits, only_measure: bool) -> Result<Imported, 
             ctx_of.entry(shell).or_insert(c);
         }
     }
-    let mut uses = Vec::new();
+    let (mut uses, mut products) = (Vec::new(), Vec::new());
     if let Some(u) = any_ctx.and_then(|c| units_of(&f, c)) {
         stats.assembly = assembly_asks(&f, &Reader { f: &f, u, depth: 0 });
         if !only_measure {
-            (uses, stats.incomplete_placements) = occurrences(&f, &Reader { f: &f, u, depth: 0 });
+            (uses, products, stats.incomplete_placements) = occurrences(&f, &Reader { f: &f, u, depth: 0 });
         }
     }
     for (id, r) in roots {
@@ -2017,6 +2020,7 @@ fn read_file(text: &[u8], lim: &Limits, only_measure: bool) -> Result<Imported, 
         solids,
         refusals,
         occurrences: uses,
+        products,
         schema: f.schema.clone(),
         system: f.system.clone(),
         stats,
@@ -2035,11 +2039,31 @@ pub struct Occurrence {
     pub frame: Frame,
 }
 
+/// One product definition of a file's assembly: its name, the solids its own shape holds, and its
+/// uses of other products (indices into the same list), each placed in this product's coordinates.
+#[derive(Clone, Debug)]
+pub struct Product {
+    pub name: String,
+    pub solids: Vec<u32>,
+    pub uses: Vec<Use>,
+    /// Used by no other product: a top of the file's assembly.
+    pub top: bool,
+}
+
+/// One use of a product inside another: the product used, the use's own name where the file gives
+/// one (else empty), and where it stands in the user's coordinates (mm).
+#[derive(Clone, Debug)]
+pub struct Use {
+    pub child: usize,
+    pub name: String,
+    pub frame: Frame,
+}
+
 /// The assembly a file's products make (AP203/AP214 PDM usage, §4): from each top product down
 /// its next_assembly_usage_occurrences, each placed by its context dependent shape
 /// representation's item defined transformation, to the solids each product's shape holds. Empty
 /// where the file has no product structure; a use whose placement cannot be read is left out.
-fn occurrences(f: &File<'_>, reader: &Reader<'_>) -> (Vec<Occurrence>, bool) {
+fn occurrences(f: &File<'_>, reader: &Reader<'_>) -> (Vec<Occurrence>, Vec<Product>, bool) {
     let mut incomplete = false;
     let refs = |r: &Record| -> Vec<u32> {
         f.args(r)
@@ -2131,7 +2155,7 @@ fn occurrences(f: &File<'_>, reader: &Reader<'_>) -> (Vec<Occurrence>, bool) {
         }
     }
     if nauo.is_empty() && sdr.is_empty() {
-        return (Vec::new(), incomplete);
+        return (Vec::new(), Vec::new(), incomplete);
     }
     // each definition's representations; a representation's solids through untransformed links
     let mut reps_of: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
@@ -2218,11 +2242,61 @@ fn occurrences(f: &File<'_>, reader: &Reader<'_>) -> (Vec<Occurrence>, bool) {
         .collect();
     tops.sort_unstable();
     tops.dedup();
+    // each definition reachable from a top once, its uses in its own coordinates
+    let mut products: Vec<Product> = Vec::new();
+    let mut index: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut queue: Vec<u32> = Vec::new();
+    for &d in &tops {
+        index.insert(d, products.len());
+        products.push(Product {
+            name: name_of(d),
+            solids: Vec::new(),
+            uses: Vec::new(),
+            top: true,
+        });
+        queue.push(d);
+    }
+    let mut k = 0;
+    while k < queue.len() {
+        let d = queue[k];
+        let me = index[&d];
+        let mut solids: Vec<u32> = reps_of
+            .get(&d)
+            .into_iter()
+            .flatten()
+            .flat_map(|&r| rep_solids(r))
+            .collect();
+        solids.sort_unstable();
+        solids.dedup();
+        let mut uses = Vec::new();
+        for &(id, c, label) in children.get(&d).into_iter().flatten() {
+            let Some(frame) = placement(id, c) else { continue };
+            let child = *index.entry(c).or_insert_with(|| {
+                products.push(Product {
+                    name: name_of(c),
+                    solids: Vec::new(),
+                    uses: Vec::new(),
+                    top: false,
+                });
+                queue.push(c);
+                products.len() - 1
+            });
+            let name = if label.starts_with("=>[") {
+                String::new()
+            } else {
+                label.to_owned()
+            };
+            uses.push(Use { child, name, frame });
+        }
+        products[me].solids = solids;
+        products[me].uses = uses;
+        k += 1;
+    }
     let mut out = Vec::new();
     // Depth bounded: a file can make its uses circular.
     let mut todo: Vec<_> = tops
-        .into_iter()
-        .map(|d| {
+        .iter()
+        .map(|&d| {
             let path = vec![name_of(d)];
             (d, path.clone(), path, Frame::WORLD)
         })
@@ -2261,7 +2335,7 @@ fn occurrences(f: &File<'_>, reader: &Reader<'_>) -> (Vec<Occurrence>, bool) {
             todo.push((c, products, instances, frame.compose(&p)));
         }
     }
-    (out, incomplete || !unvisited.is_empty())
+    (out, products, incomplete || !unvisited.is_empty())
 }
 
 /// Each styled item's colour: a `STYLED_ITEM` (or `OVER_RIDING_STYLED_ITEM`) followed through

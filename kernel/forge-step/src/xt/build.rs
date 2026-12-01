@@ -932,6 +932,7 @@ pub(crate) fn import(b: &[u8], lim: &Limits, place: bool) -> Result<Imported, Im
         refusals,
         // each instance is placed as its own solid already (`import`); none with `import_unplaced`
         occurrences: Vec::new(),
+        products: Vec::new(),
         schema: s.header.schema.clone(),
         system,
         stats,

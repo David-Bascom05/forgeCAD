@@ -947,8 +947,17 @@ impl DrawingEnv {
         self.message.clear();
         match c {
             DwgCmd::ExportPdf | DwgCmd::Print => {
-                // a file to keep, or to print: the host asks where, or prints it
+                // a file to keep, or to print: the host asks where, or prints it; never of a
+                // drawing that failed (export-integrity.md), and a model's failed expects said
+                if let Some(why) = self.refused() {
+                    self.message = format!("Not exported: {why}");
+                    return;
+                }
                 if let Some(d) = &self.made {
+                    let note = self.expects_note(d);
+                    if !note.is_empty() {
+                        self.message = format!("PDF ready ({note})");
+                    }
                     let stem = name_of(&self.path).trim_end_matches(".fg").to_string();
                     self.offer = Some(super::offer::Offer {
                         name: format!("{stem}.pdf"),
@@ -1059,12 +1068,38 @@ impl DrawingEnv {
         }
     }
 
+    /// Why the drawing may not be exported or printed: a drawing with errors (a model that did
+    /// not build, or is no valid solid) or a preview not yet made writes no sheet
+    /// (research/kernel-audit/export-integrity.md).
+    fn refused(&self) -> Option<String> {
+        let d = self.made.as_ref()?;
+        (!d.ok() || self.previewing).then(|| {
+            d.errors.iter().find(|e| !e.warning).map_or_else(
+                || "the drawing is a preview: finish or cancel it first".to_string(),
+                |e| format!("{:?}", e.problem),
+            )
+        })
+    }
+
+    /// A model's failed expects, as the export says them: made with them off, never silent.
+    fn expects_note(&self, d: &forge_lang::drawing::regen::Drawing) -> String {
+        let dir = std::path::Path::new(&self.path)
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_default();
+        forge_lang::drawing::regen::expects_note(&forge_lang::drawing::regen::failed_expects(d, &dir, None))
+    }
+
     fn export(&mut self, c: DwgCmd) {
         let Some(d) = &self.made else { return };
+        if let Some(why) = self.refused() {
+            self.message = format!("Not exported: {why}");
+            return;
+        }
         let stem = self.path.strip_suffix(".fg").unwrap_or(&self.path).to_string();
         let res = if c == DwgCmd::ExportPdf {
             let out = format!("{stem}.pdf");
-            forge_dirs::fs::write(&out, forge_draw::pdf::pdf(&d.pages)).map(|_| out)
+            forge_dirs::fs::write_atomic(&out, forge_draw::pdf::pdf(&d.pages)).map(|_| out)
         } else {
             let ext = if c == DwgCmd::ExportDwg { "dwg" } else { "dxf" };
             let mut last = Ok(String::new());
@@ -1081,11 +1116,18 @@ impl DrawingEnv {
                         .unwrap_or_else(|| forge_draw::dxf::dxf(p))
                         .into_bytes()
                 };
-                last = forge_dirs::fs::write(&out, bytes).map(|_| out);
+                // the first page that fails is what is said, not the last that wrote
+                last = forge_dirs::fs::write_atomic(&out, bytes).map(|_| out);
+                if last.is_err() {
+                    break;
+                }
             }
             last
         };
+        // a model's failed expects: made with them off, said with the export, never silent
+        let note = self.expects_note(d);
         self.message = match res {
+            Ok(out) if !note.is_empty() => format!("Wrote {} ({note})", name_of(&out)),
             Ok(out) => format!("Wrote {}", name_of(&out)),
             Err(e) => format!("Export failed: {e}"),
         };

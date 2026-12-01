@@ -35,6 +35,11 @@ refuses a folder that holds `.forgecad/server/`.
   An entry is the user's trust: a project naming an unknown remote is refused. A non-loopback
   URL is refused unless the entry says `insecure_lan = true`.
 - Typed edits are shared; undo is hosted undo (the inverse of your last op; others' edits stay).
+  A dialog's several edits (apply-all) are one edit: they commit together or not at all. An
+  edit with no exact inverse stops undo there, and says so. One edit carries at most 256
+  operations and 512 KiB; a bigger one is not made in a served part, and is said.
+- A served part can be edited only once its server has answered (every edit carries the
+  server's seq it was made on).
   A hand edit of the file (an editor, `git checkout`) pauses that document's syncing and is kept;
   bringing it in is phase 4.
 

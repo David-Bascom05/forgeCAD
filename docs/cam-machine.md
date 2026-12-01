@@ -217,6 +217,13 @@ pose the joints can reach where they do is wrong data (fix the geometry, the tra
 the zone the control enforces). tests/collide.rs sweeps every built-in: for each pair of bodies, each
 joint that moves one relative to the other through its whole range, with the others at every
 combination of their ends; no Hit and no Near.
+The machines forgecad ships a maker's model of are swept on their real parts too
+(forge-machine-lang tests/real_self_collision.rs): a pair the envelope sweep proves clear is clear on
+the parts inside the envelopes; each pair it finds meeting is checked on the parts at that pose,
+and what remains is pinned (the UMC-750's head against its tilted cradle and platter at the ends
+of travel: not proven clear on Haas's measured parts). Each shipped model is drawn where its
+body is checked (forge-machine-builder tests/shipped_models.rs): the table's drawn top is the
+part mount's datum, and how far any other checked body's model reaches past it is pinned.
 
 ## Variants and options
 

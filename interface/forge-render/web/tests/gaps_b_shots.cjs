@@ -52,16 +52,17 @@ const FILES = { "plate.fg": PLATE, "pin.fg": PIN, "bar.fg": BAR, "pair.fg": PAIR
 
 // the Assemble tab's tool whose name has `word` in it (Bill of Materials' name has a no-break space)
 async function asmTool(p, word) {
-  await placed(p, "tab:Assemble");
-  let s = await p.evaluate(() => window.forgecad.state());
-  {
-    await click(p, "tab:Assemble");
-    s = await p.evaluate(() => window.forgecad.state());
+  await click(p, "tab:Assemble");
+  // the ribbon shows the tab's tools a frame or two after the click: wait for this one
+  const t0 = Date.now();
+  while (Date.now() - t0 < 30000) {
+    await p.evaluate(() => window.forgecad.fc.app_wake());
+    await settle(250);
+    const s = await p.evaluate(() => window.forgecad.state());
+    const name = s.places.map((x) => x.name).find((n) => n.startsWith("tool:") && n.includes(word));
+    if (name) return click(p, name);
   }
-
-  const name = s.places.map((x) => x.name).find((n) => n.startsWith("tool:") && n.includes(word));
-  if (!name) throw new Error(`no ${word} tool`);
-  await click(p, name);
+  throw new Error(`no ${word} tool`);
 }
 
 const SHOTS = [

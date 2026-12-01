@@ -12,7 +12,7 @@
 mod bendsim;
 mod builtin;
 mod render;
-mod robot;
+mod urdf;
 mod workspaces;
 
 use super::ribbon::{Group, Tool};
@@ -26,8 +26,8 @@ pub const BENDSIM_TAB: usize = 21;
 /// The Machine Builder's (Manufacture's is `CAM_TAB`, 11).
 pub const MACHINE_TAB: usize = 12;
 pub const RENDER_TAB: usize = 22;
-/// The Robot environment's (`robot.rs`), in the slot kept for it.
-pub const ROBOT_TAB: usize = 13;
+/// The URDF environment's (`urdf.rs`), in the slot kept for it.
+pub const URDF_TAB: usize = 13;
 
 /// Every environment, known or still to land.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -37,7 +37,8 @@ pub enum EnvId {
     Thermoform,
     FlatPattern,
     BendSim,
-    Robot,
+    /// URDF: a URDF setup of an assembly (`urdf.rs` here, content `shell/urdf/`).
+    Urdf,
     RenderStudio,
     Drawing,
     Simulation,
@@ -51,7 +52,7 @@ impl EnvId {
         EnvId::Thermoform,
         EnvId::FlatPattern,
         EnvId::BendSim,
-        EnvId::Robot,
+        EnvId::Urdf,
         EnvId::RenderStudio,
         EnvId::Drawing,
         EnvId::Simulation,
@@ -65,7 +66,7 @@ impl EnvId {
             EnvId::Thermoform => "Thermoform",
             EnvId::FlatPattern => "Flat Pattern",
             EnvId::BendSim => "Bend Simulation",
-            EnvId::Robot => "Robot",
+            EnvId::Urdf => "URDF",
             EnvId::RenderStudio => "Render Studio",
             EnvId::Drawing => "Drawing",
             EnvId::Simulation => "Simulation",
@@ -80,7 +81,7 @@ impl EnvId {
             EnvId::Thermoform => "thermoform",
             EnvId::FlatPattern => "flat-pattern",
             EnvId::BendSim => "bendsim",
-            EnvId::Robot => "robot",
+            EnvId::Urdf => "urdf",
             EnvId::RenderStudio => "render",
             EnvId::Drawing => "drawing",
             EnvId::Simulation => "simulation",
@@ -98,7 +99,6 @@ impl EnvId {
         let want = norm(s);
         let alias = match want.as_str() {
             "cam" => Some(EnvId::Manufacture),
-            "urdf" => Some(EnvId::Robot),
             "thermoforming" => Some(EnvId::Thermoform),
             "flat" => Some(EnvId::FlatPattern),
             "bendsimulation" => Some(EnvId::BendSim),
@@ -119,7 +119,7 @@ impl EnvId {
             EnvId::Thermoform => "thicken",
             EnvId::FlatPattern => "flatpattern",
             EnvId::BendSim => "bendtable",
-            EnvId::Robot => "jrevolute",
+            EnvId::Urdf => "urdf",
             EnvId::RenderStudio => "sun",
             EnvId::Drawing => "file",
             EnvId::Simulation => "measure",
@@ -131,7 +131,7 @@ impl EnvId {
         match self {
             EnvId::Manufacture | EnvId::MachineBuilder => "Manufacture",
             EnvId::Thermoform | EnvId::FlatPattern | EnvId::BendSim => "Forming",
-            EnvId::Robot => "Robotics",
+            EnvId::Urdf => "URDF",
             EnvId::RenderStudio => "Visualize",
             EnvId::Drawing => "Document",
             EnvId::Simulation => "Analysis",
@@ -248,6 +248,10 @@ impl Shell {
         if self.env == Some(id) {
             return Ok(Entered::Mode);
         }
+        if let Some(why) = self.env_blocked() {
+            self.status = format!("{}: {why}", id.name());
+            return Err(why);
+        }
         if let Some(was) = self.env {
             self.exit_env();
             if self.env == Some(was) {
@@ -267,6 +271,23 @@ impl Shell {
                 Err(why)
             }
         }
+    }
+
+    /// Why no environment may be entered now: a sketch or a feature's dialog is open in the
+    /// design. An environment would hide it with its edit still running (the view's picks
+    /// going to it, Esc cancelling what can't be seen), and Finish would land on the design's
+    /// tab with the sketch still on and no Sketch ribbon (research/ui-audit/state-hunt.md).
+    pub fn env_blocked(&self) -> Option<String> {
+        if self.sketch.is_some() {
+            return Some("Finish the sketch first (Finish Sketch)".into());
+        }
+        let tool = self.fg.as_ref().and_then(|f| f.tool.as_ref())?;
+        // the dialog's name as its title says it ("Fillet"), the hover's sentence in words
+        let mut name = tool.kind.to_string();
+        if let Some(c) = name.get_mut(0..1) {
+            c.make_ascii_uppercase();
+        }
+        Some(format!("Finish or cancel the {name} dialog first"))
     }
 
     /// Out of the active environment, back to the design's first tab.
@@ -452,14 +473,19 @@ impl Shell {
     }
 
     /// Why an environment's tile is off, for its tooltip.
-    pub(super) fn env_why_off(&self, name: &str) -> Option<String> {
+    pub fn env_why_off(&self, name: &str) -> Option<String> {
         if self.env == Some(EnvId::BendSim)
             && let Some(w) = super::bendsim_env::why_off(self, name)
         {
             return Some(w);
         }
+        if self.env == Some(EnvId::Urdf)
+            && let Some(w) = super::urdf::why_off(self, name)
+        {
+            return Some(w);
+        }
         let id = EnvId::ALL.into_iter().find(|e| e.name() == name)?;
-        id.imp().available(self).err()
+        id.imp().available(self).err().or_else(|| self.env_blocked())
     }
 }
 
@@ -502,7 +528,7 @@ fn finish_word(id: EnvId) -> &'static str {
         EnvId::Thermoform => "Finish Thermoform",
         EnvId::FlatPattern => "Finish Flat Pattern",
         EnvId::BendSim => "Finish Bend Simulation",
-        EnvId::Robot => "Finish Robot",
+        EnvId::Urdf => "Finish URDF",
         EnvId::RenderStudio => "Finish Render Studio",
         EnvId::Drawing => "Finish Drawing",
         EnvId::Simulation => "Finish Simulation",
@@ -517,7 +543,8 @@ fn env_tab(s: &Shell) -> Vec<Group> {
         let tool = Tool {
             name: id.name(),
             icon: id.icon(),
-            action: id.imp().available(s).is_ok().then_some(Action::EnterEnv(id)),
+            action: (id.imp().available(s).is_ok() && s.env_blocked().is_none())
+                .then_some(Action::EnterEnv(id)),
             on: s.env == Some(id),
         };
         match out.last_mut() {
@@ -548,6 +575,10 @@ mod tests {
         assert_eq!(EnvId::parse("CAM"), Some(EnvId::Manufacture));
         assert_eq!(EnvId::parse("bend_sim"), Some(EnvId::BendSim));
         assert_eq!(EnvId::parse("nope"), None);
+        // the URDF environment: by its name alone
+        assert_eq!(EnvId::Urdf.key(), "urdf");
+        assert_eq!(EnvId::Urdf.name(), "URDF");
+        assert_eq!(EnvId::parse("robot"), None);
     }
 
     #[test]
