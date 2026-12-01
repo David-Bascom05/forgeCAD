@@ -268,7 +268,7 @@ fn iterative(k: &Blocks, mesh: &Mesh, free: &[u8], tied: &[bool]) -> Option<Fact
         return None;
     }
     let xyz = mesh.points.iter().map(|p| [p.x, p.y, p.z]).collect::<Vec<_>>();
-    pmg::Pmg::new(k, &mesh.cells, &xyz, free).map(|p| Factor::Iterative(Box::new(p)))
+    pmg::Pmg::new(k, &mesh.cells, &xyz, free, pmg::AMG_ABOVE).map(|p| Factor::Iterative(Box::new(p)))
 }
 
 fn fixed_mask(mesh: &Mesh) -> Result<Vec<u8>, String> {

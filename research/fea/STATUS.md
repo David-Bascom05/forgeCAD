@@ -55,11 +55,16 @@ In the order the owner set:
    (landed, [mesh_controls.md](mesh_controls.md)). Shells also take anchored sizes (a graded
    region size and a CAD-edge size) and solids anchored face sizes, meshed by the general
    mesher. Still open: controls on folded sheets, and sizes for the swept and revolved meshers.
-2. **Solver scale.** Landed: p-multigrid CG past 60,000 unknowns, deterministic across
-   threads and wasm32. LE11 now solves in 5.8 s and 271 MiB on one thread, against 128 s and
-   4.25 GB direct. The 12k cap is lifted to 300k Tet10, and about 1.3 million unknowns solve
-   in 231 s (details in [solver.md](solver.md)). Still open: an aggregation multigrid for the
-   linear level to cut memory at 10⁶ unknowns (4.1 GB today), and tied models (still direct).
+2. **Solver scale.** Landed:
+   - p-multigrid CG past 60,000 unknowns, deterministic across threads and wasm32. LE11 solves
+     in 5.8 s and 271 MiB on one thread, against 128 s and 4.25 GB direct.
+   - A smoothed-aggregation AMG for the linear level past 12,000 corner nodes. About 1.13
+     million unknowns solve in 132 s and 1.8 GB on 4 threads, against 148 s and 2.9 GB with
+     the exact factor.
+   - The 12k Tet10 cap is lifted to 300k.
+
+   Details are in [solver.md](solver.md). Still open: a stronger smoother on poorly shaped
+   meshes, and tied models (still direct).
 3. **General volume mesher.** The turned hub's boundary recovery; the 18-part survey and import
    corpora with typed refusals; hex, wedge and pyramid cells; quad-dominant shells.
 4. **Post-processing in the app.** Contours, deformed shape, probes, sections, revision

@@ -204,7 +204,6 @@ const COARSEST: usize = 1500;
 const MAX_LEVELS: usize = 12;
 const THETA: f64 = 0.08;
 
-
 impl Amg {
     /// `a`: the linear level, three dofs a node in node order, fixed dofs already identity rows
     /// and columns; `points`: its node coordinates; `free`: per node, which dofs are free.

@@ -111,7 +111,13 @@ impl Pmg {
     /// Build the levels for `k` on the Tet10 `cells` with the free-DOF bit mask `free`. None
     /// when the mesh is not a conforming Tet10 (a node both corner and midside), or the coarse
     /// level will not factor: the caller then solves directly.
-    pub(crate) fn new(k: &Blocks, cells: &[[usize; 10]], points: &[[f64; 3]], free: &[u8]) -> Option<Self> {
+    pub(crate) fn new(
+        k: &Blocks,
+        cells: &[[usize; 10]],
+        points: &[[f64; 3]],
+        free: &[u8],
+        amg_above: usize,
+    ) -> Option<Self> {
         let n = free.len();
         let free: Vec<[bool; 3]> = free
             .iter()
@@ -177,7 +183,7 @@ impl Pmg {
             .map(|&a| (0..3).filter(|&c| free[a][c]).map(|c| 1 << c).sum())
             .collect();
         let xyz: Vec<[f64; 3]> = corners.iter().map(|&a| points[a]).collect();
-        let coarse = if corners.len() > AMG_ABOVE {
+        let coarse = if corners.len() > amg_above {
             let cfree: Vec<[bool; 3]> = coarse_free
                 .iter()
                 .map(|&m| std::array::from_fn(|c| m & (1 << c) != 0))

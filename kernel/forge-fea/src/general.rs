@@ -233,6 +233,9 @@ pub enum Method {
     Direct,
     /// Conjugate gradients with the p-multigrid preconditioner ([`crate::pmg`]).
     Iterative,
+    /// [`Method::Iterative`] with the linear level always by algebraic multigrid, whatever its
+    /// size: for checking that path on small problems.
+    IterativeAmg,
     /// Direct up to [`ITERATIVE_ABOVE`] free unknowns, iterative past it.
     Automatic,
 }
@@ -329,12 +332,17 @@ pub fn solve_with(p: &Problem, method: Method) -> Result<(Solution, Option<crate
     let unknowns = free.iter().map(|m| m.count_ones() as usize).sum::<usize>();
     let iterative = match method {
         Method::Direct => false,
-        Method::Iterative => true,
+        Method::Iterative | Method::IterativeAmg => true,
         Method::Automatic => unknowns > ITERATIVE_ABOVE,
     };
     let mut stats = None;
     let mut disp = if iterative {
-        let pmg = crate::pmg::Pmg::new(&k, p.cells, &xyz, &free).ok_or(
+        let amg_above = if method == Method::IterativeAmg {
+            0
+        } else {
+            crate::pmg::AMG_ABOVE
+        };
+        let pmg = crate::pmg::Pmg::new(&k, p.cells, &xyz, &free, amg_above).ok_or(
             "the iterative solver needs a conforming Tet10 mesh with a positive-definite linear level",
         )?;
         let (x, s) = pmg.solve(&k, &rhs)?;

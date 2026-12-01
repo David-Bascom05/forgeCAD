@@ -68,3 +68,35 @@ fn the_iterative_solver_matches_the_direct_one_and_repeats_exactly() {
     );
     forge_fea_verify::set_method(Method::Automatic);
 }
+
+#[test]
+fn the_algebraic_multigrid_linear_level_matches_the_direct_solve() {
+    use forge_fea::general::Method;
+    // forced onto LE11's quick mesh, which is far below the size that would choose it
+    let case = forge_fea_verify::cases::le11([4, 10, 6], 0.07).expect("solve");
+    let model = &case.model;
+    forge_fea_verify::set_method(Method::Direct);
+    let direct = model.solve().expect("direct");
+    forge_fea_verify::set_method(Method::IterativeAmg);
+    let amg = model.solve().expect("amg");
+    let (_, stats) = forge_fea_verify::last_solve().unwrap();
+    let stats = stats.expect("the iterative solver ran");
+    assert!(stats.amg_levels >= 1, "{stats:?}");
+    assert!(stats.iterations < 150, "{stats:?}");
+    let scale = direct.u.iter().map(|u| u.length()).fold(0., f64::max);
+    let worst = direct
+        .u
+        .iter()
+        .zip(&amg.u)
+        .map(|(a, b)| (*a - *b).length())
+        .fold(0., f64::max);
+    assert!(worst <= 1e-8 * scale, "{worst:e} of {scale:e}");
+    let again = model.solve().expect("amg");
+    assert!(
+        amg.u
+            .iter()
+            .zip(&again.u)
+            .all(|(a, b)| [a.x, a.y, a.z].map(f64::to_bits) == [b.x, b.y, b.z].map(f64::to_bits))
+    );
+    forge_fea_verify::set_method(Method::Automatic);
+}
