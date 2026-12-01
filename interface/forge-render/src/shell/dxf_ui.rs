@@ -209,7 +209,12 @@ impl super::Shell {
                     ui.horizontal_wrapped(|ui| {
                         for (l, n) in d.layers.clone() {
                             let on = d.chosen.contains(&l);
-                            let r = super::fgdialog::chip(ui, &t, &format!("{l} \u{b7} {n}"), on);
+                            let r = super::fgdialog::chip(
+                                ui,
+                                &t,
+                                &format!("{l} \u{b7} {n} curve{}", if n == 1 { "" } else { "s" }),
+                                on,
+                            );
                             if r.clicked() {
                                 if on {
                                     d.chosen.retain(|x| x != &l);

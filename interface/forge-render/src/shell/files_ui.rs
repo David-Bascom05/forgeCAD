@@ -205,9 +205,86 @@ impl FilesUi {
     }
 }
 
-/// The lines a person reads of a plan: what is made, moved, rewritten and removed.
-pub fn plan_lines(p: &Plan) -> Vec<String> {
-    p.text().lines().map(str::to_string).collect()
+/// The steps a person reads of a plan, each a sentence and the exact text it changes (for the
+/// hover; empty where the sentence says it all): what is made, moved, updated and removed.
+pub fn plan_lines(p: &Plan) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for d in &p.dirs {
+        out.push((format!("Make the folder {d}"), String::new()));
+    }
+    for (a, b) in &p.copies {
+        out.push((format!("Copy {a} \u{2192} {b}"), String::new()));
+    }
+    for (a, b) in &p.moves {
+        out.push((format!("Move {a} \u{2192} {b}"), String::new()));
+    }
+    for w in &p.writes {
+        out.push((format!("Write {}", w.0), String::new()));
+    }
+    for e in &p.edits {
+        let n = e.changes.len();
+        let refs = format!("{n} reference{}", if n == 1 { "" } else { "s" });
+        let mut news: Vec<&str> = e.changes.iter().map(|c| c.new.trim_matches('"')).collect();
+        news.dedup();
+        let what = match news[..] {
+            [one] => format!("Update {} to use {one} ({refs})", e.file),
+            _ => format!("Update {}'s {refs}", e.file),
+        };
+        let exact = e
+            .changes
+            .iter()
+            .map(|c| format!("{} \u{2192} {}", c.old, c.new))
+            .collect::<Vec<_>>()
+            .join("\n");
+        out.push((what, exact));
+    }
+    for r in &p.removes {
+        out.push((format!("Remove {r}"), String::new()));
+    }
+    for w in &p.warnings {
+        out.push((
+            format!("{}, line {}, would still use {}", w.file, w.line, w.target),
+            w.text.clone(),
+        ));
+    }
+    out
+}
+
+/// A use said as a sentence: the file, the line, and what it does with the file
+/// (`top.fg, line 4: placed as peg`).
+pub fn use_sentence(u: &Use) -> String {
+    use forge_lang::files::Kind;
+    // the name it is bound to, where the line binds one (`peg = part(..)`)
+    let name = u
+        .text
+        .split_once('=')
+        .map(|(l, _)| l.trim())
+        .filter(|l| !l.is_empty() && l.chars().all(|c| c.is_alphanumeric() || c == '_'));
+    let what = match (u.kind, name) {
+        (Kind::Part, Some(n)) => format!("placed as {n}"),
+        (Kind::Part, None) => "placed".to_string(),
+        (Kind::Subassembly, Some(n)) => format!("placed as the subassembly {n}"),
+        (Kind::Subassembly, None) => "placed as a subassembly".to_string(),
+        (Kind::Use, Some(n)) => format!("its values and functions used as {n}"),
+        (Kind::Use, None) => "its values and functions used".to_string(),
+        (Kind::Drawing, _) => "drawn".to_string(),
+        (Kind::InContext, _) => "a plane taken from it".to_string(),
+        (Kind::RobotSource, _) => "the robot's source".to_string(),
+        (Kind::Data, Some(n)) => format!("read by {} as {n}", u.call),
+        (Kind::Data, None) if !u.call.is_empty() => format!("read by {}", u.call),
+        (Kind::Data, None) => "read".to_string(),
+    };
+    format!("{}, line {}: {what}", u.file, u.line)
+}
+
+/// Where the project is, as a person reads it: `in project NAME` in the page, else its folder.
+pub fn project_place(root: &Path) -> String {
+    match root.strip_prefix("/project") {
+        Ok(name) if cfg!(target_arch = "wasm32") && !name.as_os_str().is_empty() => {
+            format!("in project {}", name.display())
+        }
+        _ => format!("in {}", root.display()),
+    }
 }
 
 impl FgPanel {
@@ -256,7 +333,7 @@ impl super::Shell {
                     places,
                 );
                 let ink2 = |s: &str| egui::RichText::new(s.to_string()).font(sans(12.0)).color(t.ink2);
-                ui.label(ink2(&format!("{} in {}", f.doc, f.root.display())));
+                ui.label(ink2(&format!("{} {}", f.doc, project_place(&f.root))));
                 let mut why: Option<String> = None;
                 match f.mode {
                     FilesMode::SaveAs | FilesMode::Move => {
@@ -314,10 +391,14 @@ impl super::Shell {
                                         .color(t.ink),
                                 );
                                 egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
-                                    for (k, l) in plan_lines(p).iter().enumerate() {
-                                        let r =
-                                            ui.label(egui::RichText::new(l).font(mono(11.0)).color(t.ink));
+                                    for (k, (l, exact)) in plan_lines(p).iter().enumerate() {
+                                        let mut r =
+                                            ui.label(egui::RichText::new(l).font(sans(12.0)).color(t.ink));
                                         places.push((format!("files:line:{k}"), r.rect));
+                                        if !exact.is_empty() {
+                                            r = r.on_hover_text(egui::RichText::new(exact).font(mono(11.0)));
+                                        }
+                                        let _ = r;
                                     }
                                 });
                             }
@@ -326,38 +407,55 @@ impl super::Shell {
                         }
                     }
                     FilesMode::Used => {
-                        if f.users.is_empty() {
-                            ui.label(ink2(&format!("No file in the project uses {}", f.doc)));
-                        }
+                        let name = f.doc.rsplit('/').next().unwrap_or(&f.doc).to_string();
+                        let mut files: Vec<&str> = f.users.iter().map(|u| u.file.as_str()).collect();
+                        files.dedup();
+                        let head = match files.len() {
+                            0 => format!("No other file in this project uses {name}"),
+                            1 => "Used by 1 file".to_string(),
+                            n => format!("Used by {n} files"),
+                        };
+                        ui.label(egui::RichText::new(head).font(sans(13.0)).color(t.ink));
                         egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                             for (k, u) in f.users.iter().enumerate() {
-                                ui.horizontal(|ui| {
-                                    let r = super::fgdialog::chip(ui, &t, u.kind.word(), false);
-                                    places.push((format!("files:kind:{k}"), r.rect));
-                                    let r = ui.add(
+                                // the sentence, the Forge text under it; a click opens the file
+                                let r = ui
+                                    .add(
                                         egui::Label::new(
-                                            egui::RichText::new(u.line_text()).font(mono(11.0)).color(t.ink),
+                                            egui::RichText::new(use_sentence(u))
+                                                .font(sans(12.0))
+                                                .color(t.ink),
                                         )
                                         .sense(egui::Sense::click()),
-                                    );
-                                    places.push((format!("files:use:{k}"), r.rect));
-                                    if r.clicked() {
-                                        open_use = Some(f.root.join(&u.file).to_string_lossy().into_owned());
-                                    }
-                                    r.on_hover_text("Open it");
-                                });
+                                    )
+                                    .on_hover_text(format!("Open {} (line {})", u.file, u.line));
+                                places.push((format!("files:use:{k}"), r.rect));
+                                if r.clicked() {
+                                    open_use = Some(f.root.join(&u.file).to_string_lossy().into_owned());
+                                    f.note = Some(format!("Opened {}: line {}", u.file, u.line));
+                                }
+                                let r = ui.label(egui::RichText::new(&u.text).font(mono(11.0)).color(t.ink2));
+                                places.push((format!("files:text:{k}"), r.rect));
+                                ui.add_space(2.0);
                             }
                         });
                     }
                     FilesMode::Pack => {
                         ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Options").font(sans(12.0)).color(t.ink));
                             for (word, label) in [("flatten", "One folder"), ("drawings", "With drawings")] {
                                 let on = if word == "flatten" {
                                     f.pack.flatten
                                 } else {
                                     f.pack.with_drawings
                                 };
-                                let r = super::fgdialog::chip(ui, &t, label, on);
+                                let r = super::fgdialog::chip(ui, &t, label, on).on_hover_text(
+                                    if word == "flatten" {
+                                        "Every file in one folder, references rewritten to match"
+                                    } else {
+                                        "Also the drawings of the files packed"
+                                    },
+                                );
                                 if r.clicked() {
                                     if word == "flatten" {
                                         f.pack.flatten = !on;

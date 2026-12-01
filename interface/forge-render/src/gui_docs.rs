@@ -151,8 +151,28 @@ impl Gui {
         } else {
             None
         };
+        let model = path;
         let path = made.as_deref().unwrap_or(path);
         let at = self.open_in(path, None, activate)?;
+        if made.is_some() {
+            // what happened, first: the model is read by a part made beside it
+            let name = |p: &str| {
+                Path::new(p)
+                    .file_name()
+                    .map_or(p.to_string(), |n| n.to_string_lossy().into_owned())
+            };
+            let said = format!(
+                "Opened {} as {}, a new part that imports it (save to keep the part)",
+                name(model),
+                name(path)
+            );
+            // kept in front of the first build's summary, as an edit's reply is
+            let seq = self.fg.as_ref().map(|s| s.seq);
+            if let Some(p) = self.shell.fg.as_mut() {
+                p.said = Some((said.clone(), seq));
+            }
+            self.shell.status = said;
+        }
         // a .fg's drawing blocks: a tab each beside its model, Onshape's way
         if path.ends_with(".fg")
             && let Ok(src) = forge_dirs::fs::read_to_string(path)

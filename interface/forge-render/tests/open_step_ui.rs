@@ -62,6 +62,14 @@ fn a_step_file_opens_as_a_part_that_imports_it() {
     }
     let said = h.gui.shell.fg.as_ref().unwrap().summary.clone();
     assert!(said.starts_with("valid") && said.contains("10.8"), "{said}");
+    assert!(
+        h.gui
+            .shell
+            .status
+            .starts_with("Opened block.step as block.fg, a new part that imports it"),
+        "{}",
+        h.gui.shell.status
+    );
     shot(&mut h, "open-step");
     // again: the same part, nothing new written
     h.gui.open(step.to_str().unwrap());
