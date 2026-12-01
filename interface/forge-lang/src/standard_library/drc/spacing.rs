@@ -47,12 +47,15 @@ pub(super) fn inspect<'a>(board: &'a Board, report: &mut Check<'a>) -> Islands<'
         .filter(|l| matches!(l.material, LayerMaterial::Copper { .. }))
     {
         let items = board.copper(&layer.id);
+        // each item's union-find index, as the entry gives it: one id, one index, so equal
+        // indices are equal ids (the pairs compare these, not the ids' text)
+        let mut index = Vec::with_capacity(items.len());
         for a in &items {
-            ids.entry(a.id).or_insert_with(|| {
+            index.push(*ids.entry(a.id).or_insert_with(|| {
                 let n = parents.len();
                 parents.push(n);
                 n
-            });
+            }));
             nets.insert(a.id, a.net.unwrap());
             if (board.layout.pads.contains_key(a.id) || board.layout.areas.contains_key(a.id))
                 && !a.shape.within(&board.outline)
@@ -125,23 +128,26 @@ pub(super) fn inspect<'a>(board: &'a Board, report: &mut Check<'a>) -> Islands<'
                 }
             }
         }
+        // an item's net's class spacing (a walk of every class), worked out once, the first time a
+        // pair of different nets needs it, not for every pair
+        let mut spacing: Vec<Option<i64>> = vec![None; items.len()];
+        let mut spacing_of =
+            |k: usize| *spacing[k].get_or_insert_with(|| board.class_spacing(items[k].net.unwrap()));
         pairs(&items, broad_gap, |i, j| {
             let (a, b) = (&items[i], &items[j]);
-            if a.id == b.id {
+            if index[i] == index[j] {
                 return;
             }
             if a.net == b.net {
                 // (already joined: contact would join them again, and nothing else of it is used)
-                let left = root(&mut parents, ids[a.id]);
-                let right = root(&mut parents, ids[b.id]);
+                let left = root(&mut parents, index[i]);
+                let right = root(&mut parents, index[j]);
                 if left != right && a.shape.near(&b.shape, 0, true) {
                     parents[right] = left;
                 }
                 return;
             }
-            let gap = process_gap
-                .max(board.class_spacing(a.net.unwrap()))
-                .max(board.class_spacing(b.net.unwrap()));
+            let gap = process_gap.max(spacing_of(i)).max(spacing_of(j));
             let contact = a.shape.near(&b.shape, 0, true);
             if contact || (gap > 0 && a.shape.near(&b.shape, gap, false)) {
                 if contact {
