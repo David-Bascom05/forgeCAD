@@ -57,6 +57,10 @@ pub const NAMES: &[&str] = &[
     "ground",
 ];
 
+/// Built-ins only an assembly document reads (`bom`, `explode`, `cut` with `through:`): looked
+/// for only there, so a part's calls pay nothing for them.
+pub const OWN: &[&str] = &["bom", "explode", "cut"];
+
 /// Built-ins of a part file, for assemblies to use.
 pub const PART_NAMES: &[&str] = &["anchor", "anchor_kind"];
 
@@ -280,6 +284,37 @@ pub struct Doc {
     pub variants: BTreeMap<String, Variant>,
     /// The document's wire harnesses, as written (`harness.rs`).
     pub harnesses: Vec<crate::harness::HarnessDef>,
+    /// Its BOM's spec, exploded views and cuts, when it has any: boxed, so a part's evaluation
+    /// carries a pointer for them.
+    pub more: Option<Box<DocMore>>,
+}
+
+/// What an assembly document says beyond its parts and links.
+#[derive(Clone, Debug, Default)]
+pub struct DocMore {
+    /// Its bill of materials' columns and level (`bom(..)`), if it says.
+    pub bom: Option<crate::bom::Spec>,
+    /// Its saved exploded views (`NAME = explode((OCC, DIR, D), ..)`).
+    pub explodes: Vec<crate::explode::View>,
+    /// Its cuts (`NAME = cut(TOOL, through: [..])`), in order.
+    pub cuts: Vec<CutDef>,
+}
+
+impl Doc {
+    /// Its `more`, made where it has none yet.
+    pub fn more(&mut self) -> &mut DocMore {
+        self.more.get_or_insert_with(Default::default)
+    }
+}
+
+/// An assembly cut: the tool occurrence's solid taken out of each occurrence it goes through (and
+/// what is placed under them), where the solve put them; the part files are untouched.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CutDef {
+    pub id: String,
+    pub tool: String,
+    pub through: Vec<String>,
+    pub span: Span,
 }
 
 /// A part file placed as something other than its default part.
@@ -663,6 +698,7 @@ pub fn constant(name: &str) -> Option<Value> {
     NAMES
         .iter()
         .chain(PART_NAMES)
+        .chain(OWN)
         .find(|n| **n == name)
         .map(|n| Value::Builtin(n))
 }
@@ -844,6 +880,14 @@ pub fn call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> Opti
         return Some(part_call(ev, name, args, span));
     }
     if !NAMES.contains(&name) {
+        // an assembly document's own (`bom`, `explode`, `cut` with `through:`): asked only
+        // there, so a part's calls take the path they took before
+        if ev.asm.is_some()
+            && OWN.contains(&name)
+            && (name != "cut" || args.iter().any(|a| a.name.as_ref().is_some_and(|n| n.0 == "through")))
+        {
+            return Some(asm_call(ev, name, args, span));
+        }
         return None;
     }
     let shared = crate::builtins::builtin(name).is_some() || crate::builtins::constant(name).is_some();
@@ -1099,6 +1143,137 @@ fn asm_call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
             Ok(asm(AsmVal::Inst(id)))
         }
         "std" => std_part(ev, args, span),
+        "cut" => {
+            let a = Args::bind(ev, name, &["tool", "through"], args, span)?;
+            let tool = inst_of(&a.req("tool")?, a.span("tool"), "a cut's tool")?;
+            let through = match a.req("through")? {
+                Value::List(xs) | Value::Tuple(xs) => xs
+                    .iter()
+                    .map(|x| inst_of(x, a.span("through"), "an occurrence a cut goes through"))
+                    .collect::<R<Vec<_>>>()?,
+                x => vec![inst_of(&x, a.span("through"), "an occurrence a cut goes through")?],
+            };
+            if through.contains(&tool) {
+                return Err(Error::BadValue {
+                    span: a.span("through"),
+                    what: "a cut through its own tool",
+                    value: 0.0,
+                });
+            }
+            let id = ev.take_id(name, span)?;
+            ev.record(&id, "cut", span, vec![]);
+            doc(ev).more().cuts.push(CutDef {
+                id: id.clone(),
+                tool,
+                through,
+                span,
+            });
+            Ok(asm(AsmVal::Item(id)))
+        }
+        "explode" => {
+            let id = ev.take_id(name, span)?;
+            let mut steps = vec![];
+            for x in args {
+                if x.name.is_some() {
+                    return Err(Error::UnknownArg {
+                        span: x.value.span,
+                        func: name,
+                        arg: x.name.as_ref().map_or_else(String::new, |n| n.0.clone()),
+                    });
+                }
+                // a step: (what moves, along, by)
+                let v = ev.expr(&x.value)?;
+                let sp = x.value.span;
+                let Value::Tuple(t) = &v else {
+                    return Err(wrong(sp, "an exploded view's step: (occurrences, direction, distance)", Ty::Tuple, &v));
+                };
+                if t.len() != 3 {
+                    return Err(wrong(sp, "an exploded view's step: (occurrences, direction, distance)", Ty::Tuple, &v));
+                }
+                let occs = match &t[0] {
+                    Value::List(xs) | Value::Tuple(xs) => xs
+                        .iter()
+                        .map(|x| inst_of(x, sp, "a step's occurrence"))
+                        .collect::<R<Vec<_>>>()?,
+                    x => vec![inst_of(x, sp, "a step's occurrence")?],
+                };
+                let along = vec3(&t[1], sp, "a step's direction")?;
+                let along = along.normalize().ok_or(Error::BadValue {
+                    span: sp,
+                    what: "a step's direction",
+                    value: 0.0,
+                })?;
+                let by = num_of(t[2].clone(), &[Dim::Length], sp, "a step's distance")?.v;
+                let g = along.get();
+                steps.push(crate::explode::Step {
+                    occs,
+                    along: [g.x as f32, g.y as f32, g.z as f32],
+                    by: by as f32,
+                });
+            }
+            if steps.is_empty() {
+                return Err(Error::MissingArg {
+                    span,
+                    func: name,
+                    arg: "step",
+                });
+            }
+            doc(ev).more().explodes.push(crate::explode::View { name: id.clone(), steps });
+            Ok(asm(AsmVal::Item(id)))
+        }
+        "bom" => {
+            let a = Args::bind(ev, name, &["columns", "level"], args, span)?;
+            let bad = |span: Span, why: String| Error::Bom { span, why };
+            let id = ev.take_id(name, span)?;
+            let mut spec = crate::bom::Spec {
+                span: Some(span),
+                id: (!id.contains('@')).then_some(id),
+                ..Default::default()
+            };
+            if let Some(v) = a.opt("columns") {
+                let sp = a.span("columns");
+                let Value::List(items) = &v else {
+                    return Err(wrong(sp, "a BOM's columns", Ty::List, &v));
+                };
+                spec.columns.clear();
+                for it in items.iter() {
+                    let Value::Str(w) = it else {
+                        return Err(wrong(sp, "a BOM column", Ty::Str, it));
+                    };
+                    let c = crate::bom::Column::of(w).ok_or_else(|| {
+                        bad(
+                            sp,
+                            format!(
+                                "no column \"{w}\": one of {}, or custom.NAME",
+                                crate::bom::Column::words().join(", ")
+                            ),
+                        )
+                    })?;
+                    if spec.columns.contains(&c) {
+                        return Err(bad(sp, format!("the column \"{w}\" twice")));
+                    }
+                    spec.columns.push(c);
+                }
+                if spec.columns.is_empty() {
+                    return Err(bad(sp, "no columns".into()));
+                }
+            }
+            if let Some(v) = a.opt("level") {
+                spec.level = match &v {
+                    Value::Str(s) if &**s == "flat" => crate::bom::Level::Flat,
+                    Value::Str(s) if &**s == "top" => crate::bom::Level::Top,
+                    Value::Str(s) => {
+                        return Err(bad(a.span("level"), format!("no level \"{s}\": \"top\" or \"flat\"")));
+                    }
+                    o => return Err(wrong(a.span("level"), "a BOM's level", Ty::Str, o)),
+                };
+            }
+            if doc(ev).more().bom.is_some() {
+                return Err(bad(span, "a second bom(..): a document has one".into()));
+            }
+            doc(ev).more().bom = Some(spec);
+            Ok(Value::Bool(true))
+        }
         // `ground(X)`: an occurrence, or a body of this document, held where it is written
         "ground" => {
             let (args, ends) = with_body_ends(ev, args)?;
@@ -2394,6 +2569,84 @@ pub struct PartLoad {
     pub tooling: Option<Arc<forge_topo::Body>>,
     /// Its anchors, when asked for (`Options::comp_anchors`): its faces named as it names them.
     pub anchors: Option<Arc<crate::anchors::Anchors>>,
+    /// Built geometry a host provided in place of the file (a hosted part this user may see in
+    /// the assembly but not open: [`provide_part`]). Shown, measured and mated to; never edited.
+    pub provided: bool,
+}
+
+/// A part a host provides as built geometry where its file cannot be read (research/hosted/
+/// DESIGN.md §17.10: a part shared with a user only through an assembly they can see; the server
+/// sends its body and named anchors, never its source).
+#[derive(Clone, Debug)]
+pub struct ProvidedPart {
+    pub body: forge_topo::Body,
+    /// Its declared anchors, by name.
+    pub refs: Vec<(String, fa::Reference)>,
+    /// What the geometry is (the server's content hash of the part and its kernel).
+    pub hash: u64,
+}
+
+fn provided_parts() -> &'static std::sync::Mutex<HashMap<std::path::PathBuf, Arc<ProvidedPart>>> {
+    static P: std::sync::OnceLock<std::sync::Mutex<HashMap<std::path::PathBuf, Arc<ProvidedPart>>>> =
+        std::sync::OnceLock::new();
+    P.get_or_init(Default::default)
+}
+
+/// The geometry to use for the part file at `path` while it cannot be read (an absolute path,
+/// as the assembly locates it). None: forget it.
+pub fn provide_part(path: std::path::PathBuf, part: Option<ProvidedPart>) {
+    let mut m = provided_parts().lock().unwrap_or_else(|e| e.into_inner());
+    match part {
+        Some(p) => {
+            m.insert(path, Arc::new(p));
+        }
+        None => {
+            m.remove(&path);
+        }
+    }
+}
+
+fn provided_part(path: &str) -> Option<Arc<ProvidedPart>> {
+    // nothing to look up unless a host provided something (the LOCAL path never has)
+    let m = provided_parts().lock().unwrap_or_else(|e| e.into_inner());
+    if m.is_empty() {
+        return None;
+    }
+    m.get(std::path::Path::new(path)).cloned()
+}
+
+/// The load of a part a host provides at `path` (as a part-load loop has it: `?file` for one not
+/// located, beside `dir`), if one is provided there. Out of line and cold: the LOCAL path only
+/// pays the call, and only for a part whose file it could not read.
+#[cold]
+#[inline(never)]
+fn provided_for(
+    path: &str,
+    dir: &Option<std::path::PathBuf>,
+    refs: &[String],
+    meshes: bool,
+) -> Option<Arc<PartLoad>> {
+    let pp = match (path.strip_prefix('?'), dir) {
+        (Some(rest), Some(d)) => provided_part(&d.join(rest).to_string_lossy()),
+        _ => provided_part(path),
+    }?;
+    Some(Arc::new(provided_load(&pp, refs, meshes)))
+}
+
+/// A provided part's load: its body, its anchors as references, nothing of its source.
+fn provided_load(p: &ProvidedPart, refs: &[String], mesh: bool) -> PartLoad {
+    let mut out = empty_load(&format!("provided:{:016x}", p.hash));
+    out.provided = true;
+    out.ident = p.hash as u128;
+    out.body = Some(p.body.clone());
+    for r in refs {
+        let got = p.refs.iter().find(|(n, _)| n == r).map(|x| x.1);
+        out.refs.insert(r.clone(), got.ok_or(fa::AnchorFault::EntityGone { entity: r.clone() }));
+    }
+    if mesh {
+        out.mesh = out.body.as_ref().and_then(interference_mesh);
+    }
+    out
 }
 
 /// A call's params' values and the trace of each.
@@ -2779,7 +3032,20 @@ fn located(dir: &Option<std::path::PathBuf>, fence: &Option<std::path::PathBuf>,
     if let Some((path, variant)) = variant_split(file) {
         return format!("{}|{variant}", located(dir, fence, path));
     }
-    locate(dir, fence, file).map_or_else(|| unlocated(file), |p| p.to_string_lossy().to_string())
+    locate(dir, fence, file).map_or_else(
+        || provided_place(dir, file).unwrap_or_else(|| unlocated(file)),
+        |p| p.to_string_lossy().to_string(),
+    )
+}
+
+/// The place of a part a host provides (its file is not here to locate), if one is provided there.
+/// Out of line and cold: a normal build never comes here with anything provided.
+#[cold]
+#[inline(never)]
+fn provided_place(dir: &Option<std::path::PathBuf>, file: &str) -> Option<String> {
+    let place = dir.as_ref()?.join(file);
+    let m = provided_parts().lock().unwrap_or_else(|e| e.into_inner());
+    (!m.is_empty() && m.contains_key(&place)).then(|| place.to_string_lossy().into_owned())
 }
 
 /// The expression a reference path is in the part: `shank.axis`, `bolt[2].axis`, `vtap.lf`.
@@ -2922,6 +3188,51 @@ pub fn part_anchors(text: &str, dir: Option<std::path::PathBuf>) -> Vec<(String,
         .collect()
 }
 
+/// A part file's declared anchors as references (kind and frame), by name: what a server sends
+/// with a part it provides as built geometry.
+pub fn part_refs(text: &str, dir: Option<std::path::PathBuf>) -> Vec<(String, fa::Reference)> {
+    let p = load_part_with(text, dir, None, &[], &[], false, (false, false));
+    p.refs.into_iter().filter_map(|(n, r)| r.ok().map(|r| (n, r))).collect()
+}
+
+/// A part's built geometry as exact-as-STEP-allows text, with its anchors: the server's side of
+/// [`provide_part`] (the source never leaves the server). Err: the part does not build.
+pub fn part_as_step(text: &str, dir: Option<std::path::PathBuf>) -> Result<(String, Vec<(String, fa::Reference)>), String> {
+    let opts = crate::Options {
+        dir: dir.clone(),
+        ..crate::Options::default()
+    };
+    let (run, _) = crate::run(text, opts, Default::default());
+    let body = run.body.as_ref().ok_or("the part builds no body")?;
+    let e = forge_step::write::export(body, &forge_step::write::Options::default()).map_err(|e| format!("{e:?}"))?;
+    Ok((e.text, part_refs(text, dir)))
+}
+
+/// The client's side: a provided part made from the server's STEP text and anchors.
+pub fn provided_from_step(step: &[u8], refs: Vec<(String, fa::Reference)>, hash: u64) -> Result<ProvidedPart, String> {
+    let im = forge_step::read::import(step, &Default::default()).map_err(|e| format!("{e:?}"))?;
+    let mut solids = im.solids.into_iter();
+    let mut body = solids.next().ok_or("the STEP holds no solid")?.body;
+    for s in solids {
+        body.append(&s.body);
+    }
+    Ok(ProvidedPart { body, refs, hash })
+}
+
+/// One reference's frame on a part file (`plate.end`, `bore.axis`), in the part's own space, as
+/// an assembly's joint would read it; or why not.
+pub fn part_ref_frame(text: &str, dir: Option<std::path::PathBuf>, reference: &str) -> Result<Frame, String> {
+    let p = load_part_with(text, dir, None, &[reference.to_string()], &[], false, (false, false));
+    match p.refs.get(reference) {
+        Some(Ok(r)) => Ok(r.frame),
+        Some(Err(e)) => Err(format!("{e:?}")),
+        None => Err(match p.errors.first() {
+            Some(e) => e.text(),
+            None => format!("no {reference} on the part"),
+        }),
+    }
+}
+
 fn load_part_with(
     text: &str,
     dir: Option<std::path::PathBuf>,
@@ -2949,6 +3260,7 @@ fn load_part_with(
         threads: vec![],
         tooling: None,
         anchors: None,
+        provided: false,
     };
     let watch = crate::deps::watch();
     let prog = match crate::syntax::parse(text) {
@@ -3372,8 +3684,24 @@ pub struct AsmOut {
     pub occ_anchors: Vec<Option<Arc<crate::anchors::Anchors>>>,
     /// The document's wire harnesses, routed on the solved assembly.
     pub harnesses: Vec<crate::harness::HarnessOut>,
+    /// The BOM's spec, the saved exploded views and the cuts made: boxed, so a run carries a
+    /// pointer for them.
+    pub more: Box<AsmMore>,
     /// With `Options::kin`: the bodies, joints and relations as solved, for an export.
     pub kin: Option<crate::kin::Kin>,
+}
+
+/// What an assembly run gives beyond its solve: the BOM's spec, its saved exploded views, its
+/// cuts and the occurrences each cut.
+#[derive(Clone, Debug, Default)]
+pub struct AsmMore {
+    /// The bill of materials' columns and level the document asks for (`bom(..)`), else the
+    /// default's.
+    pub bom_spec: crate::bom::Spec,
+    /// The document's saved exploded views, by name.
+    pub explodes: Vec<crate::explode::View>,
+    /// Each assembly cut, and the occurrences it cut (by path).
+    pub cuts: Vec<(String, Vec<String>)>,
 }
 
 /// A part or subassembly occurrence, as a browser lists it.
@@ -4126,6 +4454,14 @@ pub fn finish(
                     continue;
                 }
             };
+            // a part the host provides as built geometry where its file cannot be read (a hosted
+            // part not shared with this user on its own: its body, never its source)
+            // (only where the file is not there: no work on a normal build)
+            if text.is_none()
+                && let Some(l) = provided_for(&path, &dir, &refs, opts.meshes)
+            {
+                l
+            } else {
             let Some(text) = text else {
                 // located and read but no Forge file, or never located
                 let problem = match std::path::Path::new(&path) {
@@ -4160,6 +4496,7 @@ pub fn finish(
                     t.built += 1;
                     l
                 }
+            }
             }
         };
         loads.push(Arc::as_ptr(&load) as usize);
@@ -4496,6 +4833,53 @@ pub fn finish(
         }
     }
     out.bom = bom.into_iter().collect();
+    let more = d.more.as_deref().cloned().unwrap_or_default();
+    out.more.bom_spec = more.bom.clone().unwrap_or_default();
+    out.more.explodes = more.explodes.clone();
+    // the assembly's cuts: each tool's posed solid out of the occurrences it goes through
+    for c in &more.cuts {
+        let Some(t) = out.occurrences.iter().position(|o| o.0 == c.tool) else { continue };
+        let Some(tp) = out.occ_part.get(t).copied().flatten() else { continue };
+        let (tool_body, tool_pose) = (out.parts[tp].clone(), out.occurrences[t].2);
+        let mut cut = vec![];
+        for k in 0..out.occurrences.len() {
+            let path = out.occurrences[k].0.clone();
+            if k == t || !c.through.iter().any(|x| crate::explode::moves_with(&path, x)) {
+                continue;
+            }
+            let Some(p) = out.occ_part.get(k).copied().flatten() else { continue };
+            // the tool in the part's own space
+            let rel = out.occurrences[k].2.inverse().compose(&tool_pose);
+            // every face of the tool moved rigidly: the tool where the part sees it
+            let faces: Vec<forge_topo::Name> = tool_body.face_ids().map(|f| tool_body.face(f).name).collect();
+            let made = forge_ops::direct::move_faces(&tool_body, &faces, &rel, &[])
+                .map_err(|e| format!("{e:?}"))
+                .and_then(|tool| {
+                    forge_bool::boolean(&out.parts[p], &tool, forge_bool::Op::Subtract, 0xC07_0000 + k as u64)
+                        .map_err(|e| format!("{e:?}"))
+                });
+            match made {
+                Ok(b) => {
+                    out.parts.push(Arc::new(b));
+                    out.part_idents.push(0);
+                    out.part_threads.push(out.part_threads[p].clone());
+                    out.occ_part[k] = Some(out.parts.len() - 1);
+                    cut.push(path);
+                }
+                // the boolean refused: that occurrence is drawn uncut, and the cut said to do nothing
+                Err(_) => ev.warnings.push(crate::error::Warning::NoEffect {
+                    span: c.span,
+                    id: c.id.clone(),
+                }),
+            }
+        }
+        out.more.cuts.push((c.id.clone(), cut));
+    }
+    if !more.cuts.is_empty() {
+        out.draw = (0..out.occurrences.len())
+            .filter_map(|k| out.occ_part[k].map(|p| (out.parts[p].clone(), out.occurrences[k].2)))
+            .collect();
+    }
     let placed: BTreeMap<String, (Frame, &fa::PartRef)> = sol
         .occurrences
         .iter()
@@ -7021,6 +7405,7 @@ fn empty_load(key: &str) -> PartLoad {
         threads: vec![],
         tooling: None,
         anchors: None,
+        provided: false,
     }
 }
 

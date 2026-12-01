@@ -362,19 +362,21 @@ fn focus_first(ctx: &egui::Context, tool: &FgTool) {
 }
 
 /// A chip: a pick to take back out, or a choice to take.
-fn chip(ui: &mut egui::Ui, t: &super::theme::Theme, text: &str, on: bool) -> egui::Response {
+pub(super) fn chip(ui: &mut egui::Ui, t: &super::theme::Theme, text: &str, on: bool) -> egui::Response {
     let g = ui.fonts_mut(|f| f.layout_no_wrap(text.to_string(), mono(11.0), t.ink));
     let (r, resp) = ui.allocate_exact_size(g.size() + vec2(12.0, 8.0), Sense::click());
+    // chosen: the selection's blue with the accent's edge, plain to tell from the rest
     let fill = if on {
-        t.on
+        t.selection
     } else if resp.hovered() {
         t.hover
     } else {
         t.raised
     };
     ui.painter().rect_filled(r, 3.0, fill);
+    let edge = if on { t.accent } else { t.line };
     ui.painter()
-        .rect_stroke(r, 3.0, Stroke::new(1.0, t.line), egui::StrokeKind::Inside);
+        .rect_stroke(r, 3.0, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
     ui.painter()
         .galley(r.min + vec2(6.0, 4.0), g, if on { t.on_ink } else { t.ink });
     resp

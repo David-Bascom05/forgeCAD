@@ -325,3 +325,91 @@ fn a_bad_kept_edit_is_dropped_alone() {
     let ids: Vec<u64> = c.pending().iter().map(|p| p.id).collect();
     assert_eq!(ids, [1, 4]);
 }
+
+/// Presence (DESIGN.md §17.10): every member hears who is in the document and what each has
+/// open, on a join, a change and a leave; a feature that is not a name is dropped.
+#[test]
+fn presence_reaches_every_member() {
+    let mut h = Hub::new(2);
+    h.clients[0].presence(Some("base".into()));
+    h.pump(0);
+    let last = |h: &Hub, k: usize| {
+        h.events[k]
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                Event::Presence(p) => Some(p.clone()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    assert_eq!(
+        last(&h, 1),
+        vec![
+            ("u0".to_string(), "base".to_string()),
+            ("u1".to_string(), String::new())
+        ]
+    );
+    h.clients[1].presence(Some("not a name!".into()));
+    h.pump(1);
+    assert_eq!(last(&h, 0)[1], ("u1".to_string(), String::new()), "dropped");
+    // presence survives a reconnect (said again after the Welcome)
+    h.room.leave(0);
+    let left = h.room.presence();
+    assert_eq!(left.len(), 1);
+    h.clients[0].reconnect();
+    h.pump(0);
+    let up = h.room.presence();
+    assert!(
+        matches!(&up[0].1, Down::Presence { people } if people.iter().any(|(a, f)| a == "u0" && f == "base"))
+    );
+}
+
+/// The refusal list: an edit the server refused is kept with its edit and why, for the user.
+#[test]
+fn refused_edits_are_listed() {
+    let mut h = Hub::new(2);
+    h.clients[0].edit(rename("w", "width")).unwrap();
+    h.clients[1].edit(rename("w", "wide")).unwrap();
+    h.pump(0);
+    h.pump(1);
+    let r = h.clients[1].take_refused();
+    assert_eq!(r.len(), 1);
+    assert_eq!(r[0].edit, Edit::One(rename("w", "wide")));
+    assert!(matches!(r[0].refusal, Refusal::RenameConflict { .. }));
+    assert!(h.clients[1].take_refused().is_empty(), "taken once");
+}
+
+/// Offline from a cold open (DESIGN.md §17.10, Q7): the app opens a part with no connection,
+/// its text the server's at the kept seq; edits are made at once; on connecting they go with
+/// their real base and are rebased through what others did meanwhile; a refused one is listed.
+#[test]
+fn edits_made_offline_from_a_cold_open_land_or_are_listed() {
+    let mut h = Hub::new(1);
+    let (seq, text) = (h.clients[0].seq(), h.clients[0].text().to_string());
+    // meanwhile, online: a rename and an edit of h
+    h.clients[0].edit(rename("w", "width")).unwrap();
+    h.clients[0].edit(set("h", 13.0)).unwrap();
+    h.pump(0);
+    // a second user, opening their copy (text at `seq`) with no server
+    let mut c = Client::offline("part.fg", "u1/c", "t", None, seq, &text).unwrap();
+    assert!(!c.joining, "editable at once");
+    c.edit(set("w", 44.0)).unwrap(); // the old name: rebased through the rename
+    c.edit(rename("h", "height")).unwrap(); // fine
+    c.edit(rename("w", "wide")).unwrap(); // w was renamed online first: refused, listed
+    c.edit(Op::DeleteFeature {
+        id: "nothing_here".into(),
+    })
+    .unwrap_err(); // refused locally, never sent
+    h.clients.push(c);
+    h.events.push(vec![]);
+    h.pump(1);
+    let head = h.converged().to_string();
+    assert!(head.contains("shared width = 44"), "{head}");
+    assert!(head.contains("shared height = 13"), "{head}");
+    assert!(!head.contains("wide"), "{head}");
+    let r = h.clients[1].take_refused();
+    assert_eq!(r.len(), 1);
+    assert_eq!(r[0].edit, Edit::One(rename("w", "wide")));
+    assert!(matches!(r[0].refusal, Refusal::RenameConflict { .. }));
+}

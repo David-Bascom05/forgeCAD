@@ -276,6 +276,8 @@ fn add_face(out: &mut BTreeMap<String, BTreeSet<Name>>, value: &str) -> Result<(
 #[derive(Default)]
 struct Args {
     out: Option<PathBuf>,
+    /// The source's configuration (`--state ROW`, as `SOURCE#ROW`).
+    state: Option<String>,
     json: bool,
     replace_rules: bool,
     faces: bool,
@@ -291,6 +293,9 @@ fn args(args: &[String]) -> Result<Args, String> {
             "--faces" => out.faces = true,
             "--replace-rules" => out.replace_rules = true,
             "-o" => out.out = Some(PathBuf::from(words.next().ok_or("Missing output path")?)),
+            "--state" | "--config" => {
+                out.state = Some(words.next().ok_or("Missing configuration name")?.into())
+            }
             "--merge" => out.rules.merge = true,
             "--fill-voids" => out.rules.fill_voids = true,
             "--remove-internal" => out.rules.remove_internal = true,
@@ -525,17 +530,33 @@ fn under_root(path: PathBuf, root: Option<&Path>) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// A source as the document records it: the file, canonical and under the root, and the
+/// configuration it is built as kept after it (`plate.fg#large`).
+fn source_file(named: &Path, root: Option<&Path>) -> Result<PathBuf, String> {
+    let (file, state) = simplify::split_state(named);
+    let canonical = under_root(
+        fs::canonicalize(&file).map_err(|e| format!("{}: {e}", file.display()))?,
+        root,
+    )?;
+    Ok(match state {
+        Some(row) => {
+            let name = canonical
+                .file_name()
+                .ok_or("Source needs a file name")?
+                .to_string_lossy();
+            canonical.with_file_name(format!("{name}#{row}"))
+        }
+        None => canonical,
+    })
+}
+
 /// Load a source and simplify it by these rules, as `simplify preview` does.
 pub fn preview(
     source: &Path,
     rules: &Rules,
     root: Option<&Path>,
 ) -> Result<(Source, simplify::ResultModel), String> {
-    let shown = source.display().to_string();
-    let source_path = under_root(
-        fs::canonicalize(source).map_err(|e| format!("{shown}: {e}"))?,
-        root,
-    )?;
+    let source_path = source_file(source, root)?;
     let source = simplify::load(&source_path, root)?;
     let model = simplify::build(&source, rules)?;
     Ok((source, model))
@@ -554,11 +575,7 @@ pub fn create(
     out: &Path,
     root: Option<&Path>,
 ) -> Result<(Json, PathBuf), String> {
-    let shown = source.display().to_string();
-    let source_path = under_root(
-        fs::canonicalize(source).map_err(|e| format!("{shown}: {e}"))?,
-        root,
-    )?;
+    let source_path = source_file(source, root)?;
     let source = simplify::load(&source_path, root)?;
     let model = simplify::build(&source, &rules)?;
     create_from(&source_path, &source, &model, rules, out, root)
@@ -641,10 +658,7 @@ pub fn source_changed(path: &Path, root: Option<&Path>) -> Result<(PathBuf, bool
         .parent()
         .expect("absolute document path")
         .join(&recipe.source);
-    let source_path = under_root(
-        fs::canonicalize(source_path).map_err(|e| format!("Source: {e}"))?,
-        root,
-    )?;
+    let source_path = source_file(&source_path, root).map_err(|e| format!("Source: {e}"))?;
     let source = simplify::load(&source_path, root)?;
     Ok((source_path, source.revision != recipe.revision))
 }
@@ -665,10 +679,11 @@ pub fn operation(argv: &[String], root: Option<&Path>) -> Result<(Json, String),
         {
             return Err("Unexpected option for this command".into());
         }
-        let source_path = under_root(
-            fs::canonicalize(input).map_err(|e| format!("{input}: {e}"))?,
-            root,
-        )?;
+        let named = match &args.state {
+            Some(row) => PathBuf::from(format!("{input}#{row}")),
+            None => PathBuf::from(input),
+        };
+        let source_path = source_file(&named, root)?;
         let source = simplify::load(&source_path, root)?;
         let model = simplify::build(&source, &args.rules)?;
         if action == "preview" {
@@ -705,6 +720,7 @@ pub fn operation(argv: &[String], root: Option<&Path>) -> Result<(Json, String),
     if !matches!(action.as_str(), "refresh" | "pause" | "resume" | "detach")
         || args.out.is_some()
         || args.faces
+        || args.state.is_some()
     {
         return Err("Expected refresh, pause, resume or detach with a derived .fg document".into());
     }
@@ -774,11 +790,8 @@ fn relink_named(input: &str, how: Relink, root: Option<&Path>) -> Result<(Json, 
         .parent()
         .expect("absolute document path")
         .join(&recipe.source);
-    let source_path = under_root(
-        fs::canonicalize(source_path).map_err(|e| format!("Source: {e}"))?,
-        root,
-    )?;
-    if source_path == path {
+    let source_path = source_file(&source_path, root).map_err(|e| format!("Source: {e}"))?;
+    if simplify::split_state(&source_path).0 == path {
         return Err("A derived document cannot be its own source".into());
     }
     let source = simplify::load(&source_path, root)?;
