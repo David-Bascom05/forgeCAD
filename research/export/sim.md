@@ -88,7 +88,6 @@ Tests:
 The tool builds `query`'s words and replies with the same `forgecad.ik/1` reply: reachable, the
 joints, the residual and the reason. `tests/fg_mcp.rs` checks that the two replies are the same.
 
-A session kept to its root reads no project material library (`props::libraries`). So a robot whose
-parts use project materials, such as `examples/urdf/desk_arm`, does not build over MCP. Its parts
-are refused with `UnknownMaterial`, on any tool. `examples/urdf/arm2` uses ForgeCAD's own
-materials and does build.
+A session kept to its root reads its project's material library (`materials/*.toml` beside the
+part) as the CLI does. It reads only files whose real path is under the root, and never the user's
+library. So `examples/urdf/desk_arm` builds and solves over MCP too (`tests/fg_mcp.rs`).

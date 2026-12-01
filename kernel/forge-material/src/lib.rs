@@ -8,7 +8,7 @@
 //! The format, a subset of TOML: `[[material]]` records of `key = value` lines, a value a string,
 //! a number, or a list of strings or of numbers. Keys: `name`, `aliases`, `family`, `density`
 //! (kg/m^3, required), `youngs` (GPa), `poisson`, `yield` and `uts` (MPa), `cte` (1e-6/K),
-//! `colour` (#RRGGBB), `source` (required: it covers every value), `note`, `from` (the material
+//! `colour` (#RRGGBB; left out, its family's: `family_colour`), `source` (required: it covers every value), `note`, `from` (the material
 //! it was made from). For one value: `source_<key>` (its own source) and `kind_<key>` (`cited`,
 //! `user` or `stand-in`). Other tools' values are dotted keys (`thermo.window = [140, 180]`),
 //! kept as written (`Material::extra`), with their own `source_` and `kind_` keys.
@@ -286,6 +286,24 @@ fn colour(s: &str) -> Option<[u8; 3]> {
     Some([b(0)?, b(2)?, b(4)?])
 }
 
+/// The colour a material without one is drawn in: its family's, as ForgeCAD's library has the
+/// family (appearance only), else a neutral grey.
+pub fn family_colour(family: &str) -> [u8; 3] {
+    match family.to_ascii_lowercase().as_str() {
+        "steel" => [0x8C, 0x8F, 0x93],
+        "stainless" => [0xC4, 0xC7, 0xCA],
+        "aluminium" | "aluminum" => [0xB8, 0xBC, 0xC2],
+        "copper" => [0xB8, 0x73, 0x33],
+        "iron" => [0x55, 0x58, 0x5B],
+        "titanium" => [0x8E, 0x8C, 0x88],
+        "nickel" => [0x9A, 0x9C, 0x98],
+        "rubber" => [0x1E, 0x1E, 0x1E],
+        "wood" => [0xC8, 0xA2, 0x7A],
+        "plastic" => [0xE8, 0xE4, 0xD6],
+        _ => [0xA0, 0xA4, 0xA8],
+    }
+}
+
 /// A record's line: where, its key, its value.
 type Line = (usize, String, Value);
 
@@ -313,7 +331,7 @@ fn record(keys: Vec<Line>, at: usize) -> Result<Material, ParseError> {
         Some((_, _, Value::Strs(v))) => v.clone(),
         Some((l, _, _)) => return Err(err(*l, "aliases is a list of text".into())),
     };
-    let col = need("colour", text("colour")?)?;
+    let col = text("colour")?;
     let (mut sources, mut kinds, mut extra) = (vec![], vec![], vec![]);
     const KNOWN: [&str; 13] = [
         "name", "aliases", "family", "density", "youngs", "poisson", "yield", "uts", "cte", "colour",
@@ -353,7 +371,10 @@ fn record(keys: Vec<Line>, at: usize) -> Result<Material, ParseError> {
         yield_mpa: num("yield")?,
         uts: num("uts")?,
         cte: num("cte")?,
-        colour: colour(&col).ok_or(err(at, format!("{name}: colour is #RRGGBB")))?,
+        colour: match &col {
+            Some(c) => colour(c).ok_or(err(at, format!("{name}: colour is #RRGGBB")))?,
+            None => family_colour(&text("family")?.unwrap_or_default()),
+        },
         source: need("source", text("source")?)?,
         sources,
         kinds,
@@ -591,6 +612,34 @@ fn read_plain(p: &Path) -> Option<String> {
     Some(s)
 }
 
+/// The library files a document in `doc_dir` reads, in search order: its project's, then the
+/// user's. With a `fence` (a session kept to its root, given canonical) only the project's, and of
+/// those only each one whose real path (links resolved) is under the fence: never the user's,
+/// never one through a link out, as every other read of a fenced session.
+pub fn library_files(doc_dir: Option<&Path>, fence: Option<&Path>) -> Vec<(Lib, PathBuf)> {
+    let mut out: Vec<(Lib, PathBuf)> = vec![];
+    if let Some(d) = doc_dir {
+        for f in toml_files(&project_dir(d)) {
+            match fence {
+                None => out.push((Lib::Project, f)),
+                Some(root) => {
+                    if let Ok(real) = forge_dirs::fs::canonicalize(&f)
+                        && real.starts_with(root)
+                    {
+                        out.push((Lib::Project, real));
+                    }
+                }
+            }
+        }
+    }
+    if fence.is_none()
+        && let Some(u) = user_dir()
+    {
+        out.extend(toml_files(&u).into_iter().map(|f| (Lib::User, f)));
+    }
+    out
+}
+
 fn toml_files(dir: &Path) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = forge_dirs::fs::read_dir(dir)
         .map(|r| {
@@ -618,30 +667,32 @@ impl Libraries {
 
     /// The libraries for documents in `doc_dir` (none: the user's and ForgeCAD's).
     pub fn load(doc_dir: Option<&Path>) -> Libraries {
+        Libraries::load_fenced(doc_dir, None)
+    }
+
+    /// `load` for a session kept to `fence` (canonical): the project's files under it, then
+    /// ForgeCAD's (`library_files`).
+    pub fn load_fenced(doc_dir: Option<&Path>, fence: Option<&Path>) -> Libraries {
         let mut out = Libraries::default();
-        let dirs = [(Lib::Project, doc_dir.map(project_dir)), (Lib::User, user_dir())];
-        for (lib, dir) in dirs {
-            let Some(dir) = dir else { continue };
-            for f in toml_files(&dir) {
-                // a plain file of text only, and no bigger than a library is
-                let Some(text) = read_plain(&f) else {
-                    continue;
-                };
-                match parse(&text) {
-                    Ok(materials) => out.sets.push(Set {
-                        lib,
-                        file: Some(f),
-                        materials,
-                    }),
-                    // where it stops, never what it holds
-                    Err(e) => out.errors.push((
-                        f,
-                        ParseError {
-                            line: e.line,
-                            why: "not a material library this reads".into(),
-                        },
-                    )),
-                }
+        for (lib, f) in library_files(doc_dir, fence) {
+            // a plain file of text only, and no bigger than a library is
+            let Some(text) = read_plain(&f) else {
+                continue;
+            };
+            match parse(&text) {
+                Ok(materials) => out.sets.push(Set {
+                    lib,
+                    file: Some(f),
+                    materials,
+                }),
+                // where it stops, never what it holds
+                Err(e) => out.errors.push((
+                    f,
+                    ParseError {
+                        line: e.line,
+                        why: "not a material library this reads".into(),
+                    },
+                )),
             }
         }
         out.sets.extend(Libraries::builtin().sets);
@@ -658,31 +709,35 @@ impl Libraries {
     /// `load`, kept while the library files are unchanged: their names and bytes, read each time
     /// (never their sizes and times, which a replaced file can keep).
     pub fn cached(doc_dir: Option<&Path>) -> Arc<Libraries> {
+        Libraries::cached_fenced(doc_dir, None)
+    }
+
+    /// `cached` for a session kept to `fence` (canonical; `load_fenced`).
+    pub fn cached_fenced(doc_dir: Option<&Path>, fence: Option<&Path>) -> Arc<Libraries> {
         type Seen = (PathBuf, Option<Vec<u8>>);
-        type Key = (Option<PathBuf>, Vec<Seen>);
+        type Key = (Option<PathBuf>, Option<PathBuf>, Vec<Seen>);
         type Cache = Mutex<Vec<(Key, Arc<Libraries>)>>;
         static CACHE: OnceLock<Cache> = OnceLock::new();
-        let stamp = |d: Option<PathBuf>| {
-            d.map(|d| toml_files(&d))
-                .unwrap_or_default()
-                .into_iter()
-                .map(|f| {
-                    let bytes = forge_dirs::fs::read(&f).ok();
-                    (f, bytes)
-                })
-                .collect::<Vec<_>>()
-        };
-        let mut files = stamp(doc_dir.map(project_dir));
-        files.extend(stamp(user_dir()));
-        let key: Key = (doc_dir.map(Path::to_path_buf), files);
+        let files: Vec<Seen> = library_files(doc_dir, fence)
+            .into_iter()
+            .map(|(_, f)| {
+                let bytes = forge_dirs::fs::read(&f).ok();
+                (f, bytes)
+            })
+            .collect();
+        let key: Key = (
+            doc_dir.map(Path::to_path_buf),
+            fence.map(Path::to_path_buf),
+            files,
+        );
         let cache = CACHE.get_or_init(Default::default);
         let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(hit) = c.iter().find(|x| x.0 == key) {
             return hit.1.clone();
         }
-        let libs = Arc::new(Libraries::load(doc_dir));
-        Sources::keep(&LIBRARY_SOURCES, &key.0, &key.1);
-        c.retain(|x| x.0.0 != key.0);
+        let libs = Arc::new(Libraries::load_fenced(doc_dir, fence));
+        Sources::keep(&LIBRARY_SOURCES, &key.0, &key.2);
+        c.retain(|x| (&x.0.0, &x.0.1) != (&key.0, &key.1));
         c.push((key, libs.clone()));
         libs
     }
@@ -761,6 +816,15 @@ mod tests {
         assert_eq!(bad("").why, "X has no density");
         assert!(parse(&ok.replace("source = \"a book\"\n", "")).is_err());
         assert!(parse(&format!("{ok}source_colour = \"x\"\n")).is_err());
+        // no colour: the family's, and a material all the same
+        let plain =
+            "[[material]]\nname = \"P\"\nfamily = \"aluminium\"\ndensity = 2700\nsource = \"a book\"\n";
+        let m = parse(plain).expect("a material needs no colour");
+        assert_eq!(m[0].colour, family_colour("aluminium"));
+        let odd = plain.replace("aluminium", "unobtainium");
+        assert_eq!(parse(&odd).unwrap()[0].colour, family_colour(""));
+        // a colour given must still be one
+        assert!(parse(&format!("{plain}colour = \"red\"\n")).is_err());
         assert!(parse(&format!("{ok}kind_youngs = \"guess\"\n")).is_err());
     }
 

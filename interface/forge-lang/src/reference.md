@@ -1008,7 +1008,8 @@ jlc           partial (JLCCNC, read 2026-11-23): minimum bending edge and hole t
 
 Profiles are searched in the project's `vendors/*.toml` beside the file, then the user's
 `<config>/forgecad/vendors/*.toml` (Linux `~/.config/forgecad/vendors`), then the built-in ones;
-an id found first wins. `forgecad vendor new myshop --from sendcutsend` copies one to edit;
+an id found first wins. A session kept to its root (`serve`, MCP) reads the project's profiles
+inside the root (each file's real path, links resolved, under it) and never the user's. `forgecad vendor new myshop --from sendcutsend` copies one to edit;
 `import F` saves a file into the user's folder, `export ID -o F` writes one out.
 
 The file (format 1), a TOML subset; lengths in its `units` ("in" or "mm"), angles in degrees:
@@ -1084,7 +1085,9 @@ Dates are YYYY-MM-DD (`BadDate`); its numbers are no design numbers (no literals
 `NoSuchBody`), `sheet(.., material: ..)` a sheet's: a body takes its own, else its sheet's, else
 the part's. Names are forge-material's library (`kernel/forge-material/data/materials.toml`), by
 name or alias, ignoring case and punctuation; a project's `materials/*.toml` beside the file and
-the user's `~/.config/forgecad/materials/*.toml` are searched first. An unknown name is
+the user's `~/.config/forgecad/materials/*.toml` are searched first (a session kept to its root
+reads the project's inside the root only, never the user's; a material with no `colour` is drawn
+in its family's). An unknown name is
 `UnknownMaterial` with the nearest names as fixes (SetProperty, or SetArg on a sheet). A
 document with components but no body of its own has no use for a material
 (`MaterialInAssembly`): its parts' give its mass. A body component weighs by its own material,
