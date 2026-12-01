@@ -133,3 +133,22 @@ fn a_tool_near_the_workholdings_box_is_left_to_the_certifier_and_said() {
     assert!(out.contains("near the workholding's boxes"), "{out}");
     assert!(out.contains("fixture_collision; certified"), "{out}");
 }
+
+/// The same contour taken 5 mm deeper, into the fixed jaw: G2/G3 refuse it (fixture_collision),
+/// a violation, exit 1. The workholding's box being left to G2/G3 never lets a real contact
+/// through.
+#[test]
+fn a_contour_into_the_jaw_is_refused_exit_1() {
+    let d = scratch("clamp-bar-jaw", &["clamp_bar_cam.fg", "clamp_bar.fg"]);
+    let f = d.join("clamp_bar_cam.fg");
+    let src = std::fs::read_to_string(&f).unwrap();
+    let deep = src.replace(
+        "side: \"outside\", from: 12, to: -0.5,",
+        "side: \"outside\", from: 12, to: -5,",
+    );
+    assert_ne!(deep, src);
+    std::fs::write(&f, deep).unwrap();
+    let (code, out) = certify(&f, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("fixture_collision"), "{out}");
+}
