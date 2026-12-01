@@ -120,6 +120,10 @@ pub fn previewed(source: &Path, rules: &Rules) -> Result<Previewed, String> {
     }
     Ok(Previewed {
         faces_before: src.faces().count(),
+        faces_in: src
+            .faces()
+            .map(|(part, name, _)| (part.to_string(), name))
+            .collect(),
         states: src.states.clone(),
         chosen: src.chosen.clone(),
         faces_after: model.parts.iter().map(|(_, b)| b.face_ids().count()).sum(),
@@ -328,6 +332,9 @@ impl Gui {
         let t = self.shell.theme;
         let tints = p.tints();
         let out_parts = p.excluded();
+        // a picked state: what the view draws that the state has not (a suppressed feature's
+        // faces, a suppressed occurrence) is greyed as left out
+        let state_faces = p.state.as_ref().and(p.ready()).map(|r| &r.faces_in);
         let mut out = vec![];
         for (pl, &(mesh, _)) in d.placed.iter().enumerate() {
             let Some(b) = d.bodies.get(mesh) else { continue };
@@ -354,6 +361,9 @@ impl Gui {
                     Some(x) => crate::shell::simplify::rgba(&t, x),
                     // a component left out: dark grey, on either theme
                     None if out_of => [0x4A, 0x4F, 0x57, 215],
+                    None if state_faces.is_some_and(|s| !s.contains(&(part.to_string(), name))) => {
+                        [0x4A, 0x4F, 0x57, 215]
+                    }
                     None => continue,
                 };
                 out.push(FaceColour {

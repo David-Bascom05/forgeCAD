@@ -108,6 +108,9 @@ pub struct Previewed {
     /// The source's states (its configurations) and the one its file chooses.
     pub states: Vec<String>,
     pub chosen: Option<String>,
+    /// Every face of the source as built (by part): what a picked state has, so the view can
+    /// grey what the state takes out.
+    pub faces_in: BTreeSet<(String, Name)>,
 }
 
 /// What a refusal's fix button does.
@@ -906,6 +909,30 @@ impl Shell {
             self.view_blocks.push(r.response.rect);
             places.push(("simplify:panel".into(), r.response.rect));
         }
+        // a picked state, said on the view itself: what is drawn is the file as saved, greyed
+        // where the state leaves it out
+        if let Some(row) = &p.state
+            && p.derived.is_none()
+        {
+            let text =
+                format!("Showing as saved, greyed where state {row} leaves out: the result is {row}'s");
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::unique("simplify-view-note"),
+            ));
+            let g = painter.layout_no_wrap(text, theme::small(), t.ink);
+            let at = pos2(v.center().x - g.size().x * 0.5, v.top() + 44.0);
+            let r = egui::Rect::from_min_size(at, g.size()).expand2(vec2(10.0, 5.0));
+            painter.rect_filled(r, theme::R1, t.surface.gamma_multiply(0.92));
+            painter.rect_stroke(
+                r,
+                theme::R1,
+                egui::Stroke::new(1.0, t.warn),
+                egui::StrokeKind::Inside,
+            );
+            painter.galley(at, g, t.ink);
+            places.push(("simplify:view-note".into(), r));
+        }
         self.places.extend(places);
         match fix {
             Some(Fix::ClearPicks) => {
@@ -1123,6 +1150,19 @@ fn input(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, sys: System, places: &mut
                     .add(egui::Label::new(RichText::new(id).font(theme::small()).color(t.ink)).truncate())
                     .on_hover_text(format!("{id} · box diagonal {}", ux::show(*d, Qty::Length, sys)));
                 places.push((format!("simplify:component:{k}"), r.rect));
+                // the state hides it: no mode to pick, and why on hover
+                if hidden.contains(id) {
+                    let row = p.state.clone().unwrap_or_default();
+                    let r = ui
+                        .add_enabled(
+                            false,
+                            egui::Button::new(RichText::new("Hidden by the state").font(theme::small())),
+                        )
+                        .on_disabled_hover_text(format!("{row} hides {id}; pick As saved to include it"));
+                    places.push((format!("simplify:mode:{k}"), r.rect));
+                    ui.end_row();
+                    continue;
+                }
                 let mut m = p.modes.get(id).copied().unwrap_or(Mode::Include);
                 let was = m;
                 let c = egui::ComboBox::from_id_salt(("simplify-mode", id))
@@ -1134,13 +1174,6 @@ fn input(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, sys: System, places: &mut
                         }
                     });
                 places.push((format!("simplify:mode:{k}"), c.response.rect));
-                if hidden.contains(id) {
-                    ui.label(
-                        RichText::new("hidden in this state")
-                            .font(theme::caption())
-                            .color(t.ink2),
-                    );
-                }
                 if m != was {
                     if m == Mode::Include {
                         p.modes.remove(id);
@@ -1229,7 +1262,11 @@ fn state_row(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, places: &mut Places) 
         note(
             ui,
             t,
-            "The view shows the part as saved; the counts and the result are this state's",
+            if p.assembly {
+                "The view greys what this state leaves out of the assembly as saved"
+            } else {
+                "The view greys what this state leaves out of the part as saved"
+            },
         );
     }
 }
@@ -1753,6 +1790,7 @@ mod tests {
             report: String::new(),
             states: vec![],
             chosen: None,
+            faces_in: BTreeSet::new(),
         })));
         p
     }

@@ -662,6 +662,14 @@ fn a_state_is_picked_previewed_written_and_kept_as_the_cli_does() {
     let p = h.gui.shell.simplify.panel.clone().unwrap();
     let want = cli(&["preview", &named, "--holes", "5"]);
     assert_eq!(p.ready().unwrap().report, want.to_string());
+    // the view says it shows the part as saved, and greys the boss and bore the state leaves out
+    // (no hole goes: every tint is the state's)
+    assert!(h.gui.shell.place("simplify:view-note").is_some());
+    let grey = h.gui.fg_flag_colours();
+    assert!(
+        !grey.is_empty() && grey.iter().all(|c| c.rgba == [0x4A, 0x4F, 0x57, 215]),
+        "{grey:?}"
+    );
     shot(&mut h, "simplify-11-state");
     // OK: the CLI's document for the same state, byte for byte; its link names the state
     assert!(h.click("simplify:ok"));
@@ -752,5 +760,10 @@ fn an_assembly_state_says_which_components_it_hides() {
         head.contains("1 component hidden by the state") && head.ends_with("(c hidden)"),
         "{head}"
     );
+    // c's row reads "Hidden by the state" (no mode to pick); c and the suppressed b are greyed
+    assert!(h.gui.shell.place("simplify:mode:1").is_some());
+    let grey = h.gui.fg_flag_colours();
+    let placements: std::collections::BTreeSet<u32> = grey.iter().map(|c| c.placement).collect();
+    assert_eq!(placements.len(), 2, "b and c greyed: {placements:?}");
     shot(&mut h, "simplify-12-assembly-state");
 }
