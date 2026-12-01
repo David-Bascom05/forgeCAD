@@ -291,7 +291,9 @@ jobs:
           # Home's Import into a server folder: the picker and a drop, uploaded with the cookie
           node web/tests/home_import.cjs "$GITHUB_WORKSPACE/target/web"
           node web/tests/home_web.cjs "$GITHUB_WORKSPACE/target/web"
-          # the server's web console (accounts, teams, sharing, permissions, audit), in Chromium
+          # the server's console is this app (--web): Organization, an invite accepted in the page
+          node web/tests/home_org.cjs "$GITHUB_WORKSPACE/target/web"
+          # the server's own page at / (sign in, a reset code, the way into the app), in Chromium
           node ../forge-server/console/tests/console.cjs
       # Photo and Record: a PNG, and an MP4 by WebCodecs into the app's muxer, ffprobe'd
       - name: record

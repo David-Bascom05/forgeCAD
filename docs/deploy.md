@@ -59,6 +59,10 @@ password and makes the account with exactly those teams and grants, at once; the
 pending invite is listed (`GET /api/invites`) until it is used, expires or is revoked
 (`POST /api/invites/ID/revoke`). Every step is in the audit log.
 
+**Roles.** An owner or admin changes a member's site role (`POST /api/accounts/NAME/role
+{role}`, or Members in the app); making or unmaking an owner or admin is an owner's, no one
+changes their own, and the last owner stays one.
+
 ### The console
 
 **The app as the console.** A stock install serves the app's own web build at `/console/`
@@ -69,28 +73,31 @@ one implementation on the desktop and the web. forge-server finds it next to its
 - `--web DIR` serves the web build in DIR instead (a folder `build.sh` made: it must hold
   `index.html`).
 - `--no-web` turns it off: `/console/` is then the built-in page below, as it is when no web
-  build is installed. A server is never left without a graphical admin unless you say so.
+  build is installed. A server is never left without a graphical admin unless you say so; with
+  `--no-web` the server's command line (`forge-server DIR user|token …`) is the admin.
 
 The files are served read-only from that folder (no path leaves it, no dot files, no links out),
 with the app's strict Content-Security-Policy (its own files and this server only; wasm, no other
-eval; no framing) and cross-origin isolation.
+eval; no framing) and cross-origin isolation. In the app, Home › Organization has the members
+(role, teams, last sign-in, enabled; add, disable, reset code, set the role), invites (made,
+listed, revoked; the link shown once), teams, sharing (the folder tree with restricted folders
+marked, grants here and from above, restrict or lift), permissions (who can see a path and why,
+and the grants a restriction cuts) and the audit log (filtered, local times, the hash chain's
+state); Home › Settings › Server has the version, storage, backups, the TLS and proxy check and
+the release key with Rotate. An invite's link (`/console/?home=invite#code=…`) opens the app's
+invite page, where the person sets a password and is signed in.
 
-**The built-in page.** The server also serves a web console at `/`. It is built into
-the binary from `interface/forge-server/console/` (plain HTML, CSS and JS; nothing is fetched
-from anywhere else) and talks only to the server's own `/api/`, with the session cookie. Its
-pages carry a strict Content-Security-Policy (no inline script, no framing, no other origin).
-
-It has a screen each for: sign-in (password, or a passkey when the server has its `--origin`),
-or setting a password with a reset code; your account (change password, your sessions and
-device tokens, passkeys); accounts (owners and admins: add, disable, make a reset code); teams
-and their members; sharing (the folder tree with restricted folders marked, grants at each
-folder, restrict or lift); permissions (who can see a path, with what role and why, and which
-grants a restriction cuts); the audit log (with whether its hash chain holds); and the release
-key (the allowed-signers line for `git verify-tag`). A person sees only the screens and buttons
-they can use; the server checks every change regardless.
+**The built-in page.** The server also serves a small page at `/`, built into the binary from
+`interface/forge-server/console/` (plain HTML, CSS and JS; nothing is fetched from anywhere
+else). It talks only to the server's own `/api/`, with the session cookie, under a strict
+Content-Security-Policy (no inline script, no framing, no other origin). It has three things:
+sign in (a password, or a passkey when the server has its `--origin`), set a password with a
+reset code, and, once signed in, the way into the app (Documents, your account, and
+Organization for an admin), or a note that the app is not served here.
 
 Its browser test: `cargo build --release -p forge-server`, then
-`node interface/forge-server/console/tests/console.cjs` (Playwright and Chromium).
+`node interface/forge-server/console/tests/console.cjs` (Playwright and Chromium). The app as the
+console: `node interface/forge-render/web/tests/home_org.cjs OUT` with the web build in OUT.
 
 ### Connecting the apps
 

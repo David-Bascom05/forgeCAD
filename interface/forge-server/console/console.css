@@ -109,3 +109,11 @@ td .cut { text-decoration-thickness: 1px; }
 
 @media (max-width: 760px) { .split { grid-template-columns: 1fr; } }
 .cutnote { color: var(--bad); font-weight: 500; }
+
+/* the way into the app, once signed in */
+.into ul { list-style: none; display: flex; gap: 0.75rem; flex-wrap: wrap; padding: 0; margin: 1rem 0; }
+.into a.button {
+  display: inline-block; padding: 0.55rem 1rem; border-radius: 6px; text-decoration: none;
+  background: var(--accent); color: #fff; font-weight: 600;
+}
+.into a.button:hover { filter: brightness(1.1); }

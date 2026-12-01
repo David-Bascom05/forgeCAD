@@ -1,20 +1,22 @@
-//! The web console (docs/deploy.md, "The console"): one page, its script and its style, built into
-//! the binary from `console/` and served at `/` beside `/api/` and `/sync`. Plain files, no build
-//! step, nothing fetched from anywhere else; the page drives the JSON API (http.rs) with the
-//! session cookie, and the server stays the authority on every change.
+//! The server's own page (docs/deploy.md, "The console"): one page, its script and its style,
+//! built into the binary from `console/` and served at `/` beside `/api/` and `/sync`. Plain files,
+//! no build step, nothing fetched from anywhere else. Since Home H2 (research/hosted/HOME.md §5) it
+//! is thin: sign in (a password or a passkey), set a password with a reset code, and a link into
+//! the app; the admin screens it had are the app's Home › Organization. The page drives the JSON
+//! API (http.rs) with the session cookie, and the server stays the authority on every change.
 //!
 //! The page carries a strict Content-Security-Policy: scripts and styles from this server only (no
 //! inline code), no framing, no other origin to talk to.
 //!
-//! **The app as the console** (research/hosted/HOME.md §5, §10 Q2): with a web build of the app
-//! (`interface/forge-render/web/build.sh OUT`), the server serves it at `/console/` instead, and
-//! opens it on Home › Organization (`/console/` with no query goes to `/console/?home=org`; any
-//! query is the app's own). It is found next to the binary (`<exe dir>/../share/forgecad/web`,
-//! as `forgecad web` finds it), `--web DIR` points elsewhere and `--no-web` turns it off; without
-//! one, `/console/` is the page above. `/` stays the page above either way (sign-in, a reset code,
-//! the admin screens) until the app's Organization page replaces its screens. The app's files are
-//! served read-only from that folder: no path leaves it (no `..`, no dot names, no link out), with
-//! the app's own Content-Security-Policy ([`WEB_CSP`], as `forgecad web` sends) and cross-origin
+//! **The app as the console** (HOME.md §5, §10 Q2): with a web build of the app
+//! (`interface/forge-render/web/build.sh OUT`), the server serves it at `/console/` and opens it
+//! on Home › Organization (`/console/` with no query goes to `/console/?home=org`; any query is
+//! the app's own, `?home=invite#code=…` an invite's page). It is found next to the binary
+//! (`<exe dir>/../share/forgecad/web`, as `forgecad web` finds it), `--web DIR` points elsewhere
+//! and `--no-web` turns it off; without one, `/console/` is the page above, which says the app is
+//! not served and the CLI (`forge-server user|token …`) is the admin. The app's files are served
+//! read-only from that folder: no path leaves it (no `..`, no dot names, no link out), with the
+//! app's own Content-Security-Policy ([`WEB_CSP`], as `forgecad web` sends) and cross-origin
 //! isolation (its threaded build needs it).
 
 use std::net::TcpStream;
