@@ -155,6 +155,26 @@ pub struct Passkey {
     pub created: u64,
 }
 
+/// An invite (research/hosted/HOME.md §5): an account to be made when someone uses its one-time
+/// code, with the site role, teams and grants it will have. The code is kept as its SHA-256 only,
+/// as a reset code is; it is single use and expires.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Invite {
+    pub id: u64,
+    pub sha: [u8; 32],
+    /// The account's name (refused at invite time when it is taken, and again on acceptance).
+    pub name: String,
+    pub role: SiteRole,
+    /// Team ids it joins.
+    pub teams: Vec<u64>,
+    /// (scope, role) grants it gets.
+    pub grants: Vec<(String, crate::sharing::Role)>,
+    /// The account that made it.
+    pub by: u64,
+    pub created: u64,
+    pub expires: u64,
+}
+
 /// Where accounts live. Every method is one durable change or one read.
 pub trait Db: Send {
     fn list_accounts(&mut self) -> io::Result<Vec<Account>>;
@@ -175,6 +195,14 @@ pub trait Db: Send {
     fn passkeys_of(&mut self, account: u64) -> io::Result<Vec<Passkey>>;
     fn update_passkey_count(&mut self, id: u64, count: u32) -> io::Result<()>;
     fn delete_passkey(&mut self, id: u64) -> io::Result<()>;
+    /// An account removed with its tokens and passkeys (only to undo an acceptance whose grants
+    /// could not be applied: accounts are disabled, never deleted, otherwise).
+    fn delete_account(&mut self, id: u64) -> io::Result<()>;
+    /// Inserts (its id is assigned, unless it carries one: a restored invite) and returns the id.
+    fn insert_invite(&mut self, i: &Invite) -> io::Result<u64>;
+    fn invites(&mut self) -> io::Result<Vec<Invite>>;
+    /// Removes an invite; whether it was there (two acceptances of one code: one wins).
+    fn delete_invite(&mut self, id: u64) -> io::Result<bool>;
 }
 
 /// Who a request or a connection is.
@@ -770,7 +798,121 @@ impl Accounts {
         }
         db.delete_passkey(id).map_err(store)
     }
+
+    /// An invite kept (its policy is invites.rs's): the one-time code, shown once, and the invite
+    /// as stored. A name taken by an account or by another pending invite is refused in words.
+    pub fn invite_add(&self, mut i: Invite) -> Result<(String, Invite), AuthError> {
+        if !name_ok(&i.name) {
+            return Err(AuthError::Invalid(
+                "a name is 1-64 letters, digits, _ . -, starting with a letter or digit".into(),
+            ));
+        }
+        let code = format!("{INVITE_PREFIX}{}", b64url(&random_bytes::<32>()));
+        i.sha = sha256(code.as_bytes());
+        let mut db = self.db();
+        if db.account_by_name(&i.name).map_err(store)?.is_some() {
+            return Err(AuthError::Invalid(format!(
+                "The name {} is taken: choose another for this invite.",
+                i.name
+            )));
+        }
+        let now = now_s();
+        if db
+            .invites()
+            .map_err(store)?
+            .iter()
+            .any(|x| x.expires > now && x.name.eq_ignore_ascii_case(&i.name))
+        {
+            return Err(AuthError::Invalid(format!(
+                "There is an invite for {} already: revoke it first, or choose another name.",
+                i.name
+            )));
+        }
+        i.id = 0;
+        i.id = db.insert_invite(&i).map_err(store)?;
+        Ok((code, i))
+    }
+
+    /// The invites not yet used, expired ones dropped.
+    pub fn invites(&self) -> Result<Vec<Invite>, AuthError> {
+        let mut db = self.db();
+        let now = now_s();
+        let all = db.invites().map_err(store)?;
+        for i in all.iter().filter(|i| i.expires <= now) {
+            db.delete_invite(i.id).map_err(store)?;
+        }
+        Ok(all.into_iter().filter(|i| i.expires > now).collect())
+    }
+
+    /// An invite revoked (its code dies); whether it was pending.
+    pub fn invite_revoke(&self, id: u64) -> Result<bool, AuthError> {
+        self.db().delete_invite(id).map_err(store)
+    }
+
+    /// The pending invite a code is, else Denied (unknown, used, revoked or expired: one answer).
+    pub fn invite_by_code(&self, code: &str) -> Result<Invite, AuthError> {
+        if !code.starts_with(INVITE_PREFIX) || code.len() > 128 {
+            return Err(AuthError::Denied);
+        }
+        let sha = sha256(code.as_bytes());
+        let now = now_s();
+        self.db()
+            .invites()
+            .map_err(store)?
+            .into_iter()
+            .find(|i| i.sha == sha && i.expires > now)
+            .ok_or(AuthError::Denied)
+    }
+
+    /// An invite used: the password checked against the policy, then the invite removed (it is
+    /// single use: a second acceptance finds it gone) and the account made with its site role.
+    /// If the account cannot be made, the invite is put back.
+    pub fn invite_take(&self, i: &Invite, password: &str) -> Result<Account, AuthError> {
+        if let Some(why) = password_problem(&i.name, password) {
+            return Err(AuthError::Invalid(why));
+        }
+        let phc = self.gate.run(|| hash_password(password));
+        let mut db = self.db();
+        if db.account_by_name(&i.name).map_err(store)?.is_some() {
+            return Err(AuthError::Invalid(format!(
+                "The name {} was taken since this invite was made: ask for a new invite.",
+                i.name
+            )));
+        }
+        if !db.delete_invite(i.id).map_err(store)? {
+            return Err(AuthError::Denied);
+        }
+        let mut a = Account {
+            id: 0,
+            name: i.name.clone(),
+            role: i.role,
+            phc: Some(phc),
+            created: now_s(),
+            disabled: false,
+            display: None,
+        };
+        match db.insert_account(&a) {
+            Ok(id) => a.id = id,
+            Err(e) => {
+                let _ = db.insert_invite(i);
+                return Err(store(e));
+            }
+        }
+        Ok(a)
+    }
+
+    /// An acceptance undone (its teams and grants could not be applied): the account removed and
+    /// the invite pending again, so nothing of it is left half done.
+    pub fn invite_undo(&self, account: u64, i: &Invite) -> Result<(), AuthError> {
+        let mut db = self.db();
+        db.delete_account(account).map_err(store)?;
+        db.insert_invite(i).map_err(store)?;
+        Ok(())
+    }
 }
+
+/// An invite code's prefix (never a sign-in: `verify` takes `fgs_` and `fgd_` only).
+pub const INVITE_PREFIX: &str = "fgi_";
 
 /// Accounts in one JSON file (development and tests), rewritten whole on every change, by a
 /// rename (never half-written).
@@ -779,6 +921,7 @@ pub struct FileDb {
     accounts: Vec<Account>,
     tokens: Vec<Token>,
     passkeys: Vec<Passkey>,
+    invites: Vec<Invite>,
     next: u64,
 }
 
@@ -789,6 +932,7 @@ impl FileDb {
             accounts: vec![],
             tokens: vec![],
             passkeys: vec![],
+            invites: vec![],
             next: 1,
         };
         match std::fs::read_to_string(&db.path) {
@@ -843,6 +987,30 @@ impl FileDb {
                 label: s(p, "label")?,
                 created: n(p, "created")?,
             });
+        }
+        // (a file from before invites has none)
+        if let Some(is) = j.get("invites") {
+            for i in crate::util::arr(is)? {
+                let mut teams = vec![];
+                for t in crate::util::arr(i.get("teams")?)? {
+                    teams.push(t.num()? as u64);
+                }
+                let mut grants = vec![];
+                for g in crate::util::arr(i.get("grants")?)? {
+                    grants.push((s(g, "scope")?, crate::sharing::Role::parse(&s(g, "role")?)?));
+                }
+                self.invites.push(Invite {
+                    id: n(i, "id")?,
+                    sha: crate::util::unhex(&s(i, "sha")?)?.try_into().ok()?,
+                    name: s(i, "name")?,
+                    role: SiteRole::parse(&s(i, "role")?)?,
+                    teams,
+                    grants,
+                    by: n(i, "by")?,
+                    created: n(i, "created")?,
+                    expires: n(i, "expires")?,
+                });
+            }
         }
         Some(())
     }
@@ -910,6 +1078,10 @@ impl FileDb {
                         })
                         .collect(),
                 ),
+            ),
+            (
+                "invites",
+                Json::Arr(self.invites.iter().map(invite_json).collect()),
             ),
         ]);
         if let Some(d) = self.path.parent() {
@@ -1029,6 +1201,62 @@ impl Db for FileDb {
         self.passkeys.retain(|p| p.id != id);
         self.save()
     }
+    fn delete_account(&mut self, id: u64) -> io::Result<()> {
+        self.accounts.retain(|a| a.id != id);
+        self.tokens.retain(|t| t.account != id);
+        self.passkeys.retain(|p| p.account != id);
+        self.save()
+    }
+    fn insert_invite(&mut self, i: &Invite) -> io::Result<u64> {
+        if self.invites.iter().any(|x| x.sha == i.sha) {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, "this invite exists"));
+        }
+        let id = if i.id == 0 { self.id() } else { i.id };
+        self.invites.push(Invite { id, ..i.clone() });
+        self.save()?;
+        Ok(id)
+    }
+    fn invites(&mut self) -> io::Result<Vec<Invite>> {
+        Ok(self.invites.clone())
+    }
+    fn delete_invite(&mut self, id: u64) -> io::Result<bool> {
+        let n = self.invites.len();
+        self.invites.retain(|i| i.id != id);
+        if self.invites.len() == n {
+            return Ok(false);
+        }
+        self.save()?;
+        Ok(true)
+    }
+}
+
+/// An invite as the file keeps it.
+fn invite_json(i: &Invite) -> Json {
+    let num = |x: u64| Json::from(x as f64);
+    Json::obj(vec![
+        ("id", num(i.id)),
+        ("sha", hex(&i.sha).into()),
+        ("name", i.name.as_str().into()),
+        ("role", i.role.word().into()),
+        ("teams", Json::Arr(i.teams.iter().map(|t| num(*t)).collect())),
+        (
+            "grants",
+            Json::Arr(
+                i.grants
+                    .iter()
+                    .map(|(scope, role)| {
+                        Json::obj(vec![
+                            ("scope", scope.as_str().into()),
+                            ("role", role.word().into()),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+        ("by", num(i.by)),
+        ("created", num(i.created)),
+        ("expires", num(i.expires)),
+    ])
 }
 
 // files, clocks and the CSPRNG as a server has them: not all in WASI (the wasm suite runs the

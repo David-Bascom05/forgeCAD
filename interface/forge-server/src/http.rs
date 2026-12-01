@@ -49,6 +49,27 @@
 //!                                                editor, restriction and open-document checks
 //!   POST /api/files/upload?path=P&offset=N       raw bytes (at most 1 MiB) appended to the caller's
 //!                                                staged P → {path, have}; DELETE drops it
+//!   POST /api/invites {name, role?, teams?: [NAME], grants?: [{scope, role}], days?}
+//!                                                → {id, name, role, teams, grants, by, created,
+//!                                                expires, code, link} (an admin; see invites.rs:
+//!                                                the code is shown once, expires is unix seconds)
+//!   GET  /api/invites                            → {invites: [{id, name, role, teams, grants, by,
+//!                                                created, expires}]} (pending; never a code)
+//!   POST /api/invites/ID/revoke                  → {} (the code dies)
+//!   POST /api/invites/accept {code, password}    → {name, role} (no sign-in: the account made, with
+//!                                                the invite's teams and grants; the code dies)
+//!   GET  /api/server                             → {version, kernel, storage, backups, tls,
+//!                                                release_key, web} (a site owner or admin; see
+//!                                                server_info.rs)
+//!   POST /api/server/release-key/rotate          → {fingerprint, key, created, retired, was} (a site
+//!                                                owner or admin: a new key, the old one retired)
+//!   GET  /api/project-settings?root=NAME         → {root, file, exists, units: {length, angle},
+//!                                                release} (a role at NAME; project.rs)
+//!   PUT  /api/project-settings?root=NAME {units?: {length?, angle?}, release?}
+//!                                                → the same and {changed: [..]} (editor at NAME;
+//!                                                release: admin at NAME)
+//!   GET  /api/release-key                        → {key, allowed_signers, retired} (allowed_signers:
+//!                                                the current key's line, then every retired one's)
 //! Passkeys need an `--origin` (https, or http://localhost in development): the RP id is its host.
 
 use crate::accounts::{AuthError, Passkey, Principal, SESSION_SECS, SiteRole};
@@ -82,6 +103,17 @@ pub struct Api<'a> {
     pub root: &'a std::path::Path,
     /// Who has which document open, and who last changed it (the listing's `here` and `by`).
     pub live: Option<&'a crate::live::Live>,
+    /// The server runs behind a reverse proxy (`--proxy`).
+    pub proxy: bool,
+    /// This request came from that proxy (the peer is on this machine): its X-Forwarded headers
+    /// are believed.
+    pub trusted_proxy: bool,
+    /// The app's web build served at `/console/`, if any.
+    pub web: Option<&'a std::path::Path>,
+    /// Where the backup and restore-drill stamps are read from.
+    pub backup_stamps: std::path::PathBuf,
+    /// The documents are in Postgres (not on this disk).
+    pub database: bool,
 }
 
 /// An audit record, if sharing is on (a failure to write one is logged, never silent).
@@ -91,6 +123,61 @@ fn audit(api: &Api, actor: &str, action: &str, target: &str, detail: &str) {
     {
         eprintln!("forge-server: audit: {}", e.text());
     }
+}
+
+/// A refusal of invites.rs, server_info.rs or project.rs as a reply.
+fn refused((code, why): (u16, String)) -> Reply {
+    err(code, &why)
+}
+
+/// The address an invite's link is made from: the first `--origin`, else this request's Host
+/// (https behind the proxy or for a name off this machine, http on loopback).
+fn link_base(api: &Api, q: &forge_ws::Request) -> Option<String> {
+    if let Some(o) = api.origins.first() {
+        return Some(o.clone());
+    }
+    let host = q.header("host").filter(|h| {
+        !h.is_empty()
+            && h.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b))
+    })?;
+    let bare = host.rsplit_once(':').map_or(host, |(h, p)| {
+        if p.bytes().all(|b| b.is_ascii_digit()) {
+            h
+        } else {
+            host
+        }
+    });
+    let local = matches!(bare, "localhost" | "127.0.0.1" | "[::1]");
+    Some(format!(
+        "{}://{host}",
+        if local && !api.proxy { "http" } else { "https" }
+    ))
+}
+
+/// `p` is a site owner or admin, else the refusal.
+fn site_admin(p: &Principal) -> Result<(), Reply> {
+    if p.role >= SiteRole::Admin {
+        Ok(())
+    } else {
+        Err(err(
+            403,
+            "Only an owner or admin of this server sees its settings.",
+        ))
+    }
+}
+
+/// `p`'s role at a project folder for its settings: as everywhere, and with sharing off (every
+/// account an editor) a site owner or admin is its admin.
+fn project_role(api: &Api, p: &Principal, name: &str) -> Option<crate::sharing::Role> {
+    match api.sharing {
+        None if p.role >= SiteRole::Admin => Some(crate::sharing::Role::Admin),
+        _ => role_of(api, p, name),
+    }
+}
+
+fn release_key_path(api: &Api) -> std::path::PathBuf {
+    api.root.join(".forgecad/server/release-key")
 }
 
 fn share_err(e: crate::sharing::ShareError) -> Reply {
@@ -1449,17 +1536,125 @@ fn handle(r: &mut std::io::BufReader<TcpStream>, q: &forge_ws::Request, api: &Ap
             ])))
         }
         ("GET", ["release-key"]) => {
-            // the line for git's allowed-signers file: `git verify-tag` checks a release with it
+            // the lines for git's allowed-signers file: `git verify-tag` checks a release with
+            // them (a release signed before a rotation, with its retired key's line)
             who()?;
-            let k = crate::sshsig::ReleaseKey::load_or_make(&api.root.join(".forgecad/server/release-key"))
+            let path = release_key_path(api);
+            let k = crate::sshsig::ReleaseKey::load_or_make(&path)
                 .map_err(|e| err(500, &format!("the release key: {e}")))?;
+            let signers = crate::server_info::allowed_signers(&path).map_err(|e| err(500, &e))?;
             Ok(ok(Json::obj(vec![
                 ("key", k.public_line().into()),
+                ("allowed_signers", signers.into()),
+                ("retired", crate::server_info::retired_json(&path)),
+            ])))
+        }
+        ("POST", ["invites", "accept"]) => {
+            let a = crate::invites::accept(
+                api.accounts,
+                api.sharing,
+                &s("code").unwrap_or_default(),
+                &s("password").unwrap_or_default(),
+            )
+            .map_err(refused)?;
+            Ok(ok(Json::obj(vec![
+                ("name", a.name.as_str().into()),
+                ("role", a.role.word().into()),
+            ])))
+        }
+        ("POST", ["invites"]) => {
+            let p = who()?;
+            let ask = crate::invites::Ask::from_json(&body).map_err(refused)?;
+            let (j, gives) =
+                crate::invites::create(api.accounts, api.sharing, &p, &ask, link_base(api, q).as_deref())
+                    .map_err(refused)?;
+            let expires = j.get("expires").and_then(Json::num).unwrap_or(0.0);
+            audit(
+                api,
+                &p.name,
+                "invite-add",
+                &ask.name,
+                &format!("{gives}; expires {expires}"),
+            );
+            Ok(ok(j))
+        }
+        ("GET", ["invites"]) => {
+            let p = who()?;
+            crate::invites::list(api.accounts, api.sharing, &p)
+                .map(ok)
+                .map_err(refused)
+        }
+        ("POST", ["invites", id, "revoke"]) => {
+            let p = who()?;
+            let id: u64 = id.parse().map_err(|_| err(400, "an invite id is a number"))?;
+            let name = crate::invites::revoke(api.accounts, api.sharing, &p, id).map_err(refused)?;
+            audit(api, &p.name, "invite-revoke", &name, &id.to_string());
+            Ok(ok(Json::obj(vec![])))
+        }
+        ("GET", ["server"]) => {
+            let p = who()?;
+            site_admin(&p)?;
+            let key = crate::server_info::release_key(&release_key_path(api)).map_err(|e| err(500, &e))?;
+            Ok(ok(Json::obj(vec![
+                ("version", version().into()),
+                ("kernel", forge_sync::KERNEL.into()),
+                ("storage", crate::server_info::storage(api.root, api.database)),
+                ("backups", crate::server_info::backups(&api.backup_stamps)),
                 (
-                    "allowed_signers",
-                    format!("forge-server namespaces=\"git\" {}", k.public_line()).into(),
+                    "tls",
+                    crate::server_info::tls(api.proxy, api.trusted_proxy, q, api.origins),
+                ),
+                ("release_key", key),
+                (
+                    "web",
+                    Json::obj(vec![
+                        ("served", api.web.is_some().into()),
+                        (
+                            "dir",
+                            api.web
+                                .map_or(Json::Null, |d| d.to_string_lossy().as_ref().into()),
+                        ),
+                    ]),
                 ),
             ])))
+        }
+        ("POST", ["server", "release-key", "rotate"]) => {
+            let p = who()?;
+            site_admin(&p)?;
+            let path = release_key_path(api);
+            let (was, k) = crate::sshsig::rotate(&path)
+                .map_err(|e| err(500, &format!("the release key was not rotated: {e}")))?;
+            audit(
+                api,
+                &p.name,
+                "release-key-rotate",
+                &k.fingerprint(),
+                &format!("retired {was}"),
+            );
+            let mut j = crate::server_info::release_key(&path).map_err(|e| err(500, &e))?;
+            if let Json::Obj(f) = &mut j {
+                f.push(("was".into(), was.into()));
+            }
+            Ok(ok(j))
+        }
+        ("GET", ["project-settings"]) => {
+            let p = who()?;
+            let name = q.query_text("root").unwrap_or_default();
+            let name = name.trim_matches('/');
+            crate::project::get(api.root, name, project_role(api, &p, name))
+                .map(ok)
+                .map_err(refused)
+        }
+        ("PUT", ["project-settings"]) => {
+            let p = who()?;
+            let name = q.query_text("root").unwrap_or_default();
+            let name = name.trim_matches('/');
+            let (j, changed) =
+                crate::project::put(api.root, name, project_role(api, &p, name), &body).map_err(refused)?;
+            if !changed.is_empty() {
+                audit(api, &p.name, "project-settings", name, &changed);
+            }
+            Ok(ok(j))
         }
         ("GET", ["part"]) => {
             // a part shared with this account only through an assembly it can see: the server

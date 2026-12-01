@@ -40,6 +40,7 @@ pub mod store;
 pub mod accounts;
 pub mod console;
 pub mod http;
+pub mod invites;
 pub mod live;
 #[cfg(not(target_os = "wasi"))]
 pub mod pg;
@@ -47,6 +48,8 @@ pub mod pg;
 #[cfg(target_os = "wasi")]
 #[path = "pg_wasi.rs"]
 pub mod pg;
+pub mod project;
+pub mod server_info;
 pub mod sharing;
 pub mod sshsig;
 pub mod util;
@@ -150,6 +153,13 @@ pub struct Config {
     /// The peer is a reverse proxy on this machine (deploy/): the client's address is its
     /// X-Forwarded-For (for throttling sign-in), and it terminates TLS.
     pub proxy: bool,
+    /// The app's web build, served at `/console/` (research/hosted/HOME.md §5): the binary finds
+    /// the packaged one (`console::packaged_web`), `--web DIR` another, `--no-web` none. None:
+    /// `/console/` is the built-in page.
+    pub web: Option<PathBuf>,
+    /// Where the backup and the restore drill write their stamps (`GET /api/server`): None,
+    /// `<root>/.forgecad/server`.
+    pub backup_stamps: Option<PathBuf>,
 }
 
 impl Config {
@@ -172,6 +182,8 @@ impl Config {
             sharing: None,
             pg: None,
             proxy: false,
+            web: None,
+            backup_stamps: None,
         }
     }
 }
@@ -852,7 +864,8 @@ fn connection(
     let Ok((rd, wr, req)) = forge_ws::read_request(s) else {
         return;
     };
-    // the web console (a page, its script and style): a plain GET, never an upgrade
+    // the web console (a page, its script and style; or the app's web build at /console/): a
+    // plain GET, never an upgrade
     if console::is_console(&req.path) && req.header("upgrade").is_none() {
         let host = req.header("host").unwrap_or("");
         let mut wr = wr;
@@ -867,7 +880,10 @@ fn connection(
             );
             return;
         }
-        console::serve(&mut wr, &req);
+        match &c.web {
+            Some(web) if console::is_web(&req.path) => console::serve_web(&mut wr, &req, web),
+            _ => console::serve(&mut wr, &req),
+        }
         return;
     }
     if req.path.starts_with("/api/") {
@@ -895,6 +911,14 @@ fn connection(
                     sharing: c.sharing.as_deref(),
                     root: &c.root,
                     live: Some(live),
+                    proxy: c.proxy,
+                    trusted_proxy: c.proxy && peer.is_some_and(|p| p.ip().is_loopback()),
+                    web: c.web.as_deref(),
+                    backup_stamps: c
+                        .backup_stamps
+                        .clone()
+                        .unwrap_or_else(|| c.root.join(".forgecad/server")),
+                    database: c.store == StoreKind::Pg,
                 },
             ),
             None => {
@@ -1126,6 +1150,20 @@ fn connection(
                         }
                     }
                 }
+            }
+            // the project's release policy (research/hosted/HOME.md §6.2): with `release =
+            // "admins"`, only an admin of the document releases it
+            Ok(Up::Release { .. })
+                if let Some(why) = project::release_refusal(
+                    &c.root,
+                    &doc,
+                    match &shared {
+                        Some((sh, p)) => sh.role(p, &doc) == Some(sharing::Role::Admin),
+                        None => principal.as_ref().is_some_and(|p| p.role >= accounts::SiteRole::Admin),
+                    },
+                ) =>
+            {
+                let _ = out.down(&Down::Error { text: why });
             }
             // (a Resync too: the actor answers at most one per RESYNC_GAP, a later one deferred)
             Ok(up) => {

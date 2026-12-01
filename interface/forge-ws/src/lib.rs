@@ -332,6 +332,7 @@ fn reason(c: u16) -> &'static str {
     match c {
         200 => "OK",
         204 => "No Content",
+        302 => "Found",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
