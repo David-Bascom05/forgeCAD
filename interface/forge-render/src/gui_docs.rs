@@ -709,6 +709,11 @@ pub(crate) fn is_model_file(path: &str) -> bool {
 /// file takes the next (`STEM_2.fg`). Written through `files`, so nothing is ever written over.
 pub(crate) fn model_part(path: &str) -> Result<String, String> {
     let p = Path::new(path);
+    // a model that isn't there: said by its own name, before any part is made for it
+    if !forge_dirs::fs::is_file(p) {
+        let name = p.file_name().map_or(path.into(), |n| n.to_string_lossy().into_owned());
+        return Err(format!("{name}: no such file"));
+    }
     let dir = p
         .parent()
         .filter(|d| !d.as_os_str().is_empty())
