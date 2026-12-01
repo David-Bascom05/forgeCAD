@@ -204,3 +204,32 @@ fn plane_frame_maps_the_plane_origin() {
     let pf = kin::part_frame(&m, &kin::pose(&m, &q), "table").unwrap();
     assert!(kin::norm(kin::sub(f.apply([0.0; 3]), pf.apply(origin))) < 1e-9);
 }
+
+#[test]
+fn one_rotary_axis_reaches_only_its_own_turn() {
+    // the a51nx's B (about y): a normal tilted in xz is reached, one tilted in yz is not
+    let m = library::builtin_named("makino-a51nx").unwrap();
+    let (s, c) = kin::sin_cos_deg(30.0);
+    let n = [s, 0.0, c];
+    let o = orient::solve(&m, "pallet", "spindle", &plane(n, [0.0, 1.0, 0.0])).unwrap();
+    assert_eq!(o.chosen.joints.len(), 1);
+    assert_eq!(o.chosen.joints[0].0, "B");
+    assert!((o.chosen.joints[0].1.abs() - 30.0).abs() < 1e-9, "{:?}", o.chosen);
+    check_along_on(&m, &o.chosen, n, "pallet");
+    for a in &o.alternatives {
+        check_along_on(&m, a, n, "pallet");
+    }
+    match orient::solve(&m, "pallet", "spindle", &plane([0.0, s, c], [1.0, 0.0, 0.0])) {
+        Err(OrientError::Unreachable(w)) => assert!(w.contains("only about its axis"), "{w}"),
+        r => panic!("{r:?}"),
+    }
+}
+
+fn check_along_on(def: &MachineDef, o: &orient::Pose, n: V3, part: &str) {
+    let mut q = vec![0.0; def.joints.len()];
+    for (name, v) in &o.joints {
+        q[def.joint_index(name).unwrap()] = *v;
+    }
+    let (_, ax) = kin::tip_in_part(def, &q, "spindle", part, 0.0).unwrap();
+    assert!(kin::norm(kin::sub(ax, n)) < 1e-9, "{ax:?} vs {n:?}");
+}

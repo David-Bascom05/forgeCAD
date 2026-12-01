@@ -71,6 +71,10 @@ program it was printed from, and an unfilled hole comes out verbatim.
 - **Cutter compensation:** `comp_left`, `comp_right`, `comp_off`, `comp_corner`, `comp_entry`,
   `comp_corner_tolerance`.
 - **Probing:** `probe_move`, `probe_on`, `probe_off`, `probe_protected`, `probe_surface`.
+- **Indexing (3+2):** `rotary_index` (the rotary axes' rapid block, `G0 {abc}`: an indexed
+  setup's `G0 B30. C90.`, posted after `retract_home`), `work_plane` (a tilted-plane function of
+  the control that is not posted because no source for its motion has been read, such as
+  `G68.2`: an indexed setup on that post is refused, naming it).
 - **Reading:** `read_g_ignore`, `read_g_skip`, `read_words`.
 
 **Placeholders, and the keys whose blocks fill them**
@@ -87,6 +91,7 @@ program it was printed from, and an unfilled hole comes out verbatim.
 | `{x}`, `{y}`, `{z}`, `{r}`, `{q}`, `{f}` | the canned cycles (`{x}`, `{y}` also in `cycle_next`), `probe_move`, `probe_protected` |
 | `{d}` | `comp_left`, `comp_right` |
 | `{axis}`, `{at}`, `{q}`, `{set}` | `probe_surface` |
+| `{abc}` | `rotary_index` |
 
 A placeholder used in a key whose block does not fill it is printed as written. The post's check
 then refuses it, because its text does not read back.

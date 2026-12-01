@@ -188,6 +188,15 @@ pub fn of_milling(cam: &crate::Cam, file: String) -> Release {
             }
             Ok(run) => {
                 let mut covered = 0usize;
+                // the rotary index blocks (G0 and A, B, C words alone): a swing is no
+                // translation of the tool over the part, so G2/G3 do not cover it
+                let swing: Vec<usize> = run
+                    .text
+                    .lines()
+                    .enumerate()
+                    .filter(|(_, l)| is_index_block(l))
+                    .map(|(i, _)| i + 1)
+                    .collect();
                 for c in &run.contacts.contacts {
                     // a tool's body against the stock as first given (a superset of what is
                     // there: collide never claims a hit on it) is the certified checker's: G2/G3
@@ -199,7 +208,8 @@ pub fn of_milling(cam: &crate::Cam, file: String) -> Release {
                         })
                     };
                     let stock = |n: &str| n == "stock (as given)";
-                    if (tool(&c.a) && stock(&c.b)) || (stock(&c.a) && tool(&c.b)) {
+                    let on_swing = swing.contains(&c.line);
+                    if !on_swing && ((tool(&c.a) && stock(&c.b)) || (stock(&c.a) && tool(&c.b))) {
                         covered += 1;
                         continue;
                     }
@@ -212,6 +222,13 @@ pub fn of_milling(cam: &crate::Cam, file: String) -> Release {
                             format!("{} and {} not proven clear (gap ≥ {gap_lo:.4} mm)", c.a, c.b)
                         }
                         forge_machine::collide::Verdict::Clear => continue,
+                    };
+                    let what = if on_swing {
+                        format!(
+                            "{what}, on the index swing: retract further before the index (a higher clear:), or index in another order"
+                        )
+                    } else {
+                        what
                     };
                     push(
                         &mut v,
@@ -319,4 +336,28 @@ pub fn of_turning(
         not_checked: vec!["machine bodies (turning: G5 travel only, no body collision run)".to_string()],
         machine: vec![],
     }
+}
+
+/// A rotary index block (an indexed setup's swing): a rapid with A, B or C words and no linear
+/// one (line numbers and comments aside).
+pub fn is_index_block(line: &str) -> bool {
+    let mut t = String::new();
+    let mut depth = 0;
+    for ch in line.chars() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ';' if depth == 0 => break,
+            _ if depth == 0 => t.push(ch),
+            _ => {}
+        }
+    }
+    let ws: Vec<String> = t.split_whitespace().map(|w| w.to_ascii_uppercase()).collect();
+    let rapid = ws.iter().any(|w| w == "G0" || w == "G00");
+    let rot = ws.iter().any(|w| w.starts_with(['A', 'B', 'C']));
+    rapid
+        && rot
+        && ws
+            .iter()
+            .all(|w| w.starts_with('N') || w == "G0" || w == "G00" || w.starts_with(['A', 'B', 'C']))
 }

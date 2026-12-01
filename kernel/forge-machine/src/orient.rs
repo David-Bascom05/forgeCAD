@@ -162,9 +162,9 @@ pub fn solve(
     let rot: Vec<usize> = (0..def.joints.len())
         .filter(|j| def.joints[*j].ty == JointType::Rotary)
         .collect();
-    if rot.len() != 2 {
+    if rot.is_empty() || rot.len() > 2 {
         return Err(OrientError::Machine(format!(
-            "{} rotary joints: 3+2 is solved for two",
+            "{} rotary joints: indexing is solved for one (a 4th axis) or two",
             rot.len()
         )));
     }
@@ -179,12 +179,56 @@ pub fn solve(
     let part_link = def.mount(part_mount).map(|m| m.link.clone()).unwrap_or_default();
     let tool_link = def.mount(tool_mount).map(|m| m.link.clone()).unwrap_or_default();
     let on = |link: &str, j: usize| link != "base" && def.chain(link).is_some_and(|c| c.contains(&j));
+    let axis = |j: usize| unit(def.joints[j].axis);
+    // (θ pairs as (joint, value) lists)
+    let raw: Vec<Vec<(usize, f64)>> = if rot.len() == 1 {
+        // a 4th axis: subproblem 1, R(θ) d = u on the part's side, R(θ) u = d on the tool's
+        let j = rot[0];
+        let (p, q) = if on(&part_link, j) {
+            (d, u)
+        } else if on(&tool_link, j) {
+            (u, d)
+        } else {
+            return Err(OrientError::Machine(
+                "the rotary joint is on neither the tool's nor the part's chain".into(),
+            ));
+        };
+        match sp1(axis(j), p, q) {
+            None => {
+                // the nearest reachable normal: the plane's normal turned onto the cone the
+                // axis sweeps the tool's direction over
+                return Err(OrientError::Unreachable(format!(
+                    "the normal {pz:?} is out of the rotary joint's reach on {}: one joint turns the part only about its axis {:?}",
+                    def.name, def.joints[j].axis
+                )));
+            }
+            Some(t) => vec![vec![(j, t.unwrap_or(0.0))]],
+        }
+    } else {
+        two(def, &rot, &part_link, &tool_link, d, u, pz)?
+    };
+    finish(def, part_mount, tool_mount, &home, px, pz, raw)
+}
+
+/// Subproblem 2 over the two rotary joints `rot` (part side, tool side, or one each): the raw
+/// (joint, value) pairs, each solution one list.
+#[allow(clippy::too_many_arguments)]
+fn two(
+    def: &MachineDef,
+    rot: &[usize],
+    part_link: &str,
+    tool_link: &str,
+    d: V3,
+    u: V3,
+    pz: V3,
+) -> Result<Vec<Vec<(usize, f64)>>, OrientError> {
+    let on = |link: &str, j: usize| link != "base" && def.chain(link).is_some_and(|c| c.contains(&j));
     let (j0, j1) = (rot[0], rot[1]);
     let axis = |j: usize| unit(def.joints[j].axis);
     // the axes in the base frame at home: a child's axis as its parent chain carries it at home
     // pose (every joint at 0: the record's axes)
-    let in_part = |j: usize| on(&part_link, j);
-    let in_tool = |j: usize| on(&tool_link, j);
+    let in_part = |j: usize| on(part_link, j);
+    let in_tool = |j: usize| on(tool_link, j);
     let order = |a: usize, b: usize, link: &str| -> (usize, usize) {
         let c = def.chain(link).unwrap_or_default();
         let ia = c.iter().position(|x| *x == a).unwrap_or(0);
@@ -194,10 +238,10 @@ pub fn solve(
     // (ω1, ω2, p, q, map from (θ1, θ2) to (joint, value) pairs)
     type Map = Box<dyn Fn(f64, f64) -> [(usize, f64); 2]>;
     let (w1, w2, p, q, map): (V3, V3, V3, V3, Map) = if in_part(j0) && in_part(j1) {
-        let (a, b) = order(j0, j1, &part_link);
+        let (a, b) = order(j0, j1, part_link);
         (axis(a), axis(b), d, u, Box::new(move |t1, t2| [(a, t1), (b, t2)]))
     } else if in_tool(j0) && in_tool(j1) {
-        let (a, b) = order(j0, j1, &tool_link);
+        let (a, b) = order(j0, j1, tool_link);
         (axis(a), axis(b), u, d, Box::new(move |t1, t2| [(a, t1), (b, t2)]))
     } else {
         let (t, h) = if in_part(j0) { (j0, j1) } else { (j1, j0) };
@@ -225,11 +269,24 @@ pub fn solve(
             def.name
         )));
     }
+    Ok(raw.into_iter().map(|(t1, t2)| map(t1, t2).to_vec()).collect())
+}
+
+/// The raw solutions widened by whole turns on cyclic joints, kept within range, checked through
+/// the forward kinematics, and ranked.
+fn finish(
+    def: &MachineDef,
+    part_mount: &str,
+    tool_mount: &str,
+    home: &[f64],
+    px: V3,
+    pz: V3,
+    raw: Vec<Vec<(usize, f64)>>,
+) -> Result<Orient, OrientError> {
     // candidates: each solution with whole turns on cyclic joints, within range
     let mut cands: Vec<Vec<(usize, f64)>> = Vec::new();
     let mut out_of_range: Vec<(Vec<(String, f64)>, String)> = Vec::new();
-    for (t1, t2) in raw {
-        let base = map(t1, t2);
+    for base in raw {
         let opts = |j: usize, v: f64| -> Vec<f64> {
             let v = deg(v);
             let jt = &def.joints[j];
@@ -243,32 +300,35 @@ pub fn solve(
             }
             o
         };
-        let (a, va) = base[0];
-        let (b, vb) = base[1];
-        let (oa, ob) = (opts(a, va), opts(b, vb));
-        if oa.is_empty() || ob.is_empty() {
-            let named = vec![
-                (def.joints[a].name.clone(), deg(va)),
-                (def.joints[b].name.clone(), deg(vb)),
-            ];
-            let which = if oa.is_empty() {
-                &def.joints[a].name
-            } else {
-                &def.joints[b].name
-            };
-            out_of_range.push((named, which.clone()));
+        let os: Vec<Vec<f64>> = base.iter().map(|(j, v)| opts(*j, *v)).collect();
+        if let Some(k) = os.iter().position(|o| o.is_empty()) {
+            let named = base
+                .iter()
+                .map(|(j, v)| (def.joints[*j].name.clone(), deg(*v)))
+                .collect();
+            out_of_range.push((named, def.joints[base[k].0].name.clone()));
             continue;
         }
-        for x in &oa {
-            for y in &ob {
-                cands.push(vec![(a, *x), (b, *y)]);
-            }
+        // every combination of the joints' options
+        let mut combos: Vec<Vec<(usize, f64)>> = vec![vec![]];
+        for ((j, _), o) in base.iter().zip(&os) {
+            combos = combos
+                .into_iter()
+                .flat_map(|c| {
+                    o.iter().map(move |x| {
+                        let mut c = c.clone();
+                        c.push((*j, *x));
+                        c
+                    })
+                })
+                .collect();
         }
+        cands.extend(combos);
     }
     // verify through the forward kinematics, and describe
     let mut poses: Vec<(Pose, (i32, f64, f64))> = Vec::new();
     for c in cands {
-        let mut qv = home.clone();
+        let mut qv = home.to_vec();
         for (j, v) in &c {
             qv[*j] = *v;
         }

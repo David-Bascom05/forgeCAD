@@ -215,7 +215,7 @@ pub struct Cite {
 }
 
 /// The template keys a dialect may set; with `cite_required`, each one it sets is cited.
-pub const KEYS: [&str; 55] = [
+pub const KEYS: [&str; 57] = [
     "program_open",
     "program_close",
     "comment",
@@ -276,6 +276,10 @@ pub const KEYS: [&str; 55] = [
     "probe_off",
     "probe_protected",
     "probe_surface",
+    // indexing (3+2): the rotary axes' rapid block (`{abc}`: B30. C90.), and a tilted-plane
+    // function the dialect's control has that no source has been read for (refused, named)
+    "rotary_index",
+    "work_plane",
 ];
 
 impl Dialect {
@@ -657,6 +661,10 @@ pub enum Rec {
         q: f64,
         wcs: Option<u32>,
     },
+    /// An index of the rotary axes (an indexed setup, 3+2): each axis letter (A, B, C) and its
+    /// value in degrees, in one rapid block (the dialect's `rotary_index`), the tool already
+    /// retracted. A dialect with no cited rotary words refuses it, with its `work_plane` why.
+    Index(Vec<(char, f64)>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -719,6 +727,8 @@ pub enum QRec {
         q: Q,
         wcs: Option<u32>,
     },
+    /// Rotary axes to degrees, at `decimals` (no unit conversion: degrees in mm or inch).
+    Index(Vec<(char, Q)>),
 }
 
 /// What the control does: the motion and the machine-state events, in integer units.
@@ -761,6 +771,9 @@ pub enum Motion {
         q: Q,
         wcs: Option<u32>,
     },
+    /// The rotary axes indexed (each letter to its value, degrees at `decimals`): the position
+    /// in X, Y, Z is the program's to state again after it.
+    Index(Vec<(char, Q)>),
 }
 
 /// The nearest integer to x · 10^k, ties to even, exactly.
@@ -992,6 +1005,7 @@ fn comp_rules(p: &Program) -> Result<(), PostError> {
             | Rec::Cycle { .. }
             | Rec::Dwell(_)
             | Rec::Home
+            | Rec::Index(_)
             | Rec::Probe { .. }
             | Rec::ProbeOn(_)
             | Rec::ProbeProtected { .. }
@@ -1131,6 +1145,23 @@ pub fn quantize(p: &Program, d: &Dialect) -> Result<QProgram, PostError> {
             },
             Rec::Dwell(s) => QRec::Dwell(quant(*s * 1000.0, 0)?),
             Rec::Home => QRec::Home,
+            Rec::Index(v) => {
+                if d.s("rotary_index").is_empty() {
+                    return Err(PostError::Unsupported {
+                        what: format!(
+                            "an indexed setup's rotary move on {}: {}",
+                            d.name,
+                            work_plane_why(d)
+                        ),
+                        fix: "post it on `linuxcnc` (RS274/NGC's A, B, C words) or `siemens-840d` (TRAORI and AROT frames)".into(),
+                    });
+                }
+                QRec::Index(
+                    v.iter()
+                        .map(|(c, x)| Ok((*c, quant(*x, k)?)))
+                        .collect::<Result<_, PostError>>()?,
+                )
+            }
             Rec::Stop => QRec::Stop,
             Rec::OptionalStop => QRec::OptionalStop,
         });
@@ -1281,9 +1312,21 @@ pub fn motions_with(p: &QProgram, params: (f64, f64)) -> Vec<Motion> {
             }
             QRec::Dwell(ms) => out.push(Motion::Dwell(*ms)),
             QRec::Home => out.push(Motion::Home),
+            QRec::Index(v) => out.push(Motion::Index(v.clone())),
         }
     }
     out
+}
+
+/// Why a dialect posts no rotary index: its keyed `work_plane` (a tilted-plane function no
+/// source has been read for), else that it cites no rotary words.
+pub fn work_plane_why(d: &Dialect) -> String {
+    match d.s("work_plane") {
+        "" => "it cites no rotary words (A, B, C) for its control".into(),
+        w => format!(
+            "{w} is not posted: no source for its motion has been read; post-side rotation (RS274/NGC's rotary words) or SINUMERIK frames reach the same plane"
+        ),
+    }
 }
 
 /// Fills a template: `{name}` or `{name:04}` (zero-padded integer).
@@ -1763,6 +1806,12 @@ pub fn print(p: &QProgram, d: &Dialect) -> Result<String, PostError> {
                 }
                 w.emit(st);
             }
+            QRec::Index(v) => {
+                let words: Vec<String> = v.iter().map(|(c, q)| format!("{c}{}", d.coord(*q))).collect();
+                w.emit(&fill(d.s("rotary_index"), &[("abc", words.join(" "))]));
+                pos = [None; 3];
+                motion = None;
+            }
             QRec::Home => {
                 if d.lines("retract_home").is_empty() {
                     return Err(PostError::Unsupported {
@@ -2084,6 +2133,7 @@ pub fn read(text_: &str, d: &Dialect) -> Result<Vec<Motion>, ReadError> {
                 })?),
                 'N' | 'O' | 'X' | 'Y' | 'Z' | 'I' | 'J' | 'F' | 'R' | 'Q' | 'P' | 'S' | 'T' | 'H' | 'K' => {}
                 'D' if d.s("comp_left").contains("D{d}") => {}
+                'A' | 'B' | 'C' if !d.s("rotary_index").is_empty() => {}
                 c if more_words.contains(*c) => {}
                 c => {
                     return Err(ReadError {
@@ -2092,6 +2142,32 @@ pub fn read(text_: &str, d: &Dialect) -> Result<Vec<Motion>, ReadError> {
                     });
                 }
             }
+        }
+        // an index of the rotary axes: G0 and A, B, C words alone
+        if words.iter().any(|(l, _)| matches!(l, 'A' | 'B' | 'C')) && !d.s("rotary_index").is_empty() {
+            if !(gs == [0]
+                && ms.is_empty()
+                && words
+                    .iter()
+                    .all(|(l, _)| matches!(l, 'N' | 'G' | 'A' | 'B' | 'C')))
+            {
+                return Err(ReadError {
+                    line: ln,
+                    what:
+                        "a rotary word (A, B, C) in a block that is not an index (G0 and rotary words alone)"
+                            .into(),
+                });
+            }
+            let mut v = vec![];
+            for (l, x) in &words {
+                if matches!(l, 'A' | 'B' | 'C') {
+                    v.push((*l, parse_q(x, k, ln)?));
+                }
+            }
+            out.push(Motion::Index(v));
+            pos = [None; 3];
+            motion = Some(0);
+            continue;
         }
         // (a probing macro's S is the work offset it sets, not a speed)
         if let Some(sv) = get('S')
@@ -2489,7 +2565,9 @@ pub fn normalize(m: &[Motion]) -> Vec<Motion> {
                 at = Some(*p);
             }
             Motion::Arc { to, .. } => at = Some(*to),
-            Motion::Home | Motion::Tool(_) | Motion::Probe(..) | Motion::ProbeOn(_) => at = None,
+            Motion::Home | Motion::Index(_) | Motion::Tool(_) | Motion::Probe(..) | Motion::ProbeOn(_) => {
+                at = None
+            }
             Motion::ProbeProtected(p, _) => at = Some(*p),
             _ => {}
         }

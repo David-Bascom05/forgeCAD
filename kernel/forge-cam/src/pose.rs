@@ -254,6 +254,163 @@ pub fn grow(faces: &mut [forge_cam_geom::check::Face], t: &Turn) {
     }
 }
 
+/// Faces moved by a `Turn` (a fixture's pieces onto an indexed setup's frame): each surface's
+/// origin and directions turned, its mu grown by the turn's eps over the faces' reach. None for
+/// a patch face (known by enclosures only: not turned here).
+pub fn turn_faces(
+    faces: &[forge_cam_geom::check::Face],
+    t: &Turn,
+) -> Option<Vec<forge_cam_geom::check::Face>> {
+    use forge_cam_geom::check::{Face, Surf};
+    let reach = faces
+        .iter()
+        .flat_map(|f| f.bbox.iter().map(|b| b.lo.abs().max(b.hi.abs())))
+        .fold(0.0f64, f64::max);
+    let e = t.eps(3f64.sqrt() * reach);
+    let a = |v: [f64; 3]| t.apply(v);
+    faces
+        .iter()
+        .map(|f| {
+            let surf = match f.surf {
+                Surf::Plane { o, u, v } => Surf::Plane {
+                    o: a(o),
+                    u: a(u),
+                    v: a(v),
+                },
+                Surf::Cyl { o, x, y, ax, r } => Surf::Cyl {
+                    o: a(o),
+                    x: a(x),
+                    y: a(y),
+                    ax: a(ax),
+                    r,
+                },
+                Surf::Cone { o, x, y, ax, r0, k } => Surf::Cone {
+                    o: a(o),
+                    x: a(x),
+                    y: a(y),
+                    ax: a(ax),
+                    r0,
+                    k,
+                },
+                Surf::Sphere { o, x, y, ax, r } => Surf::Sphere {
+                    o: a(o),
+                    x: a(x),
+                    y: a(y),
+                    ax: a(ax),
+                    r,
+                },
+                Surf::Torus {
+                    o,
+                    x,
+                    y,
+                    ax,
+                    big,
+                    r,
+                    cm,
+                    sm,
+                } => Surf::Torus {
+                    o: a(o),
+                    x: a(x),
+                    y: a(y),
+                    ax: a(ax),
+                    big,
+                    r,
+                    cm,
+                    sm,
+                },
+                Surf::Patch => return None,
+            };
+            Some(Face::new(surf, f.p, f.q, f.trim.clone(), f.mu + e, f.id))
+        })
+        .collect()
+}
+
+/// The faces of a part moved by a `Turn`, each direction of its surface whose components are
+/// within 1e-12 of 0 or ±1 snapped to them (a hole turned up the spindle is then exactly
+/// vertical, so it is a prism and drilled as one), the face's mu grown by how far that moves
+/// any of its points (each snapped vector's change times the most it is scaled by over the
+/// face's parameter box): a clearance proven against the snapped face by mu more holds against
+/// the face before it.
+pub fn snap(faces: &mut [forge_cam_geom::check::Face]) {
+    use forge_cam_geom::check::{Face, Surf};
+    type V3 = [f64; 3];
+    fn sn(v: V3) -> (V3, f64) {
+        let mut d = 0.0f64;
+        let out = v.map(|x| {
+            let y = if x.abs() < 1e-12 {
+                0.0
+            } else if (x.abs() - 1.0).abs() < 1e-12 {
+                x.signum()
+            } else {
+                x
+            };
+            d += (y - x).abs();
+            y
+        });
+        (out, d)
+    }
+    let mag = |i: forge_cam_geom::ival::Ival| i.lo.abs().max(i.hi.abs());
+    for f in faces.iter_mut() {
+        if f.patch.is_some() {
+            continue;
+        }
+        let (p, q) = (mag(f.p), mag(f.q));
+        let (surf, moved) = match f.surf {
+            Surf::Plane { o, u, v } => {
+                let ((u, du), (v, dv)) = (sn(u), sn(v));
+                (Surf::Plane { o, u, v }, du * p + dv * q)
+            }
+            Surf::Cyl { o, x, y, ax, r } => {
+                let ((x, dx), (y, dy), (ax, da)) = (sn(x), sn(y), sn(ax));
+                (Surf::Cyl { o, x, y, ax, r }, (dx + dy) * r.abs() + da * q)
+            }
+            Surf::Cone { o, x, y, ax, r0, k } => {
+                let ((x, dx), (y, dy), (ax, da)) = (sn(x), sn(y), sn(ax));
+                (
+                    Surf::Cone { o, x, y, ax, r0, k },
+                    (dx + dy) * (r0.abs() + q * k.abs()) + da * q,
+                )
+            }
+            Surf::Sphere { o, x, y, ax, r } => {
+                let ((x, dx), (y, dy), (ax, da)) = (sn(x), sn(y), sn(ax));
+                (Surf::Sphere { o, x, y, ax, r }, (dx + dy + da) * r.abs())
+            }
+            Surf::Torus {
+                o,
+                x,
+                y,
+                ax,
+                big,
+                r,
+                cm,
+                sm,
+            } => {
+                let ((x, dx), (y, dy), (ax, da)) = (sn(x), sn(y), sn(ax));
+                (
+                    Surf::Torus {
+                        o,
+                        x,
+                        y,
+                        ax,
+                        big,
+                        r,
+                        cm,
+                        sm,
+                    },
+                    (dx + dy) * (big.abs() + r.abs()) + da * r.abs(),
+                )
+            }
+            Surf::Patch => continue,
+        };
+        if moved == 0.0 {
+            continue;
+        }
+        // (the change bound, one rounding up)
+        let mu = f.mu + moved * (1.0 + 4.0 * f64::EPSILON);
+        *f = Face::new(surf, f.p, f.q, f.trim.clone(), mu, f.id);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

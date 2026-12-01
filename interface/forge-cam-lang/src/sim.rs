@@ -136,6 +136,9 @@ pub struct MachineRun {
     /// or placed here (the WCS origin over the datum, as above).
     pub wcs: Vec<f64>,
     pub wcs_given: bool,
+    /// An indexed setup: the part's frame to the setup's (the document's frame for the setup's
+    /// paths). The machine holds the part as modelled; `tip` answers in the setup's frame.
+    pub turn: Option<forge_cam::pose::Turn>,
     pub tools: Vec<forge_machine::sim::SimTool>,
     pub h: Vec<(u32, f64)>,
     pub control: forge_machine::gcode::Control,
@@ -168,7 +171,8 @@ impl MachineRun {
     /// The tool tip in the document's part frame at joint values q, tool t.
     pub fn tip(&self, q: &[f64], t: u32) -> Option<[f64; 3]> {
         let (p, _) = self.setup().tip_in_part(q, t)?;
-        Some([p[0] - self.shift[0], p[1] - self.shift[1], p[2] - self.shift[2]])
+        let p = [p[0] - self.shift[0], p[1] - self.shift[1], p[2] - self.shift[2]];
+        Some(self.turn.map_or(p, |t| t.apply(p)))
     }
 }
 
@@ -254,11 +258,17 @@ impl Cam {
             });
             h.push((tu.t, top));
         }
+        // an indexed setup: the part as it sits on the table, as modelled (its stock and
+        // workholding in the part's frame), placed where the setup's computed work offset says
+        let (stock_box, fixture) = match &s.index {
+            Some(ix) => ((ix.part_stock.min, ix.part_stock.max), ix.part_fixture.as_ref()),
+            None => ((s.stock.min, s.stock.max), s.fixture.as_ref()),
+        };
         // the part on the machine: centred on the datum, its lowest (stock or workholding) on it
-        let mut lo = s.stock.min;
-        let hi = s.stock.max;
+        let mut lo = stock_box.0;
+        let hi = stock_box.1;
         // (a library device stands on its table plane; an old record's boxes, on their lowest)
-        if let Some(f) = &s.fixture {
+        if let Some(f) = fixture {
             match f.table_z {
                 Some(z) => lo[2] = z,
                 None => {
@@ -278,6 +288,17 @@ impl Cam {
         // the work offset: the setup's own, else the joint values that put the first tool's tip
         // on the WCS origin, less its length register (the linear X, Y, Z of a 3-axis head)
         let (wcs, given) = match s.at {
+            // indexed: placed by the record (index_place), each setup's offset at its rotaries
+            Some(a) if s.index.is_some() => {
+                shift = s.index.as_ref().expect("indexed").shift;
+                let mut w = vec![0.0; control.letters.len()];
+                for (k, l) in control.letters.iter().enumerate() {
+                    if let Some(i) = "XYZ".find(*l) {
+                        w[k] = a[i];
+                    }
+                }
+                (w, true)
+            }
             Some(a) => {
                 let mut w = vec![0.0; control.letters.len()];
                 for (k, l) in control.letters.iter().enumerate() {
@@ -351,14 +372,30 @@ impl Cam {
                 (w, false)
             }
         };
-        setup.wcs = vec![(54, wcs.clone())];
+        setup.wcs = vec![(if s.index.is_some() { 54 + s.wcs } else { 54 }, wcs.clone())];
+        // an indexed program: every setup's own offset (each computed where its part sits)
+        for &o in &prog.setups {
+            let so = &self.setups[o];
+            if o == si || so.index.is_none() {
+                continue;
+            }
+            if let Some(a) = so.at {
+                let mut w = vec![0.0; control.letters.len()];
+                for (k, l) in control.letters.iter().enumerate() {
+                    if let Some(i) = "XYZ".find(*l) {
+                        w[k] = a[i];
+                    }
+                }
+                setup.wcs.push((54 + so.wcs, w));
+            }
+        }
         let mv = |p: [f64; 3]| [p[0] + shift[0], p[1] + shift[1], p[2] + shift[2]];
         let tl = sim::simulate(&text, &setup).map_err(|e| e.to_string())?;
         // the workholding only: the stock changes as it is cut, and its box would call every
         // rapid over a cleared region a hit; the tool against the in-process stock is the
         // certified checker's (G2, G3), not this one's
         let mut work = vec![];
-        if let Some(f) = &s.fixture {
+        if let Some(f) = fixture {
             for (name, a, b) in f.boxes() {
                 work.push(collide::part_body(
                     &setup,
@@ -378,8 +415,8 @@ impl Cam {
             &setup,
             "stock (as given)",
             &[forge_machine::def::Prim::Box {
-                min: mv(s.stock.min),
-                max: mv(s.stock.max),
+                min: mv(stock_box.0),
+                max: mv(stock_box.1),
             }],
             collide::Role::Stock,
         );
@@ -391,7 +428,7 @@ impl Cam {
         // part), the envelopes where a part has none
         let (trees, _) = forge_machine_lang::real_trees(&def, None);
         let contacts = collide::check_with(&setup, &tl, &checked, &trees);
-        let holding = s.fixture.as_ref().map(|f| {
+        let holding = fixture.map(|f| {
             f.boxes().iter().fold(
                 ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]),
                 |(lo, hi), (_, a, b)| {
@@ -404,7 +441,7 @@ impl Cam {
         });
         // the table plane where the device gives one: an old record's boxes give none (their
         // lowest is the bed's slab, not the base on the table), so nothing is said of it
-        let seat = s.fixture.as_ref().and_then(|f| f.table_z).map(|z| z + shift[2]);
+        let seat = fixture.and_then(|f| f.table_z).map(|z| z + shift[2]);
 
         Ok(MachineRun {
             program: prog.name.clone(),
@@ -413,6 +450,7 @@ impl Cam {
             shift,
             wcs,
             wcs_given: given,
+            turn: s.index.as_ref().map(|ix| ix.turn),
             tools,
             h,
             control,
