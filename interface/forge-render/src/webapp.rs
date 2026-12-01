@@ -1017,7 +1017,7 @@ fn home_json(g: &Gui) -> Json {
                     ),
                     (
                         "lines",
-                        Json::Arr(c.lines.iter().map(|(_, l)| l.as_str().into()).collect()),
+                        Json::Arr(c.lines.iter().map(|(s, _)| s.as_str().into()).collect()),
                     ),
                 ])
             }),

@@ -118,6 +118,8 @@ pub struct Import {
     pub unread: bool,
     /// Rows to start at the next frame (so a Cancel in between leaves nothing).
     queued: Vec<usize>,
+    /// Rows finished when the tray last scrolled to its newest.
+    scrolled: usize,
 }
 
 impl Import {
@@ -944,7 +946,11 @@ impl Shell {
         if im.rows.is_empty() {
             0.0
         } else if im.open {
-            (64.0 + 44.0 * im.rows.len() as f32).min(room * 0.45).max(110.0)
+            // at least a row with a whole refusal under it (four lines wrapped, Keep both) and
+            // the limits' own line when narrow
+            (64.0 + 44.0 * im.rows.len() as f32)
+                .min(room * 0.45)
+                .max(200.0_f32.min(room * 0.6))
         } else {
             34.0
         }
@@ -1161,6 +1167,11 @@ impl Shell {
                             }
                         }
                     }
+                    // a row just finished (the newest, last): in view, its words whole
+                    if finished != im.scrolled {
+                        im.scrolled = finished;
+                        ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+                    }
                 });
         }
         self.places.extend(places);
@@ -1297,11 +1308,22 @@ impl Shell {
             let p = ui.painter();
             p.rect_filled(r, theme::R1, ink.gamma_multiply(0.12));
             p.rect_stroke(r, theme::R1, Stroke::new(2.0, ink), StrokeKind::Inside);
-            let g = ui.fonts_mut(|f| f.layout_no_wrap(words, theme::body(), Color32::WHITE));
-            let chip = Rect::from_min_size(
-                pos2(r.left() + S2, r.top() + S1),
-                g.size() + vec2(2.0 * S2, S1 * 2.0),
-            );
+            let g = ui.fonts_mut(|f| {
+                f.layout(
+                    words,
+                    theme::body(),
+                    Color32::WHITE,
+                    (r.width() - 4.0 * S2).max(80.0),
+                )
+            });
+            let size = g.size() + vec2(2.0 * S2, S1 * 2.0);
+            // centred in the listing, clear of its column headers; on a folder's row, at its
+            // right end, clear of the name
+            let chip = if r.height() > 3.0 * size.y {
+                Rect::from_center_size(r.center(), size)
+            } else {
+                Rect::from_min_size(pos2(r.right() - S2 - size.x, r.center().y - size.y * 0.5), size)
+            };
             ui.painter().rect_filled(chip, theme::R1, ink);
             ui.painter().galley(chip.min + vec2(S2, S1), g, Color32::WHITE);
             self.note("docs:drop", r);
