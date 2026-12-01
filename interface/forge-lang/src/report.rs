@@ -62,6 +62,14 @@ pub fn uses(run: &Run) -> BTreeMap<ParamKey, Vec<String>> {
             }
         }
     }
+    for d in &run.decals {
+        for p in &d.reads {
+            let v = out.entry(p.clone()).or_default();
+            if !v.contains(&d.id) {
+                v.push(d.id.clone());
+            }
+        }
+    }
     out
 }
 
@@ -130,8 +138,11 @@ pub fn json(run: &Run, src: &str) -> Json {
         })
         .collect();
     let t = &run.timings;
+    // a part that built but is no valid solid is a failed build, said up front
+    let valid = run.valid();
     let mut f = vec![
-        ("ok", run.ok().into()),
+        ("ok", (run.ok() && valid).into()),
+        ("valid", valid.into()),
         (
             "timings_ms",
             Json::obj(vec![
@@ -246,6 +257,12 @@ pub fn json(run: &Run, src: &str) -> Json {
     }
     if !run.welds.is_empty() {
         f.push(("cutlist", crate::weld::json(&run.welds)));
+    }
+    if !run.decals.is_empty() {
+        f.push((
+            "decals",
+            Json::Arr(run.decals.iter().map(crate::decal::DecalOut::json).collect()),
+        ));
     }
     if !run.thermos.is_empty() {
         f.push((
@@ -437,7 +454,13 @@ pub fn text(run: &Run, src: &str) -> String {
     let t = &run.timings;
     out.push_str(&format!(
         "{} in {:.1} ms (parse {:.2}, check {:.2}, eval+build {:.1} of which kernel {:.1}, measure {:.1}); rebuilt {}, reused {}\n",
-        if run.ok() { "ok" } else { "FAILED" },
+        if !run.ok() {
+            "FAILED"
+        } else if !run.valid() {
+            "FAILED (the part isn't a valid solid)"
+        } else {
+            "ok"
+        },
         t.total_ms,
         t.parse_ms,
         t.check_ms,

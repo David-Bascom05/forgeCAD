@@ -207,7 +207,7 @@ pub fn system_prompt(file: &Path) -> String {
          {context} \
          When a document is open, make the change asked by editing that file in place; the app reloads it as you write and shows your change as one undo step. \
          The project root is {dir}. All app file paths are relative to this root, including files in nested directories. A new .fg file is opened when you write it. Use project_enable_history only if the user asks to turn history on; never invent a name or email. \
-         Use project_info, project_read, project_write and project_mkdir to inspect and organize parts/, assemblies/, drawings/ and docs/ when asked. Existing project_write calls require the exact previous text in old. You may also use your file editing tools; don't make scratch copies (any you need go in a hidden .name.fg there). \
+         Use project_info, project_read, project_write and project_mkdir to inspect and organize parts/, assemblies/, drawings/ and docs/ when asked; project_import turns a FreeCAD .FCStd or a STEP model of the project into part files, as File > Import does. Existing project_write calls require the exact previous text in old. You may also use your file editing tools; don't make scratch copies (any you need go in a hidden .name.fg there). \
          The person may switch the open file between messages; a message then says which file is open now. \
          {check} \
          Ids like `cover.body.end` are Forge names in the open file: a feature, a face, an occurrence, a view. \

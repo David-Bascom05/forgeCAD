@@ -103,6 +103,9 @@ fn why(s: &Shell, scope: &str, name: &str) -> String {
     if let Some(w) = why_off(name) {
         return w.to_string();
     }
+    if let Some(w) = super::super::eda::why_off(s, name) {
+        return w.to_string();
+    }
     if scope == "env"
         && let Some(w) = s.env_why_off(name)
     {

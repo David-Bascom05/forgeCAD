@@ -12,6 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+pub mod doc;
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Rules {
     pub hole_diameter: Option<f64>,
@@ -102,6 +104,15 @@ impl Source {
         Some(part.frame.point_to_world(surface.eval(surface.project(c))))
     }
 
+    /// Each part (a component of an assembly, else the one "part"): its id, its placement and
+    /// its exact box in its own frame (what an envelope is made from, and what the component size
+    /// limit measures).
+    pub fn parts(&self) -> impl Iterator<Item = (&str, Frame, forge_math::interval::Box3)> + '_ {
+        self.parts
+            .iter()
+            .map(|part| (part.id.as_str(), part.frame, exact_box(&part.body)))
+    }
+
     pub fn current(&self) -> bool {
         dependencies_current(&self.dependencies, &self.path)
     }
@@ -128,7 +139,7 @@ pub struct ResultModel {
     pub changes: Vec<Change>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Change {
     pub part: String,
     pub action: &'static str,

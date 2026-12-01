@@ -104,6 +104,27 @@ impl Setup {
     }
 
     pub fn check(&self) -> Result<(), SetupError> {
+        // the limits: a negative clearance or tolerance (or a NaN, which passes every
+        // comparison) would let a collision through as slack; none is used
+        for (what, v) in [
+            ("fixture clearance", self.fixture_clearance),
+            ("holder clearance", self.holder_clearance),
+            ("rapid clearance", self.rapid_clearance),
+            ("tolerance", self.tol),
+        ] {
+            if !(v.is_finite() && v >= 0.0) {
+                return Err(SetupError::Bad(format!(
+                    "the {what} is {v}: a finite length of at least 0 mm"
+                )));
+            }
+        }
+        // the bar (a NaN radius passes the comparisons below)
+        if !(self.bar_r.is_finite() && self.bar_r > 0.0 && self.bar_front.is_finite()) {
+            return Err(SetupError::Bad(format!(
+                "the bar (radius {}, front {}): a finite radius over 0 and a finite front",
+                self.bar_r, self.bar_front
+            )));
+        }
         let hb = self.part.bbox;
         if hb[2] > self.bar_r {
             return Err(SetupError::Bad(format!(
@@ -177,6 +198,8 @@ pub struct OpPath {
     pub steps: Vec<Step>,
     /// A declared removal (a thread's band): the part as this op is held to is P ∖ Δ.
     pub removal: Option<Region>,
+    /// The op's coolant (`coolant:` on the op), posted after its spindle; None: none written.
+    pub coolant: Option<forge_post::Coolant>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -256,6 +279,7 @@ pub fn face(s: &Setup, tool: &TurnTool, t: u32, z_face: f64, ap: f64) -> Result<
         start,
         steps,
         removal: None,
+        coolant: None,
     })
 }
 
@@ -433,6 +457,7 @@ pub fn rough(
         start,
         steps,
         removal: None,
+        coolant: None,
     })
 }
 
@@ -526,6 +551,7 @@ pub fn rough_up(
         start,
         steps,
         removal: None,
+        coolant: None,
     })
 }
 
@@ -619,6 +645,7 @@ pub fn bore_rough(
         start,
         steps,
         removal: None,
+        coolant: None,
     })
 }
 
@@ -810,7 +837,10 @@ pub fn finish_skip(
     }
     let segs = bridge(segs, skip, inside);
     let p0 = [p0.x, p0.y];
-    let start = [p0[0], p0[1] + APPROACH];
+    // rapid no nearer than APPROACH before the front face, then feed in: a bore's first point
+    // lies down its entry chamfer, beside the stock the roughing left on it, where a rapid
+    // ending APPROACH over the point would end within the rapid clearance of that stock
+    let start = [p0[0], p0[1].max(s.part.bbox[3]) + APPROACH];
     let mut steps = vec![Step::Rapid(start), Step::Feed(p0)];
     for sg in &segs {
         let a = sg.start();
@@ -854,6 +884,7 @@ pub fn finish_skip(
         start,
         steps,
         removal: None,
+        coolant: None,
     })
 }
 
@@ -978,6 +1009,7 @@ pub fn finish_up(
         start,
         steps,
         removal: None,
+        coolant: None,
     })
 }
 
@@ -1028,6 +1060,7 @@ pub fn groove(s: &Setup, tool: &TurnTool, t: u32, z0: f64, z1: f64, rho: f64) ->
         start,
         steps,
         removal: None,
+        coolant: None,
     })
 }
 
@@ -1089,6 +1122,7 @@ pub fn part_off(s: &Setup, tool: &TurnTool, t: u32, z_back: f64) -> Result<OpPat
         start,
         steps,
         removal: None,
+        coolant: None,
     })
 }
 
@@ -1154,6 +1188,7 @@ pub fn thread(
         start,
         steps,
         removal: Some(band),
+        coolant: None,
     })
 }
 
@@ -1220,6 +1255,7 @@ pub fn id_groove(
         start,
         steps,
         removal: None,
+        coolant: None,
     })
 }
 
@@ -1284,6 +1320,7 @@ pub fn id_thread(
         start,
         steps,
         removal: Some(band),
+        coolant: None,
     })
 }
 
@@ -1322,6 +1359,7 @@ pub fn drill(s: &Setup, tool: &TurnTool, t: u32, z_end: f64, peck: f64) -> Resul
         start,
         steps,
         removal: None,
+        coolant: None,
     })
 }
 

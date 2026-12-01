@@ -745,7 +745,7 @@ fn a_part_the_check_faults_says_so_and_fixing_the_part_clears_it() {
         return;
     };
     assert!(
-        h.until(|g| g.shell.fg.as_ref().is_some_and(|p| p.summary.contains("INVALID"))),
+        h.until(|g| g.shell.fg.as_ref().is_some_and(|p| p.summary.contains("Not a valid solid"))),
         "the check found nothing on a part known to fail it: {}",
         summary(&h)
     );

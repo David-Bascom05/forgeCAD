@@ -164,3 +164,36 @@ locally; forgecad stores nothing of it in the repository.
 
 The committed default stays our own envelope bodies, dimensioned from Haas's published layout
 drawings and spec data (research/cam/machines/haas/layout-drawings-2026-11-24.json).
+
+## The models forgecad ships (kernel/forge-machine/data/models)
+
+Added 2026-11-30. Each machine's meshes are Haas's own published solid model (the haascnc.com
+download the repo owner provided, by the owner's decision in AGENTS.md: no licence record needed),
+split by part name onto the record's bodies, placed in the record's frame and decimated by
+`tools/machines/import_haas.py` (`forgecad machine model ship`); the measures it took are
+research/cam/machines/haas/model-measures.json, which tools/machines/haas.py reads for the
+records' bodies. Meshes are Git LFS (kept out of normal clones by .lfsconfig); each folder's
+`models.toml` (which mesh is which body, from which file, how placed) is plain text in every
+clone. Raw vendor archives are not committed.
+
+| machine | Haas's file | bodies drawn | meshes (MB) |
+|---|---|---|---|
+| haas-dm-1 | DM-1_1_2026.STEP | base, enclosure, head, saddle, table | 1.8 |
+| haas-dm-2 | DM-2_2_2025.STEP | base, enclosure, head, saddle, table | 1.8 |
+| haas-dt-2 | DT-2_4_2025.STEP | base, enclosure, head, saddle, table | 1.8 |
+| haas-mini-mill | MINI MILL_Z-AXIS CLEARANCE_STEP__2_2022.step | base, enclosure, head, saddle, table | 2.8 |
+| haas-tm-1 | TM-1_1P_STEP_10_2021.STEP | base, enclosure, head, saddle, table | 5.9 |
+| haas-tm-2 | TM-2_2P-STEP_2021_10.STEP | base, enclosure, head, saddle, table | 6.1 |
+| haas-umc-750 | rpl_modular_umc-750_09-2026 1.STEP | base, column, cradle, enclosure, head, platter, support-r | 6.0 |
+| haas-vf-1 | VF-1_STEP_11_2021.STEP | base, enclosure, head, saddle, table | 5.2 |
+| haas-vf-2 | VF-2_STEP__1_2023.step | base, column, enclosure, head, saddle, table | 4.2 |
+| haas-vf-2yt | VF-2YT_2SSYT_STEP__11_2021.step | base, enclosure, head, saddle, table | 4.4 |
+| haas-vf-3 | VF-3_SS_STEP__2_2023.STEP | base, enclosure, head, saddle, table | 4.9 |
+| haas-vf-4 | VF-4_4SS_STEP__1_2022.step | base, enclosure, head, saddle, table | 5.3 |
+| haas-vf-5-40 | VF-5_40_SS_TR_STEP__3_2022.step | base, enclosure, head, table | 2.0 |
+
+Checked against what is drawn (forge-machine-builder tests/shipped_models.rs): every index
+complete (every mesh listed, every listed body in the record); each table's drawn top on its part
+mount's datum; how far each other collision-checked body's mesh reaches past that body pinned (the
+head castings above the checked spindle housing, the VF-2's way covers and castings, the UMC-750's
+base castings: research/machines/STATUS.md). Collisions use the bodies' parts, never these meshes.

@@ -60,6 +60,33 @@ pub fn precheck_set_arg(prog: &[Stmt], id: &str, arg: &str, text: &str) -> R<()>
     Ok(())
 }
 
+/// `SetParamText`: the text is one expression, and what it reads is bound above the param (or
+/// built in).
+pub fn precheck_param_text(prog: &[Stmt], param: &crate::error::ParamKey, text: &str) -> R<()> {
+    let e = expr_of(text)?;
+    let Some(at) = crate::edit::param_stmt(prog, param) else {
+        return Ok(());
+    };
+    let k = prog.iter().position(|s| std::ptr::eq(s, at)).unwrap_or(0);
+    let probe = Stmt {
+        kind: StmtKind::Expr(e),
+        span: Span::default(),
+        full: Span::default(),
+    };
+    let later = bound(&prog[k..]);
+    if let Some(n) = mentions_in(&probe, calls_closed(prog))
+        .iter()
+        .find(|n| later.contains(*n))
+    {
+        return Err(Error::StillRead {
+            name: n.clone(),
+            reader: param.to_string(),
+            span: prog[k].span,
+        });
+    }
+    Ok(())
+}
+
 /// `#K`: the call's K-th positional argument, which has no keyword to name it by.
 fn positional(arg: &str) -> Option<usize> {
     arg.strip_prefix('#')?.parse().ok()
@@ -168,12 +195,12 @@ fn ident(s: &str) -> bool {
 
 /// Whether a document's calls name built-ins only, never a binding: a machining document (its
 /// first statement the bare name `machining`; forge-cam-lang and forge-turn-lang look a call's
-/// head up among their built-ins alone), a robot document (`robot`, robot.rs likewise) or a
+/// head up among their built-ins alone), a URDF setup (`urdf`, urdf.rs likewise) or a
 /// bending document (`bending`, forge-bend-lang), where
 /// `drill = drill(..)` binds a name a call also spells. A call's head there is not a use of the
 /// name.
 pub fn calls_closed(prog: &[Stmt]) -> bool {
-    matches!(prog.first().map(|s| &s.kind), Some(StmtKind::Expr(Expr { kind: ExprKind::Name(n), .. })) if n == "machining" || n == "robot" || n == "bending" || n == "schematic" || n == "symbol_library" || n == "pcb" || n == "footprint_library")
+    matches!(prog.first().map(|s| &s.kind), Some(StmtKind::Expr(Expr { kind: ExprKind::Name(n), .. })) if n == "machining" || n == "urdf" || n == "bending" || n == "schematic" || n == "symbol_library" || n == "pcb" || n == "footprint_library")
 }
 
 pub fn precheck_rename(prog: &[Stmt], from: &str, to: &str) -> R<()> {

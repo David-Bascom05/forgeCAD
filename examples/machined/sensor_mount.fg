@@ -1,0 +1,39 @@
+# A sensor mount: a 96 x 64 block with a rounded rectangular pocket in its top for the sensor's
+# body, a cable hole through the pocket's floor and four mounting holes; machined 3-axis (B0 C0)
+# on the Haas UMC-750 in Haas's 6 in vise. sensor_mount_crash_cam.fg is a plan the machine's
+# real model refuses (the vise turned along Y, toward a trunnion support); sensor_mount_cam.fg
+# is the corrected plan, which certifies.
+# frame: origin at the centre of the block's underside, top at z = t.
+
+shared L = 96
+shared W = 64
+shared t = 22
+shared pl = 56
+shared pw = 34
+shared pr = 6
+shared pd = 8
+shared cable = 12
+shared hx = 38
+shared hy = 22
+shared hole_d = 5.5
+
+sketch plan(on: xy) {
+  outline = rect(center: (0, 0), size: (L, W))
+}
+block = extrude(plan, t)
+sketch ps(on: block.end) {
+  r = rect(center: (0, 0), size: (pl, pw))
+}
+pocket_c = cut(ps.r, pd)
+corners = fillet(edges(of: pocket_c, along: Z), pr)
+sketch cs(on: pocket_c.end) {
+  c = pt(0, 0)
+}
+cable_h = hole(at: cs.c, d: cable, depth: thru)
+sketch hs(on: block.end) {
+  h0 = pt(hx, hy)
+  h1 = pt(-hx, hy)
+  h2 = pt(-hx, -hy)
+  h3 = pt(hx, -hy)
+}
+mounts = hole(at: [hs.h0, hs.h1, hs.h2, hs.h3], d: hole_d, depth: thru)

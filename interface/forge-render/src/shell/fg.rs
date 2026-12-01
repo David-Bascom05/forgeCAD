@@ -58,7 +58,11 @@ impl Undrawn {
             let n = self.faces.len();
             format!(
                 "{part}: {} couldn't be drawn and {} left out of the view. The part itself is unchanged.",
-                if n == 1 { "1 face".to_string() } else { format!("{n} faces") },
+                if n == 1 {
+                    "1 face".to_string()
+                } else {
+                    format!("{n} faces")
+                },
                 if n == 1 { "is" } else { "are" }
             )
         }
@@ -92,7 +96,10 @@ impl Undrawn {
             return None;
         }
         let c = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
-        let r = (0..3).map(|k| ((hi[k] - lo[k]) / 2.0).ipow(2)).sum::<f64>().sqrt();
+        let r = (0..3)
+            .map(|k| ((hi[k] - lo[k]) / 2.0).ipow(2))
+            .sum::<f64>()
+            .sqrt();
         Some((c, r.max(1.0)))
     }
 }
@@ -463,7 +470,12 @@ pub struct FgPanel {
     pub params_open: bool,
     /// The weldments' cut list, as the last build had it; its panel up.
     pub cutlist: super::weld_ui::CutList,
+    /// Why the cut list may not be exported: the last build failed or is no valid solid
+    /// (`Gui::export_refused`).
+    pub cutlist_refused: Option<String>,
     pub cutlist_open: bool,
+    /// The Structural Members editor, for a members statement or one member.
+    pub weld_edit: Option<super::weld_ui::WeldEdit>,
     /// The Issues window is up, over the status bar.
     pub issues_list: bool,
     /// Edit Occurrence: a placed component call's args.
@@ -630,6 +642,7 @@ pub fn statements(feats: &[FeatRow]) -> Vec<String> {
 pub fn op_label(op: &Op) -> String {
     match op {
         Op::SetParam { param, value } => format!("Set {param} = {}", value.text()),
+        Op::SetParamText { param, text } => format!("Set {param} = {text}"),
         Op::AddLocalParam { feature, name, value } => {
             format!("Give {} its own {name} = {}", path_text(feature), value.text())
         }
@@ -973,8 +986,15 @@ impl Shell {
                     if users.is_empty() {
                         users.push(reader);
                     }
-                    let them = if users.len() == 1 { users[0].clone() } else { "them".into() };
-                    Some(format!("Used by {}: delete or change {them} first", listed(&users)))
+                    let them = if users.len() == 1 {
+                        users[0].clone()
+                    } else {
+                        "them".into()
+                    };
+                    Some(format!(
+                        "Used by {}: delete or change {them} first",
+                        listed(&users)
+                    ))
                 }
                 Err(e) => Some(e.text()),
             }
@@ -1061,6 +1081,9 @@ impl Shell {
                         .min()
                         .unwrap_or(usize::MAX)
                 };
+                // an imported part's ids and the FreeCAD objects they came from (the importer's
+                // `# FreeCAD id = Name "Label"` comments): a row shows its Label, its Name on hover
+                let freecad = super::import_ui::freecad_names(&fg.source);
                 for row in &rows {
                     if row.depth == 0 {
                         let line = first_line(&fg, &row.key);
@@ -1092,9 +1115,20 @@ impl Shell {
                     }
                     let (r, resp) = ui.allocate_exact_size(vec2(area.width(), super::ROW_H), Sense::click());
                     let on = fg.selected.as_deref() == Some(row.key.as_str());
-                    resp.widget_info(|| {
-                        egui::WidgetInfo::selected(egui::Role::TreeItem, true, on, &row.label)
-                    });
+                    let from = freecad.get(&row.key);
+                    let shown = from.map_or(row.label.as_str(), |(_, label)| label.as_str());
+                    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::TreeItem, true, on, shown));
+                    let resp = match from {
+                        Some((name, label)) => {
+                            places.push((format!("fg:freecad:{}", row.key), r));
+                            resp.on_hover_text(if name == label {
+                                format!("FreeCAD {name} · {}", row.key)
+                            } else {
+                                format!("FreeCAD {name} \"{label}\" · {}", row.key)
+                            })
+                        }
+                        None => resp,
+                    };
                     let p = &ui.painter().clone();
                     if on {
                         p.rect_filled(r, 0.0, t.on);
@@ -1151,7 +1185,7 @@ impl Shell {
                         p.text(
                             pos2(x + 34.0, r.center().y),
                             Align2::LEFT_CENTER,
-                            &row.label,
+                            shown,
                             font,
                             ink,
                         );
@@ -1191,6 +1225,14 @@ impl Shell {
                         .on_hover_text(why);
                     }
                     let is_sketch = kind == Some("sketch");
+                    // a weldment's member, or the members statement's own row over them: its editor
+                    let weld_row = kind == Some("member")
+                        || (row.group
+                            && kind.is_none()
+                            && fg
+                                .feats
+                                .iter()
+                                .any(|f| f.kind == "member" && statement_of(&f.id) == row.key));
                     // Start Sketch waiting for a plane: a sketch row is the one to edit
                     if resp.clicked() && is_sketch && self.sketch_pick {
                         fg.out.push(FgAct::EditSketch(row.key.clone()));
@@ -1202,16 +1244,19 @@ impl Shell {
                     if resp.double_clicked() && !renaming {
                         if is_sketch {
                             fg.out.push(FgAct::EditSketch(row.key.clone()));
-                        } else if kind.is_some() && statement_of(&row.key) == row.key {
+                        } else if (kind.is_some() && statement_of(&row.key) == row.key) || weld_row {
                             fg.out.push(FgAct::EditFeature(row.key.clone()));
                         }
                     }
                     let key = row.key.clone();
-                    let edit = row.feat.is_some() && statement_of(&key) == key;
+                    let edit = (row.feat.is_some() && statement_of(&key) == key) || weld_row;
                     resp.context_menu(|ui| {
                         ui.set_min_width(150.0);
                         let mut off_item = |ui: &mut Ui, label: &str, name: &str, why: Option<String>| {
-                            let b = ui.add_enabled(why.is_none(), egui::Button::new(egui::RichText::new(label).font(sans(12.0))));
+                            let b = ui.add_enabled(
+                                why.is_none(),
+                                egui::Button::new(egui::RichText::new(label).font(sans(12.0))),
+                            );
                             // an item that's off says why under itself, muted, in the menu: no
                             // tooltip over the items below it (UX-LEAD)
                             if let Some(w) = why {
@@ -1419,7 +1464,11 @@ impl Shell {
                     .show(ui, |ui| {
                         ui.label(egui::RichText::new("Warning").font(medium(11.0)).color(WARN));
                     });
-                ui.label(egui::RichText::new("Drawing").font(super::theme::caption()).color(t.ink2));
+                ui.label(
+                    egui::RichText::new("Drawing")
+                        .font(super::theme::caption())
+                        .color(t.ink2),
+                );
             })
             .response;
         places.push(("fg:undrawn".into(), r.rect));
@@ -1465,7 +1514,8 @@ impl Shell {
         let mut places: Vec<(String, Rect)> = Vec::new();
         let mut out: Vec<FgAct> = Vec::new();
         let mut close = false;
-        let w = (v.width() - 200.0).clamp(420.0, 760.0);
+        // inside the view, its Consumed by column whole (it ran past a 1024 px window's edge)
+        let w = (v.width() - 48.0).clamp(420.0, 760.0);
         let units = self.units;
         let shown = egui::Window::new("Parameters")
             .id(egui::Id::unique("fg-params"))
@@ -1569,11 +1619,12 @@ impl Shell {
             places.push((format!("fg:paramname:{key}"), r.rect));
         });
         let u = p.value.map_or("", |(_, d)| unit(d));
-        ui.label(
-            egui::RichText::new(if u.is_empty() { "ul" } else { u })
-                .font(sans(11.0))
-                .color(t.ink2),
-        );
+        let u = match u {
+            "" if super::weld_ui::string_literal(&p.text).is_some() => "text",
+            "" => "ul",
+            u => u,
+        };
+        ui.label(egui::RichText::new(u).font(sans(11.0)).color(t.ink2));
         if p.driving() {
             let (value, dim) = p.value.expect("driving is a number");
             let id = egui::Id::unique(("fg-param", &key));
@@ -1631,6 +1682,61 @@ impl Shell {
                     fg.edit_fresh = true;
                 }
             }
+        } else if let Some(text) = super::weld_ui::string_literal(&p.text)
+            && p.links.is_empty()
+        {
+            // a string: a section's designation picked from the library, any other text typed;
+            // either written by SetParamText
+            let name = format!("fg:param:{key}");
+            if super::weld_ui::is_designation(&text) {
+                if let Some(d) = super::weld_ui::section_picker(ui, &name, &text, places) {
+                    out.push(FgAct::Apply(Op::SetParamText {
+                        param: p.key.clone(),
+                        text: format!("{d:?}"),
+                    }));
+                }
+            } else {
+                let id = egui::Id::unique(("fg-param", &key));
+                let editing = fg.editing.as_ref().is_some_and(|e| e.0 == p.key);
+                if editing {
+                    let typed = &mut fg.editing.as_mut().expect("editing").1;
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(typed)
+                            .id(id)
+                            .font(mono(12.0))
+                            .desired_width(160.0),
+                    );
+                    if fg.edit_fresh {
+                        fg.edit_fresh = false;
+                        resp.request_focus();
+                    }
+                    places.push((name, resp.rect));
+                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                    if esc {
+                        fg.editing = None;
+                    } else if enter || (resp.lost_focus() && !resp.has_focus()) {
+                        let typed = typed.clone();
+                        fg.editing = None;
+                        if typed != text {
+                            out.push(FgAct::Apply(Op::SetParamText {
+                                param: p.key.clone(),
+                                text: format!("{typed:?}"),
+                            }));
+                        }
+                    }
+                } else {
+                    let resp = ui.add(
+                        egui::Button::new(egui::RichText::new(&eq).font(mono(12.0)))
+                            .min_size(vec2(120.0, 18.0)),
+                    );
+                    places.push((name, resp.rect));
+                    if resp.clicked() {
+                        fg.editing = Some((p.key.clone(), text.clone()));
+                        fg.edit_fresh = true;
+                    }
+                }
+            }
         } else {
             // driven: its equation as written, edited through what it reads
             let r = ui.label(egui::RichText::new(&eq).font(mono(12.0)).color(t.ink2));
@@ -1641,7 +1747,7 @@ impl Shell {
         }
         let shown = match p.value {
             Some((v, _)) => short(v),
-            None => String::new(),
+            None => super::weld_ui::string_literal(&p.text).unwrap_or_default(),
         };
         ui.label(egui::RichText::new(shown).font(mono(12.0)).color(t.ink));
         let used = p.used_by.join(", ");
@@ -1745,7 +1851,11 @@ impl Shell {
                 _ => WARN,
             };
             // the last checks' finding, kept while the new checks run: dimmed, said so
-            let colour = if is.stale { colour.gamma_multiply(0.5) } else { colour };
+            let colour = if is.stale {
+                colour.gamma_multiply(0.5)
+            } else {
+                colour
+            };
             let word = match is.severity {
                 Severity::Error => "Error",
                 Severity::Lint => "Lint",
@@ -1792,12 +1902,18 @@ impl Shell {
                     boolean_failed: Some(why),
                     ..
                 }) => (
-                    format!("{a} and {b} overlap by their meshes; the exact intersection failed, so the volume is unconfirmed"),
+                    format!(
+                        "{a} and {b} overlap by their meshes; the exact intersection failed, so the volume is unconfirmed"
+                    ),
                     Some(why),
                 ),
                 _ => (is.text.clone(), None),
             };
-            let said = ui.label(egui::RichText::new(text).font(sans(12.0)).color(if is.stale { t.ink2 } else { t.ink }));
+            let said = ui.label(egui::RichText::new(text).font(sans(12.0)).color(if is.stale {
+                t.ink2
+            } else {
+                t.ink
+            }));
             places.push((format!("fg:issue-text:{i}"), said.rect));
             // the kernel's reason for a failed exact intersection, else the line as written under
             // the words (a failed expect's `expect interferences = 0`)

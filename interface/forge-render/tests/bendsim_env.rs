@@ -2124,3 +2124,176 @@ fn a_pickers_clip() {
     let b = h.gui.shell.sheet.bend_sim.as_ref().unwrap();
     eprintln!("pickers clip: {k} frames; re-planned feasible {:?}; note {:?}", b.sim.as_ref().map(|s| s.plan.feasible), b.note);
 }
+
+/// Whether segment eye→p passes through any of a body's triangles (short of p by half a mm):
+/// the oracle's own ray test, written apart from the view's.
+fn oracle_hides(m: &forge_brake::scene::Mesh, eye: [f32; 3], p: [f32; 3]) -> bool {
+    let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] as f64 * b[0] as f64 + a[1] as f64 * b[1] as f64 + a[2] as f64 * b[2] as f64;
+    let cross = |a: [f32; 3], b: [f32; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let d = sub(p, eye);
+    let len = dot(d, d).sqrt();
+    if len < 1e-3 {
+        return false;
+    }
+    let tmax = 1.0 - 0.5 / len;
+    m.tri.iter().any(|t| {
+        let [a, b, c] = t.map(|i| m.pos[i as usize]);
+        let (e1, e2) = (sub(b, a), sub(c, a));
+        let h = cross(d, e2);
+        let det = dot(e1, h);
+        if det.abs() < 1e-12 {
+            return false;
+        }
+        let s = sub(eye, a);
+        let u = dot(s, h) / det;
+        let q = cross(s, e1);
+        let v = dot(d, q) / det;
+        let tt = dot(e2, q) / det;
+        (0.0..=1.0).contains(&u) && v >= 0.0 && u + v <= 1.0 && tt > 1e-6 && tt < tmax
+    })
+}
+
+/// The camera orbited round a fixed instant: at each eye (front, top, low behind the die, the
+/// operator's 3/4, down the bend line, high behind), the bodies seen through are those that hide
+/// the bend from that eye, judged by a dense grid of rays of the test's own: every point of the
+/// bend zone's upper skin and of the punch tip's contact edge. A body hiding a clear share is
+/// ghosted, one hiding none never is; the set holds still while the eye does; the outline is the
+/// ghosts' alone, from this eye. `BENDSIM_SHOTS` writes a shot per eye; the orbit's frame time
+/// is printed (ORBIT).
+#[test]
+fn the_ghosts_are_what_hides_the_bend_from_this_eye() {
+    use forge_brake::scene::Look;
+    use forge_render::gui::gui_bendsim::silhouette;
+    let Some(mut h) = headless() else { return };
+    enter(&mut h, CHANNEL, "orbit", "trumpf-trubend-5130", None);
+    {
+        let b = h.gui.shell.sheet.bend_sim.as_mut().unwrap();
+        b.see_through = true;
+        b.follow = false;
+        b.step = 1;
+        b.t = 0.7;
+    }
+    frame(&mut h, Framing::Work);
+    for _ in 0..20 {
+        h.step();
+    }
+    let target = h.gui.view.as_ref().unwrap().nav.camera.target;
+    let dist = h.gui.view.as_ref().unwrap().nav.camera.dist;
+    let put = |h: &mut Headless, yaw: f32, pitch: f32| {
+        let v = h.gui.view.as_mut().unwrap();
+        let mut c = v.nav.camera;
+        c.target = target;
+        c.dist = dist;
+        c.yaw = yaw.to_radians();
+        c.pitch = pitch.to_radians();
+        v.nav.jump_to(c);
+    };
+    // the orbit's frame time: a degree a frame, once round
+    let t0 = std::time::Instant::now();
+    for i in 0..120 {
+        put(&mut h, 180.0 + 3.0 * i as f32, 20.0);
+        h.step();
+    }
+    eprintln!(
+        "ORBIT frame {:.1} ms",
+        t0.elapsed().as_secs_f64() * 1000.0 / 120.0
+    );
+    let eyes: [(&str, f32, f32); 6] = [
+        ("front", 180.0, 8.0),
+        ("top", 180.0, 88.0),
+        ("low-behind", 0.0, 4.0),
+        ("operator", 215.0, 25.0),
+        ("down-the-line", 270.0, 10.0),
+        ("behind-high", 20.0, 40.0),
+    ];
+    let mut ghosted_somewhere = 0;
+    for (name, yaw, pitch) in eyes {
+        put(&mut h, yaw, pitch);
+        shot(&mut h, &format!("orbit-{name}"));
+        let ghosted = h.gui.bend.ghosted_names();
+        // the eye still: the set holds
+        for _ in 0..6 {
+            h.step();
+            assert_eq!(h.gui.bend.ghosted_names(), ghosted, "{name}: the ghosts changed with the eye still");
+        }
+        let g = &h.gui.bend;
+        let eye = h.gui.view.as_ref().unwrap().nav.camera.eye();
+        let drawn = g.drawn();
+        let bending = g.bending_names();
+        // the bend, densely: the zone's upper skin and the tip's contact edge
+        let mut aims: Vec<[f32; 3]> = drawn
+            .iter()
+            .filter(|x| x.look == Look::BendZone)
+            .flat_map(|x| x.mesh.pos.iter().zip(&x.mesh.nrm).filter(|(_, n)| n[2] > 0.3).map(|(p, _)| *p))
+            .collect();
+        let tips: Vec<&forge_brake::scene::Body> = drawn
+            .iter()
+            .filter(|x| x.name.starts_with("punch:") && x.name.ends_with("/tip"))
+            .collect();
+        let low = tips.iter().flat_map(|x| x.mesh.pos.iter()).map(|p| p[2]).fold(f32::MAX, f32::min);
+        aims.extend(tips.iter().flat_map(|x| x.mesh.pos.iter().copied()).filter(|p| p[2] <= low + 1.0));
+        assert!(aims.len() > 100, "{name}: {} points of the bend", aims.len());
+        let mut lines = Vec::new();
+        for x in drawn {
+            // never seen through: the bend, the walls either side, the tip, the floor
+            if matches!(x.look, Look::BendZone | Look::Floor | Look::Witness)
+                || bending.contains(&x.name)
+                || x.name.ends_with("/tip")
+            {
+                assert!(!ghosted.contains(&x.name), "{name}: {} seen through", x.name);
+                continue;
+            }
+            // a point the body touches it does not hide (the tool on the part, a joined piece)
+            let touches = |p: [f32; 3]| {
+                x.mesh.pos.iter().any(|q| (0..3).map(|k| (p[k] - q[k]).ipow(2)).sum::<f32>() < 0.0625)
+            };
+            let n = aims
+                .iter()
+                .filter(|&&p| oracle_hides(&x.mesh, eye, p) && !touches(p))
+                .count();
+            let share = n as f32 / aims.len() as f32;
+            let gh = ghosted.contains(&x.name);
+            lines.push(format!("{:40} hides {:5.1} % ghosted {gh}", x.name, share * 100.0));
+            // a clear share hidden: seen through; none: solid (between, the view's sampling
+            // decides)
+            assert!(
+                !(share >= 0.08 && !gh) && !(share == 0.0 && gh),
+                "{name} (eye {eye:?}): {} hides {:.1} % of the bend, ghosted {gh}\n{}",
+                x.name,
+                share * 100.0,
+                lines.join("\n")
+            );
+        }
+        eprintln!("EYE {name}: ghosted {ghosted:?}");
+        // the see-through's own work at this eye: what is watched, and each body's rays to it
+        let t0 = std::time::Instant::now();
+        for _ in 0..20 {
+            let aims = forge_render::gui::gui_bendsim::roi_samples(drawn);
+            for x in drawn.iter().filter(|x| {
+                !matches!(x.look, Look::BendZone | Look::Floor | Look::Witness)
+                    && !bending.contains(&x.name)
+                    && !x.name.ends_with("/tip")
+            }) {
+                std::hint::black_box(forge_render::gui::gui_bendsim::roi_blocked(&x.mesh, eye, &aims));
+            }
+        }
+        eprintln!("XRAY {name}: {:.2} ms a derivation", t0.elapsed().as_secs_f64() * 1000.0 / 20.0);
+        ghosted_somewhere += ghosted.len();
+        // the outline: the ghosts' silhouettes from this eye, and nothing else
+        let want: usize = drawn
+            .iter()
+            .filter(|x| ghosted.contains(&x.name))
+            .map(|x| silhouette(&x.mesh, eye).len())
+            .sum();
+        assert_eq!(g.outline().len(), want, "{name}: the outline is the ghosts' from this eye");
+        assert_eq!(ghosted.is_empty(), g.outline().is_empty());
+    }
+    assert!(ghosted_somewhere > 0, "something hides the bend from some eye");
+}

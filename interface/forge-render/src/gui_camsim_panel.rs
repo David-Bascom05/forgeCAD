@@ -134,6 +134,20 @@ pub struct CamSimUi {
     pub stop_at_markers: bool,
     /// The wall clock at the last tick while playing, ms.
     pub last_ms: Option<f64>,
+    /// What the panel asks of the workspace (a fix's edit to the document, a setup's dialog),
+    /// taken by the host after drawing.
+    pub request: Option<SimRequest>,
+    /// The panel's clickable places this frame (`camsim:fix:…`), handed to the shell's.
+    pub places: Vec<(String, Rect)>,
+}
+
+/// A request from the simulation's panel to the Manufacture workspace.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SimRequest {
+    /// Setup NAME's work offset set to this (`forge_cam_lang::sim::with_at` on the document).
+    Seat(String, [f64; 3]),
+    /// Setup NAME's dialog.
+    EditSetup(String),
 }
 
 impl CamSimUi {
@@ -182,6 +196,8 @@ impl CamSimUi {
             stock_mesh: vec![],
             stop_at_markers: true,
             last_ms: None,
+            request: None,
+            places: vec![],
         }
     }
 
@@ -449,8 +465,25 @@ impl Shell {
             ui.set_width(r.width());
             camsim_panel(ui, &mut st, &t, r.width());
         });
+        self.take_sim_requests(&mut st);
         self.camsim = Some(st);
         true
+    }
+
+    /// The panel's places into the shell's, and its request carried out on the workspace.
+    fn take_sim_requests(&mut self, st: &mut CamSimUi) {
+        self.places.append(&mut st.places);
+        let (Some(req), Some(w)) = (st.request.take(), self.cam.as_mut()) else {
+            return;
+        };
+        match req {
+            SimRequest::Seat(setup, at) => {
+                if let Some(text) = forge_cam_lang::sim::with_at(&w.text, &setup, at) {
+                    w.command(crate::shell::cam::Cmd::Text(text));
+                }
+            }
+            SimRequest::EditSetup(name) => w.command(crate::shell::cam::Cmd::Edit(name)),
+        }
     }
 
     /// The part of view `v` the simulation's panel (right) and timeline (bottom) leave free, for
@@ -534,6 +567,7 @@ impl Shell {
                         });
                 });
             self.view_blocks.push(r.response.rect);
+            self.take_sim_requests(&mut st);
         }
         // the markers in the view: a ring at each, clickable
         if let Some((cam, size)) = self.camera {
@@ -943,6 +977,11 @@ fn timeline(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::Theme, w: f
     for m in &st.sim.markers {
         let x = x_of(m.t);
         let c = marker_colour(m);
+        // an issue over a span (a contact on many moves): its span marked along the band's top
+        if let Some(u) = m.until {
+            let r = egui::Rect::from_min_max(pos2(x, band.top() - 3.0), pos2(x_of(u).max(x + 1.0), band.top() - 1.0));
+            painter.rect_filled(r, 0.0, c);
+        }
         let tri = vec![
             pos2(x, band.top() - 1.0),
             pos2(x - 4.5, rect.top() + 2.0),
@@ -1033,8 +1072,25 @@ fn verdict(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::Theme) {
     let cam = &st.sim.cam;
     let refused = cam.ops.iter().filter(|o| o.status != "built").count();
     let plural = |n: usize| if n == 1 { "" } else { "s" };
-    let (c, s) = if !cam.ok && !cam.errors.is_empty() {
+    // every problem the machine's: the document runs, and the machine refuses its program
+    let machine = |c: &str| c == "MachineCollision" || c == "WorkholdingOffTable";
+    let by_machine = !cam.errors.is_empty()
+        && (0..cam.errors.len()).all(|i| cam.error_codes.iter().any(|(k, c)| *k == i && machine(c)));
+    let (c, s) = if !cam.ok && by_machine {
         let n = cam.errors.len();
+        (
+            t.error,
+            format!("Not certified: the machine refuses the program ({n} problem{})", plural(n)),
+        )
+    } else if !cam.ok && !cam.errors.is_empty() {
+        // the problems, not what only follows from one (a statement waiting on a refused one)
+        let named: Vec<&str> = cam.errors.iter().filter_map(|e| crate::shell::cam::fixes::who_of(e)).collect();
+        let n = cam
+            .errors
+            .iter()
+            .filter(|e| !named.iter().any(|x| e.ends_with(&format!("unknown name `{x}`"))))
+            .count()
+            .max(1);
         (
             t.error,
             format!(
@@ -1077,14 +1133,15 @@ fn verdict(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::Theme) {
         let (c, s) = if n == 0 {
             (
                 t.success,
-                format!("Posted code on {}: no collision or limit", mv.run.def.name),
+                format!("Posted code on {}: no collision or limit", mv.run.def.called()),
             )
         } else {
             (
                 t.error,
                 format!(
-                    "Posted code on {}: {n} issues (collisions, limits)",
-                    mv.run.def.name
+                    "Posted code on {}: {n} issue{} (collisions, limits)",
+                    mv.run.def.called(),
+                    if n == 1 { "" } else { "s" }
                 ),
             )
         };
@@ -1092,25 +1149,70 @@ fn verdict(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::Theme) {
     }
     // the document's problems: one line each (its line, then what), the first few shown, the
     // rest behind "more"; the whole message on hover
-    let shown = if st.all_errors {
-        cam.errors.len()
-    } else {
-        cam.errors.len().min(3)
+    // a safety refusal (shell::cam::fixes) in plain words, its line, code and syntax on hover;
+    // what only follows from a refused statement (`unknown name `op1``) one line under it
+    use crate::shell::cam::fixes;
+    let code_of = |k: usize, e: &str| {
+        cam.error_codes
+            .iter()
+            .find(|(i, _)| *i == k)
+            .map(|x| x.1.clone())
+            .or_else(|| fixes::code_in(e).map(str::to_string))
+            .filter(|c| fixes::CODES.contains(&c.as_str()))
     };
-    for e in &cam.errors[..shown] {
+    let refused: Vec<String> = cam
+        .errors
+        .iter()
+        .enumerate()
+        .filter(|(k, e)| code_of(*k, e).is_some())
+        .filter_map(|(_, e)| fixes::who_of(e).map(str::to_string))
+        .collect();
+    let waits = |x: &str| format!("unknown name `{x}`");
+    let items: Vec<usize> = (0..cam.errors.len())
+        .filter(|&k| !refused.iter().any(|x| cam.errors[k].ends_with(&waits(x))))
+        .collect();
+    let shown = if st.all_errors { items.len() } else { items.len().min(3) };
+    for &k in &items[..shown] {
+        let e = &cam.errors[k];
+        if let Some(code) = code_of(k, e) {
+            let who = fixes::who_of(e).map(|w| format!("{w}: ")).unwrap_or_default();
+            ui.add(egui::Label::new(egui::RichText::new(format!("{who}{}", fixes::person(&code, e))).color(t.error)).wrap())
+                .on_hover_text(format!("{code} \u{b7} {e}"));
+            if let Some(x) = fixes::who_of(e) {
+                let n = cam.errors.iter().filter(|e| e.ends_with(&waits(x))).count();
+                if n > 0 {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{n} operation{} wait{} on {x}'s fix",
+                            if n == 1 { "" } else { "s" },
+                            if n == 1 { "s" } else { "" }
+                        ))
+                        .color(t.ink2),
+                    );
+                }
+            }
+            continue;
+        }
+        let machine = cam
+            .error_codes
+            .iter()
+            .any(|(i, c)| *i == k && (c == "MachineCollision" || c == "WorkholdingOffTable"));
         let (at, what) = problem(e);
         let what = crate::camsim::tidy(&what);
         ui.horizontal(|ui| {
             if let Some(at) = at {
                 ui.label(egui::RichText::new(at).size(11.0).color(t.ink2));
             }
-            ui.add(egui::Label::new(egui::RichText::new(what).color(t.error)).truncate())
-                .on_hover_text(e);
+            // a machine check's sentence wraps (it is what to do); others keep one line
+            let label = egui::Label::new(egui::RichText::new(what).color(t.error));
+            let label = if machine { label.wrap() } else { label.truncate() };
+            ui.add(label).on_hover_text(e);
         });
     }
-    if cam.errors.len() > shown && ui.link(format!("{} more", cam.errors.len() - shown)).clicked() {
+    if items.len() > shown && ui.link(format!("{} more", items.len() - shown)).clicked() {
         st.all_errors = true;
     }
+    machine_lines(ui, st, t);
 }
 
 /// A run's error as (where, what): "line 7: `x` is not …" is ("Line 7", "`x` is not …"), the
@@ -1122,7 +1224,10 @@ fn problem(e: &str) -> (Option<String>, String) {
         }
         _ => (None, e),
     };
-    let what = match rest.rfind(" (") {
+    // the details in parentheses at the end (a machine check's "(line 13 of program …)", which
+    // may hold parentheses of its own), else the last parenthesis
+    let cut = rest.find(" (line ").or_else(|| rest.rfind(" ("));
+    let what = match cut {
         Some(k) if rest.ends_with(')') && k > 0 => &rest[..k],
         _ => rest,
     };
@@ -1386,7 +1491,7 @@ fn program(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::Theme) {
             for p in &st.sim.cam.programs {
                 let s = match (&p.error, p.round_trip) {
                     (Some(e), _) => format!("{} ({}): {e}", p.name, p.post),
-                    (None, true) => format!("{} ({}): {} lines, read back exact", p.name, p.post, p.lines),
+                    (None, true) => format!("{} ({}): {} lines, read back exactly", p.name, p.post, p.lines),
                     (None, false) => format!("{} ({}): not released", p.name, p.post),
                 };
                 ui.label(egui::RichText::new(s).size(11.0).color(t.ink2));
@@ -1777,10 +1882,42 @@ fn singular(title: &str) -> String {
     }
 }
 
+/// Where a machine check's details begin in its message: the parenthesis closing it, opening
+/// with "(line " (a contact's line, program, machine, the document's syntax) or "(on " (the seat
+/// fix's machine and `at:`), which may hold parentheses of its own. None for any other message.
+pub fn machine_details(raw: &str) -> Option<usize> {
+    if !raw.ends_with(')') {
+        return None;
+    }
+    let mut depth = 0i32;
+    for (i, c) in raw.char_indices().rev() {
+        match c {
+            ')' => depth += 1,
+            '(' => {
+                depth -= 1;
+                if depth == 0 {
+                    let tail = &raw[i..];
+                    return (i > 0
+                        && raw[..i].ends_with(' ')
+                        && (tail.starts_with("(line ") || tail.starts_with("(on ")))
+                    .then_some(i - 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// A run's warning in people's words (UX-LEAD: what is wrong and what to do; the syntax and the
 /// rule's code are its hover): a setup not placed on the machine, a part whose material is only
 /// a group. Else the warning as it is.
 pub fn note_words(raw: &str) -> String {
+    // a machine check's note: its sentence; the details (line, program, the document's
+    // syntax) are the hover's
+    if let Some(k) = machine_details(raw) {
+        return format!("{}.", &raw[..k]);
+    }
     if let Some(i) = raw.find("setup `")
         && raw.contains("is not placed")
     {
@@ -2032,5 +2169,104 @@ pub fn duration(secs: f64) -> String {
     } else {
         let h = (s / 3600.0).floor();
         format!("{h:.0} h {:02.0} min", ((s - 3600.0 * h) / 60.0).floor())
+    }
+}
+
+/// Each placed setup's machine check: what it was checked against (a maker's measured bodies, and
+/// how many known regions of the real machine they leave out, named on hover), the machine
+/// bodies a contact refused it on, and the fixes: the work offset that seats the workholding on
+/// the table (applied to the document), the setup's dialog.
+fn machine_lines(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::Theme) {
+    let notes = st.sim.cam.machines.clone();
+    for (k, n) in notes.iter().enumerate() {
+        let words = machine_chip(n);
+        let c = if n.gaps.is_empty() { t.ink2 } else { t.warn };
+        ui.label(egui::RichText::new(&words).size(11.0).color(c)).on_hover_text(n.words());
+        if !n.contacts.is_empty() {
+            let hit: Vec<String> = n.contacts.iter().map(|(b, w)| format!("{w} into the {b}")).collect();
+            ui.label(egui::RichText::new(format!("Machine collision: {}", hit.join("; "))).size(11.0).color(t.error));
+            ui.horizontal(|ui| {
+                // the posted code on the machine, at the contact: its bodies drawn hit
+                let r = ui.button("Show on the machine");
+                st.places.push((format!("camsim:fix:show:{k}"), r.rect));
+                if r.clicked() {
+                    show_on_machine(st, &n.setup);
+                }
+                let r = ui.button(format!("Edit setup {}", n.setup));
+                st.places.push((format!("camsim:fix:edit:{k}"), r.rect));
+                if r.clicked() {
+                    st.request = Some(SimRequest::EditSetup(n.setup.clone()));
+                }
+            });
+        }
+        if let Some(at) = n.fix_at {
+            let f = |x: f64| {
+                let s = format!("{x:.3}");
+                s.trim_end_matches('0').trim_end_matches('.').to_string()
+            };
+            let by = n.seat_by.abs();
+            let way = if n.seat_by > 0.0 { "raises" } else { "lowers" };
+            let label = format!(
+                "Seat the {} on the table ({way} the work offset {} mm)",
+                n.device,
+                f((by * 10.0).round() / 10.0)
+            );
+            let r = ui
+                .button(label)
+                .on_hover_text(format!("Sets {}'s at: ({}, {}, {})", n.setup, f(at[0]), f(at[1]), f(at[2])));
+            st.places.push((format!("camsim:fix:seat:{k}"), r.rect));
+            if r.clicked() {
+                st.request = Some(SimRequest::Seat(n.setup.clone(), at));
+            }
+        }
+    }
+}
+
+/// A machine note's short words, for the verdict and the Setups chip: "Checked against Haas
+/// VF-2's meshes (each grown 6.3 mm for their facets)", "… containing envelopes (meshes not
+/// here)".
+pub fn machine_chip(n: &forge_cam_lang::sim::MachineNote) -> String {
+    let base = format!("Checked against {}'s {}", n.machine_label, n.short());
+    match n.gaps.len() {
+        0 => base,
+        1 => format!("{base} \u{b7} 1 known gap"),
+        g => format!("{base} \u{b7} {g} known gaps"),
+    }
+}
+
+/// The posted code of `setup` played on its machine, at its first machine collision (picked, so
+/// its bodies are drawn hit and the Checks list opens to it).
+pub fn show_on_machine(st: &mut CamSimUi, setup: &str) {
+    let Some(i) = st.sim.setups.iter().position(|s| s.name == setup) else { return };
+    let Some(m) = st.sim.machines.iter().position(|m| m.as_ref().is_ok_and(|mv| mv.setup == i)) else {
+        return;
+    };
+    if st.sim.set_source(Some(m)).is_err() {
+        return;
+    }
+    if let Some(k) = st.sim.markers.iter().position(|x| x.rule == "machine_collision") {
+        let t = st.sim.markers[k].t;
+        st.jump(t);
+        st.issue = Some(k);
+        st.issue_new = true;
+    }
+}
+
+#[cfg(test)]
+mod machine_words_tests {
+    use super::{machine_details, note_words};
+
+    #[test]
+    fn a_machine_checks_details_are_cut_from_its_sentence() {
+        // the seat fix: its machine and `at:` in parentheses of their own (UX-LEAD)
+        let seat = "op1: the vise's base is 5 mm into the table. Seat it on the table: raise the work offset 5 mm (on Haas VF-2 (`haas-vf-2`); in the document: `at: (-381, -211.6, -471.885)`)";
+        let k = machine_details(seat).unwrap();
+        assert_eq!(&seat[..k], "op1: the vise's base is 5 mm into the table. Seat it on the table: raise the work offset 5 mm");
+        // a contact: its line, program, machine and syntax
+        let hit = "op1: the vise's base may reach 25.5 mm into the machine's right trunnion support. Move the work along the table, or turn the vise across (line 13 of program `prog` on Haas UMC-750 (`haas-umc-750`): `raw` against `support-r`; in the document: `at:` elsewhere, or `across:`)";
+        assert!(note_words(hit).ends_with("turn the vise across."));
+        // any other message's parentheses stay
+        assert_eq!(machine_details("rough: 4 of 5 holes are too small (G4 lists them)"), None);
+        assert_eq!(machine_details("a note (in words)"), None);
     }
 }

@@ -266,7 +266,6 @@ impl Shared {
             self.queue(Outgoing::Messages(messages));
         }
     }
-
 }
 
 /// One document's live connection.
@@ -421,7 +420,11 @@ impl Session {
     }
     /// The app applied and checked `op` on `text()` and got `after` (its edit path, unchanged):
     /// queue and send it. Returns the op's id.
-    pub fn local(&self, op: impl Into<forge_sync::Edit>, after: String) -> Result<u64, forge_lang::error::Error> {
+    pub fn local(
+        &self,
+        op: impl Into<forge_sync::Edit>,
+        after: String,
+    ) -> Result<u64, forge_lang::error::Error> {
         let mut s = self.lock();
         let id = s.client.local(op, after)?;
         s.sent.insert(id, Instant::now());
@@ -446,6 +449,19 @@ impl Session {
     pub fn edit(&self, op: Op) -> Result<u64, forge_lang::error::Error> {
         let mut s = self.lock();
         let id = s.client.edit(op)?;
+        s.sent.insert(id, Instant::now());
+        s.flush();
+        Ok(id)
+    }
+    /// An apply-all group, checked on `text()` as one edit: one op id, committed whole or
+    /// refused whole. Refused before anything is queued if it is past the caps
+    /// (`forge_sync::check_edit`).
+    pub fn edit_group(&self, ops: Vec<Op>) -> Result<u64, forge_lang::error::Error> {
+        if forge_sync::check_edit(&forge_sync::Edit::Batch(ops.clone())).is_err() {
+            return Err(forge_lang::error::Error::StaleEdit);
+        }
+        let mut s = self.lock();
+        let id = s.client.edit_group(ops)?;
         s.sent.insert(id, Instant::now());
         s.flush();
         Ok(id)
@@ -549,7 +565,9 @@ fn run(addr: &str, path: &str, shared: &Mutex<Shared>, stop: &AtomicBool, waker:
             .spawn(move || {
                 while let Ok(message) = receive.recv() {
                     let result = match message {
-                        Outgoing::Messages(messages) => messages.iter().try_for_each(|message| w.send(&message.text())),
+                        Outgoing::Messages(messages) => {
+                            messages.iter().try_for_each(|message| w.send(&message.text()))
+                        }
                         Outgoing::Pong(data) => w.pong(&data),
                     };
                     if result.is_err() {

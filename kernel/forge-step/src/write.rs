@@ -20,6 +20,22 @@ pub struct Options {
     pub tol: f64,
     /// The product's name in the file.
     pub name: String,
+    /// The most the file may hold, in bytes: past it the export is refused (`TooLarge`), never
+    /// written on (research/kernel-audit/export-integrity.md).
+    pub max_bytes: usize,
+}
+
+/// `Options::max_bytes`'s default: 256 MiB. The examples' largest STEP (threaded fasteners) is
+/// under 9 MB; a file far past that is a fit running away, not a part.
+pub const MAX_BYTES: usize = 256 << 20;
+
+/// How far a fit may miss before the face is refused (`FitMissed`): a hundred times `tol`, and
+/// at least a micrometre's thousandth over the kernel's own tolerance (1e-3 mm). The examples'
+/// fits stay under twice `tol`; a fit that misses by more stands for a surface no spline at the
+/// fitter's finest grid follows (a degenerate patch: a ring shrunk to a point), and its file
+/// would say a shape the part does not have.
+pub fn fit_limit(tol: f64) -> f64 {
+    (100.0 * tol).max(100.0 * forge_math::tol::LINEAR)
 }
 
 impl Default for Options {
@@ -28,6 +44,7 @@ impl Default for Options {
             schema: Schema::Ap214,
             tol: DEFAULT_TOL,
             name: "part".into(),
+            max_bytes: MAX_BYTES,
         }
     }
 }
@@ -54,6 +71,19 @@ pub enum ExportError {
         face: Option<FaceId>,
     },
     NoSolid,
+    /// A procedural face's B-spline misses its surface by `error` mm, past `limit`
+    /// (`fit_limit`): the file would not hold the part. (Only faces' fits: they are distances
+    /// from the surface itself. Edges' and pcurves' only raise the file's stated uncertainty.)
+    FitMissed {
+        face: Option<forge_topo::Name>,
+        error: f64,
+        limit: f64,
+    },
+    /// The file grew past `limit` bytes (`Options::max_bytes`) and was abandoned there.
+    TooLarge {
+        bytes: usize,
+        limit: usize,
+    },
 }
 
 impl std::fmt::Display for ExportError {
@@ -61,6 +91,17 @@ impl std::fmt::Display for ExportError {
         match self {
             ExportError::NotFinite { face } => write!(f, "a non-finite number in the body ({face:?})"),
             ExportError::NoSolid => write!(f, "the body has no faces"),
+            ExportError::FitMissed { face, error, limit } => write!(
+                f,
+                "a B-spline fit misses {} by {error:.3e} mm, past the {limit:.0e} mm a STEP file may stray: \
+                 the surface degenerates there (is the part a valid solid?)",
+                face.map_or_else(|| "an edge".to_string(), |n| format!("face {:016x}", n.0))
+            ),
+            ExportError::TooLarge { bytes, limit } => write!(
+                f,
+                "the STEP file passed {limit} bytes ({bytes} written): refused, not written on; \
+                 a coarser `tol` makes smaller fits"
+            ),
         }
     }
 }
@@ -548,9 +589,31 @@ pub fn export(body: &Body, opt: &Options) -> Result<Export, ExportError> {
         .collect();
     let vid = |v: VertexId| verts[v.index()];
     // surfaces first: the edges on fitted ones say where on them they lie
-    let surfaces: Vec<u64> = (0..body.faces.len() as u32)
-        .map(|f| w.surface(&body, FaceId(f), opt.tol, &mut face_fits))
-        .collect();
+    // each face's fit within `fit_limit`, and the file within `max_bytes`, or no file
+    let limit = fit_limit(opt.tol);
+    let big = |w: &W| {
+        (w.data.len() > opt.max_bytes).then_some(ExportError::TooLarge {
+            bytes: w.data.len(),
+            limit: opt.max_bytes,
+        })
+    };
+    let mut surfaces: Vec<u64> = Vec::with_capacity(body.faces.len());
+    for f in 0..body.faces.len() as u32 {
+        let mut one = Fit::default();
+        surfaces.push(w.surface(&body, FaceId(f), opt.tol, &mut one));
+        if one.error > limit {
+            return Err(ExportError::FitMissed {
+                face: Some(body.face(FaceId(f)).name),
+                error: one.error,
+                limit,
+            });
+        }
+        face_fits.count += one.count;
+        face_fits.error = face_fits.error.max(one.error);
+        if let Some(e) = big(&w) {
+            return Err(e);
+        }
+    }
     let anchors = coedge_anchors(&body);
     let ctx2 = w.begin();
     w.s("(GEOMETRIC_REPRESENTATION_CONTEXT(2)PARAMETRIC_REPRESENTATION_CONTEXT()REPRESENTATION_CONTEXT('2D SPACE',''))");
@@ -751,7 +814,7 @@ pub fn export(body: &Body, opt: &Options) -> Result<Export, ExportError> {
             2014,
         ),
     };
-    let name = quoted(&opt.name);
+    let name = quoted(local_name(&opt.name));
     let app = w.begin();
     let _ = write!(w.data, "APPLICATION_CONTEXT('{context}')");
     w.end();
@@ -798,6 +861,9 @@ pub fn export(body: &Body, opt: &Options) -> Result<Export, ExportError> {
         return Err(ExportError::NotFinite { face: None });
     }
 
+    if let Some(e) = big(&w) {
+        return Err(e);
+    }
     let schema = match opt.schema {
         Schema::Ap214 => "AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }",
         Schema::Ap242 => "AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 1 1 4 }",
@@ -948,6 +1014,12 @@ fn shell_kinds(body: &Body) -> Vec<(ShellId, ShellKind)> {
 fn holds(a: &forge_math::Box3, b: &forge_math::Box3) -> bool {
     let inside = |p: forge_math::Interval, q: forge_math::Interval| p.lo <= q.lo && p.hi >= q.hi;
     inside(a.x, b.x) && inside(a.y, b.y) && inside(a.z, b.z)
+}
+
+/// A name as a file may carry it: never the path of the machine that wrote it (a document's
+/// directories), only its last part.
+pub fn local_name(name: &str) -> &str {
+    name.rsplit(['/', '\\']).next().unwrap_or(name)
 }
 
 #[cfg(test)]

@@ -8,7 +8,7 @@ model,Coil,"A spring or thread-like coil of a profile, by pitch and turns",
 model,Rib,A thin web from an open sketch line to the faces it meets,
 model,Emboss,"Raise or cut text or a profile onto a face",
 model,Import,"Bring in a STEP, IGES or .brep file as a body",
-model,Decal,Wrap an image onto a face,
+model,Decal,"Place a PNG or JPEG on faces: appearance only, STEP and STL exports are unchanged",
 model,Hole,"Drilled, counterbored, countersunk or tapped holes at sketch points",
 model,Fillet,Round chosen edges by a radius,
 model,Chamfer,Bevel chosen edges by a distance,
@@ -244,7 +244,7 @@ env,Machine Builder,"Machines as real parts: axes, kinematics and limits, and th
 env,Thermoform,"Thermoforming: convert the shape, simulate the forming, check the wall, make the mould",
 env,Flat Pattern,"The sheet metal part flattened: bend lines, the bend table, DXF out",
 env,Bend Simulation,"The part bent on a press brake, bend by bend: the tools, the order, every clearance through the motion",
-env,Robot,"The robot (URDF) made from the assembly: links, joints, limits, collision shapes",
+env,URDF,"The assembly's URDF setup: links, joints, limits and collision shapes for a robot description; opens its setup, or makes one on the first save",
 env,Render Studio,"The picture of the model: style, ground, shadows and camera",
 env,Drawing,"A drawing of the part: views, dimensions and the title block, in a tab of its own",
 env,Simulation,"Structural and motion analysis of the part",
@@ -318,3 +318,5 @@ capture,Record,"Record the environment's simulation frame by frame in its own ti
 capture,Record Turntable,"A video of the view as you see it, the camera once round the model, as MP4 (or PNG frames); for path-traced frames, Render Turntable",record
 capture,Stop Recording,"Stop the recording under way (Esc too); no video is kept, PNG frames so far are",record
 capture,Capture Settings,"Photo and video size, frames a second, the turntable's length, MP4 or PNG frames, the folder",
+model,Simplify,"A simplified copy of this part, linked to it: holes, pockets and bosses up to a size removed, faces you pick kept or removed, previewed as you set them",
+asm,Simplify,"A simplified part made from this assembly, linked to it: components included, excluded or boxed, small details removed, previewed as you set them",

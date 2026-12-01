@@ -78,7 +78,8 @@ impl Gui {
         if let Some(a) = w.export_asked.as_ref().filter(|a| !a.waiting) {
             // a frame when the wait is up (nothing else may draw one meanwhile)
             let left = (a.at_ms + crate::shell::cam::nc::EXPORT_WAIT_MS - crate::viewer::now_ms()).max(0.0);
-            self.ctx.request_repaint_after(std::time::Duration::from_millis(left as u64 + 20));
+            self.ctx
+                .request_repaint_after(std::time::Duration::from_millis(left as u64 + 20));
         }
         // what the workspace just said (an export asked, a refusal) is the shell's status too, as
         // drawn: the status bar draws the workspace's line, and what reads the shell's status
@@ -142,10 +143,22 @@ impl Gui {
             let key = (op.clone(), r.text.clone());
             if w.alt_asked.as_ref() != Some(&key) {
                 w.alt_asked = Some(key);
-                let (text, dir, slot, waker) = (r.text.clone(), w.dir.clone(), w.alt_job.clone(), self.waker.clone());
+                let (text, dir, slot, waker) = (
+                    r.text.clone(),
+                    w.dir.clone(),
+                    w.alt_job.clone(),
+                    self.waker.clone(),
+                );
                 crate::plat::spawn("forge-cam-alt", move || {
-                    let q = forge_cam_quality::alternative_clear(&text, &dir, &op, &forge_cam_quality::Config::default());
-                    let got = q.filter(|q| q.t_min > 0.0).map(|q| (q.t_min, q.t_scurve.max(q.t_min)));
+                    let q = forge_cam_quality::alternative_clear(
+                        &text,
+                        &dir,
+                        &op,
+                        &forge_cam_quality::Config::default(),
+                    );
+                    let got = q
+                        .filter(|q| q.t_min > 0.0)
+                        .map(|q| (q.t_min, q.t_scurve.max(q.t_min)));
                     *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((op, text, got));
                     waker();
                 });
@@ -159,7 +172,7 @@ impl Gui {
             {
                 let _ = forge_dirs::fs::create_dir_all(d);
             }
-            match forge_dirs::fs::write(&path, text.as_bytes()) {
+            match forge_dirs::fs::write_atomic(&path, text.as_bytes()) {
                 Ok(()) => {
                     if path == w.path {
                         w.saved = text;
@@ -295,7 +308,11 @@ impl Gui {
         let free = self.shell.camsim_free(vr);
         let Some(w) = &mut self.shell.cam else { return };
         // what covers the view's bottom: the timeline, and the Document Text panel above it
-        let text = if w.text_open { crate::shell::cam::text_panel_h(free.height()) + 4.0 } else { 0.0 };
+        let text = if w.text_open {
+            crate::shell::cam::text_panel_h(free.height()) + 4.0
+        } else {
+            0.0
+        };
         let cover = vr.bottom() - free.bottom() + text;
         // the turning Section window over the view's bottom right: framed around as a right inset
         // or a bottom one, whichever leaves the more room (UX-LEAD: the part in what is left)
@@ -305,7 +322,11 @@ impl Gui {
                 let bottom = (vr.bottom() - r.top() - cover).max(0.0);
                 let by_right = (vr.width() - right) * (vr.height() - cover);
                 let by_bottom = vr.width() * (vr.height() - cover - bottom);
-                if by_right >= by_bottom { [right, 0.0] } else { [0.0, bottom] }
+                if by_right >= by_bottom {
+                    [right, 0.0]
+                } else {
+                    [0.0, bottom]
+                }
             }
             None => [0.0, 0.0],
         };

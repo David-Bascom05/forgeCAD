@@ -161,6 +161,7 @@ pub fn work(ev: &mut Eval, name: &'static str, args: &[crate::syntax::Arg], span
             id: id.clone(),
             error,
             fit: None,
+            at: None,
         })?
     } else {
         return Ok(Value::Unresolved);

@@ -39,7 +39,8 @@ anchors like `base.end`, `base.side(plan.outline[2])`, `hole.bore`; one copy of 
 place of a hole: `edges(of: bolts[1], crease: "convex")`. Features: extrude cut revolve
 sweep loft coil thread hole fillet (circular, or conic: `fillet(E, r, conic: ratio(0.5))`) chamfer
 shell draft rib pattern, text (in a sketch:
-`label = text("AB-1", at: (x, y), size: s, font: "Open Sans")`, then `extrude(sk.label, h)`), bodies,
+`label = text("AB-1", at: (x, y), size: s, font: "Open Sans")`, then `extrude(sk.label, h)`), decals (appearance only: `logo = decal("logo.png", on: base.end,
+width: 16)`), bodies,
 sheet metal, weldments (`members` along a layout's segments with a standard or sketched section,
 `end_trim`, `end_cap`, `corner_plate`), components and assemblies (`help forge`).
 
@@ -68,9 +69,19 @@ export F urdf effort [J] N velocity [J] V [travel MM] [cut J].. [-o DIR|F.zip]
                             a robot: a link per part or rigid group, mass from materials, joints
                             at their values; refused, with fixes: a closed loop (cut J), no
                             effort/velocity (or --placeholder-limits); research/export/urdf.md
-                            a `robot` document (`src = source("arm.fg")` + overrides) builds and
-                            exports the same way (`forgecad import X.urdf` makes an unlinked one);
-                            research/export/urdf-editor.md
+                            a URDF setup, `arm.urdf.fg` (`urdf` first, then `src = source("arm.fg")`
+                            + overrides) builds and exports the same way, to arm_urdf/
+                            (`forgecad import X.urdf` makes an unlinked one); showcase
+                            examples/urdf/desk_arm; research/export/urdf-editor.md
+export F sdf|mjcf [the urdf words]  the same robot for Gazebo (SDFormat 1.6) or MuJoCo (MJCF),
+                            after URDF's refusals; ball/universal native, a motor per joint at
+                            its effort (MJCF); to arm_sdf/ or arm_mjcf/; tools/simcheck checks
+                            them against the published schemas; research/export/sim.md
+query F ik LINK to X Y Z [rpy R P Y] [tool X Y Z] [from J V]..
+                            the joint values that put LINK's tool point there within the limits,
+                            or why not (OutOfReach, JointLimits, Singular, NoConvergence); typed;
+                            over MCP also the `ik` tool (link, target [x,y,z], rpy, tool, from
+                            {joint: v}), the same reply
 help forge
 ```
 SEL: `faces|edges|verts`, then filters: plane cyl cone .. | line circle | convex concave |
@@ -85,7 +96,7 @@ Ops, as a reply's `fixes` give them; send a fix back unchanged:
 {"op":"SetArg","id":"bolt","arg":"depth","text":"thru"}
 {"op":"Rename","from":"round","to":"blend"}
 ```
-Also AddLocalParam, MakeShared, SplitInstance, DeleteFeature, ReplaceFeature, MoveFeature,
+Also SetParamText (a param that isn't a number: `"text":"\"SHS 50x50x3\""`), AddLocalParam, MakeShared, SplitInstance, DeleteFeature, ReplaceFeature, MoveFeature,
 LiftLiteral, SetProperty; `{"op":"Undo"}` and `{"op":"Redo"}` step through the file's edits. A
 refusal is a typed error and nothing is written; a round too big comes back with a SetParam fix to
 the largest that builds. Errors and lints

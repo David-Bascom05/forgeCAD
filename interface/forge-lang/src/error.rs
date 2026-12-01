@@ -129,6 +129,10 @@ pub fn parse_path(s: &str) -> Option<Vec<Seg>> {
     Some(out)
 }
 
+/// Handles (`@e..`) a refusal names (`Error::Build::at`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Handles(pub Vec<String>);
+
 /// A refused size's fix (`Options::fit_sizes`): the param driving it, a value built with it,
 /// and, when the search met a refusal below a size that built, where the kernel's answer was
 /// not monotone in the size.
@@ -181,6 +185,9 @@ pub enum Scope {
 pub enum Op {
     /// The param's whole right-hand side becomes this literal.
     SetParam { param: ParamKey, value: Literal },
+    /// The param's whole right-hand side becomes this expression, as written: what isn't one
+    /// number (a section's designation `"SHS 50x50x3"`, a list). SetParam's for a number.
+    SetParamText { param: ParamKey, text: String },
     /// `param FEATURE.name = value`, put in above the feature's statement.
     AddLocalParam {
         feature: Vec<Seg>,
@@ -229,6 +236,11 @@ impl Op {
                 ("op", "SetParam".into()),
                 ("param", param.to_string().into()),
                 ("value", lit(value)),
+            ]),
+            Op::SetParamText { param, text } => Json::obj(vec![
+                ("op", "SetParamText".into()),
+                ("param", param.to_string().into()),
+                ("text", text.as_str().into()),
             ]),
             Op::AddLocalParam { feature, name, value } => Json::obj(vec![
                 ("op", "AddLocalParam".into()),
@@ -315,6 +327,10 @@ impl Op {
             "SetParam" => Op::SetParam {
                 param: ParamKey::parse(&s("param")?)?,
                 value: lit("value")?,
+            },
+            "SetParamText" => Op::SetParamText {
+                param: ParamKey::parse(&s("param")?)?,
+                text: s("text")?,
             },
             "AddLocalParam" => Op::AddLocalParam {
                 feature: parse_path(&s("feature")?)?,
@@ -745,6 +761,10 @@ pub enum Error {
         error: forge_model::RegenError,
         /// The largest value of the param driving a refused size that builds (`Options::fit_sizes`).
         fit: Option<Box<Fit>>,
+        /// The edges the kernel named in its refusal, as handles (`@e..`) on the part as it stood
+        /// before the feature: `query F '@e..' --at` the feature before finds them. Boxed: the
+        /// error stays small.
+        at: Option<Box<Handles>>,
     },
     /// A tapered extrude whose outline closes up before its depth (a lint): built to where it
     /// closes, the pyramid or ridge its walls make, `at` from its sketch where `depth` was asked.
@@ -1135,6 +1155,17 @@ impl Error {
                 param: fit.param.clone(),
                 value: fit.value,
             }],
+            // a round that shrinks to nothing builds at no size: the part as it was without it
+            Build {
+                id,
+                error:
+                    forge_model::RegenError::Fillet {
+                        error: forge_ops::FilletError::Tangency { .. },
+                        ..
+                    },
+                fit: None,
+                ..
+            } => vec![Op::DeleteFeature { id: id.clone() }],
             // as deep as it closes, or as steep as reaches the depth
             TaperCloses { fixes, .. } => fixes
                 .iter()
@@ -1271,6 +1302,12 @@ impl Error {
             SplinePointsMeet { index, .. } => {
                 format!("the spline's points {index} and {} are one point", index + 1)
             }
+            // the header URDF setups had before: what to write instead
+            UnknownName { name, .. } if name == crate::urdf::RETIRED_HEADER => format!(
+                "unknown name {name}: `{name}` is not a document header; a URDF setup starts with `{}` (name the file ASSEMBLY{})",
+                crate::urdf::HEADER,
+                crate::urdf::SETUP_SUFFIX
+            ),
             UnknownName { name, .. } => format!("unknown name {name}"),
             UnknownMember { ty, member, .. } => format!("{ty:?} has no member {member}"),
             UnknownArg { func, arg, .. } => format!("{func} takes no argument {arg}"),
@@ -1309,8 +1346,11 @@ impl Error {
             }
             SketchKernel { sketch, error, .. } => format!("sketch {sketch}: {}", words(error)),
             SketchProfile { sketch, error, .. } => format!("sketch {sketch}: {}", words(error)),
-            Build { id, error, fit, .. } => {
+            Build { id, error, fit, at, .. } => {
                 let mut t = format!("{id}: the kernel refused it: {}", regen_text(error));
+                if let Some(at) = at {
+                    t.push_str(&format!(" (at {}, on the part before {id})", at.0.join(" ")));
+                }
                 if let Some(Intermittent { from, to, why }) = fit.as_ref().and_then(|f| f.intermittent.as_ref()) {
                     let (n, v) = (forge_agent::short, fit.as_ref().map_or(0.0, |f| f.value.value));
                     t.push_str(&format!(
@@ -1464,7 +1504,12 @@ impl Error {
             UnknownMember { ty, member, .. } => vec![("type", s(&format!("{ty:?}"))), ("member", s(member))],
             UnknownArg { func, arg, .. } => vec![("func", s(func)), ("arg", s(arg))],
             MissingArg { func, arg, .. } => vec![("func", s(func)), ("arg", s(arg))],
-            DuplicateId { id, .. } | Build { id, .. } => vec![("id", s(id))],
+            DuplicateId { id, .. } => vec![("id", s(id))],
+            Build { id, at: Some(at), .. } => vec![
+                ("id", s(id)),
+                ("edges", Json::Arr(at.0.iter().map(|a| s(a)).collect())),
+            ],
+            Build { id, .. } => vec![("id", s(id))],
             HistoryIdClash { id, other, .. } => vec![("id", s(id)), ("other", s(other))],
             NotARead { text, .. } => vec![("text", s(text))],
             NoFace { id, role, .. } | NotPlanar { id, role, .. } => {
@@ -1557,6 +1602,8 @@ pub enum Warning {
     Thermo(Box<crate::thermo::ThermoNote>),
     /// An assembly's warning (redundancy, interference) or information (intended contact).
     Asm(Box<crate::asm::AsmNote>),
+    /// A decal's faces gone, its centre off them, its map wrong for them (`decal.rs`).
+    Decal(Box<crate::decal::DecalNote>),
 }
 
 impl Warning {
@@ -1577,8 +1624,24 @@ impl Warning {
         if let Warning::Thermo(n) = self {
             return n.json(src);
         }
+        if let Warning::Decal(n) = self {
+            let (l, c, ..) = n.span.lines(src);
+            return Json::obj(vec![
+                ("kind", n.issue.kind().into()),
+                ("severity", "warning".into()),
+                ("id", n.id.as_str().into()),
+                ("message", n.issue.words().into()),
+                ("line", (l as f64).into()),
+                ("col", (c as f64).into()),
+                ("fixes", Json::Arr(n.fixes.iter().map(Op::json).collect())),
+            ]);
+        }
         let (kind, span, mut data): (&str, Span, Vec<(&str, Json)>) = match self {
-            Warning::Lint(_) | Warning::Sheet(_) | Warning::Asm(_) | Warning::Thermo(_) => {
+            Warning::Lint(_)
+            | Warning::Sheet(_)
+            | Warning::Asm(_)
+            | Warning::Thermo(_)
+            | Warning::Decal(_) => {
                 unreachable!("above")
             }
             Warning::UnderConstrained { span, sketch, dof } => (
@@ -1625,6 +1688,14 @@ pub(crate) fn regen_text(e: &forge_model::RegenError) -> String {
             ..
         } => format!("{what} is not supported"),
         G::Extent { error, .. } => extent_text(error),
+        G::Fillet {
+            error: forge_ops::FilletError::Tangency { .. },
+            ..
+        } => "fillet: tangency: the round shrinks to nothing where the edge's two faces turn \
+              tangent (as where two bores of one size cross): no radius rounds it; pick the edges \
+              without it, or make the bores differ in size"
+            .into(),
+        G::Fillet { error, .. } => format!("fillet: {}", words(error)),
         _ => words(e),
     }
 }
