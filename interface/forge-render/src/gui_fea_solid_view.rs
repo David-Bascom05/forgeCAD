@@ -6,6 +6,7 @@ use super::gui_fea_view::{
 };
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use forge_fea_lang::solid::SolidPreview;
+use forge_fea_lang::solid::results::Results;
 use forge_math::Point3;
 use std::collections::HashSet;
 
@@ -144,6 +145,75 @@ pub(super) struct Inspector {
     control: Option<usize>,
     /// The size for Size this face, mm.
     face_size: String,
+    /// What the view colours by, once solved.
+    shown: Shown,
+    /// Draw the deformed shape, magnified by `scale` (blank: automatic).
+    deformed: bool,
+    scale: String,
+    /// What the raster and projection were made for: redraw when it changes.
+    drawn: Option<(Shown, bool, u64, u64)>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub(super) enum Shown {
+    #[default]
+    Quality,
+    VonMises,
+    Displacement,
+}
+
+impl Shown {
+    fn field(self, r: &Results) -> Option<Vec<f64>> {
+        match self {
+            Self::Quality => None,
+            Self::VonMises => Some(r.von_mises.clone()),
+            Self::Displacement => Some(r.u.iter().map(|u| u.length()).collect()),
+        }
+    }
+    fn unit(self) -> &'static str {
+        match self {
+            Self::Displacement => "mm",
+            _ => "MPa",
+        }
+    }
+}
+
+/// The magnification that shows the largest displacement at a twentieth of the part's size.
+fn auto_scale(doc: &Document, r: &Results) -> f64 {
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for p in &doc.points {
+        for (k, v) in [p.x, p.y, p.z].into_iter().enumerate() {
+            lo[k] = lo[k].min(v);
+            hi[k] = hi[k].max(v);
+        }
+    }
+    let size = (0..3).map(|k| hi[k] - lo[k]).fold(0., f64::max);
+    let umax = r.u.iter().map(|u| u.length()).fold(0., f64::max);
+    if umax > 0. && size > 0. {
+        0.05 * size / umax
+    } else {
+        1.
+    }
+}
+
+/// A number for the sheet to 4 significant digits; scientific when very small or large.
+fn sig(v: f64) -> String {
+    if v == 0. || !v.is_finite() {
+        return if v == 0. { "0".into() } else { format!("{v}") };
+    }
+    let a = v.abs();
+    if !(1e-3..1e6).contains(&a) {
+        return format!("{v:.3e}");
+    }
+    let digits = (3 - forge_lang::units::decimal_exponent(a)).max(0) as usize;
+    format!("{v:.digits$}")
+}
+
+/// A vector's components to 4 significant digits, those below 1e-9 of the largest as 0.
+fn sig3(v: forge_math::Vec3) -> String {
+    let big = v.x.abs().max(v.y.abs()).max(v.z.abs());
+    let c = |x: f64| if x.abs() <= 1e-9 * big { "0".into() } else { sig(x) };
+    format!("({}, {}, {})", c(v.x), c(v.y), c(v.z))
 }
 
 impl Inspector {
@@ -184,7 +254,14 @@ impl Inspector {
     }
 }
 
-fn canvas(ui: &mut Ui, area: Rect, doc: &Document, state: &mut Inspector, places: &mut Vec<(String, Rect)>) {
+fn canvas(
+    ui: &mut Ui,
+    area: Rect,
+    doc: &Document,
+    results: Option<&Results>,
+    state: &mut Inspector,
+    places: &mut Vec<(String, Rect)>,
+) {
     let pointer = ui.interact(
         area,
         ui.scope_id().with("fea-solid-mesh"),
@@ -196,9 +273,46 @@ fn canvas(ui: &mut Ui, area: Rect, doc: &Document, state: &mut Inspector, places
         Some(i) => (&i.points, &i.triangles, &i.qualities),
         None => (&doc.points, &doc.triangles, &doc.qualities),
     };
+    // a result changes the colours (and with the deformed shape, the places): redraw
+    let shown = if results.is_some() {
+        state.shown
+    } else {
+        Shown::Quality
+    };
+    let scale_bits = state.scale.trim().parse::<f64>().map_or(0, f64::to_bits);
+    let key = (
+        shown,
+        state.deformed && results.is_some(),
+        scale_bits,
+        results.map_or(0, |r| r.u.len() as u64),
+    );
+    if state.drawn != Some(key) {
+        state.drawn = Some(key);
+        state.projection = None;
+        state.raster = None;
+    }
+    let global = |local: usize| isolate.map_or(local, |i| i.nodes[local]);
+    let deformed: Option<Vec<Point3>> = results.filter(|_| state.deformed).map(|r| {
+        let k = state
+            .scale
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && *v > 0.)
+            .unwrap_or_else(|| auto_scale(doc, r));
+        points
+            .iter()
+            .enumerate()
+            .map(|(n, p)| {
+                let u = r.u[global(n)];
+                Point3::new(p.x + k * u.x, p.y + k * u.y, p.z + k * u.z)
+            })
+            .collect()
+    });
+    let drawn_points: &[Point3] = deformed.as_deref().unwrap_or(points);
     let pr = state
         .projection
-        .get_or_insert_with(|| Projection::new(points, state.view));
+        .get_or_insert_with(|| Projection::new(drawn_points, state.view));
     let size = raster_size(area, ui.input(|i| i.max_texture_side));
     let center = state.center.unwrap_or_else(|| pr.center());
     let scale = pr.scale(size) * state.zoom;
@@ -210,7 +324,25 @@ fn canvas(ui: &mut Ui, area: Rect, doc: &Document, state: &mut Inspector, places
         state.raster = Some(Raster::new(size, center, scale));
     }
     let raster = state.raster.as_mut().unwrap();
-    raster.draw(ui.ctx(), triangles, qualities, pr);
+    match results.and_then(|r| shown.field(r)) {
+        Some(field) => {
+            let (lo, hi) = field
+                .iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &v| {
+                    (a.min(v), b.max(v))
+                });
+            let span = (hi - lo).max(f64::MIN_POSITIVE);
+            let fills: Vec<Color32> = triangles
+                .iter()
+                .map(|t| {
+                    let mean = t.iter().map(|&n| field[global(n as usize)]).sum::<f64>() / 3.;
+                    super::gui_fea_view::ramp((mean - lo) / span)
+                })
+                .collect();
+            raster.draw_filled(ui.ctx(), triangles, &fills, pr);
+        }
+        None => raster.draw(ui.ctx(), triangles, qualities, pr),
+    }
     if pointer.drag_started() {
         state.drag = ui.input(|i| i.pointer.press_origin());
     }
@@ -315,7 +447,8 @@ pub(super) fn show(
     let state = &mut s.solid_inspector;
     if let Some(doc) = doc {
         state.reset(s.revision, doc);
-        canvas(ui, area, doc, state, places);
+        let results = s.results.as_ref().filter(|r| r.0 == s.revision).map(|r| &*r.1);
+        canvas(ui, area, doc, results, state, places);
     } else {
         ui.painter().text(
             area.center(),
@@ -366,6 +499,93 @@ pub(super) fn show(
                         forge_fea_lang::solve_method(unknowns, tied)
                     ));
                     note(places, "solver", r.rect);
+                    // Solve (the ribbon's), then the results: what is coloured, the deformed
+                    // shape, the legend and the numbers a person reads
+                    if control(ui, places, "solve", "Solve", !s.solving) {
+                        action = Some(Action::Solve(s.revision));
+                    }
+                    if s.solving {
+                        ui.label("Solving…");
+                    }
+                    if let Some((_, r, seconds)) = s.results.as_ref().filter(|r| r.0 == s.revision) {
+                        ui.separator();
+                        ui.label(egui::RichText::new("Results").strong());
+                        ui.horizontal_wrapped(|ui| {
+                            for (key, label, shown) in [
+                                ("show-quality", "Mesh quality", Shown::Quality),
+                                ("show-von-mises", "Von Mises", Shown::VonMises),
+                                ("show-displacement", "Displacement", Shown::Displacement),
+                            ] {
+                                let b = ui.selectable_label(state.shown == shown, label);
+                                note(places, key, b.rect);
+                                if b.clicked() {
+                                    state.shown = shown;
+                                }
+                            }
+                        });
+                        if let Some(field) = state.shown.field(r) {
+                            let (lo, hi) = field
+                                .iter()
+                                .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &v| {
+                                    (a.min(v), b.max(v))
+                                });
+                            let unit = state.shown.unit();
+                            super::gui_fea_view::legend(
+                                ui,
+                                places,
+                                &format!("{} {unit}", sig(lo)),
+                                &format!("{} {unit}", sig(hi)),
+                            );
+                        }
+                        ui.horizontal(|ui| {
+                            let b = ui.checkbox(&mut state.deformed, "Deformed shape ×");
+                            note(places, "deformed", b.rect);
+                            let field = ui.add_enabled(
+                                state.deformed,
+                                egui::TextEdit::singleline(&mut state.scale)
+                                    .desired_width(70.)
+                                    .hint_text(sig(auto_scale(doc, r))),
+                            );
+                            note(places, "deform-scale", field.rect);
+                        });
+                        let argmax = |v: &[f64]| {
+                            v.iter()
+                                .enumerate()
+                                .fold(
+                                    (0, f64::NEG_INFINITY),
+                                    |(i, m), (j, &x)| if x > m { (j, x) } else { (i, m) },
+                                )
+                        };
+                        let (n_vm, vm) = argmax(&r.von_mises);
+                        let mags: Vec<f64> = r.u.iter().map(|u| u.length()).collect();
+                        let (n_u, um) = argmax(&mags);
+                        let row = ui.label(format!("Max von Mises {} MPa · node {}", sig(vm), n_vm + 1));
+                        note(places, "result-max-stress", row.rect);
+                        ui.label(format!("Max displacement {} mm · node {}", sig(um), n_u + 1));
+                        ui.label(format!("Reaction {} N", sig3(r.reaction)));
+                        super::gui_fea_view::caption(
+                            ui,
+                            &format!(
+                                "Solved in {seconds:.1} s{} · free residual {:.1e} N",
+                                r.iterative
+                                    .map_or(String::new(), |(it, _)| format!(" · {it} CG iterations")),
+                                r.free_residual_n
+                            ),
+                        );
+                        // the picked node's values: click a face in Nodes mode
+                        if let Some(n) = state.node {
+                            let u = r.u[n];
+                            let row = ui.strong(format!("Node {} result", n + 1));
+                            note(places, "probe", row.rect);
+                            ui.label(format!("Von Mises {} MPa", sig(r.von_mises[n])));
+                            ui.label(format!("Displacement {} mm {}", sig(u.length()), sig3(u)));
+                        } else {
+                            super::gui_fea_view::caption(
+                                ui,
+                                "Pick Nodes, then click the part to probe a node.",
+                            );
+                        }
+                    }
                     ui.horizontal_wrapped(|ui| {
                         for (key, text, v) in [
                             ("iso", "Iso", View::Iso),
@@ -523,7 +743,7 @@ pub(super) fn show(
                     }
                 });
                 // a save is said in the status bar; the sheet keeps what needs attention
-                if !status.starts_with("Saved ") {
+                if !status.starts_with("Saved ") && !status.starts_with("Solved in ") {
                     ui.label(status);
                 }
                 if let Some(doc) = doc {
@@ -670,6 +890,18 @@ pub(super) fn ui_state(s: &Session) -> forge_agent::json::Json {
             p.map_or(Json::Null, |p| p.part.display().to_string().into()),
         ),
         ("size_mm", p.map_or(Json::Null, |p| Json::Num(p.study.h))),
+        ("solving", s.solving.into()),
+        (
+            "max_von_mises",
+            s.results
+                .as_ref()
+                .filter(|r| r.0 == s.revision)
+                .map_or(Json::Null, |r| {
+                    format!("{:?}", r.1.von_mises.iter().fold(0., |m: f64, &v| m.max(v))).into()
+                }),
+        ),
+        ("shown", format!("{:?}", s.solid_inspector.shown).into()),
+        ("deformed", s.solid_inspector.deformed.into()),
         (
             "local_mm",
             p.filter(|p| p.study.refine.is_some())
@@ -694,4 +926,20 @@ pub(super) fn ui_state(s: &Session) -> forge_agent::json::Json {
             (valid && i.raster.as_ref().is_some_and(|r| r.texture.is_some())).into(),
         ),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn sheet_numbers_read_at_four_significant_digits() {
+        assert_eq!(super::sig(7.9804), "7.980");
+        assert_eq!(super::sig(528.0000001), "528.0");
+        assert_eq!(super::sig(0.00237), "0.002370");
+        assert_eq!(super::sig(0.0000234), "2.340e-5");
+        assert_eq!(super::sig(0.), "0");
+        assert_eq!(
+            super::sig3(forge_math::Vec3::new(-2.3e-12, 1e-13, 528.)),
+            "(0, 0, 528.0)"
+        );
+    }
 }

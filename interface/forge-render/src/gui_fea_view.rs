@@ -23,6 +23,8 @@ pub(super) enum Action {
     AddControl(forge_fea_lang::mesh_control::Control, u64),
     /// Remove the one-based `mesh_controls` entry, if still at this revision.
     RemoveControl(usize, u64),
+    /// Solve the solid study's active case in the background, if still at this revision.
+    Solve(u64),
     Undo,
     Redo,
     Save,
@@ -205,6 +207,18 @@ fn edge(a: [f64; 3], b: [f64; 3], x: f64, y: f64) -> f64 {
 
 impl Scan {
     pub(super) fn new(t: [[f64; 3]; 3], size: [usize; 2], quality: f64) -> Option<Self> {
+        let fill = if quality < 0.2 {
+            Color32::from_rgb(228, 132, 82)
+        } else if quality < 0.5 {
+            Color32::from_rgb(172, 184, 143)
+        } else {
+            Color32::from_rgb(137, 181, 194)
+        };
+        Self::filled(t, size, fill)
+    }
+
+    /// A triangle to rasterise in one colour.
+    pub(super) fn filled(t: [[f64; 3]; 3], size: [usize; 2], fill: Color32) -> Option<Self> {
         let [a, b, c] = t;
         let area = edge(a, b, c[0], c[1]);
         if !area.is_finite() || area == 0. {
@@ -228,13 +242,6 @@ impl Scan {
             let y = p[1] - q[1];
             (x * x + y * y).sqrt()
         });
-        let fill = if quality < 0.2 {
-            Color32::from_rgb(228, 132, 82)
-        } else if quality < 0.5 {
-            Color32::from_rgb(172, 184, 143)
-        } else {
-            Color32::from_rgb(137, 181, 194)
-        };
         Some(Self {
             triangle: t,
             area,
@@ -401,6 +408,27 @@ impl Raster {
         qualities: &[f64],
         pr: &Projection,
     ) {
+        self.draw_by(ctx, triangles, pr, |t, size, i| Scan::new(t, size, qualities[i]));
+    }
+
+    /// Draw with one colour per triangle (a result contour).
+    pub(super) fn draw_filled(
+        &mut self,
+        ctx: &egui::Context,
+        triangles: &[[u32; 3]],
+        fills: &[Color32],
+        pr: &Projection,
+    ) {
+        self.draw_by(ctx, triangles, pr, |t, size, i| Scan::filled(t, size, fills[i]));
+    }
+
+    fn draw_by(
+        &mut self,
+        ctx: &egui::Context,
+        triangles: &[[u32; 3]],
+        pr: &Projection,
+        scan: impl Fn([[f64; 3]; 3], [usize; 2], usize) -> Option<Scan>,
+    ) {
         if self.texture.is_some() {
             return;
         }
@@ -409,7 +437,7 @@ impl Raster {
             if self.scan.is_none() {
                 budget = budget.saturating_sub(24);
                 let tri = triangles[self.element].map(|i| self.pixel(pr.nodes[i as usize]));
-                self.scan = Scan::new(tri, self.size, qualities[self.element]);
+                self.scan = scan(tri, self.size, self.element);
                 if self.scan.is_none() {
                     self.element += 1;
                     continue;
@@ -719,6 +747,44 @@ pub(super) fn controls_json(controls: &[forge_fea_lang::mesh_control::Status]) -
 pub(super) const PANEL_W: f32 = 340.;
 
 /// A hint or legend at the theme's caption size (§10: nothing under 11 px).
+/// Contour bands: the colour of `t` in [0, 1] in ten even bands, blue (low) to red (high).
+pub(super) fn ramp(t: f64) -> Color32 {
+    const STOPS: [[u8; 3]; 6] = [
+        [59, 76, 192],
+        [80, 150, 220],
+        [110, 200, 170],
+        [220, 215, 100],
+        [240, 150, 70],
+        [200, 50, 45],
+    ];
+    let t = if t.is_finite() { t.clamp(0., 1.) } else { 0. };
+    // banded: each band takes the colour at its middle
+    let band = ((t * 10.).floor().min(9.) + 0.5) / 10.;
+    let x = band * (STOPS.len() - 1) as f64;
+    let i = (x.floor() as usize).min(STOPS.len() - 2);
+    let f = x - i as f64;
+    let mix = |k: usize| (STOPS[i][k] as f64 * (1. - f) + STOPS[i + 1][k] as f64 * f).round() as u8;
+    Color32::from_rgb(mix(0), mix(1), mix(2))
+}
+
+/// The contour legend: the band colours from low to high, with the two ends' values.
+pub(super) fn legend(ui: &mut Ui, places: &mut Vec<(String, Rect)>, low: &str, high: &str) {
+    ui.horizontal(|ui| {
+        caption(ui, low);
+        let (r, _) = ui.allocate_exact_size(Vec2::new(150., 12.), Sense::hover());
+        for k in 0..10 {
+            let w = r.width() / 10.;
+            let band = Rect::from_min_size(
+                Pos2::new(r.left() + k as f32 * w, r.top()),
+                Vec2::new(w, r.height()),
+            );
+            ui.painter().rect_filled(band, 0., ramp((k as f64 + 0.5) / 10.));
+        }
+        note(places, "legend", r);
+        caption(ui, high);
+    });
+}
+
 /// A count with its thousands grouped: "335,565".
 pub(super) fn grouped(n: usize) -> String {
     let digits = n.to_string();

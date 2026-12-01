@@ -1,7 +1,8 @@
 //! A solid study solved for the editor: the displacement and nodal stress fields, and the
 //! quantities a person reads from them, computed exactly as `forgecad fea STUDY --case NAME`.
 use super::{Domain, Study};
-use forge_fea::{Mesh, PreparedModel, ResultField};
+pub use forge_fea::Mesh;
+use forge_fea::{PreparedModel, ResultField};
 use forge_math::Vec3;
 
 /// The fields the editor draws and the numbers it reports.
@@ -21,6 +22,8 @@ pub struct Results {
     /// Iterations and residual when the solve ran iteratively.
     pub iterative: Option<(usize, f64)>,
     pub unknowns: usize,
+    /// Wall-clock of the solve, seconds; set by the caller that timed it.
+    pub seconds: f64,
 }
 
 /// Von Mises stress of a stress tensor xx, yy, zz, xy, yz, zx.
@@ -35,7 +38,7 @@ pub fn solve(study: &Study, domain: &Domain) -> Result<Results, String> {
     solve_mesh(study, &domain.mesh, domain.restraints.as_ref())
 }
 
-pub(crate) fn solve_mesh(
+pub fn solve_mesh(
     study: &Study,
     mesh: &Mesh,
     restraints: Option<&(Vec<u8>, Vec<usize>)>,
@@ -60,6 +63,7 @@ pub(crate) fn solve_mesh(
         free_residual_n: field.free_residual_n,
         iterative: field.iterative.map(|s| (s.iterations, s.relative_residual)),
         unknowns,
+        seconds: 0.,
         u: field.u,
         stress,
     })

@@ -40,7 +40,7 @@ pub const RIBBON_KEYS: &[&str] = &[
 ];
 
 /// The keys the ribbon owns in a solid study only (a shell's `split` is its edge split).
-pub const SOLID_KEYS: &[&str] = &["isolate", "split"];
+pub const SOLID_KEYS: &[&str] = &["isolate", "split", "solve"];
 
 /// Whether the ribbon owns a view key in a study of this kind.
 pub fn owns(kind: Kind, key: &str) -> bool {
@@ -68,6 +68,7 @@ pub fn tip(key: &str) -> &'static str {
         "worst" => "Select the element of lowest quality and frame it",
         "isolate" => "Show only the selected Tet10, or the full mesh again",
         "split" => "Split the selected Tet10 at its centroid, keeping the boundary",
+        "solve" => "Solve the active load case; stress and displacement then show in the view",
         "undo" => "Undo the last mesh edit",
         "redo" => "Redo the mesh edit undone",
         "save" => "Write the study to its file",
@@ -83,6 +84,7 @@ pub fn why_off(name: &str) -> Option<&'static str> {
         "Undo" => "No mesh edit to undo",
         "Redo" => "No mesh edit to redo",
         "Save" => "The study has no unsaved edits",
+        "Solve" => "Solving now, or the mesh is not ready",
         "Zoom In" | "Zoom Out" => "At the zoom limit",
         _ => return None,
     })
@@ -147,15 +149,18 @@ pub(in crate::shell) fn groups(s: &Shell) -> Vec<Group> {
             vec![cmd("Locate Worst Element", "warning", "worst")],
             vec![],
         )),
-        Kind::Solid => out.push(g(
-            "Mesh",
-            vec![
-                cmd("Locate Worst Element", "warning", "worst"),
-                cmd("Isolate", "eye", "isolate"),
-                cmd("Split", "split", "split"),
-            ],
-            vec![],
-        )),
+        Kind::Solid => {
+            out.push(g(
+                "Mesh",
+                vec![
+                    cmd("Locate Worst Element", "warning", "worst"),
+                    cmd("Isolate", "eye", "isolate"),
+                    cmd("Split", "split", "split"),
+                ],
+                vec![],
+            ));
+            out.push(g("Analysis", vec![cmd("Solve", "play", "solve")], vec![]));
+        }
         Kind::Assembly => {}
     }
     let mut document = vec![cmd("Save", "save", "save")];

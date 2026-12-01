@@ -1,6 +1,7 @@
 //! Structural study text and its revision-bound preview, owned by the document tab.
 use super::gui_fea_assembly_view::solids as solid_assembly;
 use super::{Gui, LastBuilt, Waker, gui_fea_assembly_view, gui_fea_solid_view, gui_fea_view, name_of};
+use forge_fea_lang::solid::results::Results;
 use forge_fea_lang::{AssemblyCache, AssemblyPreview, Preview};
 use forge_lang::deps::{self, Deps};
 #[cfg(not(target_arch = "wasm32"))]
@@ -135,6 +136,11 @@ pub(crate) struct Session {
     undo: Vec<String>,
     redo: Vec<String>,
     job: Option<(u64, Receiver<Completed>)>,
+    /// A running solve of the solid study, by revision.
+    solve: Option<(u64, Receiver<Result<Results, String>>)>,
+    /// The solved fields of the solid study, by the revision they are for, and how long it took.
+    pub(super) results: Option<(u64, Arc<Results>, f64)>,
+    pub(super) solving: bool,
     mode: Mode,
     assembly_cache: Option<AssemblyCache>,
 }
@@ -169,6 +175,9 @@ impl Session {
             undo,
             redo,
             job: None,
+            solve: None,
+            results: None,
+            solving: false,
             mode,
             assembly_cache: None,
         }
@@ -472,7 +481,62 @@ impl Session {
         }
     }
 
+    /// Start solving the solid study at this revision, in the background.
+    fn start_solve(&mut self, wake: &Waker) {
+        let Some(doc) = self.solid.as_ref() else { return };
+        let p = &doc.preview;
+        let mesh = forge_fea_lang::solid::results::Mesh {
+            points: p.domain.mesh.points.clone(),
+            cells: p.domain.mesh.cells.clone(),
+            fixed: p.domain.mesh.fixed.clone(),
+            loaded: p.domain.mesh.loaded.clone(),
+        };
+        let study = p.study.clone();
+        let restraints = p.domain.restraints.clone();
+        let (tx, rx) = mpsc::channel();
+        self.solve = Some((self.revision, rx));
+        self.solving = true;
+        self.status = "Solving…".into();
+        let wake = wake.clone();
+        crate::plat::spawn("forge-fea-solve", move || {
+            let start = crate::plat::Instant::now();
+            let result = forge_fea_lang::solid::results::solve_mesh(&study, &mesh, restraints.as_ref()).map(
+                |mut r| {
+                    r.seconds = start.elapsed().as_secs_f64();
+                    r
+                },
+            );
+            let _ = tx.send(result);
+            wake();
+        });
+    }
+
+    fn poll_solve(&mut self) {
+        let Some((asked, rx)) = &self.solve else { return };
+        let asked = *asked;
+        let outcome = match rx.try_recv() {
+            Ok(r) => Some(r),
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Some(Err("The solve ended without a result".into())),
+        };
+        self.solve = None;
+        self.solving = false;
+        if asked != self.revision {
+            return;
+        }
+        match outcome {
+            Some(Ok(r)) => {
+                let seconds = r.seconds;
+                self.status = format!("Solved in {seconds:.1} s");
+                self.results = Some((asked, Arc::new(r), seconds));
+            }
+            Some(Err(why)) => self.status = format!("Solve failed · {why}"),
+            None => {}
+        }
+    }
+
     fn poll(&mut self, wake: &Waker) {
+        self.poll_solve();
         if let Some((asked, job)) = &self.job {
             match job.try_recv() {
                 Ok(done) => {
@@ -739,6 +803,11 @@ impl Gui {
                     }
                 }
             }
+            Action::Solve(revision) => {
+                if session.revision == revision && !session.solving && session.solid.is_some() {
+                    session.start_solve(&self.waker);
+                }
+            }
             Action::RemoveControl(index, revision) => {
                 if session.revision == revision && session.clean_study_current() {
                     match forge_fea_lang::mesh_control::remove(&session.source, index) {
@@ -791,6 +860,13 @@ impl Gui {
     }
 
     /// Fingerprint of the FE geometry published in the current editor tab.
+    /// The largest nodal von Mises stress of the solid study's current results, MPa.
+    pub fn fea_solid_max_von_mises(&self) -> Option<f64> {
+        let session = self.fea.as_ref()?;
+        let (revision, r, _) = session.results.as_ref()?;
+        (*revision == session.revision).then(|| r.von_mises.iter().fold(0., |m: f64, &v| m.max(v)))
+    }
+
     pub fn fea_mesh_signature(&self) -> Option<String> {
         let session = self.fea.as_ref().filter(|s| !s.pending && s.error.is_none())?;
         if let Some(doc) = &session.solid_assembly {
