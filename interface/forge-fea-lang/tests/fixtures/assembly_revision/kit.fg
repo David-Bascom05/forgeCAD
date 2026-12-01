@@ -1,0 +1,5 @@
+assembly
+front_a = part("front.fg", ground: true, at: (0,0,10))
+back_a = part("back.fg", ground: true)
+front_b = part("front.fg", ground: true, at: (85,0,10))
+back_b = part("back.fg", ground: true, at: (85,0,0))

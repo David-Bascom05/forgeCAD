@@ -527,6 +527,8 @@ dependencies = [
  "forge-cam-import",
  "forge-cam-lang",
  "forge-dirs",
+ "forge-fea",
+ "forge-fea-lang",
  "forge-geom",
  "forge-import",
  "forge-keep",
@@ -540,6 +542,7 @@ dependencies = [
  "forge-model",
  "forge-ops",
  "forge-post",
+ "forge-sheet",
  "forge-step",
  "forge-tooling-builder",
  "forge-topo",
@@ -612,6 +615,39 @@ dependencies = [
  "forge-ops",
  "forge-proof",
  "forge-topo",
+]
+
+[[package]]
+name = "forge-fea"
+version = "0.1.0"
+dependencies = [
+ "forge-math",
+ "forge-thermo",
+]
+
+[[package]]
+name = "forge-fea-lang"
+version = "0.1.0"
+dependencies = [
+ "forge-bool",
+ "forge-dirs",
+ "forge-fea",
+ "forge-geom",
+ "forge-lang",
+ "forge-math",
+ "forge-mesh",
+ "forge-model",
+ "forge-ops",
+ "forge-sheet",
+ "forge-topo",
+]
+
+[[package]]
+name = "forge-fea-verify"
+version = "0.1.0"
+dependencies = [
+ "forge-fea",
+ "forge-math",
 ]
 
 [[package]]

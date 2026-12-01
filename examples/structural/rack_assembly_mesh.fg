@@ -1,0 +1,3 @@
+structural
+assembly = "../rack18u/asm/rack.fg"
+shell_studies = {hinge: "rack_hinge_shell_study.fg"}

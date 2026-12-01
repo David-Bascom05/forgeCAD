@@ -1,0 +1,23 @@
+[package]
+name = "forge-fea-lang"
+description = "Prepare native structural shell studies for the ForgeCAD CLI and browser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+forge-bool = { path = "../../kernel/forge-bool" }
+forge-fea = { path = "../../kernel/forge-fea" }
+forge-ops = { path = "../../kernel/forge-ops" }
+forge-dirs = { path = "../../kernel/forge-dirs" }
+forge-math = { path = "../../kernel/forge-math" }
+forge-geom = { path = "../../kernel/forge-geom" }
+forge-topo = { path = "../../kernel/forge-topo" }
+forge-mesh = { path = "../../kernel/forge-mesh" }
+forge-model = { path = "../../kernel/forge-model" }
+forge-lang = { path = "../forge-lang" }
+forge-sheet = { path = "../../kernel/forge-sheet" }
+
+[lints]
+workspace = true

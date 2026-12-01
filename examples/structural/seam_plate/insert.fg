@@ -1,0 +1,12 @@
+# The loaded bore is deliberately off center in the opening.
+shared gauge_mm = 2
+shared k = ratio(0.44)
+shared width = 24
+shared height = 20
+param pierce.x = 13
+param pierce.y = 9
+param pierce.r = 3
+sketch plan(on: xy) { outline = rect(corner: (0, 0), size: (width, height)) }
+plate = sheet(plan, t: gauge_mm, r: gauge_mm, bend: kfactor(k))
+sketch pierce(on: plate.top) { hole1 = circle((x, y), r) }
+bore = cutout(pierce, wall: plate)

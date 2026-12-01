@@ -1,0 +1,4 @@
+assembly
+kit = subassembly("kit.fg", ground: true, at: pose(at: (5,10,20), x: (0,1,0), z: (0,0,1)))
+guide = part("back.fg", reference: true, ground: true)
+skip = part("front.fg", suppressed: true)
