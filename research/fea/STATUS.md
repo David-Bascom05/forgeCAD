@@ -67,8 +67,13 @@ In the order the owner set:
    meshes, and tied models (still direct).
 3. **General volume mesher.** The 18-part linear survey fills all 18, native = WASI: the turned
    hub's curved-patch facets now split within the CAD rounding budget. Still open: a Tet10 study
-   of the hub (CAD placement of recovered trim vertices, then sizing near its 1.4 mm wall); the
-   import corpora with typed refusals; hex, wedge and pyramid cells; quad-dominant shells.
+   of the hub. Its failing cells are all curved ones on the R1 torus fillet (r ≈ 30, z ≈ −48);
+   without that fillet the hub meshes (69,139 Tet10 at 4 mm). Placing recovered trim vertices on
+   the CAD (branch `…-fea-mesher-place`) moves the failure later but does not remove it, and a
+   graded size field with curvature sizing (0.5 × radius) ran past 90 minutes on one core: the
+   next attempt should size the fillet's boundary before the fill rather than grade the volume.
+   Also open: the import corpora with typed refusals; hex, wedge and pyramid cells;
+   quad-dominant shells.
 4. **Post-processing in the app.** Landed for solid studies: Solve in the ribbon (a background
    job), von Mises and displacement contours with a banded legend, the deformed shape
    (automatic or typed magnification), a probed node's values, and the maxima, reaction and
