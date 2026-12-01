@@ -48,7 +48,7 @@ fn usage() -> ExitCode {
          forgecad build|check|query|measure|render|export FILE.fg [ARGS] [--json] [--labels SEL] [--px N] [--at FEAT] [-o OUT]\n       \
          forgecad simplify preview|create SOURCE [--holes MM] [--pockets MM] [--bosses MM] [--components MM] [-o DERIVED.fg] [--json]\n       \
          forgecad simplify refresh|pause|resume|detach DERIVED.fg\n       \
-         forgecad edit FILE.fg 'OP'.. [--base VERSION]   (typed ops, as a part's fixes give them; export F.fg stl|3mf|obj|urdf|sdf|mjcf|dxf [SHEET])\n       \
+         forgecad edit FILE.fg 'OP'.. [--base VERSION]   (typed ops, as a part's fixes give them; export F.fg stl|3mf|obj|urdf|sdf|mjcf|dxf [SHEET]|bom [csv|xlsx])\n       \
          forgecad fea PART.fg --inspect-boundary CHORD_MM | --inspect-volume CHORD_MM [--vtk MESH.vtk]\n       \
          forgecad fea CASE.inp --check-deck\n       \
          forgecad fea MANIFEST.fg --assembly-mesh [--list] | --assembly-case-deck NAME CASE.inp | --solid-assembly-case NAME [--vtk RESULT.vtk | --solid-deck MODEL.inp]\n       \
@@ -908,6 +908,13 @@ fn command(cmd: &str, argv: &[String]) -> ExitCode {
             "export" if a.words.first().is_some_and(|w| w == "3mf") => "3mf",
             "export" if a.words.first().is_some_and(|w| w == "obj") => "obj",
             "export" if a.words.first().is_some_and(|w| w == "urdf" || w == "sdf" || w == "mjcf") => "zip",
+            "export" if a.words.first().is_some_and(|w| w == "bom") => {
+                if a.words.iter().any(|w| w == "xlsx") {
+                    "xlsx"
+                } else {
+                    "csv"
+                }
+            }
             "export" => "step",
             "cam" if a.words.first().is_some_and(|w| w == "sheet") => "html",
             "cam" => "nc",
@@ -939,7 +946,13 @@ fn command(cmd: &str, argv: &[String]) -> ExitCode {
             let _ = writeln!(std::io::stdout(), "{text}");
             return ExitCode::SUCCESS;
         }
-        let path = out.unwrap_or_else(|| format!("{stem}.{ext}"));
+        let path = out.unwrap_or_else(|| {
+            if cmd == "export" && a.words.first().is_some_and(|w| w == "bom") {
+                format!("{stem}-bom.{ext}")
+            } else {
+                format!("{stem}.{ext}")
+            }
+        });
         // whole or not at all: a temporary file beside it, renamed over it
         if let Err(e) = forge_dirs::fs::write_atomic(&path, png) {
             eprintln!("writing {path}: {e}");

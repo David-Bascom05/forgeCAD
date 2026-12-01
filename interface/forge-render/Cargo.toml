@@ -115,6 +115,10 @@ keyring-core = "=1.0.1"
 arboard = { version = "=3.7.0", default-features = false, features = ["image-data", "wayland-data-control"] }
 # a fetched HDRI checked against its pinned hash (studio/hdri.rs); already in the lock
 sha2 = "=0.11.1"
+# wss:// to a self-hosted server: forge-remote's TLS hook (tls.rs); already in the lock, as
+# ureq's (docs/dependencies.md)
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "=1.0.11"
 
 # already in wgpu's tree on this target: only the entry point names them
 [target.'cfg(target_arch = "wasm32")'.dependencies]

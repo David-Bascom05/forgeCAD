@@ -1,5 +1,11 @@
 # Hosted phase 2: the decisions it needs from the owner
 
+> **Decided 2026-11-30.** The owner ruled on every question below; the rulings are in
+> DESIGN.md §17.10, which supersedes the recommendations here where they differ (notably:
+> self-hosted only, so Q6 and Q9 are dropped and Q4's Postgres is self-run with no standby; orgs
+> and teams and folder-scoped roles in the first release; release open to every editor; Q5
+> shelved). This file is kept as the record of the options considered.
+
 Written 2026-11-30 by the hosted lead, at the end of phase 1. Nothing here is built. Each question
 lists the options, a recommendation, what it costs and what could go wrong.
 

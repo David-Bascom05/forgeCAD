@@ -410,15 +410,18 @@ fn a_drawing_of_a_part_whose_expect_fails_says_it_was_made_with_expects_off() {
     };
     use forge_render::shell::drawing::DwgCmd;
     let d = h.gui.shell.drawing.as_mut().unwrap();
+    // Export PDF asks where (the host's save dialog, gaps 5g): the PDF is offered, and the
+    // expects it was made without are said with it
     d.start(DwgCmd::ExportPdf);
     assert!(
-        d.message.starts_with("Wrote")
-            && d.message
-                .contains("made with expects off: plate.fg has 1 failed expect"),
+        d.message
+            .contains("made with expects off: plate.fg has 1 failed expect"),
         "{}",
         d.message
     );
-    assert!(dir.join("plate_dwg.pdf").is_file());
+    h.step();
+    let o = h.gui.shell.offer.take().expect("the PDF offered");
+    assert_eq!(&o.bytes[..5], b"%PDF-");
     shot(&mut h, "5c-drawing-expects-off");
     let _ = std::fs::remove_dir_all(&dir);
 }

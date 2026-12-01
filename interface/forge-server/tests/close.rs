@@ -48,10 +48,16 @@ fn connect(addr: &str) -> (forge_ws::Reader, forge_ws::Writer) {
 }
 
 /// The next message, or None when none comes in time.
+/// The next message that is not a presence update (one comes on every join and leave).
 fn next(r: &mut forge_ws::Reader) -> Option<Down> {
-    match r.read() {
-        Ok(forge_ws::Msg::Text(t)) => Some(Down::parse(&t).unwrap()),
-        _ => None,
+    loop {
+        match r.read() {
+            Ok(forge_ws::Msg::Text(t)) => match Down::parse(&t).unwrap() {
+                Down::Presence { .. } => continue,
+                d => return Some(d),
+            },
+            _ => return None,
+        }
     }
 }
 

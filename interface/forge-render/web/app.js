@@ -14,9 +14,11 @@
 //   ?noapp           no canvas: the kernel and files only (the parity test)
 //   ?sync=ws://127.0.0.1:7878/sync&sync_token=T
 //                    the project is SERVED by forge-server (research/hosted/DESIGN.md): a part
-//                    opened is edited live with everyone on it. This machine's server only
-//                    (phase 1 has no TLS); kept for the tab. forge-server must accept this page's
-//                    origin (--origin). Without it the page is LOCAL, exactly as before.
+//                    opened is edited live with everyone on it. ws:// to this machine only;
+//                    wss:// to a server behind its TLS proxy. Kept for the tab. forge-server must
+//                    accept this page's origin (--origin). Without it the page is LOCAL, as before.
+//   ?sync=here       the server that serves this page, signed in at its console: its session
+//                    cookie goes with the connection, no token in the page
 
 import { Mirror, ServerBackend, localBackend, cleanPath } from "./storage.js";
 import { zip, unzip } from "./zip.js";
@@ -176,7 +178,10 @@ fc.app_init();
 // a served project: the server's address and token, for this tab only (as ?token=)
 {
   const kept = sessionStorage.getItem("forgecad-sync");
-  const url = q.get("sync") ?? kept;
+  // ?sync=here: the server that serves this page (signed in at its console: its session cookie
+  // goes with the connection, no token in the page)
+  const here = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/sync`;
+  const url = q.get("sync") === "here" ? here : (q.get("sync") ?? kept);
   // the tab's token belongs to the address it came with: a ?sync= naming another address never
   // gets it sent there
   const tok = q.get("sync_token") ?? (url === kept ? sessionStorage.getItem("forgecad-sync-token") : null) ?? "";
@@ -198,6 +203,30 @@ const problems = [];
 const home = store ? new Mirror(await localBackend("_app"), "/home", fc, (e) => console.error(`forge-app: ${e}`)) : null;
 // a file the app made (a photo, a recording, File > Export STL / 3MF / OBJ), to the downloads
 window.forge_download = (name, bytes) => download(name, new Blob([bytes.slice()]));
+// a drawing's PDF printed: shown in a hidden frame, its print dialog opened; the frame and URL
+// kept until the next print (the dialog reads them after this returns)
+window.forge_print = (name, bytes) => {
+  const url = URL.createObjectURL(new Blob([bytes.slice()], { type: "application/pdf" }));
+  const old = document.getElementById("forge-print");
+  if (old) {
+    URL.revokeObjectURL(old.src);
+    old.remove();
+  }
+  const f = document.createElement("iframe");
+  f.id = "forge-print";
+  f.title = name;
+  f.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0";
+  f.onload = () => {
+    try {
+      f.contentWindow.focus();
+      f.contentWindow.print();
+    } catch {
+      window.open(url, "_blank");
+    }
+  };
+  f.src = url;
+  document.body.appendChild(f);
+};
 
 // MP4 recording (gui_record.rs, record/web.rs): WebCodecs' H.264 encoder, its frames handed back
 // to the app, which writes the MP4 itself (record/mp4.rs). No B-frames, AVCC NAL units, the avcC

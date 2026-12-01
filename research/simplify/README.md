@@ -202,22 +202,22 @@ Tested on exact cases (forge-lang `simplify_fillets`): an obround pocket and a r
 
 Tested with exact numbers (forge-cli `voids_internal_parts_merge_and_cylinder_envelopes`).
 
-## Model states and view representations: what exists, what Simplify would need
+## Model states (`F.fg#ROW`, `--state ROW`)
 
-forgeCAD has no named configurations, model states or view representations. What it has:
-- feature suppression, an edit (`Suppress {id}` comments the statement and its dependants out,
-  `Unsuppress` puts them back): a different file, which Simplify takes as its source like any;
-- `part(FILE, suppressed: true)` in an assembly: Simplify already leaves such an instance out
-  (Model::of has no body for it);
-- `part(FILE, reference: true)`: checked, not in the BOM; Simplify includes it today (unchanged).
+A model state is a configuration row (research/gaps/configurations.md): its values, the features
+its `suppress:` takes out, its `instances:` (an assembly's occurrences suppressed or hidden).
+Simplify takes one as its source, `plate.fg#bare` or `--state bare`:
 
-To take a model state as input, the language would first need named states in the document, say
-`state NAME { suppress: [ids], params: {..}, instances: {occ: suppressed|visible}, view: {..} }`,
-evaluated by the build as a variant of the document (as `schematic F erc VARIANT` does for
-electronics), with a `--state NAME` on build and query. Simplify would then take `source:
-"F.fg#NAME"`, record the state in the recipe, and refresh against that state's revision. A view
-representation's hidden components would map to `exclude` picks. Not built here: it is a language
-decision, reported to the coordinator.
+- the source is built as `configs::choose(text, ROW)`, the file as it is on disk watched;
+- the document records the source as `plate.fg#bare`, so a refresh builds the same state, and an
+  edit to the row (its values, what it suppresses) is a new revision; the revision also carries
+  the row's name, so another row is another revision;
+- occurrences the row hides are left out (`exclude`, its why naming the row); suppressed ones are
+  not built at all;
+- a state on an exchange file (STEP) is refused; the document's own actions take none.
+
+Tested in forge-cli `a_model_state_is_a_source` and
+`an_assembly_state_hides_and_suppresses_occurrences`.
 
 Rerun:
 

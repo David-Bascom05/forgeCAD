@@ -292,7 +292,11 @@ jobs:
       - name: served
         if: matrix.test == 'e2e'
         working-directory: interface/forge-render
-        run: node web/tests/served.cjs "$GITHUB_WORKSPACE/target/web"
+        run: |
+          node web/tests/served.cjs "$GITHUB_WORKSPACE/target/web"
+          node web/tests/hosted_cookie.cjs "$GITHUB_WORKSPACE/target/web"
+          # the server's web console (accounts, teams, sharing, permissions, audit), in Chromium
+          node ../forge-server/console/tests/console.cjs
       # Photo and Record: a PNG, and an MP4 by WebCodecs into the app's muxer, ffprobe'd
       - name: record
         if: matrix.test == 'e2e' && !matrix.threaded
