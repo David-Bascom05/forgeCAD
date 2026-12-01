@@ -334,10 +334,10 @@ fn foot(profile: &forge_ops::Profile) -> Vec<Point3> {
         Point2::new(f64::INFINITY, f64::INFINITY),
         Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY),
     );
-    for q in hole::profile_points(profile) {
+    hole::each_point(profile, |q| {
         lo = Point2::new(lo.x.min(q.x), lo.y.min(q.y));
         hi = Point2::new(hi.x.max(q.x), hi.y.max(q.y));
-    }
+    });
     [(lo.x, lo.y), (hi.x, lo.y), (lo.x, hi.y), (hi.x, hi.y)]
         .map(|(x, y)| profile.plane.plane_point(Point2::new(x, y)))
         .to_vec()
