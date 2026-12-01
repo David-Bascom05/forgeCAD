@@ -22,6 +22,9 @@
 //! recomputed exactly with fixed-width integers (`Big`); `triple`'s is not (the check
 //! measurably slowed its frequent slow path).
 
+mod volume;
+pub use volume::{insphere, orient3d};
+
 use crate::{Point2, Vec2, Vec3};
 use std::cmp::Ordering;
 

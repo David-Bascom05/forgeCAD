@@ -53,7 +53,7 @@ structure cdt.Triangulation where
   triangles : alloc.vec.Vec (Array Std.U32 3#usize)
 
 /-- [forge_mesh::cdt::Fault]
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 65:0-88:1
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 65:0-89:1
     Visibility: public -/
 @[discriminant isize]
 inductive cdt.Fault where
@@ -79,6 +79,7 @@ inductive cdt.Fault where
 | Subnormal : cdt.Fault
 | FarFromOrigin : cdt.Fault
 | StaircaseOffNodes : cdt.Fault
+| CylinderChordUncertified : cdt.Fault
 
 /-- [forge_mesh::cdt::CdtError]
     Source: 'kernel/forge-mesh/src/cdt.rs', lines 20:0-60:1
@@ -96,14 +97,14 @@ inductive cdt.CdtError where
 | Internal : cdt.Fault → cdt.CdtError
 
 /-- [forge_mesh::cdt::Tri]
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 136:0-142:1 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 138:0-144:1 -/
 structure cdt.Tri where
   v : Array Std.U32 3#usize
   n : Array Std.U32 3#usize
   c : Array Bool 3#usize
 
 /-- [forge_mesh::cdt::Mesh]
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 144:0-161:1 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 146:0-163:1 -/
 structure cdt.Mesh where
   pts : alloc.vec.Vec forge_math.vec.Point2
   tris : alloc.vec.Vec cdt.Tri
@@ -115,7 +116,7 @@ structure cdt.Mesh where
   walked : Std.U64
 
 /-- [forge_mesh::cdt::Location]
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 163:0-167:1 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 165:0-169:1 -/
 @[discriminant isize]
 inductive cdt.Location where
 | Inside : Std.U32 → cdt.Location
@@ -123,14 +124,14 @@ inductive cdt.Location where
 | Vertex : Std.U32 → cdt.Location
 
 /-- [forge_mesh::cdt::Need]
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1253:0-1256:1
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1255:0-1258:1
     Visibility: public -/
 structure cdt.Need where
   chord : F64
   points : Std.U64
 
 /-- Trait declaration: [forge_mesh::cdt::Refine]
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1237:0-1248:1
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1239:0-1250:1
     Visibility: public -/
 structure cdt.Refine (Self : Type _) where
   edge : Self → Std.U32 → Std.U32 → forge_math.vec.Point2 →

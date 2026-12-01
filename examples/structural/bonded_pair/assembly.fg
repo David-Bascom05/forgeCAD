@@ -1,0 +1,3 @@
+assembly
+left = part("bar.fg", ground: true)
+right = part("bar.fg", ground: true, at: (20,0,0))

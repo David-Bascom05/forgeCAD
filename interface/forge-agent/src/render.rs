@@ -103,6 +103,18 @@ pub fn picture(
     size: usize,
     labels: &[(String, Point3)],
 ) -> Result<Picture, String> {
+    picture_highlighted(body, mesh, view, size, labels, &[])
+}
+
+/// Assign a solid colour to visible pixels of the selected faces. Edges and labels stay visible.
+pub fn picture_highlighted(
+    body: &Body,
+    mesh: &TriMesh,
+    view: &str,
+    size: usize,
+    labels: &[(String, Point3)],
+    highlights: &[(forge_topo::FaceId, [u8; 3])],
+) -> Result<Picture, String> {
     let (eye, up) = camera(view).ok_or_else(|| format!("view is one of {}", VIEWS.join(" ")))?;
     let e = eye.normalize().ok_or("eye")?.get();
     let u = up.cross(e).normalize().ok_or("up")?.get();
@@ -344,6 +356,27 @@ pub fn picture(
         let t = i as f64 / (SHADES - 1) as f64;
         let c = |lo: f64, hi: f64| (lo + (hi - lo) * t).round() as u8;
         palette.push([c(40.0, 205.0), c(60.0, 220.0), c(90.0, 240.0)]);
+    }
+    if !highlights.is_empty() {
+        let mut colors = std::collections::BTreeMap::new();
+        for &(face, color) in highlights {
+            let i = palette
+                .iter()
+                .position(|&rgb| rgb == color)
+                .unwrap_or(palette.len());
+            let index = u8::try_from(i).map_err(|_| "too many highlight colors")?;
+            if i == palette.len() {
+                palette.push(color);
+            }
+            colors.insert(face.0, index);
+        }
+        for (pixel, surface) in px.iter_mut().zip(near) {
+            if *pixel >= FIRST_SHADE
+                && let Some(&color) = colors.get(&surface.face)
+            {
+                *pixel = color;
+            }
+        }
     }
     Ok(Picture {
         w,
