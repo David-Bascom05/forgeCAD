@@ -468,6 +468,10 @@ pub struct ProgramOut {
     pub post: String,
     pub text: Option<String>,
     pub lines: usize,
+    /// Each op path's lines in `text` (op, first, last; 1-based): from its first motion to its
+    /// last (its approach, cuts and retract), not the tool change, spindle, coolant or machine
+    /// home around it, nor what comes between setups (forge_post::print_mapped).
+    pub path_lines: Vec<(usize, usize, usize)>,
     /// Why it is not released, for a person.
     pub error: Option<String>,
     /// The error's typed code, for a program (`UnknownPost`, `OutOfRange`, `NotReleased`,
@@ -11093,6 +11097,7 @@ impl Cam {
             post: post.into(),
             text: None,
             lines: 0,
+            path_lines: vec![],
             error: None,
             code: None,
             round_trip: false,
@@ -11601,6 +11606,28 @@ impl Cam {
                     }
                 }
                 po.lines = txt.lines().count();
+                // each path's lines, from its first motion record to its last (quantize writes
+                // one record for each of the program's)
+                if let Ok((mapped, starts)) = forge_post::print_mapped(&q, &d)
+                    && mapped == txt
+                    && q.recs.len() == program.recs.len()
+                {
+                    use forge_post::Rec;
+                    let motion = |i: &usize| {
+                        matches!(
+                            program.recs[*i],
+                            Rec::Rapid(_) | Rec::Line(..) | Rec::Arc { .. } | Rec::Cycle { .. } | Rec::Probe { .. }
+                        )
+                    };
+                    po.path_lines = spans
+                        .iter()
+                        .filter_map(|&(oi, _, s, e)| {
+                            let first = (s..e).find(motion)?;
+                            let last = (s..e).rev().find(motion)?;
+                            Some((oi, starts[first], starts[last + 1] - 1))
+                        })
+                        .collect();
+                }
                 po.text = Some(txt);
             }
             Err(e) => {

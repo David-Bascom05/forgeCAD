@@ -991,3 +991,43 @@ fn docs_posts_md_names_every_key_and_placeholder() {
         );
     }
 }
+
+/// `print_mapped` writes `print`'s text byte for byte, and says where each record begins: in
+/// order, one per record and one past the last, a record's output on the lines from its start
+/// to the next's (a comment's text on its first line, a tool change's T word in its lines).
+#[test]
+fn print_mapped_maps_each_record_to_its_lines() {
+    for (name, _) in DIALECTS {
+        let d = Dialect::get(name).unwrap();
+        let mut p = prog_for(&d, false);
+        p.recs.insert(0, Rec::Comment("mapped here".into()));
+        if !d.lines("retract_home").is_empty() {
+            p.recs.push(Rec::Home);
+        }
+        let q = quantize(&p, &d).unwrap();
+        let (txt, starts) = print_mapped(&q, &d).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(txt, print(&q, &d).unwrap(), "{name}");
+        assert_eq!(starts.len(), q.recs.len() + 1, "{name}");
+        assert!(starts.windows(2).all(|w| w[0] <= w[1]), "{name}: {starts:?}");
+        let lines: Vec<&str> = txt.lines().collect();
+        assert!(*starts.last().unwrap() <= lines.len() + 1, "{name}");
+        for (i, r) in q.recs.iter().enumerate() {
+            let own = &lines[starts[i] - 1..starts[i + 1] - 1];
+            match r {
+                // (a dialect that writes no comments, Mach4's, writes nothing for it)
+                QRec::Comment(c) if c == "mapped here" && txt.contains("mapped here") => {
+                    assert!(own.first().is_some_and(|l| l.contains("mapped here")), "{name}: {own:?}");
+                }
+                QRec::Comment(c) if c == "mapped here" => assert!(own.is_empty(), "{name}: {own:?}"),
+                QRec::ToolChange { t, .. } => {
+                    // a T word, or (GRBL: changed by hand) the comment naming the tool
+                    assert!(
+                        own.iter().any(|l| l.contains(&format!("T{t}")) || l.contains(&format!("TOOL {t}"))),
+                        "{name} T{t}: {own:?}"
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+}

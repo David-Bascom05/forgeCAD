@@ -1365,6 +1365,13 @@ fn no_probe(d: &Dialect, key: &str) -> PostError {
 }
 
 pub fn print(p: &QProgram, d: &Dialect) -> Result<String, PostError> {
+    print_mapped(p, d).map(|(s, _)| s)
+}
+
+/// `print`, with where each record begins: the text's 1-based line its output starts on, one
+/// per record of `p.recs` and one more past the last (a record that writes nothing starts where
+/// the next does). The text is `print`'s, byte for byte.
+pub fn print_mapped(p: &QProgram, d: &Dialect) -> Result<(String, Vec<usize>), PostError> {
     let k = d.decimals;
     let num_ = |q: Q| d.coord(q);
     let fnum = |q: Q| {
@@ -1418,7 +1425,18 @@ pub fn print(p: &QProgram, d: &Dialect) -> Result<String, PostError> {
             *slot = Some(v);
         }
     };
+    // the text lines written so far (a line may hold a newline of its template's)
+    let mut starts: Vec<usize> = Vec::with_capacity(p.recs.len() + 1);
+    let (mut counted, mut text_lines) = (0usize, 0usize);
+    let mut line_now = |lines: &[String]| -> usize {
+        for l in &lines[counted..] {
+            text_lines += 1 + l.matches('\n').count();
+        }
+        counted = lines.len();
+        text_lines + 1
+    };
     for r in &p.recs {
+        starts.push(line_now(&w.lines));
         match r {
             QRec::Comment(s) => w.comment(s),
             QRec::Comp(c) => {
@@ -1778,6 +1796,8 @@ pub fn print(p: &QProgram, d: &Dialect) -> Result<String, PostError> {
             }
         }
     }
+    // past the last record: where the program's close begins
+    starts.push(line_now(&w.lines));
     for l in d.lines("program_close") {
         let l = fill(
             &l,
@@ -1795,7 +1815,7 @@ pub fn print(p: &QProgram, d: &Dialect) -> Result<String, PostError> {
     }
     let mut s = w.lines.join("\n");
     s.push('\n');
-    Ok(s)
+    Ok((s, starts))
 }
 
 fn write_moves(
