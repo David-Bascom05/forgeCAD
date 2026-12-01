@@ -253,7 +253,11 @@ impl Built {
         let mut s = match &self.measure {
             Some(m) => format!(
                 "{} · {} · {} faces · ",
-                if m.problems == 0 { "valid" } else { "INVALID" },
+                if m.problems == 0 {
+                    "valid"
+                } else {
+                    "Not a valid solid"
+                },
                 crate::shell::ux::show(m.volume, crate::shell::ux::Qty::Volume, sys),
                 m.faces
             ),
@@ -690,6 +694,32 @@ pub fn rows(run: &Run, src: &str) -> (Vec<FeatRow>, Vec<ParamRow>, Vec<Issue>) {
         }
     };
     let mut issues: Vec<Issue> = run.errors.iter().map(|e| issue(e, Severity::Error)).collect();
+    // a part that built but is no valid solid is a failed build: an error, on the feature that
+    // made the body, which every export refuses (research/kernel-audit/export-integrity.md)
+    if let Some(m) = run.measure.as_ref().filter(|m| m.problems > 0) {
+        let first = m.invalid.first();
+        let feat = first.and_then(|p| run.feats.iter().find(|f| f.id == p.body));
+        let (line, col) = feat.map_or((0, 0), |f| {
+            let (l, c, ..) = f.span.lines(src);
+            (l, c)
+        });
+        let text = first.map_or_else(
+            || "The part isn't a valid solid; it won't export".to_string(),
+            |p| invalid_words(p, m.problems),
+        );
+        issues.push(Issue {
+            severity: Severity::Error,
+            kind: "InvalidSolid".into(),
+            text,
+            line,
+            col,
+            fixes: vec![],
+            feature: feat.map(|f| f.id.clone()),
+            asm: None,
+            stale: false,
+            detail: None,
+        });
+    }
     for w in &run.warnings {
         let (kind, span, text) = match w {
             Warning::Lint(e) => {
@@ -1012,8 +1042,9 @@ pub fn export_mesh(
     let name = out
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    // refused (no file) when the build failed or the part is no valid solid (meshfile::export)
     let (bytes, said) = mesh_file(src, part, &name, f)?;
-    forge_dirs::fs::write(out, &bytes).map_err(|e| format!("{}: {e}", out.display()))?;
+    forge_dirs::fs::write_atomic(out, &bytes).map_err(|e| format!("{}: {e}", out.display()))?;
     Ok(said)
 }
 
@@ -2808,6 +2839,65 @@ fn closing_before_the_next_poll_keeps_the_offline_edit() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// An invalid solid's first check problem in plain words, the check's kind left to the issue's
+/// chip: "A face of plate lies on the wrong side of its boundary (where plate meets round); it
+/// won't export. No automatic fix: edit round or plate."
+fn invalid_words(p: &forge_lang::validity::Invalid, problems: usize) -> String {
+    let body = p.body.as_str();
+    // "a face lies ..", "an edge has .." said of the body: "A face of plate lies .."
+    let reason = p.reason.as_str();
+    let said = ["a face's ", "a face ", "an edge ", "a corner "]
+        .iter()
+        .find_map(|lead| {
+            reason.strip_prefix(lead).map(|rest| {
+                let noun = lead.trim_end().trim_end_matches("'s");
+                format!("{noun} of {body} {rest}")
+            })
+        })
+        .unwrap_or_else(|| format!("{reason} (in {body})"));
+    // where: the features whose faces meet there ("the edge between a face made by plate and a
+    // face made by round": where plate meets round)
+    let mut made: Vec<String> = vec![];
+    for a in &p.at {
+        for part in a.split("made by ").skip(1) {
+            let f: String = part
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '[' | ']'))
+                .collect();
+            if !f.is_empty() && !made.contains(&f) {
+                made.push(f);
+            }
+        }
+    }
+    let at = match made.as_slice() {
+        [a, b, ..] => format!(" (where {a} meets {b})"),
+        [a] if a != body => format!(" (at {a})"),
+        _ => String::new(),
+    };
+    let more = if problems > 1 {
+        format!(
+            ", and {} more problem{}",
+            problems - 1,
+            if problems == 2 { "" } else { "s" }
+        )
+    } else {
+        String::new()
+    };
+    let mut fix: Vec<String> = made.iter().rev().cloned().collect();
+    if !fix.contains(&body.to_string()) {
+        fix.push(body.to_string());
+    }
+    let mut c = said.chars();
+    let said: String = c
+        .next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default();
+    format!(
+        "{said}{at}{more}; it won't export. No automatic fix: edit {}",
+        fix.join(" or ")
+    )
+}
+
 #[cfg(test)]
 mod undrawn_tests {
     use super::*;
@@ -2854,3 +2944,4 @@ mod undrawn_tests {
         );
     }
 }
+

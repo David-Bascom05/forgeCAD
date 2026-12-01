@@ -150,8 +150,8 @@ fn families() -> Vec<(&'static str, Vec<String>, Model)> {
     const CAM: &str = "interface/forge-cam-lang/src/lib.rs";
     const TURN: &str = "interface/forge-turn-lang/src/lib.rs";
     const BEND: &str = "interface/forge-bend-lang/src/lib.rs";
-    // the robot reader (forge-urdf); its word lists are forge_lang::robot's
-    const ROBOT: &str = "interface/forge-urdf/src/robot.rs";
+    // the URDF setup's reader (forge-urdf); its word lists are forge_lang::urdf's
+    const URDF: &str = "interface/forge-urdf/src/doc.rs";
     vec![
         (
             "schematic",
@@ -194,21 +194,21 @@ fn families() -> Vec<(&'static str, Vec<String>, Model)> {
             Model::Closed,
         ),
         (
-            "robot-assign",
-            arms(ROBOT, "match fname.as_str() {"),
+            "urdf-assign",
+            arms(URDF, "match fname.as_str() {"),
             Model::Closed,
         ),
         (
-            "robot-stmt",
-            arms(ROBOT, "fn statement(r: &mut Robot"),
+            "urdf-stmt",
+            arms(URDF, "fn statement(r: &mut Setup"),
             Model::Closed,
         ),
         (
-            "robot-value",
-            arms(ROBOT, "fn value(&self, f: &str"),
+            "urdf-value",
+            arms(URDF, "fn value(&self, f: &str"),
             Model::Closed,
         ),
-        ("robot-constants", owned(&robot::RESERVED), Model::Own),
+        ("urdf-constants", owned(&urdf::RESERVED), Model::Own),
     ]
 }
 
@@ -233,10 +233,10 @@ const FAMILY_CONSTS: &[&str] = &[
     "interface/forge-lang/src/syntax.rs::KEYWORDS",
     "interface/forge-lang/src/schematic/mod.rs::HEADERS",
     "interface/forge-bend-lang/src/lib.rs::NAMES",
-    "interface/forge-lang/src/robot.rs::RESERVED",
-    // the robot families' words, the reader's arms (`lean_family_lists_are_the_rusts`)
-    "interface/forge-lang/src/robot.rs::STATEMENTS",
-    "interface/forge-lang/src/robot.rs::VALUES",
+    "interface/forge-lang/src/urdf.rs::RESERVED",
+    // the URDF families' words, the reader's arms (`lean_family_lists_are_the_rusts`)
+    "interface/forge-lang/src/urdf.rs::STATEMENTS",
+    "interface/forge-lang/src/urdf.rs::VALUES",
 ];
 
 /// The crates whose sources define what a document may say.
@@ -334,7 +334,10 @@ fn headers() -> BTreeSet<(String, String)> {
                 let w = src
                     .lines()
                     .find_map(|l| l.trim_start().strip_prefix("pub const HEADER: &str = "))
-                    .or_else(|| src.lines().find_map(|l| l.trim_start().strip_prefix("const HEADER: &str = ")))
+                    .or_else(|| {
+                        src.lines()
+                            .find_map(|l| l.trim_start().strip_prefix("const HEADER: &str = "))
+                    })
                     .expect("`n == HEADER` and no `const HEADER: &str`");
                 out.extend(quoted(w).into_iter().take(1).map(|w| (w, rel_of(&f))));
             }
@@ -367,8 +370,8 @@ const HEADER_FILES: &[(&str, &str)] = &[
     ("interface/forge-bend-lang/src/lib.rs", "family bend"),
     ("interface/forge-lang/src/drawing/doc.rs", "family drawing"),
     (
-        "interface/forge-lang/src/robot.rs",
-        "families robot-assign, robot-stmt, robot-value, robot-constants",
+        "interface/forge-lang/src/urdf.rs",
+        "families urdf-assign, urdf-stmt, urdf-value, urdf-constants",
     ),
     (
         "interface/forge-lang/src/asm.rs",
@@ -426,11 +429,11 @@ fn edit_ops() -> BTreeSet<String> {
         "interface/forge-lang/src/refactor.rs",
         "pub fn from_json(j: &Json) -> Option<Refactor>",
     ));
-    // a document kind's own edits, outside `Op`: `robot::edit`'s
+    // a document kind's own edits, outside `Op`: `doc::edit`'s
     out.extend(
-        enum_variants("interface/forge-urdf/src/robot.rs", "pub enum Edit {")
+        enum_variants("interface/forge-urdf/src/doc.rs", "pub enum Edit {")
             .into_iter()
-            .map(|v| format!("robot::{v}")),
+            .map(|v| format!("urdf::{v}")),
     );
     // the drawing document's own edits (a drawing file and a drawing block alike)
     out.extend(
@@ -577,8 +580,8 @@ fn every_header_keyword_and_op_has_its_row() {
     fail(errs);
 }
 
-/// Every file that recognises a document by its header is a known kind: a new one (a `robot`
-/// document, say) must put its built-ins in `families()`, its file in `HEADER_FILES`, and its rows
+/// Every file that recognises a document by its header is a known kind: a new one (a `urdf`
+/// setup, say) must put its built-ins in `families()`, its file in `HEADER_FILES`, and its rows
 /// in COVERAGE.md.
 #[test]
 fn every_document_kind_is_registered() {
@@ -673,8 +676,11 @@ fn every_argument_list_has_its_rows() {
                 // a built-in listed twice: the lookup takes the first, the second is dead
                 if ops.len() != lists.len() {
                     let mut seen = BTreeSet::new();
-                    let twice: Vec<&String> = lists.iter().map(|l| &l.0).filter(|o| !seen.insert(*o)).collect();
-                    errs.push(format!("`{kind}` ARGS: listed more than once {twice:?} (only the first entry is read)"));
+                    let twice: Vec<&String> =
+                        lists.iter().map(|l| &l.0).filter(|o| !seen.insert(*o)).collect();
+                    errs.push(format!(
+                        "`{kind}` ARGS: listed more than once {twice:?} (only the first entry is read)"
+                    ));
                 }
                 // a built-in without a list yet: its `args` row says GAP (any keyword is taken,
                 // unchecked), and the row goes when the list comes
@@ -686,8 +692,12 @@ fn every_argument_list_has_its_rows() {
                     }
                 }
                 for op in ops.intersection(&names) {
-                    if row(&rows, "args", &format!("{kind}::{op}")).is_some_and(|r| r.lean.contains("GAP no list")) {
-                        errs.push(format!("`{kind}::{op}` has a list now: its row's names are the list's, not GAP"));
+                    if row(&rows, "args", &format!("{kind}::{op}"))
+                        .is_some_and(|r| r.lean.contains("GAP no list"))
+                    {
+                        errs.push(format!(
+                            "`{kind}::{op}` has a list now: its row's names are the list's, not GAP"
+                        ));
                     }
                 }
                 let extra: Vec<_> = ops.difference(&names).collect();
@@ -770,7 +780,11 @@ fn lean_family_lists_are_the_rusts() {
             .cloned()
             .collect()
     };
-    assert_eq!(lean(&src, "schematicFns"), rust("schematic"), "Families.schematicFns");
+    assert_eq!(
+        lean(&src, "schematicFns"),
+        rust("schematic"),
+        "Families.schematicFns"
+    );
     assert_eq!(lean(&src, "camStmt"), rust("cam"), "Families.camStmt");
     assert_eq!(lean(&src, "camExpr"), rust("cam-expr"), "Families.camExpr");
     assert_eq!(lean(&src, "turnStmt"), rust("turn"), "Families.turnStmt");
@@ -781,23 +795,23 @@ fn lean_family_lists_are_the_rusts() {
     assert_eq!(lean(&weld, "decal"), decal, "Builtins.decal");
     assert!(rust("wired").contains("decal"), "decal is a wired built-in");
     assert_eq!(
-        lean(&src, "robotAssign"),
-        rust("robot-assign"),
-        "Families.robotAssign"
+        lean(&src, "urdfAssign"),
+        rust("urdf-assign"),
+        "Families.urdfAssign"
     );
-    assert_eq!(lean(&src, "robotStmt"), rust("robot-stmt"), "Families.robotStmt");
+    assert_eq!(lean(&src, "urdfStmt"), rust("urdf-stmt"), "Families.urdfStmt");
     assert_eq!(
-        lean(&src, "robotValue"),
-        rust("robot-value"),
-        "Families.robotValue"
+        lean(&src, "urdfValue"),
+        rust("urdf-value"),
+        "Families.urdfValue"
     );
     assert_eq!(lean(&src, "drawingFns"), rust("drawing"), "Families.drawingFns");
-    // forge_lang::robot's word lists are the reader's arms: STATEMENTS the statement calls (an
+    // forge_lang::urdf's word lists are the reader's arms: STATEMENTS the statement calls (an
     // assignment's or a bare one's, `shared` read as its own statement kind), VALUES the values'
-    let arm: BTreeSet<String> = rust("robot-assign").union(&rust("robot-stmt")).cloned().collect();
-    let stmts: BTreeSet<String> = owned(&forge_lang::robot::STATEMENTS).into_iter().filter(|w| w != "shared").collect();
-    assert_eq!(stmts, arm, "robot::STATEMENTS vs the reader's statement arms");
-    assert_eq!(owned(&forge_lang::robot::VALUES).into_iter().collect::<BTreeSet<_>>(), rust("robot-value"), "robot::VALUES");
+    let arm: BTreeSet<String> = rust("urdf-assign").union(&rust("urdf-stmt")).cloned().collect();
+    let stmts: BTreeSet<String> = owned(&forge_lang::urdf::STATEMENTS).into_iter().filter(|w| w != "shared").collect();
+    assert_eq!(stmts, arm, "urdf::STATEMENTS vs the reader's statement arms");
+    assert_eq!(owned(&forge_lang::urdf::VALUES).into_iter().collect::<BTreeSet<_>>(), rust("urdf-value"), "urdf::VALUES");
     let hd: BTreeSet<String> = lean(&src, "headers");
     let words: BTreeSet<String> = headers().into_iter().map(|h| h.0).collect();
     assert!(hd.is_subset(&words), "Families.headers: {hd:?} vs {words:?}");

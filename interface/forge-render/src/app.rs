@@ -644,7 +644,7 @@ impl ApplicationHandler for App {
                     w.write_gen += 1;
                     w.exported += 1;
                 }
-                l.gui.shell.status = said;
+                l.gui.export_said(said);
                 l.window.request_redraw();
             }
         }

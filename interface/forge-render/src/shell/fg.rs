@@ -482,6 +482,9 @@ pub struct FgPanel {
     pub in_context: Option<super::incontext_ui::InContextUi>,
     /// The weldments' cut list, as the last build had it; its panel up.
     pub cutlist: super::weld_ui::CutList,
+    /// Why the cut list may not be exported: the last build failed or is no valid solid
+    /// (`Gui::export_refused`).
+    pub cutlist_refused: Option<String>,
     pub cutlist_open: bool,
     /// The Structural Members editor, for a members statement or one member.
     pub weld_edit: Option<super::weld_ui::WeldEdit>,
