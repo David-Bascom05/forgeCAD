@@ -35,6 +35,21 @@ Trains are stacked, so each one contains the one before, and landing them in ord
 very trees that were tested. A single PR's green smoke tier is not enough to merge it. Hand it to the
 merge manager, who puts it in a train.
 
+## Stacked pull requests
+A pull request based on another PR's branch runs its smoke tier against that branch, not against main.
+So its pre-verify judges only its own layer: tests the lower layers added count as already on the base,
+and the whole stack's effect on main (new tests over budget, failures from main's changes, the speed
+band) is never measured. Twice this let a stack reach a train red: hosted P5 (#138) and the FEA stack
+(#144), each green on its own while the stack against main was not.
+
+**A stacked PR joins a train only after one of these:**
+- its owner ran `tools/preverify/run.py` on the top of the stack against current main, and it was green
+  (the record's `base` is main's head); or
+- the stack was retargeted to main (the top PR's base is `main`) and its smoke tier ran green there.
+
+When handing a stack to the merge manager, say which one, with the record or the run. The merge manager
+says this rule back to the owner when a stack is handed over.
+
 ## Dry run
 For any PR, the set of checks run on the tree that lands is unchanged: the full tier runs on its train,
 which contains it. On a PR's own pushes, the heavy workflows are skipped.
