@@ -37,6 +37,45 @@ pub struct HalfProfile {
     pub bbox: [f64; 4],
 }
 
+impl HalfProfile {
+    /// The profile turned end for end (a second operation's view): z ↦ zf − z, its loops reversed
+    /// so the inside stays on the left. `zf − z` rounds once, by which `mu` grows.
+    pub fn flipped(&self, zf: f64) -> HalfProfile {
+        HalfProfile {
+            region: flip_z(&self.region, zf),
+            mu: self.mu + f64::EPSILON * (zf.abs() + self.bbox[1].abs().max(self.bbox[3].abs())),
+            bbox: [self.bbox[0], zf - self.bbox[3], self.bbox[2], zf - self.bbox[1]],
+        }
+    }
+}
+
+/// A half-plane region turned end for end: (ρ, z) ↦ (ρ, zf − z), loops reversed.
+pub fn flip_z(r: &Region, zf: f64) -> Region {
+    let m = |q: forge_cam_geom::region::P2| p2(q.x, zf - q.y);
+    Region {
+        loops: r
+            .loops
+            .iter()
+            .map(|l| Loop {
+                segs: l
+                    .segs
+                    .iter()
+                    .rev()
+                    .map(|sg| match *sg {
+                        Seg::Line { a, b } => Seg::Line { a: m(b), b: m(a) },
+                        Seg::Arc { a, b, c, ccw } => Seg::Arc {
+                            a: m(b),
+                            b: m(a),
+                            c: m(c),
+                            ccw,
+                        },
+                    })
+                    .collect(),
+            })
+            .collect(),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum ProfileError {
     /// A face that is not a surface of revolution about the axis: its index, its kind and why.

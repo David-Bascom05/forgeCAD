@@ -42,6 +42,7 @@ per_doc!(
         simp: gui_simplify::SimplifyHost,
         fg_previewed: Option<String>,
         fg_marks_was: (Vec<u32>, Vec<crate::render::FaceColour>),
+        cam_chain_marks: (String, Vec<u32>),
         fg_then: Option<&'static str>,
         view_click_last: Option<(f64, String)>,
         tinted_pastel: Option<bool>,

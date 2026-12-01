@@ -23,6 +23,8 @@ fn setup_of(body: forge_topo::Body, bar_r: f64) -> Setup {
         machine: None,
         place: None,
         fixtures: vec![],
+        start: None,
+        grip_r: None,
     }
 }
 

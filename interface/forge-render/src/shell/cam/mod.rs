@@ -26,7 +26,7 @@ pub mod schema;
 pub mod toollib;
 pub mod turnview;
 mod ui;
-pub use ui::{check_project_post, new_project_post, project_posts, release_check};
+pub use ui::{Empty, check_project_post, empty_words, first_issue, issue_counts, new_project_post, project_posts, release_check};
 pub use ui::{
     Blocked, disabled_why, groups, release_block, release_words, status_fix, status_fix_tip, status_line,
 };
@@ -151,6 +151,8 @@ pub enum Cmd {
     Fix(usize),
     /// The K-th refusal's field shown: its statement's dialog at it, the field highlighted.
     ShowFix(usize),
+    /// The Issues chip: Simulation > Checks at the first issue.
+    IssueChecks,
     Select(String),
     Generate,
     Suppress(String),
@@ -237,6 +239,19 @@ impl OpDlg {
     }
 }
 
+/// The edges' handles a chain's text names (`chain(f, "@e1 @e2")`); none for other text.
+pub fn chain_handles(text: &str) -> Vec<String> {
+    let Some(q) = text.find('"') else {
+        return vec![];
+    };
+    let inner = text[q + 1..].split('"').next().unwrap_or("");
+    inner
+        .split_whitespace()
+        .filter(|w| w.starts_with('@'))
+        .map(str::to_string)
+        .collect()
+}
+
 /// The post dialog's state.
 #[derive(Clone, Debug, Default)]
 pub struct PostDlg {
@@ -251,6 +266,8 @@ pub struct PartInfo {
     pub file: String,
     pub holes: Vec<forge_cam_lang::holes::HoleInfo>,
     pub sketches: Vec<String>,
+    /// The part's source, for what a picked chain of its edges is.
+    pub src: String,
 }
 
 /// An adaptive op's comparison with clear: (op, the run's text it was measured on, clear's bound
@@ -323,6 +340,13 @@ pub struct CamWs {
     pub undo: Vec<String>,
     pub redo: Vec<String>,
     pub parts: Vec<PartInfo>,
+    /// The last chain described in the op dialog: its text, and whether it is a closed loop
+    /// with its words (`chain_words`).
+    pub chain_said: Option<(String, (bool, String))>,
+    /// Asked by the Issues chip: the simulation's Checks tab, at this op (empty: its top).
+    pub issue_at: Option<String>,
+    /// The chain whose edges are drawn: its text, and its edges as polylines in the part's frame.
+    pub chain_drawn: Option<(String, Vec<Vec<[f64; 3]>>)>,
     /// Said to the user (an edit refused, a file written).
     pub said: Option<String>,
     /// `said` as last put in the shell's status (it is put there once, when it changes).
@@ -425,6 +449,9 @@ impl CamWs {
             undo: vec![],
             redo: vec![],
             parts: vec![],
+            chain_said: None,
+            issue_at: None,
+            chain_drawn: None,
             said_shown: None,
             col_label: String::new(),
             sheet_was: false,
@@ -488,6 +515,7 @@ impl CamWs {
                     ..forge_lang::Options::default()
                 };
                 info.holes = forge_cam_lang::holes::hole_view(&src, opts);
+                info.src = src.clone();
                 if let Ok(prog) = forge_lang::syntax::parse(&src) {
                     for st in &prog {
                         if let forge_lang::syntax::StmtKind::Block {
@@ -670,6 +698,87 @@ impl CamWs {
         format!("{}: {v}", field.label)
     }
 
+    /// An edge picked in the view while an op dialog is up (its handle, `@e1f2`): it joins the
+    /// op's chain of edges, or leaves it when it is there already. Says what was done.
+    pub fn pick_edge(&mut self, handle: &str) -> String {
+        let Some(d) = &mut self.op_dlg else {
+            return String::new();
+        };
+        let Some(spec) = schema::spec(&d.func) else {
+            return String::new();
+        };
+        let Some(field) = spec.fields.iter().find(|f| f.kind == schema::Kind::Chain) else {
+            return format!("Picked edge {handle}: {} takes no chain of edges", spec.label);
+        };
+        let Some(part) = self.parts.first() else {
+            return String::new();
+        };
+        let mut hs = chain_handles(d.get(field.arg));
+        let joined = if let Some(k) = hs.iter().position(|h| h == handle) {
+            hs.remove(k);
+            false
+        } else {
+            hs.push(handle.to_string());
+            true
+        };
+        let v = if hs.is_empty() {
+            String::new()
+        } else {
+            format!("chain({}, \"{}\")", part.name, hs.join(" "))
+        };
+        d.set(field.arg, v);
+        // a chain's depth is its own height unless set again: an old `to:` (the plate's, say)
+        // would take the cutter through what lies under the chain
+        if joined && hs.len() == 1 {
+            d.set("to", String::new());
+        }
+        format!(
+            "{}: {handle} {}, {} edge{}",
+            field.label,
+            if joined { "joined" } else { "left" },
+            hs.len(),
+            if hs.len() == 1 { "" } else { "s" }
+        )
+    }
+
+    /// A chain's text (`chain(f, "@e1 @e2")`) in words: how many edges, and a closed loop at
+    /// its height, or what is missing ("not a closed loop yet: open at (0, 0) and (60, 0)").
+    /// Worked out once per text (the part is built again for it).
+    pub fn chain_words(&mut self, val: &str) -> (bool, String) {
+        if let Some((k, said)) = &self.chain_said
+            && k == val
+        {
+            return said.clone();
+        }
+        let inner = val.find('"').map_or("", |q| val[q + 1..].split('"').next().unwrap_or(""));
+        let said = match self.parts.first() {
+            Some(p) if !p.src.is_empty() => forge_cam_lang::chain_words(&p.src, &self.dir, inner),
+            _ => (false, "the part is not read".to_string()),
+        };
+        self.chain_said = Some((val.to_string(), said.clone()));
+        said
+    }
+
+    /// The op dialog's chain of edges as polylines in the part's frame, with the setup it is
+    /// cut in: drawn in the view while the dialog is up. Worked out once per chain.
+    pub fn chain_lines(&mut self) -> Option<(String, &[Vec<[f64; 3]>])> {
+        let d = self.op_dlg.as_ref()?;
+        let val = d.get("chain").to_string();
+        if val.trim().is_empty() {
+            return None;
+        }
+        let setup = d.setup.clone();
+        if self.chain_drawn.as_ref().is_none_or(|(k, _)| *k != val) {
+            let inner = val.find('"').map_or("", |q| val[q + 1..].split('"').next().unwrap_or(""));
+            let lines = match self.parts.first() {
+                Some(p) if !p.src.is_empty() => forge_cam_lang::chain_lines(&p.src, &self.dir, inner),
+                _ => vec![],
+            };
+            self.chain_drawn = Some((val, lines));
+        }
+        self.chain_drawn.as_ref().map(|(_, l)| (setup, l.as_slice()))
+    }
+
     /// The setup in focus, else the last.
     pub fn setup_now(&self) -> Option<String> {
         self.focus
@@ -698,6 +807,12 @@ impl CamWs {
                 {
                     self.command(Cmd::Generate);
                 }
+            }
+            Cmd::IssueChecks => {
+                // Simulation > Checks, at the first issue (the host opens the tab: `issue_at`)
+                // a refusal is the tab's first row (its top); else the first op not certified
+                let refused = self.run.as_ref().is_some_and(|r| !fixes::of_run(r).is_empty());
+                self.issue_at = Some(if refused { String::new() } else { ui::first_issue(self).unwrap_or_default() });
             }
             Cmd::ShowFix(k) => {
                 if let Some(f) = self
@@ -1292,7 +1407,12 @@ impl CamWs {
                 .unwrap_or_default()
         };
         if d.lathe {
-            return LATHE_KW.iter().map(|k| (*k, get(k))).collect();
+            // a second operation's stock is what the first left: no bar of its own
+            let second = !get("from").is_empty();
+            return LATHE_KW
+                .iter()
+                .map(|k| (*k, if second && matches!(*k, "bar" | "front") { String::new() } else { get(k) }))
+                .collect();
         }
         // a stock call of its keyword arguments that are given
         let call = |f: &str, keys: &[&str]| {
@@ -1325,6 +1445,8 @@ impl CamWs {
             "retract",
             "at",
             "fixture",
+            "up",
+            "spin",
         ] {
             out.push((k, get(k)));
         }
@@ -1449,7 +1571,8 @@ impl CamWs {
 }
 
 /// A lathe setup's keywords, in the order they are written (docs/cam-turning.md).
-pub const LATHE_KW: [&str; 8] = [
+pub const LATHE_KW: [&str; 9] = [
+    "from",
     "bar",
     "front",
     "chuck",
