@@ -9,7 +9,7 @@
 
 use crate::Edit;
 use crate::rebase::span_op;
-use crate::{Counts, Entry, Refusal, Store, text_hash};
+use crate::{Checked, Counts, Entry, Refusal, Store, text_hash};
 use forge_lang::error::Op;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -17,8 +17,8 @@ use std::sync::Arc;
 
 /// How an op is checked on the head before it is appended: by default forge-lang's own check
 /// ([`crate::validate`]) in this thread; a server gives one with a time budget. `counts` are the
-/// head's error counts if known (then the head is not evaluated again); it returns the new text
-/// and its counts.
+/// head's error counts if known (then the head is not evaluated again); it returns the new text,
+/// its counts and the edit's inverse (computed inside the check, so inside its budget).
 pub trait Check {
     fn check(
         &mut self,
@@ -27,7 +27,7 @@ pub trait Check {
         op: &Edit,
         dir: Option<PathBuf>,
         root: Option<PathBuf>,
-    ) -> Result<(String, Counts), Refusal>;
+    ) -> Result<Checked, Refusal>;
 }
 
 /// [`crate::validate`], in the caller's thread.
@@ -41,7 +41,7 @@ impl Check for Direct {
         op: &Edit,
         dir: Option<PathBuf>,
         root: Option<PathBuf>,
-    ) -> Result<(String, Counts), Refusal> {
+    ) -> Result<Checked, Refusal> {
         crate::validate_edit(head, counts, op, dir, root)
     }
 }
@@ -187,7 +187,10 @@ impl Sequencer {
         seen.sort_by_key(|x| x.2);
         let mut replayed_ids = HashMap::<String, u64>::new();
         for (client, id, seq) in seen {
-            replayed_ids.entry(client.clone()).and_modify(|n| *n = (*n).max(id)).or_insert(id);
+            replayed_ids
+                .entry(client.clone())
+                .and_modify(|n| *n = (*n).max(id))
+                .or_insert(id);
             s.mark_committed(&client, id, seq);
         }
         for (client, id) in snap.refused {
@@ -217,12 +220,17 @@ impl Sequencer {
             // an uncommitted operation, even if its refusal never reached the client.
             let previous = replayed_ids.get(&e.client).copied().or((floor == 0).then_some(0));
             if let Some(previous) = previous {
-                let first = previous.saturating_add(1).max(e.id.saturating_sub(s.limits.refused as u64));
+                let first = previous
+                    .saturating_add(1)
+                    .max(e.id.saturating_sub(s.limits.refused as u64));
                 for missing in first..e.id {
                     s.mark_refused(&e.client, missing);
                 }
             }
-            replayed_ids.entry(e.client.clone()).and_modify(|n| *n = (*n).max(e.id)).or_insert(e.id);
+            replayed_ids
+                .entry(e.client.clone())
+                .and_modify(|n| *n = (*n).max(e.id))
+                .or_insert(e.id);
             s.remember(&e);
             s.push(e);
         }
@@ -417,7 +425,7 @@ impl Sequencer {
             self.dir.clone(),
             self.root.clone(),
         );
-        let (text, counts) = match checked {
+        let (text, counts, inv) = match checked {
             Ok(x) => x,
             Err(r) => return Err(name_the_taker(r, &op, client, &since)),
         };
@@ -430,7 +438,6 @@ impl Sequencer {
                 ),
             });
         }
-        let inv = op.inverse(&self.head, &text);
         let entry = Entry {
             seq: head + 1,
             author: author.into(),
@@ -505,7 +512,10 @@ fn name_the_taker(r: Refusal, op: &Edit, client: &str, since: &[Entry]) -> Refus
     }
     let mine: Vec<_> = op.ops().iter().flat_map(crate::rebase::introduced_keys).collect();
     let taker = since.iter().rev().filter(|e| e.client != client).find(|e| {
-        e.op.ops().iter().flat_map(crate::rebase::introduced_keys).any(|n| mine.contains(&n))
+        e.op.ops()
+            .iter()
+            .flat_map(crate::rebase::introduced_keys)
+            .any(|n| mine.contains(&n))
     });
     match taker {
         Some(e) => Refusal::Lang {

@@ -106,6 +106,10 @@ pub struct ProgRes {
     pub text: Option<String>,
     /// A split program's part: the setup it posts (its name is `PROGRAM/SETUP`).
     pub setup: Option<String>,
+    /// The error's typed code (`SameWorkOffset`, `LowClear`, `NotReleased`, ..).
+    pub code: Option<String>,
+    /// The setups it posts, in the order they run (a stop and their own work offset between).
+    pub setups: Vec<String>,
 }
 
 /// A left-over region (G4).
@@ -126,6 +130,8 @@ pub struct Run {
     pub ok: bool,
     pub certification: String,
     pub errors: Vec<String>,
+    /// The typed codes of `errors` that have one, by index (`BadLimit`, `BadValue`, ..).
+    pub error_codes: Vec<(usize, String)>,
     pub warnings: Vec<String>,
     pub setups: Vec<SetupRes>,
     pub ops: Vec<OpRes>,
@@ -322,6 +328,19 @@ pub fn run_unmeasured(text: &str, dir: &Path) -> Run {
             error: p.error.clone(),
             text: p.text.clone(),
             setup: p.setup.clone(),
+            code: p.code.clone(),
+            setups: {
+                // in the order its ops run them
+                let mut v: Vec<String> = vec![];
+                for &oi in &p.ops {
+                    if let Some(su) = arr(&j, "ops").get(oi).map(|o| s(o, "setup"))
+                        && !v.contains(&su)
+                    {
+                        v.push(su);
+                    }
+                }
+                v
+            },
         })
         .collect();
     let lo = j.get("leftover");
@@ -353,6 +372,7 @@ pub fn run_unmeasured(text: &str, dir: &Path) -> Run {
         ok: cam.ok,
         certification: cam.certification().to_string(),
         errors: cam.errors.clone(),
+        error_codes: cam.error_codes.clone(),
         warnings: cam.warnings.clone(),
         setups,
         ops,
@@ -457,6 +477,8 @@ fn run_turning(text: &str, dir: &Path) -> Run {
             error: p.error.clone(),
             text: p.text.clone(),
             setup: None,
+            code: None,
+            setups: vec![],
         })
         .collect();
     let setups = stmts
@@ -523,6 +545,12 @@ fn run_turning(text: &str, dir: &Path) -> Run {
         ok: tc.ok,
         certification: tc.certification().to_string(),
         errors: tc.errors.clone(),
+        error_codes: tc
+            .errors
+            .iter()
+            .enumerate()
+            .filter_map(|(k, e)| super::fixes::code_in(e).map(|c| (k, c.to_string())))
+            .collect(),
         warnings: tc.warnings.clone(),
         setups,
         ops,
@@ -634,6 +662,8 @@ impl Run {
                     .collect::<Option<Vec<String>>>()
                     .map(|t| t.join("\n")),
                 setup: None,
+                code: many.iter().find_map(|x| x.code.clone()),
+                setups: many.iter().flat_map(|x| x.setups.clone()).collect(),
             }),
         }
     }
