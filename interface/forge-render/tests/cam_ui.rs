@@ -1674,3 +1674,31 @@ fn live_tools_are_offered_on_a_lathe_with_c() {
     assert!(h.placed("cam:setup:turned").is_some(), "Turned up to");
     shot(&mut h, "cam-live-turned");
 }
+
+/// A part with freeform faces (examples/machined/loft_core_cam.fg: a loft's ruled walls, taken as
+/// patches): its parallel finish generated and certified, drawn in the view.
+#[test]
+fn a_freeform_core_is_finished_and_certified() {
+    let ex = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/machined"));
+    let dir = std::env::temp_dir().join(format!("fg-cam-ui-{}-loft", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["loft_core.fg", "loft_core_cam.fg"] {
+        std::fs::copy(ex.join(f), dir.join(f)).unwrap();
+    }
+    let mut h = match Headless::new((1500.0, 1000.0), 1.0) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("skipped: {e}");
+            return;
+        }
+    };
+    h.step();
+    h.gui.open(dir.join("loft_core_cam.fg").to_str().unwrap());
+    let t = std::time::Instant::now();
+    while t.elapsed().as_secs() < 300 && !h.until(generated) {}
+    assert!(generated(&h.gui), "never generated: {}", h.gui.shell.status);
+    let w = h.gui.shell.cam.as_mut().unwrap();
+    assert_eq!(w.status("fin"), "built");
+    w.command(forge_render::shell::cam::Cmd::Select("fin".into()));
+    shot(&mut h, "cam-freeform-loft");
+}
