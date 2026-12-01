@@ -596,8 +596,9 @@ impl Gui {
                 }
                 // a URDF setup: its source in the URDF environment
                 K::Urdf => return self.open_urdf(path),
-                // a structural study opens in its own tab, over the parts it studies
-                K::Structural => return self.open_fea(path, &src),
+                // a structural study opens in its own tab, over the parts it studies (its header as
+                // the study's own check reads it, as machining's is)
+                K::Structural if gui_fea::is_structural(&src) => return self.open_fea(path, &src),
                 // a machining document opens in the Manufacture workspace, over its part (its
                 // header as the CAM language reads it: a first statement `machining`)
                 K::Machining if forge_cam_lang::is_machining(&src) => return self.open_cam(path, &src),
