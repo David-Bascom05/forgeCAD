@@ -297,3 +297,68 @@ fn the_refusal_and_its_field_fit_a_small_window() {
     assert!(view.contains_rect(h.gui.shell.place("cam:flag:cam:setup:clearance").unwrap()));
     shot(&mut h, "cam-refusal-limit-field-1024x700");
 }
+
+/// A refusal that leaves nothing to draw: the view says why, in the panel's words, with the fix
+/// and the field as buttons; the status bar's Issues chip counts it and opens Simulation > Checks
+/// at the first op waiting on it; fixed, the chip reads 0 errors (UX-LEAD).
+#[test]
+fn a_refused_setup_says_why_in_the_view_and_the_issues_chip_counts_it() {
+    let doc = flange(", clearance: -1");
+    let Some((mut h, _)) = open("empty", &["flange.fg"], &doc) else {
+        return;
+    };
+    {
+        let w = h.gui.shell.cam.as_ref().unwrap();
+        let e = forge_render::shell::cam::empty_words(w).expect("the view's words");
+        assert_eq!(
+            e.what,
+            "Setup op1 is refused: Clearance is \u{2212}1 mm. It must be more than 0 and at most 1000 mm."
+        );
+        assert_eq!(e.more, "");
+        let labels: Vec<&str> = e.buttons.iter().map(|b| b.0.as_str()).collect();
+        assert_eq!(labels, ["Set clearance to 0.1", "Show clearance"]);
+        assert!(e.why.starts_with("BadLimit \u{b7} "), "{}", e.why);
+        // the refusal an error, each op waiting on it not certified
+        let (errors, warnings) = forge_render::shell::cam::issue_counts(w);
+        assert_eq!((errors, warnings), (1, 5));
+    }
+    assert!(on_screen(&mut h, "cam:empty"));
+    assert!(on_screen(&mut h, "empty:Set clearance to 0.1") && on_screen(&mut h, "empty:Show clearance"));
+    assert!(on_screen(&mut h, "cam:issues"));
+    shot(&mut h, "cam-refusal-empty-view");
+    // the chip: Simulation > Checks, at the first op not certified
+    tap(&mut h, "cam:issues");
+    for _ in 0..4 {
+        h.step();
+    }
+    if let Some(st) = h.gui.shell.camsim.as_ref() {
+        assert_eq!(st.tab, forge_render::gui_camsim_panel::Tab::Checks);
+        // the panel says the chip's run: refused, its fix a button
+        assert_eq!(st.ws_counts, (1, 5));
+        assert!(st.ws_cam.as_ref().is_some_and(|c| !c.ok));
+        assert_eq!(st.ws_fixes.len(), 1);
+    } else {
+        assert!(h.gui.shell.cam.as_ref().unwrap().checks_open);
+    }
+    shot(&mut h, "cam-issues-checks");
+    // Show clearance opens the setup's field; the view's fix makes the edit and generates again
+    tap(&mut h, "empty:Show clearance");
+    for _ in 0..4 {
+        h.step();
+    }
+    assert!(h.gui.shell.cam.as_ref().unwrap().setup_dlg.is_some());
+    h.gui.shell.cam.as_mut().unwrap().setup_dlg = None;
+    tap(&mut h, "empty:Set clearance to 0.1");
+    settle(&mut h);
+    assert!(text(&h).contains("clearance: 0.1"), "{}", text(&h));
+    let w = h.gui.shell.cam.as_ref().unwrap();
+    assert!(forge_render::shell::cam::empty_words(w).is_none());
+    assert_eq!(forge_render::shell::cam::issue_counts(w), (0, 0));
+    assert!(!on_screen(&mut h, "cam:empty"));
+    if let Some(st) = h.gui.shell.camsim.as_ref() {
+        // the Checks tab follows the run the chip reads, not the simulation still being made
+        assert_eq!(st.ws_counts, (0, 0));
+        assert!(st.ws_cam.as_ref().is_some_and(|c| c.ok));
+    }
+    shot(&mut h, "cam-issues-none");
+}
