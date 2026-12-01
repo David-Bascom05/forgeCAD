@@ -1822,6 +1822,17 @@ pub enum HarnessPiece {
     Stripe(usize, usize),
 }
 
+/// What a dropped or failed connection says on the status line.
+fn closed_words(why: &str) -> String {
+    match why.strip_prefix("can't connect: ") {
+        Some(rest) => format!("Can't connect to the server (trying again): {rest}"),
+        None => format!("Server: {why} (reconnecting)"),
+    }
+}
+
+/// Refused edits kept for the refusal list (the oldest go first past this).
+pub const REFUSED_KEPT: usize = 100;
+
 /// Sides of a wire's tube.
 const WIRE_SIDES: usize = 10;
 
@@ -2180,6 +2191,23 @@ pub struct Session {
     /// The link's last note, kept (the GUI takes `sync_note` for its status line; a test or the
     /// page's state reads this).
     pub sync_said: Option<String>,
+    /// Who else is in this served part and what each has open: (account, feature or "").
+    pub people: Vec<(String, String)>,
+    /// Edits the server refused, kept for the user until dismissed (the refusal list).
+    pub refused: Vec<forge_sync::RefusedEdit>,
+    /// The last release of this part: (revision, signed tag, who released it).
+    pub released: Option<(String, String, String)>,
+    /// A served assembly's parts this user may not open (as the assembly writes them): the
+    /// server sent each as built geometry; shown in full, never opened or edited.
+    pub restricted: Vec<String>,
+    /// Where each restricted part's restriction sits (a folder), when the server said.
+    pub restricted_at: std::collections::HashMap<String, String>,
+    /// Part files asked of the server already, and the answers still to come.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    parts_asked: std::collections::HashSet<String>,
+    part_rx: Vec<Receiver<crate::sync_link::Fetched>>,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    part_waker: Arc<dyn Fn() + Send + Sync>,
     /// A SERVED part's file on disk: kept at the server's text, watched for hand edits.
     #[cfg(not(target_arch = "wasm32"))]
     sync_file: Option<crate::sync_link::SyncFile>,
@@ -2211,6 +2239,7 @@ impl Session {
         gpu: Option<Gpu>,
         waker: Arc<dyn Fn() + Send + Sync>,
     ) -> Session {
+        let part_waker = waker.clone();
         let (jobs, rx) = channel();
         let (gpus, gpu_rx) = channel();
         let deps = Reads::default();
@@ -2293,6 +2322,14 @@ impl Session {
             sync: None,
             sync_builds: vec![],
             sync_note: None,
+            people: vec![],
+            restricted: vec![],
+            restricted_at: Default::default(),
+            parts_asked: Default::default(),
+            part_rx: vec![],
+            part_waker,
+            refused: vec![],
+            released: None,
             sync_changed: false,
             sync_seen: false,
             sync_base: 0,
@@ -2358,6 +2395,112 @@ impl Session {
         self.sync.is_some() || self.sync_wait.is_some()
     }
 
+    /// Syncs a paused served part again (after a sign-in): its link opened afresh, attached once
+    /// the server's text is seen to match the file's.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn resync(&mut self) -> Result<(), String> {
+        let Some(path) = self.path.clone() else { return Ok(()) };
+        let Some(link) = crate::sync_link::open(&path, self.part_waker.clone(), None).transpose()? else {
+            return Ok(());
+        };
+        self.sync_file = crate::sync_link::SyncFile::open(std::path::Path::new(&path), &self.src);
+        if let Some(why) = self.sync_file.as_ref().and_then(|f| f.paused.clone()) {
+            // a hand edit still holds the part LOCAL
+            self.sync_file = None;
+            return Err(why);
+        }
+        self.sync_paused = None;
+        self.sync = None;
+        self.sync_wait = Some(link);
+        self.sync_note = Some("Syncing with the server".into());
+        Ok(())
+    }
+
+    /// True while a served part's connection is down: edits are taken and wait to be sent.
+    pub fn offline(&self) -> bool {
+        self.sync.as_ref().is_some_and(|l| !l.connected())
+    }
+
+    /// Edits made here that the server has not acknowledged yet.
+    pub fn waiting(&self) -> usize {
+        self.sync.as_ref().map_or(0, |l| l.pending())
+    }
+
+    /// Tells the others which feature this user has open (presence bubbles); nothing on a
+    /// LOCAL part.
+    pub fn set_presence(&self, feature: Option<String>) {
+        if let Some(l) = &self.sync {
+            l.presence(feature);
+        }
+    }
+
+    /// A served assembly's parts that this clone lacks: asked of the server (once each), and
+    /// the part rebuilt when one comes (research/hosted/DESIGN.md §17.10, hidden parts).
+    fn sync_parts(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(path) = &self.path
+            && let Some(rx) =
+                crate::sync_link::fetch_missing(path, &self.src, &mut self.parts_asked, self.part_waker.clone())
+        {
+            self.part_rx.push(rx);
+        }
+        let mut got = vec![];
+        self.part_rx.retain(|rx| loop {
+            match rx.try_recv() {
+                Ok(f) => got.push(f),
+                Err(std::sync::mpsc::TryRecvError::Empty) => break true,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => break false,
+            }
+        });
+        if got.is_empty() {
+            return;
+        }
+        for (lit, r) in got {
+            match r {
+                Ok((can_open, at)) => {
+                    if !can_open && !self.restricted.contains(&lit) {
+                        if let Some(at) = at {
+                            self.restricted_at.insert(lit.clone(), at);
+                        }
+                        self.restricted.push(lit);
+                    }
+                }
+                Err(why) => {
+                    self.sync_note = Some(format!("Can't show {lit}: {why}"));
+                    self.sync_said = self.sync_note.clone();
+                }
+            }
+        }
+        self.rebuild();
+    }
+
+    /// True if `file` (a path the app would open) is a part this user may not open: shared as
+    /// built geometry only.
+    pub fn is_restricted(&self, file: &str) -> bool {
+        let dir = self.path.as_deref().and_then(|p| std::path::Path::new(p).parent());
+        self.restricted.iter().any(|lit| {
+            dir.is_some_and(|d| d.join(lit) == std::path::Path::new(file)) || lit == file
+        })
+    }
+
+    /// Takes a refused edit off the refusal list (None: all of them).
+    pub fn dismiss_refused(&mut self, id: Option<u64>) {
+        match id {
+            Some(id) => self.refused.retain(|r| r.id != id),
+            None => self.refused.clear(),
+        }
+    }
+
+    /// Asks the server to release this part (editors only): a revision and a tag signed with
+    /// the server's key. False on a LOCAL part.
+    pub fn release(&mut self, reason: &str) -> bool {
+        let Some(l) = &self.sync else { return false };
+        l.release(reason);
+        self.sync_note = Some("Release asked for: the server builds and signs it".into());
+        self.sync_said = self.sync_note.clone();
+        true
+    }
+
     /// The link takes the document over: the server's history is the undo from now on (the
     /// file's own log is not used).
     fn attach(&mut self, link: Option<Box<dyn crate::sync_link::Link>>) {
@@ -2403,9 +2546,7 @@ impl Session {
                 forge_sync::Event::Stopped(why) => {
                     return self.pause_sync(format!("Not synced: the server refused this part: {why}"));
                 }
-                forge_sync::Event::Closed(why) => {
-                    self.sync_note = Some(format!("Server: {why} (reconnecting)"))
-                }
+                forge_sync::Event::Closed(why) => self.sync_note = Some(closed_words(&why)),
                 forge_sync::Event::Said(why) => self.sync_note = Some(format!("Server: {why}")),
                 _ => {}
             }
@@ -2436,6 +2577,11 @@ impl Session {
         if self.sync_wait.is_some() {
             return self.sync_wait_poll();
         }
+        if self.sync.is_none() {
+            return;
+        }
+        // a served assembly's parts not in this clone: built geometry from the server
+        self.sync_parts();
         let Some(l) = &self.sync else { return };
         for e in l.poll() {
             match e {
@@ -2454,9 +2600,7 @@ impl Session {
                 forge_sync::Event::Versioned { name, .. } => {
                     self.sync_note = Some(format!("Version {name} written"));
                 }
-                forge_sync::Event::Closed(why) => {
-                    self.sync_note = Some(format!("Server: {why} (reconnecting)"));
-                }
+                forge_sync::Event::Closed(why) => self.sync_note = Some(closed_words(&why)),
                 forge_sync::Event::Said(why) => self.sync_note = Some(format!("Server: {why}")),
                 // refused for good (a bad token, another kernel, a quarantined document): edits
                 // would only queue; syncing pauses and says why
@@ -2464,7 +2608,22 @@ impl Session {
                     return self.pause_sync(format!("Not synced: the server refused this part: {why}"));
                 }
                 forge_sync::Event::Rtt(_) => {}
+                // the others: this account's own entries are not bubbles
+                forge_sync::Event::Presence(people) => {
+                    let you = l.you();
+                    self.people = people.into_iter().filter(|(n, _)| *n != you).collect();
+                }
+                forge_sync::Event::Released { rev, tag, by } => {
+                    self.sync_note = Some(format!("Released as revision {rev} by {by}"));
+                    self.released = Some((rev, tag, by));
+                }
             }
+        }
+        // the refusal list: kept until the user dismisses each (bounded, oldest dropped)
+        if let Some(l) = &self.sync {
+            self.refused.extend(l.take_refused());
+            let over = self.refused.len().saturating_sub(REFUSED_KEPT);
+            self.refused.drain(..over);
         }
         if self.sync_note.is_some() {
             self.sync_said = self.sync_note.clone();
@@ -2914,6 +3073,7 @@ fn closing_before_the_next_poll_keeps_the_offline_edit() {
         name: "offline".into(),
         url: "ws://127.0.0.1:1/sync".into(),
         token: "test-token".into(),
+        ca: None,
     };
     let link = forge_remote::Session::start(&remote, "part.fg", None).unwrap();
     link.local(

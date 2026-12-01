@@ -12,6 +12,8 @@ pub mod asmpart;
 pub mod asmreplace;
 pub mod asmtools;
 mod banner;
+pub mod collab;
+pub mod signin;
 pub mod bendsim;
 mod bendsim_cards;
 mod bendsim_env;
@@ -527,6 +529,8 @@ pub struct Shell {
     pub active_doc: usize,
     /// The tab whose changes aren't saved, being closed: Save, Don't Save or Cancel.
     pub close_ask: Option<usize>,
+    /// Signing in to a served project's server (signin.rs), when asked for.
+    pub signin: Option<signin::SignInForm>,
     /// Files to open in tabs of their own: a new drawing, a part from its assembly.
     pub open_paths: Vec<String>,
     /// Files moved (Rename or Move), from and to: their tabs follow.
@@ -614,6 +618,7 @@ impl Default for Shell {
             doc_tabs: Vec::new(),
             active_doc: 0,
             close_ask: None,
+            signin: None,
             open_paths: Vec::new(),
             moved_paths: Vec::new(),
             open_blocks: Vec::new(),
@@ -1042,6 +1047,9 @@ impl Shell {
         self.machine_ui(&ctx);
         self.build_banner(ui);
         self.sync_banner(ui);
+        self.collab_strip(ui);
+        self.collab_windows(&ctx);
+        self.signin_window(&ctx);
         self.view_toolbar(&ctx);
         self.sketch_ui(&ctx);
         self.mode_bar(&ctx);

@@ -2592,6 +2592,84 @@ pub struct PartLoad {
     pub tooling: Option<Arc<forge_topo::Body>>,
     /// Its anchors, when asked for (`Options::comp_anchors`): its faces named as it names them.
     pub anchors: Option<Arc<crate::anchors::Anchors>>,
+    /// Built geometry a host provided in place of the file (a hosted part this user may see in
+    /// the assembly but not open: [`provide_part`]). Shown, measured and mated to; never edited.
+    pub provided: bool,
+}
+
+/// A part a host provides as built geometry where its file cannot be read (research/hosted/
+/// DESIGN.md §17.10: a part shared with a user only through an assembly they can see; the server
+/// sends its body and named anchors, never its source).
+#[derive(Clone, Debug)]
+pub struct ProvidedPart {
+    pub body: forge_topo::Body,
+    /// Its declared anchors, by name.
+    pub refs: Vec<(String, fa::Reference)>,
+    /// What the geometry is (the server's content hash of the part and its kernel).
+    pub hash: u64,
+}
+
+fn provided_parts() -> &'static std::sync::Mutex<HashMap<std::path::PathBuf, Arc<ProvidedPart>>> {
+    static P: std::sync::OnceLock<std::sync::Mutex<HashMap<std::path::PathBuf, Arc<ProvidedPart>>>> =
+        std::sync::OnceLock::new();
+    P.get_or_init(Default::default)
+}
+
+/// The geometry to use for the part file at `path` while it cannot be read (an absolute path,
+/// as the assembly locates it). None: forget it.
+pub fn provide_part(path: std::path::PathBuf, part: Option<ProvidedPart>) {
+    let mut m = provided_parts().lock().unwrap_or_else(|e| e.into_inner());
+    match part {
+        Some(p) => {
+            m.insert(path, Arc::new(p));
+        }
+        None => {
+            m.remove(&path);
+        }
+    }
+}
+
+fn provided_part(path: &str) -> Option<Arc<ProvidedPart>> {
+    // nothing to look up unless a host provided something (the LOCAL path never has)
+    let m = provided_parts().lock().unwrap_or_else(|e| e.into_inner());
+    if m.is_empty() {
+        return None;
+    }
+    m.get(std::path::Path::new(path)).cloned()
+}
+
+/// The load of a part a host provides at `path` (as a part-load loop has it: `?file` for one not
+/// located, beside `dir`), if one is provided there. Out of line and cold: the LOCAL path only
+/// pays the call, and only for a part whose file it could not read.
+#[cold]
+#[inline(never)]
+fn provided_for(
+    path: &str,
+    dir: &Option<std::path::PathBuf>,
+    refs: &[String],
+    meshes: bool,
+) -> Option<Arc<PartLoad>> {
+    let pp = match (path.strip_prefix('?'), dir) {
+        (Some(rest), Some(d)) => provided_part(&d.join(rest).to_string_lossy()),
+        _ => provided_part(path),
+    }?;
+    Some(Arc::new(provided_load(&pp, refs, meshes)))
+}
+
+/// A provided part's load: its body, its anchors as references, nothing of its source.
+fn provided_load(p: &ProvidedPart, refs: &[String], mesh: bool) -> PartLoad {
+    let mut out = empty_load(&format!("provided:{:016x}", p.hash));
+    out.provided = true;
+    out.ident = p.hash as u128;
+    out.body = Some(p.body.clone());
+    for r in refs {
+        let got = p.refs.iter().find(|(n, _)| n == r).map(|x| x.1);
+        out.refs.insert(r.clone(), got.ok_or(fa::AnchorFault::EntityGone { entity: r.clone() }));
+    }
+    if mesh {
+        out.mesh = out.body.as_ref().and_then(interference_mesh);
+    }
+    out
 }
 
 /// A call's params' values and the trace of each.
@@ -2977,7 +3055,20 @@ fn located(dir: &Option<std::path::PathBuf>, fence: &Option<std::path::PathBuf>,
     if let Some((path, variant)) = variant_split(file) {
         return format!("{}|{variant}", located(dir, fence, path));
     }
-    locate(dir, fence, file).map_or_else(|| unlocated(file), |p| p.to_string_lossy().to_string())
+    locate(dir, fence, file).map_or_else(
+        || provided_place(dir, file).unwrap_or_else(|| unlocated(file)),
+        |p| p.to_string_lossy().to_string(),
+    )
+}
+
+/// The place of a part a host provides (its file is not here to locate), if one is provided there.
+/// Out of line and cold: a normal build never comes here with anything provided.
+#[cold]
+#[inline(never)]
+fn provided_place(dir: &Option<std::path::PathBuf>, file: &str) -> Option<String> {
+    let place = dir.as_ref()?.join(file);
+    let m = provided_parts().lock().unwrap_or_else(|e| e.into_inner());
+    (!m.is_empty() && m.contains_key(&place)).then(|| place.to_string_lossy().into_owned())
 }
 
 /// The expression a reference path is in the part: `shank.axis`, `bolt[2].axis`, `vtap.lf`.
@@ -3120,6 +3211,37 @@ pub fn part_anchors(text: &str, dir: Option<std::path::PathBuf>) -> Vec<(String,
         .collect()
 }
 
+/// A part file's declared anchors as references (kind and frame), by name: what a server sends
+/// with a part it provides as built geometry.
+pub fn part_refs(text: &str, dir: Option<std::path::PathBuf>) -> Vec<(String, fa::Reference)> {
+    let p = load_part_with(text, dir, None, &[], &[], false, (false, false));
+    p.refs.into_iter().filter_map(|(n, r)| r.ok().map(|r| (n, r))).collect()
+}
+
+/// A part's built geometry as exact-as-STEP-allows text, with its anchors: the server's side of
+/// [`provide_part`] (the source never leaves the server). Err: the part does not build.
+pub fn part_as_step(text: &str, dir: Option<std::path::PathBuf>) -> Result<(String, Vec<(String, fa::Reference)>), String> {
+    let opts = crate::Options {
+        dir: dir.clone(),
+        ..crate::Options::default()
+    };
+    let (run, _) = crate::run(text, opts, Default::default());
+    let body = run.body.as_ref().ok_or("the part builds no body")?;
+    let e = forge_step::write::export(body, &forge_step::write::Options::default()).map_err(|e| format!("{e:?}"))?;
+    Ok((e.text, part_refs(text, dir)))
+}
+
+/// The client's side: a provided part made from the server's STEP text and anchors.
+pub fn provided_from_step(step: &[u8], refs: Vec<(String, fa::Reference)>, hash: u64) -> Result<ProvidedPart, String> {
+    let im = forge_step::read::import(step, &Default::default()).map_err(|e| format!("{e:?}"))?;
+    let mut solids = im.solids.into_iter();
+    let mut body = solids.next().ok_or("the STEP holds no solid")?.body;
+    for s in solids {
+        body.append(&s.body);
+    }
+    Ok(ProvidedPart { body, refs, hash })
+}
+
 /// One reference's frame on a part file (`plate.end`, `bore.axis`), in the part's own space, as
 /// an assembly's joint would read it; or why not.
 pub fn part_ref_frame(text: &str, dir: Option<std::path::PathBuf>, reference: &str) -> Result<Frame, String> {
@@ -3161,6 +3283,7 @@ fn load_part_with(
         threads: vec![],
         tooling: None,
         anchors: None,
+        provided: false,
     };
     let watch = crate::deps::watch();
     let prog = match crate::syntax::parse(text) {
@@ -4360,6 +4483,14 @@ pub fn finish(
                     continue;
                 }
             };
+            // a part the host provides as built geometry where its file cannot be read (a hosted
+            // part not shared with this user on its own: its body, never its source)
+            // (only where the file is not there: no work on a normal build)
+            if text.is_none()
+                && let Some(l) = provided_for(&path, &dir, &refs, opts.meshes)
+            {
+                l
+            } else {
             let Some(text) = text else {
                 // located and read but no Forge file, or never located
                 let problem = match std::path::Path::new(&path) {
@@ -4394,6 +4525,7 @@ pub fn finish(
                     t.built += 1;
                     l
                 }
+            }
             }
         };
         loads.push(Arc::as_ptr(&load) as usize);
@@ -7315,6 +7447,7 @@ fn empty_load(key: &str) -> PartLoad {
         threads: vec![],
         tooling: None,
         anchors: None,
+        provided: false,
     }
 }
 

@@ -67,6 +67,10 @@ pub struct Source {
     pub imported: bool,
     path: PathBuf,
     dependencies: deps::Deps,
+    /// The configuration (model state) the source was built as, when one was named.
+    pub state: Option<String>,
+    /// The occurrences that state hides: left out, as a view would.
+    pub hidden: BTreeSet<String>,
 }
 
 impl Source {
@@ -153,11 +157,27 @@ pub struct Change {
 
 /// Load the finished native part or all solved occurrences. For an exchange file, use
 /// the reader's occurrence frames instead of concatenating unplaced product bodies.
-pub fn load(path: &Path, root: Option<&Path>) -> Result<Source, String> {
+/// `F.fg#ROW` builds the part as its configuration ROW (a model state: its values, the features
+/// its `suppress:` takes out, its `instances:`); the occurrences it hides are left out.
+pub fn load(named: &Path, root: Option<&Path>) -> Result<Source, String> {
+    let (file, state) = split_state(named);
+    let path = file.as_path();
     let bytes = deps::read_plain(path, forge_step::Limits::default().max_bytes as u64)
         .map_err(|e| format!("{}: {e:?}", path.display()))?;
+    if state.is_some() && path.extension().is_none_or(|ext| ext != "fg") {
+        return Err("A configuration can only be chosen in a .fg source".into());
+    }
     if path.extension().is_some_and(|ext| ext == "fg") {
-        let text = std::str::from_utf8(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        let file = std::str::from_utf8(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        // built as the row; the file as it is on disk is what is watched
+        let chosen;
+        let text = match &state {
+            Some(row) => {
+                chosen = crate::configs::choose(file, row).map_err(|e| format!("{}: {e}", path.display()))?;
+                chosen.as_str()
+            }
+            None => file,
+        };
         let options = Options {
             dir: path.parent().map(Path::to_path_buf),
             root: root.map(Path::to_path_buf),
@@ -169,7 +189,7 @@ pub fn load(path: &Path, root: Option<&Path>) -> Result<Source, String> {
             ..Options::default()
         };
         let (run, dependencies) =
-            kept::watched(path, text, || crate::run(text, options, Default::default()).0);
+            kept::watched(path, file, || crate::run(text, options, Default::default()).0);
         if !run.ok() {
             return Err(format!("{}: {}", path.display(), crate::report::json(&run, text)));
         }
@@ -201,12 +221,26 @@ pub fn load(path: &Path, root: Option<&Path>) -> Result<Source, String> {
                     .and_then(|ext| ext.to_str())
                     .is_some_and(|ext| crate::media::SOLID_KINDS.contains(&ext.to_ascii_lowercase().as_str()))
             });
+        let hidden: BTreeSet<String> = run
+            .props
+            .configs
+            .as_ref()
+            .filter(|_| state.is_some())
+            .map(|t| t.hidden().into_iter().collect())
+            .unwrap_or_default();
+        // the state is part of what was built: another row is another revision
+        let revision = match &state {
+            Some(row) => hash128(format!("{:032x}#{row}", dependencies.digest()).as_bytes()),
+            None => dependencies.digest(),
+        };
         return Ok(Source {
             path: path.to_owned(),
             parts,
-            revision: dependencies.digest(),
+            revision,
             imported,
             dependencies,
+            state,
+            hidden,
         });
     }
 
@@ -270,7 +304,28 @@ pub fn load(path: &Path, root: Option<&Path>) -> Result<Source, String> {
         revision: hash128(&bytes),
         imported: true,
         dependencies,
+        state: None,
+        hidden: BTreeSet::new(),
     })
+}
+
+/// A source path and the configuration it names, `plate.fg#large`: the file and the row.
+pub fn split_state(named: &Path) -> (PathBuf, Option<String>) {
+    let Some(text) = named.to_str() else {
+        return (named.to_owned(), None);
+    };
+    match crate::configs::source(text) {
+        (file, Some(row)) => (PathBuf::from(file), Some(row.to_owned())),
+        _ => (named.to_owned(), None),
+    }
+}
+
+/// Whether occurrence path `id` is `hidden` or inside a hidden occurrence.
+fn hidden_by(hidden: &BTreeSet<String>, id: &str) -> Option<String> {
+    hidden
+        .iter()
+        .find(|h| id == h.as_str() || id.strip_prefix(h.as_str()).is_some_and(|r| r.starts_with('/')))
+        .cloned()
 }
 
 fn step_part_names(occurrences: &[forge_step::Occurrence]) -> Vec<String> {
@@ -414,6 +469,20 @@ pub fn build(source: &Source, rules: &Rules) -> Result<ResultModel, String> {
                 || (cylinder && rules.envelopes.contains(id)))
         {
             return Err(format!("{id}: conflicting component and face rules"));
+        }
+        if let Some(by) = hidden_by(&source.hidden, id) {
+            result.changes.push(Change {
+                part: id.clone(),
+                action: "exclude",
+                faces: vec![],
+                size: Some(diagonal),
+                volume: None,
+                why: Some(format!(
+                    "{by} is hidden in configuration {}",
+                    source.state.as_deref().unwrap_or_default()
+                )),
+            });
+            continue;
         }
         let small = source.parts.len() > 1 && rules.component_diagonal.is_some_and(|limit| diagonal <= limit);
         if !protected && (exclude || (small && !envelope && remove.is_empty()) || internal.contains(id)) {

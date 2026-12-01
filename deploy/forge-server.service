@@ -1,0 +1,30 @@
+# systemd unit for forge-server (docs/deploy.md). Install: copy to /etc/systemd/system/,
+# then `systemctl daemon-reload && systemctl enable --now forge-server`.
+[Unit]
+Description=forgeCAD hosted server
+After=network.target postgresql.service
+Requires=postgresql.service
+
+[Service]
+User=forgecad
+Group=forgecad
+# the project folder it serves; the database on this machine (peer authentication on its socket)
+ExecStart=/usr/local/bin/forge-server /srv/forgecad/project --proxy --db postgres://forgecad@%%2Fvar%%2Frun%%2Fpostgresql/forgecad --port 7878 --origin https://cad.example.com
+Restart=on-failure
+RestartSec=2
+# glibc's allocator, for a process that runs for months: two arenas (not one per thread, each
+# keeping what its threads freed) and free memory at a heap's top handed back past 1 MiB, so RSS
+# follows what the server holds rather than every peak it has had (tests/load.rs runs the same)
+Environment=MALLOC_ARENA_MAX=2
+Environment=MALLOC_TRIM_THRESHOLD_=1048576
+# hardening: the project folder is the only writable place
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/srv/forgecad/project
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

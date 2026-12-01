@@ -15,6 +15,7 @@ forge-lang = { path = "../forge-lang" }
 forge-agent = { path = "../forge-agent" }
 forge-keep = { path = "../forge-keep" }
 forge-math = { path = "../../kernel/forge-math" }
+forge-asm = { path = "../../kernel/forge-asm" }
 forge-topo = { path = "../../kernel/forge-topo" }
 
 [lints]
