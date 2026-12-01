@@ -7,9 +7,13 @@ name: poly4-oracle
 on:
   push:
     branches: [main]
-    paths: ["kernel/**", ".github/workflows/poly4-oracle.yml"]
+    paths: ["kernel/**", ".github/workflows/poly4-oracle.yml",
+      # forge-model's dev-dependency closure the oracle test builds, and the cargo globals
+      "interface/forge-lang/**", "interface/forge-agent/**", "interface/forge-history/**", "interface/forge-keep/**", "interface/forge-units/**", "verify/forge-refold/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/**"]
   pull_request:
-    paths: ["kernel/**", ".github/workflows/poly4-oracle.yml"]
+    paths: ["kernel/**", ".github/workflows/poly4-oracle.yml",
+      # forge-model's dev-dependency closure the oracle test builds, and the cargo globals
+      "interface/forge-lang/**", "interface/forge-agent/**", "interface/forge-history/**", "interface/forge-keep/**", "interface/forge-units/**", "verify/forge-refold/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/**"]
   workflow_dispatch:
 
 concurrency:

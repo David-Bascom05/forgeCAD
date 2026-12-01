@@ -22,7 +22,7 @@ pub struct More {
     pub hide_glyphs: bool,
     /// Each entity's freedom shown.
     pub show_dof: bool,
-    /// New lines are construction lines.
+    /// New geometry is construction.
     pub construction: bool,
     /// Text placed: the point it stands on and what it says, for Emboss after the sketch.
     pub texts: Vec<(String, String)>,
@@ -39,7 +39,7 @@ fn n(v: f64) -> V {
     V::of(&forge_agent::short(tidy(v)))
 }
 
-fn pt(p: P) -> Pt {
+pub(super) fn pt(p: P) -> Pt {
     Pt::At(n(p.0), n(p.1))
 }
 
@@ -1152,7 +1152,7 @@ impl SketchMode {
                 self.more.texts.push((p, "TEXT".into()));
             }
             SkTool::SkFillet | SkTool::SkChamfer => self.corner(tool, at, reach),
-            SkTool::Trim | SkTool::Extend | SkTool::Split => self.cut_line(tool, at, reach),
+            SkTool::Trim | SkTool::Extend | SkTool::Split => self.cut_curve(tool, at, reach),
             _ => {
                 if !self.more.placing {
                     match self.entity_near(at, reach, "lcasp") {
@@ -1218,7 +1218,7 @@ impl SketchMode {
         let rows: Vec<Row> = rows
             .into_iter()
             .map(|r| {
-                if self.more.construction && matches!(r, Row::Line(..)) {
+                if self.more.construction && r.is_geometry() {
                     r.cons()
                 } else {
                     r
@@ -1755,166 +1755,6 @@ impl SketchMode {
             Err(e) => self.error = Some(e),
         }
     }
-
-    /// Where a line meets the others: its parameters along it (0 at a, 1 at b), sorted.
-    fn crossings(&self, line: &str) -> Vec<f64> {
-        let Some(s) = &self.solved else { return vec![] };
-        let Ok((a, b)) = sk::line(s, line) else {
-            return vec![];
-        };
-        let (a, b) = ((a.x, a.y), (b.x, b.y));
-        let u = sub(b, a);
-        let uu = (u.0 * u.0 + u.1 * u.1).max(1e-12);
-        let g = &s.solved;
-        let mut ts = vec![];
-        for (name, id) in &s.names {
-            if name == line {
-                continue;
-            }
-            match g.entity(*id) {
-                Some(Entity::Line { a: p, b: q }) => {
-                    let (p, q) = ((g.point(p).x, g.point(p).y), (g.point(q).x, g.point(q).y));
-                    let v = sub(q, p);
-                    let den = u.0 * v.1 - u.1 * v.0;
-                    if den.abs() < 1e-12 {
-                        continue;
-                    }
-                    let w = sub(p, a);
-                    let t = (w.0 * v.1 - w.1 * v.0) / den;
-                    let s2 = (w.0 * u.1 - w.1 * u.0) / den;
-                    if (-1e-9..=1.0 + 1e-9).contains(&s2) {
-                        ts.push(t);
-                    }
-                }
-                Some(Entity::Circle { center, .. } | Entity::Arc { center, .. }) => {
-                    let c = (g.point(center).x, g.point(center).y);
-                    let r = g.radius(*id);
-                    let w = sub(a, c);
-                    let (bq, cq) = (2.0 * (w.0 * u.0 + w.1 * u.1), w.0 * w.0 + w.1 * w.1 - r * r);
-                    let disc = bq * bq - 4.0 * uu * cq;
-                    if disc < 0.0 {
-                        continue;
-                    }
-                    for sgn in [-1.0, 1.0] {
-                        let t = (-bq + sgn * disc.sqrt()) / (2.0 * uu);
-                        let q = (a.0 + u.0 * t, a.1 + u.1 * t);
-                        let on_arc = match g.entity(*id) {
-                            Some(Entity::Arc { .. }) => {
-                                let pts = self.outline_of(name);
-                                pts.iter().any(|x| dist(*x, q) < r * 0.07 + 1e-6)
-                            }
-                            _ => true,
-                        };
-                        if on_arc {
-                            ts.push(t);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        ts.sort_by(f64::total_cmp);
-        ts
-    }
-
-    /// Trim the piece of a line clicked back to where it meets others; extend its nearer end to
-    /// the next it meets; split it there.
-    fn cut_line(&mut self, tool: SkTool, at: P, reach: f64) {
-        let Some(ln) = self.entity_near(at, reach, "l") else {
-            self.error = Some(format!("{} works on lines: click one", tool.word()));
-            return;
-        };
-        let Some(s) = &self.solved else { return };
-        let Ok((a, b)) = sk::line(s, &ln) else { return };
-        let (a, b) = ((a.x, a.y), (b.x, b.y));
-        let u = sub(b, a);
-        let uu = (u.0 * u.0 + u.1 * u.1).max(1e-12);
-        let t_at = ((at.0 - a.0) * u.0 + (at.1 - a.1) * u.1) / uu;
-        let ts = self.crossings(&ln);
-        let on = |t: f64| (a.0 + u.0 * t, a.1 + u.1 * t);
-        let Some(k) = self.row_of(&ln) else { return };
-        if !matches!(self.rows[k].plain(), Row::Line(..)) {
-            self.error = Some(format!(
-                "{ln} is part of a shape: {} works on lines drawn as lines",
-                tool.word()
-            ));
-            return;
-        }
-        let inside: Vec<f64> = ts
-            .iter()
-            .copied()
-            .filter(|t| *t > 1e-6 && *t < 1.0 - 1e-6)
-            .collect();
-        let before = inside
-            .iter()
-            .copied()
-            .filter(|t| *t < t_at)
-            .fold(None, |m: Option<f64>, t| Some(m.map_or(t, |m| m.max(t))));
-        let after = inside
-            .iter()
-            .copied()
-            .filter(|t| *t > t_at)
-            .fold(None, |m: Option<f64>, t| Some(m.map_or(t, |m| m.min(t))));
-        let mut rows = self.rows.clone();
-        let cons = rows[k].is_cons();
-        let line = |p: Pt, q: Pt| {
-            let row = Row::Line(p, q);
-            if cons { row.cons() } else { row }
-        };
-        match tool {
-            SkTool::Trim => match (before, after) {
-                (None, None) => {
-                    self.error = Some(format!("{ln} meets nothing to trim back to"));
-                    return;
-                }
-                (Some(t0), None) => rows[k] = line(pt(a), pt(on(t0))),
-                (None, Some(t1)) => rows[k] = line(pt(on(t1)), pt(b)),
-                (Some(t0), Some(t1)) => {
-                    rows[k] = line(pt(a), pt(on(t0)));
-                    rows.push(line(pt(on(t1)), pt(b)));
-                }
-            },
-            SkTool::Split => {
-                let Some(t) = inside
-                    .iter()
-                    .copied()
-                    .min_by(|x, y| (x - t_at).abs().total_cmp(&(y - t_at).abs()))
-                else {
-                    self.error = Some(format!("{ln} meets nothing to split it at"));
-                    return;
-                };
-                rows[k] = line(pt(a), pt(on(t)));
-                let me = self.name_after('l', 0);
-                rows.push(line(Pt::R(Ref::b(&ln)), pt(b)));
-                // sharing the point, parallel is collinear
-                rows.push(Row::Par(r(&ln), r(&me)));
-            }
-            _ => {
-                // the end nearer the click goes on to the next thing beyond it
-                if t_at > 0.5 {
-                    let Some(t) = ts.iter().copied().find(|t| *t > 1.0 + 1e-6) else {
-                        self.error = Some(format!("nothing beyond {ln}'s end to extend it to"));
-                        return;
-                    };
-                    rows[k] = line(pt(a), pt(on(t)));
-                } else {
-                    let Some(t) = ts.iter().copied().rev().find(|t| *t < -1e-6) else {
-                        self.error = Some(format!("nothing beyond {ln}'s start to extend it to"));
-                        return;
-                    };
-                    rows[k] = line(pt(on(t)), pt(b));
-                }
-            }
-        }
-        match self.build(&rows) {
-            Ok(s) => {
-                self.rows = rows;
-                self.solved = Some(s);
-                self.error = None;
-            }
-            Err(e) => self.error = Some(e),
-        }
-    }
 }
 
 impl SkTool {
@@ -2064,9 +1904,9 @@ impl SkTool {
             SkTool::SkFillet => "Click near a corner where two lines meet",
             SkTool::SkChamfer => "Click near a corner where two lines meet",
             SkTool::Text => "Click where the text starts; Emboss takes it after the sketch",
-            SkTool::Trim => "Click the piece of a line to trim away",
-            SkTool::Extend => "Click near the end of a line to extend",
-            SkTool::Split => "Click a line where it should split",
+            SkTool::Trim => "Click the piece of a line, arc or circle to trim away",
+            SkTool::Extend => "Click near the end of a line or arc to extend",
+            SkTool::Split => "Click a line or arc where it should split",
             SkTool::Horizontal | SkTool::Vertical => "Click a line, or two points",
             SkTool::Collinear => "Click two lines",
             SkTool::Concentric => "Click two circles or arcs",
@@ -2496,6 +2336,111 @@ mod tests {
     }
 
     #[test]
+    fn a_trimmed_away_end_takes_its_constraints_and_what_shared_it_stays() {
+        // l2 starts on l1's end; trimming that end away leaves l2 where it was, detached
+        let mut m = mode();
+        m.add(Row::Line(at("0", "0"), at("20", "0")));
+        m.add(Row::Line(pn("l1.b"), at("20", "10")));
+        m.add(Row::Line(at("10", "-5"), at("10", "5")));
+        m.set_tool(Some(SkTool::Trim));
+        m.click((15.0, 0.0), 0.5);
+        solves(&m);
+        assert_eq!(m.rows[0], Row::Line(at("0", "0"), at("10", "0")));
+        assert_eq!(m.rows[1], Row::Line(at("20", "0"), at("20", "10")));
+        assert!(m.rows.contains(&Row::Co(rf("l1.b"), rf("l3"))), "{:?}", m.rows);
+    }
+
+    #[test]
+    fn arcs_trim_extend_and_split_at_exact_crossings() {
+        // the upper half of a circle of 10, a vertical line through its top
+        let mut m = mode();
+        m.add(Row::Arc(at("0", "0"), at("10", "0"), at("-10", "0"), false));
+        m.add(Row::Line(at("0", "5"), at("0", "15")));
+        m.set_tool(Some(SkTool::Trim));
+        m.click((7.07, 7.07), 0.5);
+        solves(&m);
+        assert_eq!(
+            m.rows[0],
+            Row::Arc(at("0", "0"), at("0", "10"), at("-10", "0"), false)
+        );
+        assert!(m.rows.contains(&Row::Co(rf("a1.a"), rf("l1"))), "{:?}", m.rows);
+
+        // a quarter arc runs on round its circle to a line below
+        let mut m = mode();
+        m.add(Row::Arc(at("0", "0"), at("10", "0"), at("0", "10"), false));
+        m.add(Row::Line(at("-15", "-6"), at("15", "-6")));
+        m.set_tool(Some(SkTool::Extend));
+        m.click((1.0, 9.9), 0.5);
+        solves(&m);
+        assert_eq!(
+            m.rows[0],
+            Row::Arc(at("0", "0"), at("10", "0"), at("-8", "-6"), false)
+        );
+        assert!(m.rows.contains(&Row::Co(rf("a1.b"), rf("l1"))), "{:?}", m.rows);
+
+        // split where a line crosses it: two arcs on one centre and radius
+        let mut m = mode();
+        m.add(Row::Arc(at("0", "0"), at("10", "0"), at("-10", "0"), false));
+        m.add(Row::Line(at("0", "5"), at("0", "15")));
+        m.set_tool(Some(SkTool::Split));
+        m.click((1.0, 9.9), 0.5);
+        solves(&m);
+        assert_eq!(
+            m.rows[0],
+            Row::Arc(at("0", "0"), at("10", "0"), at("0", "10"), false)
+        );
+        assert_eq!(m.rows[1], Row::Arc(pn("a1.c"), pn("a1.b"), at("-10", "0"), false));
+    }
+
+    #[test]
+    fn a_circle_trims_to_the_arc_away_from_the_click_and_its_names_follow() {
+        let mut m = mode();
+        m.add(Row::Circle(at("0", "0"), v("10")));
+        m.add(Row::Dim(D::Rad, vec![rf("c1")], Some(v("10"))));
+        m.add(Row::Line(at("-15", "0"), at("15", "0")));
+        m.set_tool(Some(SkTool::Trim));
+        m.click((0.0, 10.0), 0.5);
+        solves(&m);
+        assert_eq!(
+            m.rows[0],
+            Row::Arc(at("0", "0"), at("-10", "0"), at("10", "0"), false)
+        );
+        assert_eq!(m.rows[1], Row::Dim(D::Rad, vec![rf("a1")], Some(v("10"))));
+        assert!(m.rows.contains(&Row::Co(rf("a1.a"), rf("l1"))));
+        assert!(m.rows.contains(&Row::Co(rf("a1.b"), rf("l1"))));
+        // a circle met once can't be trimmed
+        let mut m = mode();
+        m.add(Row::Circle(at("0", "0"), v("10")));
+        m.add(Row::Line(at("0", "0"), at("15", "0")));
+        m.set_tool(Some(SkTool::Trim));
+        m.click((0.0, 10.0), 0.5);
+        assert!(
+            m.error.as_deref().is_some_and(|e| e.contains("twice")),
+            "{:?}",
+            m.error
+        );
+        assert_eq!(m.rows[0], Row::Circle(at("0", "0"), v("10")), "nothing changed");
+    }
+
+    #[test]
+    fn a_rectangle_side_trims_once_the_rectangle_is_lines() {
+        let mut m = mode();
+        m.add(Row::Rect(v("0"), v("0"), v("20"), v("10")));
+        m.add(Row::Line(at("5", "-5"), at("5", "15")));
+        m.set_tool(Some(SkTool::Trim));
+        m.click((2.0, 0.0), 0.5);
+        solves(&m);
+        assert_eq!(m.rows[0], Row::Line(at("5", "0"), at("20", "0")));
+        assert_eq!(m.rows[1], Row::Line(pn("l1.b"), at("20", "10")));
+        // the left side kept its place, no longer joined at the corner trimmed away
+        assert_eq!(m.rows[3], Row::Line(pn("l3.b"), at("0", "0")));
+        assert!(m.rows.contains(&Row::Hor(vec![rf("l1"), rf("l3")])));
+        assert!(m.rows.contains(&Row::Ver(vec![rf("l2"), rf("l4")])));
+        assert!(m.rows.contains(&Row::Co(rf("l1.a"), rf("l5"))), "{:?}", m.rows);
+        assert_eq!(m.note.as_deref(), Some("The rectangle became 4 lines"));
+    }
+
+    #[test]
     fn trim_extend_split_and_corners() {
         let mut m = mode();
         m.add(Row::Line(at("0", "0"), at("20", "0")));
@@ -2503,16 +2448,29 @@ mod tests {
         m.add(Row::Line(at("30", "-5"), at("30", "5")));
         m.set_tool(Some(SkTool::Extend));
         m.click((19.0, 0.0), 0.5);
+        solves(&m);
         assert_eq!(m.rows[0], Row::Line(at("0", "0"), at("30", "0")));
+        // the new end sits on what it was extended to
+        assert_eq!(m.rows[3], Row::Co(rf("l1.b"), rf("l3")));
         m.set_tool(Some(SkTool::Split));
         m.click((11.0, 0.0), 0.5);
         solves(&m);
         assert_eq!(m.rows[0], Row::Line(at("0", "0"), at("10", "0")));
-        assert_eq!(m.rows[3], Row::Line(pn("l1.b"), at("30", "0")));
+        // the new piece right after it, taking the next name; the lines after renamed
+        assert_eq!(m.rows[1], Row::Line(pn("l1.b"), at("30", "0")));
+        // the far end's constraint went with it to the new piece
+        assert_eq!(m.rows[4], Row::Co(rf("l2.b"), rf("l4")));
         m.set_tool(Some(SkTool::Trim));
         m.click((10.0, 4.0), 0.5);
         solves(&m);
-        assert_eq!(m.rows[1], Row::Line(at("10", "-5"), at("10", "0")));
+        assert_eq!(m.rows[2], Row::Line(at("10", "-5"), at("10", "0")));
+        assert!(
+            m.rows
+                .iter()
+                .any(|r| matches!(r, Row::Co(a, _) if *a == rf("l3.b"))),
+            "{:?}",
+            m.rows
+        );
         let mut m = mode();
         m.add(Row::Line(at("0", "0"), at("20", "0")));
         m.add(Row::Line(pn("l1.b"), at("20", "20")));

@@ -26,6 +26,9 @@ pub struct SketchRefs {
     /// Where each named entity and loop segment (by its text) lies in the world, as a polyline
     /// (a point: one place): what a UI draws of the sketch on the part and picks it by.
     pub shapes: Vec<(String, Vec<[f64; 3]>)>,
+    /// When its curves cross (so `profiles` refuses it): each face they bound, as the
+    /// `S.region(at: (x, y))` that names it and its outline in the world.
+    pub faces: Vec<(String, Vec<[f64; 3]>)>,
 }
 
 /// An entity of a solved sketch as a polyline in the world: a point's one place, a line's ends,
@@ -145,6 +148,9 @@ pub fn ask(ev: &mut Eval, text: &str) -> Asked {
         Some(Value::Faces(f)) => Asked::Faces(f.names.clone(), f.plane),
         Some(Value::Edges(e)) => Asked::Edges(e.to_vec()),
         Some(Value::Point(p)) => Asked::Point(p),
+        Some(Value::Space(s)) if crate::space::point(&s).is_some() => {
+            Asked::Point(crate::space::point(&s).expect("checked"))
+        }
         Some(Value::Axis(o, d)) | Some(Value::Line(o, d, _)) => Asked::Axis(o, d.get()),
         Some(Value::Sketch(s)) => Asked::Plane(s.borrow().frame),
         Some(v) => Asked::Other(format!("{:?}", v.ty())),
@@ -159,6 +165,11 @@ fn face_names(v: &Value) -> Option<Vec<Name>> {
 }
 
 fn sketch_refs(id: &str, v: &Value) -> Option<SketchRefs> {
+    if let Value::Space(s) = v
+        && let crate::space::SpaceVal::Sketch(sp) = &**s
+    {
+        return Some(crate::space::refs(id, sp));
+    }
     let Value::Sketch(s) = v else { return None };
     let sk = s.borrow();
     let mut r = SketchRefs {
@@ -182,6 +193,9 @@ fn sketch_refs(id: &str, v: &Value) -> Option<SketchRefs> {
             continue;
         }
         let Value::Ent(e) = val else { continue };
+        if e.kind == EntKind::Region {
+            continue;
+        }
         let text = format!("{id}.{name}");
         if e.loop_segs.is_empty() {
             r.shapes.push((text.clone(), polyline(&sk, e.id)));
@@ -202,6 +216,34 @@ fn sketch_refs(id: &str, v: &Value) -> Option<SketchRefs> {
                 }
                 r.closed.push(text);
             }
+            EntKind::Region => {}
+        }
+    }
+    // crossing curves: the faces their arrangement bounds, each named by a point inside it
+    if sk.solved
+        && matches!(
+            forge_sketch::profiles(&sk.s),
+            Err(forge_sketch::ExtractError::SelfIntersection { .. }
+                | forge_sketch::ExtractError::Branch { .. })
+        )
+        && let Ok(fs) = forge_sketch::arrange::faces(&sk.s, &|_| true)
+    {
+        let round = |v: f64| (v * 100.0).round() / 100.0;
+        for (poly, at) in fs {
+            let (x, y) = (round(at.x), round(at.y));
+            let text = format!(
+                "{id}.region(at: ({}, {}))",
+                forge_agent::short(x),
+                forge_agent::short(y)
+            );
+            let world = poly
+                .iter()
+                .map(|p| {
+                    let q = sk.world(*p);
+                    [q.x, q.y, q.z]
+                })
+                .collect();
+            r.faces.push((text, world));
         }
     }
     Some(r)
@@ -229,6 +271,7 @@ pub fn find(ev: &mut Eval, body: Option<&Body>) -> Anchors {
         match &v {
             Value::Map(_) => instances(&name, &v, &mut bases),
             Value::Feature(_) | Value::Sketch(_) | Value::Sheet(_) => bases.push((name, v)),
+            Value::Space(s) if matches!(&**s, crate::space::SpaceVal::Sketch(_)) => bases.push((name, v)),
             _ => {}
         }
     }

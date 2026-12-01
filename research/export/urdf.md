@@ -2,7 +2,7 @@
 
 A part or an assembly as a URDF robot description: one ZIP (the reply's bytes) holding
 `NAME/NAME.urdf` and `NAME/meshes/*.stl`; the CLI unpacks it into `NAME_urdf/` (or writes the
-ZIP as is with `-o X.zip`). Code: `interface/forge-urdf` (no kernel code changes; forge-lang keeps only the assembly's `kin` hook and the `robot` document kind's words, so its own code generation, which the speed gate counts, is unchanged).
+ZIP as is with `-o X.zip`). Code: `interface/forge-urdf` (no kernel code changes; forge-lang keeps only the assembly's `kin` hook and the URDF setup document kind's words (`urdf`; research/export/urdf-editor.md §0), so its own code generation, which the speed gate counts, is unchanged).
 
 ## Links
 - A part is one link, named for the file; its frame is the part's origin.
@@ -87,5 +87,6 @@ Names: `[A-Za-z0-9_]`, anything else `_`, a leading digit prefixed `_`, collisio
 written `0`; rpy from `forge_math::dmath` (atan2/asin, no libm). Every order is document order.
 
 ## Follow-ups
-SDF (native ball, universal, gearbox; nested models for loops), MJCF (equality constraints close
-loops: the honest answer for closed chains), collision convex hulls, `<transmission>` from drives.
+SDF and MJCF are built (`export F sdf|mjcf`, research/export/sim.md); still to do: SDF's gearbox
+and nested models for loops, MJCF equality constraints to close a cut loop (the honest answer for
+closed chains), `<transmission>` from drives.

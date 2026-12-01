@@ -47,6 +47,9 @@ pub struct CBody {
     pub link: Option<usize>,
     pub prims: Vec<Prim>,
     pub ignore: Vec<String>,
+    /// Machine bodies its record keeps apart from it through the whole travel (`apart`): not
+    /// checked per job (the record's own sweep checks them).
+    pub apart: Vec<String>,
     pub role: Role,
     /// Its own least gap (a machine body's `clearance`), else the machine's.
     pub clearance: Option<f64>,
@@ -102,6 +105,275 @@ pub struct Report {
     /// Skip moves whose following moves were checked for every place the probe can stop
     /// (`check_after_skip`) and kept every pair clear: their lines.
     pub skips_proven: Vec<usize>,
+    /// `check_pairs` with a span budget that ran out: the segment it stopped before (the moves
+    /// from it on were not checked). None: every move checked.
+    pub cut_short: Option<usize>,
+}
+
+/// The joint-space cell of `cells_clear`: mm for a linear joint, degrees for a rotary.
+const OWN_CELL_MM: f64 = 25.0;
+const OWN_CELL_DEG: f64 = 5.0;
+/// How many times `cells_clear` doubles a cell to prove it whole before its own size (4: 16
+/// cells a side, 400 mm or 80°).
+const CELL_LEVELS: u32 = 4;
+
+/// Whether two bodies are proven clear through segment `seg` by the joint-space cells it passes
+/// through: the joints that move one against the other (the rest held at their home: they move
+/// both alike), each cell's poses enclosed by interval arithmetic (kin::ipose), the bodies'
+/// trees (and, where one is a surface, not nested at the cell's centre) at least the clearance
+/// apart over the whole cell. Each (machine, pair of shapes, cell) is proven once a process; a
+/// cell not proven leaves the move to the move-by-move check. Not for a body whose pose moves
+/// otherwise (a tool's: its offsets): none here.
+fn cells_clear(
+    def: &MachineDef,
+    seg: &Segment,
+    a: &CBody,
+    b: &CBody,
+    clearance: f64,
+    spans: &mut usize,
+    shapes: &mut std::collections::HashMap<String, u64>,
+) -> bool {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    type Key = (String, u64, u64, u64, Vec<i64>);
+    static PROVEN: OnceLock<Mutex<HashMap<Key, bool>>> = OnceLock::new();
+    let proven = PROVEN.get_or_init(Default::default);
+    let name = |l: Option<usize>| l.map_or("base", |i| def.joints[i].name.as_str());
+    let (Some(ca), Some(cb)) = (def.chain(name(a.link)), def.chain(name(b.link))) else {
+        return false;
+    };
+    let mut js: Vec<usize> = ca.iter().filter(|j| !cb.contains(j)).copied().collect();
+    js.extend(cb.iter().filter(|j| !ca.contains(j)));
+    js.sort_unstable();
+    if js.is_empty() {
+        return false;
+    }
+    let cell = |j: usize| match def.joints[j].ty {
+        crate::def::JointType::Rotary => OWN_CELL_DEG,
+        _ => OWN_CELL_MM,
+    };
+    // each body's shape (its name, primitives, link, role, and its tree's content, never its
+    // address: a freed tree's address may be another's), hashed once a check
+    let mut shape = |c: &CBody| -> u64 {
+        if let Some(h) = shapes.get(&c.name) {
+            return *h;
+        }
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        format!("{:?} {:?} {:?} {:?} {}", c.name, c.prims, c.link, c.role, c.superset).hash(&mut h);
+        c.tree.as_ref().map_or(0, |t| t.content_hash()).hash(&mut h);
+        let v = h.finish();
+        shapes.insert(c.name.clone(), v);
+        v
+    };
+    let (sa, sb) = (shape(a), shape(b));
+    // the machine as it moves (its joints: a record edited in this process is another machine)
+    let kin = *shapes.entry("\0joints".into()).or_insert_with(|| {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        format!("{:?}", def.joints).hash(&mut h);
+        h.finish()
+    });
+    let machine = format!("{} {kin:016x}", def.name);
+    // the pair over the whole travel of those joints at once, first: proven, every move inside
+    // the travel is
+    let whole = q_span(seg, 0.0, 1.0);
+    let inside = js
+        .iter()
+        .all(|&j| def.joints[j].range.is_some_and(|r| r[0] <= whole[j].lo && whole[j].hi <= r[1]));
+    if inside {
+        let key: Key = (machine.clone(), sa, sb, clearance.to_bits(), vec![i64::MIN]);
+        let hit = proven.lock().unwrap().get(&key).copied();
+        let ok = match hit {
+            Some(ok) => ok,
+            None => {
+                let mut qb: Vec<Interval> = def.joints.iter().map(|j| Interval::new(j.home, j.home)).collect();
+                for &j in &js {
+                    let r = def.joints[j].range.expect("inside its range");
+                    qb[j] = Interval::new(r[0], r[1]);
+                }
+                *spans += 1;
+                let pose = kin::ipose(def, &qb);
+                let (ta, tb) = (ilink(&pose, a.link), ilink(&pose, b.link));
+                let env = |c: &CBody| CBody {
+                    tree: None,
+                    ..c.clone()
+                };
+                let ok = pair_gap(&env(a), &ta, &env(b), &tb, clearance).0 >= clearance;
+                proven.lock().unwrap().insert(key, ok);
+                ok
+            }
+        };
+        if ok {
+            return true;
+        }
+    }
+    // the move in pieces about a cell long along each joint, each covering a few cells
+    let pieces = js
+        .iter()
+        .map(|&j| ((whole[j].hi - whole[j].lo) / cell(j)).ceil() as usize)
+        .max()
+        .unwrap_or(1)
+        .clamp(1, 4096);
+    let mut boxes: Vec<(Vec<i64>, Vec<i64>)> = Vec::with_capacity(pieces);
+    for k in 0..pieces {
+        let q = q_span(seg, k as f64 / pieces as f64, (k + 1) as f64 / pieces as f64);
+        let lo: Vec<i64> = js.iter().map(|&j| (q[j].lo / cell(j)).floor() as i64).collect();
+        let hi: Vec<i64> = js.iter().map(|&j| (q[j].hi / cell(j)).floor() as i64).collect();
+        if lo.iter().zip(&hi).map(|(l, h)| h - l + 1).product::<i64>() > 64 {
+            return false;
+        }
+        boxes.push((lo, hi));
+    }
+
+    // a cell at `level` is 2^level cells a side (level 0: the cell itself), at index `idx` on
+    // that level's grid; proven, every cell inside it is
+    let mut cell_ok = |level: u32, idx: &[i64]| -> bool {
+        let mut k_idx = idx.to_vec();
+        k_idx.push(level as i64);
+        let key: Key = (machine.clone(), sa, sb, clearance.to_bits(), k_idx);
+        if let Some(ok) = proven.lock().unwrap().get(&key).copied() {
+            return ok;
+        }
+        let mut qb: Vec<Interval> = def.joints.iter().map(|j| Interval::new(j.home, j.home)).collect();
+        let mut mid: Vec<f64> = def.joints.iter().map(|j| j.home).collect();
+        for (k, &j) in js.iter().enumerate() {
+            let c = cell(j) * (1i64 << level) as f64;
+            qb[j] = Interval::new(idx[k] as f64 * c, (idx[k] + 1) as f64 * c);
+            mid[j] = (idx[k] as f64 + 0.5) * c;
+        }
+        *spans += 1;
+        let pose = kin::ipose(def, &qb);
+        let (ta, tb) = (ilink(&pose, a.link), ilink(&pose, b.link));
+        // the primitives first (they hold the trees: clear there is clear), then the trees
+        let env = |c: &CBody| CBody {
+            tree: None,
+            ..c.clone()
+        };
+        // an enclosing cell on the primitives only (a wide pose on the trees costs more than
+        // the cells it would spare)
+        let ok = pair_gap(&env(a), &ta, &env(b), &tb, clearance).0 >= clearance || level == 0 && {
+            let solid = |c: &CBody| c.tree.as_ref().is_none_or(|t| t.solid);
+            let apart = (solid(a) && solid(b)) || not_nested(a, b, &kin::pose(def, &mid));
+            apart && pair_gap(a, &ta, b, &tb, clearance).0 >= clearance
+        };
+        proven.lock().unwrap().insert(key, ok);
+        ok
+    };
+    for (lo, hi) in boxes {
+        let mut idx = lo.clone();
+        loop {
+            // the cell, or the largest of its enclosing cells proven (each tried once a process,
+            // largest first: away from a contact a coarse cell proves many)
+            let ok = (0..=CELL_LEVELS).rev().any(|l| {
+                let up: Vec<i64> = idx.iter().map(|i| i.div_euclid(1 << l)).collect();
+                cell_ok(l, &up)
+            });
+            if !ok {
+                return false;
+            }
+            // the next cell of the piece
+            let mut k = 0;
+            loop {
+                if k == idx.len() {
+                    break;
+                }
+                if idx[k] < hi[k] {
+                    idx[k] += 1;
+                    break;
+                }
+                idx[k] = lo[k];
+                k += 1;
+            }
+            if k == idx.len() {
+                break;
+            }
+        }
+    }
+    true
+}
+
+/// How deep the primitives' try before the trees splits a move (segment_pair).
+const PRIMS_DEPTH: u32 = 6;
+
+/// Whether two bodies are proven apart (at least `clearance`) over the whole travel of the joints
+/// that move one against the other (the rest at their home: they move both alike): the travel
+/// box bisected, widest joint first (by its range over `step_mm` for a linear joint, over
+/// `step_deg` for a rotary), until each box is proven on the bodies' primitives or their trees
+/// (and, where a tree is a surface, not nested at the box's centre). Ok with the boxes it took;
+/// Err with the centre of a box no smaller than a step it could not prove (or of the first box
+/// left when `max_boxes` ran out). A joint without a range is not proven over.
+pub fn prove_apart(
+    def: &MachineDef,
+    a: &CBody,
+    b: &CBody,
+    clearance: f64,
+    step_mm: f64,
+    step_deg: f64,
+    max_boxes: usize,
+) -> Result<usize, Vec<f64>> {
+    let name = |l: Option<usize>| l.map_or("base", |i| def.joints[i].name.as_str());
+    let home: Vec<f64> = def.joints.iter().map(|j| j.home).collect();
+    let (Some(ca), Some(cb)) = (def.chain(name(a.link)), def.chain(name(b.link))) else {
+        return Err(home);
+    };
+    let mut js: Vec<usize> = ca.iter().filter(|j| !cb.contains(j)).copied().collect();
+    js.extend(cb.iter().filter(|j| !ca.contains(j)));
+    js.sort_unstable();
+    let mut start = Vec::new();
+    for &j in &js {
+        let Some(r) = def.joints[j].range else { return Err(home) };
+        start.push((r[0], r[1]));
+    }
+    let step = |j: usize| match def.joints[j].ty {
+        crate::def::JointType::Rotary => step_deg,
+        _ => step_mm,
+    };
+    let env = |c: &CBody| CBody {
+        tree: None,
+        ..c.clone()
+    };
+    let (ea, eb) = (env(a), env(b));
+    let solid = |c: &CBody| c.tree.as_ref().is_none_or(|t| t.solid);
+    let mut stack = vec![start];
+    let mut boxes = 0;
+    while let Some(bx) = stack.pop() {
+        boxes += 1;
+        let mut q: Vec<Interval> = home.iter().map(|h| Interval::new(*h, *h)).collect();
+        let mut mid = home.clone();
+        for (k, &j) in js.iter().enumerate() {
+            q[j] = Interval::new(bx[k].0, bx[k].1);
+            mid[j] = 0.5 * (bx[k].0 + bx[k].1);
+        }
+        if boxes > max_boxes {
+            return Err(mid);
+        }
+        let pose = kin::ipose(def, &q);
+        let (ta, tb) = (ilink(&pose, a.link), ilink(&pose, b.link));
+        let ok = pair_gap(&ea, &ta, &eb, &tb, clearance).0 >= clearance
+            || ((a.tree.is_some() || b.tree.is_some())
+                && ((solid(a) && solid(b)) || not_nested(a, b, &kin::pose(def, &mid)))
+                && pair_gap(a, &ta, b, &tb, clearance).0 >= clearance);
+        if ok {
+            continue;
+        }
+        // the widest joint, in steps
+        let (k, w) = js
+            .iter()
+            .enumerate()
+            .map(|(k, &j)| (k, (bx[k].1 - bx[k].0) / step(j)))
+            .fold((0, 0.0), |m, x| if x.1 > m.1 { x } else { m });
+        if w <= 1.0 {
+            return Err(mid);
+        }
+        let m = 0.5 * (bx[k].0 + bx[k].1);
+        let (mut lo, mut hi) = (bx.clone(), bx);
+        lo[k].1 = m;
+        hi[k].0 = m;
+        stack.push(lo);
+        stack.push(hi);
+    }
+    Ok(boxes)
 }
 
 /// One pair through segment si: through its own path, or, when it follows a skip move with
@@ -126,6 +398,17 @@ fn segment_pair(
     };
     let real = a.tree.is_some() || b.tree.is_some();
     let after = tl.after_skip.iter().any(|d| d.segment == si);
+    // the primitives first where there are trees: they hold them, so clear there is clear (a
+    // tight hull clears most moves at once; the trees decide the rest)
+    if real && !after {
+        let (pa, pb) = (env(a), env(b));
+        let mut tries = 0;
+        if check_span(def, seg, &pa, &pb, 0.0, 1.0, clearance, PRIMS_DEPTH, &mut tries) == Verdict::Clear {
+            *spans += tries;
+            return Verdict::Clear;
+        }
+        *spans += tries;
+    }
     let (ea, eb);
     let (a, b) = if real && (after || !not_nested(a, b, &kin::pose(def, &seg.at(0.0)))) {
         (ea, eb) = (env(a), env(b));
@@ -187,7 +470,8 @@ pub fn narrow_skip_unchecked(unchecked: &mut [crate::sim::Unchecked], tl: &Timel
 }
 
 /// The machine's bodies (a body with no envelope, cited unknown, or display only, `check =
-/// false`, is left out: sim::unchecked reports it).
+/// false`, is left out: sim::unchecked reports it), each checked on its record's `envelope`
+/// boxes where it has them.
 pub fn machine_bodies(def: &MachineDef) -> Vec<CBody> {
     def.bodies
         .iter()
@@ -197,16 +481,17 @@ pub fn machine_bodies(def: &MachineDef) -> Vec<CBody> {
             link: def.joint_index(&b.link),
             prims: b.prims.clone(),
             ignore: b.ignore.clone(),
+            apart: b.apart.clone(),
             role: Role::Machine,
             clearance: b.clearance,
             passes_stock: b.passes_stock,
-            tree: None,
+            tree: b.solid.clone(),
             superset: false,
         })
         .collect()
 }
 
-/// `machine_bodies` with real geometry where `trees` has it. A display-only body (`check =
+/// `machine_bodies` with real geometry where `trees` has it (else its record's envelope). A display-only body (`check =
 /// false`) stays out: its model is a stand-in too (the Haas enclosure's part is a solid block,
 /// the way covers deform), until a real model replaces it and the record checks it.
 pub fn machine_bodies_with(def: &MachineDef, trees: &Trees) -> Vec<CBody> {
@@ -218,10 +503,11 @@ pub fn machine_bodies_with(def: &MachineDef, trees: &Trees) -> Vec<CBody> {
             link: def.joint_index(&b.link),
             prims: b.prims.clone(),
             ignore: b.ignore.clone(),
+            apart: b.apart.clone(),
             role: Role::Machine,
             clearance: b.clearance,
             passes_stock: b.passes_stock,
-            tree: trees.get(&b.name).cloned(),
+            tree: trees.get(&b.name).cloned().or_else(|| b.solid.clone()),
             superset: false,
         })
         .collect()
@@ -253,6 +539,7 @@ pub fn tool_bodies(s: &Setup, t: u32) -> Vec<CBody> {
                 h: b - a,
             }],
             ignore: Vec::new(),
+            apart: Vec::new(),
             role: Role::Tool { cutting: i == 0 },
             clearance: None,
             passes_stock: false,
@@ -315,6 +602,7 @@ pub fn part_body(s: &Setup, name: &str, prims_in_part: &[Prim], role: Role) -> C
         link: def.joint_index(&m.link),
         prims,
         ignore: Vec::new(),
+        apart: Vec::new(),
         role,
         clearance: None,
         passes_stock: false,
@@ -820,7 +1108,12 @@ fn check_span(
 }
 
 fn may_pair(a: &CBody, b: &CBody, kind: SegKind) -> bool {
-    if a.link == b.link || a.ignore.contains(&b.name) || b.ignore.contains(&a.name) {
+    if a.link == b.link
+        || a.ignore.contains(&b.name)
+        || b.ignore.contains(&a.name)
+        || a.apart.contains(&b.name)
+        || b.apart.contains(&a.name)
+    {
         return false;
     }
     let cut = |x: &CBody, y: &CBody| {
@@ -842,11 +1135,45 @@ pub fn check(s: &Setup, tl: &Timeline, work: &[CBody]) -> Report {
 
 /// `check` with the machine bodies' real geometry where `trees` gives it (mesh.rs).
 pub fn check_with(s: &Setup, tl: &Timeline, work: &[CBody], trees: &Trees) -> Report {
+    check_pairs(s, tl, work, trees, &Pairs::default())
+}
+
+/// Which pairs `check_pairs` checks, and how far.
+pub struct Pairs<'a> {
+    /// The pairs to check (each as `may_pair` gives it, in the same order): all by default.
+    pub keep: &'a dyn Fn(&CBody, &CBody) -> bool,
+    /// A pair is not checked again after its first contact (its first is reported).
+    pub first_only: bool,
+    /// The spans the check may spend: once over, it stops before the next move
+    /// (`Report::cut_short`). None: no bound.
+    pub max_spans: Option<usize>,
+}
+
+impl Default for Pairs<'_> {
+    fn default() -> Self {
+        Pairs {
+            keep: &|_, _| true,
+            first_only: false,
+            max_spans: None,
+        }
+    }
+}
+
+/// `check_with` on the pairs `p` keeps, as far as its budget goes: e.g. a CAM job's machine
+/// check, which leaves the tool against the stock and the fixture to its exact checker, checks
+/// the pairs with a machine body, and reports each pair's first contact.
+pub fn check_pairs(s: &Setup, tl: &Timeline, work: &[CBody], trees: &Trees, p: &Pairs) -> Report {
     let def = s.def;
     let machine = machine_bodies_with(def, trees);
     let mut rep = Report::default();
     let mut tool_cache: Vec<(u32, Vec<CBody>)> = Vec::new();
+    let mut met: Vec<(String, String)> = Vec::new();
+    let mut shapes = std::collections::HashMap::new();
     for (si, seg) in tl.segments.iter().enumerate() {
+        if p.max_spans.is_some_and(|m| rep.spans > m) {
+            rep.cut_short = Some(si);
+            break;
+        }
         let tools: Vec<CBody> = match seg.tool {
             Some(t) => {
                 if !tool_cache.iter().any(|(n, _)| *n == t) {
@@ -860,10 +1187,25 @@ pub fn check_with(s: &Setup, tl: &Timeline, work: &[CBody], trees: &Trees) -> Re
         for i in 0..all.len() {
             for j in i + 1..all.len() {
                 let (a, b) = (all[i], all[j]);
-                if !may_pair(a, b, seg.kind) {
+                if !may_pair(a, b, seg.kind)
+                    || !(p.keep)(a, b)
+                    || (p.first_only && met.iter().any(|(x, y)| *x == a.name && *y == b.name))
+                {
                     continue;
                 }
                 rep.pairs_checked += 1;
+                let real = a.tree.is_some() || b.tree.is_some();
+                // a pair with real geometry on a move (not a pose: that is checked as it is):
+                // proven clear over joint-space cells, each once (two
+                // bodies' relative pose depends on the joints between their links only, and a
+                // program revisits the same cells), else move by move
+                if real
+                    && seg.q0 != seg.q1
+                    && tl.after_skip.iter().all(|d| d.segment != si)
+                    && cells_clear(def, seg, a, b, pair_clearance(def, a, b), &mut rep.spans, &mut shapes)
+                {
+                    continue;
+                }
                 let v = segment_pair(def, tl, si, a, b, pair_clearance(def, a, b), &mut rep.spans);
                 if v != Verdict::Clear {
                     if a.role == Role::Machine && b.role == Role::Machine && def.zones_unpublished() {
@@ -884,6 +1226,9 @@ pub fn check_with(s: &Setup, tl: &Timeline, work: &[CBody], trees: &Trees) -> Re
                         b: b.name.clone(),
                         verdict: v,
                     });
+                    if p.first_only {
+                        met.push((a.name.clone(), b.name.clone()));
+                    }
                 }
             }
         }
