@@ -73,6 +73,15 @@ export F urdf effort [J] N velocity [J] V [travel MM] [cut J].. [-o DIR|F.zip]
                             + overrides) builds and exports the same way, to arm_urdf/
                             (`forgecad import X.urdf` makes an unlinked one); showcase
                             examples/urdf/desk_arm; research/export/urdf-editor.md
+export F sdf|mjcf [the urdf words]  the same robot for Gazebo (SDFormat 1.6) or MuJoCo (MJCF),
+                            after URDF's refusals; ball/universal native, a motor per joint at
+                            its effort (MJCF); to arm_sdf/ or arm_mjcf/; tools/simcheck checks
+                            them against the published schemas; research/export/sim.md
+query F ik LINK to X Y Z [rpy R P Y] [tool X Y Z] [from J V]..
+                            the joint values that put LINK's tool point there within the limits,
+                            or why not (OutOfReach, JointLimits, Singular, NoConvergence); typed;
+                            over MCP also the `ik` tool (link, target [x,y,z], rpy, tool, from
+                            {joint: v}), the same reply
 help forge
 ```
 SEL: `faces|edges|verts`, then filters: plane cyl cone .. | line circle | convex concave |

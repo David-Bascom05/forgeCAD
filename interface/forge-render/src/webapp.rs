@@ -929,6 +929,24 @@ fn urdf_json(g: &Gui) -> Json {
         ("file", p.file.clone().into()),
         ("pending", p.pending.is_some().into()),
         ("said", p.said.clone().into()),
+        (
+            "reach",
+            p.reach.as_ref().map_or(Json::Null, |r| {
+                Json::obj(vec![
+                    ("link", r.link.clone().into()),
+                    (
+                        "reachable",
+                        r.result.as_ref().map_or(Json::Null, |o| o.reachable.into()),
+                    ),
+                ])
+            }),
+        ),
+        (
+            "export_refused",
+            p.export_refused
+                .as_ref()
+                .map_or(Json::Null, |e| format!("{}: {}", e.0, e.1).into()),
+        ),
     ])
 }
 

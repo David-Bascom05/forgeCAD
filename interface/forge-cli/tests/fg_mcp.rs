@@ -35,8 +35,17 @@ struct Server {
 
 impl Server {
     fn start(mode: &str, root: &std::path::Path) -> Server {
+        Server::spawn(&[mode, "--root", root.to_str().unwrap(), "--writable"])
+    }
+
+    /// A read-only session (no `--writable`).
+    fn reading(mode: &str, root: &std::path::Path) -> Server {
+        Server::spawn(&[mode, "--root", root.to_str().unwrap()])
+    }
+
+    fn spawn(args: &[&str]) -> Server {
         let mut child = Command::new(env!("CARGO_BIN_EXE_forgecad"))
-            .args([mode, "--root", root.to_str().unwrap(), "--writable"])
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -998,4 +1007,122 @@ fn pcb_and_schematic_handoff_share_fitted_attributes_and_active_signal_contracts
     assert_eq!(paths.len(), 1);
     assert_eq!(s(&paths[0], "status"), "mismatch");
     assert_eq!(arr(&paths[0], "compatible_receiver_functions"), &["ADC".into()]);
+}
+
+/// The `ik` tool: `query F ik`'s request with typed arguments, and its reply, the same.
+#[test]
+fn the_ik_tool_answers_as_query_ik_does() {
+    // the repo's two-joint arm, served read-only (its parts use ForgeCAD's own materials: a
+    // session kept to its root reads no project library)
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/urdf")
+        .canonicalize()
+        .unwrap();
+    let arm = dir.join("arm2.urdf.fg");
+    let f = arm.to_str().unwrap();
+    let mut m = Server::reading("mcp", &dir);
+    m.ask(
+        "initialize",
+        Json::obj(vec![("protocolVersion", "2025-06-18".into())]),
+    );
+    // listed, its target three numbers and its start an object of numbers
+    let tools = m.ask("tools/list", Json::obj(vec![]));
+    let ik = arr(&tools, "tools")
+        .into_iter()
+        .find(|t| s(t, "name") == "ik")
+        .expect("the ik tool");
+    let schema = ik.get("inputSchema").unwrap();
+    let props = schema.get("properties").unwrap();
+    assert_eq!(s(props.get("target").unwrap(), "type"), "array");
+    assert_eq!(
+        props.get("target").unwrap().get("maxItems").and_then(Json::num),
+        Some(3.0)
+    );
+    assert_eq!(s(props.get("from").unwrap(), "type"), "object");
+    let required: Vec<String> = arr(schema, "required")
+        .iter()
+        .filter_map(|x| x.str().map(String::from))
+        .collect();
+    assert_eq!(required, ["file", "link", "target"]);
+
+    let xyz = |x: f64, y: f64, z: f64| Json::Arr(vec![x.into(), y.into(), z.into()]);
+    // reachable: the same reply as the query's
+    let (err, r, _) = m.tool(
+        "ik",
+        vec![
+            ("file", f.into()),
+            ("link", "tool0".into()),
+            ("target", xyz(200.0, 50.0, 35.0)),
+        ],
+    );
+    assert!(!err, "{r}");
+    assert_eq!(s(&r, "schema"), "forgecad.ik/1");
+    assert_eq!(r.get("reachable"), Some(&Json::Bool(true)), "{r}");
+    assert!(
+        r.get("position_error_mm").and_then(Json::num).unwrap() < 0.01,
+        "{r}"
+    );
+    assert!(!arr(&r, "joints").is_empty());
+    let (_, q, _) = m.tool(
+        "query",
+        vec![("file", f.into()), ("sel", "ik tool0 to 200 50 35".into())],
+    );
+    assert_eq!(r, q, "the tool and the query answer alike");
+
+    // a start, as an object of joint values: the same as the query's `from` words
+    let from = Json::obj(vec![("shoulder", 30.0.into())]);
+    let (err, r, _) = m.tool(
+        "ik",
+        vec![
+            ("file", f.into()),
+            ("link", "tool0".into()),
+            ("target", xyz(200.0, 50.0, 35.0)),
+            ("from", from),
+        ],
+    );
+    assert!(!err, "{r}");
+    let (_, q, _) = m.tool(
+        "query",
+        vec![
+            ("file", f.into()),
+            ("sel", "ik tool0 to 200 50 35 from shoulder 30".into()),
+        ],
+    );
+    assert_eq!(r, q);
+
+    // out of reach is an answer, with its reason in words
+    let (err, r, _) = m.tool(
+        "ik",
+        vec![
+            ("file", f.into()),
+            ("link", "tool0".into()),
+            ("target", xyz(3000.0, 0.0, 0.0)),
+        ],
+    );
+    assert!(!err, "{r}");
+    assert_eq!(r.get("reachable"), Some(&Json::Bool(false)));
+    let reason = r.get("reason").unwrap();
+    assert_eq!(s(reason, "kind"), "OutOfReach", "{r}");
+    assert!(!s(reason, "message").is_empty());
+
+    // refusals: a target that is not three numbers, a link with no chain
+    let (err, r, _) = m.tool(
+        "ik",
+        vec![
+            ("file", f.into()),
+            ("link", "tool0".into()),
+            ("target", Json::Arr(vec![1.0.into()])),
+        ],
+    );
+    assert!(err, "{r}");
+    let (err, r, _) = m.tool(
+        "ik",
+        vec![
+            ("file", f.into()),
+            ("link", "nope".into()),
+            ("target", xyz(0.0, 0.0, 0.0)),
+        ],
+    );
+    assert!(err, "{r}");
+    assert!(r.to_string().contains("NoChain"), "{r}");
 }

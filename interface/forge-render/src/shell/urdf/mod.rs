@@ -15,7 +15,7 @@
 
 mod urdf_ui;
 
-pub use urdf_ui::{Sel, TreeOp, UrdfAct, UrdfPanel};
+pub use urdf_ui::{Reach, ReachOut, Sel, TreeOp, UrdfAct, UrdfPanel};
 
 use super::ribbon::{Group, Tool};
 use super::{Action, Shell};
@@ -165,6 +165,9 @@ pub const AXES: u16 = 4;
 pub const COM: u16 = 5;
 pub const NEW_SETUP: u16 = 6;
 pub const SAVE: u16 = 7;
+pub const EXPORT_SDF: u16 = 8;
+pub const EXPORT_MJCF: u16 = 9;
+pub const MOVE_TOOL: u16 = 10;
 const TREE: [(u16, TreeOp); 6] = [
     (10, TreeOp::MakeRoot),
     (11, TreeOp::Drop),
@@ -190,6 +193,8 @@ pub(in crate::shell) fn groups(s: &Shell, act: &dyn Fn(u16) -> Action) -> Vec<Gr
             name: "URDF",
             big: vec![tool("Export URDF", "export", EXPORT, false, p.view.is_some())],
             small: vec![
+                tool("Export SDF", "export", EXPORT_SDF, false, p.view.is_some()),
+                tool("Export MJCF", "export", EXPORT_MJCF, false, p.view.is_some()),
                 tool("Save", "save", SAVE, false, p.pending.is_some()),
                 tool("Undo", "undo", UNDO, false, !p.undo.is_empty()),
             ],
@@ -209,7 +214,10 @@ pub(in crate::shell) fn groups(s: &Shell, act: &dyn Fn(u16) -> Action) -> Vec<Gr
         },
         Group {
             name: "Drive",
-            big: vec![tool("Export Pose", "home", HOME, false, !p.q.is_empty())],
+            big: vec![
+                tool("Export Pose", "home", HOME, false, !p.q.is_empty()),
+                tool("Move Tool", "move", MOVE_TOOL, p.reach.is_some(), moves(p)),
+            ],
             small: vec![
                 tool("Joint axes", "axis", AXES, p.show_axes, true),
                 tool("Centres of mass", "cg", COM, p.show_com, true),
@@ -228,6 +236,15 @@ pub(in crate::shell) fn groups(s: &Shell, act: &dyn Fn(u16) -> Action) -> Vec<Gr
     ]
 }
 
+/// The robot has a joint that moves (Move Tool has something to solve for).
+fn moves(p: &UrdfPanel) -> bool {
+    p.view.as_ref().is_some_and(|v| {
+        v.joints
+            .iter()
+            .any(|j| matches!(j.kind, "revolute" | "continuous" | "prismatic"))
+    })
+}
+
 /// Why one of its ribbon's tools is drawn off, for its tooltip (docs/ux/STANDARD.md §7).
 pub(in crate::shell) fn why_off(s: &Shell, name: &str) -> Option<String> {
     let p = s.urdf.as_ref()?;
@@ -239,6 +256,10 @@ pub(in crate::shell) fn why_off(s: &Shell, name: &str) -> Option<String> {
             "an unlinked setup has no assembly to make another for".into()
         }
         "Export Pose" if p.q.is_empty() => "the joints are at the export pose".into(),
+        "Export SDF" | "Export MJCF" if p.view.is_none() => {
+            "the URDF is not built: see the sheet for why".into()
+        }
+        "Move Tool" if !moves(p) => "the robot has no revolute or prismatic joint to move".into(),
         _ => {
             let &(_, op) = TREE.iter().find(|t| t.1.label() == name)?;
             p.tree_edit(op).err()?
@@ -252,6 +273,16 @@ pub fn command(s: &mut Shell, c: u16) {
     let Some(p) = &mut s.urdf else { return };
     match c {
         EXPORT => p.out.push(UrdfAct::Export),
+        EXPORT_SDF => p.out.push(UrdfAct::ExportSim(forge_urdf::sim::Format::Sdf)),
+        EXPORT_MJCF => p.out.push(UrdfAct::ExportSim(forge_urdf::sim::Format::Mjcf)),
+        MOVE_TOOL => {
+            if p.reach.take().is_none() {
+                p.reach = Some(Reach::default());
+                p.reach_frame = true;
+                // the host puts the target where the last link's tool is, and solves
+                p.out.push(UrdfAct::Solve);
+            }
+        }
         SAVE => p.out.push(UrdfAct::Save),
         NEW_SETUP => p.out.push(UrdfAct::NewSetup),
         UNDO => p.out.push(UrdfAct::Undo),

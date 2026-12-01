@@ -30,6 +30,13 @@ pub enum UrdfAct {
     Undo,
     /// The URDF written beside the setup, as `forgecad export F urdf` writes it.
     Export,
+    /// The robot for a simulator (SDF, MJCF) beside the setup, as `forgecad export F sdf|mjcf`.
+    ExportSim(forge_urdf::sim::Format),
+    /// The same with unknown effort and velocity written 0, marked as placeholders
+    /// (`placeholder-limits`).
+    ExportSimPlaceholders(forge_urdf::sim::Format),
+    /// Solve the Reach target now (the sheet's Solve, a typed target).
+    Solve,
     /// The setup written as it stands (the first save of one never written; Ctrl+S).
     Save,
     /// Another of the assembly's setups, by its file.
@@ -138,6 +145,41 @@ pub struct UrdfPanel {
     /// Each joint's name over the view this frame: (name, where in points from the view's
     /// corner, selected); the host puts them at the axis arrows' tips.
     pub labels: Vec<(String, [f32; 2], bool)>,
+    /// Move Tool (IK): a link's tool point taken to a target, dragged in the view or typed.
+    pub reach: Option<Reach>,
+    /// The last export's refusal: its format, kind, the person's words, and the CLI's fixes (on
+    /// its hover), shown in the sheet.
+    pub export_refused: Option<(String, String, String, Vec<String>)>,
+    /// The view to be framed on the robot and Move Tool's target (Move Tool on, a typed Solve).
+    pub reach_frame: bool,
+}
+
+/// Move Tool's state: the link moved, its target (mm, the robot's frame; `rpy` its turn too,
+/// degrees), and what the last solve said.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Reach {
+    pub link: String,
+    pub target: [f64; 3],
+    pub rpy: Option<[f64; 3]>,
+    /// The target where the drag began (mm).
+    pub from: Option<[f64; 3]>,
+    pub result: Option<ReachOut>,
+}
+
+/// One solve, as the sheet reads it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ReachOut {
+    pub reachable: bool,
+    /// The reason's kind and words when not.
+    pub reason: Option<(String, String)>,
+    /// mm and degrees off.
+    pub pos_err: f64,
+    pub rot_err_deg: f64,
+    pub manipulability: f64,
+    /// σ_min / σ_max: near 0, near a singularity.
+    pub conditioning: f64,
+    pub at_limits: Vec<String>,
+    pub redundancy: usize,
 }
 
 impl UrdfPanel {
@@ -660,7 +702,9 @@ impl Shell {
                             let name_w = pt.layout_no_wrap(row.name.clone(), sans(12.0), t.ink).size().x;
                             let rg = (!row.right.is_empty())
                                 .then(|| pt.layout_no_wrap(row.right.clone(), sans(11.0), t.ink2));
-                            let bg = row.badge.map(|b| pt.layout_no_wrap(b.to_string(), sans(10.0), t.ink2));
+                            let bg = row
+                                .badge
+                                .map(|b| pt.layout_no_wrap(b.to_string(), sans(10.0), t.ink2));
                             let right_w = rg.as_ref().map_or(0.0, |g| g.size().x + 8.0);
                             let badge_w = bg.as_ref().map_or(0.0, |g| g.size().x + 16.0);
                             let end = rr.right() - 10.0;
@@ -803,6 +847,8 @@ impl Shell {
                         });
                     }
                     Some(view) => {
+                        Self::urdf_export_refused(ui, &t, &mut p);
+                        Self::urdf_reach(ui, &t, &mut p, &view, inch);
                         Self::urdf_detail(ui, &t, &mut p, &view, inch);
                         Self::urdf_sliders(ui, &t, &mut p, &view, inch);
                         if !p.warnings.is_empty() || !p.notes.is_empty() {
@@ -952,6 +998,209 @@ impl Shell {
 
     /// The export's refusal, inline: conflicts as sentences each with its two answers, any other
     /// refusal in its words with its fixes.
+    /// The last SDF or MJCF export's refusal: what, why, and the export words that get past it.
+    fn urdf_export_refused(ui: &mut Ui, t: &Theme, p: &mut UrdfPanel) {
+        let Some((fmt, kind, words, fixes)) = p.export_refused.clone() else {
+            return;
+        };
+        section(ui, t, &format!("{fmt} not exported"));
+        egui::Frame::new()
+            .fill(t.error.gamma_multiply(0.10))
+            .corner_radius(4.0)
+            .inner_margin(8.0)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let hover = if fixes.is_empty() {
+                    kind.clone()
+                } else {
+                    format!("{kind} · on the command line: {}", fixes.join(" | "))
+                };
+                ui.add(egui::Label::new(RichText::new(&words).font(sans(12.0)).color(t.ink)).wrap())
+                    .on_hover_text(hover);
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    let format = if fmt == "SDF" {
+                        forge_urdf::sim::Format::Sdf
+                    } else {
+                        forge_urdf::sim::Format::Mjcf
+                    };
+                    if kind == "MissingLimits" {
+                        if let Some(v) = &p.view
+                            && let Some(j) = unset_actuation(v)
+                        {
+                            let b = ui
+                                .button("Set limits…")
+                                .on_hover_text(format!("{j}'s sheet: its effort and velocity"));
+                            p.hits.push(("urdf:export-set-limits".into(), b.rect));
+                            if b.clicked() {
+                                p.sel = Some(Sel::Joint(j));
+                            }
+                        }
+                        let b = ui.button("Export with placeholders").on_hover_text(
+                            "write 0 for the unknown effort and velocity, each marked a placeholder (a planner reads 0 as can't move)",
+                        );
+                        p.hits.push(("urdf:export-placeholders".into(), b.rect));
+                        if b.clicked() {
+                            p.out.push(UrdfAct::ExportSimPlaceholders(format));
+                        }
+                    }
+                    if kind == "Unsupported" {
+                        let b = ui.button("Export MJCF instead").on_hover_text("MuJoCo has planar and free joints");
+                        p.hits.push(("urdf:export-mjcf-instead".into(), b.rect));
+                        if b.clicked() {
+                            p.out.push(UrdfAct::ExportSim(forge_urdf::sim::Format::Mjcf));
+                        }
+                    }
+                    let b = ui.small_button("Dismiss");
+                    p.hits.push(("urdf:export-dismiss".into(), b.rect));
+                    if b.clicked() {
+                        p.export_refused = None;
+                    }
+                });
+            });
+    }
+
+    /// Move Tool (inverse kinematics): the link, its target typed (or dragged in the view), and
+    /// the answer: reached, or why not, with how near and how well conditioned.
+    fn urdf_reach(ui: &mut Ui, t: &Theme, p: &mut UrdfPanel, view: &UrdfView, inch: bool) {
+        let Some(mut r) = p.reach.clone() else { return };
+        section(ui, t, "Move Tool");
+        ui.label(
+            RichText::new("Drag in the view to move the tool point; the joints follow within their limits.")
+                .font(sans(11.0))
+                .color(t.ink2),
+        );
+        let mut solve = false;
+        ui.horizontal(|ui| {
+            ui.add_sized(
+                vec2(40.0, 18.0),
+                egui::Label::new(RichText::new("Link").font(sans(12.0)).color(t.ink)),
+            );
+            egui::ComboBox::from_id_salt("urdf-reach-link")
+                .selected_text(&r.link)
+                .show_ui(ui, |ui| {
+                    for l in view.links.iter().filter(|l| l.name != view.root) {
+                        if ui
+                            .selectable_value(&mut r.link, l.name.clone(), &l.name)
+                            .changed()
+                        {
+                            // the new link's target: where it is
+                            r.target = [f64::NAN; 3];
+                            r.result = None;
+                            solve = true;
+                        }
+                    }
+                });
+        });
+        let unit = if inch { "in" } else { "mm" };
+        let k = if inch { 25.4 } else { 1.0 };
+        for (i, axis) in ["X", "Y", "Z"].iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    vec2(40.0, 18.0),
+                    egui::Label::new(RichText::new(*axis).font(sans(12.0)).color(t.ink)),
+                );
+                let mut v = r.target[i] / k;
+                let d = ui.add(egui::DragValue::new(&mut v).speed(0.5).suffix(format!(" {unit}")));
+                p.hits
+                    .push((format!("urdf:reach:{}", axis.to_lowercase()), d.rect));
+                if d.changed() {
+                    r.target[i] = v * k;
+                    solve = true;
+                }
+            });
+        }
+        let mut pose = r.rpy.is_some();
+        if ui
+            .checkbox(&mut pose, "Orientation too")
+            .on_hover_text("hold the link's turn as well (roll, pitch, yaw, degrees): a full pose")
+            .changed()
+        {
+            r.rpy = pose.then_some([0.0; 3]);
+            solve = true;
+        }
+        if let Some(rpy) = &mut r.rpy {
+            for (i, axis) in ["Roll", "Pitch", "Yaw"].iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        vec2(40.0, 18.0),
+                        egui::Label::new(RichText::new(*axis).font(sans(12.0)).color(t.ink)),
+                    );
+                    if ui
+                        .add(egui::DragValue::new(&mut rpy[i]).speed(0.5).suffix("°"))
+                        .changed()
+                    {
+                        solve = true;
+                    }
+                });
+            }
+        }
+        let b = ui
+            .button("Solve")
+            .on_hover_text("the joint values for this target, from where they are");
+        p.hits.push(("urdf:reach:solve".into(), b.rect));
+        solve |= b.clicked();
+        if let Some(o) = &r.result {
+            match &o.reason {
+                None => {
+                    ui.label(RichText::new("Reached").font(medium(13.0)).color(t.success));
+                }
+                Some((code, sentence)) => {
+                    ui.add(
+                        egui::Label::new(RichText::new(sentence).font(medium(12.5)).color(t.error)).wrap(),
+                    )
+                    .on_hover_text(code.as_str());
+                }
+            }
+            let off = if inch {
+                format!("{:.4} in", o.pos_err / 25.4)
+            } else {
+                format!("{:.3} mm", o.pos_err)
+            };
+            let mut line = format!("Off by {off}");
+            if r.rpy.is_some() {
+                line.push_str(&format!(", {:.3}°", o.rot_err_deg));
+            }
+            ui.label(RichText::new(line).font(sans(11.0)).color(t.ink2));
+            let cond = if o.conditioning < 0.01 {
+                "near a singularity"
+            } else if o.conditioning < 0.1 {
+                "poorly conditioned"
+            } else {
+                "well conditioned"
+            };
+            ui.label(
+                RichText::new(format!("{} (conditioning {:.3})", cap(cond), o.conditioning))
+                    .font(sans(11.0))
+                    .color(t.ink2),
+            )
+            .on_hover_text("the Jacobian's smallest over largest singular value: 0 at a singularity");
+            if o.redundancy > 0 {
+                ui.label(
+                    RichText::new(format!(
+                        "{} spare freedom{}: used to keep the joints mid-range",
+                        o.redundancy,
+                        if o.redundancy == 1 { "" } else { "s" }
+                    ))
+                    .font(sans(11.0))
+                    .color(t.ink2),
+                );
+            }
+            if !o.at_limits.is_empty() {
+                ui.label(
+                    RichText::new(format!("At a limit: {}", o.at_limits.join(", ")))
+                        .font(sans(11.0))
+                        .color(t.warn),
+                );
+            }
+        }
+        if solve {
+            p.out.push(UrdfAct::Solve);
+            p.reach_frame = true;
+        }
+        p.reach = Some(r);
+    }
+
     fn urdf_problems(ui: &mut Ui, t: &Theme, p: &mut UrdfPanel) {
         let src = p.source.clone().unwrap_or_else(|| "the source".into());
         if !p.conflicts.is_empty() {
@@ -1076,10 +1325,12 @@ impl Shell {
                         .custom_formatter(|v, _| format!("{v:.1}").replace('-', "\u{2212}"))
                         .custom_parser(|t| t.trim().replace('\u{2212}', "-").parse().ok());
                     let r = ui.add_enabled(j.mimic.is_none(), s);
-                    // (a slider says changed when it only shows the value again: moved only
-                    // when the value is another)
+                    // (a slider says changed when it only shows the value again, rounded to its
+                    // decimals: moved only when the person moved it, so a value Move Tool or
+                    // the assembly set is never snapped to the slider's 0.1)
                     let was = p.value(j);
-                    if r.changed() && (shown / k - was).abs() > 1e-12 * (1.0 + was.abs()) {
+                    let touched = r.dragged() || r.has_focus() || r.clicked();
+                    if r.changed() && touched && (shown / k - was).abs() > 1e-12 * (1.0 + was.abs()) {
                         p.set(&j.name, shown / k);
                     }
                     ui.end_row();
@@ -1391,7 +1642,12 @@ impl Shell {
                                     p.draft.insert(dk.clone(), 0.0);
                                 }
                                 ui.add_space(4.0);
-                                ui.label(RichText::new("unknown ·").font(sans(12.0)).italics().color(t.ink2));
+                                ui.label(
+                                    RichText::new("unknown ·")
+                                        .font(sans(12.0))
+                                        .italics()
+                                        .color(t.ink2),
+                                );
                             }
                         });
                         ui.horizontal(|ui| {

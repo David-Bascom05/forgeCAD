@@ -87,5 +87,6 @@ Names: `[A-Za-z0-9_]`, anything else `_`, a leading digit prefixed `_`, collisio
 written `0`; rpy from `forge_math::dmath` (atan2/asin, no libm). Every order is document order.
 
 ## Follow-ups
-SDF (native ball, universal, gearbox; nested models for loops), MJCF (equality constraints close
-loops: the honest answer for closed chains), collision convex hulls, `<transmission>` from drives.
+SDF and MJCF are built (`export F sdf|mjcf`, research/export/sim.md); still to do: SDF's gearbox
+and nested models for loops, MJCF equality constraints to close a cut loop (the honest answer for
+closed chains), `<transmission>` from drives.
