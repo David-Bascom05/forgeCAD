@@ -1,0 +1,13 @@
+# The fixed outer rim and the opening that accepts the insert.
+shared gauge_mm = 2
+shared k = ratio(0.44)
+shared width = 60
+shared height = 40
+param window.x = 16
+param window.y = 10
+param window.w = 24
+param window.h = 20
+sketch plan(on: xy) { outline = rect(corner: (0, 0), size: (width, height)) }
+plate = sheet(plan, t: gauge_mm, r: gauge_mm, bend: kfactor(k))
+sketch window(on: plate.top) { rect1 = rect(corner: (x, y), size: (w, h)) }
+opening = cutout(window, wall: plate)

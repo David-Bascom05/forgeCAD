@@ -1,0 +1,3 @@
+structural
+assembly = "scene.fg"
+shell_studies = {front: "front_study.fg", back: "back_study.fg"}

@@ -1020,6 +1020,39 @@ m6 = fit_rule(external_thread, internal_thread, size: m)
 }
 
 #[test]
+fn linked_component_variants_measure_their_own_exact_overlap() {
+    let d = dir("linked-component-overlap");
+    write(
+        &d,
+        "lib.fg",
+        r#"component block(h: 2) {
+  sketch profile(on: xy) {
+    outline = rect(corner: (0, 0), size: (10, 8))
+  }
+  solid = extrude(profile, h)
+}
+"#,
+    );
+    // Each pair overlaps 7 × 7 mm in XY; the two heights are 2 and 5 mm.
+    // The fits leave the two requested measurements to run in authored order.
+    let src = r#"lib = use("lib.fg")
+a = part(lib.block(h: 2), ground: true)
+b = part(lib.block(h: 2), ground: true, at: (3, 1, 0))
+c = part(lib.block(h: 5), ground: true, at: (100, 0, 0))
+d = part(lib.block(h: 5), ground: true, at: (103, 1, 0))
+fit_ab = fit(a, b)
+fit_cd = fit(c, d)
+expect interference(a, b) = 98 +- 0.000001
+expect interference(c, d) = 245 +- 0.000001
+"#;
+    let run = run_in(&d, src);
+    assert!(run.ok(), "{:?}", errors(&run));
+    let asm = run.asm.expect("a solved assembly");
+    assert_eq!(asm.expects.len(), 2);
+    assert!(asm.expects.iter().all(|e| e.ok), "{:?}", asm.expects);
+}
+
+#[test]
 fn clearance_and_interference_measure_subassemblies_and_fitted_pairs() {
     let d = mech_dir("sub-measure");
     write(
@@ -1538,6 +1571,20 @@ b2 = part(box(w: 60), at: (200, 0, 0), ground: true)
     };
     let run = forge_lang::run(src, opts, Default::default()).0;
     let asm = run.asm.as_ref().expect("an assembly");
+    // base.end is a local body reference. The reported world frame must follow the solved
+    // subassembly pose just like the named reference on the mating lid.
+    for (owner, expected_x) in [("b1", 0.), ("b2", 200.)] {
+        let i = asm
+            .links
+            .iter()
+            .position(|l| l.owner == owner && l.id == "j")
+            .unwrap();
+        let [Some(lid), Some(base)] = asm.link_at[i] else {
+            panic!("missing frames for {owner}.j");
+        };
+        assert!(lid.origin.distance(base.origin) < 1e-8);
+        assert!((base.origin.x - expected_x).abs() < 1e-8 && (base.origin.z - 20.).abs() < 1e-8);
+    }
     let files: Vec<&str> = run.comp_anchors.iter().map(|c| c.0.as_str()).collect();
     // every occurrence of a call is found, under its own file, its faces named by its own anchors
     for (path, file, _) in &asm.occurrences {
@@ -1595,4 +1642,208 @@ fn a_part_files_anchors_come_from_its_load_and_never_from_outside_the_root() {
         );
     }
     assert!(!errors(&run).is_empty());
+}
+
+#[test]
+fn grounded_root_edits_reuse_only_the_same_validated_parts_and_subassemblies() {
+    let d = dir("grounded-root-revisions");
+    write(&d, "width.fg", "shared width = 8\n");
+    write(&d, "offset.fg", "shared x = 3\n");
+    write(
+        &d,
+        "plate.fg",
+        "dims = use(\"width.fg\")\nsketch s(on: xy) {\n o = rect(corner: (0, 0), size: (dims.width, 5))\n}\np = extrude(s, 2)\n",
+    );
+    write(
+        &d,
+        "kit.fg",
+        "assembly\ndims = use(\"offset.fg\")\nplate = part(\"plate.fg\", ground: true, at: (dims.x, 0, 0))\n",
+    );
+    let source = |x, angle| {
+        format!(
+            "assembly\nbase = part(\"plate.fg\", ground: true)\nkit = subassembly(\"kit.fg\", ground: true, at: pose(at: ({x}, 1, 0), rz: {angle}deg))\n"
+        )
+    };
+    let opts = Options {
+        dir: Some(d.clone()),
+        render: true,
+        ..Options::default()
+    };
+    let mut cache = Default::default();
+    let mut step = |text: &str, updated: bool| {
+        let (actual, next) = forge_lang::run(text, opts.clone(), std::mem::take(&mut cache));
+        cache = next;
+        let (fresh, _) = forge_lang::run(text, opts.clone(), Default::default());
+        assert_eq!(errors(&actual), errors(&fresh));
+        let a = actual.asm.expect("retained solved assembly");
+        let b = fresh.asm.expect("fresh solved assembly");
+        assert_eq!(a.timings.ground_pose_update, updated);
+        assert_eq!(a.timings.incremental, updated);
+        assert_eq!(a.poses, b.poses);
+        assert_eq!(a.occurrences, b.occurrences);
+        assert_eq!(a.occ_part, b.occ_part);
+        assert_eq!(a.parts, b.parts);
+        assert_eq!(a.part_idents, b.part_idents);
+        assert_eq!(a.interferences, b.interferences);
+        a
+    };
+
+    let away = source(36, 90);
+    let close = source(0, 0);
+    assert_eq!(step(&away, false).interferences, 0);
+    for _ in 0..3 {
+        assert_eq!(step(&close, true).interferences, 1);
+        assert_eq!(step(&away, true).interferences, 0);
+    }
+    // The authored subassembly text is unchanged; its used offset moved a
+    // leaf while the outer placement also changed.
+    write(&d, "offset.fg", "shared x = 21\n");
+    assert_eq!(step(&close, false).interferences, 0);
+    let before = step(&away, true);
+    // Same filenames and part program, but the evaluated body and checker
+    // input have changed. Coincident source names alone cannot prove reuse.
+    write(&d, "width.fg", "shared width = 29\n");
+    let after = step(&close, false);
+    assert_ne!(before.part_idents, after.part_idents);
+    assert_eq!(after.interferences, 1);
+    assert_eq!(step(&away, true).interferences, 0);
+}
+
+#[test]
+fn grounded_root_signed_zero_orientation_matches_the_fresh_frame_bits() {
+    let d = dir("grounded-signed-zero");
+    write(&d, "plate.fg", &link(12.));
+    let opts = Options {
+        dir: Some(d),
+        ..Options::default()
+    };
+    let mut cache = Default::default();
+    for (i, zero) in ["0", "-0", "0", "-0"].iter().enumerate() {
+        let src = format!("assembly\np = part(\"plate.fg\", ground: true, at: pose(z: ({zero}, 0, 1)))\n");
+        let (actual, next) = forge_lang::run(&src, opts.clone(), cache);
+        cache = next;
+        let (fresh, _) = forge_lang::run(&src, opts.clone(), Default::default());
+        let actual = actual.asm.unwrap();
+        assert_eq!(actual.timings.ground_pose_update, i > 0);
+        for ((_, _, a), (_, _, b)) in actual.occurrences.iter().zip(&fresh.asm.unwrap().occurrences) {
+            for (v, w) in [a.x(), a.y(), a.z()].into_iter().zip([b.x(), b.y(), b.z()]) {
+                let (v, w) = (v.get(), w.get());
+                assert_eq!(
+                    [v.x, v.y, v.z].map(f64::to_bits),
+                    [w.x, w.y, w.z].map(f64::to_bits)
+                );
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn grounded_root_rechecks_an_imported_parts_step_alias() {
+    use std::os::unix::fs::symlink;
+    let d = dir("grounded-step-binding");
+    for (name, length) in [("short.step", 8.), ("long.step", 32.)] {
+        let body = run_in(&d, &link(length)).body.unwrap();
+        let exported = forge_step::export(&body, &forge_step::Options::default()).unwrap();
+        write(&d, name, &exported.text);
+    }
+    let alias = d.join("stock.step");
+    let rebind = |name: &str| {
+        let _ = std::fs::remove_file(&alias);
+        symlink(name, &alias).unwrap();
+    };
+    rebind("short.step");
+    write(&d, "part.fg", "blank_part = import(\"stock.step\")\n");
+    let source = |x| format!("assembly\na = part(\"part.fg\", ground: true, at: ({x},0,0))\n");
+    let opts = Options {
+        dir: Some(d.clone()),
+        root: Some(d.canonicalize().unwrap()),
+        render: true,
+        ..Options::default()
+    };
+    let watch = forge_lang::deps::watch();
+    let (first, cache) = forge_lang::run(&source(2), opts.clone(), Default::default());
+    assert!(first.ok(), "{:?}", errors(&first));
+    let seen = watch.done();
+    assert!(seen.current());
+    rebind("long.step");
+    assert!(!seen.current());
+    let (changed, cache) = forge_lang::run(&source(3), opts.clone(), cache);
+    let fresh = forge_lang::run(&source(3), opts.clone(), Default::default())
+        .0
+        .asm
+        .unwrap();
+    let changed = changed.asm.unwrap();
+    assert!(!changed.timings.incremental);
+    assert_ne!(changed.parts, first.asm.unwrap().parts);
+    assert_eq!(changed.parts, fresh.parts);
+    assert_eq!(changed.part_idents, fresh.part_idents);
+    assert_eq!(changed.occurrences, fresh.occurrences);
+    let moved = forge_lang::run(&source(8), opts, cache).0.asm.unwrap();
+    assert!(moved.timings.ground_pose_update);
+}
+
+#[test]
+fn grounded_root_does_not_reuse_an_inline_childs_changed_signed_zero_frame() {
+    let d = dir("grounded-inline-signed-zero");
+    write(&d, "plate.fg", &link(12.));
+    let opts = Options {
+        dir: Some(d),
+        ..Options::default()
+    };
+    let doc = |zero| {
+        format!(
+            "component kit() {{\n leaf = part(\"plate.fg\", ground: true, at: pose(z: ({zero}, 0, 1)))\n}}\nroot = part(kit, ground: true)\n"
+        )
+    };
+    let (old, cache) = forge_lang::run(&doc("0"), opts.clone(), Default::default());
+    assert!(old.ok(), "{:?}", errors(&old));
+    let (actual, _) = forge_lang::run(&doc("-0"), opts.clone(), cache);
+    let (fresh, _) = forge_lang::run(&doc("-0"), opts, Default::default());
+    assert!(actual.ok(), "{:?}", errors(&actual));
+    let actual = actual.asm.unwrap();
+    assert!(!actual.timings.incremental);
+    assert_eq!(actual.occurrences, fresh.asm.unwrap().occurrences);
+}
+
+#[cfg(unix)]
+#[test]
+fn grounded_root_rechecks_each_nested_file_binding_even_when_the_set_of_parts_is_unchanged() {
+    let d = dir("grounded-child-file-map");
+    write(&d, "a.fg", &link(8.));
+    write(&d, "b.fg", &link(21.));
+    let put_aliases = |targets: [&str; 2]| {
+        for (alias, target) in ["left.fg", "right.fg"].into_iter().zip(targets) {
+            let alias = d.join(alias);
+            let _ = std::fs::remove_file(&alias);
+            std::os::unix::fs::symlink(target, alias).unwrap();
+        }
+    };
+    put_aliases(["a.fg", "b.fg"]);
+    write(
+        &d,
+        "kit.fg",
+        "assembly\nl = part(\"left.fg\", ground: true)\nr = part(\"right.fg\", ground: true, at: (0,50,0))\n",
+    );
+    let opts = Options {
+        dir: Some(d.clone()),
+        ..Options::default()
+    };
+    let source = |x| format!("assembly\nkit = subassembly(\"kit.fg\", ground: true, at: ({x},0,0))\n");
+    let (initial, cache) = forge_lang::run(&source(0), opts.clone(), Default::default());
+    assert!(initial.ok(), "{:?}", errors(&initial));
+    let (warm, cache) = forge_lang::run(&source(1), opts.clone(), cache);
+    assert!(warm.asm.unwrap().timings.ground_pose_update);
+    put_aliases(["b.fg", "a.fg"]);
+    let changed = forge_lang::run(&source(2), opts.clone(), cache).0.asm.unwrap();
+    let fresh = forge_lang::run(&source(2), opts, Default::default())
+        .0
+        .asm
+        .unwrap();
+    assert!(!changed.timings.incremental);
+    assert_eq!(changed.occurrences, fresh.occurrences);
+    assert_eq!(
+        changed.occurrences.iter().find(|o| o.0 == "kit.l").unwrap().1,
+        "b.fg"
+    );
 }

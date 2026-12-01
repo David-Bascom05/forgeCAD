@@ -1,0 +1,12 @@
+# A cylindrical clamp and pressure on the bored cap, both selected from exact STEP.
+structural
+part = "imported.fg"
+domain = "imported_solid"
+fixed = "bore(29,6,1.5)"
+loaded = "cap(0,0,1)"
+pressure_mpa = 4
+young_mpa = 210000
+poisson = 0.3
+size_mm = 8
+refine = "bore(29,6,1.5)"
+local_mm = 4

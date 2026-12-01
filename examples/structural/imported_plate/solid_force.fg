@@ -1,0 +1,10 @@
+# Loads and clamps bind the exact perimeter walls by their world normals.
+structural
+part = "imported.fg"
+domain = "imported_solid"
+fixed = "side(-1,0,0)"
+loaded = "side(1,0,0)"
+force_n = (120,0,0)
+young_mpa = 210000
+poisson = 0.3
+size_mm = 8

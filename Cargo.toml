@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["kernel/*", "interface/*", "verify/electronics-worker", "verify/feeds-vs-makers", "verify/fillet-oracle", "verify/forge-bench", "verify/forge-cam-quality", "verify/forge-certify", "verify/forge-coverage", "verify/forge-det", "verify/forge-mass", "verify/forge-mesh-check", "verify/forge-proof", "verify/forge-read-fuzz", "verify/forge-stress", "verify/forge-refold", "verify/forge-sketch-check", "verify/forge-topo-check", "verify/forge-transform", "verify/forge-exact/fuzz"]
+members = ["kernel/*", "interface/*", "verify/electronics-worker", "verify/feeds-vs-makers", "verify/fillet-oracle", "verify/forge-bench", "verify/forge-cam-quality", "verify/forge-certify", "verify/forge-coverage", "verify/forge-det", "verify/forge-mass", "verify/forge-mesh-check", "verify/forge-proof", "verify/forge-read-fuzz", "verify/forge-stress", "verify/forge-refold", "verify/forge-sketch-check", "verify/forge-topo-check", "verify/forge-transform", "verify/forge-exact/fuzz", "verify/forge-fea-verify"]
 # its own workspace, so wgpu never enters a kernel build or this Cargo.lock
 # verify/ holds Lean packages beside the Rust crates: the Rust ones are named above, so a new Lean
 # package needs no entry here (a new Rust crate under verify/ is added to members)
@@ -39,6 +39,10 @@ opt-level = 3
 [profile.test.package.forge-model]
 opt-level = 3
 [profile.test.package.forge-sketch]
+opt-level = 3
+[profile.test.package.forge-fea]
+opt-level = 3
+[profile.test.package.forge-fea-lang]
 opt-level = 3
 
 [profile.dev.package."*"]

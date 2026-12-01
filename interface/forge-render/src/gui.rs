@@ -38,6 +38,14 @@ mod gui_eda;
 mod gui_env;
 #[path = "gui_explode.rs"]
 mod gui_explode;
+#[path = "gui_fea.rs"]
+mod gui_fea;
+#[path = "gui_fea_assembly_view.rs"]
+mod gui_fea_assembly_view;
+#[path = "gui_fea_solid_view.rs"]
+mod gui_fea_solid_view;
+#[path = "gui_fea_view.rs"]
+mod gui_fea_view;
 #[path = "gui_fgmarks.rs"]
 mod gui_fgmarks;
 #[path = "gui_import.rs"]
@@ -264,6 +272,7 @@ pub struct Gui {
     format: wgpu::TextureFormat,
     /// A Forge (.fg) part, and its first view waiting for the layout.
     pub fg: Option<crate::fg::Session>,
+    fea: Option<gui_fea::Session>,
     /// The last build the part's session gave: what a host (the browser page, a test) reports.
     pub last_built: Option<LastBuilt>,
     fg_view: Option<Loaded>,
@@ -432,6 +441,7 @@ impl Gui {
             markup_occ_rx: None,
             format,
             fg: None,
+            fea: None,
             last_built: None,
             fg_view: None,
             fg_restage: None,
@@ -592,9 +602,13 @@ impl Gui {
         // a machining document opens in the Manufacture workspace, over its part
         if path.ends_with(".fg")
             && let Ok(s) = forge_dirs::fs::read_to_string(path)
-            && forge_cam_lang::is_machining(&s)
         {
-            return self.open_cam(path, &s);
+            if forge_cam_lang::is_machining(&s) {
+                return self.open_cam(path, &s);
+            }
+            if gui_fea::is_structural(&s) {
+                return self.open_fea(path, &s);
+            }
         }
         if path.ends_with(".fg") {
             return self.open_fg(path);
@@ -1282,6 +1296,19 @@ impl Gui {
                     self.shell.tab = 0;
                     continue;
                 }
+                Action::Undo | Action::Redo if self.fea.is_some() => {
+                    let command = if a == Action::Undo {
+                        gui_fea_view::Action::Undo
+                    } else {
+                        gui_fea_view::Action::Redo
+                    };
+                    self.fea_action(command);
+                    continue;
+                }
+                Action::Fg(crate::shell::FgCmd::Save) if self.fea.is_some() => {
+                    self.fg_save();
+                    continue;
+                }
                 Action::Undo | Action::Redo if self.shell.drawing.is_some() => {
                     if let Some(env) = &mut self.shell.drawing {
                         env.undo(a == Action::Redo);
@@ -1590,6 +1617,7 @@ impl Gui {
         self.watch_frame();
         self.take_fg();
         self.cam_host();
+        self.fea_host();
         self.take_agent();
         self.take_speech();
         self.take_extras(false);
@@ -1626,7 +1654,40 @@ impl Gui {
         self.sync_tab();
         self.mode_view_frame();
         let shell = &mut self.shell;
-        let mut output = self.ctx.run_ui(raw, |ui| shell.ui(ui));
+        let mut fea_action = None;
+        let fea = &mut self.fea;
+        let mut output = self.ctx.run_ui(raw, |ui| {
+            shell.ui(ui);
+            if let Some(session) = fea.as_mut() {
+                // the ribbon's study commands, pressed in the view drawn now
+                let mut keys = Vec::new();
+                shell.out.retain(|a| match a {
+                    Action::Fea(key) => {
+                        keys.push(*key);
+                        false
+                    }
+                    _ => true,
+                });
+                shell.fea_tools.kind = if session.is_solid_assembly() || session.is_assembly() {
+                    crate::shell::fea_ribbon::Kind::Assembly
+                } else if session.is_solid() {
+                    crate::shell::fea_ribbon::Kind::Solid
+                } else {
+                    crate::shell::fea_ribbon::Kind::Shell
+                };
+                gui_fea_view::press(ui.ctx(), shell.fea_tools.kind, keys);
+                fea_action = if session.is_solid_assembly() {
+                    gui_fea_assembly_view::solids::show(ui, shell.view_rect, session, &mut shell.places)
+                } else if session.is_assembly() {
+                    gui_fea_assembly_view::show(ui, shell.view_rect, session, &mut shell.places)
+                } else if session.is_solid() {
+                    gui_fea_solid_view::show(ui, shell.view_rect, session, &mut shell.places)
+                } else {
+                    gui_fea_view::show(ui, shell.view_rect, session, &mut shell.places)
+                };
+                shell.fea_tools.state = gui_fea_view::reported(ui.ctx());
+            }
+        });
         // a sketch drag holds the press: no selection window comes of it
         if self.shell.sketch.as_ref().is_some_and(|m| m.drag.is_some())
             && let Some(v) = &mut self.view
@@ -1639,6 +1700,9 @@ impl Gui {
         self.asm_drag_cursor(&mut output.platform_output);
         self.sync_selection();
         self.pixels_per_point = output.pixels_per_point;
+        if let Some(action) = fea_action {
+            self.fea_action(action);
+        }
         let host = self.apply();
         self.apply_fg();
         self.agent_acts();
@@ -2114,7 +2178,7 @@ impl Gui {
 
     /// Is the Forge part's build still out? Only tests and shots need to ask.
     pub fn loading(&self) -> bool {
-        self.fg.as_ref().is_some_and(|s| s.done != s.seq)
+        self.fg.as_ref().is_some_and(|s| s.done != s.seq) || self.fea.as_ref().is_some_and(|s| s.pending)
     }
 }
 
@@ -4534,6 +4598,10 @@ impl Gui {
 
     /// Writes the Forge part's text to its file.
     pub fn fg_save(&mut self) {
+        if let Some(path) = self.fea.as_ref().map(|s| s.path.clone()) {
+            self.fea_save_to(&path);
+            return;
+        }
         let path = self
             .shell
             .pcb

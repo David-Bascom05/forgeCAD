@@ -1,0 +1,3 @@
+assembly
+frame = part("ring.fg", ground: true, at: pose(at: (128mm, 64mm, 0)))
+plug = part("insert.fg", ground: true, at: pose(at: (144mm, 74mm, 0)))

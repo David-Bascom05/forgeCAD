@@ -264,6 +264,9 @@ fn groups(s: &Shell) -> Vec<Group> {
         small,
         icons: vec![],
     };
+    if s.fea_open {
+        return super::fea_ribbon::groups(s);
+    }
     if super::eda::active(s) && s.tab == super::eda::MANAGE_TAB {
         return super::eda::manage_groups(s);
     }
@@ -923,6 +926,8 @@ impl Shell {
     /// libraries need no document) and every environment's Finish stay on.
     fn needs_document(&self, tool: &Tool) -> bool {
         self.no_document()
+            // a structural study is a document of its own
+            && !self.fea_open
             && tool.action.is_some()
             && self.tab != super::THERMO_TAB
             && !matches!(tool.name, "Settings" | "Open" | "New" | "New Sheet Metal")
@@ -977,6 +982,10 @@ impl Shell {
             self.out.push(a);
         }
         self.places.push((format!("tool:{}", tool.name), r));
+        // a study command stands in for its view control: the same place name
+        if let Some(name) = super::fea_ribbon::place(self.fea_tools.kind, tool.action) {
+            self.places.push((name, r));
+        }
         let ink = if tool.on {
             t.on_ink
         } else if live {

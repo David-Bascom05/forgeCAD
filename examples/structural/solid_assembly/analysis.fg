@@ -1,0 +1,3 @@
+structural
+assembly = "brackets.fg"
+solid_studies = {bracket: "../../machined/bracket_fea.fg"}
