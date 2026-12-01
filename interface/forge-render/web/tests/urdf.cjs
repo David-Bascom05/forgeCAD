@@ -119,7 +119,7 @@ const built = (s) => s.urdf && s.urdf.open && s.urdf.built && s.env === "urdf";
       await settle(p);
       // its Export as the CLI's: this setup has no efforts, so both refuse, for the same reason
       await click(p, "tool:Export URDF");
-      s = await t.until(p, (s) => s.urdf && /not exported|wrote/.test(s.urdf.said), "the export's answer");
+      s = await t.until(p, (s) => s.urdf && /not exported|wrote/i.test(s.urdf.said), "the export's answer");
       const c = cli(setup, path.join(dir, "cli-new"));
       assert.equal(c.ok, false, c.text);
       assert.match(s.urdf.said, /MissingLimits/);
@@ -145,7 +145,7 @@ const built = (s) => s.urdf && s.urdf.open && s.urdf.built && s.env === "urdf";
       await t.until(p, (s) => built(s) && s.urdf.framed, "the example in URDF");
       await picture(p, "web-11-urdf-example-setup.png");
       await click(p, "tool:Export URDF");
-      const s = await t.until(p, (s) => s.urdf && /not exported|wrote/.test(s.urdf.said), "the export's answer");
+      const s = await t.until(p, (s) => s.urdf && /not exported|wrote/i.test(s.urdf.said), "the export's answer");
       assert.match(s.urdf.said, /^wrote/, s.urdf.said);
       const mine = path.join(ex, "arm2_urdf");
       const c = cli(example, path.join(dir, "cli-example"));

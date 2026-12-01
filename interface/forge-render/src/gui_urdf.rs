@@ -432,7 +432,7 @@ impl Gui {
                             p.export_refused = None;
                         }
                         Err((kind, text, fixes)) => {
-                            p.said = format!("not exported: {kind}: {text}");
+                            p.said = format!("Not exported: {kind}: {text}");
                             p.export_refused = Some((fmt.word().to_uppercase(), kind, text, fixes));
                         }
                     }

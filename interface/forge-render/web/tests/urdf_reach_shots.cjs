@@ -8,7 +8,7 @@ const t = require("./lib.cjs");
 const root = process.argv[2];
 const SHOTS = [
   ["web-move-tool.png", ["tool:Move Tool"], (s) => s.urdf && s.urdf.reach && s.urdf.reach.reachable === true],
-  ["web-export-sdf.png", ["tool:Export SDF"], (s) => s.urdf && /wrote|not exported/.test(s.urdf.said || "")],
+  ["web-export-sdf.png", ["tool:Export SDF"], (s) => s.urdf && /wrote|not exported/i.test(s.urdf.said || "")],
 ];
 const s = http.createServer((q, r) => {
   const u = decodeURIComponent(new URL(q.url, "http://x").pathname);
