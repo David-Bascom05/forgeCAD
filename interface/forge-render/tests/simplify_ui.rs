@@ -109,7 +109,7 @@ fn simplify_previews_keeps_a_click_writes_the_clis_document_and_updates_from_its
     let d = scratch("plate");
     let file = d.join("plate.fg");
     std::fs::write(&file, PLATE).unwrap();
-    let Some(mut h) = open((1400.0, 860.0), &file) else {
+    let Some(mut h) = open((1280.0, 800.0), &file) else {
         return;
     };
     shot(&mut h, "simplify-0-before");
@@ -193,10 +193,21 @@ fn simplify_previews_keeps_a_click_writes_the_clis_document_and_updates_from_its
     // a component's Mode is the assembly's: a part has none
     assert!(h.gui.shell.place("simplify:mode:0").is_none());
     let _ = Mode::Include;
-    // fillets, chamfers and embossed text: shown off, not faked
-    for na in ["Fillets", "Chamfers", "Embossed text"] {
-        assert!(h.gui.shell.place(&format!("simplify:na:{na}")).is_some(), "{na}");
+    // every rule the engine has, as a row: the holes' group open (its rule is on), the
+    // details' and the blends' folded under their headers until one of theirs is
+    for key in ["holes", "blind", "counterbores", "countersinks"] {
+        assert!(
+            h.gui.shell.place(&format!("simplify:{key}:on")).is_some(),
+            "{key}"
+        );
     }
+    for g in ["holes", "details", "blends"] {
+        assert!(h.gui.shell.place(&format!("simplify:group:{g}")).is_some(), "{g}");
+    }
+    assert!(h.gui.shell.place("simplify:voids").is_some());
+    // a part has no components: nothing to merge or leave out
+    assert!(h.gui.shell.place("simplify:merge").is_none());
+    assert!(h.gui.shell.place("simplify:internal").is_none());
     // OK: the derived document, as the CLI writes it beside a copy of the same source
     assert!(h.click("simplify:ok"));
     let derived = d.join("plate-simplified.fg");
@@ -418,8 +429,170 @@ fn an_assemblys_components_are_included_excluded_or_boxed_as_the_cli_does() {
         &p.rules(),
         forge_render::shell::ux::System::Metric,
     );
+    // the merge switch is an assembly's
+    assert!(h.gui.shell.place("simplify:merge").is_some());
     assert!(head.ends_with("(a excluded, b enveloped)"), "{head}");
     // a is greyed in the view: every one of its faces coloured
     assert!(!h.gui.fg_flag_colours().is_empty());
     shot(&mut h, "simplify-8-assembly-envelope");
+}
+
+/// The plate with its top edges rounded and the small bore's rim rounded too (as the CLI's
+/// fillet test has it).
+const ROUNDED: &str = r#"
+param round.r = 2
+round = fillet(edges(of: plate.end, crease: "convex", shape: "line"), r)
+param rim.r = 0.5
+rim = fillet(edges(of: plate.end, crease: "convex", shape: "circle", r: 1), r)
+"#;
+
+#[test]
+fn fillets_are_a_row_their_preview_is_the_clis_and_ok_writes_its_document() {
+    let d = scratch("fillets");
+    let file = d.join("rounded.fg");
+    std::fs::write(&file, format!("{PLATE}{ROUNDED}")).unwrap();
+    let Some(mut h) = open((1400.0, 860.0), &file) else {
+        return;
+    };
+    assert!(h.click("tool:Simplify"));
+    wait(&mut h, "a first preview", ready);
+    // fillets ≤ 1 mm: the 0.5 mm rim goes, the 2 mm rounds stay
+    // the fillets' group is folded while its rules are off; on, it opens on its row
+    assert!(h.gui.shell.place("simplify:group:blends").is_some());
+    assert!(h.gui.shell.place("simplify:fillets:on").is_none());
+    h.gui.shell.simplify.panel.as_mut().unwrap().fillets.on = true;
+    for _ in 0..3 {
+        h.step();
+    }
+    assert!(h.gui.shell.place("simplify:fillets:on").is_some());
+    {
+        let p = h.gui.shell.simplify.panel.as_mut().unwrap();
+        p.fillets.mm = 1.0;
+        p.holes.on = false;
+    }
+    h.step();
+    wait(&mut h, "the fillet preview", |g| {
+        ready(g) && g.shell.simplify.panel.as_ref().unwrap().rules().fillet_radius == Some(1.0)
+    });
+    let p = h.gui.shell.simplify.panel.clone().unwrap();
+    let got = p.ready().unwrap().clone();
+    let src = file.to_str().unwrap();
+    let want = cli(&["preview", src, "--fillets", "1"]);
+    assert_eq!(got.report, want.to_string(), "the panel's preview is the CLI's");
+    assert!(
+        got.changes.iter().any(|c| c.action == "remove fillet"),
+        "{}",
+        got.report
+    );
+    let kept: Vec<_> = got.changes.iter().filter(|c| c.action == "keep fillet").collect();
+    // (over the limit: the engine gives no reason; a fillet held by a kept face says why)
+    assert!(!kept.is_empty(), "{}", got.report);
+    let (head, _) =
+        forge_render::shell::simplify::summary(&got, &p.rules(), forge_render::shell::ux::System::Metric);
+    assert!(head.starts_with("1 fillet ≤ 1 mm"), "{head}");
+    // the removed fillet is tinted in the view, by its kernel names
+    assert!(!h.gui.fg_flag_colours().is_empty());
+    // close on the small bore, so the removed 0.5 mm rim reads in the picture
+    if let Some(v) = h.gui.view.as_mut() {
+        v.nav.camera.target = [-10.0, 0.0, 6.0];
+        v.nav.camera.dist /= 5.0;
+        v.mark_dirty();
+    }
+    shot(&mut h, "simplify-9-fillets");
+    // OK: the document, byte for byte the CLI's for the same rules
+    assert!(h.click("simplify:ok"));
+    let derived = d.join("rounded-simplified.fg");
+    wait(&mut h, "the derived document open", |g| {
+        g.shell.simplify.panel.is_none()
+            && g.fg
+                .as_ref()
+                .and_then(|s| s.path.as_deref())
+                .is_some_and(|p| p.ends_with("rounded-simplified.fg"))
+    });
+    let cli_doc = d.join("cli-rounded.fg");
+    cli(&["create", src, "--fillets", "1", "-o", cli_doc.to_str().unwrap()]);
+    assert_eq!(std::fs::read(&derived).unwrap(), std::fs::read(&cli_doc).unwrap());
+    // Edit rules: the fillet rule comes back on its row
+    wait(&mut h, "the link", |g| {
+        g.shell
+            .simplify
+            .link
+            .as_ref()
+            .is_some_and(|l| l.problem.is_none())
+    });
+    assert!(h.click("simplify:link:edit"));
+    h.step();
+    let p = h.gui.shell.simplify.panel.as_ref().expect("the panel, editing");
+    assert!(p.fillets.on && (p.fillets.mm - 1.0).abs() < 1e-12);
+    assert_eq!(
+        p.carried,
+        forge_lang::simplify::Rules {
+            fillet_radius: Some(1.0),
+            ..Default::default()
+        }
+    );
+}
+
+#[test]
+fn a_cylinder_envelope_and_a_merge_are_the_clis() {
+    let d = scratch("cyl");
+    std::fs::write(d.join("plate.fg"), PLATE).unwrap();
+    let asm = d.join("pair.fg");
+    std::fs::write(
+        &asm,
+        "assembly\nshared separation = 70\na = part(\"plate.fg\", ground: true)\nb = part(\"plate.fg\", ground: true, at: pose(at: (separation, 0, 0)))\n",
+    )
+    .unwrap();
+    let Some(mut h) = open((1400.0, 860.0), &asm) else {
+        return;
+    };
+    assert!(h.click("tab:Assemble"));
+    h.step();
+    assert!(h.click("tool:Simplify"));
+    wait(&mut h, "a first preview", ready);
+    {
+        let p = h.gui.shell.simplify.panel.as_mut().unwrap();
+        p.modes.insert("b".into(), Mode::Cylinder);
+        p.merge = true;
+    }
+    h.step();
+    wait(&mut h, "the cylinder and merge preview", |g| {
+        ready(g) && {
+            let c = &g.shell.simplify.panel.as_ref().unwrap().ready().unwrap().changes;
+            c.iter().any(|c| c.action == "envelope cylinder") && c.iter().any(|c| c.action == "merge")
+        }
+    });
+    let p = h.gui.shell.simplify.panel.clone().unwrap();
+    let want = cli(&[
+        "preview",
+        asm.to_str().unwrap(),
+        "--holes",
+        "5",
+        "--envelope-cylinder",
+        "b",
+        "--merge",
+    ]);
+    assert_eq!(p.ready().unwrap().report, want.to_string());
+    // b's cylinder, drawn where the engine made it: round b's place (x 50..90)
+    let cyl = p.cylinders();
+    assert_eq!(cyl.len(), 1, "{cyl:?}");
+    let (a, b, r) = cyl[0];
+    let mid = (a[0] + b[0]) / 2.0;
+    assert!(r > 0.0 && (50.0..=90.0).contains(&mid), "{cyl:?}");
+    let (head, _) = forge_render::shell::simplify::summary(
+        p.ready().unwrap(),
+        &p.rules(),
+        forge_render::shell::ux::System::Metric,
+    );
+    assert!(
+        head.contains("1 cylinder envelope") && head.contains("merged into one solid"),
+        "{head}"
+    );
+    // a long count wraps: the panel keeps its width
+    for _ in 0..4 {
+        h.step();
+    }
+    let w = h.gui.shell.place("simplify:panel").unwrap().width();
+    assert!(w < 360.0, "the panel widened to {w}");
+    shot(&mut h, "simplify-10-cylinder-merge");
 }
