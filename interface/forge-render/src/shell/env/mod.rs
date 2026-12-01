@@ -248,6 +248,10 @@ impl Shell {
         if self.env == Some(id) {
             return Ok(Entered::Mode);
         }
+        if let Some(why) = self.env_blocked() {
+            self.status = format!("{}: {why}", id.name());
+            return Err(why);
+        }
         if let Some(was) = self.env {
             self.exit_env();
             if self.env == Some(was) {
@@ -267,6 +271,23 @@ impl Shell {
                 Err(why)
             }
         }
+    }
+
+    /// Why no environment may be entered now: a sketch or a feature's dialog is open in the
+    /// design. An environment would hide it with its edit still running (the view's picks
+    /// going to it, Esc cancelling what can't be seen), and Finish would land on the design's
+    /// tab with the sketch still on and no Sketch ribbon (research/ui-audit/state-hunt.md).
+    pub fn env_blocked(&self) -> Option<String> {
+        if self.sketch.is_some() {
+            return Some("Finish the sketch first (Finish Sketch)".into());
+        }
+        let tool = self.fg.as_ref().and_then(|f| f.tool.as_ref())?;
+        // the dialog's name as its title says it ("Fillet"), the hover's sentence in words
+        let mut name = tool.kind.to_string();
+        if let Some(c) = name.get_mut(0..1) {
+            c.make_ascii_uppercase();
+        }
+        Some(format!("Finish or cancel the {name} dialog first"))
     }
 
     /// Out of the active environment, back to the design's first tab.
@@ -452,14 +473,14 @@ impl Shell {
     }
 
     /// Why an environment's tile is off, for its tooltip.
-    pub(super) fn env_why_off(&self, name: &str) -> Option<String> {
+    pub fn env_why_off(&self, name: &str) -> Option<String> {
         if self.env == Some(EnvId::BendSim)
             && let Some(w) = super::bendsim_env::why_off(self, name)
         {
             return Some(w);
         }
         let id = EnvId::ALL.into_iter().find(|e| e.name() == name)?;
-        id.imp().available(self).err()
+        id.imp().available(self).err().or_else(|| self.env_blocked())
     }
 }
 
@@ -517,7 +538,8 @@ fn env_tab(s: &Shell) -> Vec<Group> {
         let tool = Tool {
             name: id.name(),
             icon: id.icon(),
-            action: id.imp().available(s).is_ok().then_some(Action::EnterEnv(id)),
+            action: (id.imp().available(s).is_ok() && s.env_blocked().is_none())
+                .then_some(Action::EnterEnv(id)),
             on: s.env == Some(id),
         };
         match out.last_mut() {

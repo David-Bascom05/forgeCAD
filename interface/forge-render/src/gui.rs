@@ -310,6 +310,9 @@ pub struct Gui {
     /// A tool to open on the sketch being drawn once it's finished (New Extrude with no sketch
     /// free to extrude starts one, as Inventor's does).
     fg_then: Option<&'static str>,
+    /// The Pastel setting this document's parts were last coloured by: a document switched to
+    /// after the setting changed is coloured again.
+    tinted_pastel: Option<bool>,
     /// The faces the browser lit and tinted when the view was last drawn.
     fg_marks_was: (Vec<u32>, Vec<crate::render::FaceColour>),
     /// The documents open, in their tabs; which is in the window.
@@ -445,6 +448,7 @@ impl Gui {
             fg_previewed: None,
             fg_marks_was: Default::default(),
             fg_then: None,
+            tinted_pastel: None,
             docs: Vec::new(),
             active: 0,
             watch: Default::default(),
@@ -656,6 +660,7 @@ impl Gui {
     /// The parts' colours as the setting has them: an assembly's per occurrence's file, a part's
     /// by its own name.
     pub fn part_colours(&mut self) {
+        self.tinted_pastel = Some(self.shell.view.pastel);
         if self.fg_asm.is_some() {
             self.asm_show();
             return;
@@ -983,7 +988,7 @@ impl Gui {
     }
 
     /// A shortcut's command: one the chrome has an action for, or done here on the view.
-    fn key_command(&mut self, k: KeyCmd) -> Option<Action> {
+    pub fn key_command(&mut self, k: KeyCmd) -> Option<Action> {
         use winit::keyboard::KeyCode as K;
         let code = match k {
             KeyCmd::Undo => return Some(Action::Undo),
@@ -1005,6 +1010,10 @@ impl Gui {
             KeyCmd::Rename | KeyCmd::Delete | KeyCmd::Markup | KeyCmd::Photo | KeyCmd::Record => return None,
             KeyCmd::FitSelected => K::KeyF,
             KeyCmd::Section => K::KeyS,
+            // an assembly's E is its Explode button: one command, one state, the button saying it
+            KeyCmd::Explode if self.shell.fg.as_ref().is_some_and(|p| p.asm.is_some()) => {
+                return Some(Action::Fg(crate::shell::FgCmd::Explode));
+            }
             KeyCmd::Explode => K::KeyE,
             KeyCmd::Lines | KeyCmd::Ao => K::KeyL,
         };
@@ -1017,7 +1026,10 @@ impl Gui {
                 true
             }
             KeyCmd::Ao => {
-                v.renderer.ao = !v.renderer.ao;
+                // the setting Settings' "Ambient shadows" shows, for every view (it was this
+                // view's own flag, the checkbox left saying on)
+                let s = &mut self.shell.settings;
+                s.ambient_shadows = !s.ambient_shadows;
                 true
             }
             _ => v.nav.key(code, &v.scene),

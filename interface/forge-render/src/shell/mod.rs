@@ -1836,7 +1836,9 @@ impl Shell {
         } else if self.inspect.section_open {
             self.inspect.section_open = false;
         } else if let Some(a) = self.fg.as_mut().and_then(|p| p.asm.as_mut()).filter(|a| a.explode_open) {
+            // as its own close: the parts go back with the dialog (its button reads the dialog)
             a.explode_open = false;
+            a.explode = 0.0;
         } else if self.versions.dialog.is_some() {
             self.versions.dialog = None;
         } else if self.versions.release.is_some() {
