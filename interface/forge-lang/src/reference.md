@@ -1649,6 +1649,19 @@ A `lathe_setup(f, chuck: .., from: op1)` is a second operation: the parted-off p
 for end, gripped on a diameter the first turned, its stock what the first left (certified
 against it).
 
+On a lathe with live tools (its record has C on the spindle and a driven turret; a flat also
+needs Y), `part("pin.fg", turned: "body")` turns the part as it stood after `body`, and live ops
+make the rest with the spindle held at C, each checked on the finished part turned to C:
+```
+dr = live_tool("drill-6.6", t: 6)
+xh = cross_hole(op1, tool: dr, z: -30, c: 0, to: 2, peck: 3, rpm: 1500, feed: 120)
+fh = face_hole(op1, tool: dr, r: 5, c: -90, to: -8, rpm: 1800, feed: 100)
+fl = cross_flat(op1, tool: em, c: 0, x: 8, from: -35, to: -25, rpm: 4000, feed: 400)
+```
+Posted on `linuxcnc-lathe` (its cited live words); `fanuc-lathe` and `haas-lathe` refuse them
+(no source for their codes). A hole across the round is refused for now (the checker takes the
+trimmed round whole), said so; drill from a flat.
+
 A contour takes `chain: chain(PART, "EDGES")` to follow the part's own edges in place of the
 section's outline: the edges by the part's expression (`edges(of: boss)`, `'` for a quote) or by
 their handles (`@e1f2 @e3a4`, picked in the viewport or listed by `forgecad query F edges ..`).
