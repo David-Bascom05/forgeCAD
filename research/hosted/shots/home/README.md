@@ -29,7 +29,7 @@ In the page, a server's New folder, Copy and Delete are off with "Not in this ve
 
 # Home H2: review shots (research/hosted/HOME.md §5, §6, §9, §11)
 
-Native shots come from `interface/forge-render/tests/home_org.rs` and `tests/home_settings.rs` (`FORGE_SHOTS=DIR`) at 2x, 1400×860 unless the name says narrow (480×800). Web shots come from `web/tests/home_org.cjs` (`FORGE_WEB_SHOTS=DIR`), the app served by forge-server as its console (`--web`), at 1400×860 and 480×800, 1x. Each is quantised to 128 colours. The side column beside Home is folded to its rail of tabs (H2-16).
+Native shots come from `interface/forge-render/tests/home_org.rs` and `tests/home_settings.rs` (`FORGE_SHOTS=DIR`) at 2x, 1400×860 unless the name says narrow (480×800). Web shots come from `web/tests/home_org.cjs` (`FORGE_WEB_SHOTS=DIR`), the app served by forge-server as its console (`--web`), at 1400×860 and 480×800, 1x. Each is quantised to 128 colours. The side column beside Home is folded to its rail of tabs (H2-16). Settings' shots are taken with an empty config folder (`XDG_CONFIG_HOME` set to a new directory), so App's values are the defaults and not those of the machine that took them.
 
 ## Native
 
