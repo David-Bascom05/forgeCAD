@@ -729,15 +729,26 @@ pub(crate) fn model_part(path: &str) -> Result<String, String> {
     Err(format!("{stem}.fg and the next 98 names are taken"))
 }
 
-/// The folder a document's reads are watched inside: the repository it's in (the nearest
-/// folder up with a `.git`), else its own folder.
+/// The folder a document's reads are watched inside, and the Files dialogs' project: the
+/// repository it's in (the nearest folder up with a `.git`), in the page its project
+/// (`/project/NAME`), else its own folder.
 pub(crate) fn root_of(path: &str) -> Option<PathBuf> {
     let dir = folder_of(path)?;
     let repo = dir
         .ancestors()
         .find(|a| forge_dirs::fs::exists(a.join(".git")))
         .map(Path::to_path_buf);
-    Some(repo.unwrap_or(dir))
+    // in the page, a project is a folder of `/project` (its history needn't have begun)
+    let page = || {
+        cfg!(target_arch = "wasm32")
+            .then(|| {
+                dir.ancestors()
+                    .find(|a| a.parent() == Some(Path::new("/project")))
+            })
+            .flatten()
+            .map(Path::to_path_buf)
+    };
+    Some(repo.or_else(page).unwrap_or(dir))
 }
 
 /// The .fg files in a folder (not below it): where an agent's new part shows up.

@@ -1131,6 +1131,10 @@ fn state_json(g: &Gui, canvas: Json) -> String {
                             || n.starts_with("fg:")
                             // an assembly's dialogs (Bill of Materials, Explode, Cut)
                             || n.starts_with("asm:")
+                            // the Files dialogs, and the File menu and its items
+                            || n.starts_with("files:")
+                            || n == "file"
+                            || n.starts_with("file-menu:")
                     })
                     .map(|(n, r)| {
                         Json::obj(vec![
