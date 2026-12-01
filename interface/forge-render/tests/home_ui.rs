@@ -782,11 +782,11 @@ fn account_and_a_server_place() {
         !g.shell.home.account.busy && g.shell.home.account.sessions().count() == 1
     });
     assert!(h.placed(&format!("account:session:signout:{this}")).is_some());
-    // Add passkey: the server's own page, in the browser
+    // Add passkey: the server's own page (the app in a page, its Account), in the browser
     assert!(h.click("account:passkey:add"));
     h.step();
     let opened = forge_render::plat::OPENED_URL.lock().unwrap().clone();
-    assert_eq!(opened, Some(format!("http://{}/", s.server.addr)));
+    assert_eq!(opened, Some(format!("http://{}/console/?home=account", s.server.addr)));
     h.step();
     shot(&mut h, "home-account");
     // a refusal, worded: the wrong current password

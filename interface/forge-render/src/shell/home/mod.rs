@@ -7,10 +7,15 @@
 //! folder and view, the added folders and the recent documents.
 
 pub mod account;
+pub mod api;
 pub mod documents;
 pub mod fileops;
 pub mod import;
+pub mod invite;
+pub mod org;
+pub mod settings;
 pub mod web;
+pub mod when;
 
 use super::theme::{self, S1, S2, S3};
 use super::{Action, DOCS_H, STATUS_H, Shell, TITLE_H};
@@ -22,6 +27,8 @@ pub const NAV_W: f32 = 200.0;
 pub const NARROW_W: f32 = 850.0;
 /// The most recent documents kept.
 pub const RECENT_MAX: usize = 50;
+/// The side column collapsed to its tab strip, beside Home.
+pub const RAIL_W: f32 = 34.0;
 /// What `[home]`'s lists are split by (a tab never is in a path a person makes).
 const SEP: char = '\t';
 
@@ -118,6 +125,9 @@ pub fn servers() -> Vec<Server> {
     }
 }
 
+/// A server's answer to "an admin here?": (somewhere, of the site), None when it did not say.
+type AdminAnswer = Option<(bool, bool)>;
+
 /// Home's own state: an app's, not a document's.
 #[derive(Default)]
 pub struct Home {
@@ -143,6 +153,29 @@ pub struct Home {
     kept: Vec<(String, String)>,
     /// The page's hand-ins seen (in a page).
     web_seen: u64,
+    pub org: org::Org,
+    pub settings: settings::Page,
+    /// An invite being accepted: its page in place of the section.
+    pub invite: Option<invite::Accept>,
+    /// The signed-in servers where the person is an admin somewhere (Organization's), and a site
+    /// owner or admin (Settings › Server's), as each one's `/api/info` says.
+    pub admins: Vec<String>,
+    pub site_admins: Vec<String>,
+    /// Each signed-in server was asked (again once its list is read again).
+    pub admin_asked: bool,
+    admin_jobs: Vec<(String, api::Job<AdminAnswer>)>,
+    /// The most recent documents kept (`[home] recent_max`; 0: [`RECENT_MAX`]).
+    pub recent_max: usize,
+    /// The side column, while Home is up: open on a tab (else collapsed to its tab strip).
+    pub side_open: bool,
+    /// The Agent tab was chosen for Home with nothing open, not by a person: a document opened
+    /// next shows its Model.
+    pub agent_auto: bool,
+    /// The side tab last frame Home drew (a change opens the column).
+    pub(crate) tab_seen: Option<super::agent::SideTab>,
+    /// Settings was asked for (`prefs.open`) and Home is showing it; where Home was before.
+    pub settings_seen: bool,
+    settings_back: Option<(bool, Section)>,
 }
 
 impl Home {
@@ -154,10 +187,23 @@ impl Home {
     }
 
     /// Someone with an admin role somewhere (a site admin or owner, or an admin grant on any
-    /// scope) sees Organization. H1 has no Organization page: local-only, so no one does; H2's
-    /// Organization answers this from each signed-in server's `/api/info` (`shares`).
+    /// scope) sees Organization: each signed-in server's `/api/info` says (`me.role`, `shares`).
     pub fn admin_somewhere(&self) -> bool {
-        false
+        !self.admins.is_empty()
+    }
+
+    /// The servers are still being asked whether the person is an admin there.
+    pub fn admin_pending(&self) -> bool {
+        !self.admin_asked || !self.admin_jobs.is_empty()
+    }
+
+    /// The most recent documents kept.
+    pub fn recent_cap(&self) -> usize {
+        if self.recent_max == 0 {
+            RECENT_MAX
+        } else {
+            self.recent_max
+        }
     }
 
     fn sections(&self) -> Vec<Section> {
@@ -277,7 +323,9 @@ impl Shell {
         let r = &mut self.home.docs.recent;
         r.retain(|q| *q != p);
         r.insert(0, p);
-        r.truncate(RECENT_MAX);
+        let cap = self.home.recent_cap();
+        let r = &mut self.home.docs.recent;
+        r.truncate(cap);
         if self.home.docs.place == documents::Place::Recent {
             self.home.docs.rescan();
         }
@@ -300,6 +348,7 @@ impl Shell {
                 .collect()
         };
         let h = &mut self.home;
+        h.recent_max = get("recent_max").parse().unwrap_or(0);
         h.section = Section::from_key(&get("section")).unwrap_or_default();
         if h.section == Section::Org && !h.admin_somewhere() || h.section == Section::Settings {
             h.section = Section::Documents;
@@ -313,7 +362,13 @@ impl Shell {
             d.folders.insert(0, "/project".into());
         }
         d.recent = list("recent");
-        d.recent.truncate(RECENT_MAX);
+        let cap = if h.recent_max == 0 {
+            RECENT_MAX
+        } else {
+            h.recent_max
+        };
+        let d = &mut h.docs;
+        d.recent.truncate(cap);
         let place = get("place");
         d.place = match place.strip_prefix("folder:") {
             Some(f) if d.folders.iter().any(|x| x == f) => documents::Place::Folder(f.to_string()),
@@ -344,7 +399,10 @@ impl Shell {
             ("view".into(), if d.grid { "grid" } else { "list" }.into()),
             ("folders".into(), join(&d.folders)),
             ("recent".into(), join(&d.recent)),
-        ];
+        ]
+        .into_iter()
+        .chain((h.recent_max > 0).then(|| ("recent_max".to_string(), h.recent_max.to_string())))
+        .collect();
         if now == self.home.kept {
             return;
         }
@@ -371,6 +429,23 @@ impl Shell {
         }
         if self.home.servers.is_none() {
             self.home.servers = Some(servers());
+            self.home.admin_asked = false;
+        }
+        self.home_admins(&ctx);
+        // in a page: what its address asked for (`?home=org`, an invite's link)
+        if let Some(go) = web::with(|w| w.go.take())
+            && let Some(sec) = Section::from_key(&go)
+        {
+            self.home_go(sec);
+        }
+        if let Some((base, code)) = web::with(|w| w.invite.take())
+            .and_then(|c| c.split_once('\n').map(|(a, b)| (a.to_string(), b.to_string())))
+        {
+            self.home.invite = Some(invite::Accept {
+                server: base,
+                code,
+                ..Default::default()
+            });
         }
         // a document behind Home keeps its view's size; with none yet, the view's place as the
         // model's layout has it, so the first part opens at its size
@@ -388,16 +463,34 @@ impl Shell {
         self.home.narrow = s.width() <= NARROW_W;
         // the side column (Browser, Agent, Versions) stays at Home's left: the agent is the
         // app's, not a document's, and an empty project is chatted into its first part from
-        // there. A phone-wide window has room for Home only.
-        let side_w = if self.home.narrow { 0.0 } else { self.side_w() };
+        // there. It starts collapsed to its tab strip, and a tab opens it (UX lead, H2). A
+        // phone-wide window has room for Home only.
+        // the side tab changed by anything else (the agent asking for Versions, a script): the
+        // column opens on it
+        let tab = self.agent.tab;
+        if self.home.tab_seen.is_some_and(|t| t != tab) {
+            self.home.side_open = true;
+            self.home.agent_auto = false;
+        }
+        self.home.tab_seen = Some(tab);
+        let side_w = if self.home.narrow {
+            0.0
+        } else if self.home.side_open {
+            self.side_w()
+        } else {
+            RAIL_W
+        };
         let side = Rect::from_min_max(pos2(0.0, TITLE_H), pos2(side_w, bottom));
         let left = if side_w > 0.0 { side_w + 1.0 } else { 0.0 };
         let area = Rect::from_min_max(pos2(left, TITLE_H), pos2(s.width(), bottom));
         ui.painter().rect_filled(area, 0.0, t.bg);
         self.title_bar(ui, s.width());
-        if side_w > 0.0 {
+        if side_w > 0.0 && self.home.side_open {
             self.side(ui, side);
             self.side_splitter(ui, side, s.width());
+            self.side_fold(ui, side);
+        } else if side_w > 0.0 {
+            self.side_rail(ui, side);
         }
         let body = if self.home.narrow {
             let chips = self.home_chips(ui, area);
@@ -407,15 +500,20 @@ impl Shell {
             self.home_nav(ui, nav);
             Rect::from_min_max(pos2(nav.right() + 1.0, area.top()), area.max)
         };
-        match self.home.section {
-            Section::Account => self.account_ui(ui, body),
-            _ => self.documents_ui(ui, body),
+        if self.home.invite.is_some() {
+            self.invite_ui(ui, body);
+        } else {
+            match self.home.section {
+                Section::Account => self.account_ui(ui, body),
+                Section::Org if self.home.admin_somewhere() => self.org_ui(ui, body),
+                Section::Settings => self.settings_ui(ui, body),
+                _ => self.documents_ui(ui, body),
+            }
         }
         self.docs_and_status(ui, s, bottom);
         self.menus(&ctx);
         self.docs_confirm(&ctx);
         self.signin_window(&ctx);
-        self.settings_window(&ctx);
         // the agent's markup over Home too: what is marked is what is seen
         self.markup_ui(ui);
         self.home_keep();
@@ -448,8 +546,10 @@ impl Shell {
                 self.home.docs.new_menu = false;
                 self.home.docs.places_open = false;
                 true
-            } else if self.prefs.open {
-                self.prefs.open = false;
+            } else if self.home.org.confirm_team.is_some() || self.home.settings.server.confirm {
+                // a confirmation on Organization or Settings: closed, nothing done
+                self.home.org.confirm_team = None;
+                self.home.settings.server.confirm = false;
                 true
             } else if self.import_escape() {
                 // File > Import's dialog over Home: as its ×
@@ -507,7 +607,7 @@ impl Shell {
         y += S2;
         for sec in self.home.sections() {
             let row = Rect::from_min_size(pos2(r.left() + S1, y), vec2(r.width() - 2.0 * S1, 32.0));
-            let on = self.home.section == sec && sec != Section::Settings;
+            let on = self.home.section == sec && self.home.invite.is_none();
             if self.nav_button(ui, row, sec, on) {
                 self.home_go(sec);
             }
@@ -515,14 +615,20 @@ impl Shell {
         }
     }
 
-    /// A section chosen: Settings is today's window over Home (H2 makes it a page).
-    fn home_go(&mut self, sec: Section) {
+    /// A section chosen (the nav, a chip, a page's `?home=`).
+    pub fn home_go(&mut self, sec: Section) {
+        self.home.invite = None;
         if sec == Section::Settings {
+            // the page Manage › Settings opens too: `prefs.open` while it is shown
             self.prefs.open = true;
-            return;
+            self.home.settings_seen = true;
+            self.home.settings_back = None;
         }
         if sec == Section::Account && self.home.section != Section::Account {
             self.home.account.reload();
+        }
+        if sec == Section::Org && self.home.section != Section::Org {
+            self.home.org.reload();
         }
         if sec != self.home.section {
             // the last word was about the other section
@@ -677,6 +783,16 @@ impl Shell {
     /// The Sign in window for a server Home lists (or a new one): the same form a served part
     /// asks with (`signin.rs`).
     pub(super) fn home_sign_in(&mut self, name: &str) {
+        // in a page: the server's own sign-in page (its cookie is this page's session)
+        if cfg!(target_arch = "wasm32") {
+            let base = web::base_of(name).unwrap_or_default();
+            crate::plat::open_url(&format!("{base}/"));
+            self.status = format!(
+                "Sign in on {}'s page, then come back here.",
+                if name.is_empty() { "the server" } else { name }
+            );
+            return;
+        }
         let sv = self
             .home
             .servers
@@ -696,6 +812,181 @@ impl Shell {
         });
     }
 
+    /// Each signed-in server asked (off the UI thread) whether the person is an admin there
+    /// (`/api/info`: `me.role`, `shares`): Organization and Settings › Server follow.
+    fn home_admins(&mut self, ctx: &egui::Context) {
+        let h = &mut self.home;
+        if !h.admin_asked {
+            h.admin_asked = true;
+            h.admin_jobs.clear();
+            let signed: Vec<String> = h
+                .servers
+                .iter()
+                .flatten()
+                .filter(|s| s.signed_in)
+                .map(|s| s.name.clone())
+                .collect();
+            h.admins.retain(|a| signed.contains(a));
+            h.site_admins.retain(|a| signed.contains(a));
+            for name in signed {
+                let job = api::Job::start(
+                    ctx,
+                    api::Target::Named(name.clone()),
+                    api::once(vec![api::Call::get("/api/info")], |got: Vec<api::Got>| {
+                        let j = match got.first() {
+                            Some(Ok((200, b))) => forge_agent::json::Json::parse(b).ok()?,
+                            _ => return None,
+                        };
+                        let role = j.get("me").map(|m| api::text(m, "role")).unwrap_or_default();
+                        let site = role == "admin" || role == "owner";
+                        Some((site || api::yes(&j, "shares"), site))
+                    }),
+                );
+                h.admin_jobs.push((name, job));
+            }
+        }
+        let mut done = vec![];
+        for (k, (name, job)) in h.admin_jobs.iter_mut().enumerate() {
+            if let Some(r) = job.poll() {
+                done.push(k);
+                h.admins.retain(|a| a != name);
+                h.site_admins.retain(|a| a != name);
+                if let Some((admin, site)) = r {
+                    if admin {
+                        h.admins.push(name.clone());
+                    }
+                    if site {
+                        h.site_admins.push(name.clone());
+                    }
+                }
+            }
+        }
+        for k in done.into_iter().rev() {
+            h.admin_jobs.remove(k);
+        }
+        if !h.admin_jobs.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        // Organization asked for but not (or no longer) an admin anywhere: Documents
+        if h.section == Section::Org && !h.admin_somewhere() && h.admin_jobs.is_empty() {
+            h.section = Section::Documents;
+        }
+    }
+
+    /// `prefs.open` (Manage › Settings, the agent, a script) and Home › Settings kept as one: set,
+    /// Home shows Settings; Settings left (another section, a document's tab), it is unset; unset
+    /// while shown, Home goes back to where it was. Before the frame is drawn.
+    pub(super) fn settings_route(&mut self) {
+        let on_page =
+            self.home_active() && self.home.section == Section::Settings && self.home.invite.is_none();
+        let h = &mut self.home;
+        if self.prefs.open && !h.settings_seen {
+            if !on_page {
+                h.settings_back = Some((h.shown, h.section));
+                h.shown = true;
+                h.section = Section::Settings;
+                h.invite = None;
+            }
+            h.settings_seen = true;
+            h.settings.scope = settings::Scope::App;
+        } else if !self.prefs.open && h.settings_seen {
+            h.settings_seen = false;
+            if on_page && let Some((shown, sec)) = h.settings_back.take() {
+                h.shown = shown;
+                h.section = sec;
+            }
+        } else if self.prefs.open && !on_page {
+            self.prefs.open = false;
+            self.prefs.capture = None;
+            h.settings_seen = false;
+            h.settings_back = None;
+        }
+    }
+
+    /// The side column collapsed to its tab strip: Model, Agent and Versions down a rail; a tab
+    /// opens the column on it.
+    fn side_rail(&mut self, ui: &mut egui::Ui, side: Rect) {
+        use super::agent::SideTab;
+        let t = self.theme;
+        let p = ui.painter().clone();
+        p.rect_filled(side, 0.0, t.raised);
+        p.vline(side.right(), side.y_range(), Stroke::new(1.0, t.line));
+        let mut y = side.top() + S1;
+        for (tab, word) in [
+            (SideTab::Model, "Model"),
+            (SideTab::Agent, "Agent"),
+            (SideTab::Versions, "Versions"),
+        ] {
+            let g = ui.fonts_mut(|f| f.layout_no_wrap(word.to_string(), theme::small(), t.ink));
+            let r = Rect::from_min_size(
+                pos2(side.left() + 2.0, y),
+                vec2(side.width() - 4.0, g.size().x + 2.0 * S3),
+            );
+            y = r.bottom() + 2.0;
+            let resp = ui.interact(r, ui.scope_id().with(("side-rail", word)), Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, false, word));
+            let resp = resp.on_hover_text(format!("Open the side column on {word}"));
+            if resp.hovered() {
+                p.rect_filled(r, theme::R1, t.hover);
+            }
+            let ink = if resp.hovered() { t.ink } else { t.ink2 };
+            // the word up the rail, read from the bottom
+            let at = pos2(r.center().x - g.size().y * 0.5, r.bottom() - S3);
+            p.add(egui::epaint::TextShape::new(at, g, ink).with_angle(-std::f32::consts::FRAC_PI_2));
+            if tab == SideTab::Agent && self.agent.waiting().is_some() {
+                p.circle_filled(pos2(r.right() - 6.0, r.top() + 6.0), 5.0, t.warn);
+            } else if tab == SideTab::Agent && self.agent.running {
+                p.circle_filled(pos2(r.right() - 6.0, r.top() + 6.0), 5.0, t.focus);
+            }
+            self.note(format!("side:tab:{word}"), r);
+            if resp.clicked() {
+                if tab == SideTab::Versions && self.agent.tab != tab {
+                    self.versions.out.push(super::versions::VersionsAct::Load);
+                }
+                self.agent.tab = tab;
+                self.home.side_open = true;
+                self.home.agent_auto = false;
+            }
+        }
+        self.note("side:rail", side);
+        self.view_blocks.push(side);
+    }
+
+    /// The open side column's fold, at its strip's right: back to the rail.
+    fn side_fold(&mut self, ui: &mut egui::Ui, side: Rect) {
+        let t = self.theme;
+        let x = if self.agent.tab == super::agent::SideTab::Agent {
+            side.right() - 58.0
+        } else {
+            side.right() - 30.0
+        };
+        let r = Rect::from_min_size(pos2(x, side.top() + 3.0), vec2(24.0, 24.0));
+        let resp = ui
+            .interact(r, ui.scope_id().with("side-fold"), Sense::click())
+            .on_hover_text("Fold the side column to its tabs");
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Fold"));
+        let p = ui.painter();
+        if resp.hovered() {
+            p.rect_filled(r, 4.0, t.hover);
+        }
+        let ink = if resp.hovered() { t.ink } else { t.ink2 };
+        let c = r.center();
+        for dx in [-3.0, 2.0] {
+            p.line_segment(
+                [pos2(c.x + dx + 3.0, c.y - 5.0), pos2(c.x + dx - 2.0, c.y)],
+                Stroke::new(1.5, ink),
+            );
+            p.line_segment(
+                [pos2(c.x + dx - 2.0, c.y), pos2(c.x + dx + 3.0, c.y + 5.0)],
+                Stroke::new(1.5, ink),
+            );
+        }
+        self.note("side:fold", r);
+        if resp.clicked() {
+            self.home.side_open = false;
+        }
+    }
+
     /// Narrow: the sections as chips across the top. Returns the y under them.
     fn home_chips(&mut self, ui: &mut egui::Ui, area: Rect) -> f32 {
         let t = self.theme;
@@ -708,7 +999,7 @@ impl Shell {
         for sec in self.home.sections() {
             let g = ui.fonts_mut(|f| f.layout_no_wrap(sec.word().to_string(), theme::small(), t.ink));
             let r = Rect::from_min_size(pos2(x, bar.top() + 7.0), vec2(g.size().x + 2.0 * S3, 26.0));
-            let on = self.home.section == sec && sec != Section::Settings;
+            let on = self.home.section == sec && self.home.invite.is_none();
             let name = format!("home:nav:{}", sec.key());
             let resp = ui.interact(r, ui.scope_id().with(&name), Sense::click());
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, sec.word()));

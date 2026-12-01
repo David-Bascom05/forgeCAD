@@ -174,6 +174,8 @@ pub struct DocTab {
     /// Changes not saved.
     pub dirty: bool,
     pub kind: DocKind,
+    /// Its file, once it has one (Home › Settings › Project is its project's).
+    pub path: Option<String>,
 }
 
 /// What the tabs and their keys ask of the host.

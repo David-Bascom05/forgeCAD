@@ -1045,8 +1045,86 @@ fn home_json(g: &Gui) -> Json {
             ])
         })
         .collect();
+    let o = &h.org;
+    let org = Json::obj(vec![
+        ("tab", o.tab.key().into()),
+        ("loaded", o.loaded.into()),
+        ("busy", o.busy.into()),
+        ("error", o.error.clone().map_or(Json::Null, Json::from)),
+        ("said", o.said.clone().map_or(Json::Null, Json::from)),
+        (
+            "shown",
+            match &o.shown {
+                Some(crate::shell::home::org::Shown::Invite { link, .. }) => link.as_str().into(),
+                Some(crate::shell::home::org::Shown::Code { code, .. }) => code.as_str().into(),
+                None => Json::Null,
+            },
+        ),
+        (
+            "members",
+            Json::Arr(
+                o.data
+                    .as_ref()
+                    .and_then(|d| d.members.as_ref().ok())
+                    .map(|m| {
+                        m.iter()
+                            .map(|m| format!("{} {}", m.name, m.role).into())
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            ),
+        ),
+        (
+            "invites",
+            Json::Arr(
+                o.data
+                    .as_ref()
+                    .and_then(|d| d.invites.as_ref().ok())
+                    .map(|m| m.iter().map(|i| i.name.as_str().into()).collect())
+                    .unwrap_or_default(),
+            ),
+        ),
+        (
+            "why",
+            o.why.as_ref().map_or(Json::Null, |w| {
+                Json::Arr(
+                    w.people
+                        .iter()
+                        .map(|p| format!("{} {}", p.0, p.1).into())
+                        .collect(),
+                )
+            }),
+        ),
+    ]);
+    let st = &h.settings;
+    let settings = Json::obj(vec![
+        ("scope", st.scope.key().into()),
+        ("said", st.said.clone().map_or(Json::Null, Json::from)),
+        ("error", st.error.clone().map_or(Json::Null, Json::from)),
+        ("tab", (g.shell.prefs.tab as f64).into()),
+    ]);
+    let invite = h.invite.as_ref().map_or(Json::Null, |a| {
+        Json::obj(vec![
+            ("server", a.server.as_str().into()),
+            ("has_code", (!a.code.is_empty()).into()),
+            ("busy", a.busy.into()),
+            ("error", a.error.clone().map_or(Json::Null, Json::from)),
+            (
+                "made",
+                a.made
+                    .as_ref()
+                    .map_or(Json::Null, |m| format!("{} {}", m.0, m.1).into()),
+            ),
+        ])
+    });
     Json::obj(vec![
         ("active", g.shell.home_active().into()),
+        ("admin", h.admin_somewhere().into()),
+        ("site_admin", g.shell.site_admin_somewhere().into()),
+        ("side_open", h.side_open.into()),
+        ("org", org),
+        ("settings", settings),
+        ("invite", invite),
         ("place", format!("{:?}", d.place).into()),
         ("dir", d.dir.clone().map_or(Json::Null, Json::from)),
         ("dir_role", d.dir_role.clone().map_or(Json::Null, Json::from)),
@@ -1907,6 +1985,46 @@ pub fn app_home_listing(server: String, dir: String, ok: bool, text: String) {
             .insert((server, dir), if ok { Ok(text) } else { Err(text) })
     });
     web::told();
+    wake();
+}
+
+/// An API call's answer the page fetched for Home (`forge_api`): status 0 when the server could
+/// not be reached.
+#[wasm_bindgen]
+pub fn app_api_reply(id: f64, status: f64, text: String) {
+    let got = if status as u16 == 0 {
+        Err(if text.is_empty() {
+            "no answer".to_string()
+        } else {
+            text
+        })
+    } else {
+        Ok((status as u16, text))
+    };
+    crate::shell::home::web::with(|w| w.replies.insert(id as u64, got));
+    wake();
+}
+
+/// How a passkey made in the page went (`forge_passkey_add`): its label, or why not.
+#[wasm_bindgen]
+pub fn app_passkey_done(ok: bool, text: String) {
+    crate::shell::home::web::with(|w| w.passkey = Some(if ok { Ok(text) } else { Err(text) }));
+    wake();
+}
+
+/// The page's address asked for a section of Home (`?home=documents|account|org|settings`).
+#[wasm_bindgen]
+pub fn app_home_go(section: String) {
+    crate::shell::home::web::with(|w| w.go = Some(section));
+    crate::shell::home::web::told();
+    wake();
+}
+
+/// An invite's link opened (`?home=invite#code=…`): the server's address and the code.
+#[wasm_bindgen]
+pub fn app_invite(base: String, code: String) {
+    crate::shell::home::web::with(|w| w.invite = Some(format!("{base}\n{code}")));
+    crate::shell::home::web::told();
     wake();
 }
 

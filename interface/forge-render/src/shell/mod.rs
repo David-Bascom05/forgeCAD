@@ -906,16 +906,44 @@ impl Shell {
         self.places.clear();
         self.view_blocks.clear();
         self.env_sync();
+        // Settings asked for is Home's Settings page
+        self.settings_route();
+        // Capture's choices kept for next time (its own window changes them too)
+        self.capture_keep();
         // Home's status line is its own: a document's ("valid · 14 cm³ ..") waits for it
         let home_on = self.home_active();
         // the first frame only notes where it starts: a status set before it (a refusal of the
         // file the app was opened with) is the screen's own, not one to swap away
-        if !self.home.started {
+        let (came, left) = if !self.home.started {
             self.home.started = true;
             self.home.was_on = home_on;
+            (home_on, false)
         } else if home_on != self.home.was_on {
             self.home.was_on = home_on;
             std::mem::swap(&mut self.status, &mut self.home.other_status);
+            (home_on, !home_on)
+        } else {
+            (false, false)
+        };
+        // Home come up: the side column folded to its tabs; with nothing open, on the Agent
+        // (UX lead, H2), not Model's "No document open". A document opened before a tab was
+        // chosen: its Model again.
+        if came {
+            self.home.side_open = false;
+            if self.doc_tabs.is_empty()
+                && self.fg.is_none()
+                && self.agent.tab == agent::SideTab::Model
+            {
+                self.agent.tab = agent::SideTab::Agent;
+                self.home.agent_auto = true;
+            }
+            self.home.tab_seen = None;
+        }
+        if left && self.home.agent_auto {
+            self.home.agent_auto = false;
+            if self.agent.tab == agent::SideTab::Agent {
+                self.agent.tab = agent::SideTab::Model;
+            }
         }
         // Home over everything but the title bar, the document strip and the status bar
         if home_on {
@@ -945,7 +973,6 @@ impl Shell {
         }
         if self.dwgdoc.is_some() {
             self.dwgdoc_ui(ui);
-            self.settings_window(&ctx);
             return;
         }
         if self.drawing.is_some() {
@@ -953,7 +980,6 @@ impl Shell {
             self.drawing_ui(ui);
             self.new_drawing_window(&ctx);
             self.import_window(&ctx);
-            self.settings_window(&ctx);
             self.markup_ui(ui);
             return;
         }
@@ -1064,7 +1090,6 @@ impl Shell {
         capture::panels(self, &ctx);
         self.resize_edges(ui, s);
         self.menus(&ctx);
-        self.settings_window(&ctx);
         self.new_drawing_window(&ctx);
         self.import_window(&ctx);
         self.markup_ui(ui);
