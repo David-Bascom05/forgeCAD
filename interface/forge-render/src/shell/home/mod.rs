@@ -432,21 +432,6 @@ impl Shell {
             self.home.admin_asked = false;
         }
         self.home_admins(&ctx);
-        // in a page: what its address asked for (`?home=org`, an invite's link)
-        if let Some(go) = web::with(|w| w.go.take())
-            && let Some(sec) = Section::from_key(&go)
-        {
-            self.home_go(sec);
-        }
-        if let Some((base, code)) = web::with(|w| w.invite.take())
-            .and_then(|c| c.split_once('\n').map(|(a, b)| (a.to_string(), b.to_string())))
-        {
-            self.home.invite = Some(invite::Accept {
-                server: base,
-                code,
-                ..Default::default()
-            });
-        }
         // a document behind Home keeps its view's size; with none yet, the view's place as the
         // model's layout has it, so the first part opens at its size
         if self.view_rect.width() < 2.0 {
@@ -810,6 +795,32 @@ impl Shell {
             server: sv.map(|s| s.web).unwrap_or_default(),
             ..Default::default()
         });
+    }
+
+    /// In a page: what its address asked of Home (`?home=org`, an invite's link), taken at the
+    /// next frame whatever is open: Home comes up there.
+    pub(super) fn home_page_asks(&mut self) {
+        if web::with(|w| w.go.is_none() && w.invite.is_none()) {
+            return;
+        }
+        // what was kept is read first, so it doesn't overwrite what was asked
+        self.home_read();
+        if let Some(go) = web::with(|w| w.go.take())
+            && let Some(sec) = Section::from_key(&go)
+        {
+            self.home.show();
+            self.home_go(sec);
+        }
+        if let Some((base, code)) = web::with(|w| w.invite.take())
+            .and_then(|c| c.split_once('\n').map(|(a, b)| (a.to_string(), b.to_string())))
+        {
+            self.home.show();
+            self.home.invite = Some(invite::Accept {
+                server: base,
+                code,
+                ..Default::default()
+            });
+        }
     }
 
     /// Each signed-in server asked (off the UI thread) whether the person is an admin there

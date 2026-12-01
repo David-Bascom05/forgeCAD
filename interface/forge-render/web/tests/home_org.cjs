@@ -49,9 +49,13 @@ const waitPlaced = async (p, key, what) => {
   while (Date.now() - t0 < 60000) {
     const r = await placed(p, key);
     if (r) return r;
+    // an idle page draws no frame: one more, so what it draws is noted
+    await p.evaluate(() => window.forgecad.fc.app_wake?.()).catch(() => {});
     await pause(50);
   }
-  throw new Error(`timed out: ${what} (${key} never drawn)`);
+  const all = ((await state(p))?.audit?.places ?? []).map(([k]) => k).filter((k) => !k.startsWith("side:"));
+  await t.shot(`failed-${key.replace(/:/g, "_")}.png`, await t.pixels(p).catch(() => ({})));
+  throw new Error(`timed out: ${what} (${key} never drawn; drawn: ${all.join(", ")})`);
 };
 /// A click on what is drawn as `key`, once it is drawn.
 const press = async (p, key) => {

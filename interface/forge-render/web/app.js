@@ -17,6 +17,8 @@
 //                    opened is edited live with everyone on it. ws:// to this machine only;
 //                    wss:// to a server behind its TLS proxy. Kept for the tab. forge-server must
 //                    accept this page's origin (--origin). Without it the page is LOCAL, as before.
+//   ?home=SECTION    Home on documents, account, org or settings (nothing opened over it);
+//                    ?home=invite#code=fgi_.. an invite's page (forge-server's /console/ links)
 //   ?sync=here       the server that serves this page, signed in at its console: its session
 //                    cookie goes with the connection, no token in the page
 
@@ -416,8 +418,9 @@ const loaded = (async () => {
   if (asked) {
     // (what the person opened or made meanwhile is kept: the app says the link's file wasn't)
     fc.app_open_linked(`${MOUNT}/${asked}`, asked, q.get("env") ?? undefined);
-  } else if (!refused) {
-    // (a link refused: nothing else opened in its place, the status saying why)
+  } else if (!refused && !q.get("home")) {
+    // (a link refused: nothing else opened in its place, the status saying why; ?home= asks
+    // for Home, so nothing is opened over it)
     const first = files().filter((p) => p.endsWith(".fg")).sort()[0];
     if (first) fc.app_open(`${MOUNT}/${first}`);
   }

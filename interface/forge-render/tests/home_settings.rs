@@ -339,6 +339,22 @@ fn search_jumps_a_typo_stays_and_saving_says_where() {
     click(&mut h, "settings:capture:photo:square_2048");
     h.step();
     assert_eq!(h.gui.shell.settings.extra.get("capture", "photo"), Some("square"));
+    // a custom size, typed; a size that is not one stays with its reason
+    click(&mut h, "settings:capture:photo:custom");
+    type_in(&mut h, "settings:capture:photo:size", "800 \u{d7} 600");
+    h.step();
+    assert_eq!(
+        h.gui.shell.settings.extra.get("capture", "photo"),
+        Some("800x600")
+    );
+    type_in(&mut h, "settings:capture:photo:size", "huge");
+    assert!(h.placed("settings:capture:photo:size:why").is_some());
+    h.step();
+    assert_eq!(
+        h.gui.shell.settings.extra.get("capture", "photo"),
+        Some("800x600"),
+        "not kept"
+    );
 }
 
 #[test]
@@ -592,7 +608,23 @@ fn settings_narrow() {
     assert!(h.placed("settings:tab:Units").is_some(), "the tabs as chips");
     shot(&mut h, "home-settings-narrow");
     click(&mut h, "settings:tab:Files");
+    // down the page to Home's group, as a reader scrolls
+    let at = h.placed("settings:capture:folder").unwrap().center();
+    for _ in 0..20 {
+        if h.placed("settings:home:recent")
+            .is_some_and(|r| r.bottom() < 600.0)
+        {
+            break;
+        }
+        h.move_to(at.x, at.y);
+        h.step();
+        h.wheel(-120.0);
+        for _ in 0..4 {
+            h.step();
+        }
+    }
     type_in(&mut h, "settings:home:recent", "0");
+    assert!(h.gui.shell.home.settings.recent.why.is_some());
     assert!(h.placed("settings:home:recent:why").is_some());
     shot(&mut h, "home-settings-typo-narrow");
 }

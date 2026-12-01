@@ -906,6 +906,11 @@ impl Shell {
         self.places.clear();
         self.view_blocks.clear();
         self.env_sync();
+        // in a page: Home's section or an invite the address asked for (not in the warm-up
+        // frame a Gui draws before its first, with a shell it throws away)
+        if ctx.cumulative_pass_nr() > 0 {
+            self.home_page_asks();
+        }
         // Settings asked for is Home's Settings page
         self.settings_route();
         // Capture's choices kept for next time (its own window changes them too)

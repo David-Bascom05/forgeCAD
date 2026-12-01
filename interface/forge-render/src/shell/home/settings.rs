@@ -180,6 +180,34 @@ fn folder_ok(s: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A custom capture size from its text ("1600 × 1200", "1600x1200"): each side 16 to 8192 px.
+pub fn custom_ok(s: &str) -> Result<(u32, u32), String> {
+    let t = s.trim().replace(['\u{d7}', 'X'], "x");
+    let bad = || {
+        format!(
+            "\u{201c}{}\u{201d} is not a size: type its width and height in pixels, as 1600 \u{d7} 1200.",
+            s.trim()
+        )
+    };
+    let (a, b) = t.split_once('x').ok_or_else(bad)?;
+    let (w, h): (u32, u32) = (
+        a.trim()
+            .trim_end_matches("px")
+            .trim()
+            .parse()
+            .map_err(|_| bad())?,
+        b.trim()
+            .trim_end_matches("px")
+            .trim()
+            .parse()
+            .map_err(|_| bad())?,
+    );
+    if !(16..=8192).contains(&w) || !(16..=8192).contains(&h) {
+        return Err(format!("{w} \u{d7} {h} px is outside 16 to 8192 px a side."));
+    }
+    Ok((w, h))
+}
+
 /// Recent's length from its text: a whole number from 1 to 200.
 pub fn recent_ok(s: &str) -> Result<usize, String> {
     match s.trim().parse::<usize>() {
@@ -300,6 +328,9 @@ pub struct Page {
     pub capture_folder: Typed,
     pub cam_dir: Typed,
     pub model_source: Typed,
+    /// Capture's custom photo and video sizes, as typed.
+    pub photo_custom: Typed,
+    pub video_custom: Typed,
     pub project: ProjectPane,
     pub server: ServerPane,
 }
@@ -458,6 +489,20 @@ impl Shell {
     /// The page's scopes go where they are asked: `Manage › Settings` and the agent ask for App.
     pub fn settings_go(&mut self, scope: Scope) {
         self.home.settings.scope = scope;
+    }
+
+    /// A capture size chosen on the page: Capture's, kept by `capture_keep`, and said.
+    fn set_capture_size(&mut self, video: bool, z: Size) {
+        if video {
+            self.capture.size = z;
+        } else {
+            self.capture.photo_size = z;
+        }
+        self.home.settings.said = Some(format!(
+            "Saved the {} size {}. It applies on this computer, for you.",
+            if video { "video" } else { "photo" },
+            z.words()
+        ));
     }
 
     /// `[capture]` read into Capture (at start, and when Settings changes it).
@@ -793,28 +838,69 @@ impl Shell {
             };
         }
         group(ui, &t, "Capture", APP_NOTE);
-        let sizes: Vec<String> = Size::PRESETS.iter().map(|z| z.words()).collect();
+        // the presets, and Custom with its size typed (16 to 8192 px a side, as Capture's own)
+        let mut sizes: Vec<String> = Size::PRESETS.iter().map(|z| z.words()).collect();
+        sizes.push("Custom".into());
         let words: Vec<&str> = sizes.iter().map(String::as_str).collect();
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Photo size").color(t.ink2));
-            let on = Size::PRESETS
-                .iter()
-                .position(|z| *z == self.capture.photo_size)
-                .unwrap_or(usize::MAX);
-            if let Some(k) = chips(ui, places, "settings:capture:photo", &words, on, None) {
-                self.capture.photo_size = Size::PRESETS[k];
+        for video in [false, true] {
+            let (label, key) = if video {
+                ("Video size", "settings:capture:video")
+            } else {
+                ("Photo size", "settings:capture:photo")
+            };
+            let now = if video {
+                self.capture.size
+            } else {
+                self.capture.photo_size
+            };
+            let mut want = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(label).color(t.ink2));
+                let on = Size::PRESETS
+                    .iter()
+                    .position(|z| *z == now)
+                    .unwrap_or(Size::PRESETS.len());
+                if let Some(k) = chips(ui, places, key, &words, on, None) {
+                    want = Some(Size::PRESETS.get(k).copied().unwrap_or_else(|| match now {
+                        Size::Custom(..) => now,
+                        _ => Size::Custom(1600, 1200),
+                    }));
+                }
+            });
+            if let Some(z) = want {
+                self.set_capture_size(video, z);
             }
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Video size").color(t.ink2));
-            let on = Size::PRESETS
-                .iter()
-                .position(|z| *z == self.capture.size)
-                .unwrap_or(usize::MAX);
-            if let Some(k) = chips(ui, places, "settings:capture:video", &words, on, None) {
-                self.capture.size = Size::PRESETS[k];
+            let now = if video {
+                self.capture.size
+            } else {
+                self.capture.photo_size
+            };
+            if let Size::Custom(w, h) = now {
+                let p = &mut self.home.settings;
+                let f = if video {
+                    &mut p.video_custom
+                } else {
+                    &mut p.photo_custom
+                };
+                if !f.read {
+                    *f = Typed {
+                        text: format!("{w} \u{d7} {h}"),
+                        why: None,
+                        read: true,
+                    };
+                }
+                if typed(ui, &t, places, &format!("{key}:size"), "Custom", f, "1600 × 1200") {
+                    match custom_ok(&f.text) {
+                        Ok((w, h)) => {
+                            f.why = None;
+                            let z = Size::Custom(w, h);
+                            self.set_capture_size(video, z);
+                        }
+                        Err(e) => f.why = Some(e),
+                    }
+                }
             }
-        });
+        }
         let p = &mut self.home.settings;
         if typed(
             ui,
@@ -1541,5 +1627,9 @@ mod tests {
             Some(Size::Custom(800, 600))
         );
         assert_eq!(size_of("uhd"), Some(Size::Uhd));
+        assert_eq!(custom_ok("1600 \u{d7} 1200"), Ok((1600, 1200)));
+        assert_eq!(custom_ok(" 800x600px"), Ok((800, 600)));
+        assert!(custom_ok("big").unwrap_err().contains("not a size"));
+        assert!(custom_ok("9000 x 10").unwrap_err().contains("outside"));
     }
 }

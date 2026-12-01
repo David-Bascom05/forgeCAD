@@ -238,7 +238,7 @@ impl Shell {
                 .num_columns(2)
                 .spacing(vec2(S3, S2))
                 .show(ui, |ui| {
-                    ui.label(RichText::new("Password").color(t.ink2));
+                    ui.add(egui::Label::new(RichText::new("Password").color(t.ink2)).extend());
                     let p = ui.add(
                         egui::TextEdit::singleline(&mut a.password)
                             .password(true)
@@ -247,7 +247,7 @@ impl Shell {
                     );
                     places.push(("invite:password".into(), p.rect));
                     ui.end_row();
-                    ui.label(RichText::new("Again").color(t.ink2));
+                    ui.add(egui::Label::new(RichText::new("Again").color(t.ink2)).extend());
                     let p = ui.add(
                         egui::TextEdit::singleline(&mut a.again)
                             .password(true)

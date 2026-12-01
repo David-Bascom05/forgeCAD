@@ -132,7 +132,7 @@ async function main() {
     await page.getByLabel('Password').fill(BO_PW);
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await heading('Signed in');
-    await page.getByText('as cy').waitFor();
+    await page.getByText('signed in to this server as cy').waitFor();
 
     const csp2 = await page.evaluate(() => window.__csp);
     assert.deepStrictEqual(csp2, [], 'CSP violations: ' + csp2);
