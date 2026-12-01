@@ -78,6 +78,75 @@ pub fn ghost_corners(
         .unwrap_or(c[7])
 }
 
+/// A ghost cylinder: its axis from `a` to `b`, its radius; its faces at `FILL`, its two rims and
+/// four lines along its side dashed at `LINE` (Simplify's cylinder envelope).
+pub fn ghost_cylinder(
+    a: [f32; 3],
+    b: [f32; 3],
+    radius: f32,
+    camera: &Camera,
+    size: (u32, u32),
+    out: &mut Vec<WorldVert>,
+) {
+    let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let len = dist2(a, b).sqrt();
+    if len <= 0.0 || radius <= 0.0 {
+        return;
+    }
+    let z = d.map(|x| x / len);
+    // two directions square to the axis
+    let pick = if z[0].abs() < 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let cross = |p: [f32; 3], q: [f32; 3]| {
+        [
+            p[1] * q[2] - p[2] * q[1],
+            p[2] * q[0] - p[0] * q[2],
+            p[0] * q[1] - p[1] * q[0],
+        ]
+    };
+    let u = {
+        let c = cross(z, pick);
+        let l = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
+        c.map(|x| x / l)
+    };
+    let v = cross(z, u);
+    const N: usize = 32;
+    let ring = |o: [f32; 3]| -> Vec<[f32; 3]> {
+        (0..N)
+            .map(|k| {
+                let t = k as f32 / N as f32 * std::f32::consts::TAU;
+                let (s, c) = t.sin_cos();
+                [0, 1, 2].map(|i| o[i] + radius * (c * u[i] + s * v[i]))
+            })
+            .collect()
+    };
+    let (ra, rb) = (ring(a), ring(b));
+    let tri = |p: [f32; 3], q: [f32; 3], r: [f32; 3], out: &mut Vec<WorldVert>| {
+        for at in [p, q, r] {
+            out.push(WorldVert { at, colour: FILL });
+        }
+    };
+    for k in 0..N {
+        let j = (k + 1) % N;
+        tri(ra[k], ra[j], rb[j], out);
+        tri(ra[k], rb[j], rb[k], out);
+        tri(a, ra[j], ra[k], out);
+        tri(b, rb[k], rb[j], out);
+    }
+    let eye = camera.eye();
+    for k in 0..N {
+        let j = (k + 1) % N;
+        dashed(ra[k], ra[j], camera, size, eye, out);
+        dashed(rb[k], rb[j], camera, size, eye, out);
+    }
+    for k in [0, N / 4, N / 2, 3 * N / 4] {
+        dashed(ra[k], rb[k], camera, size, eye, out);
+    }
+}
+
 fn dist2(a: [f32; 3], b: [f32; 3]) -> f32 {
     (0..3).map(|k| (a[k] - b[k]) * (a[k] - b[k])).sum()
 }
