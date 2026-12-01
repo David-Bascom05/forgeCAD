@@ -309,6 +309,7 @@ fn args(p: &Json) -> Args {
         labels: s("labels"),
         at: s("at"),
         base: s("base"),
+        config: s("config").or(s("state")),
         px: p.get("px").and_then(Json::num).map(|n| n as usize),
         ..Args::default()
     };

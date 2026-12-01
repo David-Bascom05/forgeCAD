@@ -37,11 +37,11 @@ pub use loft::{Apex, LoftError, LoftGuides, LoftKind, LoftOptions, loft, loft_an
 pub use profile::{Profile, ProfileError, ProfileLoop, Segment, Touch};
 pub use rebuild::RebuildError;
 pub use revolve::{Axis2, RevolveError, revolve, revolve_cutter};
-pub use shell::{ShellError, offset_solid, shell};
+pub use shell::{ShellError, offset_solid, offset_solid_by, shell, shell_by};
 pub use strip::{face_fillet, full_round};
 pub use sweep::{
-    CoilError, Handed, PathSeg, Stretch, SweepError, Winding, Wound, coil, coil_motion, sweep,
-    sweep_stretches, sweep_unchecked,
+    CoilError, Handed, PathSeg, Stretch, SweepError, Winding, Wound, coil, coil_motion, sweep, sweep_corners,
+    sweep_end, sweep_stretches, sweep_unchecked,
 };
 pub use taper::{TaperError, closes_at, tapered};
 pub use thicken::{ThickenError, thicken};

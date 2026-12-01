@@ -21,8 +21,10 @@ fn call_of(prog: &[Stmt], id: &str) -> R<usize> {
 /// `text` as an expression.
 fn expr_of(text: &str) -> R<Expr> {
     let prog = syntax::parse(&format!("x_ = {text}"))?;
+    // one expression: never a second statement spliced in after it
+    let one = prog.len() == 1;
     match prog.into_iter().next().map(|s| s.kind) {
-        Some(StmtKind::Assign { value, .. }) => Ok(value),
+        Some(StmtKind::Assign { value, .. }) if one => Ok(value),
         _ => Err(Error::Syntax(crate::error::SyntaxError::Expected {
             span: Span::default(),
             what: "an expression",

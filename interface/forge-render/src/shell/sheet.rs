@@ -2020,6 +2020,7 @@ up = flange(base.edge(plan.outline[1]), height: h)
                 links: p.links.iter().cloned().collect(),
                 used_by: vec![],
                 structural: false,
+                measured: false,
                 line: 0,
             })
             .collect()

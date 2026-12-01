@@ -195,6 +195,8 @@ pub struct Built {
     pub ok: bool,
     pub feats: Vec<FeatRow>,
     pub params: Vec<ParamRow>,
+    /// The part family's table, if it has one.
+    pub configs: Option<Box<forge_lang::configs::Table>>,
     pub issues: Vec<Issue>,
     pub measure: Option<Measure>,
     pub timings: Timings,
@@ -647,6 +649,7 @@ pub fn rows(run: &Run, src: &str) -> (Vec<FeatRow>, Vec<ParamRow>, Vec<Issue>) {
                 by
             }),
             structural: run.observed.contains(&p.key),
+            measured: run.measured.contains(&p.key),
             line: line_of(src, p.span.lo),
         })
         .collect();
@@ -1305,6 +1308,7 @@ impl Worker {
                 ok: run.ok(),
                 feats,
                 params,
+                configs: run.props.configs.clone(),
                 issues,
                 measure: run.measure.clone(),
                 timings: run.timings.clone(),
@@ -1404,6 +1408,7 @@ impl Worker {
                 ok: true,
                 feats,
                 params,
+                configs: checked.props.configs.clone(),
                 issues,
                 measure: None,
                 timings: checked.timings.clone(),
@@ -1545,6 +1550,7 @@ impl Worker {
                 ok: run.ok(),
                 feats,
                 params,
+                configs: run.props.configs.clone(),
                 issues,
                 measure: run.measure.clone(),
                 timings: run.timings.clone(),

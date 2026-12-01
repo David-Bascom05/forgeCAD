@@ -46,7 +46,8 @@ sheet metal, weldments (`members` along a layout's segments with a standard or s
 
 Tools (CLI `forgecad TOOL F ..`, or MCP). Replies are typed JSON with `--json` or over MCP:
 ```
-build F                     every feature's status and dims, then the part: volume, faces, valid
+build F [--config ROW]      every feature's status and dims, then the part: volume, faces, valid
+                            (a part family's row: `configs(default: .., ROW: {..})`; `query F configs`)
 check F                     the same, stopping before the kernel
 edit F 'OP'.. [--base V]    typed ops, all applied or none; replies with the build and the
                             file's `version`; with --base V, refused (StaleBase) unless still at V
@@ -96,7 +97,7 @@ Ops, as a reply's `fixes` give them; send a fix back unchanged:
 {"op":"SetArg","id":"bolt","arg":"depth","text":"thru"}
 {"op":"Rename","from":"round","to":"blend"}
 ```
-Also SetParamText (a param that isn't a number: `"text":"\"SHS 50x50x3\""`), AddLocalParam, MakeShared, SplitInstance, DeleteFeature, ReplaceFeature, MoveFeature,
+Also SetParamText (an equation or what isn't a number: `"text":"w / 4 + 2"`, `"text":"\"SHS 50x50x3\""`), AddLocalParam, MakeShared, SplitInstance, DeleteFeature, ReplaceFeature, MoveFeature,
 LiftLiteral, SetProperty; `{"op":"Undo"}` and `{"op":"Redo"}` step through the file's edits. A
 refusal is a typed error and nothing is written; a round too big comes back with a SetParam fix to
 the largest that builds. Errors and lints

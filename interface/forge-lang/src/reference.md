@@ -88,6 +88,39 @@ A param's right side may be any expression of earlier params: shared ones, the s
 and another feature's by its full name (`param bore.r = hub.r - 1`): an explicit link, shown as a
 relation. List and tuple params hold data (`shared sae6 = [(1, 7.6), (2.6, 6.3)]`).
 
+**Measured values** follow the part: on a selection of the part as it stands where they are
+written, `A.distance(B)` and `A.angle(B)` (faces, edges or vertices, one each: parallel planes
+exactly, else the closest of dense samples; an angle needs two flat faces or straight edges),
+`.radius` (a round face or edge), `.area` (faces, summed, exact) and `.length` (edges, summed):
+`shared gap = base.end.distance(lid.start)`. A param defined so is **measured** (`fg run
+--json`'s `measured`): it changes when the geometry does, and `SetParam` on it is
+`MeasuredParam` (edit what it measures). What cannot be measured is `Measure`; checking without
+the kernel gives an unknown value.
+
+**Configurations** (a part family in one file): `configs(default: ROW, ROW: {K: v, ..}, ..)` is
+the part's one table, each row a keyed map of the same keys; it evaluates to the chosen row, so
+`shared L = size.L` reads its L:
+
+```
+shared size = configs(default: "small",
+  small: {L: 40, W: 20, t: 4},
+  large: {L: 80, W: 40, t: 6})
+shared L = size.L
+```
+
+`default:` names the row built. Another is chosen by writing its name there: `fg run F --config
+large` (`forgecad build F --config large`), or in an assembly `part(F, config: "large")`, a part
+of its own (`F|config:large`, its own BOM line; with `with:` too is `NotWith`). An unknown row is
+`UnknownConfig` (its rows listed); rows of different keys, a row named twice, or a second table
+are `Configs`. `query F configs` lists the rows, their values and the one built.
+
+A row is also a **model state** through two keys that are no values: `suppress: ["boss", ..]`
+takes those statements out of the build when the row is built, and every later statement that
+reads what they bind (the Suppress op's closure; only statements after the table); in an
+assembly, `instances: {occ: "suppressed" | "hidden"}` suppresses an occurrence (as
+`suppressed: true`) or hides it (listed for views and Simplify). `--state ROW` is `--config
+ROW`; a derived document names a state as `"F.fg#ROW"` (`configs::source`).
+
 Inside feature F's statement (its sketch rows, its call's body), a bare name finds F's own param
 first (an instance's own, `F[2].x`, before `F.x`), then names bound in scope, then shared params.
 
@@ -162,12 +195,57 @@ path o(start: P) {                  a chain: line(to: P, tangent: false), tarc(t
 }
 ```
 
+Every curve and shape takes `construction: true` (line, arc, circle, ellipse, earc, rect,
+slot, hull, poly, spline, and a `path` block's header: `path o(start: P, construction: true)`):
+it is solved with the rest, so constraints hold it and other geometry can lean on it, but it is
+no side of any region. A shape marks every segment it makes. Off by default.
+
 A sketch's regions are its loops, each hole inside its outline. Loops may touch, tangent or at a
 corner: what cannot exist is the solid, not the sketch, so the result decides (an extrude whose
 hole touches its outline is the kernel's `ZeroThickness`, saying where; a cut whose touch lies
 outside the part builds). A loop that crosses or touches itself, or two loops crossing or
 overlapping, is `SketchProfile` naming the two entities; a knife edge (a line leaving tangent
 along the arc it came on) is not a crossing.
+
+Curves that cross still bound regions: `S.region(at: (x, y))` is the face of the sketch's
+arrangement round that point (lines, arcs and circles cut exactly where they meet, an end landing
+on a curve cuts it there, dangling lines left out, islands inside it its holes), and it is a
+profile anywhere one is taken: `extrude(S.region(at: (10, 10)), 5)`, `cut(..)`, `revolve(..)`, or
+several in a list. The point is found afresh each run; one in no closed region is `SketchRegion`
+at the `at:` (an edit that moves the curves past it says so). A curve cut into pieces names its
+walls by its own name: `E.side(S.c)` is every piece of `c`'s wall. Construction takes no part. A
+spline or ellipse takes part whole (one that crosses another curve away from its ends is
+`SketchRegion`, as are two curves lying along each other). The app's profile pick writes this
+form for a click inside crossing curves.
+
+A sketch in space is the same block `on: space`: no plane, coordinates in the part's frame,
+held by constraints in three dimensions (for a pipe run, a rail, a space frame no plane holds):
+
+```
+sketch run(on: space) {
+  a = pt3(0, 0, 0)                    fixed point; pt3(P) a point of the part (base.end.center)
+  b = near3(90, 0, 0)                 free point (a starting guess)
+  o = near3(90, 0, 10)
+  d = near3(100, 0, 10)
+  l1 = line(a, b)                     points of this sketch, or (x, y, z)
+  bend = arc(center: o, from: b, to: d, normal: (0, -1, 0))   counter-clockwise about normal
+  l2 = line(d, near3(100, 0, 60))
+  s = spline([P, ..])                 through its points
+  along(l1, X)  along(l2, Z)          a line along a direction (X Y Z, a line's .dir, (x, y, z))
+  on(o, xz)                           a point on a plane (or face), or on a line of this sketch
+  tangent(l1, bend)  tangent(l2, bend)   the line along the arc's tangent at their shared end
+  distance(l1, 90)  distance(b, o, 10)  angle(l1, l2, 90deg)
+  coincident(p, q|line)  parallel(l, m)  perpendicular(l, m)  equal(l, m)  fix(p)
+}
+pipe = sweep(sec.c, along: [run.l1, run.bend, run.l2])
+```
+
+Its words (`pt3 near3 along on`, and `line arc spline` and the constraints in their 3D sense) are
+its own: outside one they are nobody's, so a part's own `along` or `on` stays its own. Members:
+`run.l1`, `l1.a`, `l1.b`, `l1.dir`, `bend.center`, a point's `.x .y .z`; a point of it is a
+point of the part. It makes no regions. A conflict is `SketchNotSolved`; freedom left is the
+warning `UnderConstrained` with the count. World planes and axes are its own frame's, never
+`WorldAfterFirst`.
 
 Text in a sketch:
 
@@ -257,6 +335,8 @@ chamfer(EDGES, d, d2: D | angle: A, face: FACE, corner: "patch"|"point")
                                     every edge (`OneFace`). corner: three chamfers meeting at a
                                     corner get a flat triangle (patch) or run on to a point
 shell(t, open: FACES, out: false) hollow to walls t thick (out: outside the skin), FACES open
+  walls: [(FACES, t2), ..]          those faces' walls t2 thick instead (a thick floor, a thin
+                                    side); each > 0
 ```
 
 A conic fillet (`conic: ratio(RHO)`, 0 < RHO < 1, one for the whole fillet) touches each face
@@ -292,19 +372,26 @@ extrude, cut or revolve act on those bodies, not the last made.
 ### Swept, wound and lofted shapes
 
 ```
-sweep(PROFILE, along: PATH, extend: (s, e) | upto: FACES | WORKPLANE | SKETCH, offset: d, cut|keep|new: true)
+sweep(PROFILE, along: PATH, extend: (s, e) | upto: FACES | WORKPLANE | SKETCH, offset: d,
+      corners: "miter" | "round", cut|keep|new: true)
 coil(PROFILE, axis: LINE, pitch: p, turns: n, height: h, upto: FACES | WORKPLANE | SKETCH, offset: d, taper: A,
      left: false, cut|keep|new: true)
-loft([PROFILE | POINT | dome(POINT, DIR, w), ..], smooth: false, start: w, end: w,
-     align: false, seams: [POINT, ..], rails: [(CORNER, PATH), ..] | centre: PATH,
+loft([PROFILE | FACE | POINT | dome(POINT, DIR, w), ..], smooth: false, start: w, end: w,
+     tangent: false, align: false, seams: [POINT, ..], rails: [(CORNER, PATH), ..] | centre: PATH,
      cut|keep|new: true)
 ```
 
 - PATH: a sketch line, arc or spline, a loop or `path` block, or a list of them in order (from
   any sketches: a path in 3D). Pieces are turned to run end to end; one that does not start
   where the one before ends is `PathGap`. A sweep's path starts on the profile's plane, square
-  to it, and is tangent-continuous (the kernel's `Kink`, `NotSquare` otherwise); the profile is
-  carried square to it without twist (the kernel has no twist or frame option). `extend` runs it
+  to it (`NotSquare` otherwise); the profile is carried square to it without twist (the kernel
+  has no twist or frame option). Where it turns a corner (a piece not tangent to the one
+  before), `corners` says how the walls meet: `"miter"` (the default) cuts each run at the plane
+  bisecting the corner, the profile turned round it, as a picture frame's mouldings meet;
+  `"round"`, for a profile that is one circle centred on the path, joins the runs with a ball.
+  A path turning straight back is refused; so is one that runs the sweep into itself. The
+  first run's faces keep the names a sweep of its pieces alone gives; the last run's end cap is
+  the sweep's end. `extend` runs it
   straight on before the start and after the end; `upto` cuts it off at a face's surface (or a
   work plane, or a sketch's plane: an edit moving it moves the end), `offset` on past it (one or the other: `NotWith`).
 - coil: winds PROFILE about LINE (a line of the same sketch); any two of `pitch`, `turns`,
@@ -321,7 +408,12 @@ loft([PROFILE | POINT | dome(POINT, DIR, w), ..], smooth: false, start: w, end: 
   walls arriving square to DIR. `align` starts each section nearest the one before's start;
   `seams` puts a profile's start at a point of its sketch. `rails`: (a corner of the first
   profile, a path of lines and arcs through the same corner of every profile); `centre`: a path
-  crossing each profile's plane (one or the other: `NotWith`).
+  crossing each profile's plane (one or the other: `NotWith`). A FACE (one flat face of the
+  part, `base.end`) is a profile too: its outer loop of lines and arcs, read from the part as it
+  stands where the loft is, so an edit upstream moves it (not flat, or other curves, is
+  `FaceProfile`). `tangent` (smooth only): each end that is a face leaves tangent to the faces
+  round it, at weight `start`/`end` (1 if not given); faces round it that lean off square to it
+  (a chamfered or drafted rim) are `FaceProfile` for now.
 - Ops: added (a new body for the first solid), or `cut`, `keep` (intersect), `new` (a body of its
   own); two of them is `NotWith`.
 
@@ -504,7 +596,14 @@ split(by: WORKPLANE | FACE | PLANE | LINE | ARC | CIRCLE, keep: "both"|"plus"|"m
 splitface(faces: FACES, by: ..)       faces split where the cutter crosses them
 copybody(of: BODY, moves: [MOTION..])    movebody(of: BODIES, moves: [MOTION..])
 MOTION: slide(along: DIR, by: d) | spin(about: AXIS, by: A) | place(on: PLANE)
+scale(of: BODIES, by: k | (kx, ky, kz), about: P)   about the origin unless P ((x, y, z) or a point)
 ```
+
+`scale` keeps every face its kind and its name, so later features find them. One factor scales
+everything. Factors along the part's x, y, z (a stretch) keep planes and lines, and a cylinder,
+cone or torus only about an axis it stretches along or scales evenly across. A stretch that would
+squash a round face is refused (`Build`, saying which), and every factor is more than 0
+(`BadValue`).
 
 `keep: true` leaves the tools. A split keeping both makes the cutter's normal side a new body; a
 sketch line, arc or circle cuts swept along its plane's normal. `intersect` with `tools:` joins
@@ -1288,7 +1387,8 @@ hinge = revolute(lid.hp, base.hp, turn: open)         # naming bodies makes them
   its references `OCC.NAME` evaluated inside it, as a file instance's are. Another occurrence's
   geometry given as an argument (`lid(rim: b1.wall.end)`) is made in context: its frame where
   that occurrence is written (never where the solve moves it), an input of the call.
-- **Other files:** `part(FILE, with: {p: v})` sets the file's shared params for that occurrence
+- **Other files:** `part(FILE, config: "ROW")` places one of a part family's configurations (see
+  Params); `part(FILE, with: {p: v})` sets the file's shared params for that occurrence
   (a part of its own, `mug.fg|with:p=v`; an unknown one `PartFile NoParam`); `t = use(FILE)`
   then `part(t.cup(d: 3))` places a used file's component.
 - **Bodies as components:** a joint or constraint end whose first name is a body of this
@@ -1525,8 +1625,11 @@ other byte stays. `fg edit F.fg '{"op":"SetParam","param":"base.t","value":{"val
 
 ```
 SetParam {param, value}             the param's right side becomes the literal (all it drives)
-SetParamText {param, text}          the param's right side becomes text, one expression: what isn't
-                                    a number (`"SHS 50x50x3"`, a section's designation)
+                                    (a measured param: MeasuredParam)
+SetParamText {param, text}          the param's right side becomes the expression text: an equation
+                                    (`w / 2 + 1in`) or what isn't a number (`"SHS 50x50x3"`); one
+                                    expression, reading only names bound above it; a new param is
+                                    AddFeature `shared n = ..`
 AddLocalParam {feature, name, value}   param FEATURE.name = value, above the feature
 MakeShared {param}                  param F.x = v  becomes  shared x = v
 SplitInstance {id, param}           param ID.x = <param's right side>: that instance's own
@@ -1623,8 +1726,8 @@ assembly `OCC/NAME`. A name that resolves to nothing is a typed error (`NoSuchFa
 
 ```
 fg run FILE [--json] [--render OUT.png] [--view iso|front|top|right|back|left|bottom] [--px N]
-           [--dxf OUT.dxf] [--step OUT.step]
-fg check FILE [--json]
+           [--dxf OUT.dxf] [--step OUT.step] [--config ROW]
+fg check FILE [--json] [--config ROW]
 fg edit FILE 'OP' [--json]
 fg handles FILE
 fg serve                    JSON lines {"cmd":"run","file":F}: stages kept, so a rerun builds

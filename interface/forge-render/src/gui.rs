@@ -716,6 +716,11 @@ impl Gui {
         let light = 0.2126 * x + 0.7152 * y + 0.0722 * z > 0.25;
         r.cube_palette = if light { viewcube::LIGHT } else { viewcube::DARK };
         r.style = self.shell.view.style;
+        r.analysis = self
+            .shell
+            .inspect
+            .analysis
+            .map_or(crate::render::Analysis::None, |a| a.render());
     }
 
     /// The viewport's size in device pixels, at least one.
@@ -1324,6 +1329,42 @@ impl Gui {
                         self.apply_fg();
                         continue;
                     }
+                    Action::StartSketch3d => {
+                        let taken: Vec<String> = self
+                            .shell
+                            .fg
+                            .as_ref()
+                            .map(|p| p.feats.iter().map(|f| f.id.clone()).collect())
+                            .unwrap_or_default();
+                        self.shell.space_draw = Some(crate::shell::fgspace::SpaceDraw::new(&taken));
+                        continue;
+                    }
+                    Action::FinishSketch3d => {
+                        if let Some(d) = self.shell.space_draw.take() {
+                            match d.text() {
+                                Some(text) => {
+                                    if let Some(p) = self.shell.fg.as_mut() {
+                                        p.out.push(crate::shell::fg::FgAct::Apply(
+                                            forge_lang::error::Op::AddFeature { before: None, text },
+                                        ));
+                                    }
+                                    self.shell.status = format!("3D sketch {} written", d.id);
+                                    self.apply_fg();
+                                }
+                                None => {
+                                    self.shell.status =
+                                        "A 3D sketch needs a line: place two points at least".into();
+                                    self.shell.space_draw = Some(d);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    Action::CancelSketch3d => {
+                        self.shell.space_draw = None;
+                        self.shell.status.clear();
+                        continue;
+                    }
                     Action::StartSketch => {
                         self.shell.sketch_pick = true;
                         self.shell.status = "Pick a planar face or an origin plane to sketch on, or a sketch in the browser to edit".into();
@@ -1574,6 +1615,12 @@ impl Gui {
         self.mode_view_frame();
         let shell = &mut self.shell;
         let mut output = self.ctx.run_ui(raw, |ui| shell.ui(ui));
+        // a sketch drag holds the press: no selection window comes of it
+        if self.shell.sketch.as_ref().is_some_and(|m| m.drag.is_some())
+            && let Some(v) = &mut self.view
+        {
+            v.nav.grab();
+        }
         if let Some(a) = &mut self.audit_shapes {
             a.clone_from(&output.shapes);
         }
@@ -1686,9 +1733,18 @@ impl Gui {
             }
         }
         if let Some(mut v) = self.view.take() {
-            let was = (v.renderer.back_colour, v.renderer.look.clone());
+            let was = (
+                v.renderer.back_colour,
+                v.renderer.look.clone(),
+                v.renderer.analysis,
+            );
             self.theme_view(&mut v.renderer);
-            v.dirty |= was != (v.renderer.back_colour, v.renderer.look.clone());
+            v.dirty |= was
+                != (
+                    v.renderer.back_colour,
+                    v.renderer.look.clone(),
+                    v.renderer.analysis,
+                );
             // the background's picture, read when its file changes
             let s = &self.shell.settings;
             let want =
@@ -2846,6 +2902,7 @@ impl Gui {
                 p.assembly = b.asm.is_some();
                 p.feats = b.feats;
                 p.params = b.params;
+                p.configs = b.configs;
                 p.issues = b.issues;
                 if let Some(u) = &b.undrawn {
                     p.undrawn = u.clone();
@@ -3672,6 +3729,12 @@ impl Gui {
         };
         if kind == "sketch" {
             self.fg_edit_sketch(id);
+            return;
+        }
+        if kind == "sketch3d" {
+            self.shell.status = format!(
+                "{id} is a 3D sketch: its rows are changed in the part's .fg text (or by the agent); 3D Sketch draws a new one"
+            );
             return;
         }
         if crate::shell::sheet::is_sheet_kind(&kind) {

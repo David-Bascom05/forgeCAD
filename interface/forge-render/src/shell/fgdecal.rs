@@ -408,6 +408,7 @@ mod tests {
                 links: vec![],
                 used_by: vec![],
                 structural: false,
+                measured: false,
                 line: 1,
             })
             .collect()

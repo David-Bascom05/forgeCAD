@@ -63,6 +63,7 @@ import ForgeLang.FamiliesRename
 import ForgeLang.RenamePart
 import ForgeLang.LiftLiteral
 import ForgeLang.FamiliesArgs
+import ForgeLang.Extension
 import ForgeLang.RenameDefs
 
 import ForgeLang.Schematic

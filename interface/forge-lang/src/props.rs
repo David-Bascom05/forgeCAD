@@ -86,6 +86,8 @@ pub struct Props {
     pub bodies: Vec<(String, String)>,
     /// The statement, if there is one.
     pub span: Option<Span>,
+    /// Its configurations (`configs(..)`), if it has a table of them.
+    pub configs: Option<Box<crate::configs::Table>>,
 }
 
 impl Props {
