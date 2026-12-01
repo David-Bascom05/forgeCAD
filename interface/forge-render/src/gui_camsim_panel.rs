@@ -117,6 +117,8 @@ pub struct CamSimUi {
     /// (what is left over, the run's warnings), for the Checks tab; set by the host.
     pub op_checks: Vec<(String, String, egui::Color32)>,
     pub check_notes: Vec<String>,
+    /// The op the Issues chip asked for: its row in the Checks tab scrolled to once.
+    pub check_op: Option<String>,
     /// The place picked in the Checks tab (a marker's index): its kind's row opens to it, and it
     /// is highlighted there; a click on a place picks it.
     pub issue: Option<usize>,
@@ -175,6 +177,7 @@ impl CamSimUi {
             docked: false,
             cycles: vec![],
             op_checks: vec![],
+            check_op: None,
             check_notes: vec![],
             issue: None,
             issue_new: false,
@@ -431,8 +434,13 @@ impl Shell {
         let t = self.theme;
         st.hosted = true;
         st.folded = false;
-        if let Some(w) = self.cam.as_ref() {
+        if let Some(w) = self.cam.as_mut() {
             (st.op_checks, st.check_notes) = crate::shell::cam::check_lines(w, &t);
+            // the Issues chip: the Checks tab, at its first issue
+            if let Some(op) = w.issue_at.take() {
+                st.tab = Tab::Checks;
+                st.check_op = Some(op);
+            }
         }
         st.cycles = self
             .cam
@@ -1588,9 +1596,13 @@ fn checks(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::Theme) {
     // each op's verdict (the workspace's: certified, refused, not posted), then the notes
     if !st.op_checks.is_empty() {
         heading(ui, t, "Ops");
+        let want = st.check_op.take();
         for (name, words, c) in &st.op_checks {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(name).size(12.0).color(t.ink));
+                let r = ui.label(egui::RichText::new(name).size(12.0).color(t.ink));
+                if want.as_deref() == Some(name.as_str()) {
+                    r.scroll_to_me(Some(egui::Align::TOP));
+                }
                 // right-aligned, as wide as the Program tab's time column (78 px at least)
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.set_min_width(78.0);

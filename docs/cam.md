@@ -478,6 +478,12 @@ document's run, the reply above.
   A contour's Edge chain takes the part's edges picked in the view (picked again, an edge
   leaves it): the chain is drawn where it was picked, and the dialog says what it is ("1 edge ·
   closed loop at z = 12 mm") or what is missing while it is open.
+- **A refusal that leaves nothing to draw** (a setup refused, every op waiting on it): the view
+  says why in the panel's words ("Setup op1 is refused: Clearance is −1 mm. …"), with its fix
+  and its field as buttons and "and 2 more: see Checks" when there are more; the code and the
+  language's words on hover.
+- **The Issues chip** (the status bar, in Manufacture): the run's refusals as errors (red) and
+  the ops not certified as warnings (amber); a click opens Simulation ▸ Checks at the first one.
 - **Setup ▸ Part orientation**: the axis that points up the spindle and the quarter turn about
   it (`up:`, `spin:`); a lathe setup's **Continue from** makes it a second operation (`from:`).
 - **The browser**: setups, their ops and programs, each certified, refused, not posted, stale

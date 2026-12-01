@@ -1230,6 +1230,8 @@ fn cam_words(g: &mut Gui, words: &str) -> Result<(), String> {
         }
         "new-setup" => w.command(Cmd::NewSetup),
         "new-lathe-setup" => w.command(Cmd::NewLatheSetup),
+        // the status bar's Issues chip: Simulation > Checks at the first issue
+        "issues" => w.command(Cmd::IssueChecks),
         "tab" => {
             let k: usize = rest.parse().map_err(|_| "tab K")?;
             if let Some(d) = &mut w.op_dlg {

@@ -26,7 +26,7 @@ pub mod schema;
 pub mod toollib;
 pub mod turnview;
 mod ui;
-pub use ui::{check_project_post, new_project_post, project_posts, release_check};
+pub use ui::{Empty, check_project_post, empty_words, first_issue, issue_counts, new_project_post, project_posts, release_check};
 pub use ui::{
     Blocked, disabled_why, groups, release_block, release_words, status_fix, status_fix_tip, status_line,
 };
@@ -150,6 +150,8 @@ pub enum Cmd {
     Fix(usize),
     /// The K-th refusal's field shown: its statement's dialog at it, the field highlighted.
     ShowFix(usize),
+    /// The Issues chip: Simulation > Checks at the first issue.
+    IssueChecks,
     Select(String),
     Generate,
     Suppress(String),
@@ -340,6 +342,8 @@ pub struct CamWs {
     /// The last chain described in the op dialog: its text, and whether it is a closed loop
     /// with its words (`chain_words`).
     pub chain_said: Option<(String, (bool, String))>,
+    /// Asked by the Issues chip: the simulation's Checks tab, at this op (empty: its top).
+    pub issue_at: Option<String>,
     /// The chain whose edges are drawn: its text, and its edges as polylines in the part's frame.
     pub chain_drawn: Option<(String, Vec<Vec<[f64; 3]>>)>,
     /// Said to the user (an edit refused, a file written).
@@ -445,6 +449,7 @@ impl CamWs {
             redo: vec![],
             parts: vec![],
             chain_said: None,
+            issue_at: None,
             chain_drawn: None,
             said_shown: None,
             col_label: String::new(),
@@ -801,6 +806,10 @@ impl CamWs {
                 {
                     self.command(Cmd::Generate);
                 }
+            }
+            Cmd::IssueChecks => {
+                // Simulation > Checks, at the first issue (the host opens the tab: `issue_at`)
+                self.issue_at = Some(ui::first_issue(self).unwrap_or_default());
             }
             Cmd::ShowFix(k) => {
                 if let Some(f) = self
