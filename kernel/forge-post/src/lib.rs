@@ -1015,6 +1015,14 @@ fn comp_rules(p: &Program) -> Result<(), PostError> {
 }
 
 pub fn quantize(p: &Program, d: &Dialect) -> Result<QProgram, PostError> {
+    quantize_mapped(p, d).map(|(q, _)| q)
+}
+
+/// `quantize`, with where each of `p.recs` went: the index in the quantised records of the one
+/// it was written as (at most one each), one per record and one past the last. A record the
+/// dialect writes as nothing (a `Wcs(0)` where it has no work offset word: Heidenhain's) maps
+/// to the next one written.
+pub fn quantize_mapped(p: &Program, d: &Dialect) -> Result<(QProgram, Vec<usize>), PostError> {
     let k = d.decimals;
     let fk = d.feed_decimals;
     let inch = d.inch;
@@ -1026,7 +1034,9 @@ pub fn quantize(p: &Program, d: &Dialect) -> Result<QProgram, PostError> {
     let mut at: Option<[f64; 3]> = None;
     comp_rules(p)?;
     probe_rules(p)?;
+    let mut map = Vec::with_capacity(p.recs.len() + 1);
     for r in &p.recs {
+        map.push(out.len());
         let from = at;
         match r {
             Rec::Rapid(v) | Rec::Line(v, _) | Rec::Arc { to: v, .. } => at = Some(*v),
@@ -1135,14 +1145,18 @@ pub fn quantize(p: &Program, d: &Dialect) -> Result<QProgram, PostError> {
             Rec::OptionalStop => QRec::OptionalStop,
         });
     }
-    Ok(QProgram {
-        number: p.number,
-        title: p.title.clone(),
-        recs: out,
-        decimals: k,
-        feed_decimals: fk,
-        inch,
-    })
+    map.push(out.len());
+    Ok((
+        QProgram {
+            number: p.number,
+            title: p.title.clone(),
+            recs: out,
+            decimals: k,
+            feed_decimals: fk,
+            inch,
+        },
+        map,
+    ))
 }
 
 #[derive(Clone, Debug, PartialEq)]

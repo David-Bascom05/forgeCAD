@@ -11573,8 +11573,9 @@ impl Cam {
             title: name.into(),
             recs,
         };
-        let q = match forge_post::quantize(&program, &d) {
-            Ok(q) => q,
+        // the quantised program, and where each of the program's records went in it
+        let (q, rec_map) = match forge_post::quantize_mapped(&program, &d) {
+            Ok(x) => x,
             Err(e) => {
                 let (c, w) = post_words(&e, post);
                 po.code = Some(c.into());
@@ -11606,22 +11607,22 @@ impl Cam {
                     }
                 }
                 po.lines = txt.lines().count();
-                // each path's lines, from its first motion record to its last (quantize writes
-                // one record for each of the program's)
-                if let Ok((mapped, starts)) = forge_post::print_mapped(&q, &d)
-                    && mapped == txt
-                    && q.recs.len() == program.recs.len()
-                {
-                    use forge_post::Rec;
+                // each path's lines, from its first motion record to its last: its records
+                // through quantize's map (a record written as nothing maps to the next), then the
+                // printer's (the same text, `print` being `print_mapped`'s)
+                if let Ok((mapped, starts)) = forge_post::print_mapped(&q, &d) {
+                    debug_assert_eq!(mapped, txt);
+                    use forge_post::QRec;
                     let motion = |i: &usize| {
                         matches!(
-                            program.recs[*i],
-                            Rec::Rapid(_) | Rec::Line(..) | Rec::Arc { .. } | Rec::Cycle { .. } | Rec::Probe { .. }
+                            q.recs[*i],
+                            QRec::Rapid(_) | QRec::Line(..) | QRec::Arc { .. } | QRec::Cycle { .. } | QRec::Probe(..)
                         )
                     };
                     po.path_lines = spans
                         .iter()
                         .filter_map(|&(oi, _, s, e)| {
+                            let (s, e) = (rec_map[s], rec_map[e]);
                             let first = (s..e).find(motion)?;
                             let last = (s..e).rev().find(motion)?;
                             Some((oi, starts[first], starts[last + 1] - 1))

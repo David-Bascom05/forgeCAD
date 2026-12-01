@@ -1031,3 +1031,36 @@ fn print_mapped_maps_each_record_to_its_lines() {
         }
     }
 }
+
+/// `quantize_mapped` says where each record went: one for one, but a record the dialect writes
+/// as nothing (Heidenhain's `Wcs(0)`: it has no work offset word) maps to the next one written,
+/// and the records after it still map to their own.
+#[test]
+fn quantize_mapped_maps_a_dropped_record_to_the_next() {
+    for name in ["fanuc", "heidenhain"] {
+        let d = Dialect::get(name).unwrap();
+        let mut p = prog_for(&d, false);
+        p.recs.insert(0, Rec::Wcs(0));
+        p.recs.insert(1, Rec::Comment("after the offset".into()));
+        let (q, map) = quantize_mapped(&p, &d).unwrap();
+        assert_eq!(q, quantize(&p, &d).unwrap(), "{name}");
+        assert_eq!(map.len(), p.recs.len() + 1, "{name}");
+        assert_eq!(*map.last().unwrap(), q.recs.len(), "{name}");
+        // the map a reader expects: each record where the next written one goes, Heidenhain's
+        // `Wcs(0)` written as nothing
+        let drops = |r: &Rec| name == "heidenhain" && matches!(r, Rec::Wcs(0));
+        let mut want = vec![];
+        let mut at = 0;
+        for r in &p.recs {
+            want.push(at);
+            if !drops(r) {
+                at += 1;
+            }
+        }
+        want.push(at);
+        assert_eq!(map, want, "{name}");
+        assert_eq!(q.recs.len(), at, "{name}");
+        assert!(name != "heidenhain" || map[0] == map[1], "{name}: the offset written as nothing");
+        assert!(matches!(&q.recs[map[1]], QRec::Comment(c) if c == "after the offset"), "{name}");
+    }
+}
