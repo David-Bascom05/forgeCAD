@@ -117,7 +117,7 @@ struct Smoother {
     band: (f64, f64),
 }
 
-const DEGREE: usize = 2;
+const DEGREE: usize = 3;
 const RATIO: f64 = 30.;
 
 impl Smoother {
@@ -203,6 +203,7 @@ pub(crate) struct Amg {
 const COARSEST: usize = 1500;
 const MAX_LEVELS: usize = 12;
 const THETA: f64 = 0.08;
+
 
 impl Amg {
     /// `a`: the linear level, three dofs a node in node order, fixed dofs already identity rows
