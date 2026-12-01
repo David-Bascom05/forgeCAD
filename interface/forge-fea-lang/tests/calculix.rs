@@ -28,5 +28,12 @@ fn the_blind_pocket_agrees_with_calculix() {
         (c.reaction - c.reaction_ccx).length() < 1e-4 * c.reaction.length().max(1.),
         "{c:?}"
     );
+    let report =
+        forge_fea_lang::solid::results::report("study.fg", &p.study, &p.domain.mesh, &ours, Some(&c));
+    eprintln!("{report}");
+    assert!(
+        report.contains("## CalculiX") && report.contains("| Support reaction | (0, 0, 528.0) N |"),
+        "{report}"
+    );
     let _ = fs::remove_dir_all(&dir);
 }

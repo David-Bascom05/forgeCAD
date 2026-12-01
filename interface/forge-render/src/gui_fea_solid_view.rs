@@ -196,25 +196,7 @@ fn auto_scale(doc: &Document, r: &Results) -> f64 {
     }
 }
 
-/// A number for the sheet to 4 significant digits; scientific when very small or large.
-fn sig(v: f64) -> String {
-    if v == 0. || !v.is_finite() {
-        return if v == 0. { "0".into() } else { format!("{v}") };
-    }
-    let a = v.abs();
-    if !(1e-3..1e6).contains(&a) {
-        return format!("{v:.3e}");
-    }
-    let digits = (3 - forge_lang::units::decimal_exponent(a)).max(0) as usize;
-    format!("{v:.digits$}")
-}
-
-/// A vector's components to 4 significant digits, those below 1e-9 of the largest as 0.
-fn sig3(v: forge_math::Vec3) -> String {
-    let big = v.x.abs().max(v.y.abs()).max(v.z.abs());
-    let c = |x: f64| if x.abs() <= 1e-9 * big { "0".into() } else { sig(x) };
-    format!("({}, {}, {})", c(v.x), c(v.y), c(v.z))
-}
+use forge_fea_lang::solid::results::{sig, sig3};
 
 impl Inspector {
     fn select_cell(&mut self, id: Option<usize>) {
@@ -585,17 +567,23 @@ pub(super) fn show(
                                 "Pick Nodes, then click the part to probe a node.",
                             );
                         }
-                        // the same deck run by CalculiX, a separate program, and the two answers
+                        // the same deck run by CalculiX, a separate program, and the two answers;
+                        // and all of it as a report
                         ui.separator();
-                        if control(
-                            ui,
-                            places,
-                            "compare-calculix",
-                            "Compare with CalculiX",
-                            s.calculix && !s.comparing,
-                        ) {
-                            action = Some(Action::CompareCalculix(s.revision));
-                        }
+                        ui.horizontal_wrapped(|ui| {
+                            if control(
+                                ui,
+                                places,
+                                "compare-calculix",
+                                "Compare with CalculiX",
+                                s.calculix && !s.comparing,
+                            ) {
+                                action = Some(Action::CompareCalculix(s.revision));
+                            }
+                            if control(ui, places, "save-report", "Save Report", !s.comparing) {
+                                action = Some(Action::SaveReport(s.revision));
+                            }
+                        });
                         if !s.calculix {
                             super::gui_fea_view::caption(
                                 ui,
@@ -979,20 +967,4 @@ pub(super) fn ui_state(s: &Session) -> forge_agent::json::Json {
             (valid && i.raster.as_ref().is_some_and(|r| r.texture.is_some())).into(),
         ),
     ])
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn sheet_numbers_read_at_four_significant_digits() {
-        assert_eq!(super::sig(7.9804), "7.980");
-        assert_eq!(super::sig(528.0000001), "528.0");
-        assert_eq!(super::sig(0.00237), "0.002370");
-        assert_eq!(super::sig(0.0000234), "2.340e-5");
-        assert_eq!(super::sig(0.), "0");
-        assert_eq!(
-            super::sig3(forge_math::Vec3::new(-2.3e-12, 1e-13, 528.)),
-            "(0, 0, 528.0)"
-        );
-    }
 }

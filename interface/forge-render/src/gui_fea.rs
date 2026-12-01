@@ -578,6 +578,41 @@ impl Session {
         });
     }
 
+    /// Write the current results as `STEM_report.md` beside the study (in the browser, also
+    /// offered as a download); its path.
+    fn save_report(&mut self) -> Result<String, String> {
+        let doc = self.solid.as_ref().ok_or("No solid study")?;
+        let (_, r, _) = self
+            .results
+            .as_ref()
+            .filter(|r| r.0 == self.revision)
+            .ok_or("Solve first")?;
+        let study = Path::new(&self.path);
+        let stem = study
+            .file_stem()
+            .map_or_else(|| "study".into(), |s| s.to_string_lossy().into_owned());
+        let title = study
+            .file_name()
+            .map_or_else(|| self.path.clone(), |s| s.to_string_lossy().into_owned());
+        let calculix = self
+            .comparison
+            .as_ref()
+            .filter(|c| c.0 == self.revision)
+            .map(|c| &c.1);
+        let text = forge_fea_lang::solid::results::report(
+            &title,
+            &doc.preview.study,
+            &doc.preview.domain.mesh,
+            r,
+            calculix,
+        );
+        let path = study.with_file_name(format!("{stem}_report.md"));
+        forge_dirs::fs::write(&path, &text).map_err(|why| format!("{}: {why}", path.display()))?;
+        #[cfg(target_arch = "wasm32")]
+        crate::webapp::download(&format!("{stem}_report.md"), text.as_bytes());
+        Ok(path.display().to_string())
+    }
+
     fn poll_compare(&mut self) {
         let Some((asked, rx)) = &self.compare else { return };
         let asked = *asked;
@@ -877,6 +912,14 @@ impl Gui {
             Action::CompareCalculix(revision) => {
                 if session.revision == revision && !session.comparing && session.calculix {
                     session.start_compare(&self.waker);
+                }
+            }
+            Action::SaveReport(revision) => {
+                if session.revision == revision {
+                    session.status = match session.save_report() {
+                        Ok(path) => format!("Saved report {path}"),
+                        Err(why) => format!("Report not saved · {why}"),
+                    };
                 }
             }
             Action::RemoveControl(index, revision) => {

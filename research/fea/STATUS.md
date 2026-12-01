@@ -70,8 +70,10 @@ In the order the owner set:
 4. **Post-processing in the app.** Landed for solid studies: Solve in the ribbon (a background
    job), von Mises and displacement contours with a banded legend, the deformed shape
    (automatic or typed magnification), a probed node's values, and the maxima, reaction and
-   residual in the sheet. Desktop and browser, equal to a direct and a native solve. Still
-   open: the CalculiX comparison view, sections, revision comparison, shells and assemblies.
+   residual in the sheet. Compare with CalculiX (desktop: the `--solid-deck` deck run by a
+   local `ccx` as a separate program) and Save Report (Markdown beside the study). Desktop and
+   browser, equal to a direct and a native solve. Still open: sections, revision comparison,
+   shells and assemblies.
 5. **Error estimates.** Energy-norm and residual estimators shown on the mesh, with optional
    adaptive refinement.
 6. **Modal, buckling, thermal, bonded and contact connections,** working through the ledger.

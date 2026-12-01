@@ -27,6 +27,8 @@ pub(super) enum Action {
     Solve(u64),
     /// Run CalculiX on the solid study's deck and compare its answer with the current results.
     CompareCalculix(u64),
+    /// Write the solid study's results as a Markdown report beside the study.
+    SaveReport(u64),
     Undo,
     Redo,
     Save,

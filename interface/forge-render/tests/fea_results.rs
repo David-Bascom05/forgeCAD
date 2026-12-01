@@ -1,7 +1,7 @@
 //! A solid study solved in the editor: Solve, the von Mises and displacement contours with
 //! their legend, the deformed shape, a probed node, and the numbers in the sheet, which are
 //! the ones a direct solve of the same study gives, and, where CalculiX is installed, its
-//! comparison. `FORGE_UI_SHOTS=DIR` keeps
+//! comparison, and the saved report. `FORGE_UI_SHOTS=DIR` keeps
 //! native-fea-results-*.png at the three review sizes.
 use forge_render::gui::Headless;
 use std::{fs, path::Path};
@@ -107,6 +107,24 @@ fn a_solid_study_solves_and_shows_its_contours_deformed_shape_and_probes() {
         } else {
             eprintln!("no CalculiX: comparison skipped");
         }
+
+        // the report, beside the study
+        click(&mut h, "fea:save-report");
+        assert!(
+            h.gui.shell.status.starts_with("Saved report"),
+            "{}",
+            h.gui.shell.status
+        );
+        let report = fs::read_to_string(dir.join("study_report.md")).unwrap();
+        let row = format!(
+            "| Max von Mises stress | {} MPa |",
+            forge_fea_lang::solid::results::sig(vm)
+        );
+        assert!(report.contains(&row), "{report}");
+        assert_eq!(
+            report.contains("## CalculiX"),
+            forge_fea_lang::solid::calculix::program().is_some()
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 }

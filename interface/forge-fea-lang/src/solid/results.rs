@@ -33,6 +33,26 @@ pub fn von_mises(s: [f64; 6]) -> f64 {
     (0.5 * d + 3. * (xy * xy + yz * yz + zx * zx)).sqrt()
 }
 
+/// A number for the sheet to 4 significant digits; scientific when very small or large.
+pub fn sig(v: f64) -> String {
+    if v == 0. || !v.is_finite() {
+        return if v == 0. { "0".into() } else { format!("{v}") };
+    }
+    let a = v.abs();
+    if !(1e-3..1e6).contains(&a) {
+        return format!("{v:.3e}");
+    }
+    let digits = (3 - forge_lang::units::decimal_exponent(a)).max(0) as usize;
+    format!("{v:.digits$}")
+}
+
+/// A vector's components to 4 significant digits, those below 1e-9 of the largest as 0.
+pub fn sig3(v: forge_math::Vec3) -> String {
+    let big = v.x.abs().max(v.y.abs()).max(v.z.abs());
+    let c = |x: f64| if x.abs() <= 1e-9 * big { "0".into() } else { sig(x) };
+    format!("({}, {}, {})", c(v.x), c(v.y), c(v.z))
+}
+
 /// Solve the study's active case on its mesh.
 pub fn solve(study: &Study, domain: &Domain) -> Result<Results, String> {
     solve_mesh(study, &domain.mesh, domain.restraints.as_ref())
@@ -69,6 +89,80 @@ pub fn solve_mesh(
     })
 }
 
+/// The results as a Markdown report: the study, its mesh and load, the extreme values and where
+/// they are, the balance, and the CalculiX comparison when one ran. `title` names the study.
+pub fn report(
+    title: &str,
+    study: &Study,
+    mesh: &Mesh,
+    r: &Results,
+    calculix: Option<&super::calculix::Comparison>,
+) -> String {
+    use std::fmt::Write as _;
+    let argmax = |v: &mut dyn Iterator<Item = f64>| {
+        v.enumerate().fold(
+            (0, f64::NEG_INFINITY),
+            |(i, m), (j, x)| if x > m { (j, x) } else { (i, m) },
+        )
+    };
+    let (n_vm, vm) = argmax(&mut r.von_mises.iter().copied());
+    let (n_u, um) = argmax(&mut r.u.iter().map(|u| u.length()));
+    let at = |n: usize| {
+        let p = mesh.points[n];
+        format!("node {} at {} mm", n + 1, sig3(Vec3::new(p.x, p.y, p.z)))
+    };
+    let mut out = format!("# {title}: linear static results\n\n");
+    if let Some(case) = &study.active_case {
+        writeln!(out, "Case **{case}**.").unwrap();
+    }
+    writeln!(
+        out,
+        "Isotropic elastic, E {} MPa, Poisson's ratio {}. {} nodes, {} quadratic tetrahedra (Tet10), \
+         global size {} mm, {} unknowns.\n",
+        sig(study.e),
+        sig(study.nu),
+        mesh.points.len(),
+        mesh.cells.len(),
+        sig(study.h),
+        r.unknowns
+    )
+    .unwrap();
+    match study.pressure {
+        Some(p) => writeln!(out, "Load: pressure {} MPa on the loaded faces.\n", sig(p)).unwrap(),
+        None => writeln!(out, "Load: force {} N on the loaded faces.\n", sig3(study.force)).unwrap(),
+    }
+    out.push_str("| Quantity | Value | Where |\n| --- | --- | --- |\n");
+    writeln!(out, "| Max von Mises stress | {} MPa | {} |", sig(vm), at(n_vm)).unwrap();
+    writeln!(out, "| Max displacement | {} mm | {} |", sig(um), at(n_u)).unwrap();
+    writeln!(out, "| Applied load | {} N | |", sig3(r.applied)).unwrap();
+    writeln!(out, "| Support reaction | {} N | |", sig3(r.reaction)).unwrap();
+    writeln!(out, "| Free residual | {:.1e} N | |", r.free_residual_n).unwrap();
+    out.push('\n');
+    match r.iterative {
+        Some((it, res)) => writeln!(
+            out,
+            "Solved iteratively (p-multigrid CG): {it} iterations, relative residual {res:.1e}."
+        )
+        .unwrap(),
+        None => out.push_str("Solved directly (sparse Cholesky).\n"),
+    }
+    out.push_str("Stresses are nodal: the mean of the incident elements' values.\n");
+    if let Some(c) = calculix {
+        writeln!(
+            out,
+            "\n## CalculiX\n\nThe same deck (`forgecad fea --solid-deck`), run by CalculiX: the largest \
+             nodal displacement difference is {} mm, {:.1e} of the peak; relative L2 {:.1e}. \
+             CalculiX's support reaction is {} N.",
+            sig(c.max_difference_mm),
+            c.max_over_peak(),
+            c.relative_l2,
+            sig3(c.reaction_ccx)
+        )
+        .unwrap();
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -77,5 +171,18 @@ mod tests {
         let shear = super::von_mises([0., 0., 0., 10., 0., 0.]);
         assert!((shear - 10. * 3_f64.sqrt()).abs() < 1e-12);
         assert_eq!(super::von_mises([50., 50., 50., 0., 0., 0.]), 0.);
+    }
+
+    #[test]
+    fn numbers_read_at_four_significant_digits() {
+        assert_eq!(super::sig(7.9804), "7.980");
+        assert_eq!(super::sig(528.0000001), "528.0");
+        assert_eq!(super::sig(0.00237), "0.002370");
+        assert_eq!(super::sig(0.0000234), "2.340e-5");
+        assert_eq!(super::sig(0.), "0");
+        assert_eq!(
+            super::sig3(forge_math::Vec3::new(-2.3e-12, 1e-13, 528.)),
+            "(0, 0, 528.0)"
+        );
     }
 }
