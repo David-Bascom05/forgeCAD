@@ -1,5 +1,40 @@
 # #111 (rendering) and the speed gate: the electronics `open` lines
 
+## Outcome: the full exact gate is green
+
+On #111 at 8e8d363c (train 5's tree plus a fix in `pcb::spacing::inspect`), the full exact
+callgrind gate (`tools/speed/gate.sh`, GATE_JOBS=4) was run on main a652fa24 and on #111 on the
+same machine, then judged by `tools/speed/band.py`:
+
+- **band.py passes on every line.** The strict total is −0.7388% (23,533,423,271 against
+  23,708,583,955). The worst strict line is heatsink edit at +0.0158%. Output:
+  `rendering-speed/band.txt`.
+- **bits: identical.**
+- The open lines:
+
+| line | main | #111 | change |
+|---|---|---|---|
+| fan-board open | 2,935,819,066 | 2,762,198,682 | −5.91% |
+| density open | 653,960,995 | 652,504,059 | −0.22% |
+| fan-schematic open | 124,705,881 | 124,669,229 | −0.03% |
+
+### The fix: real work taken out of the DRC's pair sweep
+
+`pcb::spacing::inspect` checks every candidate pair of copper items on a layer.
+- **Ids.** For each pair it compared the two ids as text. For a same-net pair it then looked
+  both ids up again in a `BTreeMap<&str, usize>`.
+  - Now each item's union-find index is kept from the `ids.entry(..)` call the first loop
+    already makes. One id has one index, so equal indices are equal ids.
+- **Class spacing.** For a pair of different nets it called `Board::class_spacing` twice, and
+  that walks every net class and searches its net set.
+  - Now an item's class spacing is worked out the first time such a pair needs it, then kept.
+
+The same pairs are visited in the same order with the same results. The `pcb`, `pcb_fabrication`,
+`pcb_floorplan`, `electronics_libraries` and `electronics_digest` tests pass, and the bits are
+identical. This is not a shuffle of code between modules: fewer instructions run.
+
+## Before the fix: the rise was codegen only
+
 Train 5 put #111 on main a652fa24. The exact callgrind gate then measured two of the electronics
 `open` lines (#127) over the 0.03% band. Nothing else was over.
 
