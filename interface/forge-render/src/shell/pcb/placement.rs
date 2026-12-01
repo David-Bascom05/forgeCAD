@@ -14,17 +14,20 @@ pub(super) struct Form {
     bottom: bool,
 }
 impl Editor {
-    pub(super) fn placement_form(&mut self, ui: &mut Ui) {
+    pub(super) fn placement_form(&mut self, ui: &mut Ui, places: &mut Vec<(String, egui::Rect)>) {
         if self.rev.board.layout.footprints.is_empty() {
             ui.label("Link a footprint library to place parts.");
         }
         ui.horizontal(|ui| {
-            ui.add(
+            let field = ui.add(
                 egui::TextEdit::singleline(&mut self.place.library)
                     .desired_width(150.)
                     .hint_text("Library .fg path"),
             );
-            if ui.button("Link").clicked() && !self.place.library.trim().is_empty() {
+            places.push(("pcb:library-path".into(), field.rect));
+            let link = ui.button("Link");
+            places.push(("pcb:link".into(), link.rect));
+            if link.clicked() && !self.place.library.trim().is_empty() {
                 if self.path.is_none() {
                     self.message = "Save the board before linking a relative library path".into();
                 } else {
@@ -40,11 +43,11 @@ impl Editor {
             }
         });
         if self.place.occurrence.is_empty() {
-            self.add_net_ui(ui);
+            self.add_net_ui(ui, places);
         }
         egui::Grid::new("pcb-place-form").show(ui, |ui| {
             ui.label("Footprint");
-            egui::ComboBox::from_id_salt("pcb-package")
+            let combo = egui::ComboBox::from_id_salt("pcb-package")
                 .selected_text(if self.place.package.is_empty() {
                     "Choose footprint"
                 } else {
@@ -52,14 +55,14 @@ impl Editor {
                 })
                 .show_ui(ui, |ui| {
                     for id in self.rev.board.layout.footprints.keys() {
-                        if ui
-                            .selectable_value(&mut self.place.package, id.clone(), id)
-                            .changed()
-                        {
+                        let item = ui.selectable_value(&mut self.place.package, id.clone(), id);
+                        places.push((format!("pcb:footprint:{id}"), item.rect));
+                        if item.changed() {
                             self.place.pads.clear();
                         }
                     }
                 });
+            places.push(("pcb:package".into(), combo.response.rect));
             ui.end_row();
             if self.rev.board.schematic.is_some() {
                 ui.label("Component");
@@ -79,7 +82,8 @@ impl Editor {
             }
             if self.place.occurrence.is_empty() {
                 ui.label("Reference");
-                ui.add(egui::TextEdit::singleline(&mut self.place.reference).desired_width(104.));
+                let field = ui.add(egui::TextEdit::singleline(&mut self.place.reference).desired_width(104.));
+                places.push(("pcb:reference".into(), field.rect));
                 ui.end_row();
             }
             ui.label("Side");
@@ -94,7 +98,7 @@ impl Editor {
                 for pad in &package.pads {
                     ui.label(format!("Pad {}", pad.number));
                     let net = self.place.pads.entry(pad.number.clone()).or_default();
-                    egui::ComboBox::from_id_salt(("pcb-pad-net", &pad.number))
+                    let combo = egui::ComboBox::from_id_salt(("pcb-pad-net", &pad.number))
                         .selected_text(
                             self.rev
                                 .board
@@ -105,9 +109,11 @@ impl Editor {
                         )
                         .show_ui(ui, |ui| {
                             for (id, n) in self.rev.board.nets.iter().filter(|(id, _)| !id.starts_with('@')) {
-                                ui.selectable_value(net, id.clone(), &n.name);
+                                let item = ui.selectable_value(net, id.clone(), &n.name);
+                                places.push((format!("pcb:pad-net:{}:{id}", pad.number), item.rect));
                             }
                         });
+                    places.push((format!("pcb:pad:{}", pad.number), combo.response.rect));
                     ui.end_row();
                 }
             }
