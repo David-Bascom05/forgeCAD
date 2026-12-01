@@ -30,7 +30,8 @@ rm -rf "$out/examples"
 mkdir -p "$out/examples"
 (cd ../../examples && {
   find . -type f \( -name '*.fg' -o -name '*.step' -o -name '*.stp' -o -name '*.ttf' \
-    -o -name '*.otf' -o -name '*.csv' -o -name '*.dwg' -o -name '*.dxf' -o -path '*/materials/*.toml' \)
+    -o -name '*.otf' -o -name '*.csv' -o -name '*.dwg' -o -name '*.dxf' -o -path '*/materials/*.toml' \
+    -o -path '*/cam/*.toml' \)
   grep -rlE --include='*.fg' 'decal\("' . | while read -r f; do
     grep -oE 'decal\("[^"]+"' "$f" | sed 's|^decal("||; s|"$||' | while read -r i; do
       if [ -f "$(dirname "$f")/$i" ]; then echo "$(dirname "$f")/$i"; fi

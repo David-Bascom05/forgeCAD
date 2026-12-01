@@ -24,6 +24,8 @@ pub struct Lathe {
     /// The turning spindle's speed range; rpm[1] is the G50 clamp ceiling.
     pub rpm: Option<[f64; 2]>,
     pub stations: Option<u32>,
+    /// The coolants it has (its record's `coolants`); empty: not stated.
+    pub coolants: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -65,6 +67,7 @@ pub fn from_def(m: &MachineDef) -> Result<Lathe, MachineError> {
         z: zj.range,
         rpm: spindle.rpm,
         stations,
+        coolants: m.coolants.clone(),
     })
 }
 

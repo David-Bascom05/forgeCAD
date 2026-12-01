@@ -29,6 +29,7 @@ const DOCS: &[&str] = &[
     "bracket_cam",
     "clamp_bar_cam",
     "flange_cam",
+    "flange_shop_cam",
     "manifold_cam",
     "mold_core_cam",
     "mold_core_finish_cam",
@@ -73,6 +74,11 @@ fn corpus_guard_bracket() {
 #[test]
 fn corpus_guard_flange() {
     guard("flange_cam");
+}
+
+#[test]
+fn corpus_guard_flange_shop() {
+    guard("flange_shop_cam");
 }
 
 #[test]

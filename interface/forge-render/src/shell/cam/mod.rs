@@ -26,6 +26,7 @@ pub mod schema;
 pub mod toollib;
 pub mod turnview;
 mod ui;
+pub use ui::{check_project_post, new_project_post, project_posts, release_check};
 pub use ui::{
     Blocked, disabled_why, groups, release_block, release_words, status_fix, status_fix_tip, status_line,
 };
@@ -296,6 +297,11 @@ pub struct CamWs {
     pub programs_open: bool,
     /// The toolpath quality window.
     pub quality_open: bool,
+    /// The last Release Check (forge_cam_lang::release, as `forgecad cam F certify`), and the
+    /// text of the run it checked (stale once the run changes).
+    pub release: Option<(String, forge_cam_lang::release::Release)>,
+    /// The last Check Post: the project post checked, and the lines of its sample or why refused.
+    pub post_check: Option<(String, Result<usize, String>)>,
     /// The tool library's import field: a Fusion tool library's file, beside the document.
     pub import_path: String,
     pub tools_filter: String,
@@ -403,6 +409,8 @@ impl CamWs {
             tools_open: false,
             programs_open: false,
             quality_open: false,
+            release: None,
+            post_check: None,
             import_path: String::new(),
             tools_filter: String::new(),
             tools_find: toollib::Find::default(),

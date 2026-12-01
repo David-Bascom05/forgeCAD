@@ -182,6 +182,7 @@ impl MachineRun {
         s.wcs = vec![(54, self.wcs.clone())];
         s.tools = self.tools.clone();
         s.h = self.h.clone();
+        s.radius = self.tools.iter().map(|t| (t.t, 0.0)).collect();
         s
     }
 
@@ -237,7 +238,13 @@ impl Cam {
         // a pair proven apart on meshes that are not the shipped ones is checked per job
         // (said by machine_checks)
         forge_machine_lang::apart::standing(&mut def, &forge_machine_lang::host_meshes(&s.machine));
-        let control = gcode::Control::for_dialect(&def, &prog.post, 1)?;
+        let control = match &prog.post_file {
+            // the user's own post: the control reads the program with it
+            Some((_, src)) => gcode::Control::for_machine(&def, src, 1)?,
+            None => gcode::Control::for_dialect(&def, &prog.post, 1)?,
+        };
+        // an inch program is read by the control in inches (its inch decimals)
+        let control = if prog.inch { control.in_inches()? } else { control };
         // the tools, as stacked cylinders from the tip; their gauge length is the assembly's top
         let mut tools = vec![];
         let mut h = vec![];
@@ -294,6 +301,9 @@ impl Cam {
         let mut setup = sim::Setup::new(&def, control.clone()).map_err(|e| e.to_string())?;
         setup.tools = tools.clone();
         setup.h = h.clone();
+        // the radius registers: the posted path is the tool centre's (comp: "wear"), so the
+        // control adds the wear alone, nominally 0 (certified for any wear up to `wear:`)
+        setup.radius = tools.iter().map(|t| (t.t, 0.0)).collect();
         // the work offset: the setup's own, else the joint values that put the first tool's tip
         // on the WCS origin, less its length register (the linear X, Y, Z of a 3-axis head)
         let (wcs, given) = match s.at {

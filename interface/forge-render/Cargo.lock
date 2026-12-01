@@ -1645,6 +1645,7 @@ dependencies = [
  "forge-lang",
  "forge-material",
  "forge-memo",
+ "forge-post",
  "forge-tooling",
  "forge-turn",
 ]

@@ -1491,7 +1491,7 @@ fn program(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::Theme) {
             for p in &st.sim.cam.programs {
                 let s = match (&p.error, p.round_trip) {
                     (Some(e), _) => format!("{} ({}): {e}", p.name, p.post),
-                    (None, true) => format!("{} ({}): {} lines, read back exact", p.name, p.post, p.lines),
+                    (None, true) => format!("{} ({}): {} lines, read back exactly", p.name, p.post, p.lines),
                     (None, false) => format!("{} ({}): not released", p.name, p.post),
                 };
                 ui.label(egui::RichText::new(s).size(11.0).color(t.ink2));

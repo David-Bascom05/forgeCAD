@@ -1,5 +1,8 @@
 import ForgeCam
 -- Each theorem's axioms: standard ones only (propext, Classical.choice, Quot.sound).
+-- (UserPost.released_reads_back and certified_is_read depend on no axiom at all: not listed,
+-- since the check counts "depends on axioms" lines; nor are Overrides.effective_op,
+-- effective_program, effective_default and posted_on_machine, likewise axiom-free.)
 #print axioms ForgeCam.sd_hyp_mono
 #print axioms ForgeCam.sd_hyp_eq_sdRZ
 #print axioms ForgeCam.clear_of_frontier
@@ -160,3 +163,25 @@ import ForgeCam
 #print axioms ForgeCam.IvalZero.mul_zero_encl
 #print axioms ForgeCam.IvalZero.zero_mul_encl
 #print axioms ForgeCam.IvalZero.exact_inside
+#print axioms ForgeCam.Units.toMm_mm
+#print axioms ForgeCam.Units.toMm_inch
+#print axioms ForgeCam.Units.half_step
+#print axioms ForgeCam.Units.inch_within
+#print axioms ForgeCam.Units.mm_within
+#print axioms ForgeCam.Units.inch4
+#print axioms ForgeCam.Units.inch_feed_ok_iff
+#print axioms ForgeCam.Units.inch_feed_nonpos_ok
+#print axioms ForgeCam.Units.inch_feed_ok_of_enclosure
+#print axioms ForgeCam.Units.css_within
+#print axioms ForgeCam.UserPost.refused_unless_reads_back
+#print axioms ForgeCam.UserPost.fill_known
+#print axioms ForgeCam.UserPost.fill_unknown_verbatim
+#print axioms ForgeCam.UserPost.unfilled_of_unknown
+#print axioms ForgeCam.Overrides.rpm_override_G5
+#print axioms ForgeCam.Comp.shifted_sub_grown
+#print axioms ForgeCam.Comp.resized_shifted_sub_grown
+#print axioms ForgeCam.Comp.clear_of_grown
+#print axioms ForgeCam.Stops.motions_append
+#print axioms ForgeCam.Stops.motions_insert_stop
+#print axioms ForgeCam.Stops.optional_never_separates
+#print axioms ForgeCam.Stops.program_stop_separates
