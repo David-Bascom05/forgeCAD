@@ -69,7 +69,7 @@ fn a_hole_where_the_part_has_none_is_refused() {
 fn a_hole_across_the_round_is_refused_with_why() {
     // a part with a Ø5 hole across its round at z = -15 (along y): the round is trimmed by a
     // cylinder, which the checker takes whole (sound, stricter), and the refusal says so
-    let tmp = std::env::temp_dir().join(format!("forge-live-{}", std::process::id()));
+    let tmp = forge_dirs::temp_dir().join(format!("forge-live-{}", forge_dirs::process_id()));
     std::fs::create_dir_all(&tmp).unwrap();
     let pin = std::fs::read_to_string(dir().join("pin.fg")).unwrap().replace(
         "expect valid",
