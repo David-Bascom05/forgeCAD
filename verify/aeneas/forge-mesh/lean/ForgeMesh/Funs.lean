@@ -67,7 +67,7 @@ def alloc.vec.Vec.Insts.CoreDefaultDefault (T : Type _) : core.default.Default
 }
 
 /-- [forge_math::predicates::EPS]
-    Source: 'kernel/forge-math/src/predicates.rs', lines 28:0-28:14
+    Source: 'kernel/forge-math/src/predicates.rs', lines 31:0-31:14
     Name pattern: [forge_math::predicates::EPS] -/
 @[global_simps, irreducible, rust_const "forge_math::predicates::EPS"]
 def forge_math.predicates.EPS : Result F64 := do
@@ -75,7 +75,7 @@ def forge_math.predicates.EPS : Result F64 := do
   ok (F64.Ops.mul fl (F64.Ops.ofBits 4602678819172646912))
 
 /-- [forge_math::predicates::ICC_BOUND]
-    Source: 'kernel/forge-math/src/predicates.rs', lines 31:0-31:20
+    Source: 'kernel/forge-math/src/predicates.rs', lines 34:0-34:20
     Name pattern: [forge_math::predicates::ICC_BOUND] -/
 @[global_simps, irreducible, rust_const "forge_math::predicates::ICC_BOUND"]
 def forge_math.predicates.ICC_BOUND : Result F64 := do
@@ -85,7 +85,7 @@ def forge_math.predicates.ICC_BOUND : Result F64 := do
   ok (F64.Ops.mul fl2 fl)
 
 /-- [forge_math::predicates::certainly_in_circle]:
-    Source: 'kernel/forge-math/src/predicates.rs', lines 658:0-658:78
+    Source: 'kernel/forge-math/src/predicates.rs', lines 661:0-661:78
     Name pattern: [forge_math::predicates::certainly_in_circle]
     Visibility: public -/
 @[rust_fun "forge_math::predicates::certainly_in_circle"]
@@ -479,7 +479,7 @@ def cdt.CdtError.Insts.CoreCloneClone : core.clone.Clone cdt.CdtError := {
 }
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Fault}::text]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 91:4-116:5
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 92:4-118:5
     Visibility: public -/
 def cdt.Fault.text (self : cdt.Fault) : Result Str := do
   match self with
@@ -509,9 +509,11 @@ def cdt.Fault.text (self : cdt.Fault) : Result Str := do
     ok (toStr "points too far from the origin for their spread")
   | cdt.Fault.StaircaseOffNodes =>
     ok (toStr "a grid\'s staircase off its placed nodes")
+  | cdt.Fault.CylinderChordUncertified =>
+    ok (toStr "a cylinder facet exceeds the requested chord tolerance")
 
 /-- [forge_mesh::cdt::{impl core::fmt::Debug for forge_mesh::cdt::Fault}::fmt]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 120:4-122:5
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 122:4-124:5
     Visibility: public -/
 def cdt.Fault.Insts.CoreFmtDebug.fmt
   (self : cdt.Fault) (f : core.fmt.Formatter) :
@@ -527,7 +529,7 @@ def cdt.Fault.Insts.CoreFmtDebug.fmt
   core.fmt.Formatter.write_fmt f a1
 
 /-- Trait implementation: [forge_mesh::cdt::{impl core::fmt::Debug for forge_mesh::cdt::Fault}]
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 119:0-123:1 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 121:0-125:1 -/
 @[reducible]
 def cdt.Fault.Insts.CoreFmtDebug : core.fmt.Debug cdt.Fault := {
   fmt := cdt.Fault.Insts.CoreFmtDebug.fmt
@@ -793,49 +795,49 @@ def cdt.Fault.Insts.CoreCmpEq : core.cmp.Eq cdt.Fault := {
 }
 
 /-- [forge_mesh::cdt::ROUNDS]
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 126:0-126:26 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 128:0-128:26 -/
 @[global_simps, irreducible] def cdt.ROUNDS : Std.Usize := 200#usize
 
 /-- [forge_mesh::cdt::CEILING]
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 128:0-128:35
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 130:0-130:35
     Visibility: public -/
 @[global_simps, irreducible]
 def cdt.CEILING : Result Std.Usize := 1#usize <<< 23#i32
 
 /-- [forge_mesh::cdt::SAFETY]
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 131:0-131:22 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 133:0-133:22 -/
 @[global_simps, irreducible] def cdt.SAFETY : Std.U64 := 4#u64
 
 /-- [forge_mesh::cdt::NONE]
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 132:0-132:27 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 134:0-134:27 -/
 @[global_simps, irreducible] def cdt.NONE : Std.U32 := core.num.U32.MAX
 
 /-- [forge_mesh::cdt::SUPER]
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 133:0-133:21 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 135:0-135:21 -/
 @[global_simps, irreducible] def cdt.SUPER : Std.U32 := 3#u32
 
 /-- [forge_mesh::cdt::{impl core::clone::Clone for forge_mesh::cdt::Tri}::clone]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 135:9-135:14
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 137:9-137:14
     Visibility: public -/
 def cdt.Tri.Insts.CoreCloneClone.clone (self : cdt.Tri) : Result cdt.Tri := do
   ok self
 
 /-- Trait implementation: [forge_mesh::cdt::{impl core::clone::Clone for forge_mesh::cdt::Tri}]
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 135:9-135:14 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 137:9-137:14 -/
 @[reducible]
 def cdt.Tri.Insts.CoreCloneClone : core.clone.Clone cdt.Tri := {
   clone := cdt.Tri.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [forge_mesh::cdt::{impl core::marker::Copy for forge_mesh::cdt::Tri}]
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 135:16-135:20 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 137:16-137:20 -/
 @[reducible]
 def cdt.Tri.Insts.CoreMarkerCopy : core.marker.Copy cdt.Tri := {
   cloneInst := cdt.Tri.Insts.CoreCloneClone
 }
 
 /-- [forge_mesh::cdt::{impl core::fmt::Debug for forge_mesh::cdt::Tri}::fmt]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 135:22-135:27
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 137:22-137:27
     Visibility: public -/
 def cdt.Tri.Insts.CoreFmtDebug.fmt
   (self : cdt.Tri) (f : core.fmt.Formatter) :
@@ -852,26 +854,26 @@ def cdt.Tri.Insts.CoreFmtDebug.fmt
     (toStr "n") dyn1 (toStr "c") dyn2
 
 /-- Trait implementation: [forge_mesh::cdt::{impl core::fmt::Debug for forge_mesh::cdt::Tri}]
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 135:22-135:27 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 137:22-137:27 -/
 @[reducible]
 def cdt.Tri.Insts.CoreFmtDebug : core.fmt.Debug cdt.Tri := {
   fmt := cdt.Tri.Insts.CoreFmtDebug.fmt
 }
 
 /-- [forge_mesh::cdt::nx]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 169:0-171:1 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 171:0-173:1 -/
 def cdt.nx (i : Std.Usize) : Result Std.Usize := do
   let i1 ← i + 1#usize
   i1 % 3#usize
 
 /-- [forge_mesh::cdt::pv]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 172:0-174:1 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 174:0-176:1 -/
 def cdt.pv (i : Std.Usize) : Result Std.Usize := do
   let i1 ← i + 2#usize
   i1 % 3#usize
 
 /-- [forge_mesh::cdt::crossing]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 176:0-181:1 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 178:0-183:1 -/
 def cdt.crossing
   (a : Std.U32) (b : Std.U32) (shift : Std.U32) : Result cdt.CdtError := do
   let i ← lift (core.num.U32.wrapping_sub a shift)
@@ -879,7 +881,7 @@ def cdt.crossing
   ok (cdt.CdtError.ConstraintsIntersect i i1)
 
 /-- [forge_mesh::cdt::through]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 184:0-190:1 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 186:0-192:1 -/
 def cdt.through
   (a : Std.U32) (b : Std.U32) (point : Std.U32) (shift : Std.U32) :
   Result cdt.CdtError
@@ -890,7 +892,7 @@ def cdt.through
   ok (cdt.CdtError.ConstraintThroughPoint i i1 i2)
 
 /-- [forge_mesh::cdt::same_chord]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 193:0-195:1 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 195:0-197:1 -/
 def cdt.same_chord
   (l : Std.U32) (r : Std.U32) (a : Std.U32) (b : Std.U32) : Result Bool := do
   if l = a
@@ -904,7 +906,7 @@ def cdt.same_chord
        else ok false
 
 /-- [forge_mesh::cdt::find_use]: loop body 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 203:4-211:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 205:4-213:5 -/
 @[rust_loop_body]
 def cdt.find_use_loop.body
   (uses : Slice (Std.U32 × Std.U32 × Std.U32)) (lo : Std.U32) (hi : Std.U32)
@@ -933,7 +935,7 @@ def cdt.find_use_loop.body
   else ok (done l)
 
 /-- [forge_mesh::cdt::find_use]: loop 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 203:4-211:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 205:4-213:5 -/
 @[rust_loop]
 def cdt.find_use_loop
   (uses : Slice (Std.U32 × Std.U32 × Std.U32)) (lo : Std.U32) (hi : Std.U32)
@@ -945,7 +947,7 @@ def cdt.find_use_loop
     (l, r)
 
 /-- [forge_mesh::cdt::find_use]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 199:0-213:1 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 201:0-215:1 -/
 def cdt.find_use
   (uses : Slice (Std.U32 × Std.U32 × Std.U32)) (a : Std.U32) (b : Std.U32) :
   Result (Std.Usize × Bool)
@@ -965,7 +967,7 @@ def cdt.find_use
   else ok (l, false)
 
 /-- [forge_mesh::cdt::count_use]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 216:0-229:1 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 218:0-231:1 -/
 def cdt.count_use
   (uses : alloc.vec.Vec (Std.U32 × Std.U32 × Std.U32)) (a : Std.U32)
   (b : Std.U32) :
@@ -990,7 +992,7 @@ def cdt.count_use
     else alloc.vec.Vec.insert uses k (lo, hi, 1#u32)
 
 /-- [forge_mesh::cdt::take_uses]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 232:0-235:1 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 234:0-237:1 -/
 def cdt.take_uses
   (uses : alloc.vec.Vec (Std.U32 × Std.U32 × Std.U32)) (a : Std.U32)
   (b : Std.U32) :
@@ -1005,7 +1007,7 @@ def cdt.take_uses
   else ok (1#u32, uses)
 
 /-- [forge_mesh::cdt::slot]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 238:0-248:1 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 240:0-250:1 -/
 def cdt.slot
   (a : Array Std.U32 3#usize) (x : Std.U32) : Result (Option Std.Usize) := do
   let i ← Array.index_usize a 0#usize
@@ -1022,7 +1024,7 @@ def cdt.slot
       else ok none
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::p]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 251:4-253:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 253:4-255:5 -/
 def cdt.Mesh.p
   (self : cdt.Mesh) (v : Std.U32) : Result forge_math.vec.Point2 := do
   let i ← lift (UScalar.cast .Usize v)
@@ -1030,7 +1032,7 @@ def cdt.Mesh.p
     forge_math.vec.Point2) self.pts i
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::write]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 255:4-260:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 257:4-262:5 -/
 def cdt.Mesh.write
   (self : cdt.Mesh) (t : Std.U32) (tri : cdt.Tri) : Result cdt.Mesh := do
   let i ← Array.index_usize tri.v 0#usize
@@ -1059,7 +1061,7 @@ def cdt.Mesh.write
   ok { self with tris := v2, vtri := v3 }
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::relink]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 262:4-269:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 264:4-271:5 -/
 def cdt.Mesh.relink
   (self : cdt.Mesh) (n : Std.U32) (old : Std.U32) (new : Std.U32) :
   Result cdt.Mesh
@@ -1081,13 +1083,13 @@ def cdt.Mesh.relink
   else ok self
 
 /-- [forge_mesh::cdt::RANGE]
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1569:0-1569:50
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1571:0-1571:50
     Visibility: public -/
 @[global_simps, irreducible]
 def cdt.RANGE : F64 := F64.Ops.ofBits 5507902344274116608
 
 /-- [forge_mesh::cdt::in_range]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1572:0-1574:1 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1574:0-1576:1 -/
 def cdt.in_range (p : forge_math.vec.Point2) : Result Bool := do
   let fl ← core.f64.F64.abs p.x
   if F64.Ops.le fl cdt.RANGE
@@ -1096,7 +1098,7 @@ def cdt.in_range (p : forge_math.vec.Point2) : Result Bool := do
   else ok false
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::classify]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 316:4-334:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 318:4-336:5 -/
 def cdt.Mesh.classify
   (self : cdt.Mesh) (t : Std.U32) (p : forge_math.vec.Point2) :
   Result cdt.Location
@@ -1137,7 +1139,7 @@ def cdt.Mesh.classify
             else ok (cdt.Location.Inside t)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::locate]: loop body 1:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 284:12-291:13 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 286:12-293:13 -/
 @[rust_loop_body]
 def cdt.Mesh.locate_loop0_loop0.body
   (v : alloc.vec.Vec forge_math.vec.Point2) (v1 : alloc.vec.Vec cdt.Tri)
@@ -1197,7 +1199,7 @@ def cdt.Mesh.locate_loop0_loop0.body
   else ok (done next)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::locate]: loop 1:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 284:12-291:13 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 286:12-293:13 -/
 @[rust_loop]
 def cdt.Mesh.locate_loop0_loop0
   (v : alloc.vec.Vec forge_math.vec.Point2) (v1 : alloc.vec.Vec cdt.Tri)
@@ -1213,7 +1215,7 @@ def cdt.Mesh.locate_loop0_loop0
     (next, k)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::locate]: loop body 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 279:8-298:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 281:8-300:9 -/
 @[rust_loop_body]
 def cdt.Mesh.locate_loop0.body
   (v : alloc.vec.Vec forge_math.vec.Point2) (v1 : alloc.vec.Vec cdt.Tri)
@@ -1244,7 +1246,7 @@ def cdt.Mesh.locate_loop0.body
     else ok (done (i, t1, found))
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::locate]: loop 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 279:8-298:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 281:8-300:9 -/
 @[rust_loop]
 def cdt.Mesh.locate_loop0
   (v : alloc.vec.Vec forge_math.vec.Point2) (v1 : alloc.vec.Vec cdt.Tri)
@@ -1260,7 +1262,7 @@ def cdt.Mesh.locate_loop0
     (i, t1, step, found)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::locate]: loop body 2:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 303:12-311:13 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 305:12-313:13 -/
 @[rust_loop_body]
 def cdt.Mesh.locate_loop1.body
   (v : alloc.vec.Vec forge_math.vec.Point2) (v1 : alloc.vec.Vec cdt.Tri)
@@ -1337,7 +1339,7 @@ def cdt.Mesh.locate_loop1.body
     else ok (done (t, found))
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::locate]: loop 2:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 303:12-311:13 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 305:12-313:13 -/
 @[rust_loop]
 def cdt.Mesh.locate_loop1
   (v : alloc.vec.Vec forge_math.vec.Point2) (v1 : alloc.vec.Vec cdt.Tri)
@@ -1352,7 +1354,7 @@ def cdt.Mesh.locate_loop1
     (t, found)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::locate]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 272:4-314:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 274:4-316:5 -/
 def cdt.Mesh.locate
   (self : cdt.Mesh) (p : forge_math.vec.Point2) :
   Result ((Option cdt.Location) × cdt.Mesh)
@@ -1384,7 +1386,7 @@ def cdt.Mesh.locate
     else ok (none, { self with walked := i5 })
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::flip]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 454:4-484:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 456:4-486:5 -/
 def cdt.Mesh.flip
   (self : cdt.Mesh) (t : Std.U32) (i : Std.Usize) :
   Result (Std.U32 × cdt.Mesh)
@@ -1435,7 +1437,7 @@ def cdt.Mesh.flip
   ok (u, self4)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::legalize]: loop body 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 490:8-508:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 492:8-510:9 -/
 @[rust_loop_body]
 def cdt.Mesh.legalize_loop.body
   (stack : alloc.vec.Vec (Std.U32 × Std.Usize)) (self : cdt.Mesh) :
@@ -1486,7 +1488,7 @@ def cdt.Mesh.legalize_loop.body
           else ok (cont (stack1, { self with walked := i1 }))
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::legalize]: loop 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 490:8-508:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 492:8-510:9 -/
 @[rust_loop]
 def cdt.Mesh.legalize_loop
   (stack : alloc.vec.Vec (Std.U32 × Std.Usize)) (self : cdt.Mesh) :
@@ -1497,7 +1499,7 @@ def cdt.Mesh.legalize_loop
     (stack, self)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::legalize]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 486:4-510:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 488:4-512:5 -/
 def cdt.Mesh.legalize
   (self : cdt.Mesh) (start : Slice (Std.U32 × Std.Usize)) :
   Result cdt.Mesh
@@ -1514,7 +1516,7 @@ def cdt.Mesh.legalize
   ok { self1 with stack := stack3 }
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::split_edge]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 394:4-450:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 396:4-452:5 -/
 def cdt.Mesh.split_edge
   (self : cdt.Mesh) (t : Std.U32) (i : Std.Usize) (p : Std.U32) :
   Result cdt.Mesh
@@ -1606,7 +1608,7 @@ def cdt.Mesh.split_edge
   cdt.Mesh.legalize { self6 with last := t } s
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::split_inside]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 349:4-392:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 351:4-394:5 -/
 def cdt.Mesh.split_inside
   (self : cdt.Mesh) (t : Std.U32) (p : Std.U32) : Result cdt.Mesh := do
   let i ← lift (UScalar.cast .Usize t)
@@ -1675,7 +1677,7 @@ def cdt.Mesh.split_inside
   cdt.Mesh.legalize { self5 with last := t } s
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::insert]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 336:4-347:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 338:4-349:5 -/
 def cdt.Mesh.insert
   (self : cdt.Mesh) (v : Std.U32) (loc : cdt.Location) :
   Result ((core.result.Result Unit cdt.CdtError) × cdt.Mesh)
@@ -1702,7 +1704,7 @@ def cdt.Mesh.insert
       self)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::find_edge_counted]: loop body 1:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 536:12-557:13 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 538:12-559:13 -/
 @[rust_loop_body]
 def cdt.Mesh.find_edge_counted_loop0_loop0.body
   (v : alloc.vec.Vec cdt.Tri) (a : Std.U32) (b : Std.U32) (start : Std.U32)
@@ -1759,7 +1761,7 @@ def cdt.Mesh.find_edge_counted_loop0_loop0.body
   else ok (done (steps, found, done1))
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::find_edge_counted]: loop 1:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 536:12-557:13 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 538:12-559:13 -/
 @[rust_loop]
 def cdt.Mesh.find_edge_counted_loop0_loop0
   (v : alloc.vec.Vec cdt.Tri) (a : Std.U32) (b : Std.U32) (steps : Std.U64)
@@ -1774,7 +1776,7 @@ def cdt.Mesh.find_edge_counted_loop0_loop0
     (steps, found, done1, t, on, k)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::find_edge_counted]: loop body 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 531:8-559:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 533:8-561:9 -/
 @[rust_loop_body]
 def cdt.Mesh.find_edge_counted_loop0.body
   (v : alloc.vec.Vec cdt.Tri) (a : Std.U32) (b : Std.U32) (start : Std.U32)
@@ -1796,7 +1798,7 @@ def cdt.Mesh.find_edge_counted_loop0.body
     else ok (done (found, steps))
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::find_edge_counted]: loop 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 531:8-559:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 533:8-561:9 -/
 @[rust_loop]
 def cdt.Mesh.find_edge_counted_loop0
   (v : alloc.vec.Vec cdt.Tri) (a : Std.U32) (b : Std.U32) (steps : Std.U64)
@@ -1811,7 +1813,7 @@ def cdt.Mesh.find_edge_counted_loop0
     (steps, found, done1, pass)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::find_edge_counted]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 523:4-561:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 525:4-563:5 -/
 def cdt.Mesh.find_edge_counted
   (self : cdt.Mesh) (a : Std.U32) (b : Std.U32) (steps : Std.U64) :
   Result ((Option (Std.U32 × Std.Usize)) × Std.U64)
@@ -1823,7 +1825,7 @@ def cdt.Mesh.find_edge_counted
   cdt.Mesh.find_edge_counted_loop0 self.tris a b steps start none false 0#i32
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::find_edge]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 513:4-521:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 515:4-523:5 -/
 def cdt.Mesh.find_edge
   (self : cdt.Mesh) (a : Std.U32) (b : Std.U32) :
   Result (Option (Std.U32 × Std.Usize))
@@ -1835,7 +1837,7 @@ def cdt.Mesh.find_edge
   else ok found
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::has_edge]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 563:4-568:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 565:4-570:5 -/
 def cdt.Mesh.has_edge
   (self : cdt.Mesh) (a : Std.U32) (b : Std.U32) :
   Result (Option (Std.U32 × Std.Usize))
@@ -1846,7 +1848,7 @@ def cdt.Mesh.has_edge
   | some _ => ok o
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::mark]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 977:4-990:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 979:4-992:5 -/
 def cdt.Mesh.mark
   (self : cdt.Mesh) (t : Std.U32) (i : Std.Usize) (err : cdt.CdtError) :
   Result ((core.result.Result Unit cdt.CdtError) × cdt.Mesh)
@@ -1891,7 +1893,7 @@ def cdt.Mesh.mark
     else ok (core.result.Result.Ok (), { self with tris := v })
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::insert_constraint]: loop body 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 588:8-611:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 590:8-613:9 -/
 @[rust_loop_body]
 def cdt.Mesh.insert_constraint_loop0.body
   (v : alloc.vec.Vec forge_math.vec.Point2) (v1 : alloc.vec.Vec cdt.Tri)
@@ -2054,7 +2056,7 @@ def cdt.Mesh.insert_constraint_loop0.body
   else ok (done (err, cur))
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::insert_constraint]: loop 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 588:8-611:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 590:8-613:9 -/
 @[rust_loop]
 def cdt.Mesh.insert_constraint_loop0
   (v : alloc.vec.Vec forge_math.vec.Point2) (v1 : alloc.vec.Vec cdt.Tri)
@@ -2072,7 +2074,7 @@ def cdt.Mesh.insert_constraint_loop0
     (err, t, cur, on, k)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::insert_constraint]: loop body 1:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 623:8-669:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 625:8-671:9 -/
 @[rust_loop_body]
 def cdt.Mesh.insert_constraint_loop1.body
   (v : alloc.vec.Vec forge_math.vec.Point2) (v1 : alloc.vec.Vec cdt.Tri)
@@ -2270,7 +2272,7 @@ def cdt.Mesh.insert_constraint_loop1.body
   else ok (done (p, err, crossed))
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::insert_constraint]: loop 1:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 623:8-669:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 625:8-671:9 -/
 @[rust_loop]
 def cdt.Mesh.insert_constraint_loop1
   (v : alloc.vec.Vec forge_math.vec.Point2) (v1 : alloc.vec.Vec cdt.Tri)
@@ -2291,7 +2293,7 @@ def cdt.Mesh.insert_constraint_loop1
     (p, err, t, left, right, crossed, walking, steps)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::insert_constraint]: loop body 2:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 681:8-742:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 683:8-744:9 -/
 @[rust_loop_body]
 def cdt.Mesh.insert_constraint_loop2.body
   (a : Std.U32) (b : Std.U32) (pa : forge_math.vec.Point2)
@@ -2448,7 +2450,7 @@ def cdt.Mesh.insert_constraint_loop2.body
   else ok (done (self, err, fresh))
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::insert_constraint]: loop 2:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 681:8-742:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 683:8-744:9 -/
 @[rust_loop]
 def cdt.Mesh.insert_constraint_loop2
   (self : cdt.Mesh) (a : Std.U32) (b : Std.U32) (pa : forge_math.vec.Point2)
@@ -2466,7 +2468,7 @@ def cdt.Mesh.insert_constraint_loop2
     (self, err, crossed, head, queued, fresh, budget)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::insert_constraint]: loop body 4:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 763:16-787:17 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 765:16-789:17 -/
 @[rust_loop_body]
 def cdt.Mesh.insert_constraint_loop3_loop0.body
   (self : cdt.Mesh) (fresh : alloc.vec.Vec (Std.U32 × Std.U32))
@@ -2528,7 +2530,7 @@ def cdt.Mesh.insert_constraint_loop3_loop0.body
   else ok (done (self, fresh, changed))
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::insert_constraint]: loop 4:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 763:16-787:17 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 765:16-789:17 -/
 @[rust_loop]
 def cdt.Mesh.insert_constraint_loop3_loop0
   (self : cdt.Mesh) (fresh : alloc.vec.Vec (Std.U32 × Std.U32))
@@ -2541,7 +2543,7 @@ def cdt.Mesh.insert_constraint_loop3_loop0
     (self, fresh, changed, e)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::insert_constraint]: loop body 3:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 755:8-789:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 757:8-791:9 -/
 @[rust_loop_body]
 def cdt.Mesh.insert_constraint_loop3.body
   (self : cdt.Mesh) (err : Option cdt.CdtError)
@@ -2573,7 +2575,7 @@ def cdt.Mesh.insert_constraint_loop3.body
   else ok (done (self, err, fresh, rounds))
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::insert_constraint]: loop 3:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 755:8-789:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 757:8-791:9 -/
 @[rust_loop]
 def cdt.Mesh.insert_constraint_loop3
   (self : cdt.Mesh) (err : Option cdt.CdtError)
@@ -2588,7 +2590,7 @@ def cdt.Mesh.insert_constraint_loop3
     (self, err, fresh, changed, rounds)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::insert_constraint]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 574:4-799:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 576:4-801:5 -/
 def cdt.Mesh.insert_constraint
   (self : cdt.Mesh) (a : Std.U32) (b : Std.U32) (shift : Std.U32) :
   Result ((core.result.Result Unit cdt.CdtError) × cdt.Mesh)
@@ -2672,7 +2674,7 @@ def cdt.Mesh.insert_constraint
     cdt.Mesh.mark { self with hit := (a, b) } t i ce
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::unmark]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 908:4-916:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 910:4-918:5 -/
 def cdt.Mesh.unmark
   (self : cdt.Mesh) (t : Std.U32) (i : Std.Usize) : Result cdt.Mesh := do
   let i1 ← lift (UScalar.cast .Usize t)
@@ -2704,7 +2706,7 @@ def cdt.Mesh.unmark
   else ok { self with tris := v }
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::cut]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 875:4-906:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 877:4-908:5 -/
 def cdt.Mesh.cut
   (self : cdt.Mesh) (a : Std.U32) (b : Std.U32) (l : Std.U32) (r : Std.U32)
   (uses : alloc.vec.Vec (Std.U32 × Std.U32 × Std.U32)) :
@@ -2774,7 +2776,7 @@ def cdt.Mesh.cut
         ok (core.result.Result.Ok (w, n), self2, uses1)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::insert_tangled]: loop body 1:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 843:36-847:37 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 845:36-849:37 -/
 @[rust_loop_body]
 def cdt.Mesh.insert_tangled_loop0_loop0.body
   (l : Std.U32) (r : Std.U32) (w : Std.U32) (n : Std.U32)
@@ -2791,7 +2793,7 @@ def cdt.Mesh.insert_tangled_loop0_loop0.body
   else ok (done todo)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::insert_tangled]: loop 1:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 843:36-847:37 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 845:36-849:37 -/
 @[rust_loop]
 def cdt.Mesh.insert_tangled_loop0_loop0
   (todo : alloc.vec.Vec (Std.U32 × Std.U32)) (l : Std.U32) (r : Std.U32)
@@ -2804,7 +2806,7 @@ def cdt.Mesh.insert_tangled_loop0_loop0
     (todo, k)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::insert_tangled]: loop body 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 811:8-855:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 813:8-857:9 -/
 @[rust_loop_body]
 def cdt.Mesh.insert_tangled_loop0.body
   (self : cdt.Mesh) (uses : alloc.vec.Vec (Std.U32 × Std.U32 × Std.U32))
@@ -2899,7 +2901,7 @@ def cdt.Mesh.insert_tangled_loop0.body
   else ok (done (self, uses, err))
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::insert_tangled]: loop 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 811:8-855:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 813:8-857:9 -/
 @[rust_loop]
 def cdt.Mesh.insert_tangled_loop0
   (self : cdt.Mesh) (uses : alloc.vec.Vec (Std.U32 × Std.U32 × Std.U32))
@@ -2914,7 +2916,7 @@ def cdt.Mesh.insert_tangled_loop0
     (self, uses, budget, todo, err)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::insert_tangled]: loop body 2:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 857:8-866:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 859:8-868:9 -/
 @[rust_loop_body]
 def cdt.Mesh.insert_tangled_loop1.body
   (uses : alloc.vec.Vec (Std.U32 × Std.U32 × Std.U32)) (self : cdt.Mesh)
@@ -2950,7 +2952,7 @@ def cdt.Mesh.insert_tangled_loop1.body
   else ok (done (self, err))
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::insert_tangled]: loop 2:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 857:8-866:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 859:8-868:9 -/
 @[rust_loop]
 def cdt.Mesh.insert_tangled_loop1
   (self : cdt.Mesh) (uses : alloc.vec.Vec (Std.U32 × Std.U32 × Std.U32))
@@ -2963,7 +2965,7 @@ def cdt.Mesh.insert_tangled_loop1
     (self, err, k)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::insert_tangled]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 804:4-871:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 806:4-873:5 -/
 def cdt.Mesh.insert_tangled
   (self : cdt.Mesh) (chords : alloc.vec.Vec (Std.U32 × Std.U32)) :
   Result ((core.result.Result Unit cdt.CdtError) × cdt.Mesh)
@@ -2983,7 +2985,7 @@ def cdt.Mesh.insert_tangled
   | some e => ok (core.result.Result.Err e, self2)
 
 /-- [forge_mesh::cdt::segment_distance_sq]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1214:0-1226:1 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1216:0-1228:1 -/
 def cdt.segment_distance_sq
   (p : forge_math.vec.Point2) (a : forge_math.vec.Point2)
   (b : forge_math.vec.Point2) :
@@ -3012,7 +3014,7 @@ def cdt.segment_distance_sq
   forge_math.vec.Vec2.length_sq v1
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::near_constraint]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 969:4-975:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 971:4-977:5 -/
 def cdt.Mesh.near_constraint
   (self : cdt.Mesh) (t : Std.U32) (p : forge_math.vec.Point2) (eps : F64) :
   Result Bool
@@ -3084,7 +3086,7 @@ def cdt.Mesh.near_constraint
       else ok false
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::near_corner]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 961:4-966:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 963:4-968:5 -/
 def cdt.Mesh.near_corner
   (self : cdt.Mesh) (t : Std.U32) (p : forge_math.vec.Point2) (eps : F64) :
   Result Bool
@@ -3117,7 +3119,7 @@ def cdt.Mesh.near_corner
       ok (F64.Ops.le fl4 fl5)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::insert_interior]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 920:4-958:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 922:4-960:5 -/
 def cdt.Mesh.insert_interior
   (self : cdt.Mesh) (p : forge_math.vec.Point2) (eps : F64) :
   Result ((core.result.Result Unit cdt.CdtError) × cdt.Mesh)
@@ -3290,7 +3292,7 @@ def cdt.Mesh.insert_interior
     ok (r1, self1)
 
 /-- [forge_mesh::cdt::morton::spread]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1204:4-1210:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1206:4-1212:5 -/
 def cdt.morton.spread (v : Std.U32) : Result Std.U64 := do
   let i ← lift (v &&& 65535#u32)
   let v1 ← lift (core.convert.num.FromU64U32.from i)
@@ -3308,7 +3310,7 @@ def cdt.morton.spread (v : Std.U32) : Result Std.U64 := do
   ok (i8 &&& 1431655765#u64)
 
 /-- [forge_mesh::cdt::morton]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1203:0-1212:1 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1205:0-1214:1 -/
 def cdt.morton (x : Std.U32) (y : Std.U32) : Result Std.U64 := do
   let i ← cdt.morton.spread x
   let i1 ← cdt.morton.spread y
@@ -3316,7 +3318,7 @@ def cdt.morton (x : Std.U32) (y : Std.U32) : Result Std.U64 := do
   ok (i ||| i2)
 
 /-- [forge_mesh::cdt::merge_runs]: loop body 1:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1162:8-1171:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1164:8-1173:9 -/
 @[rust_loop_body]
 def cdt.merge_runs_loop0_loop0.body
   (src : Slice Std.U64) (m : Std.Usize) (e : Std.Usize) (dst : Slice Std.U64)
@@ -3360,7 +3362,7 @@ def cdt.merge_runs_loop0_loop0.body
   else ok (done dst)
 
 /-- [forge_mesh::cdt::merge_runs]: loop 1:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1162:8-1171:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1164:8-1173:9 -/
 @[rust_loop]
 def cdt.merge_runs_loop0_loop0
   (src : Slice Std.U64) (dst : Slice Std.U64) (m : Std.Usize) (e : Std.Usize)
@@ -3373,7 +3375,7 @@ def cdt.merge_runs_loop0_loop0
     (dst, i, j, k)
 
 /-- [forge_mesh::cdt::merge_runs]: loop body 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1158:4-1173:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1160:4-1175:5 -/
 @[rust_loop_body]
 def cdt.merge_runs_loop0.body
   (src : Slice Std.U64) (n : Std.Usize) (w : Std.Usize) (dst : Slice Std.U64)
@@ -3395,7 +3397,7 @@ def cdt.merge_runs_loop0.body
   else ok (done dst)
 
 /-- [forge_mesh::cdt::merge_runs]: loop 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1158:4-1173:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1160:4-1175:5 -/
 @[rust_loop]
 def cdt.merge_runs_loop0
   (src : Slice Std.U64) (dst : Slice Std.U64) (n : Std.Usize) (w : Std.Usize)
@@ -3407,7 +3409,7 @@ def cdt.merge_runs_loop0
     (dst, s)
 
 /-- [forge_mesh::cdt::merge_runs]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1156:0-1174:1 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1158:0-1176:1 -/
 @[reducible]
 def cdt.merge_runs
   (src : Slice Std.U64) (dst : Slice Std.U64) (n : Std.Usize) (w : Std.Usize) :
@@ -3416,7 +3418,7 @@ def cdt.merge_runs
   cdt.merge_runs_loop0 src dst n w 0#usize
 
 /-- [forge_mesh::cdt::sink]: loop body 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1143:4-1151:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1145:4-1153:5 -/
 @[rust_loop_body]
 def cdt.sink_loop.body
   (s : Std.Usize) (x : Std.U64) (v : alloc.vec.Vec Std.U64) (j : Std.Usize)
@@ -3443,7 +3445,7 @@ def cdt.sink_loop.body
   else ok (done (v, j))
 
 /-- [forge_mesh::cdt::sink]: loop 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1143:4-1151:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1145:4-1153:5 -/
 @[rust_loop]
 def cdt.sink_loop
   (v : alloc.vec.Vec Std.U64) (s : Std.Usize) (x : Std.U64) (j : Std.Usize)
@@ -3455,7 +3457,7 @@ def cdt.sink_loop
     (v, j, moving)
 
 /-- [forge_mesh::cdt::sink]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1139:0-1153:1 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1141:0-1155:1 -/
 def cdt.sink
   (v : alloc.vec.Vec Std.U64) (s : Std.Usize) (i : Std.Usize) :
   Result (alloc.vec.Vec Std.U64)
@@ -3469,7 +3471,7 @@ def cdt.sink
   ok (index_mut_back x)
 
 /-- [forge_mesh::cdt::sort_keys]: loop body 1:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1066:8-1069:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1068:8-1071:9 -/
 @[rust_loop_body]
 def cdt.sort_keys_loop0_loop0.body
   (s : Std.Usize) (e : Std.Usize) (v : alloc.vec.Vec Std.U64) (i : Std.Usize) :
@@ -3483,7 +3485,7 @@ def cdt.sort_keys_loop0_loop0.body
   else ok (done v)
 
 /-- [forge_mesh::cdt::sort_keys]: loop 1:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1066:8-1069:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1068:8-1071:9 -/
 @[rust_loop]
 def cdt.sort_keys_loop0_loop0
   (v : alloc.vec.Vec Std.U64) (s : Std.Usize) (e : Std.Usize) (i : Std.Usize) :
@@ -3494,7 +3496,7 @@ def cdt.sort_keys_loop0_loop0
     (v, i)
 
 /-- [forge_mesh::cdt::sort_keys]: loop body 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1063:4-1071:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1065:4-1073:5 -/
 @[rust_loop_body]
 def cdt.sort_keys_loop0.body
   (n : Std.Usize) (v : alloc.vec.Vec Std.U64) (s : Std.Usize) :
@@ -3513,7 +3515,7 @@ def cdt.sort_keys_loop0.body
   else ok (done v)
 
 /-- [forge_mesh::cdt::sort_keys]: loop 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1063:4-1071:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1065:4-1073:5 -/
 @[rust_loop]
 def cdt.sort_keys_loop0
   (v : alloc.vec.Vec Std.U64) (n : Std.Usize) (s : Std.Usize) :
@@ -3524,7 +3526,7 @@ def cdt.sort_keys_loop0
     (v, s)
 
 /-- [forge_mesh::cdt::sort_keys]: loop body 2:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1079:8-1087:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1081:8-1089:9 -/
 @[rust_loop_body]
 def cdt.sort_keys_loop1.body
   (n : Std.Usize) (v : alloc.vec.Vec Std.U64) (tmp : alloc.vec.Vec Std.U64)
@@ -3559,7 +3561,7 @@ def cdt.sort_keys_loop1.body
   else ok (done (v, tmp, in_v))
 
 /-- [forge_mesh::cdt::sort_keys]: loop 2:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1079:8-1087:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1081:8-1089:9 -/
 @[rust_loop]
 def cdt.sort_keys_loop1
   (v : alloc.vec.Vec Std.U64) (tmp : alloc.vec.Vec Std.U64) (n : Std.Usize)
@@ -3571,7 +3573,7 @@ def cdt.sort_keys_loop1
     (v, tmp, w, in_v)
 
 /-- [forge_mesh::cdt::sort_keys]: loop body 3:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1090:12-1093:13 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1092:12-1095:13 -/
 @[rust_loop_body]
 def cdt.sort_keys_loop2.body
   (tmp : alloc.vec.Vec Std.U64) (n : Std.Usize) (v : alloc.vec.Vec Std.U64)
@@ -3592,7 +3594,7 @@ def cdt.sort_keys_loop2.body
   else ok (done v)
 
 /-- [forge_mesh::cdt::sort_keys]: loop 3:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1090:12-1093:13 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1092:12-1095:13 -/
 @[rust_loop]
 def cdt.sort_keys_loop2
   (v : alloc.vec.Vec Std.U64) (tmp : alloc.vec.Vec Std.U64) (n : Std.Usize)
@@ -3604,7 +3606,7 @@ def cdt.sort_keys_loop2
     (v, i)
 
 /-- [forge_mesh::cdt::sort_keys]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1060:0-1096:1 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1062:0-1098:1 -/
 def cdt.sort_keys
   (v : alloc.vec.Vec Std.U64) (tmp : alloc.vec.Vec Std.U64) :
   Result ((alloc.vec.Vec Std.U64) × (alloc.vec.Vec Std.U64))
@@ -3626,7 +3628,7 @@ def cdt.sort_keys
   else ok (v1, tmp)
 
 /-- [forge_mesh::cdt::grid]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1048:0-1054:1 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1050:0-1056:1 -/
 def cdt.grid (v : F64) (scale : F64) : Result Std.U32 := do
   let x ← lift (F64.Ops.mul v scale)
   let x1 ←
@@ -3640,7 +3642,7 @@ def cdt.grid (v : F64) (scale : F64) : Result Std.U32 := do
   ok (F64.Ops.toUScalar .U32 x2)
 
 /-- [forge_mesh::cdt::brio_order]: loop body 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1002:4-1005:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1004:4-1007:5 -/
 @[rust_loop_body]
 def cdt.brio_order_loop0.body
   (n : Std.Usize) (order : alloc.vec.Vec Std.Usize) (i : Std.Usize) :
@@ -3655,7 +3657,7 @@ def cdt.brio_order_loop0.body
   else ok (done order)
 
 /-- [forge_mesh::cdt::brio_order]: loop 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1002:4-1005:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1004:4-1007:5 -/
 @[rust_loop]
 def cdt.brio_order_loop0
   (n : Std.Usize) (order : alloc.vec.Vec Std.Usize) (i : Std.Usize) :
@@ -3666,7 +3668,7 @@ def cdt.brio_order_loop0
     (order, i)
 
 /-- [forge_mesh::cdt::brio_order]: loop body 1:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1008:4-1011:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1010:4-1013:5 -/
 @[rust_loop_body]
 def cdt.brio_order_loop1.body
   (order : alloc.vec.Vec Std.Usize) (rng : forge_math.rng.Rng) (i : Std.Usize)
@@ -3686,7 +3688,7 @@ def cdt.brio_order_loop1.body
   else ok (done order)
 
 /-- [forge_mesh::cdt::brio_order]: loop 1:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1008:4-1011:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1010:4-1013:5 -/
 @[rust_loop]
 def cdt.brio_order_loop1
   (order : alloc.vec.Vec Std.Usize) (rng : forge_math.rng.Rng) (i : Std.Usize)
@@ -3698,7 +3700,7 @@ def cdt.brio_order_loop1
     (order, rng, i)
 
 /-- [forge_mesh::cdt::brio_order]: loop body 2:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1015:4-1019:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1017:4-1021:5 -/
 @[rust_loop_body]
 def cdt.brio_order_loop2.body
   (points : Slice forge_math.vec.Point2) (lo : forge_math.vec.Point2)
@@ -3721,7 +3723,7 @@ def cdt.brio_order_loop2.body
   else ok (done keys)
 
 /-- [forge_mesh::cdt::brio_order]: loop 2:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1015:4-1019:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1017:4-1021:5 -/
 @[rust_loop]
 def cdt.brio_order_loop2
   (points : Slice forge_math.vec.Point2) (lo : forge_math.vec.Point2)
@@ -3734,7 +3736,7 @@ def cdt.brio_order_loop2
     (keys, i)
 
 /-- [forge_mesh::cdt::brio_order]: loop body 4:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1031:8-1034:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1033:8-1036:9 -/
 @[rust_loop_body]
 def cdt.brio_order_loop3_loop0.body
   (order : alloc.vec.Vec Std.Usize) (keys : alloc.vec.Vec Std.U64)
@@ -3759,7 +3761,7 @@ def cdt.brio_order_loop3_loop0.body
   else ok (done run)
 
 /-- [forge_mesh::cdt::brio_order]: loop 4:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1031:8-1034:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1033:8-1036:9 -/
 @[rust_loop]
 def cdt.brio_order_loop3_loop0
   (order : alloc.vec.Vec Std.Usize) (keys : alloc.vec.Vec Std.U64)
@@ -3772,7 +3774,7 @@ def cdt.brio_order_loop3_loop0
     (run, k)
 
 /-- [forge_mesh::cdt::brio_order]: loop body 5:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1037:8-1040:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1039:8-1042:9 -/
 @[rust_loop_body]
 def cdt.brio_order_loop3_loop1.body
   (run : alloc.vec.Vec Std.U64) (start : Std.Usize) («end» : Std.Usize)
@@ -3796,7 +3798,7 @@ def cdt.brio_order_loop3_loop1.body
   else ok (done order)
 
 /-- [forge_mesh::cdt::brio_order]: loop 5:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1037:8-1040:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1039:8-1042:9 -/
 @[rust_loop]
 def cdt.brio_order_loop3_loop1
   (order : alloc.vec.Vec Std.Usize) (run : alloc.vec.Vec Std.U64)
@@ -3809,7 +3811,7 @@ def cdt.brio_order_loop3_loop1
     (order, k)
 
 /-- [forge_mesh::cdt::brio_order]: loop body 3:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1024:4-1043:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1026:4-1045:5 -/
 @[rust_loop_body]
 def cdt.brio_order_loop3.body
   (n : Std.Usize) (keys : alloc.vec.Vec Std.U64)
@@ -3838,7 +3840,7 @@ def cdt.brio_order_loop3.body
   else ok (done order)
 
 /-- [forge_mesh::cdt::brio_order]: loop 3:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1024:4-1043:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1026:4-1045:5 -/
 @[rust_loop]
 def cdt.brio_order_loop3
   (n : Std.Usize) (order : alloc.vec.Vec Std.Usize)
@@ -3852,7 +3854,7 @@ def cdt.brio_order_loop3
     (order, run, tmp, start, round)
 
 /-- [forge_mesh::cdt::brio_order]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 998:0-1045:1 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1000:0-1047:1 -/
 def cdt.brio_order
   (points : Slice forge_math.vec.Point2) (lo : forge_math.vec.Point2)
   (size : F64) :
@@ -3870,7 +3872,7 @@ def cdt.brio_order
     (alloc.vec.Vec.new Std.U64) 0#usize 16#usize
 
 /-- [forge_mesh::cdt::ascending]: loop body 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1106:8-1115:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1108:8-1117:9 -/
 @[rust_loop_body]
 def cdt.ascending_loop0.body
   (look : alloc.vec.Vec Std.U64) (n : Std.Usize) (lo : Std.U64) (hi : Std.U64)
@@ -3893,7 +3895,7 @@ def cdt.ascending_loop0.body
   else ok (done (lo, hi))
 
 /-- [forge_mesh::cdt::ascending]: loop 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1106:8-1115:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1108:8-1117:9 -/
 @[rust_loop]
 def cdt.ascending_loop0
   (look : alloc.vec.Vec Std.U64) (n : Std.Usize) (lo : Std.U64) (hi : Std.U64)
@@ -3905,7 +3907,7 @@ def cdt.ascending_loop0
     (lo, hi, k)
 
 /-- [forge_mesh::cdt::ascending]: loop body 1:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1119:12-1125:13 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1121:12-1127:13 -/
 @[rust_loop_body]
 def cdt.ascending_loop1.body
   (hi : Std.U64) (look : alloc.vec.Vec Std.U64) (seen : Slice Bool)
@@ -3929,7 +3931,7 @@ def cdt.ascending_loop1.body
   else ok (done (look, seen))
 
 /-- [forge_mesh::cdt::ascending]: loop 1:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1119:12-1125:13 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1121:12-1127:13 -/
 @[rust_loop]
 def cdt.ascending_loop1
   (look : alloc.vec.Vec Std.U64) (seen : Slice Bool) (hi : Std.U64)
@@ -3941,7 +3943,7 @@ def cdt.ascending_loop1
     (look, seen, t)
 
 /-- [forge_mesh::cdt::ascending]: loop body 2:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1128:12-1131:13 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1130:12-1133:13 -/
 @[rust_loop_body]
 def cdt.ascending_loop2.body
   (look : alloc.vec.Vec Std.U64) (n : Std.Usize) (seen : Slice Bool)
@@ -3960,7 +3962,7 @@ def cdt.ascending_loop2.body
   else ok (done seen)
 
 /-- [forge_mesh::cdt::ascending]: loop 2:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1128:12-1131:13 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1130:12-1133:13 -/
 @[rust_loop]
 def cdt.ascending_loop2
   (look : alloc.vec.Vec Std.U64) (seen : Slice Bool) (n : Std.Usize)
@@ -3972,7 +3974,7 @@ def cdt.ascending_loop2
     (seen, k)
 
 /-- [forge_mesh::cdt::ascending]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1101:0-1135:1 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1103:0-1137:1 -/
 def cdt.ascending
   (look : alloc.vec.Vec Std.U64) (seen : Slice Bool)
   (tmp : alloc.vec.Vec Std.U64) :
@@ -4000,7 +4002,7 @@ def cdt.ascending
   else ok (look, seen, tmp)
 
 /-- [forge_mesh::cdt::hilbert]: loop body 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1183:4-1197:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1185:4-1199:5 -/
 @[rust_loop_body]
 def cdt.hilbert_loop.body
   (x : Std.U32) (y : Std.U32) (d : Std.U64) (s : Std.U32) :
@@ -4035,7 +4037,7 @@ def cdt.hilbert_loop.body
   else ok (done d)
 
 /-- [forge_mesh::cdt::hilbert]: loop 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1183:4-1197:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1185:4-1199:5 -/
 @[rust_loop]
 def cdt.hilbert_loop
   (x : Std.U32) (y : Std.U32) (d : Std.U64) (s : Std.U32) :
@@ -4046,13 +4048,13 @@ def cdt.hilbert_loop
     (x, y, d, s)
 
 /-- [forge_mesh::cdt::hilbert]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1180:0-1199:1 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1182:0-1201:1 -/
 def cdt.hilbert (x : Std.U32) (y : Std.U32) : Result Std.U64 := do
   let s ← 1#u32 <<< 15#i32
   cdt.hilbert_loop x y 0#u64 s
 
 /-- [forge_mesh::cdt::Refine::need]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1245:4-1247:5
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1247:4-1249:5
     Visibility: public -/
 @[trait_default]
 def cdt.Refine.need.default
@@ -4060,28 +4062,28 @@ def cdt.Refine.need.default
   ok none
 
 /-- [forge_mesh::cdt::{impl core::clone::Clone for forge_mesh::cdt::Need}::clone]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1252:9-1252:14
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1254:9-1254:14
     Visibility: public -/
 def cdt.Need.Insts.CoreCloneClone.clone
   (self : cdt.Need) : Result cdt.Need := do
   ok self
 
 /-- Trait implementation: [forge_mesh::cdt::{impl core::clone::Clone for forge_mesh::cdt::Need}]
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1252:9-1252:14 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1254:9-1254:14 -/
 @[reducible]
 def cdt.Need.Insts.CoreCloneClone : core.clone.Clone cdt.Need := {
   clone := cdt.Need.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [forge_mesh::cdt::{impl core::marker::Copy for forge_mesh::cdt::Need}]
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1252:16-1252:20 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1254:16-1254:20 -/
 @[reducible]
 def cdt.Need.Insts.CoreMarkerCopy : core.marker.Copy cdt.Need := {
   cloneInst := cdt.Need.Insts.CoreCloneClone
 }
 
 /-- [forge_mesh::cdt::{impl core::fmt::Debug for forge_mesh::cdt::Need}::fmt]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1252:22-1252:27
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1254:22-1254:27
     Visibility: public -/
 def cdt.Need.Insts.CoreFmtDebug.fmt
   (self : cdt.Need) (f : core.fmt.Formatter) :
@@ -4093,21 +4095,21 @@ def cdt.Need.Insts.CoreFmtDebug.fmt
     "chord") dyn (toStr "points") dyn1
 
 /-- Trait implementation: [forge_mesh::cdt::{impl core::fmt::Debug for forge_mesh::cdt::Need}]
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1252:22-1252:27 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1254:22-1254:27 -/
 @[reducible]
 def cdt.Need.Insts.CoreFmtDebug : core.fmt.Debug cdt.Need := {
   fmt := cdt.Need.Insts.CoreFmtDebug.fmt
 }
 
 /-- Trait implementation: [forge_mesh::cdt::{impl core::marker::StructuralPartialEq for forge_mesh::cdt::Need}]
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1252:29-1252:38 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1254:29-1254:38 -/
 @[reducible]
 def cdt.Need.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq cdt.Need := {
 }
 
 /-- [forge_mesh::cdt::{impl core::cmp::PartialEq<forge_mesh::cdt::Need> for forge_mesh::cdt::Need}::eq]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1252:29-1252:38
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1254:29-1254:38
     Visibility: public -/
 def cdt.Need.Insts.CoreCmpPartialEqNeed.eq
   (self : cdt.Need) (other : cdt.Need) : Result Bool := do
@@ -4116,7 +4118,7 @@ def cdt.Need.Insts.CoreCmpPartialEqNeed.eq
   else ok false
 
 /-- Trait implementation: [forge_mesh::cdt::{impl core::cmp::PartialEq<forge_mesh::cdt::Need> for forge_mesh::cdt::Need}]
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1252:29-1252:38 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1254:29-1254:38 -/
 @[reducible]
 def cdt.Need.Insts.CoreCmpPartialEqNeed : core.cmp.PartialEq cdt.Need cdt.Need
   := {
@@ -4124,14 +4126,14 @@ def cdt.Need.Insts.CoreCmpPartialEqNeed : core.cmp.PartialEq cdt.Need cdt.Need
 }
 
 /-- [forge_mesh::cdt::most]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1583:0-1585:1 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1585:0-1587:1 -/
 def cdt.most (a : F64) (b : F64) : Result F64 := do
   if F64.Ops.gt a b
   then ok a
   else ok b
 
 /-- [forge_mesh::cdt::zip_tri]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1341:0-1363:1 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1343:0-1365:1 -/
 def cdt.zip_tri
   {R : Type _} (RefineInst : cdt.Refine R)
   (points : Slice forge_math.vec.Point2) (lp : Slice Std.U32) (refine : R)
@@ -4188,7 +4190,7 @@ def cdt.zip_tri
       ok (true, out1)
 
 /-- [forge_mesh::cdt::at]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1336:0-1338:1 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1338:0-1340:1 -/
 def cdt.at
   (points : Slice forge_math.vec.Point2) (lp : Slice Std.U32) (k : Std.Usize) :
   Result forge_math.vec.Point2
@@ -4200,7 +4202,7 @@ def cdt.at
   Slice.index_usize points i3
 
 /-- [forge_mesh::cdt::zip]: loop body 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1273:4-1279:5
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1275:4-1281:5
     Visibility: public -/
 @[rust_loop_body]
 def cdt.zip_loop0.body
@@ -4226,7 +4228,7 @@ def cdt.zip_loop0.body
   else ok (done s)
 
 /-- [forge_mesh::cdt::zip]: loop 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1273:4-1279:5
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1275:4-1281:5
     Visibility: public -/
 @[rust_loop]
 def cdt.zip_loop0
@@ -4239,7 +4241,7 @@ def cdt.zip_loop0
     (s, k)
 
 /-- [forge_mesh::cdt::zip]: loop body 1:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1294:4-1331:5
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1296:4-1333:5
     Visibility: public -/
 @[rust_loop_body]
 def cdt.zip_loop1.body
@@ -4336,7 +4338,7 @@ def cdt.zip_loop1.body
   else ok (done (out, ok1))
 
 /-- [forge_mesh::cdt::zip]: loop 1:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1294:4-1331:5
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1296:4-1333:5
     Visibility: public -/
 @[rust_loop]
 def cdt.zip_loop1
@@ -4352,7 +4354,7 @@ def cdt.zip_loop1
     (out, lower, upper, ok1)
 
 /-- [forge_mesh::cdt::zip]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1265:0-1333:1
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1267:0-1335:1
     Visibility: public -/
 def cdt.zip
   {R : Type _} (RefineInst : cdt.Refine R)
@@ -4401,7 +4403,7 @@ def cdt.zip
     else ok none
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::fan_into]: loop body 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1977:8-1991:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1979:8-1993:9 -/
 @[rust_loop_body]
 def cdt.Mesh.fan_into_loop.body
   (v : alloc.vec.Vec cdt.Tri) (v1 : Std.U32) (start : Std.U32)
@@ -4464,7 +4466,7 @@ def cdt.Mesh.fan_into_loop.body
   else ok (done (seen, look))
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::fan_into]: loop 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1977:8-1991:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1979:8-1993:9 -/
 @[rust_loop]
 def cdt.Mesh.fan_into_loop
   (v : alloc.vec.Vec cdt.Tri) (v1 : Std.U32) (seen : Slice Bool)
@@ -4478,7 +4480,7 @@ def cdt.Mesh.fan_into_loop
     (seen, look, t, on, k)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::fan_into]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1972:4-1992:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1974:4-1994:5 -/
 def cdt.Mesh.fan_into
   (self : cdt.Mesh) (v : Std.U32) (seen : Slice Bool)
   (look : alloc.vec.Vec Std.U64) :
@@ -4491,7 +4493,7 @@ def cdt.Mesh.fan_into
   cdt.Mesh.fan_into_loop self.tris v seen look start start true 0#usize
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::asks]: loop body 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1944:12-1958:13 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1946:12-1960:13 -/
 @[rust_loop_body]
 def cdt.Mesh.asks_loop0.body
   {R : Type _} (RefineInst : cdt.Refine R)
@@ -4970,7 +4972,7 @@ def cdt.Mesh.asks_loop0.body
   else ok (done (split, mids))
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::asks]: loop 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1944:12-1958:13 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1946:12-1960:13 -/
 @[rust_loop]
 def cdt.Mesh.asks_loop0
   {R : Type _} (RefineInst : cdt.Refine R)
@@ -4989,7 +4991,7 @@ def cdt.Mesh.asks_loop0
     (split, mids, i2)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::asks]: loop body 1:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1944:12-1958:13 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1946:12-1960:13 -/
 @[rust_loop_body]
 def cdt.Mesh.asks_loop1.body
   {R : Type _} (RefineInst : cdt.Refine R)
@@ -5468,7 +5470,7 @@ def cdt.Mesh.asks_loop1.body
   else ok (done (split, mids))
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::asks]: loop 1:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1944:12-1958:13 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1946:12-1960:13 -/
 @[rust_loop]
 def cdt.Mesh.asks_loop1
   {R : Type _} (RefineInst : cdt.Refine R)
@@ -5487,7 +5489,7 @@ def cdt.Mesh.asks_loop1
     (split, mids, i2)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::asks]: loop body 2:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1944:12-1958:13 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1946:12-1960:13 -/
 @[rust_loop_body]
 def cdt.Mesh.asks_loop2.body
   {R : Type _} (RefineInst : cdt.Refine R)
@@ -5966,7 +5968,7 @@ def cdt.Mesh.asks_loop2.body
   else ok (done (split, mids))
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::asks]: loop 2:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1944:12-1958:13 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1946:12-1960:13 -/
 @[rust_loop]
 def cdt.Mesh.asks_loop2
   {R : Type _} (RefineInst : cdt.Refine R)
@@ -5985,7 +5987,7 @@ def cdt.Mesh.asks_loop2
     (split, mids, i2)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::asks]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1927:4-1969:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1929:4-1971:5 -/
 def cdt.Mesh.asks
   {R : Type _} (RefineInst : cdt.Refine R) (self : cdt.Mesh) (refine : R)
   (t : Std.U32) (fresh_from : Std.U32) (triangles : Bool) (seen : Slice Bool)
@@ -6165,7 +6167,7 @@ def cdt.Mesh.asks
   else ok (split, mids)
 
 /-- [forge_mesh::cdt::unsettled]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1647:0-1653:1 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1649:0-1655:1 -/
 def cdt.unsettled
   (rounds : Std.Usize) (mesh : cdt.Mesh) : Result cdt.CdtError := do
   let i := alloc.vec.Vec.len mesh.pts
@@ -6177,7 +6179,7 @@ def cdt.unsettled
   else ok (cdt.CdtError.Unsettled i1 0#u32)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::refine]: loop body 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1786:8-1789:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1788:8-1791:9 -/
 @[rust_loop_body]
 def cdt.Mesh.refine_loop0.body
   (v : alloc.vec.Vec cdt.Tri) (look : alloc.vec.Vec Std.U64) (t : Std.Usize) :
@@ -6194,7 +6196,7 @@ def cdt.Mesh.refine_loop0.body
   else ok (done look)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::refine]: loop 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1786:8-1789:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1788:8-1791:9 -/
 @[rust_loop]
 def cdt.Mesh.refine_loop0
   (v : alloc.vec.Vec cdt.Tri) (look : alloc.vec.Vec Std.U64) (t : Std.Usize) :
@@ -6205,7 +6207,7 @@ def cdt.Mesh.refine_loop0
     (look, t)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::refine]: loop body 2:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1853:16-1856:17 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1855:16-1858:17 -/
 @[rust_loop_body]
 def cdt.Mesh.refine_loop1_loop0.body
   (look : alloc.vec.Vec Std.U64) (seen : alloc.vec.Vec Bool) (k : Std.Usize) :
@@ -6227,7 +6229,7 @@ def cdt.Mesh.refine_loop1_loop0.body
   else ok (done seen)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::refine]: loop 2:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1853:16-1856:17 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1855:16-1858:17 -/
 @[rust_loop]
 def cdt.Mesh.refine_loop1_loop0
   (seen : alloc.vec.Vec Bool) (look : alloc.vec.Vec Std.U64) (k : Std.Usize) :
@@ -6238,7 +6240,7 @@ def cdt.Mesh.refine_loop1_loop0
     (seen, k)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::refine]: loop body 3:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1861:16-1865:17 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1863:16-1867:17 -/
 @[rust_loop_body]
 def cdt.Mesh.refine_loop1_loop1.body
   {R : Type _} (RefineInst : cdt.Refine R)
@@ -6280,7 +6282,7 @@ def cdt.Mesh.refine_loop1_loop1.body
   else ok (done (mids, split))
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::refine]: loop 3:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1861:16-1865:17 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1863:16-1867:17 -/
 @[rust_loop]
 def cdt.Mesh.refine_loop1_loop1
   {R : Type _} (RefineInst : cdt.Refine R)
@@ -6299,7 +6301,7 @@ def cdt.Mesh.refine_loop1_loop1
     (mids, split, k)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::refine]: loop body 4:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1867:16-1871:17 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1869:16-1873:17 -/
 @[rust_loop_body]
 def cdt.Mesh.refine_loop1_loop2.body
   (look : alloc.vec.Vec Std.U64) (seen : alloc.vec.Vec Bool)
@@ -6328,7 +6330,7 @@ def cdt.Mesh.refine_loop1_loop2.body
   else ok (done (seen, split))
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::refine]: loop 4:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1867:16-1871:17 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1869:16-1873:17 -/
 @[rust_loop]
 def cdt.Mesh.refine_loop1_loop2
   (seen : alloc.vec.Vec Bool) (split : alloc.vec.Vec Bool)
@@ -6341,7 +6343,7 @@ def cdt.Mesh.refine_loop1_loop2
     (seen, split, k)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::refine]: loop body 5:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1881:20-1886:21 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1883:20-1888:21 -/
 @[rust_loop_body]
 def cdt.Mesh.refine_loop1_loop3.body
   (lo : forge_math.vec.Point2) (mids : alloc.vec.Vec forge_math.vec.Point2)
@@ -6369,7 +6371,7 @@ def cdt.Mesh.refine_loop1_loop3.body
   else ok (done (lo, keys))
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::refine]: loop 5:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1881:20-1886:21 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1883:20-1888:21 -/
 @[rust_loop]
 def cdt.Mesh.refine_loop1_loop3
   (lo : forge_math.vec.Point2) (mids : alloc.vec.Vec forge_math.vec.Point2)
@@ -6382,7 +6384,7 @@ def cdt.Mesh.refine_loop1_loop3
     (keys, k)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::refine]: loop body 6:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1889:20-1895:21 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1891:20-1897:21 -/
 @[rust_loop_body]
 def cdt.Mesh.refine_loop1_loop4.body
   (eps : F64) (mids : alloc.vec.Vec forge_math.vec.Point2)
@@ -6416,7 +6418,7 @@ def cdt.Mesh.refine_loop1_loop4.body
   else ok (done (self, err))
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::refine]: loop 6:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1889:20-1895:21 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1891:20-1897:21 -/
 @[rust_loop]
 def cdt.Mesh.refine_loop1_loop4
   (self : cdt.Mesh) (eps : F64) (mids : alloc.vec.Vec forge_math.vec.Point2)
@@ -6429,7 +6431,7 @@ def cdt.Mesh.refine_loop1_loop4
     (self, err, k)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::refine]: loop body 7:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1903:20-1906:21 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1905:20-1908:21 -/
 @[rust_loop_body]
 def cdt.Mesh.refine_loop1_loop5.body
   (v : alloc.vec.Vec forge_math.vec.Point2) (v1 : alloc.vec.Vec cdt.Tri)
@@ -6463,7 +6465,7 @@ def cdt.Mesh.refine_loop1_loop5.body
   else ok (done (seen, look))
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::refine]: loop 7:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1903:20-1906:21 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1905:20-1908:21 -/
 @[rust_loop]
 def cdt.Mesh.refine_loop1_loop5
   (v : alloc.vec.Vec forge_math.vec.Point2) (v1 : alloc.vec.Vec cdt.Tri)
@@ -6479,7 +6481,7 @@ def cdt.Mesh.refine_loop1_loop5
     (seen, look, v5)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::refine]: loop body 1:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1803:8-1914:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1805:8-1916:9 -/
 @[rust_loop_body]
 def cdt.Mesh.refine_loop1.body
   {R : Type _} (RefineInst : cdt.Refine R) (refine : R) (size : F64)
@@ -6737,7 +6739,7 @@ def cdt.Mesh.refine_loop1.body
     else ok (done (self, err, settled))
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::refine]: loop 1:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1803:8-1914:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1805:8-1916:9 -/
 @[rust_loop]
 def cdt.Mesh.refine_loop1
   {R : Type _} (RefineInst : cdt.Refine R) (self : cdt.Mesh) (refine : R)
@@ -6761,7 +6763,7 @@ def cdt.Mesh.refine_loop1
       need, err, settled, stop, round)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::refine]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1768:4-1922:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1770:4-1924:5 -/
 def cdt.Mesh.refine
   {R : Type _} (RefineInst : cdt.Refine R) (self : cdt.Mesh) (refine : R)
   (input : Std.Usize) (lo : forge_math.vec.Point2) (size : F64) (eps : F64)
@@ -6799,7 +6801,7 @@ def cdt.Mesh.refine
   | some e => ok (core.result.Result.Err e, self1)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::flood]: loop body 1:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1747:12-1754:13 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1749:12-1756:13 -/
 @[rust_loop_body]
 def cdt.Mesh.flood_loop0_loop0.body
   (tt : cdt.Tri) (pt : Std.U8) (parity : alloc.vec.Vec Std.U8)
@@ -6837,7 +6839,7 @@ def cdt.Mesh.flood_loop0_loop0.body
   else ok (done (parity, queue))
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::flood]: loop 1:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1747:12-1754:13 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1749:12-1756:13 -/
 @[rust_loop]
 def cdt.Mesh.flood_loop0_loop0
   (parity : alloc.vec.Vec Std.U8) (queue : alloc.vec.Vec Std.U32)
@@ -6850,7 +6852,7 @@ def cdt.Mesh.flood_loop0_loop0
     (parity, queue, i)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::flood]: loop body 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1741:8-1755:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1743:8-1757:9 -/
 @[rust_loop_body]
 def cdt.Mesh.flood_loop0.body
   (v : alloc.vec.Vec cdt.Tri) (parity : alloc.vec.Vec Std.U8)
@@ -6878,7 +6880,7 @@ def cdt.Mesh.flood_loop0.body
   else ok (done parity)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::flood]: loop 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1741:8-1755:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1743:8-1757:9 -/
 @[rust_loop]
 def cdt.Mesh.flood_loop0
   (v : alloc.vec.Vec cdt.Tri) (parity : alloc.vec.Vec Std.U8)
@@ -6891,7 +6893,7 @@ def cdt.Mesh.flood_loop0
     (parity, queue, head)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::flood]: loop body 2:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1758:8-1761:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1760:8-1763:9 -/
 @[rust_loop_body]
 def cdt.Mesh.flood_loop1.body
   (nt : Std.Usize) (parity : alloc.vec.Vec Std.U8) (v : alloc.vec.Vec Bool)
@@ -6909,7 +6911,7 @@ def cdt.Mesh.flood_loop1.body
   else ok (done v)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::flood]: loop 2:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1758:8-1761:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1760:8-1763:9 -/
 @[rust_loop]
 def cdt.Mesh.flood_loop1
   (v : alloc.vec.Vec Bool) (nt : Std.Usize) (parity : alloc.vec.Vec Std.U8)
@@ -6921,7 +6923,7 @@ def cdt.Mesh.flood_loop1
     (v, t)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::flood]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1734:4-1762:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1736:4-1764:5 -/
 def cdt.Mesh.flood (self : cdt.Mesh) : Result cdt.Mesh := do
   let nt := alloc.vec.Vec.len self.tris
   let parity ← alloc.vec.from_elem core.clone.CloneU8 2#u8 nt
@@ -6943,7 +6945,7 @@ def cdt.Mesh.flood (self : cdt.Mesh) : Result cdt.Mesh := do
   ok { self with inside := v1 }
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::insert_loops]: loop body 1:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1712:12-1723:13 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1714:12-1725:13 -/
 @[rust_loop_body]
 def cdt.Mesh.insert_loops_loop0_loop0.body
   (b : Bool) (lp : alloc.vec.Vec Std.U32) (self : cdt.Mesh)
@@ -7016,7 +7018,7 @@ def cdt.Mesh.insert_loops_loop0_loop0.body
   else ok (done (self, err))
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::insert_loops]: loop 1:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1712:12-1723:13 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1714:12-1725:13 -/
 @[rust_loop]
 def cdt.Mesh.insert_loops_loop0_loop0
   (b : Bool) (self : cdt.Mesh) (err : Option cdt.CdtError)
@@ -7029,7 +7031,7 @@ def cdt.Mesh.insert_loops_loop0_loop0
     (self, err, k)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::insert_loops]: loop body 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1706:8-1725:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1708:8-1727:9 -/
 @[rust_loop_body]
 def cdt.Mesh.insert_loops_loop0.body
   (loops : Slice (alloc.vec.Vec Std.U32)) (self : cdt.Mesh)
@@ -7057,7 +7059,7 @@ def cdt.Mesh.insert_loops_loop0.body
   else ok (done (self, err))
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::insert_loops]: loop 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1706:8-1725:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1708:8-1727:9 -/
 @[rust_loop]
 def cdt.Mesh.insert_loops_loop0
   (self : cdt.Mesh) (loops : Slice (alloc.vec.Vec Std.U32))
@@ -7070,7 +7072,7 @@ def cdt.Mesh.insert_loops_loop0
     (self, err, l)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::insert_loops]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1703:4-1730:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1705:4-1732:5 -/
 def cdt.Mesh.insert_loops
   (self : cdt.Mesh) (loops : Slice (alloc.vec.Vec Std.U32)) :
   Result ((core.result.Result Unit cdt.CdtError) × cdt.Mesh)
@@ -7081,7 +7083,7 @@ def cdt.Mesh.insert_loops
   | some e => ok (core.result.Result.Err e, self1)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::insert_points]: loop body 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1669:8-1691:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1671:8-1693:9 -/
 @[rust_loop_body]
 def cdt.Mesh.insert_points_loop.body
   (points : Slice forge_math.vec.Point2) (tangled : Bool)
@@ -7152,7 +7154,7 @@ def cdt.Mesh.insert_points_loop.body
   else ok (done (self, same_as, err))
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::insert_points]: loop 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1669:8-1691:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1671:8-1693:9 -/
 @[rust_loop]
 def cdt.Mesh.insert_points_loop
   (self : cdt.Mesh) (points : Slice forge_math.vec.Point2) (tangled : Bool)
@@ -7166,7 +7168,7 @@ def cdt.Mesh.insert_points_loop
     (self, same_as, err, k)
 
 /-- [forge_mesh::cdt::{forge_mesh::cdt::Mesh}::insert_points]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1658:4-1700:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1660:4-1702:5 -/
 def cdt.Mesh.insert_points
   (self : cdt.Mesh) (points : Slice forge_math.vec.Point2)
   (lo : forge_math.vec.Point2) (size : F64) (tangled : Bool) :
@@ -7184,7 +7186,7 @@ def cdt.Mesh.insert_points
   | some e => ok (core.result.Result.Err e, self1)
 
 /-- [forge_mesh::cdt::one]: loop body 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1630:4-1637:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1632:4-1639:5 -/
 @[rust_loop_body]
 def cdt.one_loop.body
   (same_as : Slice Std.U64) (v : Std.U32) (l : Std.Usize) (r : Std.Usize) :
@@ -7205,7 +7207,7 @@ def cdt.one_loop.body
   else ok (done l)
 
 /-- [forge_mesh::cdt::one]: loop 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1630:4-1637:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1632:4-1639:5 -/
 @[rust_loop]
 def cdt.one_loop
   (same_as : Slice Std.U64) (v : Std.U32) (l : Std.Usize) (r : Std.Usize) :
@@ -7216,7 +7218,7 @@ def cdt.one_loop
     (l, r)
 
 /-- [forge_mesh::cdt::one]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1628:0-1643:1 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1630:0-1645:1 -/
 def cdt.one (same_as : Slice Std.U64) (v : Std.U32) : Result Std.U32 := do
   let r := Slice.len same_as
   let l ← cdt.one_loop same_as v 0#usize r
@@ -7233,7 +7235,7 @@ def cdt.one (same_as : Slice Std.U64) (v : Std.U32) : Result Std.U32 := do
   else ok v
 
 /-- [forge_mesh::cdt::subnormal]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1622:0-1624:1 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1624:0-1626:1 -/
 def cdt.subnormal (x : F64) : Result Bool := do
   if F64.Ops.ne x (F64.Ops.ofBits 0)
   then
@@ -7243,7 +7245,7 @@ def cdt.subnormal (x : F64) : Result Bool := do
   else ok false
 
 /-- [forge_mesh::cdt::bad_input]: loop body 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1593:4-1599:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1595:4-1601:5 -/
 @[rust_loop_body]
 def cdt.bad_input_loop0.body
   (points : Slice forge_math.vec.Point2) (err : Option cdt.CdtError)
@@ -7279,7 +7281,7 @@ def cdt.bad_input_loop0.body
   else ok (done err)
 
 /-- [forge_mesh::cdt::bad_input]: loop 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1593:4-1599:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1595:4-1601:5 -/
 @[rust_loop]
 def cdt.bad_input_loop0
   (points : Slice forge_math.vec.Point2) (err : Option cdt.CdtError)
@@ -7291,7 +7293,7 @@ def cdt.bad_input_loop0
     (err, i)
 
 /-- [forge_mesh::cdt::bad_input]: loop body 2:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1607:8-1615:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1609:8-1617:9 -/
 @[rust_loop_body]
 def cdt.bad_input_loop1_loop0.body
   (tangled : Bool) (n : Std.U32) (li : Std.Usize) (lp : alloc.vec.Vec Std.U32)
@@ -7332,7 +7334,7 @@ def cdt.bad_input_loop1_loop0.body
   else ok (done err)
 
 /-- [forge_mesh::cdt::bad_input]: loop 2:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1607:8-1615:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1609:8-1617:9 -/
 @[rust_loop]
 def cdt.bad_input_loop1_loop0
   (tangled : Bool) (n : Std.U32) (err : Option cdt.CdtError) (li : Std.Usize)
@@ -7344,7 +7346,7 @@ def cdt.bad_input_loop1_loop0
     (err, k)
 
 /-- [forge_mesh::cdt::bad_input]: loop body 1:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1601:4-1617:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1603:4-1619:5 -/
 @[rust_loop_body]
 def cdt.bad_input_loop1.body
   (loops : Slice (alloc.vec.Vec Std.U32)) (tangled : Bool) (n : Std.U32)
@@ -7373,7 +7375,7 @@ def cdt.bad_input_loop1.body
   else ok (done err)
 
 /-- [forge_mesh::cdt::bad_input]: loop 1:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1601:4-1617:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1603:4-1619:5 -/
 @[rust_loop]
 def cdt.bad_input_loop1
   (loops : Slice (alloc.vec.Vec Std.U32)) (tangled : Bool) (n : Std.U32)
@@ -7385,7 +7387,7 @@ def cdt.bad_input_loop1
     (err, li)
 
 /-- [forge_mesh::cdt::bad_input]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1589:0-1619:1 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1591:0-1621:1 -/
 def cdt.bad_input
   (points : Slice forge_math.vec.Point2)
   (loops : Slice (alloc.vec.Vec Std.U32)) (tangled : Bool) :
@@ -7397,14 +7399,14 @@ def cdt.bad_input
   cdt.bad_input_loop1 loops tangled n err 0#usize
 
 /-- [forge_mesh::cdt::least]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1578:0-1580:1 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1580:0-1582:1 -/
 def cdt.least (a : F64) (b : F64) : Result F64 := do
   if F64.Ops.lt a b
   then ok a
   else ok b
 
 /-- [forge_mesh::cdt::within]: loop body 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1424:4-1427:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1426:4-1429:5 -/
 @[rust_loop_body]
 def cdt.within_loop0.body
   (points : Slice forge_math.vec.Point2) (k : Std.Usize) (tiny : Bool) :
@@ -7426,7 +7428,7 @@ def cdt.within_loop0.body
     else ok (done tiny)
 
 /-- [forge_mesh::cdt::within]: loop 0:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1424:4-1427:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1426:4-1429:5 -/
 @[rust_loop]
 def cdt.within_loop0
   (points : Slice forge_math.vec.Point2) (k : Std.Usize) (tiny : Bool) :
@@ -7437,7 +7439,7 @@ def cdt.within_loop0
     (k, tiny)
 
 /-- [forge_mesh::cdt::within]: loop body 1:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1443:4-1448:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1445:4-1450:5 -/
 @[rust_loop_body]
 def cdt.within_loop1.body
   (points : Slice forge_math.vec.Point2) (lo : forge_math.vec.Point2)
@@ -7460,7 +7462,7 @@ def cdt.within_loop1.body
   else ok (done (lo, hi))
 
 /-- [forge_mesh::cdt::within]: loop 1:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1443:4-1448:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1445:4-1450:5 -/
 @[rust_loop]
 def cdt.within_loop1
   (points : Slice forge_math.vec.Point2) (lo : forge_math.vec.Point2)
@@ -7472,7 +7474,7 @@ def cdt.within_loop1
     (lo, hi, k)
 
 /-- [forge_mesh::cdt::within]: loop body 2:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1469:4-1483:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1471:4-1485:5 -/
 @[rust_loop_body]
 def cdt.within_loop2.body
   (interior : Slice forge_math.vec.Point2) (fl : F64) (fl1 : F64) (fl2 : F64)
@@ -7519,7 +7521,7 @@ def cdt.within_loop2.body
   else ok (done kept)
 
 /-- [forge_mesh::cdt::within]: loop 2:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1469:4-1483:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1471:4-1485:5 -/
 @[rust_loop]
 def cdt.within_loop2
   (interior : Slice forge_math.vec.Point2) (fl : F64) (fl1 : F64) (fl2 : F64)
@@ -7531,7 +7533,7 @@ def cdt.within_loop2
     (kept, k)
 
 /-- [forge_mesh::cdt::within]: loop body 4:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1516:12-1520:13 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1518:12-1522:13 -/
 @[rust_loop_body]
 def cdt.within_loop3_loop0.body
   (same_as : alloc.vec.Vec Std.U64) (lp : alloc.vec.Vec Std.U32)
@@ -7565,7 +7567,7 @@ def cdt.within_loop3_loop0.body
   else ok (done chords)
 
 /-- [forge_mesh::cdt::within]: loop 4:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1516:12-1520:13 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1518:12-1522:13 -/
 @[rust_loop]
 def cdt.within_loop3_loop0
   (same_as : alloc.vec.Vec Std.U64)
@@ -7578,7 +7580,7 @@ def cdt.within_loop3_loop0
     (chords, k)
 
 /-- [forge_mesh::cdt::within]: loop body 3:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1513:8-1522:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1515:8-1524:9 -/
 @[rust_loop_body]
 def cdt.within_loop3.body
   (loops : Slice (alloc.vec.Vec Std.U32)) (same_as : alloc.vec.Vec Std.U64)
@@ -7596,7 +7598,7 @@ def cdt.within_loop3.body
   else ok (done chords)
 
 /-- [forge_mesh::cdt::within]: loop 3:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1513:8-1522:9 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1515:8-1524:9 -/
 @[rust_loop]
 def cdt.within_loop3
   (loops : Slice (alloc.vec.Vec Std.U32)) (same_as : alloc.vec.Vec Std.U64)
@@ -7608,7 +7610,7 @@ def cdt.within_loop3
     (chords, l)
 
 /-- [forge_mesh::cdt::within]: loop body 5:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1533:4-1538:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1535:4-1540:5 -/
 @[rust_loop_body]
 def cdt.within_loop4.body
   (eps : F64) (kept : alloc.vec.Vec forge_math.vec.Point2)
@@ -7640,7 +7642,7 @@ def cdt.within_loop4.body
   else ok (done (mesh, err))
 
 /-- [forge_mesh::cdt::within]: loop 5:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1533:4-1538:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1535:4-1540:5 -/
 @[rust_loop]
 def cdt.within_loop4
   (eps : F64) (kept : alloc.vec.Vec forge_math.vec.Point2) (mesh : cdt.Mesh)
@@ -7654,7 +7656,7 @@ def cdt.within_loop4
     (mesh, err, k)
 
 /-- [forge_mesh::cdt::within]: loop body 6:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1549:4-1555:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1551:4-1557:5 -/
 @[rust_loop_body]
 def cdt.within_loop5.body
   (mesh : cdt.Mesh) (triangles : alloc.vec.Vec (Array Std.U32 3#usize))
@@ -7699,7 +7701,7 @@ def cdt.within_loop5.body
   else ok (done (mesh.pts, triangles))
 
 /-- [forge_mesh::cdt::within]: loop 6:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1549:4-1555:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1551:4-1557:5 -/
 @[rust_loop]
 def cdt.within_loop5
   (mesh : cdt.Mesh) (triangles : alloc.vec.Vec (Array Std.U32 3#usize))
@@ -7712,7 +7714,7 @@ def cdt.within_loop5
     (triangles, t)
 
 /-- [forge_mesh::cdt::within]: loop body 7:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1549:4-1555:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1551:4-1557:5 -/
 @[rust_loop_body]
 def cdt.within_loop6.body
   (mesh : cdt.Mesh) (triangles : alloc.vec.Vec (Array Std.U32 3#usize))
@@ -7757,7 +7759,7 @@ def cdt.within_loop6.body
   else ok (done (mesh.pts, triangles))
 
 /-- [forge_mesh::cdt::within]: loop 7:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1549:4-1555:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1551:4-1557:5 -/
 @[rust_loop]
 def cdt.within_loop6
   (mesh : cdt.Mesh) (triangles : alloc.vec.Vec (Array Std.U32 3#usize))
@@ -7770,7 +7772,7 @@ def cdt.within_loop6
     (triangles, t)
 
 /-- [forge_mesh::cdt::within]: loop body 8:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1533:4-1538:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1535:4-1540:5 -/
 @[rust_loop_body]
 def cdt.within_loop7.body
   (eps : F64) (kept : alloc.vec.Vec forge_math.vec.Point2)
@@ -7802,7 +7804,7 @@ def cdt.within_loop7.body
   else ok (done (mesh, err))
 
 /-- [forge_mesh::cdt::within]: loop 8:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1533:4-1538:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1535:4-1540:5 -/
 @[rust_loop]
 def cdt.within_loop7
   (eps : F64) (kept : alloc.vec.Vec forge_math.vec.Point2) (mesh : cdt.Mesh)
@@ -7816,7 +7818,7 @@ def cdt.within_loop7
     (mesh, err, k)
 
 /-- [forge_mesh::cdt::within]: loop body 9:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1549:4-1555:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1551:4-1557:5 -/
 @[rust_loop_body]
 def cdt.within_loop8.body
   (mesh : cdt.Mesh) (triangles : alloc.vec.Vec (Array Std.U32 3#usize))
@@ -7861,7 +7863,7 @@ def cdt.within_loop8.body
   else ok (done (mesh.pts, triangles))
 
 /-- [forge_mesh::cdt::within]: loop 9:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1549:4-1555:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1551:4-1557:5 -/
 @[rust_loop]
 def cdt.within_loop8
   (mesh : cdt.Mesh) (triangles : alloc.vec.Vec (Array Std.U32 3#usize))
@@ -7874,7 +7876,7 @@ def cdt.within_loop8
     (triangles, t)
 
 /-- [forge_mesh::cdt::within]: loop body 10:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1549:4-1555:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1551:4-1557:5 -/
 @[rust_loop_body]
 def cdt.within_loop9.body
   (mesh : cdt.Mesh) (triangles : alloc.vec.Vec (Array Std.U32 3#usize))
@@ -7919,7 +7921,7 @@ def cdt.within_loop9.body
   else ok (done (mesh.pts, triangles))
 
 /-- [forge_mesh::cdt::within]: loop 10:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1549:4-1555:5 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1551:4-1557:5 -/
 @[rust_loop]
 def cdt.within_loop9
   (mesh : cdt.Mesh) (triangles : alloc.vec.Vec (Array Std.U32 3#usize))
@@ -7932,7 +7934,7 @@ def cdt.within_loop9
     (triangles, t)
 
 /-- [forge_mesh::cdt::within]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1408:0-1563:1 -/
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1410:0-1565:1 -/
 def cdt.within
   {R : Type _} (RefineInst : cdt.Refine R)
   (points : Slice forge_math.vec.Point2)
@@ -8263,7 +8265,7 @@ def cdt.within
   | some e => ok (core.result.Result.Err e)
 
 /-- [forge_mesh::cdt::triangulate_within]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1379:0-1390:1
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1381:0-1392:1
     Visibility: public -/
 def cdt.triangulate_within
   {R : Type _} (RefineInst : cdt.Refine R)
@@ -8281,7 +8283,7 @@ def cdt.triangulate_within
   | core.result.Result.Err e => ok (core.result.Result.Err e)
 
 /-- [forge_mesh::cdt::triangulate_refined]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1367:0-1374:1
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1369:0-1376:1
     Visibility: public -/
 def cdt.triangulate_refined
   {R : Type _} (RefineInst : cdt.Refine R)
@@ -8293,7 +8295,7 @@ def cdt.triangulate_refined
   cdt.triangulate_within RefineInst points loops interior refine false
 
 /-- [forge_mesh::cdt::triangulate_as_far]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1395:0-1403:1
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1397:0-1405:1
     Visibility: public -/
 def cdt.triangulate_as_far
   {R : Type _} (RefineInst : cdt.Refine R)

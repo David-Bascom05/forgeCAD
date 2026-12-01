@@ -26,7 +26,7 @@ detach) shared by `forgecad simplify`, the MCP `simplify` tool and the app.
 
 | Inventor control | Ours | Engine |
 |---|---|---|
-| Components: by design view representation | "By view representation", shown off with the reason | forgeCAD has no view representations or model states: **missing** (nothing in the engine to select by) |
+| Components: by design view representation / model state | **State** dropdown under Input: "As saved (ROW)" or one of the file's configurations; the view still shows the part as saved, which the panel says | `F.fg#ROW` / `--state ROW` (#149): suppressed occurrences leave, hidden ones are excluded with the reason |
 | Model state / positional / level-of-detail rep | not offered | **missing** (no such reps) |
 | Include / exclude a component | per-component row: Include · Keep as is · Exclude · Box envelope · Cylinder envelope | `--keep` / `--exclude` / `--envelope` / `--envelope-cylinder` |
 | Envelopes: bounding box | Box envelope (dashed box in the preview) | `--envelope` (the part's exact box, placed with it) |
@@ -68,15 +68,12 @@ detach) shared by `forgecad simplify`, the MCP `simplify` tool and the app.
 
 ## Missing in the engine, for the owner
 
-Everything in Inventor's panel that the engine can be asked for now has its control (PR #89 added
-fillets, chamfers, hole kinds, curved details, text, cylinder envelopes, merge, voids and internal
-parts). What remains:
+Every control of Inventor's panel that the engine can be asked for now has its control here: the
+feature rules and envelopes (#89) and model states (#149). What remains:
 
-1. View representations / model states as an input filter: forgeCAD has none (only suppression
-   edits and suppressed instances, which Simplify already leaves out). The panel shows "By view
-   representation" off, with that reason.
-2. Presets and BOM structure *(unverified details)*: not offered; the rules are saved in the
+1. Presets and BOM structure *(unverified details)*: not offered; the rules are saved in the
    derived document instead.
+2. The view follows the file's saved state, not the state picked in the panel: the panel says so.
 
 ## In the app
 

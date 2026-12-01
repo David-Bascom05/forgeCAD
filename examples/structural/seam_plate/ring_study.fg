@@ -1,0 +1,7 @@
+structural
+part = "ring.fg"
+sheet = "plate"
+size_mm = 2
+boundary_features = ["opening"]
+young_mpa = 210000
+poisson = 0.3

@@ -169,7 +169,7 @@ axiom forge_geom.budget.spend_many : Std.U64 → Result Unit
 axiom forge_geom.budget.over : Result Bool
 
 /-- [forge_math::predicates::orient2d]:
-    Source: 'kernel/forge-math/src/predicates.rs', lines 415:0-415:55
+    Source: 'kernel/forge-math/src/predicates.rs', lines 418:0-418:55
     Name pattern: [forge_math::predicates::orient2d]
     Visibility: public -/
 @[rust_fun "forge_math::predicates::orient2d"]
@@ -179,7 +179,7 @@ axiom forge_math.predicates.orient2d
     Result F64
 
 /-- [forge_mesh::cdt::triangulate]:
-    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1228:0-1234:1
+    Source: 'kernel/forge-mesh/src/cdt.rs', lines 1230:0-1236:1
     Visibility: public -/
 axiom cdt.triangulate
   :

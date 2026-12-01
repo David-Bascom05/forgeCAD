@@ -1,0 +1,10 @@
+structural
+part = "ramp.fg"
+domain = "solid"
+mesher = "unstructured"
+fixed = "plane_at(-1,0,0,0,6,4)"
+loaded = "plane_at(1,0,2,16,3,6)"
+pressure_mpa = 4
+young_mpa = 70000
+poisson = 0.3
+size_mm = 8

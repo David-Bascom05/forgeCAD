@@ -1,0 +1,12 @@
+# The pressure target and local refinement bind the complete cylindrical wall.
+structural
+part = "imported.fg"
+domain = "imported_solid"
+fixed = "side(-1,0,0)"
+loaded = "bore(29,6,1.5)"
+pressure_mpa = 12
+young_mpa = 210000
+poisson = 0.3
+size_mm = 8
+refine = "bore(29,6,1.5)"
+local_mm = 4

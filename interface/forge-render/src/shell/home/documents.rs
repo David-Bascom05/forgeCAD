@@ -661,6 +661,7 @@ fn parse_listing(
             Some("footprint_library") => DocKind::FootprintLibrary,
             Some("pcb") => DocKind::Pcb,
             Some("urdf") => DocKind::Urdf,
+            Some("structural") => DocKind::Structural,
             Some("machining") => DocKind::Machining,
             _ => kind,
         };

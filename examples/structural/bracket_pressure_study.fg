@@ -1,0 +1,15 @@
+structural
+part = "../machined/bracket.fg"
+domain = "solid"
+fixed = "plate.side(plan.outline[9])"
+loaded = "bore_h.wall"
+pressure_mpa = 10
+young_mpa = 210000
+poisson = 0.30
+size_mm = 10
+refine = "bore_h.wall"
+local_mm = 2
+# Sample a cube at mid-thickness, 2 mm past the bore wall along sketch +Y.
+probe_wall = "bore_h.wall"
+probe_offset_mm = 2
+probe_width_mm = 1

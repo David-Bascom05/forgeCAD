@@ -60,6 +60,14 @@ examples/rack18u/hw/tests/plates/pan_under_t3.fg#1 agree
 examples/rack18u/hw/tests/plates/rail_sq_t2.fg#1 agree
 examples/rack18u/panels/test_parts/post_standin.fg#1 agree
 examples/render/plate_boss_holes.fg#1 agree
+examples/structural/bonded_pair/bar.fg#1 agree
+examples/structural/general_solid/blind_pocket.fg#1 agree
+examples/structural/general_solid/blind_pocket.fg#3 agree
+examples/structural/general_solid/housing.fg#1 agree
+examples/structural/general_solid/housing.fg#3 agree
+examples/structural/general_solid/ramp.fg#1 agree
+examples/structural/general_solid/ramp.fg#3 agree
+examples/structural/imported_plate/plate.fg#1 agree
 examples/thermoform/validation/ref_corner_fill.fg#1 agree
 examples/unified/hinged_box.fg#1 agree
 examples/unified/hinged_box.fg#4 agree

@@ -1,6 +1,6 @@
 //! What kind of document a file is, from its header (research/hosted/HOME.md §3.2): one rule for
 //! the app's dispatch, its tab icons, Home's listing and the file tools' where-used. A declared
-//! kind is the first non-comment line, one word (`drawing`, `urdf`, `machining`, `pcb`,
+//! kind is the first non-comment line, one word (`drawing`, `urdf`, `machining`, `structural`, `pcb`,
 //! `footprint_library`, `schematic`, `symbol_library`, `assembly`), read without parsing the file.
 //! Only an undeclared `.fg` is parsed, to tell an assembly (it places components) and sheet metal
 //! (it calls `sheet`) from a part; nothing is ever evaluated.
@@ -20,6 +20,8 @@ pub enum DocKind {
     /// A URDF setup (`urdf`, forge_lang::urdf).
     Urdf,
     Machining,
+    /// A structural study (`structural`, forge-fea-lang).
+    Structural,
     Dwg,
     Dxf,
     Step,
@@ -42,6 +44,7 @@ impl DocKind {
             DocKind::FootprintLibrary => "Footprint library",
             DocKind::Urdf => "URDF setup",
             DocKind::Machining => "Machining",
+            DocKind::Structural => "Structural study",
             DocKind::Dwg => "DWG drawing",
             DocKind::Dxf => "DXF drawing",
             DocKind::Step => "STEP model",
@@ -75,6 +78,7 @@ pub fn declared(src: &str) -> Option<DocKind> {
         "drawing" => DocKind::Drawing,
         crate::urdf::HEADER => DocKind::Urdf,
         "machining" => DocKind::Machining,
+        "structural" => DocKind::Structural,
         "assembly" => DocKind::Assembly,
         _ => return None,
     })
@@ -137,6 +141,7 @@ mod tests {
         assert_eq!(doc_kind("# a sheet\ndrawing\nsheet(((\n"), DocKind::Drawing);
         assert_eq!(doc_kind("  urdf  # the arm\n"), DocKind::Urdf);
         assert_eq!(doc_kind("machining\n"), DocKind::Machining);
+        assert_eq!(doc_kind("structural  # the bracket\n"), DocKind::Structural);
         assert_eq!(doc_kind("pcb\n"), DocKind::Pcb);
         assert_eq!(doc_kind("symbol_library\n"), DocKind::SymbolLibrary);
         assert_eq!(doc_kind("assembly\n"), DocKind::Assembly);
