@@ -991,3 +991,76 @@ fn docs_posts_md_names_every_key_and_placeholder() {
         );
     }
 }
+
+/// `print_mapped` writes `print`'s text byte for byte, and says where each record begins: in
+/// order, one per record and one past the last, a record's output on the lines from its start
+/// to the next's (a comment's text on its first line, a tool change's T word in its lines).
+#[test]
+fn print_mapped_maps_each_record_to_its_lines() {
+    for (name, _) in DIALECTS {
+        let d = Dialect::get(name).unwrap();
+        let mut p = prog_for(&d, false);
+        p.recs.insert(0, Rec::Comment("mapped here".into()));
+        if !d.lines("retract_home").is_empty() {
+            p.recs.push(Rec::Home);
+        }
+        let q = quantize(&p, &d).unwrap();
+        let (txt, starts) = print_mapped(&q, &d).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(txt, print(&q, &d).unwrap(), "{name}");
+        assert_eq!(starts.len(), q.recs.len() + 1, "{name}");
+        assert!(starts.windows(2).all(|w| w[0] <= w[1]), "{name}: {starts:?}");
+        let lines: Vec<&str> = txt.lines().collect();
+        assert!(*starts.last().unwrap() <= lines.len() + 1, "{name}");
+        for (i, r) in q.recs.iter().enumerate() {
+            let own = &lines[starts[i] - 1..starts[i + 1] - 1];
+            match r {
+                // (a dialect that writes no comments, Mach4's, writes nothing for it)
+                QRec::Comment(c) if c == "mapped here" && txt.contains("mapped here") => {
+                    assert!(own.first().is_some_and(|l| l.contains("mapped here")), "{name}: {own:?}");
+                }
+                QRec::Comment(c) if c == "mapped here" => assert!(own.is_empty(), "{name}: {own:?}"),
+                QRec::ToolChange { t, .. } => {
+                    // a T word, or (GRBL: changed by hand) the comment naming the tool
+                    assert!(
+                        own.iter().any(|l| l.contains(&format!("T{t}")) || l.contains(&format!("TOOL {t}"))),
+                        "{name} T{t}: {own:?}"
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// `quantize_mapped` says where each record went: one for one, but a record the dialect writes
+/// as nothing (Heidenhain's `Wcs(0)`: it has no work offset word) maps to the next one written,
+/// and the records after it still map to their own.
+#[test]
+fn quantize_mapped_maps_a_dropped_record_to_the_next() {
+    for name in ["fanuc", "heidenhain"] {
+        let d = Dialect::get(name).unwrap();
+        let mut p = prog_for(&d, false);
+        p.recs.insert(0, Rec::Wcs(0));
+        p.recs.insert(1, Rec::Comment("after the offset".into()));
+        let (q, map) = quantize_mapped(&p, &d).unwrap();
+        assert_eq!(q, quantize(&p, &d).unwrap(), "{name}");
+        assert_eq!(map.len(), p.recs.len() + 1, "{name}");
+        assert_eq!(*map.last().unwrap(), q.recs.len(), "{name}");
+        // the map a reader expects: each record where the next written one goes, Heidenhain's
+        // `Wcs(0)` written as nothing
+        let drops = |r: &Rec| name == "heidenhain" && matches!(r, Rec::Wcs(0));
+        let mut want = vec![];
+        let mut at = 0;
+        for r in &p.recs {
+            want.push(at);
+            if !drops(r) {
+                at += 1;
+            }
+        }
+        want.push(at);
+        assert_eq!(map, want, "{name}");
+        assert_eq!(q.recs.len(), at, "{name}");
+        assert!(name != "heidenhain" || map[0] == map[1], "{name}: the offset written as nothing");
+        assert!(matches!(&q.recs[map[1]], QRec::Comment(c) if c == "after the offset"), "{name}");
+    }
+}
