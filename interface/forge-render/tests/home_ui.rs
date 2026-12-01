@@ -835,6 +835,15 @@ fn account_and_a_server_place() {
     // sign out here: the token forgotten even with the server gone
     assert!(h.click("home:nav:account"));
     wait(&mut h, "the page asked again", |g| !g.shell.home.account.busy);
+    // one column beside the side column: Sign out is below, scrolled to as a person would
+    h.move_to(900.0, 500.0);
+    for _ in 0..20 {
+        if h.gui.shell.place("account:signout").is_some_and(|r| r.bottom() < 800.0) {
+            break;
+        }
+        h.wheel(-200.0);
+        h.step();
+    }
     assert!(h.click("account:signout"));
     wait(&mut h, "signed out", |g| {
         !g.shell.home.account.loaded && !g.shell.home.account.busy
