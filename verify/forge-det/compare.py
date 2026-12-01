@@ -5,7 +5,7 @@ usage: compare.py REF.txt OTHER.txt ..
 
 Each line of forge-det is `DOC OP REST..`. A file is equal to the reference when it has exactly
 the reference's lines. Every difference is printed with the document, the op and which field
-(body hash, mesh hash, error kinds, refusal) differs; a WARM_DIFFERS line in any file (the warm
+(body hash, mesh hash, error kinds, hosted's run_hash and text_hash, refusal) differs; a WARM_DIFFERS line in any file (the warm
 rebuild gave other bits than a cold one) is a failure by itself. Exit 1 on any difference in
 geometry.
 
@@ -65,7 +65,7 @@ def what(a, b):
         return "missing in reference"
     if b is None:
         return "missing"
-    names = ["body", "mesh", "errors"]
+    names = ["body", "mesh", "errors", "hosted run_hash", "hosted text_hash"]
     if a[0] in ("REFUSED", "UNREADABLE", "BAD_OP", "BAD_STREAM") or b[0] in ("REFUSED", "UNREADABLE", "BAD_OP", "BAD_STREAM"):
         return f"outcome {' '.join(a)} vs {' '.join(b)}"
     diff = [n for n, x, y in zip(names, a, b) if x != y]

@@ -21,6 +21,7 @@ tool_change = ["T{t} M06 G43 H{h}"]
 spindle_cw = "S{rpm} M03"
 spindle_ccw = "S{rpm} M04"
 spindle_stop = "M05"
+program_stop = "M00"
 wcs = "G{n}"
 wcs_first = 54
 wcs_count = 6
@@ -214,6 +215,13 @@ note = "17 significant figures kept; 4 decimals written"
 key = "cycle_tap"
 status = "refused"
 note = "G84 dwells 0.5 s per 1000 rpm at the bottom when P is left out, and whether P0 is accepted is not stated: refused"
+
+[[dialect.cite]]
+key = "program_stop"
+source = "https://tormach.com/machine-codes/program-stop-and-program-end-m00-m01-m02-and-m30"
+taken = "2026-11-30"
+where = "Tormach: Program Stop and Program End (M00, M01, M02, M30), web; whole page (the program_close citation's page)"
+note = "M00 program stop"
 
 [[dialect.cite]]
 key = "retract_home"

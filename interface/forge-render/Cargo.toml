@@ -93,6 +93,8 @@ forge-tooling-builder = { path = "../forge-tooling-builder" }
 forge-library = { path = "../forge-library" }
 forge-workholding = { path = "../../kernel/forge-workholding" }
 forge-workholding-builder = { path = "../forge-workholding-builder" }
+# File > Import: a FreeCAD .FCStd's bodies as part files, the translation `forgecad import` runs
+forge-import = { path = "../forge-import" }
 forge-brake-builder = { path = "../forge-brake-builder" }
 png = "=0.18.1"
 # a background image's file (zune: MIT OR Apache-2.0 OR Zlib), already in the lock

@@ -11,14 +11,30 @@ on:
   push:
     branches: [main]
     paths: ["verify/forge-machine/**", "verify/forge-cam/ForgeCam/Post.lean", "verify/aeneas/forge-machine-core/**",
-      "kernel/forge-machine-core/**", ".github/workflows/forge-machine.yml"]
+      "kernel/forge-machine-core/**", ".github/workflows/forge-machine.yml",
+      # the Lean packages require ../forge-cam and build against its Mathlib (packagesDir)
+      "verify/forge-cam/lakefile.toml", "verify/forge-cam/lake-manifest.json", "verify/forge-cam/lean-toolchain"]
   pull_request:
     paths: ["verify/forge-machine/**", "verify/forge-cam/ForgeCam/Post.lean", "verify/aeneas/forge-machine-core/**",
-      "kernel/forge-machine-core/**", ".github/workflows/forge-machine.yml"]
+      "kernel/forge-machine-core/**", ".github/workflows/forge-machine.yml",
+      # the Lean packages require ../forge-cam and build against its Mathlib (packagesDir)
+      "verify/forge-cam/lakefile.toml", "verify/forge-cam/lake-manifest.json", "verify/forge-cam/lean-toolchain"]
   workflow_dispatch:
 
+# A new push to a pull request cancels that pull request's runs still queued or running for its
+# older commits; pushes to main are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# The full tier (docs: research/ci/tiers.md): on a pull request this runs only for a merge train
+# (claude/repo-review-mbdrlj-merge-*), which tests the exact tree that lands; on main, merge groups,
+# schedules and manual runs it runs as before. A single PR gets the smoke tier (train-gates' guards,
+# hidden, clippy and native on what the diff reaches; clippy.yml; the data guards) and its full run in
+# its train.
 jobs:
   proofs:
+    if: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     defaults:
@@ -57,6 +73,7 @@ jobs:
           ! grep 'depends on axioms' axioms.txt | grep -vE '\[(propext|Classical.choice|Quot.sound)(, (propext|Classical.choice|Quot.sound))*\]$'
 
   core:
+    if: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-') }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     defaults:
