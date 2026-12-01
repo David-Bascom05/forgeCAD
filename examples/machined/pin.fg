@@ -1,0 +1,40 @@
+# A pin for live tooling: Ø20 x 40 turned; a flat 8 from the axis on its +x side from z = -35 to
+# -25; a Ø6.6 hole 6 deep into the flat at z = -30; a Ø5 hole 8 deep in the front face at
+# radius 5 on the +y side. Frame: z along the axis, Z0 on the front face (the part lies in z ≤ 0).
+# `body` is the turned part; the rest is the live tools' (pin_turn.fg: part(.., turned: "body")).
+shared d = 20
+shared l = 40
+shared xf = 8
+shared zf0 = -35
+shared zf1 = -25
+shared w = 40
+shared zh = -30
+shared dh = 6.6
+shared hd = 6
+shared rf = 5
+shared df = 5
+shared fd = 8
+
+sketch prof(on: xz) {
+  o = poly([(0, -l), (d / 2, -l), (d / 2, 0), (0, 0)])
+  zax = line((0, -l), (0, 0), construction: true)
+  xax = line((0, 0), (d / 2, 0), construction: true)
+  p0 = pt(0, 0)
+  ph = pt(xf, zh)
+}
+body = revolve(prof.o, axis: prof.zax)
+sketch fl(on: prof.plane) {
+  r = rect(corner: (xf, zf0), size: (d, zf1 - zf0))
+}
+flat = cut(fl.r, sym(w))
+sketch xh(on: flat.side(fl.r[3]), at: prof.ph) {
+  c = circle((0, 0), dh / 2)
+}
+xhole = cut(xh.c, hd)
+sketch fh(on: plane(at: prof.p0, normal: prof.zax.dir, x: prof.xax.dir)) {
+  c = circle((0, rf), df / 2)
+}
+fhole = cut(fh.c, fd)
+
+expect valid
+expect bodies = 1

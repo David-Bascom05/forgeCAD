@@ -216,7 +216,7 @@ mod tests {
             for j in 0..=n {
                 let p = f.p.lo + (f.p.hi - f.p.lo) * i as f64 / n as f64;
                 let q = f.q.lo + (f.q.hi - f.q.lo) * j as f64 / n as f64;
-                let y = f.surf.eval(Ival::pt(p), Ival::pt(q));
+                let y = f.eval(Ival::pt(p), Ival::pt(q));
                 let y = [y[0].mid(), y[1].mid(), y[2].mid()];
                 for m in 0..=10 {
                     let s = m as f64 / 10.0;

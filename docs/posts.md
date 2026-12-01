@@ -71,6 +71,15 @@ program it was printed from, and an unfilled hole comes out verbatim.
 - **Cutter compensation:** `comp_left`, `comp_right`, `comp_off`, `comp_corner`, `comp_entry`,
   `comp_corner_tolerance`.
 - **Probing:** `probe_move`, `probe_on`, `probe_off`, `probe_protected`, `probe_surface`.
+- **Indexing (3+2):** `rotary_index` (the rotary axes' rapid block, `G0 {abc}`: an indexed
+  setup's `G0 B30. C90.`, posted after `retract_home`), `rotary_modulo` (a modulo axis's word,
+  `{a}=DC({v})`: SINUMERIK's shortest-path absolute, its value 0 to 360), `work_plane` (a
+  tilted-plane function of the control that is not posted because no source for its motion has
+  been read, such as `G68.2`: an indexed setup on that post is refused, naming it), and the
+  tilted frame: `frame_on` (`TRAORI`), `frame_rot` (one block per rotation, `AROT {axis}{deg}`,
+  each about the frame's own axis as it stands) and `frame_off` (`TRAFOOF`).
+- **Native SINUMERIK:** `native` (`"840d"`: the program is the 840D's own language, read by
+  forge-machine's 840D reader; `;` comments, whole blocks for the home retract and the frame).
 - **Reading:** `read_g_ignore`, `read_g_skip`, `read_words`.
 
 **Placeholders, and the keys whose blocks fill them**
@@ -87,6 +96,9 @@ program it was printed from, and an unfilled hole comes out verbatim.
 | `{x}`, `{y}`, `{z}`, `{r}`, `{q}`, `{f}` | the canned cycles (`{x}`, `{y}` also in `cycle_next`), `probe_move`, `probe_protected` |
 | `{d}` | `comp_left`, `comp_right` |
 | `{axis}`, `{at}`, `{q}`, `{set}` | `probe_surface` |
+| `{abc}` | `rotary_index` |
+| `{a}`, `{v}` | `rotary_modulo` |
+| `{axis}`, `{deg}` | `frame_rot` |
 
 A placeholder used in a key whose block does not fill it is printed as written. The post's check
 then refuses it, because its text does not read back.

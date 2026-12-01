@@ -1799,3 +1799,209 @@ fn a_project_post_is_made_and_checked_in_the_post_dialog() {
     assert!(matches!(w.post_check, Some((ref n, Ok(_))) if n == "fanuc-shop"), "{:?}", w.post_check);
     shot(&mut h, "cam-project-post");
 }
+
+/// Live tools on a lathe (examples/machined/pin_turn.fg): the ribbon's Live Tools, a new cross
+/// hole's sheet offering only the document's live tools, the tool library's live tools, the
+/// lathe setup's Turned up to, and the section view drawing the live ops.
+#[test]
+fn live_tools_are_offered_on_a_lathe_with_c() {
+    let ex = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/machined"));
+    let dir = std::env::temp_dir().join(format!("fg-cam-ui-{}-live", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["pin.fg", "pin_turn.fg"] {
+        std::fs::copy(ex.join(f), dir.join(f)).unwrap();
+    }
+    let mut h = match Headless::new((1500.0, 1000.0), 1.0) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("skipped: {e}");
+            return;
+        }
+    };
+    h.step();
+    h.gui.open(dir.join("pin_turn.fg").to_str().unwrap());
+    let t = std::time::Instant::now();
+    while t.elapsed().as_secs() < 120 && !h.until(generated) {}
+    assert!(generated(&h.gui), "never generated: {}", h.gui.shell.status);
+    {
+        let w = h.gui.shell.cam.as_ref().unwrap();
+        for op in ["fl", "xh", "fh"] {
+            assert_eq!(w.status(op), "built", "{op}");
+        }
+    }
+    // the section view, the flat selected: its levels drawn by their X and Z
+    let w = h.gui.shell.cam.as_mut().unwrap();
+    w.turnview.open = true;
+    w.command(forge_render::shell::cam::Cmd::Select("fl".into()));
+    for _ in 0..4 {
+        h.step();
+    }
+    assert!(h.placed("cam:turn:view").is_some(), "the section view");
+    shot(&mut h, "cam-live-section");
+    // a new cross hole: its sheet's tool is a live tool, and only live tools are offered
+    let w = h.gui.shell.cam.as_mut().unwrap();
+    w.command(forge_render::shell::cam::Cmd::NewOp("cross_hole"));
+    for _ in 0..6 {
+        h.step();
+    }
+    let d = h.gui.shell.cam.as_ref().unwrap().op_dlg.clone().expect("the cross hole's sheet");
+    assert_eq!(d.func, "cross_hole");
+    assert_eq!(d.get("tool"), "d5", "the last live tool used in the setup (the face hole's)");
+    tap(&mut h, "cam:op:tab:0");
+    tap(&mut h, "cam:op:arg:tool");
+    assert!(h.placed("cam:op:arg:tool:0").is_some() && h.placed("cam:op:arg:tool:2").is_some());
+    assert!(h.placed("cam:op:arg:tool:3").is_none(), "only the three live tools");
+    tap(&mut h, "cam:op:arg:tool");
+    for a in ["rpm", "feed"] {
+        assert!(h.placed(&format!("cam:op:arg:{a}")).is_some(), "no {a} field");
+    }
+    // the speed and the feed are required and empty: OK is off, with the reason on hover
+    assert!(h.placed("cam:op:ok:off").is_some(), "OK off while the sheet lacks its speed and feed");
+    shot(&mut h, "cam-live-cross-hole");
+    {
+        let d = h.gui.shell.cam.as_mut().unwrap().op_dlg.as_mut().unwrap();
+        d.set("rpm", "1500".into());
+        d.set("feed", "120".into());
+        // and the Geometry tab's required place and depth
+        d.set("z", "-30".into());
+        d.set("to", "2".into());
+    }
+    for _ in 0..3 {
+        h.step();
+    }
+    assert!(h.placed("cam:op:ok").is_some() && h.placed("cam:op:ok:off").is_none(), "OK on once given");
+    shot(&mut h, "cam-live-cross-hole-filled");
+    h.gui.shell.cam.as_mut().unwrap().op_dlg = None;
+    // the tool library: the lathe tools, then the live tools
+    h.gui.shell.cam.as_mut().unwrap().tools_open = true;
+    for _ in 0..4 {
+        h.step();
+    }
+    assert!(h.placed("cam:tools:live:drill-6.6").is_some(), "the live tools in the library");
+    shot(&mut h, "cam-live-tools");
+    h.gui.shell.cam.as_mut().unwrap().tools_open = false;
+    // the lathe setup's Stock tab: the part turned up to `body`
+    h.gui.shell.cam.as_mut().unwrap().command(forge_render::shell::cam::Cmd::Edit("op1".into()));
+    for _ in 0..6 {
+        h.step();
+    }
+    tap(&mut h, "cam:setup:tab:1");
+    assert!(h.placed("cam:setup:turned").is_some(), "Turned up to");
+    shot(&mut h, "cam-live-turned");
+}
+
+/// A part with freeform faces (examples/machined/loft_core_cam.fg: a loft's ruled walls, taken as
+/// patches): its parallel finish generated and certified, drawn in the view.
+#[test]
+fn a_freeform_core_is_finished_and_certified() {
+    let ex = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/machined"));
+    let dir = std::env::temp_dir().join(format!("fg-cam-ui-{}-loft", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["loft_core.fg", "loft_core_cam.fg"] {
+        std::fs::copy(ex.join(f), dir.join(f)).unwrap();
+    }
+    let mut h = match Headless::new((1500.0, 1000.0), 1.0) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("skipped: {e}");
+            return;
+        }
+    };
+    h.step();
+    h.gui.open(dir.join("loft_core_cam.fg").to_str().unwrap());
+    let t = std::time::Instant::now();
+    while t.elapsed().as_secs() < 300 && !h.until(generated) {}
+    assert!(generated(&h.gui), "never generated: {}", h.gui.shell.status);
+    let w = h.gui.shell.cam.as_mut().unwrap();
+    assert_eq!(w.status("fin"), "built");
+    w.command(forge_render::shell::cam::Cmd::Select("fin".into()));
+    // the simulation draws the selected op's path over the walls
+    let t0 = std::time::Instant::now();
+    while h.gui.shell.camsim.is_none() && t0.elapsed().as_secs() < 120 {
+        h.until(|g| g.shell.camsim.is_some());
+    }
+    assert!(h.gui.shell.camsim.is_some(), "no simulation");
+    h.gui.camsim_command("op=0;at=1;pause;stock=0;part=solid").unwrap();
+    for _ in 0..8 {
+        h.step();
+    }
+    shot(&mut h, "cam-freeform-loft");
+}
+
+/// An indexed setup (examples/machined/tilted_cam.fg on the UMC-750): the setup sheet offers what
+/// points up the spindle on a machine with rotaries (a hole's axis, a direction), the rotaries
+/// the run solved and the other solution, and the computed work offset; the tilted setup's
+/// paths are drawn on the part as it is turned; the machine plays the program with the table
+/// indexed.
+#[test]
+fn an_indexed_setup_shows_its_rotaries_and_plays_on_the_trunnion() {
+    let ex = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/machined"));
+    let dir = std::env::temp_dir().join(format!("fg-cam-ui-{}-tilted", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["tilted.fg", "tilted_cam.fg"] {
+        std::fs::copy(ex.join(f), dir.join(f)).unwrap();
+    }
+    let mut h = match Headless::new((1500.0, 1000.0), 1.0) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("skipped: {e}");
+            return;
+        }
+    };
+    h.step();
+    h.gui.open(dir.join("tilted_cam.fg").to_str().unwrap());
+    let t = std::time::Instant::now();
+    while t.elapsed().as_secs() < 120 && !h.until(generated) {}
+    assert!(generated(&h.gui), "never generated: {}", h.gui.shell.status);
+    {
+        let w = h.gui.shell.cam.as_ref().unwrap();
+        for op in ["skim", "slope", "bore"] {
+            assert_eq!(w.status(op), "built", "{op}");
+        }
+        let side = w.run.as_ref().unwrap().setups.iter().find(|s| s.name == "side").unwrap();
+        assert_eq!(side.rotary.as_ref().unwrap().words, "B 30° · C 0°");
+    }
+    // the tilted setup's ops: the simulation at the slope's facing, the part drawn turned (the
+    // slope level in the setup's frame), the stock as its box, the passes over the slope
+    let w = h.gui.shell.cam.as_mut().unwrap();
+    w.command(forge_render::shell::cam::Cmd::Select("slope".into()));
+    let t0 = std::time::Instant::now();
+    while h.gui.shell.camsim.is_none() && t0.elapsed().as_secs() < 120 {
+        h.until(|g| g.shell.camsim.is_some());
+    }
+    assert!(h.gui.shell.camsim.is_some(), "no simulation");
+    h.gui.camsim_command("op=1;at=0.62;pause;part=solid").unwrap();
+    for _ in 0..8 {
+        h.step();
+    }
+    shot(&mut h, "cam-indexed-side");
+    // the side setup's sheet: up along the hole's axis, the rotaries solved and the other one
+    h.gui.shell.cam.as_mut().unwrap().command(forge_render::shell::cam::Cmd::Edit("side".into()));
+    for _ in 0..6 {
+        h.step();
+    }
+    assert!(h.placed("cam:setup:up").is_some());
+    assert!(h.placed("cam:setup:rotary").is_some(), "the rotaries row");
+    assert!(h.placed("cam:setup:spin").is_none(), "spin is the rotaries' here");
+    assert!(h.placed("cam:setup:at").is_none(), "the work offset is computed");
+    shot(&mut h, "cam-indexed-setup");
+    tap(&mut h, "cam:setup:rotary");
+    assert!(h.placed("cam:setup:rotary:1").is_some(), "the other solution offered");
+    shot(&mut h, "cam-indexed-rotaries");
+    tap(&mut h, "cam:setup:rotary");
+    h.gui.shell.cam.as_mut().unwrap().setup_dlg = None;
+    // the machine plays the posted program: the table at B 30° while the slope is faced
+    h.gui.camsim_command("tab=program;source=machine;machine=1;at=0.93;pause;fit=machine").unwrap();
+    for _ in 0..4 {
+        h.step();
+    }
+    // a three-quarter view from the front, so the trunnion's B 30° reads
+    {
+        let v = h.gui.view.as_mut().unwrap();
+        v.nav.camera = forge_render::nav::region_view_as(v.nav.camera, [1, -3, 1], &v.nav.orient);
+    }
+    for _ in 0..6 {
+        h.step();
+    }
+    shot(&mut h, "cam-indexed-machine");
+}

@@ -184,6 +184,18 @@ pub enum QRec {
     },
     Stop,
     Home,
+    /// A live op's start: the spindle to its C axis (`c_on`), turned to C (`c_index`, degrees
+    /// at the length decimals), the live tool on at rpm with feeds per minute (`live_on`).
+    LiveOn {
+        c: Q,
+        rpm: Q,
+    },
+    /// A live op's move of the tip: (X as a diameter, Y, Z); a feed's F in length per minute.
+    Rapid3([Q; 3]),
+    Feed3([Q; 3], Q),
+    /// A live op's end: the live tool off, feeds per revolution again (`live_off`), the spindle
+    /// out of its C axis (`c_off`).
+    LiveOff,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -207,6 +219,10 @@ pub enum Motion {
     Thread { to: [Q; 2], pitch: Q },
     Stop,
     Home,
+    LiveOn { c: Q, rpm: Q },
+    Rapid3([Q; 3]),
+    Feed3([Q; 3], Q),
+    LiveOff,
 }
 
 /// The coolants as the language says them.
@@ -352,8 +368,13 @@ pub fn quantize_indexed(
     let mut last: Option<[Q; 2]> = None;
     for (i, op) in ops.iter().enumerate() {
         if let (Some(ix), Some(e)) = (index, last) {
-            // out of the work with the tool that is in it: Z first, then X (both before M05)
-            let stop = recs.pop();
+            // out of the work with the tool that is in it: Z first, then X (both before M05; a
+            // live op's tool is stopped and the spindle out of C before its legs out)
+            let stop = if matches!(recs.last(), Some(QRec::Stop)) {
+                recs.pop()
+            } else {
+                None
+            };
             let mut at = e;
             for p in [[e[0], e[1].max(ix[1])], ix] {
                 if p != at {
@@ -369,19 +390,48 @@ pub fn quantize_indexed(
             t: op.t,
             name: op.tool.id.clone(),
         });
-        match op.spindle {
-            // m/min, or ft/min in inches (vc / 0.3048 = vc · 1250 / 381, exactly)
-            Spindle::Css { vc, max_rpm } => recs.push(QRec::Css {
-                vc: if inch {
-                    quant_ratio(vc, 0, 1250, 381).map_err(|e| PostError::Range(format!("{e:?}")))?
-                } else {
-                    q(vc, 0)?
-                },
-                max_rpm: q(max_rpm, 0)?,
-            }),
-            Spindle::Rpm(r) => recs.push(QRec::Rpm(q(r, 0)?)),
+        if let Some(lv) = &op.live {
+            if d.lines("live_on").is_empty() || d.s("c_index").is_empty() || d.lines("live_off").is_empty() {
+                return Err(PostError::Dialect(format!(
+                    "{} states no live-tool codes (live_on, c_index, live_off), so op {} ({}) is not posted: {}",
+                    d.name,
+                    i + 1,
+                    op.name,
+                    d.s("live_why")
+                )));
+            }
+            // the C index and the live tool's start come at the op's start (below)
+            let _ = lv;
+        } else {
+            match op.spindle {
+                // m/min, or ft/min in inches (vc / 0.3048 = vc · 1250 / 381, exactly)
+                Spindle::Css { vc, max_rpm } => recs.push(QRec::Css {
+                    vc: if inch {
+                        quant_ratio(vc, 0, 1250, 381).map_err(|e| PostError::Range(format!("{e:?}")))?
+                    } else {
+                        q(vc, 0)?
+                    },
+                    max_rpm: q(max_rpm, 0)?,
+                }),
+                Spindle::Rpm(r) => recs.push(QRec::Rpm(q(r, 0)?)),
+            }
         }
-        if let Some(c) = op.coolant {
+        let coolant_rec = |recs: &mut Vec<QRec>| -> Result<(), PostError> {
+            if let Some(c) = op.coolant {
+                if d.coolant(c).is_empty() {
+                    return Err(PostError::Dialect(format!(
+                        "{} has no code for {} coolant (coolant: \"off\", or another)",
+                        d.name,
+                        coolant_word(c)
+                    )));
+                }
+                recs.push(QRec::Coolant(c));
+            }
+            Ok(())
+        };
+        if op.live.is_none()
+            && let Some(c) = op.coolant
+        {
             if d.coolant(c).is_empty() {
                 return Err(PostError::Dialect(format!(
                     "{} has no code for {} coolant (coolant: \"off\", or another)",
@@ -411,6 +461,41 @@ pub fn quantize_indexed(
             }
         }
         recs.push(QRec::Rapid(at));
+        if let Some(lv) = &op.live {
+            // at the start, clear of the stock (live::CLEAR outside its radius, or in front of its
+            // face): the spindle turns to C there (the stock turns within its own envelope), the
+            // live tool starts, then its coolant
+            recs.push(QRec::LiveOn {
+                c: q(lv.c, k)?,
+                rpm: q(lv.rpm, 0)?,
+            });
+            coolant_rec(&mut recs)?;
+            let fm = ql(lv.f, d.feed_decimals, inch)?;
+            let mut at3 = [at[0], 0, at[1]];
+            for st in &lv.moves {
+                let (p, feed) = match *st {
+                    crate::live::LStep::Rapid(p) => (p, None),
+                    crate::live::LStep::Feed(p) => (p, Some(fm)),
+                };
+                let qp = [ql(2.0 * p[0], k, inch)?, ql(p[1], k, inch)?, ql(p[2], k, inch)?];
+                if qp == at3 {
+                    continue;
+                }
+                at3 = qp;
+                recs.push(match feed {
+                    None => QRec::Rapid3(qp),
+                    Some(f) => QRec::Feed3(qp, f),
+                });
+            }
+            if at3[1] != 0 {
+                return Err(PostError::Range(format!(
+                    "op {} ({}) ends off Y0: a live op's moves end at Y0",
+                    i + 1,
+                    op.name
+                )));
+            }
+            at = [at3[0], at3[2]];
+        }
         for st in &op.steps {
             let r = match *st {
                 Step::Rapid(p) => QRec::Rapid(pos(p)?),
@@ -460,13 +545,21 @@ pub fn quantize_indexed(
         {
             recs.push(QRec::Coolant(forge_post::Coolant::Off));
         }
-        recs.push(QRec::Stop);
+        recs.push(if op.live.is_some() {
+            QRec::LiveOff
+        } else {
+            QRec::Stop
+        });
         last = Some(at);
     }
     // the last tool out to the index point the same way before the home (the home's own move is
     // the machine's, from a known point clear of the work)
     if let (Some(ix), Some(e)) = (index, last) {
-        let stop = recs.pop();
+        let stop = if matches!(recs.last(), Some(QRec::Stop)) {
+            recs.pop()
+        } else {
+            None
+        };
         let mut at = e;
         for p in [[e[0], e[1].max(ix[1])], ix] {
             if p != at {
@@ -508,6 +601,10 @@ pub fn motions(p: &QProgram) -> Vec<Motion> {
             },
             QRec::Stop => Motion::Stop,
             QRec::Home => Motion::Home,
+            QRec::LiveOn { c, rpm } => Motion::LiveOn { c: *c, rpm: *rpm },
+            QRec::Rapid3(p) => Motion::Rapid3(*p),
+            QRec::Feed3(p, f) => Motion::Feed3(*p, *f),
+            QRec::LiveOff => Motion::LiveOff,
         })
         .collect()
 }
@@ -557,6 +654,7 @@ pub fn print(p: &QProgram, d: &Dialect) -> String {
         emit(fill(&l, &[("units", d.units().to_string())]), &mut lines);
     }
     let mut pos: [Option<Q>; 2] = [None, None];
+    let mut posy: Option<Q> = None;
     let mut feed: Option<Q> = None;
     let mut motion: Option<&str> = None;
     let thread_g = d.s("thread").to_string();
@@ -654,6 +752,62 @@ pub fn print(p: &QProgram, d: &Dialect) -> String {
                     emit(l, &mut lines);
                 }
             }
+            QRec::LiveOn { c, rpm } => {
+                for l in d.lines("c_on") {
+                    emit(l, &mut lines);
+                }
+                emit(fill(d.s("c_index"), &[("c", num(*c))]), &mut lines);
+                for l in d.lines("live_on") {
+                    emit(fill(&l, &[("rpm", rpm.to_string())]), &mut lines);
+                }
+                // a live op's moves start at Y0 (every live op ends there; turning is on centre)
+                posy = Some(0);
+                motion = None;
+                feed = None;
+            }
+            QRec::LiveOff => {
+                for l in d.lines("live_off") {
+                    emit(l, &mut lines);
+                }
+                for l in d.lines("c_off") {
+                    emit(l, &mut lines);
+                }
+                motion = None;
+                feed = None;
+            }
+            QRec::Rapid3(v) | QRec::Feed3(v, _) => {
+                let g = if matches!(r, QRec::Rapid3(_)) {
+                    "G00"
+                } else {
+                    "G01"
+                };
+                let mut w: Vec<String> = Vec::new();
+                if motion != Some(g) {
+                    w.push(g.to_string());
+                    motion = Some(g);
+                }
+                if pos[0] != Some(v[0]) {
+                    w.push(format!("X{}", num(v[0])));
+                    pos[0] = Some(v[0]);
+                }
+                if posy != Some(v[1]) {
+                    w.push(format!("Y{}", num(v[1])));
+                    posy = Some(v[1]);
+                }
+                if pos[1] != Some(v[2]) {
+                    w.push(format!("Z{}", num(v[2])));
+                    pos[1] = Some(v[2]);
+                }
+                if let QRec::Feed3(_, f) = r
+                    && feed != Some(*f)
+                {
+                    w.push(format!("F{}", fnum(*f, d.feed_decimals)));
+                    feed = Some(*f);
+                }
+                if w.len() > 1 || (w.len() == 1 && !w[0].starts_with('G')) {
+                    emit(w.join(" "), &mut lines);
+                }
+            }
         }
     }
     for l in d.lines("program_close") {
@@ -715,6 +869,18 @@ pub fn read(text: &str, d: &Dialect) -> Result<Vec<Motion>, ReadError> {
     let mut motion: Option<String> = None;
     let mut ops = 0usize;
     let mut last_max: Option<Q> = None;
+    // live tooling: the blocks as the dialect writes them, matched line by line in order
+    let c_on = d.lines("c_on");
+    let c_off = d.lines("c_off");
+    let live_on = d.lines("live_on");
+    let live_off = d.lines("live_off");
+    let c_index = d.s("c_index").to_string();
+    let mut live = false;
+    let mut posy: Option<Q> = None;
+    let mut pend_c: Option<Q> = None;
+    let mut pend_rpm: Option<Q> = None;
+    let mut on_at = 0usize;
+    let mut off_at = 0usize;
     for (ln, raw) in text.lines().enumerate() {
         let ln = ln + 1;
         let mut s = raw.trim().to_string();
@@ -737,6 +903,65 @@ pub fn read(text: &str, d: &Dialect) -> Result<Vec<Motion>, ReadError> {
         }
         let words: Vec<&str> = s.split_whitespace().collect();
         let words: Vec<&str> = words.into_iter().filter(|w| !w.starts_with('N')).collect();
+        {
+            let line = words.join(" ");
+            if !line.is_empty() {
+                // the live blocks: c_on, then the C index, then live_on; live_off, then c_off
+                if !live && pend_c.is_none() && on_at == 0 && c_on.contains(&line) {
+                    continue;
+                }
+                if !live
+                    && on_at == 0
+                    && !c_index.is_empty()
+                    && let Some(v) = capture(&c_index, &line, "c")
+                {
+                    pend_c = Some(parse_q(&v, k).ok_or(err(ln, &format!("C `{v}`")))?);
+                    continue;
+                }
+                if !live
+                    && pend_c.is_some()
+                    && on_at < live_on.len()
+                    && let Some(v) = capture(&live_on[on_at], &line, "rpm")
+                {
+                    if !v.is_empty() {
+                        pend_rpm = Some(parse_q(&v, 0).ok_or(err(ln, &format!("live rpm `{v}`")))?);
+                    }
+                    on_at += 1;
+                    if on_at == live_on.len() {
+                        out.push(Motion::LiveOn {
+                            c: pend_c.take().unwrap_or(0),
+                            rpm: pend_rpm
+                                .take()
+                                .ok_or(err(ln, "a live tool started with no speed"))?,
+                        });
+                        live = true;
+                        on_at = 0;
+                        posy = Some(0);
+                        motion = None;
+                        feed = None;
+                    }
+                    continue;
+                }
+                if live && off_at < live_off.len() && live_off[off_at] == line {
+                    off_at += 1;
+                    if off_at == live_off.len() {
+                        out.push(Motion::LiveOff);
+                        live = false;
+                        off_at = 0;
+                        posy = None;
+                        motion = None;
+                        feed = None;
+                    }
+                    continue;
+                }
+                if !live && c_off.contains(&line) && matches!(out.last(), Some(Motion::LiveOff)) {
+                    continue;
+                }
+                if pend_c.is_some() {
+                    return Err(err(ln, "a C index not followed by the live tool's start"));
+                }
+            }
+        }
         if words.is_empty() {
             if let Some(c) = &comment
                 && is_op_comment(raw)
@@ -753,6 +978,7 @@ pub fn read(text: &str, d: &Dialect) -> Result<Vec<Motion>, ReadError> {
             continue;
         }
         let mut x: Option<Q> = None;
+        let mut y: Option<Q> = None;
         let mut z: Option<Q> = None;
         let mut i_: Option<Q> = None;
         let mut k_: Option<Q> = None;
@@ -771,6 +997,8 @@ pub fn read(text: &str, d: &Dialect) -> Result<Vec<Motion>, ReadError> {
                 },
                 "X" => x = Some(parse_q(v, k).ok_or(err(ln, &format!("X `{v}`")))?),
                 "Z" => z = Some(parse_q(v, k).ok_or(err(ln, &format!("Z `{v}`")))?),
+                "Y" if live => y = Some(parse_q(v, k).ok_or(err(ln, &format!("Y `{v}`")))?),
+                "Y" => return Err(err(ln, "a Y move outside a live op")),
                 "I" => i_ = Some(parse_q(v, k).ok_or(err(ln, &format!("I `{v}`")))?),
                 "K" if thread_word != 'K' || gm.as_deref() != Some(thread_g.as_str()) => {
                     k_ = Some(parse_q(v, k).ok_or(err(ln, &format!("K `{v}`")))?)
@@ -833,7 +1061,7 @@ pub fn read(text: &str, d: &Dialect) -> Result<Vec<Motion>, ReadError> {
         if !other.is_empty() && others.iter().any(|w| w == other) {
             return Err(err(ln, &format!("`{other}`: the program is not in those units")));
         }
-        if gm.is_none() && x.is_none() && z.is_none() {
+        if gm.is_none() && x.is_none() && y.is_none() && z.is_none() {
             // a setting or a home line
             if d.lines("home").iter().any(|h| h == &line) && !matches!(out.last(), Some(Motion::Home)) {
                 out.push(Motion::Home);
@@ -853,6 +1081,16 @@ pub fn read(text: &str, d: &Dialect) -> Result<Vec<Motion>, ReadError> {
             feed = Some(parse_q(fv, d.feed_decimals).ok_or(err(ln, &format!("F `{fv}`")))?);
         }
         pos = [Some(to[0]), Some(to[1])];
+        if live {
+            let to3 = [to[0], y.or(posy).ok_or(err(ln, "no Y yet"))?, to[1]];
+            posy = Some(to3[1]);
+            match g.as_str() {
+                "G00" => out.push(Motion::Rapid3(to3)),
+                "G01" => out.push(Motion::Feed3(to3, feed.ok_or(err(ln, "a feed with no F"))?)),
+                _ => return Err(err(ln, &format!("motion `{g}` in a live op"))),
+            }
+            continue;
+        }
         match g.as_str() {
             "G00" => out.push(Motion::Rapid(to)),
             "G01" => out.push(Motion::Feed(to, feed.ok_or(err(ln, "a feed with no F"))?)),
@@ -883,6 +1121,19 @@ pub fn read(text: &str, d: &Dialect) -> Result<Vec<Motion>, ReadError> {
         }
     }
     Ok(out)
+}
+
+/// The value a template's `{key}` stands for in a line it matches (empty for a template without
+/// it); None: the line is not the template's.
+fn capture(tpl: &str, line: &str, key: &str) -> Option<String> {
+    let mark = format!("{{{key}}}");
+    match tpl.split_once(&mark) {
+        None => (tpl == line).then(String::new),
+        Some((a, b)) => {
+            let mid = line.strip_prefix(a)?.strip_suffix(b)?;
+            (!mid.is_empty() && !mid.contains(' ')).then(|| mid.to_string())
+        }
+    }
 }
 
 fn is_op_comment(raw: &str) -> bool {
@@ -952,6 +1203,48 @@ pub fn round_trip(p: &QProgram, d: &Dialect) -> Result<(String, Vec<Motion>), St
     Ok((text, back))
 }
 
+/// A live op's posted moves, as the text means them, per op (None for a turning op): its start
+/// (the tip where its first own move begins, at Y0) and its moves, (x radius, y, z) in mm.
+pub fn posted_live(
+    ms: &[Motion],
+    n_ops: usize,
+    d: &Dialect,
+) -> Vec<Option<([f64; 3], Vec<crate::live::LStep>)>> {
+    let (un, ud) = d.mm_per_unit(d.decimals);
+    let mm = |p: [Q; 3]| {
+        [
+            p[0] as f64 * un / (2.0 * ud),
+            p[1] as f64 * un / ud,
+            p[2] as f64 * un / ud,
+        ]
+    };
+    let mut out: Vec<Option<([f64; 3], Vec<crate::live::LStep>)>> = vec![None; n_ops];
+    let mut cur: Option<usize> = None;
+    let mut last: Option<[Q; 3]> = None;
+    for m in ms {
+        match m {
+            Motion::Op(i) => cur = Some(*i),
+            Motion::Home => last = None,
+            Motion::Rapid(p) | Motion::Feed(p, _) => last = Some([p[0], 0, p[1]]),
+            Motion::Arc { to, .. } | Motion::Thread { to, .. } => last = Some([to[0], 0, to[1]]),
+            Motion::Rapid3(p) | Motion::Feed3(p, _) => {
+                if let (Some(oi), Some(from)) = (cur, last)
+                    && oi < n_ops
+                {
+                    let e = out[oi].get_or_insert_with(|| (mm(from), Vec::new()));
+                    e.1.push(match m {
+                        Motion::Rapid3(_) => crate::live::LStep::Rapid(mm(*p)),
+                        _ => crate::live::LStep::Feed(mm(*p)),
+                    });
+                }
+                last = Some(*p);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// The posted motions as reference-point moves per op, for certify: (move, cutting, rapid,
 /// step); the step indices count the op's posted moves.
 pub fn posted_moves(ms: &[Motion], ops: &[OpPath], d: &Dialect) -> Vec<Vec<PMove>> {
@@ -985,6 +1278,12 @@ pub fn posted_moves(ms: &[Motion], ops: &[OpPath], d: &Dialect) -> Vec<Vec<PMove
                 p[1] as f64 * un / ud - tip[1],
             ]
         };
+        if let Motion::Rapid3(p) | Motion::Feed3(p, _) = m {
+            // a live op's own move: certified on the part turned to C (posted_live); the tip
+            // ends it at Y0, where the next leg starts
+            last = Some([p[0], p[2]]);
+            continue;
+        }
         let at = last.map(refp);
         let (mv, cut, rapid) = match m {
             Motion::Rapid(p) => {

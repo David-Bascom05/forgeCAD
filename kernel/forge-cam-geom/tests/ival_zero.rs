@@ -16,6 +16,9 @@ impl Num for Si {
     fn c(x: f64) -> Si {
         Si(Ival::pt(x))
     }
+    fn enclosing(v: Ival) -> Si {
+        Si(v)
+    }
     fn add(self, o: Si) -> Si {
         Si(self.0.add_strict(o.0))
     }
@@ -55,6 +58,16 @@ impl Num for Sd {
         Sd {
             v: Si::c(x),
             g: [SZ; 3],
+        }
+    }
+    fn enclosing(v: Ival) -> Sd {
+        let all = Si(Ival {
+            lo: f64::NEG_INFINITY,
+            hi: f64::INFINITY,
+        });
+        Sd {
+            v: Si(v),
+            g: [all; 3],
         }
     }
     fn add(self, o: Sd) -> Sd {

@@ -58,6 +58,7 @@ enum V {
     Tool(usize),
     Chuck(Chuck),
     Setup(usize),
+    LiveTool(usize),
     #[allow(dead_code)]
     Op(usize),
 }
@@ -125,6 +126,13 @@ pub struct TurnCam {
     tool_insert: Vec<Option<String>>,
     /// The cutting data of the tool `tool_of` last handed an op.
     pending_cut: Option<Cutting>,
+    /// Per part, the finished part (with what live tools make), where it is not the turned part
+    /// itself (`part(.., turned: FEATURE)`); else None and the turned part is the part.
+    finished: Vec<Option<forge_topo::Body>>,
+    /// Per part, the body the live ops are checked against (the finished part, or the part).
+    bodies: Vec<forge_topo::Body>,
+    /// Live tools: the library's tool, its station, its reach from the tip (stickout).
+    live_tools: Vec<(forge_tooling::Tool, u32, f64)>,
 }
 
 /// A region's box: [ρ_min, z_min, ρ_max, z_max].
@@ -573,7 +581,9 @@ impl TurnCam {
                     name: name.into(),
                     kind: kind.into(),
                     status: "planned".into(),
-                    moves: me.paths.last().map_or(0, |p| p.2.steps.len()),
+                    moves: me.paths.last().map_or(0, |p| {
+                        p.2.live.as_ref().map_or(p.2.steps.len(), |l| l.moves.len())
+                    }),
                     refusal: None,
                     cutting: me.pending_cut.take(),
                 });
@@ -614,10 +624,51 @@ impl TurnCam {
                     ));
                 }
                 let body = run.body.ok_or("the part has no body")?;
-                let hp = forge_turn::profile::half_profile(&body)
-                    .map_err(|e| format!("the part is not a turned part about its z axis: {e:?}"))?;
+                // `turned: FEATURE`: the part as it stood after that feature is what is turned;
+                // the features after it (cross holes, flats) are the live tools', checked on the
+                // finished part
+                let (turned, finished) = match a.get("turned") {
+                    None => (body.clone(), None),
+                    Some(V::Str(feat)) => {
+                        let (r, _) = forge_lang::run(
+                            &src,
+                            forge_lang::Options {
+                                until: Some(feat.clone()),
+                                ..Default::default()
+                            },
+                            Default::default(),
+                        );
+                        if !r.ok() {
+                            return Err(format!(
+                                "turned: `{feat}`: the part up to it does not build: {:?}",
+                                r.errors.first()
+                            ));
+                        }
+                        let b = r
+                            .body
+                            .ok_or_else(|| format!("turned: `{feat}`: the part has no body there"))?;
+                        (b, Some(body.clone()))
+                    }
+                    Some(v) => {
+                        return Err(format!(
+                            "turned: the name of the part's last turned feature, not {v:?}"
+                        ));
+                    }
+                };
+                let hp = forge_turn::profile::half_profile(&turned).map_err(|e| {
+                    format!(
+                        "the part is not a turned part about its z axis: {e:?}{}",
+                        if a.contains_key("turned") {
+                            ""
+                        } else {
+                            " (a part with cross holes or flats: `turned:` names its last turned feature, and live ops make the rest)"
+                        }
+                    )
+                })?;
                 self.stocks.push(Self::stock_of(a, dir)?);
                 self.parts.push(hp);
+                self.finished.push(finished);
+                self.bodies.push(body);
                 Ok(V::Part(self.parts.len() - 1))
             }
             "lathe_tool" => {
@@ -825,6 +876,141 @@ impl TurnCam {
                 let r = ops::part_off(&self.setups[si].1, &t, st, num(a, "at", None)?);
                 op(self, "part-off", r, si)
             }
+            "live_tool" => {
+                // a drill or end mill from the tooling library, driven in the turret: station t,
+                // reach (its stickout from the turret, default its flutes + 5)
+                let id = text(a, "#0", None)?;
+                let t = self
+                    .lib
+                    .tools
+                    .iter()
+                    .find(|x| x.id == id)
+                    .ok_or_else(|| format!("no tool `{id}` in the tooling library"))?
+                    .clone();
+                let st = num(a, "t", None)?;
+                if !(st >= 1.0 && st.fract() == 0.0) {
+                    return Err(format!("t: a turret station from 1, not {st}"));
+                }
+                let reach = num(a, "reach", Some(t.lcf + 5.0))?;
+                if !(reach.is_finite() && reach >= t.lcf) {
+                    return Err(format!(
+                        "reach: {reach} is less than `{id}`'s flutes ({} mm): the tool sticks out at least that far",
+                        t.lcf
+                    ));
+                }
+                t.shape(reach, None).map_err(|e| format!("`{id}`: {e:?}"))?;
+                self.live_tools.push((t, st as u32, reach));
+                Ok(V::LiveTool(self.live_tools.len() - 1))
+            }
+            "cross_hole" | "face_hole" | "cross_flat" => {
+                let si = self.setup_of(a)?;
+                let ti = match named(a, "tool")? {
+                    V::LiveTool(i) => *i,
+                    v => return Err(format!("`tool:` is a live_tool, not {v:?}")),
+                };
+                if self.setups[si].1.start.is_some() {
+                    return Err(format!(
+                        "{f}: live ops on a second operation (`from:`) come later: make them in the first"
+                    ));
+                }
+                for k in [
+                    "rpm", "feed", "c", "to", "peck", "z", "r", "x", "from", "step", "over",
+                ] {
+                    if let Some(V::Num(x)) = a.get(k)
+                        && !x.is_finite()
+                    {
+                        return Err(format!(
+                            "BadValue: `{k}: {x}` is not a finite number. SetArg {k}: a number"
+                        ));
+                    }
+                }
+                let (t, st, reach) = self.live_tools[ti].clone();
+                let rpm = num(a, "rpm", None).map_err(|_| {
+                    format!(
+                        "{f}: `rpm:`, the live tool's speed (rpm), is the op's: SetArg rpm: a whole number"
+                    )
+                })?;
+                if !(rpm >= 1.0 && rpm.fract() == 0.0) {
+                    return Err(format!("`rpm:` is a whole number of rpm, not {rpm}"));
+                }
+                let feed = num(a, "feed", None).map_err(|_| {
+                    format!(
+                        "{f}: `feed:`, the live tool's feed in mm/min, is the op's: SetArg feed: a number"
+                    )
+                })?;
+                if !feed.is_finite() || feed <= 0.0 {
+                    return Err(format!("`feed:` is mm/min above 0, not {feed}"));
+                }
+                let lt = forge_turn::live::LiveTool {
+                    id: t.id.clone(),
+                    d: t.dc,
+                    len: reach,
+                    rpm,
+                    f: feed,
+                };
+                let c = num(a, "c", Some(0.0))?;
+                let s = &self.setups[si].1;
+                let r = match f {
+                    "cross_hole" => {
+                        if t.kind != forge_tooling::Kind::Drill {
+                            return Err(format!("cross_hole: `{}` is not a drill", t.id));
+                        }
+                        forge_turn::live::hole(
+                            s,
+                            &lt,
+                            st,
+                            forge_turn::live::LiveKind::Radial,
+                            num(a, "z", None)?,
+                            c,
+                            num(a, "to", None)?,
+                            num(a, "peck", Some(0.0))?,
+                        )
+                    }
+                    "face_hole" => {
+                        if t.kind != forge_tooling::Kind::Drill {
+                            return Err(format!("face_hole: `{}` is not a drill", t.id));
+                        }
+                        forge_turn::live::hole(
+                            s,
+                            &lt,
+                            st,
+                            forge_turn::live::LiveKind::Axial,
+                            num(a, "r", None)?,
+                            c,
+                            num(a, "to", None)?,
+                            num(a, "peck", Some(0.0))?,
+                        )
+                    }
+                    _ => {
+                        if t.kind == forge_tooling::Kind::Drill {
+                            return Err(format!(
+                                "cross_flat: `{}` is a drill: a flat needs an end mill",
+                                t.id
+                            ));
+                        }
+                        forge_turn::live::flat_op(
+                            s,
+                            &lt,
+                            st,
+                            c,
+                            num(a, "x", None)?,
+                            num(a, "from", None)?,
+                            num(a, "to", None)?,
+                            num(a, "step", Some(0.5 * t.dc))?,
+                            num(a, "over", Some(0.5 * t.dc))?,
+                        )
+                    }
+                };
+                // the op's own rpm is the live tool's (not the turning spindle's G97)
+                let kind = f.replace('_', "-");
+                self.pending_cut = Some(Cutting {
+                    vc: std::f64::consts::PI * t.dc * rpm / 1000.0,
+                    f: feed / rpm,
+                    ap: 0.0,
+                    source: "the op's rpm: and feed:".into(),
+                });
+                op(self, &kind, r, si)
+            }
             "turn_drill" => {
                 let si = self.setup_of(a)?;
                 let (t, st) = self.tool_of(a)?;
@@ -943,10 +1129,29 @@ impl TurnCam {
                     }
                 }
                 let rep = certify_memo(s, &job, &posted, self.exact)?;
-                Ok((text, rep))
+                let live = post::posted_live(&motions, job.len(), &d);
+                Ok((text, rep, live))
             });
         match r {
-            Ok((text, rep)) => {
+            Ok((text, mut rep, live)) => {
+                // the live ops' own moves, as the text means them: milling on the part turned to C
+                for (k, lp) in live.iter().enumerate() {
+                    let Some(lp) = lp else { continue };
+                    match self.certify_live(si, &job[k], lp) {
+                        Ok(refs) => rep.refusals.extend(refs.into_iter().map(|mut r| {
+                            r.op = k;
+                            r
+                        })),
+                        Err(e) => rep.refusals.push(ops::Refusal {
+                            op: k,
+                            step: 0,
+                            body: "live tool".into(),
+                            rule: "live".into(),
+                            verdict: e,
+                            at: [f64::NAN, f64::NAN],
+                        }),
+                    }
+                }
                 for (k, &i) in idx.iter().enumerate() {
                     let refs: Vec<_> = rep.refusals.iter().filter(|x| x.op == k).collect();
                     let o = &mut self.ops[i];
@@ -982,6 +1187,208 @@ impl TurnCam {
             }
         }
         self.programs.push(out);
+    }
+
+    /// A live op's own moves certified as a milling op (forge_cam::ops::certify_fixtured) in the
+    /// frame whose +z is the tool's axis away from the work (forge_turn::live::frame): the part
+    /// (the finished one) turned to C by the machine's C sign, its faces' mu grown by the turn's
+    /// rounding (forge_cam::pose::grow); the stock as the box of the bar's cylinder (more than is
+    /// there: rapids kept clear of it are clear of the real stock). The chuck and the other
+    /// workholding by the turning check of the tool's section (below). The live tool's holder is
+    /// not modelled: the tool is checked out to its reach.
+    fn certify_live(
+        &self,
+        si: usize,
+        op: &OpPath,
+        posted: &([f64; 3], Vec<forge_turn::live::LStep>),
+    ) -> Result<Vec<ops::Refusal>, String> {
+        let lv = op.live.as_ref().ok_or("not a live op")?;
+        use forge_cam::pose::{self, Turn};
+        use forge_turn::live::{LStep, frame};
+        let s = &self.setups[si].1;
+        let pi = self.setup_part[si];
+        let sign = s
+            .machine
+            .as_ref()
+            .and_then(|m| m.c)
+            .map(|c| c.0)
+            .ok_or("a live op needs a machine with C")?;
+        let q = frame(lv.kind);
+        let turn = Turn::of(&q).after(&Turn::about_z(sign * lv.c));
+        let col = |j: usize| forge_math::Vec3::new(turn.m[0][j], turn.m[1][j], turn.m[2][j]);
+        let fr = forge_math::Frame::from_axes(forge_math::Point3::ORIGIN, col(0), col(1), col(2))
+            .ok_or("the turn to C is not a rotation")?;
+        let moved = forge_asm::check::rigid_copy(&self.bodies[pi], &fr);
+        // faces the checker cannot take as they are (a curved face trimmed by another curved
+        // face: a hole across the round) are taken whole: sound, and stricter
+        let (mut part, whole) = match forge_cam::lower::lower(&moved) {
+            Ok(f) => (f, false),
+            Err(e) => forge_cam::lower3d::lower_surfacing(&moved)
+                .map(|x| (x.0, !x.1.is_empty()))
+                .map_err(|_| format!("the part turned to C {} cannot be checked yet: {e:?}", lv.c))?,
+        };
+        pose::grow(&mut part, &turn);
+        // boxes in the machine's frame (x, y, z) taken into the check's, exactly (a permutation)
+        let boxed = |lo: [f64; 3], hi: [f64; 3]| {
+            let (a, b) = pose::map_box(&q, lo, hi);
+            forge_cam::ops::Stock { min: a, max: b }.faces()
+        };
+        let rb = s.bar_r.max(s.grip_r.unwrap_or(0.0));
+        let c = &s.chuck;
+        let zb = c.z_face - c.grip - c.body_len;
+        let stock = boxed([-rb, -rb, zb], [rb, rb, s.bar_front]);
+        let tool = {
+            let lt = self
+                .live_tools
+                .iter()
+                .find(|(t, st, r)| t.id == op.tool.id && *st == op.t && *r == lv.len)
+                .ok_or("the live tool")?;
+            let shape = lt.0.shape(lt.2, None).map_err(|e| format!("{e:?}"))?;
+            forge_cam::ops::ToolUse {
+                t: lt.1,
+                tool: lt.0.clone(),
+                holder: None,
+                stickout: lt.2,
+                shape,
+                probe: false,
+            }
+        };
+        let to = |p: [f64; 3]| pose::apply(&q, p);
+        let path = forge_cam::ops::OpPath {
+            tool: 0,
+            start: to(posted.0),
+            moves: posted
+                .1
+                .iter()
+                .map(|m| match *m {
+                    LStep::Rapid(p) => forge_cam::ops::PMove::Rapid { to: to(p) },
+                    LStep::Feed(p) => forge_cam::ops::PMove::Line {
+                        to: to(p),
+                        f: lv.f,
+                        phase: forge_cam::ops::Phase::Cut,
+                    },
+                })
+                .collect(),
+            rpm: lv.rpm,
+            coolant: forge_post::Coolant::Off,
+        };
+        let clearance = s.holder_clearance.max(s.rapid_clearance);
+        let sum = forge_cam::ops::certify(&path, &tool, &part, &stock, s.tol, clearance);
+        let mut out = Vec::new();
+        // the chuck and the other workholding, as they turn: the tool's section at Y0 along each
+        // move's (x, z), held to the fixture clearance (forge_turn::check). A point of the tool off
+        // Y0 is farther from the spindle axis than its section's, and each holder is a union of
+        // discs about the axis, so its distance is no less
+        let mut holders = vec![(
+            "chuck".to_string(),
+            forge_turn::check::Obstacle::of("chuck", &s.chuck_region(), 0.0).map_err(|e| format!("{e:?}"))?,
+        )];
+        for (n, r) in &s.fixtures {
+            holders.push((
+                n.clone(),
+                forge_turn::check::Obstacle::of(n, r, 0.0).map_err(|e| format!("{e:?}"))?,
+            ));
+        }
+        // G5 for the live moves: Y against its travel; X and Z through the station's offsets when
+        // the setup is placed (joint = tip + offset; X a radius), as the turning moves are
+        let travel = |i: usize, p: [f64; 3]| -> Option<String> {
+            let m = s.machine.as_ref()?;
+            if let Some(Some([lo, hi])) = m.y
+                && !(p[1] >= lo && p[1] <= hi)
+            {
+                return Some(format!(
+                    "Y {} mm is outside the travel, {} to {} mm (move {i})",
+                    mmw(p[1]),
+                    mmw(lo),
+                    mmw(hi)
+                ));
+            }
+            let pl = s.place.as_ref()?;
+            let (_, off) = pl.tools.iter().find(|(t, _)| *t == op.t)?;
+            if let Some([lo, hi]) = m.x {
+                let x = p[0] + off[0];
+                if !(x >= lo && x <= hi) {
+                    return Some(format!(
+                        "X (radius) {} mm is outside the travel, {} to {} mm (move {i})",
+                        mmw(x),
+                        mmw(lo),
+                        mmw(hi)
+                    ));
+                }
+            }
+            if let Some([lo, hi]) = m.z {
+                let z = p[2] + pl.z0 + off[1];
+                if !(z >= lo && z <= hi) {
+                    return Some(format!(
+                        "Z {} mm is outside the travel, {} to {} mm (move {i})",
+                        mmw(z),
+                        mmw(lo),
+                        mmw(hi)
+                    ));
+                }
+            }
+            None
+        };
+        let mut at = [posted.0[0], posted.0[2]];
+        for (i, m) in posted.1.iter().enumerate() {
+            let (LStep::Rapid(p) | LStep::Feed(p)) = *m;
+            if let Some(why) = travel(i, p) {
+                out.push(ops::Refusal {
+                    op: 0,
+                    step: i,
+                    body: "live tool".into(),
+                    rule: "travel (live)".into(),
+                    verdict: why,
+                    at: [p[0], p[2]],
+                });
+            }
+            let mv = forge_turn::check::Move::Line {
+                a: at,
+                b: [p[0], p[2]],
+            };
+            at = [p[0], p[2]];
+            for (n, obs) in holders.iter_mut() {
+                for b in &op.tool.bodies {
+                    let v = forge_turn::check::clearance(b, &mv, obs, s.fixture_clearance);
+                    if !matches!(v, forge_turn::check::Verdict::Clear { .. }) {
+                        out.push(ops::Refusal {
+                            op: 0,
+                            step: i,
+                            body: b.name.clone(),
+                            rule: format!("{n} (live)"),
+                            verdict: format!("{v:?}"),
+                            at,
+                        });
+                    }
+                }
+            }
+        }
+        if sum.clear {
+            return Ok(out);
+        }
+        let back = pose::inverse(&q);
+        out.extend(sum
+            .checks
+            .iter()
+            .map(|c| {
+                let m = pose::apply(&back, c.at);
+                ops::Refusal {
+                    op: 0,
+                    step: c.move_index,
+                    body: c.tool_part.to_string(),
+                    rule: format!("{} (live)", c.rule),
+                    verdict: if whole && c.rule == "gouge" {
+                        format!(
+                            "{} {}: a face of the part is taken whole here (a round trimmed by a hole across it, which the checker cannot take yet), so this may be its extra: refused, never wrong. Drill from a flat, or wait for trimmed curved faces (gaps-plan 1c)",
+                            c.verdict, c.other
+                        )
+                    } else {
+                        format!("{} {}", c.verdict, c.other)
+                    },
+                    at: [m[0], m[2]],
+                }
+            }));
+        Ok(out)
     }
 
     /// "full", "except G5" (no machine, or a machine but no placement: the spans only), or
@@ -1280,6 +1687,9 @@ fn run_with(src: &str, dir: &Path, exact: bool, lib: std::sync::Arc<forge_toolin
         setup_part: vec![],
         tool_insert: vec![],
         pending_cut: None,
+        finished: vec![],
+        bodies: vec![],
+        live_tools: vec![],
     };
     let prog = match syntax::parse(src) {
         Ok(p) => p,
@@ -1358,6 +1768,14 @@ fn run_with(src: &str, dir: &Path, exact: bool, lib: std::sync::Arc<forge_toolin
             .push("no lathe_program(..): nothing is posted or certified".into());
     }
     cam
+}
+
+/// A length in mm as a person reads it: to 0.001, no trailing zeros, a true minus sign.
+fn mmw(x: f64) -> String {
+    let s = format!("{x:.3}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    let s = if s == "-0" { "0" } else { s };
+    s.replace('-', "\u{2212}")
 }
 
 #[cfg(test)]

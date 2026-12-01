@@ -135,6 +135,8 @@ pub fn groups(s: &Shell) -> Vec<(&'static str, Vec<Button>, Vec<Button>)> {
         let t = of("Turning");
         let (big, small) = t.split_at(3.min(t.len()));
         out.push(("Turning", big.to_vec(), small.to_vec()));
+        // the spindle held at C: holes across and in the face, flats
+        out.push(("Live Tools", of("Live Tools"), vec![]));
         out.push((
             "View",
             vec![("Section View", "cam_lathe", a(Ask::SectionView), w.turnview.open)],
@@ -431,6 +433,10 @@ impl Shell {
                     let lathe = w.stmt(&su).is_some_and(|s| s.func == "lathe_setup");
                     let label = match w.run.as_ref().and_then(|r| r.setup(&su)) {
                         Some(_) if lathe => format!("{su}  ·  lathe"),
+                        // an indexed setup: its rotaries in place of the cycle time
+                        Some(s) if s.rotary.is_some() => {
+                            format!("{su}  ·  {}  ·  {}", wcs_word(s.offset), s.rotary.as_ref().map_or("", |r| r.words.as_str()))
+                        }
                         Some(s) => {
                             let tsum: f64 = w.run.as_ref().map_or(0.0, |r| r.ops.iter().filter(|o| o.setup == su).map(|o| o.time_s).sum());
                             if let Some(c) = w.run.as_ref().and_then(|r| r.setup_cycle(&su)) {
@@ -953,9 +959,31 @@ fn details(
             };
             fact(ui, t, "Machine", &machine_words(&su.machine), width, t.ink);
             fact(ui, t, "Work offset", &wcs_word(su.offset), width, t.ink);
-            // after another setup in one program: the stop before it, and its own offset
+            // an indexed setup: its rotaries, and the offset computed from the record's pivots
+            if let Some(rt) = &su.rotary {
+                fact(ui, t, "Rotaries", &rt.words, width, t.ink);
+                if let Some(p) = rt.at {
+                    fact(
+                        ui,
+                        t,
+                        "Offset (computed)",
+                        &offset_words(p),
+                        width,
+                        t.ink,
+                    );
+                }
+            }
+            // after another setup in one program: the stop (or the index) before it
             if let Some(words) = stop_words(w, id) {
-                let r = fact_r(ui, t, "Program stop", "M00 before it", width, t.ink);
+                let indexed = words.contains("No stop.");
+                let r = fact_r(
+                    ui,
+                    t,
+                    if indexed { "Before it" } else { "Program stop" },
+                    if indexed { "retract, index" } else { "M00 before it" },
+                    width,
+                    t.ink,
+                );
                 places.push(("cam:setup:stop".into(), r.rect));
                 note(ui, &words, width, t.ink2);
             }
@@ -1197,7 +1225,13 @@ fn details(
                 // one line, the reason on hover
                 let (words, tip) = if l.abs() <= tol + 1e-9 {
                     (
-                        format!("{} mm · on its wall", num(l)),
+                        // a slightly negative distance is the cutter on its wall, within the
+                        // setup's tolerance: said so, not read as a gouge
+                        if l < 0.0 {
+                            format!("{} mm on its wall (within the {} mm tolerance)", num(l).replace('-', "\u{2212}"), num(tol))
+                        } else {
+                            format!("{} mm · on its wall", num(l))
+                        },
                         format!(
                             "The cutter touches the wall it finishes, as a finishing pass is meant to; a gouge would be under −{} mm (the setup's tolerance).",
                             num(tol)
@@ -1474,10 +1508,21 @@ fn stop_words(w: &CamWs, setup: &str) -> Option<String> {
     run.programs.iter().find_map(|p| {
         let k = p.setups.iter().position(|s| s == setup)?;
         (k > 0).then(|| {
-            format!(
-                "In program {} it runs after {}: the program stops (M00, spindle and coolant off, Z home) for the part to be refixtured, then sets this setup's own work offset.",
-                p.name, p.setups[k - 1]
-            )
+            // two indexed setups of the part on one fixture: no stop, an index
+            let here = run.setup(setup);
+            let before = run.setup(&p.setups[k - 1]);
+            match (here, before) {
+                (Some(a), Some(b)) if a.rotary.is_some() && b.rotary.is_some() && a.fixture == b.fixture => format!(
+                    "In program {} it runs after {}, the part as it sits on the table: the tool retracts to Z home, the rotaries index to {}, then this setup's own work offset. No stop.",
+                    p.name,
+                    p.setups[k - 1],
+                    a.rotary.as_ref().map_or(String::new(), |r| r.words.clone())
+                ),
+                _ => format!(
+                    "In program {} it runs after {}: the program stops (M00, spindle and coolant off, Z home) for the part to be refixtured, then sets this setup's own work offset.",
+                    p.name, p.setups[k - 1]
+                ),
+            }
         })
     })
 }
@@ -1599,9 +1644,12 @@ fn op_dialog(
     set_flags("cam:op:arg:", &d.flags);
     let tabs_of = schema::tabs(spec);
     let (mut ok, mut cancel, mut apply, mut close) = (false, false, false, false);
+    // the tools of the op's family: a live op's live tools, a turning op's lathe tools, a mill's
+    let want = super::schema::tool_func(spec.func);
     let tools: Vec<(String, String)> = w
         .tools()
         .iter()
+        .filter(|s| s.func == want)
         .map(|s| {
             (s.name.clone(), tool_words(w, s))
         })
@@ -1635,6 +1683,19 @@ fn op_dialog(
         .map(|s| (format!("{}.{s}", part.name), s.clone()))
         .collect();
     let new = d.id.is_none();
+    // what the sheet still lacks: OK is off until it is given (the reason on hover)
+    let lacking: Vec<&str> = spec
+        .fields
+        .iter()
+        .filter(|f| f.required && d.get(f.arg).trim().is_empty())
+        .map(|f| f.label)
+        .collect();
+    let off: Option<String> = (!lacking.is_empty()).then(|| {
+        let mut l: Vec<String> = lacking.iter().map(|x| x.to_lowercase()).collect();
+        let last = l.pop().unwrap_or_default();
+        let list = if l.is_empty() { last } else { format!("{} and {last}", l.join(", ")) };
+        format!("Give the {list}")
+    });
     let docked = w.dock.is_some();
     let r = dialog_host(w.dock, "cam-op-dialog", t, egui::Window::new("cam-op")
         .id(egui::Id::unique("cam-op-dialog"))
@@ -1678,6 +1739,9 @@ fn op_dialog(
             for f in spec.fields.iter().filter(|f| f.tab == tab) {
                 let key = format!("cam:op:arg:{}", f.arg);
                 let mut val = d.get(f.arg).to_string();
+                // a required field still empty: outlined, and OK is off until it is given
+                let empty_required = f.required && val.trim().is_empty();
+                let before = places.len();
                 // a default: its value where it is a number (or the tool's diameter gives one),
                 // "default" beside it, the rule on hover
                 let (hint, tip) = if f.required {
@@ -1811,6 +1875,11 @@ fn op_dialog(
                         note(ui, "Or pick the sketch's face in the view.", DLG_W, t.ink2);
                     }
                 }
+                if empty_required
+                    && let Some((_, r)) = places[before..].iter().find(|(k, _)| *k == key)
+                {
+                    ui.painter().rect_stroke(r.expand(1.5), 4.0, Stroke::new(1.5, t.warn), egui::StrokeKind::Outside);
+                }
                 d.set(f.arg, val);
             }
             if tab == Tab::Linking {
@@ -1851,16 +1920,17 @@ fn op_dialog(
                 note(ui, e, DLG_W, t.error);
             }
             if !docked {
-                (ok, cancel, apply) = foot(ui, t, "cam:op", true, places);
+                (ok, cancel, apply) = foot_off(ui, t, "cam:op", true, off.as_deref(), places);
             }
         });
     let rect = r.map(|r| r.response.rect);
     // docked: the commit buttons pinned under the sheet's body, always in sight
     if let Some(dock) = w.dock {
-        (ok, cancel, apply) = docked_foot(ctx, t, dock, "cam:op", true, places);
+        (ok, cancel, apply) = docked_foot(ctx, t, dock, "cam:op", true, off.as_deref(), places);
     }
-    // Enter is OK (Esc cancels: the shell's one level back, CamWs::escape; Tab moves on)
-    ok |= ctx.input(|i| i.key_pressed(egui::Key::Enter));
+    // Enter is OK (Esc cancels: the shell's one level back, CamWs::escape; Tab moves on); not
+    // while the sheet lacks what it needs
+    ok |= off.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Enter));
     if ok || apply {
         let missing: Vec<&str> = spec
             .fields
@@ -2020,9 +2090,12 @@ fn setup_dialog(
                         let r = Rect::from_min_max(pos2(ui.min_rect().left(), y0), pos2(ui.min_rect().left() + DLG_W, ui.cursor().min.y));
                         places.push(("cam:setup:dialog:stop".into(), r));
                     }
-                    let mut at = get(d, "at");
-                    arg_field(ui, t, "Placed at (machine)", &mut at, "unplaced: G5 spans only", "", "cam:setup:at", places);
-                    set(d, "at", at);
+                    // (an indexed setup's work offset is computed from the record: shown below)
+                    if rotary_machine(w, &get(d, "machine")).is_none() {
+                        let mut at = get(d, "at");
+                        arg_field(ui, t, "Placed at (machine)", &mut at, "unplaced: G5 spans only", "", "cam:setup:at", places);
+                        set(d, "at", at);
+                    }
                     heading(ui, t, "Workholding", DLG_W);
                     let mut fx = get(d, "fixture");
                     arg_choice(ui, t, "Fixture", &mut fx, &fixtures, "cam:setup:fixture", places);
@@ -2031,6 +2104,12 @@ fn setup_dialog(
                     arg_choice(ui, t, "Continue from", &mut fr, &froms, "cam:setup:from", places);
                     set(d, "from", fr);
                     heading(ui, t, "Part orientation", DLG_W);
+                    // on a machine with rotary axes the setup is indexed: the machine turns the
+                    // part (any direction, a hole's axis), the rotaries solved
+                    if let Some(rm) = rotary_machine(w, &get(d, "machine")) {
+                        indexed_orientation(ui, t, w, d, rm, places);
+                        return;
+                    }
                     // which of the part's axes points up the spindle, and a quarter turn about it
                     let ups: Vec<(String, String)> = [
                         ("", "+z, as modelled (default)"),
@@ -2157,7 +2236,7 @@ fn setup_dialog(
     let rect = r.map(|r| r.response.rect);
     // docked: the commit buttons pinned under the sheet's body, always in sight
     if let Some(dock) = w.dock {
-        (ok, cancel, _) = docked_foot(ctx, t, dock, "cam:setup", false, places);
+        (ok, cancel, _) = docked_foot(ctx, t, dock, "cam:setup", false, None, places);
     }
     // Enter is OK (Esc cancels: the shell's one level back, CamWs::escape; Tab moves on)
     ok |= ctx.input(|i| i.key_pressed(egui::Key::Enter));
@@ -2285,6 +2364,30 @@ fn lathe_dialog(
                         set(d, key, x);
                     }
                     note(ui, "Z is the spindle axis, Z0 where the part puts it; the bar is the stock, its front face the first face cut.", DLG_W, t.ink2);
+                    // the part as turned: up to one of its features, the rest the live tools'
+                    if let Some(pi) = w.parts.first().cloned()
+                        && let Some(ps) = w.stmts.iter().find(|s| s.role == super::doc::Role::Part).cloned()
+                    {
+                        heading(ui, t, "Turned part", DLG_W);
+                        let mut items: Vec<(String, String)> = vec![(String::new(), "the whole part (it must be turned all over)".into())];
+                        items.extend(
+                            part_features(&pi.src)
+                                .into_iter()
+                                .map(|n| (format!("\"{n}\""), format!("Up to {n} (the features after it are made by live tools)"))),
+                        );
+                        let was = ps.arg("turned").unwrap_or("").to_string();
+                        let mut tu = was.clone();
+                        arg_choice(ui, t, "Turned up to", &mut tu, &items, "cam:setup:turned", places);
+                        if tu != was {
+                            let e = if tu.is_empty() {
+                                super::doc::Edit::Unset { id: ps.name.clone(), arg: "turned".into() }
+                            } else {
+                                super::doc::Edit::Set { id: ps.name.clone(), arg: "turned".into(), text: tu }
+                            };
+                            w.edit(&e);
+                        }
+                        note(ui, "A part with cross holes, holes in the face or flats is turned as it stood after this feature; the features after it are made by live tools (Live Tools in the ribbon), each checked on the finished part.", DLG_W, t.ink2);
+                    }
                 }
                 _ => {
                     for (key, label, hint) in [
@@ -2308,7 +2411,7 @@ fn lathe_dialog(
     let rect = r.map(|r| r.response.rect);
     // docked: the commit buttons pinned under the sheet's body, always in sight
     if let Some(dock) = w.dock {
-        (ok, cancel, _) = docked_foot(ctx, t, dock, "cam:setup", false, places);
+        (ok, cancel, _) = docked_foot(ctx, t, dock, "cam:setup", false, None, places);
     }
     // Enter is OK (Esc cancels: the shell's one level back, CamWs::escape; Tab moves on)
     ok |= ctx.input(|i| i.key_pressed(egui::Key::Enter));
@@ -2563,6 +2666,7 @@ fn tools_window(ctx: &egui::Context, t: &Theme, v: Rect, w: &mut CamWs, places: 
     // two panes (the list, the tool shown) where the view has room, else one over the other
     let width = if w.turning() { 560.0_f32 } else { 860.0_f32 }.min(v.width() - 48.0).max(380.0);
     let mut add: Option<String> = None;
+    let mut add_live: Option<String> = None;
     let r = egui::Window::new("cam-tools")
         .id(egui::Id::unique("cam-tools-window"))
         .title_bar(false)
@@ -2586,6 +2690,8 @@ fn tools_window(ctx: &egui::Context, t: &Theme, v: Rect, w: &mut CamWs, places: 
             if w.turning() {
                 lathe_tools(ui, t, width, &f, &used, &mut add, places);
                 ui.add_space(8.0);
+                live_tools(ui, t, width, &f, &used, &w.lib, &mut add_live, places);
+                ui.add_space(8.0);
                 return;
             }
             ui.add_space(8.0);
@@ -2608,6 +2714,24 @@ fn tools_window(ctx: &egui::Context, t: &Theme, v: Rect, w: &mut CamWs, places: 
             text: format!("{name} = lathe_tool(\"{id}\", t: {tn})"),
         });
         add = None;
+    }
+    if let Some(id) = add_live {
+        // a live tool at the next free station
+        let tn = (1..)
+            .find(|k| !w.tools().iter().any(|s| s.arg("t") == Some(&k.to_string())))
+            .unwrap_or(1);
+        let name = super::doc::free_name(&w.stmts, &format!("t{tn}"));
+        let before = w
+            .tools()
+            .last()
+            .and_then(|s| w.stmts.iter().position(|x| x.name == s.name))
+            .and_then(|k| w.stmts.get(k + 1))
+            .or_else(|| w.stmts.iter().find(|s| s.role == super::doc::Role::Setup))
+            .map(|s| s.name.clone());
+        w.edit(&super::doc::Edit::Add {
+            before,
+            text: format!("{name} = live_tool(\"{id}\", t: {tn})"),
+        });
     }
     if let Some(id) = add {
         add_mill_tool(w, id);
@@ -3395,12 +3519,92 @@ fn lathe_tools(
                 }
             }
         });
+    // the table's file on hover, not in the words
+    let r0 = ui.cursor().min.y;
     note(
         ui,
-        "Inserts and holders decoded from their ISO codes (kernel/forge-turn/data/turning.toml); holder heads are generic: verify with the vendor.",
+        "Inserts and holders decoded from their ISO codes (ForgeCAD's turning table); holder heads are generic: verify with the vendor.",
         width,
         t.ink2,
     );
+    let r = Rect::from_min_max(pos2(ui.min_rect().left(), r0), pos2(ui.min_rect().left() + width, ui.cursor().min.y));
+    ui.interact(r, ui.scope_id().with("cam-turning-table"), Sense::hover())
+        .on_hover_text("kernel/forge-turn/data/turning.toml");
+}
+
+/// The tooling library's drills and flat end mills, driven in a lathe's turret: Add puts a
+/// `live_tool(..)` at the next free station.
+#[allow(clippy::too_many_arguments)]
+fn live_tools(
+    ui: &mut Ui,
+    t: &Theme,
+    width: f32,
+    f: &str,
+    used: &[String],
+    lib: &forge_tooling::Library,
+    add: &mut Option<String>,
+    places: &mut Places,
+) {
+    heading(ui, t, "Live tools", width);
+    let (r, _) = ui.allocate_exact_size(vec2(width, 150.0), Sense::hover());
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
+    egui::ScrollArea::vertical()
+        .id_salt("cam-live-tools")
+        .auto_shrink([false, false])
+        .show(&mut child, |ui| {
+            for tool in lib
+                .tools
+                .iter()
+                .filter(|x| matches!(x.kind, forge_tooling::Kind::Drill | forge_tooling::Kind::Flat))
+            {
+                let line = format!(
+                    "{}  \u{b7}  {} \u{d8}{}  \u{b7}  flutes {} mm",
+                    tool.id,
+                    kind_words(tool.kind),
+                    num(tool.dc),
+                    num(tool.lcf)
+                );
+                if !f.is_empty() && !line.to_lowercase().contains(f) {
+                    continue;
+                }
+                let (r, resp) = ui.allocate_exact_size(vec2(width - 12.0, 24.0), Sense::click());
+                if resp.hovered() {
+                    ui.painter().rect_filled(r, 0.0, t.hover);
+                }
+                let inu = used.contains(&tool.id);
+                ui.painter().text(pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, &line, sans(12.0), t.ink);
+                ui.painter().text(
+                    pos2(r.right() - 10.0, r.center().y),
+                    Align2::RIGHT_CENTER,
+                    if inu { "in document" } else { "Add" },
+                    sans(12.0),
+                    if inu { t.ink2 } else { t.accent },
+                );
+                places.push((format!("cam:tools:live:{}", tool.id), r));
+                if resp.clicked() && !inu {
+                    *add = Some(tool.id.clone());
+                }
+            }
+        });
+    note(
+        ui,
+        "For a lathe with live tools: its record has a C axis on the spindle and a driven turret (a flat also needs Y). Cross holes, holes in the face and flats use them.",
+        width,
+        t.ink2,
+    );
+}
+
+/// A part's top-level features by name (the statements binding a call), in order: what the
+/// part can be turned up to.
+fn part_features(src: &str) -> Vec<String> {
+    use forge_lang::syntax::{ExprKind, StmtKind};
+    let Ok(p) = forge_lang::syntax::parse(src) else { return vec![] };
+    p.iter()
+        .filter_map(|st| match &st.kind {
+            StmtKind::Assign { name, value } if matches!(value.kind, ExprKind::Call(..)) => Some(name.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The turning view's window (turnview.rs), at the view's bottom right.
@@ -4420,6 +4624,17 @@ pub fn release_words(w: &CamWs) -> Option<Blocked> {
             format!("{progs} can't be released: machine travel isn't checked in full."),
             "Choose a machine and place the setup, or allow uncertified output in NC Programs.".to_string(),
         )
+    } else if r.programs.iter().filter(|p| p.certified != "full").all(|p| p.certified.contains("G4")) {
+        // certified, but the leftover (G4) is not computed: the true reason, as the status says
+        let wher = if r.setups.iter().any(|s| s.rotary.is_some()) {
+            "after a tilted setup"
+        } else {
+            "on 3D parts"
+        };
+        (
+            format!("{progs} can't be released: leftover stock isn't checked {wher} yet."),
+            "See Checks, or allow it in NC Programs.".to_string(),
+        )
     } else {
         (
             format!("{progs} can't be released: {} isn't certified.", if bad.len() == 1 { "it" } else { "each" }),
@@ -4545,8 +4760,9 @@ fn tool_glyph(p: &egui::Painter, r: Rect, k: forge_tooling::Kind, ink: Color32) 
 fn tool_words(w: &CamWs, s: &super::doc::Stmt) -> String {
     let id = s.pos(0).map(super::doc::unquote).unwrap_or_default();
     let t = s.arg("t").unwrap_or("?");
+    let live = if s.func == "live_tool" { " · live" } else { "" };
     match w.lib.tools.iter().find(|x| x.id == id) {
-        Some(x) => format!("T{t} · {} Ø{}", kind_words(x.kind), num(x.dc)),
+        Some(x) => format!("T{t} · {} Ø{}{live}", kind_words(x.kind), num(x.dc)),
         // a lathe tool: from the built-in turning library's record
         None => match forge_turn::insert::builtin(&id) {
             Ok(x) => format!("T{t} · {}", lathe_tool_words(&x)),
@@ -4575,6 +4791,8 @@ pub fn lathe_tool_words(x: &forge_turn::insert::TurnTool) -> String {
         Kind::IdThread => "ID thread 60\u{b0}".to_string(),
         // a drill keeps its diameter as its width (forge-turn drill_tool)
         Kind::Drill => format!("Drill \u{d8}{}", num(x.width)),
+        // a driven tool's section keeps its cutter's diameter as its width (forge_turn::live)
+        Kind::Live => format!("Live tool \u{d8}{}", num(x.width)),
     }
 }
 
@@ -4591,6 +4809,12 @@ fn insert_short(code: &str) -> String {
 
 /// A machine's id in words: "generic-vmc3" → "Generic 3-axis VMC".
 fn machine_words(id: &str) -> String {
+    // the record's own display name where it has one ("Haas UMC-750")
+    if let Some(m) = forge_cam_lang::machines::record(id)
+        && !m.label.is_empty()
+    {
+        return m.label.clone();
+    }
     let words: Vec<String> = id
         .split(['-', '_'])
         .filter(|w| !w.is_empty())
@@ -4728,6 +4952,7 @@ fn docked_foot(
     dock: Rect,
     key: &str,
     apply: bool,
+    off: Option<&str>,
     places: &mut Places,
 ) -> (bool, bool, bool) {
     let r = Rect::from_min_max(pos2(dock.left(), dock.bottom() - FOOT_H), dock.max);
@@ -4740,9 +4965,35 @@ fn docked_foot(
             ui.painter().rect_filled(r, 0.0, t.surface);
             ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, t.line));
             ui.add_space(2.0);
-            foot(ui, t, key, apply, places)
+            foot_off(ui, t, key, apply, off, places)
         })
         .inner
+}
+
+/// The commit buttons, OK off with the reason on hover while the sheet lacks what it needs (a
+/// required field empty): the sheet never offers OK on what it calls incomplete.
+fn foot_off(ui: &mut Ui, t: &Theme, key: &str, apply: bool, off: Option<&str>, places: &mut Places) -> (bool, bool, bool) {
+    let Some(why) = off else {
+        return foot(ui, t, key, apply, places);
+    };
+    let (mut cancel, mut ap) = (false, false);
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.add_space(14.0);
+        let b = egui::Button::new(egui::RichText::new("OK").font(medium(13.0)).color(t.ink2))
+            .fill(t.raised)
+            .stroke(Stroke::new(1.0, t.line))
+            .min_size(vec2(72.0, 30.0));
+        let r = ui.add_enabled(false, b).on_disabled_hover_text(why);
+        places.push((format!("{key}:ok"), r.rect));
+        places.push((format!("{key}:ok:off"), r.rect));
+        cancel = button(ui, t, "Cancel", false, format!("{key}:cancel"), places);
+        if apply {
+            ap = button(ui, t, "Apply", false, format!("{key}:apply"), places);
+        }
+    });
+    ui.add_space(12.0);
+    (false, cancel, ap)
 }
 
 /// The known regions of the real machines a run's setups were not checked against (each setup's
@@ -4938,6 +5189,151 @@ pub fn check_project_post(doc: &str, name: &str) -> Result<usize, String> {
         return Err(format!("name = \"{}\": a post's name is its file's (`{name}`)", d.name));
     }
     forge_post::check_user(&d).map(|t| t.lines().count())
+}
+
+/// The machine record a setup's `machine:` names, when it has rotary axes to index (not a lathe).
+fn rotary_machine(w: &CamWs, expr: &str) -> Option<&'static forge_machine::MachineDef> {
+    let e = expr.trim();
+    let name = match e.strip_prefix("machine(") {
+        Some(r) => super::doc::unquote(r.trim_end_matches(')')),
+        None => w
+            .stmts
+            .iter()
+            .find(|s| s.role == super::doc::Role::Machine && s.name == e)
+            .and_then(|s| s.pos(0))
+            .map(super::doc::unquote)?,
+    };
+    forge_cam_lang::machines::record(&name).filter(|m| {
+        !m.kind.turns() && m.joints.iter().any(|j| j.ty == forge_machine::def::JointType::Rotary)
+    })
+}
+
+/// The setup dialog's orientation on a machine with rotary axes: what points up the spindle (an
+/// axis, a hole's axis, a direction), the rotaries the run solved for it and the other
+/// solutions, and the work offsets it computed. Spin and the placement are the rotaries' and
+/// the record's here, so they are not asked.
+fn indexed_orientation(
+    ui: &mut egui::Ui,
+    t: &Theme,
+    w: &CamWs,
+    d: &mut SetupDlg,
+    m: &forge_machine::MachineDef,
+    places: &mut Places,
+) {
+    let get = |d: &SetupDlg, k: &str| d.args.iter().find(|a| a.0 == k).map(|a| a.1.clone()).unwrap_or_default();
+    let set = |d: &mut SetupDlg, k: &str, v: String| match d.args.iter_mut().find(|a| a.0 == k) {
+        Some(a) => a.1 = v,
+        None => d.args.push((k.to_string(), v)),
+    };
+    let rot: Vec<&str> = m
+        .joints
+        .iter()
+        .filter(|j| j.ty == forge_machine::def::JointType::Rotary)
+        .map(|j| j.name.as_str())
+        .collect();
+    let mut ups: Vec<(String, String)> = [
+        ("", "+z, as modelled (default)"),
+        ("\"+z\"", "+z, indexed home"),
+        ("\"-z\"", "-z, upside down"),
+        ("\"+x\"", "+x"),
+        ("\"-x\"", "-x"),
+        ("\"+y\"", "+y"),
+        ("\"-y\"", "-y"),
+    ]
+    .iter()
+    .map(|(a, b)| (a.to_string(), b.to_string()))
+    .collect();
+    let part = w.parts.first().cloned().unwrap_or_default();
+    for h in &part.holes {
+        ups.push((format!("{}.{}", part.name, h.name), format!("hole {}: along its axis", h.name)));
+    }
+    let mut up = get(d, "up");
+    let is_dir = up.trim_start().starts_with('(');
+    ups.push((if is_dir { up.clone() } else { "(0, 0, 1)".into() }, "A direction (x, y, z)".into()));
+    arg_choice(ui, t, "Spindle points along", &mut up, &ups, "cam:setup:up", places);
+    if up.trim_start().starts_with('(') {
+        arg_field(ui, t, "Direction (x, y, z)", &mut up, "(0, 0, 1)", "", "cam:setup:up:text", places);
+    }
+    set(d, "up", up);
+    set(d, "spin", String::new());
+    set(d, "at", String::new());
+    // the rotaries as the last run solved them for this setup, and the other solutions
+    let res = d.id.as_ref().and_then(|id| {
+        w.run
+            .as_ref()?
+            .setups
+            .iter()
+            .find(|s| &s.name == id)?
+            .rotary
+            .clone()
+    });
+    let words = |js: &[(String, f64)]| -> String {
+        js.iter()
+            .map(|(n, v)| format!("{n} {}°", num(*v).replace('-', "\u{2212}")))
+            .collect::<Vec<_>>()
+            .join(" · ")
+    };
+    match &res {
+        Some(r) => {
+            let mut items: Vec<(String, String)> = vec![(String::new(), format!("{} (solved)", words(&r.joints)))];
+            for a in &r.alternatives {
+                let v = format!("({})", a.iter().map(|(_, x)| num(*x)).collect::<Vec<_>>().join(", "));
+                items.push((v, words(a)));
+            }
+            let mut rv = get(d, "rotary");
+            if !rv.is_empty() && !items.iter().any(|i| i.0 == rv) {
+                items.push((rv.clone(), format!("{} (as written)", rv)));
+            }
+            arg_choice(ui, t, &format!("Rotaries ({})", rot.join(", ")), &mut rv, &items, "cam:setup:rotary", places);
+            set(d, "rotary", rv);
+            // the Indexed note here, under the angles it explains
+            note(
+                ui,
+                "Indexed (3+2): the machine turns the part so the spindle points along it and holds the rotaries there. Stock and fixture are as they sit on the table; every setup of the program is indexed, each in its own work offset.",
+                DLG_W,
+                t.ink2,
+            );
+            let off = |p: Option<[f64; 3]>| p.map_or("?".into(), offset_words);
+            let r0 = ui.cursor().min.y;
+            note(
+                ui,
+                &format!(
+                    "Work offset, computed from the {}'s pivots with the stock centred on the table: {} (on a SINUMERIK with 5-axis transformation: {}).",
+                    short_machine(m),
+                    off(r.at),
+                    off(r.at_traori)
+                ),
+                DLG_W,
+                t.ink2,
+            );
+            let rr = Rect::from_min_max(pos2(ui.min_rect().left(), r0), pos2(ui.min_rect().left() + DLG_W, ui.cursor().min.y));
+            ui.interact(rr, ui.scope_id().with("cam-setup-offsets"), Sense::hover()).on_hover_text(
+                "The second offset is the one a SINUMERIK reads under TRAORI (its 5-axis transformation, with the rotaries at 0): the `sinumerik-840d` post's. The first is for a post that writes the rotary words alone (`linuxcnc`).",
+            );
+        }
+        None => note(
+            ui,
+            &format!(
+                "The {} turns the part on {}: the rotaries are solved when you press OK. Indexed (3+2): the machine holds them there while the setup's ops run.",
+                short_machine(m),
+                rot.join(" and ")
+            ),
+            DLG_W,
+            t.ink2,
+        ),
+    }
+}
+
+/// A computed work offset in words: each axis in mm at the app's precision.
+fn offset_words(p: [f64; 3]) -> String {
+    let v = |x: f64| format!("{} mm", num((x * 100.0).round() / 100.0).replace('-', "\u{2212}"));
+    format!("X {} · Y {} · Z {}", v(p[0]), v(p[1]), v(p[2]))
+}
+
+/// A machine as a sentence names it: its display name less the maker ("UMC-750"), else its id.
+fn short_machine(m: &forge_machine::MachineDef) -> String {
+    let l = m.called();
+    l.split_once(' ').map_or(l.to_string(), |(_, rest)| rest.to_string())
 }
 
 #[cfg(test)]

@@ -165,3 +165,21 @@ fn what_3_plus_2_does_not_cover_is_refused() {
     let e = gcode::run("N10 AROT Z30.\n", &c).unwrap_err();
     assert!(e.what.contains("outside TRAORI"), "{}", e.what);
 }
+
+#[test]
+fn a_dc_position_turns_the_short_way() {
+    // PGsl 8.3.4: C=DC(v) goes to v (0 to 360) on the shortest path, at most 180° (the
+    // sinumerik-840d post indexes a modulo C so); from a position not yet stated, to v itself
+    let m = machine();
+    let s = setup(&m);
+    let prog = "G0 B0. C=DC(350.)\nG0 C=DC(10.)\nG0 C=DC(190.)\nG0 C=DC(0.)\n";
+    let tl = sim::simulate(prog, &s).unwrap_or_else(|e| panic!("{e}"));
+    let c = m.joints.iter().position(|jt| jt.name == "C").unwrap();
+    let at = |line: usize| seg(&tl, line).q1[c];
+    assert_eq!(at(1), 350.0);
+    assert_eq!(at(2), 370.0);
+    assert_eq!(at(3), 550.0);
+    assert_eq!(at(4), 360.0 + 360.0);
+    // a linear axis is not positioned by DC
+    assert!(sim::simulate("G0 X=DC(10.)\n", &s).is_err());
+}

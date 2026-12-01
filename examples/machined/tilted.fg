@@ -1,0 +1,20 @@
+# A block with a 30° slope at one end and a hole square to the slope: machined on a trunnion
+# (tilted_cam.fg), its top from a setup at B 0°, the slope's hole from one indexed 30° (3+2).
+# Frame: the block from x 0 to 80, y -40 to 0, z 0 to 30; the slope falls 15 toward +x.
+shared L = 80
+shared W = 40
+shared H = 30
+shared low = 15
+shared tilt = 30deg
+param bore.d = 6
+param bore.depth = 10
+param slope.u = 15
+
+sketch plan(on: xz) {
+  outline = poly([(0, 0), (L, 0), (L, low), (L - (H - low) / tan(tilt), H), (0, H)])
+}
+base = extrude(plan, W)
+sketch slope(on: base.side(plan.outline[2])) {
+  c = pt(u, W / 2)
+}
+bore = hole(at: slope.c, d: d, depth: depth)

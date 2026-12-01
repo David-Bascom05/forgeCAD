@@ -98,7 +98,9 @@ rust = { file = "kernel/forge-cam-geom/src/contact.rs", fn = "lower" }
 # 2026-11-25 (CAM-SPEED, cam/speed-bull): the disc capsule (bull-nose cutters: a > 0) re-read
 # against the new code by FALLBACK (the -(a + rho) floor, eb5f279e), EXACT-CORE (SAFE) and the
 # coordinator's independent second review (SAFE; 2,191 brute-force poses, 0 violations)
-reviewed_at = "3564e850de70583e"
+# 2026-12-01 (camgaps C, freeform faces): re-read; a patch face (Surf::Patch) has no closed form
+# here (`return None`, refused by inputs_ok too), every other surface's bound unchanged
+reviewed_at = "dfbbe0f99534ffea"
 level = "L1"
 hyp = "H.contact (verify/forge-cam/RESUME.md): sd_K <= sd_B for B in capsule K (a disc capsule: K the points within rho of a solid core cylinder of radius a; P = P0 swept by the horizontal disc, a face crossing it floored at -(a + rho)); the shell step; the tangent-plane bound of a convex quadratic over a box; the full surface bounds the trimmed patch"
 lemmas = []
@@ -119,7 +121,17 @@ id = "contact-ball-quadric-clear"
 owner = "CAM-3D-FINISH"
 removed = "as contact-ball-quadric-lower: the gate that takes the bound's Clear"
 rust = { file = "kernel/forge-cam-geom/src/contact.rs", fn = "clear" }
-reviewed_at = "4a1ea82824d98a9d"
+# 2026-12-01 (camgaps C, freeform faces): re-read. A patch face takes `patch_lower` in place of
+# `lower`: the ball's core swept over cells, each bounded by the patch's 1-Lipschitz implicit at
+# its centre less the cell's half diagonal (verify/forge-cam Patch.lean implicit_le_dist,
+# cell_lower, capsule_clear), a small cell by `box_clear` (the gap between the cell's box and the
+# patch's guaranteed enclosures); the Clear gate (lo >= limit + mu) unchanged
+# 2026-12-01 (camgaps C, speed): re-read. `clear` hands `patch_lower` the PatchRef (its cell tree
+# with it): `box_clear` walks the patch's cells from that tree, the same cells and enclosures it
+# made itself before (a cell's split is a function of the cell and the patch alone); a small cell
+# whose centre's implicit already clears is split rather than boxed. Each cell is still proven by
+# one of the two bounds, so the gate's lemma is untouched
+reviewed_at = "3eecfdd07546a296"
 level = "L1"
 hyp = "H.contact (verify/forge-cam/RESUME.md)"
 lemmas = []
@@ -127,6 +139,7 @@ tests = [
   { file = "kernel/forge-cam-geom/src/contact.rs", name = "never_above_the_true_minimum", kind = "sampling" },
   { file = "kernel/forge-cam-geom/src/contact.rs", name = "nan_inf_and_overflow_are_refused", kind = "mutation" },
   { file = "kernel/forge-cam-geom/src/contact.rs", name = "a_ball_cutter_has_a_capsule_and_a_flat_does_not", kind = "unit" },
+  { file = "kernel/forge-cam-geom/tests/patch.rs", name = "a_ball_just_clear_of_a_patch_is_proven_clear_and_into_it_never", kind = "mutation" },
 ]
 owed = ["lemma", "code = model"]
 
@@ -161,7 +174,9 @@ id = "contact-closed-form-gate"
 owner = "CAM-3D-FINISH"
 removed = "certify_bb skipped where the closed form proves Clear, at both call sites: check.rs certify_shared, and forge-cam ops.rs certify_with's column route (contact::clear for lines, clear_arc for level arcs, prism faces included; Clear = the body's own signed distance >= the limit)"
 rust = { file = "kernel/forge-cam-geom/src/check.rs", fn = "closed_form" }
-reviewed_at = "f4840cc2960a4a76"
+# 2026-12-01 (camgaps C, freeform faces): re-read; a patch face is offered to the closed form only
+# where its surface has a distance bound (`Patch::dist_lower`: contact::clear's patch_lower)
+reviewed_at = "6285887ab89fb072"
 level = "L1"
 hyp = "H.contact and H.contact (5) (verify/forge-cam/RESUME.md)"
 lemmas = []

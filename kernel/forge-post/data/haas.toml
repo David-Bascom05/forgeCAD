@@ -59,6 +59,8 @@ source = "forgecad, restated from NIST RS274NGC v3 and common Fanuc practice"
 taken = "2026-11-23"
 note = "verify with your control's manual"
 
+# a tilted-plane function of the control not posted (no source read): named in the refusal
+work_plane = "G254"
 [[dialect.cite]]
 key = "probe_on"
 source = "https://haascnc.com/content/dam/haascnc/en/service/reference/probe/renishaw-inspection-plus-programming-manual---2008.pdf (Renishaw, Inspection Plus software for Haas machining centres, programming manual H-2000-6222-0A-B (2008), published by Haas)"
@@ -87,3 +89,7 @@ taken = "2026-11-24"
 where = "chapter 7, X Y Z single surface measurement - macro O9811"
 note = "format G65 P9811 Xx or Yy or Zz [Ee Ff Hh Mm Qq Ss Tt Uu Vv Ww]; the cycle measures the surface and returns to the start position; Q the overtravel past the expected position (defaults 4 mm in Z, 10 mm in X,Y); S1 to S6 the work offset G54 to G59 set (new offset = active offset + error) (read by PROBING, 2026-11-24)"
 
+[[dialect.cite]]
+key = "work_plane"
+status = "refused"
+note = "Haas's dynamic work offset (G254/G255): Haas's pages return 403 to this reader, search snippets only; not posted"
