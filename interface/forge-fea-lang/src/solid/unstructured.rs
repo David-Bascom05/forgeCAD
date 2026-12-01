@@ -491,32 +491,68 @@ pub(super) struct Sizes {
 /// Growth of the graded field, size per distance (mm/mm).
 const GRADE: f64 = 0.4;
 
-/// The boundary nodes of sized faces with their sizes, bucketed in a uniform grid.
+/// The boundary nodes of sized faces with their sizes, in a static k-d tree: each node keeps its
+/// subtree's bounding box and smallest size, so a query skips any subtree that cannot beat the
+/// best graded size found so far.
 #[derive(Clone, Debug)]
 struct Sites {
-    cell: f64,
-    grid: BTreeMap<[i64; 3], Vec<(Point3, f64)>>,
+    /// Sites in tree order: a subtree is a contiguous range, split at its middle element.
+    sites: Vec<(Point3, f64)>,
+    /// Per subtree (by its range's middle index): bounding box and smallest size.
+    boxes: Vec<(Point3, Point3, f64)>,
 }
 impl Sites {
-    fn key(&self, p: Point3) -> [i64; 3] {
-        [p.x, p.y, p.z].map(|v| (v / self.cell).floor() as i64)
+    fn new(mut sites: Vec<(Point3, f64)>) -> Self {
+        fn build(s: &mut [(Point3, f64)], boxes: &mut [(Point3, Point3, f64)], offset: usize, depth: usize) {
+            if s.is_empty() {
+                return;
+            }
+            let axis = depth % 3;
+            let coord = |p: &Point3| [p.x, p.y, p.z][axis];
+            s.sort_unstable_by(|a, b| coord(&a.0).total_cmp(&coord(&b.0)).then(a.1.total_cmp(&b.1)));
+            let mid = s.len() / 2;
+            let mut lo = s[0].0;
+            let mut hi = s[0].0;
+            let mut small = f64::INFINITY;
+            for &(p, size) in s.iter() {
+                lo = Point3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
+                hi = Point3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
+                small = small.min(size);
+            }
+            boxes[offset + mid] = (lo, hi, small);
+            let (left, right) = s.split_at_mut(mid);
+            build(left, boxes, offset, depth + 1);
+            build(&mut right[1..], boxes, offset + mid + 1, depth + 1);
+        }
+        let mut boxes = vec![(Point3::ORIGIN, Point3::ORIGIN, 0.); sites.len()];
+        build(&mut sites, &mut boxes, 0, 0);
+        Self { sites, boxes }
     }
+
     /// The graded size at `p`, at most `h`.
     fn at(&self, p: Point3, h: f64) -> f64 {
-        let reach = ((h / GRADE) / self.cell).ceil() as i64;
-        let k = self.key(p);
-        let mut best = h;
-        for dx in -reach..=reach {
-            for dy in -reach..=reach {
-                for dz in -reach..=reach {
-                    if let Some(v) = self.grid.get(&[k[0] + dx, k[1] + dy, k[2] + dz]) {
-                        for &(q, s) in v {
-                            best = best.min(s + GRADE * p.distance(q));
-                        }
-                    }
-                }
+        fn visit(t: &Sites, p: Point3, lo: usize, hi: usize, best: &mut f64) {
+            if lo >= hi {
+                return;
             }
+            let mid = lo + (hi - lo) / 2;
+            let (bmin, bmax, small) = t.boxes[mid];
+            let gap = |v: f64, a: f64, b: f64| (a - v).max(0.) + (v - b).max(0.);
+            let d = forge_math::Vec3::new(
+                gap(p.x, bmin.x, bmax.x),
+                gap(p.y, bmin.y, bmax.y),
+                gap(p.z, bmin.z, bmax.z),
+            );
+            if small + GRADE * d.length() >= *best {
+                return;
+            }
+            let (q, s) = t.sites[mid];
+            *best = best.min(s + GRADE * p.distance(q));
+            visit(t, p, lo, mid, best);
+            visit(t, p, mid + 1, hi, best);
         }
+        let mut best = h;
+        visit(self, p, 0, self.sites.len(), &mut best);
         best
     }
 }
@@ -555,16 +591,12 @@ impl Sizes {
         }
     }
     /// With `grade`, these sizes with their graded field built on `boundary`'s nodes.
-    fn graded(&self, boundary: &Boundary, h: f64) -> Self {
+    fn graded(&self, boundary: &Boundary) -> Self {
         let mut out = self.clone();
         if !self.grade || self.faces.is_empty() {
             return out;
         }
-        let smallest = self.smallest().unwrap_or(h).min(h);
-        let mut sites = Sites {
-            cell: (h / GRADE).max(smallest),
-            grid: BTreeMap::new(),
-        };
+        let mut sites = Vec::new();
         let mut seen = BTreeSet::new();
         for (t, f) in boundary.triangles.iter().zip(&boundary.face_of) {
             let Some(s) = self.of(boundary.original_faces[f.index()]) else {
@@ -572,11 +604,11 @@ impl Sizes {
             };
             for &n in t {
                 if seen.insert((n, s.to_bits())) {
-                    let p = boundary.nodes[n as usize];
-                    sites.grid.entry(sites.key(p)).or_default().push((p, s));
+                    sites.push((boundary.nodes[n as usize], s));
                 }
             }
         }
+        let sites = Sites::new(sites);
         out.sites = Some(sites);
         out
     }
@@ -706,7 +738,7 @@ fn mesh_boundary(
     sizing: Sizing,
     fine: Option<(&Study, &Sizes)>,
 ) -> Result<Mesh, String> {
-    let graded = local.graded(boundary, study.h);
+    let graded = local.graded(boundary);
     let local = &graded;
     let fill = boundary.fill()?;
     let facets: Vec<_> = fill
