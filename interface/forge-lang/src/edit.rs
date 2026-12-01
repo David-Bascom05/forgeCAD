@@ -188,7 +188,10 @@ pub fn reads_at(prog: &[Stmt], span: Span) -> bool {
 }
 
 /// `bound`'s names, borrowed, into `out`.
-pub fn bound_into<'a>(stmts: &'a [Stmt], out: &mut std::collections::HashSet<&'a str>) {
+pub fn bound_into<'a, S: std::hash::BuildHasher>(
+    stmts: &'a [Stmt],
+    out: &mut std::collections::HashSet<&'a str, S>,
+) {
     for s in stmts {
         match &s.kind {
             StmtKind::Assign { name, .. }
