@@ -535,7 +535,7 @@ theorem urdf_conservative (iv : Name → S → List α → Except Err α)
 /-- forge-lang's drawing document (`drawing/doc.rs`): `x = f(..)` and a nested `f(..)` both call
 from `FUNCTIONS`, nothing else is callable, and a read is a binding's (closed). -/
 def drawingFns : List Name :=
-  ["part", "assembly", "sheet", "base_view", "projected", "section", "detail", "flat_view", "dim", "angle", "radius", "diameter", "hole_note", "ordinate", "baseline", "chain", "center_mark", "center_marks", "centerlines", "centerline", "leader", "note", "balloon", "auto_balloons", "fcf", "datum", "datum_target", "surface", "weld", "edge", "parts_list", "e", "f"]
+  ["part", "assembly", "sheet", "base_view", "projected", "section", "detail", "flat_view", "dim", "angle", "radius", "diameter", "hole_note", "ordinate", "baseline", "chain", "center_mark", "center_marks", "centerlines", "centerline", "leader", "note", "balloon", "auto_balloons", "fcf", "datum", "datum_target", "surface", "weld", "edge", "parts_list", "hole_table", "bend_table", "rev_table", "title_block", "e", "f"]
 
 /-- The drawing built-ins, extended by a later round's: every drawing accepted before means what
 it meant (one table for both a statement's call and a nested one; no bare call statements). -/

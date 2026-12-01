@@ -225,6 +225,14 @@ pub enum Op {
     Unsuppress { id: String },
     /// The name at `span` (a misspelt one) written `to`.
     Respell { span: Span, to: String },
+    /// The occurrence `id = part(..)` placed from `file`, and each reference into it written
+    /// with the new part's name for it (`remap`: `boss.end` to `knob.end`), as `replace::plan`
+    /// proposes and the person accepts.
+    ReplaceOccurrence {
+        id: String,
+        file: String,
+        remap: Vec<(String, String)>,
+    },
 }
 
 impl Op {
@@ -293,6 +301,22 @@ impl Op {
                 ("op", "Respell".into()),
                 ("span", span_json(*span)),
                 ("to", to.as_str().into()),
+            ]),
+            Op::ReplaceOccurrence { id, file, remap } => Json::obj(vec![
+                ("op", "ReplaceOccurrence".into()),
+                ("id", id.as_str().into()),
+                ("file", file.as_str().into()),
+                (
+                    "remap",
+                    Json::Arr(
+                        remap
+                            .iter()
+                            .map(|(a, b)| {
+                                Json::obj(vec![("from", a.as_str().into()), ("to", b.as_str().into())])
+                            })
+                            .collect(),
+                    ),
+                ),
             ]),
             Op::Rename { from, to } => Json::obj(vec![
                 ("op", "Rename".into()),
@@ -372,6 +396,17 @@ impl Op {
             "MoveFeature" => Op::MoveFeature {
                 id: s("id")?,
                 before: s("before"),
+            },
+            "ReplaceOccurrence" => Op::ReplaceOccurrence {
+                id: j.get("id")?.str()?.to_string(),
+                file: j.get("file")?.str()?.to_string(),
+                remap: match j.get("remap") {
+                    Some(Json::Arr(xs)) => xs
+                        .iter()
+                        .map(|x| Some((x.get("from")?.str()?.to_string(), x.get("to")?.str()?.to_string())))
+                        .collect::<Option<Vec<_>>>()?,
+                    _ => vec![],
+                },
             },
             "Respell" => {
                 let sp = j.get("span")?;
@@ -803,6 +838,12 @@ pub enum Error {
         span: Span,
         why: String,
     },
+    /// An assembly's `bom(..)` the table can't be made from: a column or level it has no word
+    /// for, or a second one.
+    Bom {
+        span: Span,
+        why: String,
+    },
     /// A configuration chosen that the table has no row for.
     UnknownConfig {
         span: Span,
@@ -1027,6 +1068,7 @@ impl Error {
             | FaceProfile { span, .. }
             | Measure { span, .. }
             | Configs { span, .. }
+            | Bom { span, .. }
             | UnknownConfig { span, .. }
             | EmptySelection { span }
             | ExpectFailed { span, .. }
@@ -1120,6 +1162,7 @@ impl Error {
             Measure { .. } => "Measure",
             MeasuredParam { .. } => "MeasuredParam",
             Configs { .. } => "Configs",
+            Bom { .. } => "Bom",
             UnknownConfig { .. } => "UnknownConfig",
             EmptySelection { .. } => "EmptySelection",
             ExpectFailed { .. } => "ExpectFailed",
@@ -1419,6 +1462,7 @@ impl Error {
                 "{param} measures the part, so its value follows the geometry: edit what it measures, or replace its definition by hand"
             ),
             Configs { why, .. } => format!("configurations: {why}"),
+            Bom { why, .. } => format!("the bill of materials: {why}"),
             UnknownConfig { name, rows, .. } => {
                 format!("no configuration {name:?}: the table has {}", rows.join(", "))
             }

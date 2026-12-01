@@ -68,11 +68,16 @@ pub struct Limits {
     pub refused: usize,
 }
 
+/// Entries' room kept across a compaction (the start of the next window).
+const LOG_ROOM: usize = 64;
+
 impl Default for Limits {
     fn default() -> Limits {
         Limits {
             max_text: 4 << 20,
-            max_log_bytes: 1 << 20,
+            // ~1 MB in memory per open document: a server open for months holds each document's
+            // hot window only (older ops come from the store)
+            max_log_bytes: 256 << 10,
             recent: 64,
             recent_bytes: 16 << 20,
             seen: 1_000,
@@ -495,6 +500,10 @@ impl Sequencer {
         self.log.clear();
         self.in_log.clear();
         self.sizes.clear();
+        // the window's room given back: what one window grew to is not kept for the next
+        self.log.shrink_to(LOG_ROOM);
+        self.in_log.shrink_to(LOG_ROOM);
+        self.sizes.shrink_to(LOG_ROOM);
         self.log_bytes = 0;
         self.compactions += 1;
         Ok(())

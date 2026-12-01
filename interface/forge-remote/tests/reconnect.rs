@@ -29,6 +29,7 @@ fn count(reply: &'static str) -> (usize, Vec<forge_sync::Event>) {
         name: "x".into(),
         url: format!("ws://{addr}/sync"),
         token: "t".into(),
+        ca: None,
     };
     let s = forge_remote::Session::start(&remote, "part.fg", None).unwrap();
     std::thread::sleep(Duration::from_millis(1200));
