@@ -100,6 +100,12 @@ fn asm_groups(s: &Shell) -> Option<Vec<Group>> {
                         chosen("Pattern", "rect", FgCmd::Pattern, up("pattern")),
                         chosen("Mirror", "mirror", FgCmd::Mirror, up("mirror")),
                         chosen("Copy", "subasm", FgCmd::Copy, up("copy")),
+                        fg(
+                            "Cut",
+                            "combine",
+                            FgCmd::AsmCut,
+                            a.is_some_and(|a| a.cut_form.is_some()),
+                        ),
                     ]
                 },
             ),
@@ -291,7 +297,10 @@ fn groups(s: &Shell) -> Vec<Group> {
     if let Some(env) = &s.drawing {
         // the Drawing environment's: a tool it has not got is drawn off
         let tool = |(c, icon): (super::drawing::DwgCmd, &'static str)| {
-            if c == super::drawing::DwgCmd::BreakOut {
+            if c == super::drawing::DwgCmd::BreakOut
+                || (matches!(c, super::drawing::DwgCmd::FlatView | super::drawing::DwgCmd::BendTable)
+                    && env.sheet_model().is_none())
+            {
                 off(c.name(), icon)
             } else {
                 go(c.name(), icon, Action::Dwg(c), env.tool == Some(c))
@@ -563,12 +572,20 @@ fn groups(s: &Shell) -> Vec<Group> {
         _ => vec![
             g(
                 "Parameters",
-                vec![Tool {
-                    name: "Parameters",
-                    icon: "params",
-                    action: fg_open.then_some(Action::Fg(FgCmd::Parameters)),
-                    on: s.fg.as_ref().is_some_and(|f| f.params_open),
-                }],
+                vec![
+                    Tool {
+                        name: "Parameters",
+                        icon: "params",
+                        action: fg_open.then_some(Action::Fg(FgCmd::Parameters)),
+                        on: s.fg.as_ref().is_some_and(|f| f.params_open),
+                    },
+                    Tool {
+                        name: "In Context",
+                        icon: "link",
+                        action: fg_open.then_some(Action::Fg(FgCmd::InContext)),
+                        on: s.fg.as_ref().is_some_and(|f| f.in_context.is_some()),
+                    },
+                ],
                 vec![],
             ),
             g(
@@ -645,6 +662,8 @@ fn groups(s: &Shell) -> Vec<Group> {
 /// Why a tool Inventor has is greyed here, said in its tooltip.
 fn why_off(name: &str) -> Option<&'static str> {
     Some(match name {
+        "Flat Pattern" => "the drawing has no sheet metal model to flatten",
+        "Bend Table" => "the drawing has no sheet metal model: no bends to table",
         "Smooth (G2)" => {
             "not yet: the sketch solver has no curvature tie at a joint (Tangent holds G1 meanwhile)"
         }

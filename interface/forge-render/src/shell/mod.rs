@@ -7,7 +7,9 @@ pub mod agent;
 pub mod agent_settings;
 pub mod asmdrag;
 pub mod asmglyph;
+pub mod asmcut;
 pub mod asmpart;
+pub mod asmreplace;
 pub mod asmtools;
 mod banner;
 pub mod collab;
@@ -47,6 +49,7 @@ pub mod harness_look;
 pub mod home;
 pub mod harness_ui;
 pub mod icons;
+pub mod incontext_ui;
 pub mod import_ui;
 pub mod inspect;
 pub mod lib_form;
@@ -60,6 +63,7 @@ pub mod materials;
 mod measure_ui;
 pub mod mode_view;
 pub mod occedit;
+pub mod offer;
 pub mod panel;
 pub mod pcb;
 pub(crate) mod placed;
@@ -276,6 +280,10 @@ pub enum FgCmd {
     Parameters,
     Interference,
     Bom,
+    /// Manage > In Context: a part's planes from its assemblies.
+    InContext,
+    /// Assemble > Cut: an assembly cut's dialog.
+    AsmCut,
     Explode,
     Save,
     /// The assembly's authoring tools (asmtools.rs).
@@ -384,6 +392,8 @@ pub struct Shell {
     pub tab: usize,
     pub name: String,
     pub status: String,
+    /// A file made to keep, waiting for the host to ask where (`offer::Offer`).
+    pub offer: Option<offer::Offer>,
     /// The status line's two layers: what a standing state last wrote there (`state_status`),
     /// and a command's own words over it, with when they came. An event is never written over
     /// by a state the next frame: it shows ~4 s or until the next press, then the state is back.
@@ -538,6 +548,7 @@ impl Default for Shell {
             status_shown: String::new(),
             status_detail: None,
             status: String::new(),
+            offer: None,
             status_state: String::new(),
             status_event: None,
             view: ViewState::default(),
@@ -638,6 +649,7 @@ impl Shell {
             FgCmd::Thermo(c) => fg.thermo_command(c),
             FgCmd::Harness(c) => fg.harness_command(c),
             FgCmd::Parameters => fg.params_open = !fg.params_open,
+            FgCmd::InContext => fg.toggle_in_context(),
             FgCmd::CutList => fg.cutlist_open = !fg.cutlist_open,
             FgCmd::Simplify => {}
             FgCmd::Interference => {
@@ -648,6 +660,14 @@ impl Shell {
             FgCmd::Bom => {
                 if let Some(a) = &mut fg.asm {
                     a.bom_open = !a.bom_open;
+                }
+            }
+            FgCmd::AsmCut => {
+                if let Some(a) = &mut fg.asm {
+                    a.cut_form = match a.cut_form {
+                        Some(_) => None,
+                        None => Some(Default::default()),
+                    };
                 }
             }
             FgCmd::Relationships => {
@@ -1027,6 +1047,7 @@ impl Shell {
         self.inspect_ui(&ctx);
         self.content_window(&ctx);
         self.fg_params_window(&ctx);
+        self.fg_in_context_window(&ctx);
         self.fg_issues_window(&ctx);
         self.cutlist_window(&ctx);
         self.weld_edit_window(&ctx);
@@ -1725,7 +1746,19 @@ impl Shell {
         // a Forge file's issues a click away (an assembly's timings on hover): its checks, a
         // shop's rules, each with its fixes, in the Issues window
         let asm = self.is_asm();
-        let units = self.units.to_string();
+        // a drawing's chip is its sheet's units (what its dimensions are in), else the app's
+        let sheet_units = self
+            .drawing
+            .as_ref()
+            .and_then(|d| d.made.as_ref().map(|m| m.page_units(d.sheet).word()));
+        let units = sheet_units.unwrap_or(self.units).to_string();
+        let units_hover = match sheet_units {
+            Some(u) => format!(
+                "This sheet's dimensions and tables are in {}",
+                if u == "in" { "inches" } else { "millimetres" }
+            ),
+            None => "The app's length unit: change it in Settings".to_string(),
+        };
         if let Some(fg) = &mut self.fg {
             if let Some(a) = &fg.asm
                 && !a.timings.is_empty()
@@ -1740,7 +1773,7 @@ impl Shell {
                 fg::plural(warnings, "warning")
             );
             let g = ui.fonts_mut(|f| f.layout_no_wrap(text.clone(), sans(12.0), Color32::WHITE));
-            let right = Self::units_chip(&units, ui, &p, st) - theme::S2;
+            let right = Self::units_chip(&units, &units_hover, ui, &p, st) - theme::S2;
             // an assembly's last checks still shown while the new ones run: a spinner before the
             // count, so it does not read as settled
             let checking = fg.issues.iter().any(|i| i.stale);
@@ -1801,7 +1834,7 @@ impl Shell {
                 fg::plural(warnings, "warning")
             );
             let g = ui.fonts_mut(|f| f.layout_no_wrap(text, sans(12.0), Color32::WHITE));
-            let right = Self::units_chip(&units, ui, &p, st) - theme::S2;
+            let right = Self::units_chip(&units, &units_hover, ui, &p, st) - theme::S2;
             let r = Rect::from_min_max(
                 pos2(right - g.size().x - 22.0, st.top() + 2.0),
                 pos2(right, st.bottom() - 2.0),
@@ -1849,11 +1882,11 @@ impl Shell {
             }
             return;
         }
-        Self::units_chip(&units, ui, &p, st);
+        Self::units_chip(&units, &units_hover, ui, &p, st);
     }
 
     /// The document's length unit at the status bar's right end, as a chip; where it starts.
-    fn units_chip(units: &str, ui: &Ui, p: &egui::Painter, st: Rect) -> f32 {
+    fn units_chip(units: &str, hover: &str, ui: &Ui, p: &egui::Painter, st: Rect) -> f32 {
         let g = ui.fonts_mut(|f| f.layout_no_wrap(units.to_string(), mono(11.0), Color32::WHITE));
         let pad = theme::S1 + 2.0;
         let chip = Rect::from_min_max(
@@ -1861,6 +1894,8 @@ impl Shell {
             pos2(st.right() - theme::S2, st.bottom() - 3.0),
         );
         p.rect_filled(chip, theme::R1, Color32::from_white_alpha(20));
+        ui.interact(chip, ui.scope_id().with("units-chip"), Sense::hover())
+            .on_hover_text(hover);
         p.galley(
             pos2(chip.left() + pad, chip.center().y - g.size().y * 0.5),
             g,

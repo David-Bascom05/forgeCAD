@@ -57,6 +57,10 @@ pub const NAMES: &[&str] = &[
     "ground",
 ];
 
+/// Built-ins only an assembly document reads (`bom`, `explode`, `cut` with `through:`): looked
+/// for only there, so a part's calls pay nothing for them.
+pub const OWN: &[&str] = &["bom", "explode", "cut"];
+
 /// Built-ins of a part file, for assemblies to use.
 pub const PART_NAMES: &[&str] = &["anchor", "anchor_kind"];
 
@@ -280,6 +284,37 @@ pub struct Doc {
     pub variants: BTreeMap<String, Variant>,
     /// The document's wire harnesses, as written (`harness.rs`).
     pub harnesses: Vec<crate::harness::HarnessDef>,
+    /// Its BOM's spec, exploded views and cuts, when it has any: boxed, so a part's evaluation
+    /// carries a pointer for them.
+    pub more: Option<Box<DocMore>>,
+}
+
+/// What an assembly document says beyond its parts and links.
+#[derive(Clone, Debug, Default)]
+pub struct DocMore {
+    /// Its bill of materials' columns and level (`bom(..)`), if it says.
+    pub bom: Option<crate::bom::Spec>,
+    /// Its saved exploded views (`NAME = explode((OCC, DIR, D), ..)`).
+    pub explodes: Vec<crate::explode::View>,
+    /// Its cuts (`NAME = cut(TOOL, through: [..])`), in order.
+    pub cuts: Vec<CutDef>,
+}
+
+impl Doc {
+    /// Its `more`, made where it has none yet.
+    pub fn more(&mut self) -> &mut DocMore {
+        self.more.get_or_insert_with(Default::default)
+    }
+}
+
+/// An assembly cut: the tool occurrence's solid taken out of each occurrence it goes through (and
+/// what is placed under them), where the solve put them; the part files are untouched.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CutDef {
+    pub id: String,
+    pub tool: String,
+    pub through: Vec<String>,
+    pub span: Span,
 }
 
 /// A part file placed as something other than its default part.
@@ -663,6 +698,7 @@ pub fn constant(name: &str) -> Option<Value> {
     NAMES
         .iter()
         .chain(PART_NAMES)
+        .chain(OWN)
         .find(|n| **n == name)
         .map(|n| Value::Builtin(n))
 }
@@ -844,6 +880,14 @@ pub fn call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> Opti
         return Some(part_call(ev, name, args, span));
     }
     if !NAMES.contains(&name) {
+        // an assembly document's own (`bom`, `explode`, `cut` with `through:`): asked only
+        // there, so a part's calls take the path they took before
+        if ev.asm.is_some()
+            && OWN.contains(&name)
+            && (name != "cut" || args.iter().any(|a| a.name.as_ref().is_some_and(|n| n.0 == "through")))
+        {
+            return Some(asm_call(ev, name, args, span));
+        }
         return None;
     }
     let shared = crate::builtins::builtin(name).is_some() || crate::builtins::constant(name).is_some();
@@ -1099,6 +1143,137 @@ fn asm_call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
             Ok(asm(AsmVal::Inst(id)))
         }
         "std" => std_part(ev, args, span),
+        "cut" => {
+            let a = Args::bind(ev, name, &["tool", "through"], args, span)?;
+            let tool = inst_of(&a.req("tool")?, a.span("tool"), "a cut's tool")?;
+            let through = match a.req("through")? {
+                Value::List(xs) | Value::Tuple(xs) => xs
+                    .iter()
+                    .map(|x| inst_of(x, a.span("through"), "an occurrence a cut goes through"))
+                    .collect::<R<Vec<_>>>()?,
+                x => vec![inst_of(&x, a.span("through"), "an occurrence a cut goes through")?],
+            };
+            if through.contains(&tool) {
+                return Err(Error::BadValue {
+                    span: a.span("through"),
+                    what: "a cut through its own tool",
+                    value: 0.0,
+                });
+            }
+            let id = ev.take_id(name, span)?;
+            ev.record(&id, "cut", span, vec![]);
+            doc(ev).more().cuts.push(CutDef {
+                id: id.clone(),
+                tool,
+                through,
+                span,
+            });
+            Ok(asm(AsmVal::Item(id)))
+        }
+        "explode" => {
+            let id = ev.take_id(name, span)?;
+            let mut steps = vec![];
+            for x in args {
+                if x.name.is_some() {
+                    return Err(Error::UnknownArg {
+                        span: x.value.span,
+                        func: name,
+                        arg: x.name.as_ref().map_or_else(String::new, |n| n.0.clone()),
+                    });
+                }
+                // a step: (what moves, along, by)
+                let v = ev.expr(&x.value)?;
+                let sp = x.value.span;
+                let Value::Tuple(t) = &v else {
+                    return Err(wrong(sp, "an exploded view's step: (occurrences, direction, distance)", Ty::Tuple, &v));
+                };
+                if t.len() != 3 {
+                    return Err(wrong(sp, "an exploded view's step: (occurrences, direction, distance)", Ty::Tuple, &v));
+                }
+                let occs = match &t[0] {
+                    Value::List(xs) | Value::Tuple(xs) => xs
+                        .iter()
+                        .map(|x| inst_of(x, sp, "a step's occurrence"))
+                        .collect::<R<Vec<_>>>()?,
+                    x => vec![inst_of(x, sp, "a step's occurrence")?],
+                };
+                let along = vec3(&t[1], sp, "a step's direction")?;
+                let along = along.normalize().ok_or(Error::BadValue {
+                    span: sp,
+                    what: "a step's direction",
+                    value: 0.0,
+                })?;
+                let by = num_of(t[2].clone(), &[Dim::Length], sp, "a step's distance")?.v;
+                let g = along.get();
+                steps.push(crate::explode::Step {
+                    occs,
+                    along: [g.x as f32, g.y as f32, g.z as f32],
+                    by: by as f32,
+                });
+            }
+            if steps.is_empty() {
+                return Err(Error::MissingArg {
+                    span,
+                    func: name,
+                    arg: "step",
+                });
+            }
+            doc(ev).more().explodes.push(crate::explode::View { name: id.clone(), steps });
+            Ok(asm(AsmVal::Item(id)))
+        }
+        "bom" => {
+            let a = Args::bind(ev, name, &["columns", "level"], args, span)?;
+            let bad = |span: Span, why: String| Error::Bom { span, why };
+            let id = ev.take_id(name, span)?;
+            let mut spec = crate::bom::Spec {
+                span: Some(span),
+                id: (!id.contains('@')).then_some(id),
+                ..Default::default()
+            };
+            if let Some(v) = a.opt("columns") {
+                let sp = a.span("columns");
+                let Value::List(items) = &v else {
+                    return Err(wrong(sp, "a BOM's columns", Ty::List, &v));
+                };
+                spec.columns.clear();
+                for it in items.iter() {
+                    let Value::Str(w) = it else {
+                        return Err(wrong(sp, "a BOM column", Ty::Str, it));
+                    };
+                    let c = crate::bom::Column::of(w).ok_or_else(|| {
+                        bad(
+                            sp,
+                            format!(
+                                "no column \"{w}\": one of {}, or custom.NAME",
+                                crate::bom::Column::words().join(", ")
+                            ),
+                        )
+                    })?;
+                    if spec.columns.contains(&c) {
+                        return Err(bad(sp, format!("the column \"{w}\" twice")));
+                    }
+                    spec.columns.push(c);
+                }
+                if spec.columns.is_empty() {
+                    return Err(bad(sp, "no columns".into()));
+                }
+            }
+            if let Some(v) = a.opt("level") {
+                spec.level = match &v {
+                    Value::Str(s) if &**s == "flat" => crate::bom::Level::Flat,
+                    Value::Str(s) if &**s == "top" => crate::bom::Level::Top,
+                    Value::Str(s) => {
+                        return Err(bad(a.span("level"), format!("no level \"{s}\": \"top\" or \"flat\"")));
+                    }
+                    o => return Err(wrong(a.span("level"), "a BOM's level", Ty::Str, o)),
+                };
+            }
+            if doc(ev).more().bom.is_some() {
+                return Err(bad(span, "a second bom(..): a document has one".into()));
+            }
+            doc(ev).more().bom = Some(spec);
+            Ok(Value::Bool(true))
+        }
         // `ground(X)`: an occurrence, or a body of this document, held where it is written
         "ground" => {
             let (args, ends) = with_body_ends(ev, args)?;
@@ -3044,6 +3219,20 @@ pub fn provided_from_step(step: &[u8], refs: Vec<(String, fa::Reference)>, hash:
     Ok(ProvidedPart { body, refs, hash })
 }
 
+/// One reference's frame on a part file (`plate.end`, `bore.axis`), in the part's own space, as
+/// an assembly's joint would read it; or why not.
+pub fn part_ref_frame(text: &str, dir: Option<std::path::PathBuf>, reference: &str) -> Result<Frame, String> {
+    let p = load_part_with(text, dir, None, &[reference.to_string()], &[], false, (false, false));
+    match p.refs.get(reference) {
+        Some(Ok(r)) => Ok(r.frame),
+        Some(Err(e)) => Err(format!("{e:?}")),
+        None => Err(match p.errors.first() {
+            Some(e) => e.text(),
+            None => format!("no {reference} on the part"),
+        }),
+    }
+}
+
 fn load_part_with(
     text: &str,
     dir: Option<std::path::PathBuf>,
@@ -3495,8 +3684,24 @@ pub struct AsmOut {
     pub occ_anchors: Vec<Option<Arc<crate::anchors::Anchors>>>,
     /// The document's wire harnesses, routed on the solved assembly.
     pub harnesses: Vec<crate::harness::HarnessOut>,
+    /// The BOM's spec, the saved exploded views and the cuts made: boxed, so a run carries a
+    /// pointer for them.
+    pub more: Box<AsmMore>,
     /// With `Options::kin`: the bodies, joints and relations as solved, for an export.
     pub kin: Option<crate::kin::Kin>,
+}
+
+/// What an assembly run gives beyond its solve: the BOM's spec, its saved exploded views, its
+/// cuts and the occurrences each cut.
+#[derive(Clone, Debug, Default)]
+pub struct AsmMore {
+    /// The bill of materials' columns and level the document asks for (`bom(..)`), else the
+    /// default's.
+    pub bom_spec: crate::bom::Spec,
+    /// The document's saved exploded views, by name.
+    pub explodes: Vec<crate::explode::View>,
+    /// Each assembly cut, and the occurrences it cut (by path).
+    pub cuts: Vec<(String, Vec<String>)>,
 }
 
 /// A part or subassembly occurrence, as a browser lists it.
@@ -4628,6 +4833,53 @@ pub fn finish(
         }
     }
     out.bom = bom.into_iter().collect();
+    let more = d.more.as_deref().cloned().unwrap_or_default();
+    out.more.bom_spec = more.bom.clone().unwrap_or_default();
+    out.more.explodes = more.explodes.clone();
+    // the assembly's cuts: each tool's posed solid out of the occurrences it goes through
+    for c in &more.cuts {
+        let Some(t) = out.occurrences.iter().position(|o| o.0 == c.tool) else { continue };
+        let Some(tp) = out.occ_part.get(t).copied().flatten() else { continue };
+        let (tool_body, tool_pose) = (out.parts[tp].clone(), out.occurrences[t].2);
+        let mut cut = vec![];
+        for k in 0..out.occurrences.len() {
+            let path = out.occurrences[k].0.clone();
+            if k == t || !c.through.iter().any(|x| crate::explode::moves_with(&path, x)) {
+                continue;
+            }
+            let Some(p) = out.occ_part.get(k).copied().flatten() else { continue };
+            // the tool in the part's own space
+            let rel = out.occurrences[k].2.inverse().compose(&tool_pose);
+            // every face of the tool moved rigidly: the tool where the part sees it
+            let faces: Vec<forge_topo::Name> = tool_body.face_ids().map(|f| tool_body.face(f).name).collect();
+            let made = forge_ops::direct::move_faces(&tool_body, &faces, &rel, &[])
+                .map_err(|e| format!("{e:?}"))
+                .and_then(|tool| {
+                    forge_bool::boolean(&out.parts[p], &tool, forge_bool::Op::Subtract, 0xC07_0000 + k as u64)
+                        .map_err(|e| format!("{e:?}"))
+                });
+            match made {
+                Ok(b) => {
+                    out.parts.push(Arc::new(b));
+                    out.part_idents.push(0);
+                    out.part_threads.push(out.part_threads[p].clone());
+                    out.occ_part[k] = Some(out.parts.len() - 1);
+                    cut.push(path);
+                }
+                // the boolean refused: that occurrence is drawn uncut, and the cut said to do nothing
+                Err(_) => ev.warnings.push(crate::error::Warning::NoEffect {
+                    span: c.span,
+                    id: c.id.clone(),
+                }),
+            }
+        }
+        out.more.cuts.push((c.id.clone(), cut));
+    }
+    if !more.cuts.is_empty() {
+        out.draw = (0..out.occurrences.len())
+            .filter_map(|k| out.occ_part[k].map(|p| (out.parts[p].clone(), out.occurrences[k].2)))
+            .collect();
+    }
     let placed: BTreeMap<String, (Frame, &fa::PartRef)> = sol
         .occurrences
         .iter()

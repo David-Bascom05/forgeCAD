@@ -22,6 +22,8 @@ pub const TABS: [&str; 4] = ["Place Views", "Annotate", "Sketch", "Manage"];
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DwgCmd {
     BaseView,
+    /// A sheet metal model's flat pattern (`flat_view`), placed by a click.
+    FlatView,
     Projected,
     Auxiliary,
     Section,
@@ -49,7 +51,17 @@ pub enum DwgCmd {
     Balloon,
     AutoBalloon,
     PartsList,
+    /// The sheet's title block made the drawing's own (`title_block`), to edit its cells.
+    TitleBlock,
+    /// A view's holes tagged and tabled (`hole_table`).
+    HoleTable,
+    /// A flat pattern's bends tagged and tabled (`bend_table`).
+    BendTable,
+    /// The revisions table (`rev_table`), from the model's releases.
+    RevTable,
     ExportPdf,
+    /// The sheets as a PDF to the system's print service (the browser's print in the page).
+    Print,
     ExportDxf,
     ExportDwg,
     Fit,
@@ -61,6 +73,7 @@ impl DwgCmd {
     pub fn name(self) -> &'static str {
         match self {
             DwgCmd::BaseView => "Base",
+            DwgCmd::FlatView => "Flat Pattern",
             DwgCmd::Projected => "Projected",
             DwgCmd::Auxiliary => "Auxiliary",
             DwgCmd::Section => "Section",
@@ -88,7 +101,12 @@ impl DwgCmd {
             DwgCmd::Balloon => "Balloon",
             DwgCmd::AutoBalloon => "Auto Balloon",
             DwgCmd::PartsList => "Parts List",
+            DwgCmd::TitleBlock => "Title Block",
+            DwgCmd::HoleTable => "Hole Table",
+            DwgCmd::BendTable => "Bend Table",
+            DwgCmd::RevTable => "Revision Table",
             DwgCmd::ExportPdf => "Export PDF",
+            DwgCmd::Print => "Print",
             DwgCmd::ExportDxf => "Export DXF",
             DwgCmd::ExportDwg => "Export DWG",
             DwgCmd::Fit => "Zoom All",
@@ -102,6 +120,10 @@ impl DwgCmd {
         use DwgCmd::*;
         match (self, step) {
             (BaseView, _) => "Click on the sheet to place the base view",
+            (FlatView, _) => "Click on the sheet to place the flat pattern",
+            (HoleTable, _) => "Select the view whose holes to table",
+            (BendTable, _) => "Select a flat pattern view",
+            (RevTable, _) => "Click where the revision table's lower right corner goes",
             (Projected | Section | Detail | Auxiliary | Crop | Break | AutoBalloon | CenterMarks, 0) => {
                 "Select a view"
             }
@@ -302,6 +324,8 @@ pub struct DrawingEnv {
     pub selected: Option<String>,
     hover: Option<Pick>,
     pub tool: Option<DwgCmd>,
+    /// A PDF to keep or print, for the shell to hand the host.
+    pub offer: Option<super::offer::Offer>,
     picks: Vec<Pick>,
     pts: Vec<Point2>,
     dlg: Option<Dlg>,
@@ -380,6 +404,7 @@ impl DrawingEnv {
             selected: None,
             hover: None,
             tool: None,
+            offer: None,
             picks: vec![],
             pts: vec![],
             dlg: None,
@@ -632,6 +657,16 @@ impl DrawingEnv {
             .unwrap_or_else(|| "sheet".into())
     }
 
+    /// The first model the drawing has that is sheet metal (it has a flat pattern).
+    pub fn sheet_model(&self) -> Option<String> {
+        self.made
+            .as_ref()?
+            .models
+            .iter()
+            .find(|m| m.sheet.is_some() || !m.patterns.is_empty())
+            .map(|m| m.id.clone())
+    }
+
     fn model_id(&self) -> Option<String> {
         self.doc().items.iter().find_map(|i| match i.kind {
             ItemKind::Model { .. } => Some(i.id.clone()),
@@ -646,7 +681,7 @@ impl DrawingEnv {
         )
     }
 
-    fn to_screen(&self, q: Point2) -> Pos2 {
+    pub fn to_screen(&self, q: Point2) -> Pos2 {
         pos2(
             self.origin.x + q.x as f32 * self.zoom,
             self.origin.y - q.y as f32 * self.zoom,
@@ -911,8 +946,61 @@ impl DrawingEnv {
         self.pts.clear();
         self.message.clear();
         match c {
-            DwgCmd::ExportPdf | DwgCmd::ExportDxf | DwgCmd::ExportDwg => {
+            DwgCmd::ExportPdf | DwgCmd::Print => {
+                // a file to keep, or to print: the host asks where, or prints it; never of a
+                // drawing that failed (export-integrity.md), and a model's failed expects said
+                if let Some(why) = self.refused() {
+                    self.message = format!("Not exported: {why}");
+                    return;
+                }
+                if let Some(d) = &self.made {
+                    let note = self.expects_note(d);
+                    if !note.is_empty() {
+                        self.message = format!("PDF ready ({note})");
+                    }
+                    let stem = name_of(&self.path).trim_end_matches(".fg").to_string();
+                    self.offer = Some(super::offer::Offer {
+                        name: format!("{stem}.pdf"),
+                        kind: "PDF",
+                        ext: "pdf",
+                        bytes: forge_draw::pdf::pdf(&d.pages),
+                        dir: std::path::Path::new(&self.path)
+                            .parent()
+                            .map(std::path::Path::to_path_buf),
+                        print: c == DwgCmd::Print,
+                    });
+                }
+                return;
+            }
+            DwgCmd::ExportDxf | DwgCmd::ExportDwg => {
                 self.export(c);
+                return;
+            }
+            DwgCmd::TitleBlock => {
+                let sheet = self.sheet_id();
+                let has = self.doc().items.iter().any(|i| {
+                    i.id == sheet && matches!(&i.kind, ItemKind::Sheet(sd) if sd.title_block.is_some())
+                });
+                if has {
+                    self.message =
+                        format!("{sheet} has a title block of its own: edit its cells in the text");
+                    return;
+                }
+                let id = self.fresh("tb");
+                self.apply(vec![
+                    DrawOp::AddItem {
+                        text: format!("{id} = title_block({TITLE_CELLS})"),
+                    },
+                    DrawOp::SetArg {
+                        item: sheet.clone(),
+                        arg: "title_block".into(),
+                        value: format!("{id:?}"),
+                    },
+                ]);
+                self.selected = Some(id);
+                self.said = Some(format!(
+                    "{sheet}'s title block is the drawing's own: each cell (x, y, width, height, label, text) takes {{title}}, {{number}}, {{rev}}, {{iprop.KEY}} .."
+                ));
                 return;
             }
             DwgCmd::Update => {
@@ -980,15 +1068,31 @@ impl DrawingEnv {
         }
     }
 
-    fn export(&mut self, c: DwgCmd) {
-        let Some(d) = &self.made else { return };
-        // a drawing with errors (a model that did not build, or is no valid solid) or a preview
-        // not yet made writes no sheet (research/kernel-audit/export-integrity.md)
-        if !d.ok() || self.previewing {
-            let why = d.errors.iter().find(|e| !e.warning).map_or_else(
+    /// Why the drawing may not be exported or printed: a drawing with errors (a model that did
+    /// not build, or is no valid solid) or a preview not yet made writes no sheet
+    /// (research/kernel-audit/export-integrity.md).
+    fn refused(&self) -> Option<String> {
+        let d = self.made.as_ref()?;
+        (!d.ok() || self.previewing).then(|| {
+            d.errors.iter().find(|e| !e.warning).map_or_else(
                 || "the drawing is a preview: finish or cancel it first".to_string(),
                 |e| format!("{:?}", e.problem),
-            );
+            )
+        })
+    }
+
+    /// A model's failed expects, as the export says them: made with them off, never silent.
+    fn expects_note(&self, d: &forge_lang::drawing::regen::Drawing) -> String {
+        let dir = std::path::Path::new(&self.path)
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_default();
+        forge_lang::drawing::regen::expects_note(&forge_lang::drawing::regen::failed_expects(d, &dir, None))
+    }
+
+    fn export(&mut self, c: DwgCmd) {
+        let Some(d) = &self.made else { return };
+        if let Some(why) = self.refused() {
             self.message = format!("Not exported: {why}");
             return;
         }
@@ -1008,7 +1112,9 @@ impl DrawingEnv {
                 let bytes = if ext == "dwg" {
                     forge_draw::dwg::dwg(p)
                 } else {
-                    forge_draw::dxf::dxf(p).into_bytes()
+                    d.page_dxf(k)
+                        .unwrap_or_else(|| forge_draw::dxf::dxf(p))
+                        .into_bytes()
                 };
                 // the first page that fails is what is said, not the last that wrote
                 last = forge_dirs::fs::write_atomic(&out, bytes).map(|_| out);
@@ -1019,11 +1125,7 @@ impl DrawingEnv {
             last
         };
         // a model's failed expects: made with them off, said with the export, never silent
-        let dir = std::path::Path::new(&self.path)
-            .parent()
-            .map(std::path::Path::to_path_buf)
-            .unwrap_or_default();
-        let note = forge_lang::drawing::regen::expects_note(&forge_lang::drawing::regen::failed_expects(d, &dir, None));
+        let note = self.expects_note(d);
         self.message = match res {
             Ok(out) if !note.is_empty() => format!("Wrote {} ({note})", name_of(&out)),
             Ok(out) => format!("Wrote {}", name_of(&out)),
@@ -1052,6 +1154,17 @@ impl DrawingEnv {
         let item = self.item_at(q);
         let sheet = self.sheet_id();
         match tool {
+            FlatView => {
+                let Some(model) = self.sheet_model() else {
+                    self.message = "The drawing has no sheet metal model to flatten".into();
+                    return;
+                };
+                self.add(
+                    "flat",
+                    format!("flat_view({model}, sheet: {sheet}, at: {})", pt(q)),
+                );
+                self.cancel();
+            }
             BaseView => {
                 let Some(model) = self.model_id() else {
                     self.message = "The drawing has no model: File > New Drawing from a part".into();
@@ -1083,6 +1196,32 @@ impl DrawingEnv {
                 }
                 call.push(')');
                 self.add("view", call);
+                self.cancel();
+            }
+            HoleTable | BendTable => {
+                let Some(v) = view else { return };
+                let is_flat = self
+                    .made
+                    .as_ref()
+                    .and_then(|d| d.view(&v))
+                    .is_some_and(|x| x.kind == "flat");
+                if tool == BendTable && !is_flat {
+                    self.message = format!("{v} is not a flat pattern view: its bends are in a Flat Pattern");
+                    return;
+                }
+                if tool == HoleTable {
+                    self.add("holes", format!("hole_table({v})"));
+                } else {
+                    self.add("bends", format!("bend_table({v})"));
+                }
+                self.cancel();
+            }
+            RevTable => {
+                self.add(
+                    "revs",
+                    format!("rev_table(from: \"history\", sheet: {sheet}, at: {})", pt(q)),
+                );
+                self.message = "Its rows are the model's releases: write rows: [(rev, date, description, by), ..] for your own".into();
                 self.cancel();
             }
             Projected | AutoBalloon | CenterMarks | PartsList if self.picks.is_empty() => {
@@ -1638,6 +1777,7 @@ impl Shell {
                     "Create",
                     vec![
                         (BaseView, "dwgbase"),
+                        (FlatView, "flatpattern"),
                         (Projected, "dwgproj"),
                         (Auxiliary, "dwgaux"),
                         (Section, "dwgsect"),
@@ -1650,7 +1790,11 @@ impl Shell {
                     vec![(Break, "dwgbreak"), (Crop, "dwgcrop")],
                     vec![(BreakOut, "dwgbreakout")],
                 ),
-                ("Sheets", vec![(NewSheet, "sheet")], vec![]),
+                (
+                    "Sheets",
+                    vec![(NewSheet, "sheet")],
+                    vec![(TitleBlock, "partslist")],
+                ),
             ],
             1 => vec![
                 (
@@ -1682,7 +1826,12 @@ impl Shell {
                 (
                     "Table",
                     vec![(PartsList, "partslist"), (Balloon, "balloon")],
-                    vec![(AutoBalloon, "autoballoon")],
+                    vec![
+                        (AutoBalloon, "autoballoon"),
+                        (HoleTable, "hole"),
+                        (BendTable, "flatpattern"),
+                        (RevTable, "partslist"),
+                    ],
                 ),
             ],
             2 => vec![("Sketch", vec![(Text, "text"), (LeaderText, "leadertext")], vec![])],
@@ -1693,6 +1842,7 @@ impl Shell {
                         (ExportPdf, "export"),
                         (ExportDxf, "export"),
                         (ExportDwg, "export"),
+                        (Print, "export"),
                     ],
                     vec![],
                 ),
@@ -1736,6 +1886,9 @@ impl Shell {
         if let Some(env) = &mut self.drawing {
             for c in mine {
                 env.start(c);
+            }
+            if let Some(o) = env.offer.take() {
+                self.offer = Some(o);
             }
         }
         self.drawing_canvas(ui, canvas);
@@ -1866,7 +2019,10 @@ impl Shell {
             }
             // the app's type has no ⌀: Ø stands for it, as Inventor's does
             let shown = txt.text.replace('\u{2300}', "\u{d8}");
-            let g = ui.fonts_mut(|f| f.layout_no_wrap(shown, sans(size), pen_colour(txt.pen)));
+            // the paper's size at this zoom, never the UI's least: a raised size would sit below
+            // its baseline and over the lines around it
+            let font = egui::FontId::new(size, egui::FontFamily::Proportional);
+            let g = ui.fonts_mut(|f| f.layout_no_wrap(shown, font, pen_colour(txt.pen)));
             let w = g.size().x;
             let ang = -(txt.angle as f32).to_radians();
             let dir = vec2(ang.cos(), ang.sin());
@@ -2218,7 +2374,7 @@ impl Shell {
                 let label = match v.kind {
                     "section" => format!("{id}  SECTION {0}-{0}", v.label),
                     "detail" => format!("{id}  DETAIL {}", v.label),
-                    k => format!("{id}  {}", k),
+                    k => format!("{id} \u{b7} {}", kind_name(k)),
                 };
                 rows.push((depth, id.to_string(), label, "dwgbase", false));
                 for i in made
@@ -2229,7 +2385,7 @@ impl Shell {
                     rows.push((
                         depth + 1,
                         i.id.clone(),
-                        format!("{}  {}", i.id, i.kind),
+                        format!("{} \u{b7} {}", i.id, kind_name(i.kind)),
                         "dim",
                         sick.contains(&i.id.as_str()),
                     ));
@@ -2242,7 +2398,13 @@ impl Shell {
                 add_view(&mut rows, made, &v.id, 2, &sick);
             }
             for i in made.items.iter().filter(|i| i.sheet == k && i.view.is_none()) {
-                rows.push((2, i.id.clone(), format!("{}  {}", i.id, i.kind), "text", false));
+                rows.push((
+                    2,
+                    i.id.clone(),
+                    format!("{} \u{b7} {}", i.id, kind_name(i.kind)),
+                    "text",
+                    false,
+                ));
             }
         }
         let mut y = side.top() + 30.0;
@@ -3117,5 +3279,27 @@ impl Shell {
         self.name = env.name();
         self.drawing = Some(env);
         self.tab = 0;
+    }
+}
+
+/// A title block of the drawing's own as the Title Block tool starts it: the ANSI block's
+/// layout, 180 by 36, its cells' text the sheet's fields and the part's iProperties.
+const TITLE_CELLS: &str = "[(0, 24, 135, 12, \"TITLE\", \"{title}\"), (135, 24, 45, 12, \"COMPANY\", \"{company}\"), (0, 12, 110, 12, \"DWG NO\", \"{number}\"), (110, 12, 25, 12, \"REV\", \"{rev}\"), (135, 12, 45, 12, \"SCALE\", \"{scale}\"), (0, 0, 60, 12, \"MATERIAL\", \"{material}\"), (60, 0, 40, 12, \"PART NUMBER\", \"{iprop.part_number}\"), (100, 0, 40, 12, \"DRAWN\", \"{drawn}\"), (140, 0, 40, 12, \"SHEET\", \"{sheet}\")]";
+
+/// A view's or an item's kind as the drawing tree says it: words, not the function's name.
+pub fn kind_name(kind: &str) -> &str {
+    match kind {
+        "base" => "Base view",
+        "projected" => "Projected view",
+        "aux" | "auxiliary" => "Auxiliary view",
+        "flat" => "Flat pattern",
+        "hole_table" => "Hole table",
+        "rev_table" => "Revision table",
+        "bend_table" => "Bend table",
+        "title_block" => "Title block",
+        "parts_list" => "Parts list",
+        "note" => "Note",
+        "balloon" => "Balloon",
+        k => k,
     }
 }

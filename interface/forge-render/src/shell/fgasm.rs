@@ -1021,6 +1021,23 @@ pub struct AsmPanel {
     pub joints: Vec<JointOut>,
     pub mobility: usize,
     pub bom: Vec<(String, usize)>,
+    /// The BOM's lines, flat and top level (`bom::lines`).
+    pub bom_lines: std::sync::Arc<[Vec<forge_lang::bom::Line>; 2]>,
+    /// The columns and level the document asks for (`bom(..)`), else the default's.
+    pub bom_spec: forge_lang::bom::Spec,
+    /// The dialog's own choice, until it is saved to the document; None: the document's.
+    pub bom_edit: Option<forge_lang::bom::Spec>,
+    /// Replace Component, open on an occurrence.
+    pub replacing: Option<super::asmreplace::ReplaceUi>,
+    /// Assemble > Cut, open.
+    pub cut_form: Option<super::asmcut::CutForm>,
+    /// The document's saved exploded views, and the one the Explode window shows (None: the
+    /// automatic one).
+    pub explode_views: Vec<forge_lang::explode::View>,
+    pub explode_view: Option<String>,
+    /// The Explode window's next step: its direction (by `EXPLODE_DIRS`) and distance as typed.
+    pub explode_dir: usize,
+    pub explode_by: String,
     pub expects: Vec<ExpectOut>,
     /// The overlap check's counts once it ran: interferences, intended contacts.
     pub overlap: Option<(usize, usize)>,
@@ -1935,6 +1952,8 @@ enum MenuAct {
     Occurrence(String),
     /// Move to Own File, Bring Into This File, Make Component.
     Refactor(forge_lang::refactor::Refactor),
+    /// Replace Component: the occurrence and its file.
+    Replace(String, String),
     /// A URDF setup of the assembly: one by its file (opened, the URDF environment on it), or a
     /// new one (None).
     Urdf(Option<String>),
@@ -2014,6 +2033,8 @@ impl Shell {
     pub(super) fn asm_tree(&mut self, ui: &mut Ui, area: Rect) {
         let Some(mut fg) = self.fg.take() else { return };
         let source = fg.source.clone();
+        let doc_path = fg.path.clone();
+        let doc_path = doc_path.as_str();
         let mut pending: Vec<FgAct> = Vec::new();
         let Some(a) = &mut fg.asm else {
             self.fg = Some(fg);
@@ -2456,6 +2477,11 @@ impl Shell {
                                     menu = Some(MenuAct::Pattern(id.clone()));
                                     ui.close();
                                 }
+                                if !i.sub && i.file.ends_with(".fg") && item(ui, "Replace…", "replaceface")
+                                {
+                                    menu = Some(MenuAct::Replace(id.clone(), i.file.clone()));
+                                    ui.close();
+                                }
                                 if item(ui, "Delete", "delete") {
                                     menu = Some(MenuAct::Ops(super::asmtools::delete_ops(a, &id)));
                                     ui.close();
@@ -2646,6 +2672,9 @@ impl Shell {
             Some(MenuAct::Ops(ops)) => pending.push(FgAct::AsmOps(ops)),
             Some(MenuAct::Occurrence(id)) => pending.push(FgAct::EditFeature(id)),
             Some(MenuAct::Refactor(r)) => pending.push(FgAct::Refactor(r)),
+            Some(MenuAct::Replace(id, file)) => {
+                a.replacing = Some(super::asmreplace::ReplaceUi::new(&id, &file, doc_path));
+            }
             Some(MenuAct::Urdf(None)) => self.out.push(super::Action::NewUrdfSetup),
             Some(MenuAct::Urdf(Some(f))) => pending.push(FgAct::OpenFile(f)),
             Some(MenuAct::Again(id)) => {
@@ -2822,13 +2851,40 @@ impl Shell {
                 ));
             }
             if a.bom_open {
-                blocks.extend(Self::bom_window(ctx, &t, v, a, &mut places));
+                let mut export = None;
+                blocks.extend(Self::bom_window(
+                    ctx,
+                    &t,
+                    v,
+                    a,
+                    &mut out,
+                    &mut places,
+                    &mut export,
+                ));
+                if let Some(xlsx) = export {
+                    self.offer = Some(bom_offer(a, xlsx, &self.name, Some(fg.path.as_str())));
+                }
             }
             if a.explode_open {
-                blocks.extend(Self::explode_window(ctx, &t, v, a, &mut places));
+                blocks.extend(Self::explode_window(ctx, &t, v, a, &mut out, &mut places));
             }
             if a.in_place.is_some() {
                 blocks.extend(Self::in_place_window(ctx, &t, v, a, &mut out, &mut places));
+            }
+            if a.cut_form.is_some() {
+                let taken: Vec<String> = fg.feats.iter().map(|f| f.id.clone()).collect();
+                blocks.extend(Self::cut_window(ctx, &t, v, a, &taken, &mut out, &mut places));
+            }
+            if a.replacing.is_some() {
+                blocks.extend(Self::replace_window(
+                    ctx,
+                    &t,
+                    v,
+                    a,
+                    (&fg.source, &fg.path),
+                    &mut out,
+                    &mut places,
+                ));
             }
         }
         self.view_blocks.extend(blocks);
@@ -3360,54 +3416,166 @@ impl Shell {
         t: &super::theme::Theme,
         v: Rect,
         a: &mut AsmPanel,
+        out: &mut Vec<FgAct>,
         places: &mut Vec<(String, Rect)>,
+        export: &mut Option<bool>,
     ) -> Option<Rect> {
+        use forge_lang::bom::{self, Column, Level};
         let mut close = false;
-        let at = pos2(v.center().x - 200.0, v.top() + 56.0);
+        let at = pos2(v.center().x - 300.0, v.top() + 56.0);
+        let mut spec = a.bom_edit.clone().unwrap_or_else(|| a.bom_spec.clone());
+        let lines = &a.bom_lines[match spec.level {
+            Level::Flat => 0,
+            Level::Top => 1,
+        }];
+        // the columns offered: the words, then the custom properties the parts have
+        let mut words = Column::words();
+        for l in a.bom_lines.iter().flatten() {
+            for c in &l.props.custom {
+                let w = format!("custom.{}", c.0);
+                if !words.contains(&w) {
+                    words.push(w);
+                }
+            }
+        }
+        let mut changed = false;
+        let mut save = false;
         let r =
-            Self::window("Bill of Materials", "bom", t, at, 400.0).show_placed(ctx, places, |ui, places| {
+            Self::window("Bill of Materials", "bom", t, at, 600.0).show_placed(ctx, places, |ui, places| {
                 close = dialog_head(ui, t, "rule", "Bill of Materials", "asm:bomwin", places);
-                let total: usize = a.bom.iter().map(|b| b.1).sum();
+                let total: usize = lines.iter().map(|l| l.qty).sum();
                 ui.label(
-                    egui::RichText::new(format!("{} parts, {total} in all", a.bom.len()))
-                        .font(sans(12.0))
-                        .color(t.ink2),
+                    egui::RichText::new(format!(
+                        "{} lines, {total} in all · {}",
+                        lines.len(),
+                        match spec.level {
+                            Level::Flat => "every part, through subassemblies",
+                            Level::Top => "this assembly's own: a subassembly is one line",
+                        }
+                    ))
+                    .font(sans(12.0))
+                    .color(t.ink2),
                 );
                 ui.add_space(4.0);
-                egui::ScrollArea::vertical()
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Level").font(sans(12.0)).color(t.ink));
+                    for (lv, text) in [(Level::Flat, "All parts"), (Level::Top, "Top level")] {
+                        let r = super::fgdialog::chip(ui, t, text, spec.level == lv);
+                        if r.clicked() && spec.level != lv {
+                            spec.level = lv;
+                            changed = true;
+                        }
+                        places.push((format!("asm:bom:level:{}", lv.word()), r.rect));
+                    }
+                });
+                ui.label(egui::RichText::new("Columns").font(sans(12.0)).color(t.ink));
+                ui.horizontal_wrapped(|ui| {
+                    for w in &words {
+                        let Some(c) = Column::of(w) else { continue };
+                        let on = spec.columns.contains(&c);
+                        let r = super::fgdialog::chip(ui, t, &c.heading(), on)
+                            .on_hover_text(format!("bom(columns: [\"{w}\", ..])"));
+                        if r.clicked() {
+                            if on {
+                                // a table keeps a column
+                                if spec.columns.len() > 1 {
+                                    spec.columns.retain(|x| x != &c);
+                                    changed = true;
+                                }
+                            } else {
+                                spec.columns.push(c.clone());
+                                changed = true;
+                            }
+                        }
+                        places.push((format!("asm:bom:col:{w}"), r.rect));
+                    }
+                });
+                ui.add_space(4.0);
+                let table = bom::Table {
+                    headings: spec.columns.iter().map(Column::heading).collect(),
+                    rows: vec![],
+                };
+                egui::ScrollArea::both()
                     .auto_shrink([false, true])
-                    .max_height(v.height() * 0.6)
+                    .max_height(v.height() * 0.5)
                     .show(ui, |ui| {
                         egui::Grid::new("asm-bom")
-                            .num_columns(3)
+                            .num_columns(table.headings.len())
                             .striped(true)
                             .spacing(vec2(14.0, 3.0))
                             .show(ui, |ui| {
-                                for h in ["Qty", "Part", "File"] {
+                                for h in &table.headings {
                                     ui.label(egui::RichText::new(h).font(medium(11.0)).color(t.ink2));
                                 }
                                 ui.end_row();
-                                for (k, (file, n)) in a.bom.iter().enumerate() {
-                                    ui.label(
-                                        egui::RichText::new(n.to_string()).font(mono(11.0)).color(t.ink),
-                                    );
-                                    let r = ui.label(
-                                        egui::RichText::new(type_label(file))
-                                            .font(sans(12.0))
-                                            .color(t.ink),
-                                    );
-                                    ui.label(
-                                        egui::RichText::new(part_word(file))
-                                            .font(mono(11.0))
-                                            .color(t.ink2),
-                                    );
+                                for (k, l) in lines.iter().enumerate() {
+                                    for c in &spec.columns {
+                                        let num = matches!(c, Column::Item | Column::Qty | Column::Mass);
+                                        let text = match (c, bom::cell(c, k, l)) {
+                                            (Column::File, _) => {
+                                                l.file.rsplit('/').next().unwrap_or(&l.file).to_string()
+                                            }
+                                            (Column::Mass, bom::Cell::Num(m)) => format!("{m:.3}"),
+                                            (_, x) => x.text(),
+                                        };
+                                        let font = if num { mono(11.0) } else { sans(12.0) };
+                                        let r = ui.label(egui::RichText::new(text).font(font).color(t.ink));
+                                        if matches!(c, Column::File) {
+                                            places.push((format!("asm:bom:{}", part_word(&l.file)), r.rect));
+                                        }
+                                    }
                                     ui.end_row();
-                                    places.push((format!("asm:bom:{}", part_word(file)), r.rect));
-                                    let _ = k;
                                 }
                             });
                     });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let differs = spec != a.bom_spec;
+                    let unnamed = a.bom_spec.span.is_some() && a.bom_spec.id.is_none();
+                    let why = if unnamed {
+                        "Its bom(..) has no name: write `bill = bom(..)` to save from here"
+                    } else {
+                        "The document already asks for these columns and this level"
+                    };
+                    let r = ui
+                        .add_enabled(
+                            differs && !unnamed,
+                            egui::Button::new(egui::RichText::new("Save to Document").font(sans(12.0))),
+                        )
+                        .on_hover_text(if differs && !unnamed {
+                            format!("writes {}", spec.text())
+                        } else {
+                            why.to_string()
+                        })
+                        .on_disabled_hover_text(why);
+                    if r.clicked() {
+                        save = true;
+                    }
+                    places.push(("asm:bom:save".into(), r.rect));
+                    for (x, text, hover) in [
+                        (false, "Export CSV…", "the table as comma-separated values"),
+                        (true, "Export Excel…", "the table as an Excel workbook (.xlsx)"),
+                    ] {
+                        let r = ui
+                            .add_enabled(
+                                !lines.is_empty(),
+                                egui::Button::new(egui::RichText::new(text).font(sans(12.0))),
+                            )
+                            .on_hover_text(hover)
+                            .on_disabled_hover_text("No parts to list");
+                        if r.clicked() {
+                            *export = Some(x);
+                        }
+                        places.push((format!("asm:bom:{}", if x { "xlsx" } else { "csv" }), r.rect));
+                    }
+                });
             });
+        if changed {
+            a.bom_edit = (spec != a.bom_spec).then(|| spec.clone());
+        }
+        if save {
+            out.push(FgAct::AsmOps(bom_ops(&a.bom_spec, &spec)));
+        }
         if close {
             a.bom_open = false;
         }
@@ -3419,6 +3587,7 @@ impl Shell {
         t: &super::theme::Theme,
         v: Rect,
         a: &mut AsmPanel,
+        out: &mut Vec<FgAct>,
         places: &mut Vec<(String, Rect)>,
     ) -> Option<Rect> {
         let mut close = false;
@@ -3437,6 +3606,7 @@ impl Shell {
                     ) {
                         a.explode = if apart { 0.0 } else { 1.0 };
                     }
+                    ui.label(egui::RichText::new("Amount").font(sans(12.0)).color(t.ink));
                     ui.spacing_mut().slider_width = 150.0;
                     ui.visuals_mut().widgets.inactive.bg_fill = t.ink2.gamma_multiply(0.35);
                     let r = ui.add(
@@ -3445,8 +3615,119 @@ impl Shell {
                             .trailing_fill(true),
                     );
                     places.push(("asm:explode".into(), r.rect));
+                    ui.label(
+                        egui::RichText::new(format!("{:.0} %", a.explode * 100.0))
+                            .font(super::theme::mono(11.0))
+                            .color(t.ink2),
+                    );
                     let r = ui.toggle_value(&mut a.trails, "Trails");
                     places.push(("asm:trails".into(), r.rect));
+                });
+                // which view: the automatic one, or one the document saves
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new("View").font(sans(12.0)).color(t.ink));
+                    let r = super::fgdialog::chip(ui, t, "Automatic", a.explode_view.is_none());
+                    if r.clicked() {
+                        a.explode_view = None;
+                    }
+                    places.push(("asm:explode:view:auto".into(), r.rect));
+                    let names: Vec<String> = a.explode_views.iter().map(|v| v.name.clone()).collect();
+                    for n in names {
+                        let r =
+                            super::fgdialog::chip(ui, t, &n, a.explode_view.as_deref() == Some(n.as_str()));
+                        if r.clicked() {
+                            a.explode_view = Some(n.clone());
+                            if a.explode == 0.0 {
+                                a.explode = 1.0;
+                            }
+                        }
+                        places.push((format!("asm:explode:view:{n}"), r.rect));
+                    }
+                });
+                // a step: the occurrence chosen in the browser, moved along an axis
+                let occ = a
+                    .selected
+                    .as_deref()
+                    .map(|k| k.split('.').next().unwrap_or(k).to_string());
+                ui.label(
+                    egui::RichText::new(match &occ {
+                        Some(o) => format!("Add a step: move {o}"),
+                        None => "Add a step: choose an occurrence in the browser".into(),
+                    })
+                    .font(sans(12.0))
+                    .color(t.ink2),
+                );
+                ui.horizontal(|ui| {
+                    for (k, (word, _)) in EXPLODE_DIRS.iter().enumerate() {
+                        let r = super::fgdialog::chip(ui, t, word, a.explode_dir == k);
+                        if r.clicked() {
+                            a.explode_dir = k;
+                        }
+                        places.push((format!("asm:explode:dir:{word}"), r.rect));
+                    }
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut a.explode_by)
+                            .desired_width(56.0)
+                            .font(mono(11.0))
+                            .hint_text("40"),
+                    );
+                    places.push(("asm:explode:by".into(), r.rect));
+                    ui.label(egui::RichText::new("mm").font(sans(12.0)).color(t.ink2));
+                    let by = a
+                        .explode_by
+                        .trim()
+                        .parse::<f32>()
+                        .ok()
+                        .filter(|b| b.is_finite() && *b > 0.0);
+                    let why = match (&occ, by) {
+                        (None, _) => "Choose an occurrence in the browser",
+                        (_, None) => "Type how far, in mm",
+                        _ => "",
+                    };
+                    let r = ui
+                        .add_enabled(
+                            why.is_empty(),
+                            egui::Button::new(egui::RichText::new("Add Step").font(sans(12.0))),
+                        )
+                        .on_disabled_hover_text(why);
+                    places.push(("asm:explode:addstep".into(), r.rect));
+                    if r.clicked()
+                        && let (Some(o), Some(by)) = (occ.clone(), by)
+                    {
+                        let step = forge_lang::explode::Step {
+                            occs: vec![o],
+                            along: EXPLODE_DIRS[a.explode_dir].1,
+                            by,
+                        };
+                        let op = match a
+                            .explode_view
+                            .as_ref()
+                            .and_then(|n| a.explode_views.iter().find(|v| &v.name == n))
+                        {
+                            Some(v) => {
+                                let mut v = v.clone();
+                                v.steps.push(step);
+                                Op::ReplaceFeature {
+                                    id: v.name.clone(),
+                                    text: v.text(),
+                                }
+                            }
+                            None => {
+                                let name = explode_name(&a.explode_views);
+                                a.explode_view = Some(name.clone());
+                                Op::AddFeature {
+                                    before: None,
+                                    text: forge_lang::explode::View {
+                                        name,
+                                        steps: vec![step],
+                                    }
+                                    .text(),
+                                }
+                            }
+                        };
+                        out.push(FgAct::AsmOps(vec![op]));
+                        a.explode = 1.0;
+                    }
                 });
             });
         if close {
@@ -3537,6 +3818,83 @@ pub fn joint_values(j: &JointOut) -> String {
         .collect();
     vals.push(format!("free {}", j.free));
     vals.join(", ")
+}
+
+/// The ops that make the document ask for `want`: its `bom(..)`'s two arguments set, or a new
+/// `bill = bom(..)` at its end.
+pub fn bom_ops(doc: &forge_lang::bom::Spec, want: &forge_lang::bom::Spec) -> Vec<forge_lang::error::Op> {
+    use forge_lang::error::Op;
+    let cols = || {
+        let w: Vec<String> = want.columns.iter().map(|c| format!("\"{}\"", c.word())).collect();
+        format!("[{}]", w.join(", "))
+    };
+    match &doc.id {
+        Some(id) => vec![
+            Op::SetArg {
+                id: id.clone(),
+                arg: "columns".into(),
+                text: cols(),
+            },
+            Op::SetArg {
+                id: id.clone(),
+                arg: "level".into(),
+                text: format!("\"{}\"", want.level.word()),
+            },
+        ],
+        None => vec![Op::AddFeature {
+            before: None,
+            text: format!("bill = {}", want.text()),
+        }],
+    }
+}
+
+/// The table the dialog shows, as a file to keep: `NAME-bom.csv` or `.xlsx`.
+pub fn bom_offer(a: &AsmPanel, xlsx: bool, name: &str, path: Option<&str>) -> super::offer::Offer {
+    use forge_lang::bom::{self, Level};
+    let spec = a.bom_edit.clone().unwrap_or_else(|| a.bom_spec.clone());
+    let lines = &a.bom_lines[match spec.level {
+        Level::Flat => 0,
+        Level::Top => 1,
+    }];
+    let t = bom::table_of(lines, &spec);
+    let stem = name.trim_end_matches(".fg");
+    let (bytes, kind, ext) = if xlsx {
+        (bom::xlsx(&t, stem), "Excel workbook", "xlsx")
+    } else {
+        (bom::csv(&t).into_bytes(), "CSV", "csv")
+    };
+    super::offer::Offer {
+        name: format!("{stem}-bom.{ext}"),
+        kind,
+        ext,
+        bytes,
+        dir: path.and_then(|p| std::path::Path::new(p).parent().map(std::path::Path::to_path_buf)),
+        print: false,
+    }
+}
+
+/// The Explode window's step directions: the word on its chip, the unit direction.
+pub const EXPLODE_DIRS: [(&str, [f32; 3]); 6] = [
+    ("+X", [1.0, 0.0, 0.0]),
+    ("-X", [-1.0, 0.0, 0.0]),
+    ("+Y", [0.0, 1.0, 0.0]),
+    ("-Y", [0.0, -1.0, 0.0]),
+    ("+Z", [0.0, 0.0, 1.0]),
+    ("-Z", [0.0, 0.0, -1.0]),
+];
+
+/// A new view's name: `exploded`, else `exploded2`, ..
+fn explode_name(views: &[forge_lang::explode::View]) -> String {
+    (1..)
+        .map(|k| {
+            if k == 1 {
+                "exploded".to_string()
+            } else {
+                format!("exploded{k}")
+            }
+        })
+        .find(|n| !views.iter().any(|v| &v.name == n))
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

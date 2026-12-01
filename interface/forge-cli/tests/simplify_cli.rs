@@ -787,3 +787,102 @@ fn voids_internal_parts_merge_and_cylinder_envelopes() {
     assert!((v - std::f64::consts::PI * r * r * 10.0).abs() < 0.06, "{v}");
     fs::remove_dir_all(d).unwrap();
 }
+
+/// A plate with a boss and a bore through it; the bare state has neither.
+const STATES: &str = "shared state = configs(default: \"full\",
+  full: {t: 4},
+  bare: {t: 4, suppress: [\"boss\"]})
+shared t = state.t
+sketch plan(on: xy) {
+  o = rect(corner: (0, 0), size: (40, 20))
+}
+base = extrude(plan, t)
+sketch top(on: base.end) {
+  c = circle((20, 10), 5)
+}
+boss = extrude(top.c, 6)
+sketch bore(on: boss.end) {
+  c = circle((20, 10), 2)
+}
+bore_cut = cut(bore.c, thru)
+";
+
+#[test]
+fn a_model_state_is_a_source() {
+    let d = scratch("states");
+    fs::write(d.join("states.fg"), STATES).unwrap();
+    let volume = |j: &Json| {
+        j.get("part")
+            .and_then(|p| p.get("volume"))
+            .and_then(Json::num)
+            .unwrap()
+    };
+    // the bare state, named after a hash or with --state: the plate alone
+    let made = ok(&d, &["simplify", "create", "states.fg#bare", "-o", "bare.fg"]);
+    assert_eq!(made.get("faces").and_then(Json::num), Some(6.0), "{made}");
+    assert!((volume(&ok(&d, &["build", "bare.fg"])) - 3200.0).abs() < 1e-6);
+    let same = ok(&d, &["simplify", "preview", "states.fg", "--state", "bare"]);
+    assert_eq!(same.get("revision"), made.get("revision"));
+    let full = ok(&d, &["simplify", "preview", "states.fg"]);
+    assert_ne!(full.get("revision"), made.get("revision"));
+    let text = fs::read_to_string(d.join("bare.fg")).unwrap();
+    assert!(text.contains(r##""source":"states.fg#bare""##), "{text}");
+    // refresh follows the state: the row no longer suppresses the boss
+    ok(&d, &["simplify", "refresh", "bare.fg"]);
+    assert_eq!(text, fs::read_to_string(d.join("bare.fg")).unwrap());
+    fs::write(
+        d.join("states.fg"),
+        STATES.replace("suppress: [\"boss\"]", "suppress: [\"bore_cut\"]"),
+    )
+    .unwrap();
+    ok(&d, &["simplify", "refresh", "bare.fg"]);
+    let b = volume(&ok(&d, &["build", "bare.fg"]));
+    // the report rounds for display
+    assert!(
+        (b - (3200.0 + std::f64::consts::PI * 25.0 * 6.0)).abs() < 0.06,
+        "{b}"
+    );
+    // a state that does not exist, or one on a STEP source, is refused
+    assert!(!run(&d, &["simplify", "preview", "states.fg#huge"]).0);
+    ok(&d, &["export", "states.fg", "-o", "states.step"]);
+    assert!(!run(&d, &["simplify", "preview", "states.step#bare"]).0);
+    // the document's actions take no state
+    assert!(!run(&d, &["simplify", "refresh", "bare.fg", "--state", "full"]).0);
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn an_assembly_state_hides_and_suppresses_occurrences() {
+    let d = scratch("asm-states");
+    fs::write(d.join("cube.fg"), CUBE).unwrap();
+    fs::write(
+        d.join("asm.fg"),
+        "assembly\nshared view = configs(default: \"all\",\n  all: {},\n  lean: {instances: {b: \"suppressed\", c: \"hidden\"}})\na = part(\"cube.fg\", ground: true)\nb = part(\"cube.fg\", ground: true, at: pose(at: (0, 0, 50)))\nc = part(\"cube.fg\", ground: true, at: pose(at: (0, 0, 100)))\n",
+    )
+    .unwrap();
+    let all = ok(&d, &["simplify", "preview", "asm.fg"]);
+    assert_eq!(all.get("faces").and_then(Json::num), Some(18.0), "{all}");
+    let lean = ok(&d, &["simplify", "preview", "asm.fg#lean"]);
+    assert_eq!(lean.get("faces").and_then(Json::num), Some(6.0), "{lean}");
+    let Some(Json::Arr(changes)) = lean.get("changes") else {
+        panic!("{lean}")
+    };
+    let hidden = changes
+        .iter()
+        .find(|c| c.get("part").and_then(Json::str) == Some("c"))
+        .unwrap();
+    assert_eq!(hidden.get("action").and_then(Json::str), Some("exclude"));
+    assert!(
+        hidden
+            .get("why")
+            .and_then(Json::str)
+            .unwrap()
+            .contains("hidden in configuration lean")
+    );
+    assert!(
+        !changes
+            .iter()
+            .any(|c| c.get("part").and_then(Json::str) == Some("b"))
+    );
+    fs::remove_dir_all(d).unwrap();
+}
