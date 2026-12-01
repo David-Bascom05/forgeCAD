@@ -1542,6 +1542,47 @@ fn a_turning_ops_sheet_shows_its_cutting_fields() {
     assert!(text(&h).contains("feed: 0.21"), "{}", text(&h));
 }
 
+/// A lathe setup's Continue from: a second operation on the piece the first parts off, turned end
+/// for end (`from: op1` written); the back is faced there.
+#[test]
+fn a_lathe_setup_continues_from_the_first_operation() {
+    let ex = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/machined"));
+    let dir = std::env::temp_dir().join(format!("fg-cam-ui-{}-second", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(ex.join("collar.fg"), dir.join("collar.fg")).unwrap();
+    std::fs::write(
+        dir.join("collar_two.fg"),
+        "machining\nf = part(\"collar.fg\")\nt1 = lathe_tool(\"od-rough-cnmg\", t: 1)\nt2 = lathe_tool(\"od-profile-vbmt\", t: 2)\nt5 = lathe_tool(\"part-3\", t: 5)\njaws = chuck(face: -55, grip: 30, jaw: 15)\nop1 = lathe_setup(f, bar: 26, front: 1, chuck: jaws)\nface = turn_face(op1, tool: t1, to: 0, step: 1)\nrough = turn_rough(op1, tool: t1, leave: 0.3, step: 2, to: -41)\nfin = turn_finish(op1, tool: t2, to: -16)\noff = part_off(op1, tool: t5, at: -40)\np1 = lathe_program(op1, post: \"fanuc-lathe\", number: 1)\nsoft = chuck(face: -31, grip: 9, jaw: 10)\nop2 = lathe_setup(f, bar: 26, front: 1, chuck: jaws)\n",
+    )
+    .unwrap();
+    let mut h = match Headless::new((1500.0, 1000.0), 1.0) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("skipped: {e}");
+            return;
+        }
+    };
+    h.step();
+    h.gui.open(dir.join("collar_two.fg").to_str().unwrap());
+    let t = std::time::Instant::now();
+    while t.elapsed().as_secs() < 120 && !h.until(generated) {}
+    h.gui.shell.cam.as_mut().unwrap().command(forge_render::shell::cam::Cmd::Edit("op2".into()));
+    for _ in 0..6 {
+        h.step();
+    }
+    // the soft jaws (items: jaws, soft), then continue from op1 (items: none, the bar; op1)
+    tap(&mut h, "cam:setup:chuck");
+    tap(&mut h, "cam:setup:chuck:1");
+    tap(&mut h, "cam:setup:from");
+    tap(&mut h, "cam:setup:from:1");
+    h.step();
+    shot(&mut h, "cam-lathe-second-op");
+    let w = h.gui.shell.cam.as_mut().unwrap();
+    let d = w.setup_dlg.take().expect("the lathe setup dialog");
+    w.setup_ok(&d).expect("edited");
+    assert!(text(&h).contains("op2 = lathe_setup(f, chuck: soft, from: op1)"), "{}", text(&h));
+}
+
 /// The contour's Passes tab: Compensation chooses wear (`comp: "wear"` written); with its leads
 /// the program posts G41.
 #[test]
@@ -1574,6 +1615,100 @@ fn a_contours_compensation_is_chosen_in_its_sheet() {
     assert_eq!(w.status("prof"), "built", "{:?} {}", w.run.as_ref().unwrap().op("prof").map(|o| &o.refusal), text(&h));
     let p = w.run.as_ref().unwrap().program("prog").expect("posted");
     assert!(p.text.as_deref().is_some_and(|t| t.contains("G41 D1")), "{:?}", p.error);
+}
+
+/// A contour's chain of the part's edges, picked in the view: the boss's base edge joins the
+/// chain (written `chain(f, "@e…")` by its handle), the contour follows it, and a second pick of
+/// the same edge takes it out again.
+#[test]
+fn a_contours_chain_is_picked_in_the_view() {
+    let Some((mut h, file)) = open("chain") else { return };
+    let w = h.gui.shell.cam.as_mut().unwrap();
+    // the contour around the boss, above the plate's top
+    w.edit(&forge_render::shell::cam::doc::Edit::Set { id: "prof".into(), arg: "from".into(), text: "18".into() });
+    w.edit(&forge_render::shell::cam::doc::Edit::Set { id: "prof".into(), arg: "to".into(), text: String::new() });
+    w.edit(&forge_render::shell::cam::doc::Edit::Set { id: "prof".into(), arg: "step".into(), text: "3".into() });
+    settle(&mut h);
+    assert!(h.click("cam:row:prof"));
+    h.step();
+    h.gui.shell.cam.as_mut().unwrap().command(forge_render::shell::cam::Cmd::Edit("prof".into()));
+    for _ in 0..4 {
+        h.step();
+    }
+    let tabs = forge_render::shell::cam::schema::tabs(forge_render::shell::cam::schema::spec("contour").unwrap());
+    let k = tabs.iter().position(|t| *t == forge_render::shell::cam::schema::Tab::Geometry).unwrap();
+    tap(&mut h, &format!("cam:op:tab:{k}"));
+    // the boss's base edge (a circle r = 20 at z = 12), by its index in the view
+    let src = std::fs::read_to_string(file.with_file_name("flange.fg")).unwrap();
+    let (run, _) = forge_lang::run(
+        &src,
+        forge_lang::Options {
+            dir: file.parent().map(|d| d.to_path_buf()),
+            ..Default::default()
+        },
+        Default::default(),
+    );
+    let body = run.body.unwrap();
+    let name = body
+        .edge_ids()
+        .map(forge_agent::select::Ent::Edge)
+        .find(|&e| forge_agent::select::describe(&body, e) == "circle r=20 len=125.664 axis +z at 0,0,12")
+        .map(|e| forge_agent::select::name(&body, e))
+        .expect("the boss's base edge");
+    let handle = forge_agent::select::handles(&body)[&name].clone();
+    let edge = h.gui.fg_anchors.as_ref().unwrap().edge_names.iter().position(|n| *n == name).expect("in the view") as u32;
+    let pick = |h: &mut Headless| {
+        let v = h.gui.view.as_mut().unwrap();
+        v.nav.selected = vec![(0, forge_render::render::Entity::Edge(edge))];
+        v.nav.clicks += 1;
+        for _ in 0..3 {
+            h.step();
+        }
+    };
+    pick(&mut h);
+    let d = h.gui.shell.cam.as_ref().unwrap().op_dlg.as_ref().unwrap();
+    assert_eq!(d.get("chain"), format!("chain(f, \"{handle}\")"), "{}", h.gui.shell.status);
+    assert!(h.gui.shell.status.contains("joined"), "{}", h.gui.shell.status);
+    // the dialog says what the chain is: a closed loop, at its height
+    let val = d.get("chain").to_string();
+    assert_eq!(
+        h.gui.shell.cam.as_mut().unwrap().chain_words(&val),
+        (true, "1 edge \u{b7} closed loop at z = 12 mm".to_string())
+    );
+    shot(&mut h, "cam-contour-chain");
+    // picked again: it leaves the chain
+    pick(&mut h);
+    assert_eq!(h.gui.shell.cam.as_ref().unwrap().op_dlg.as_ref().unwrap().get("chain"), "");
+    pick(&mut h);
+    tap(&mut h, "cam:op:ok");
+    h.step();
+    assert!(text(&h).contains(&format!("chain: chain(f, \"{handle}\")")), "{}", text(&h));
+    settle(&mut h);
+    let w = h.gui.shell.cam.as_ref().unwrap();
+    assert_eq!(w.status("prof"), "built", "{:?} {}", w.run.as_ref().unwrap().op("prof").map(|o| &o.refusal), text(&h));
+    assert_eq!(w.run.as_ref().unwrap().certification, "full");
+}
+
+/// The setup dialog's Part orientation: the part set on its side (`up: "-y"`) and turned a
+/// quarter turn about it (`spin: 90`), written into the setup.
+#[test]
+fn a_setup_sets_the_part_on_its_side() {
+    let Some((mut h, _)) = open("side") else { return };
+    h.gui.shell.cam.as_mut().unwrap().command(forge_render::shell::cam::Cmd::Edit("op1".into()));
+    for _ in 0..4 {
+        h.step();
+    }
+    tap(&mut h, "cam:setup:up");
+    // items: the default (+z), -z, +x, -x, +y, -y
+    tap(&mut h, "cam:setup:up:5");
+    tap(&mut h, "cam:setup:spin");
+    tap(&mut h, "cam:setup:spin:1");
+    h.step();
+    shot(&mut h, "cam-setup-orientation");
+    let w = h.gui.shell.cam.as_mut().unwrap();
+    let d = w.setup_dlg.take().expect("the setup dialog");
+    w.setup_ok(&d).expect("edited");
+    assert!(text(&h).contains("up: \"-y\", spin: 90"), "{}", text(&h));
 }
 
 /// An op's Linking tab: a stop before it with the operator's message (`stop: "…"` written,

@@ -39,6 +39,15 @@ refused, unless the refusal was wrong; each such case is listed in that area's P
     (`top-center` …) are taken in the new frame.
 - *Tests:* a bracket machined on three faces. The in-process stock is carried through each setup.
   A tool that would cut a face finished in an earlier setup is refused.
+- *Done (batch B):* `setup(.., up: "-y", spin: 90)` with axis words in place of a face anchor
+  (exact by construction: the 24 quarter-turn poses, `forge_cam::pose`). The part's B-rep is moved
+  by `forge_asm::check::rigid_copy` (each coordinate moved or negated, no rounding) and lowered
+  again, so the conventions and the checker are untouched; holes and the box move with it. Model
+  heights and chains are taken where the pose keeps z or reverses it, refused (with the fix)
+  otherwise. Carried stock: exact for z kept or reversed (`InProcess::rotated`), the box alone after
+  a side turn (Pose.lean `box_only_superset`: more material, never less). G4 is not computed for a
+  part that is not 2.5D in the posed frame, and the certification says so. Face anchors
+  (`face: f.base.side(..)`) and non-axis-aligned faces are left for later.
 
 **1b. Cutter compensation — the post and the simulator have it, CAM does not. Size L. Area E.**
 - *State:* forge-post has `Rec::Comp`, `CompSide`, `comp_*` keys and `comp_rules`, but only
@@ -97,6 +106,17 @@ refused, unless the refusal was wrong; each such case is listed in that area's P
     part side.
 - *Tests:* a contour on a chain is certified. A chamfer on picked edges produces the expected
   reference output. The chain's text survives a rebuild that renumbers faces.
+- *Done (batch B):* closed chains for `contour`: `contour(.., chain: chain(f, "EDGES"))`, the edges
+  by the part's own expression (`edges(of: boss)`, `'` for a quote, asked on the finished part as
+  `f.base.end` heights are) or by their handles (`@e…`, hashes of the edges' stable names, so they
+  survive a rebuild that renumbers; the same handles `forgecad query F edges ..` lists). Lines and
+  horizontal arcs at one height, joined into one closed loop, turned counter-clockwise, mirrored for
+  a setup turned over; its height is the default `to:`. Open, branching, tilted or several-loop
+  chains are refused, said where. The app writes handles from picks (an edge picked again leaves the
+  chain), so unnamed edges are pickable too. Lean: verify/forge-cam Chains.lean (the join's loop is
+  closed and uses every edge; reversal and the mirror keep it closed). Still to do: open chains
+  (a side from the faces' material), `chamfer`/`deburr` on edges, tangent walking (the gaps worker's
+  forge-lang `chain(E)`).
 
 **1e. Manual stops — the reader and simulator know M0/M1, the post and CAM do not. Size S–M. Area D,
 after the safety PR.**
@@ -147,6 +167,12 @@ after the safety PR.**
     machine's transfer sequence (keys, cited).
   - The lathe post gets `wcs` keys and `QRec::Wcs`. The certifier starts from the carried profile,
     not the bar, and refuses a grip on a face that is not yet turned.
+- *Done (batch B):* the re-chuck, `lathe_setup(f, chuck: .., from: op1)`: the piece op1 parts off
+  (its exact stock from the blade's far side, grown by 1 µm), turned end for end (z ↦ back + front −
+  z), is the stock (`Setup::start`; the columns model covers it with `Stair::cover`); the jaws grip
+  its widest in their band, which must be turned (`check_grip`: within tol of the part) with the part
+  not behind them. Each operation posts its own program with the control's active offset. Lean:
+  TurnSecond.lean. Not yet: `wcs:` on the lathe post, the sub-spindle transfer.
 
 **2b. Cross holes and flats, live tooling with C and Y — machine data only. Size XL. Area J.**
 - *State:* `Turret.live` and the TurnMill kinds exist, but there is no G112/G107, no C or Y words
@@ -180,6 +206,12 @@ Size M. Area C.**
   - Probe moves are certified: each macro's motion is a published envelope (search distance,
     back-off), swept with the probe body against part, fixture and stock. A macro without a
     published envelope is refused, as today.
+- *State after batch B:* not done. The cycles' motion (O9812, O9814, O9815/O9816) and the
+  tool-setting macros are in Renishaw's H-2000-6222 chapters that no one in the project has read:
+  Haas's copy answers automated reads with a bot challenge and Renishaw's link serves a page, not
+  the PDF; the safety worker confirms nothing beyond the four cited Haas macros is recorded. So
+  they stay refused, as every uncited probing record is. Unblock: someone reads those chapters
+  (or the owner supplies the PDF) and the cites go in fanuc.toml/haas.toml as for O9811.
 
 **2e. Custom posts — none. Posts are TOML data, so the sandbox is natural. Size M. Area B.**
 - *Design:*
@@ -236,6 +268,10 @@ worker.**
     `t ≥ k·h` or a warning.
   - Each rule is refused or warned with the measured value, the limit and a fix. Inputs that are
     not given are `unknown` and show as not checked, never as passed.
+- *Done (batch B):* the vise rule (G8): 2 μ F ≥ 2 Fc per milling op, μ 0.1, F the record's
+  `clamp_force`, Fc = 2 M / D at the op's resolved torque; refused with the fix, "not checked" when
+  the record or the cut does not give the numbers (the op's `held`). Still to do: chucks (torque and
+  pull-out), lift about the jaw edge, grip length, thin walls.
 
 **3c. CLI release gate — `forgecad cam` exists, the gate does not. Size M. Area N (second).**
 - *State:* `forgecad cam F --json` returns 0 (full), 3 (all but G4/G5) or 1 (refused). Nothing
@@ -257,7 +293,7 @@ The order below is kept, landed as three PRs:
 | PR | Branch | Areas |
 |---|---|---|
 | A, posts and gate | `claude/repo-review-mbdrlj-camgaps-posts` | 1 units, 2 gate, 3 custom posts, 4 overrides, 5 stops (waits for the safety PR), 6 comp |
-| B, geometry and setups | `claude/repo-review-mbdrlj-camgaps-setups` | 7 chains, 8 side faces, 9 probing, 10 second op, 11 machine bodies, 12 holding |
+| B, geometry and setups | `claude/repo-review-mbdrlj-camgaps-setups` | 7 chains, 8 side faces, 9 probing (blocked: no cited source), 10 second op, 12 holding (11 machine bodies moved to the machines worker, the owner's direction) |
 | C | `claude/repo-review-mbdrlj-camgaps-axes` | 13 live tooling, 14 freeform, 15 5-axis (design first); then idle for the owner's review |
 
 Every extension of the `.fg` language in a PR extends its Lean in the same PR: its row in

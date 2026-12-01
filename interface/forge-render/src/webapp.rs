@@ -1319,6 +1319,12 @@ fn state_json(g: &Gui, canvas: Json) -> String {
                             || n.starts_with("asm:")
                             // a weldment's Cut List and its buttons
                             || n.starts_with("weld:")
+                            || n.starts_with("fg:row:")
+                            || n.starts_with("fg:param:")
+                            || n.starts_with("fg:tool:")
+                            // an empty state's buttons (`ux::empty_state`), the simulation's tabs
+                            || n.starts_with("empty:")
+                            || n.starts_with("camsim:")
                             || n.starts_with("pcb:")
                             || n.starts_with("eda:")
                             || n.starts_with("file")
@@ -1352,6 +1358,10 @@ fn state_json(g: &Gui, canvas: Json) -> String {
 /// `checks`, `generate`, `close` (every window).
 fn cam_words(g: &mut Gui, words: &str) -> Result<(), String> {
     use crate::shell::cam::Cmd;
+    // an edge of the part picked for the op dialog's chain, by its description (`query`'s)
+    if let Some(d) = words.strip_prefix("pick-edge ") {
+        return g.cam_pick_edge(d).map(|_| ());
+    }
     let w = g.shell.cam.as_mut().ok_or("no machining document open")?;
     let (verb, rest) = words.split_once(' ').unwrap_or((words, ""));
     match verb {
@@ -1362,6 +1372,9 @@ fn cam_words(g: &mut Gui, words: &str) -> Result<(), String> {
             w.command(Cmd::NewOp(f));
         }
         "new-setup" => w.command(Cmd::NewSetup),
+        "new-lathe-setup" => w.command(Cmd::NewLatheSetup),
+        // the status bar's Issues chip: Simulation > Checks at the first issue
+        "issues" => w.command(Cmd::IssueChecks),
         "tab" => {
             let k: usize = rest.parse().map_err(|_| "tab K")?;
             if let Some(d) = &mut w.op_dlg {
@@ -1372,7 +1385,16 @@ fn cam_words(g: &mut Gui, words: &str) -> Result<(), String> {
         }
         "set" => {
             let (k, v) = rest.split_once(' ').unwrap_or((rest, ""));
-            w.op_dlg.as_mut().ok_or("no op dialog")?.set(k, v.into());
+            if let Some(d) = &mut w.op_dlg {
+                d.set(k, v.into());
+            } else {
+                // the setup dialog's keyword (`set from op1`)
+                let d = w.setup_dlg.as_mut().ok_or("no op or setup dialog")?;
+                match d.args.iter_mut().find(|(n, _)| n == k) {
+                    Some(x) => x.1 = v.into(),
+                    None => d.args.push((k.into(), v.into())),
+                }
+            }
         }
         // the tool library: narrowed, a tool shown, a new one derived from it or made
         "tools-find" => w.tools_find.text = rest.into(),

@@ -621,7 +621,16 @@ impl Shell {
                                     ui.painter().galley(r.min + vec2(14.0, 2.0), g, t.error);
                                     resp.on_hover_text(e.as_str());
                                 }
-                                None => note(ui, e, width, t.error),
+                                None => {
+                                    let r0 = ui.cursor().min.y;
+                                    note(ui, e, width, t.error);
+                                    // the ops it names, as the document writes them, on hover
+                                    let codes = op_codes(e);
+                                    if !codes.is_empty() {
+                                        let r = Rect::from_min_max(pos2(area.left(), r0), pos2(area.left() + width, ui.cursor().min.y));
+                                        ui.interact(r, ui.scope_id().with(("cam-error", i)), Sense::hover()).on_hover_text(codes);
+                                    }
+                                }
                             },
                         }
                     }
@@ -726,6 +735,42 @@ impl Shell {
         }
         if w.text_open {
             blocks.extend(text_window(ctx, &t, v, &mut w, &mut places));
+        }
+        // the Issues chip with no simulation open: the Checks window
+        if self.camsim.is_none() && w.issue_at.take().is_some() {
+            w.close_windows();
+            w.checks_open = true;
+        }
+        // a refusal that leaves nothing to draw: the view says why, in the panel's words, the
+        // fix and its field a click away (UX-LEAD)
+        if w.op_dlg.is_none()
+            && w.setup_dlg.is_none()
+            && !w.tools_open
+            && let Some(Empty { what, more, why, buttons }) = empty_words(&w)
+        {
+            // the view less its tool strip on the right: the box never covers it
+            let free = Rect::from_min_max(v.min, pos2(v.right() - 64.0, v.bottom()));
+            let width = 480.0_f32.min(free.width() - 48.0).max(200.0);
+            let mut hit = None;
+            let r = egui::Area::new(egui::Id::unique("cam-empty-view"))
+                .order(egui::Order::Middle)
+                .pivot(egui::Align2::CENTER_CENTER)
+                .fixed_pos(free.center())
+                .show(ctx, |ui| {
+                    frame(&t).show(ui, |ui| {
+                        ui.set_width(width);
+                        let labels: Vec<&str> = buttons.iter().map(|b| b.0.as_str()).collect();
+                        // the fix primary, as in the browser panel
+                        let primary = buttons.iter().position(|b| matches!(b.1, Cmd::Fix(_)));
+                        hit = crate::shell::ux::empty_state_with(ui, &t, &what, &more, &labels, primary, &mut places);
+                    });
+                });
+            // its code and the language's words (the line among them) on hover, as in the panel
+            places.push(("cam:empty".into(), r.response.rect));
+            r.response.on_hover_text(why);
+            if let Some(c) = hit.map(|k| buttons[k].1.clone()) {
+                w.command(c);
+            }
         }
         // the Section window's rect, for the view framed around it (Gui::cam_reframe)
         w.section_at = None;
@@ -1660,6 +1705,34 @@ fn op_dialog(
                             val = if w.trim().is_empty() { String::new() } else { format!("\"{w}\"") };
                         }
                     }
+                    Kind::Chain => {
+                        // the picked edges' handles; the chain written as `chain(PART, "..")`
+                        let handles = super::chain_handles(&val);
+                        // what the chain is, in words under the label (a handle is a code: on hover)
+                        let (shown, ink) = if val.trim().is_empty() {
+                            (format!("None: the contour follows {}", f.default), t.ink2)
+                        } else {
+                            let (closed, words) = w.chain_words(&val);
+                            let words = if closed { words } else { format!("{words}. Pick more edges to close it; an open chain is not cut.") };
+                            (words, if closed { t.ink } else { t.warn })
+                        };
+                        let r = chain_fact(ui, t, f.label, &shown, DLG_W.min(ui.available_width()), ink);
+                        if !handles.is_empty() {
+                            r.on_hover_text(format!("Edge handles: {}", handles.join(" ")));
+                            ui.horizontal(|ui| {
+                                ui.add_space(146.0);
+                                if button(ui, t, "Clear Chain", false, "cam:op:chain-clear".into(), places) {
+                                    val = String::new();
+                                }
+                            });
+                        }
+                        note(
+                            ui,
+                            "Pick the part's edges in the view, one loop in one horizontal plane: each edge picked joins the chain, picked again leaves it. The contour follows the chain in place of the section, down to its height by default.",
+                            DLG_W,
+                            t.ink2,
+                        );
+                    }
                     Kind::Choice(words) => {
                         let mut items: Vec<(String, String)> = vec![];
                         if !f.required {
@@ -1700,6 +1773,23 @@ fn op_dialog(
                             }
                             if let Some(h) = o.hex {
                                 fact(ui, t, "Chip thickness (thinned)", &format!("{} mm", num(h)), DLG_W, t.ink);
+                            }
+                            // G8: the vise holds the part against this cut
+                            if let Some(held) = &o.held {
+                                let (word, rest) = held.split_once(": ").unwrap_or((held.as_str(), ""));
+                                let ink = match word {
+                                    "held" => t.ink,
+                                    "not held" => t.error,
+                                    _ => t.ink2,
+                                };
+                                let mut w = word.to_string();
+                                if let Some(c) = w.get(0..1) {
+                                    w = c.to_uppercase() + &w[1..];
+                                }
+                                fact(ui, t, "Part held (G8)", &w, DLG_W, ink);
+                                if !rest.is_empty() {
+                                    note(ui, rest, DLG_W, t.ink2);
+                                }
                             }
                         }
                     }
@@ -1940,6 +2030,52 @@ fn setup_dialog(
                     let mut fr = get(d, "from");
                     arg_choice(ui, t, "Continue from", &mut fr, &froms, "cam:setup:from", places);
                     set(d, "from", fr);
+                    heading(ui, t, "Part orientation", DLG_W);
+                    // which of the part's axes points up the spindle, and a quarter turn about it
+                    let ups: Vec<(String, String)> = [
+                        ("", "+z, as modelled (default)"),
+                        ("\"-z\"", "-z, upside down"),
+                        ("\"+x\"", "+x, on its side"),
+                        ("\"-x\"", "-x, on its side"),
+                        ("\"+y\"", "+y, on its side"),
+                        ("\"-y\"", "-y, on its side"),
+                    ]
+                    .iter()
+                    .map(|(a, b)| (a.to_string(), b.to_string()))
+                    .collect();
+                    let mut up = get(d, "up");
+                    arg_choice(ui, t, "Spindle points along", &mut up, &ups, "cam:setup:up", places);
+                    set(d, "up", up);
+                    let spins: Vec<(String, String)> = [("", "0° (default)"), ("90", "90°"), ("180", "180°"), ("270", "270°")]
+                        .iter()
+                        .map(|(a, b)| (a.to_string(), b.to_string()))
+                        .collect();
+                    let mut spin = get(d, "spin");
+                    arg_choice(ui, t, "Turned about it", &mut spin, &spins, "cam:setup:spin", places);
+                    set(d, "spin", spin);
+                    // an orientation not applied yet: the browser's ticks are for the setup as it stands
+                    let was = |k: &str| {
+                        d.id.as_ref()
+                            .and_then(|id| w.stmt(id))
+                            .and_then(|s| s.arg(k))
+                            .unwrap_or("")
+                            .trim()
+                            .to_string()
+                    };
+                    if d.id.is_some() && (get(d, "up").trim() != was("up") || get(d, "spin").trim() != was("spin")) {
+                        note(
+                            ui,
+                            "The checks run again for this orientation when you press OK; until then the ticks are for the setup as it stands.",
+                            DLG_W,
+                            t.warn,
+                        );
+                    }
+                    note(
+                        ui,
+                        "The part's axis named points up the spindle; the part is rotated exactly and checked as in any setup. Continuing from an earlier setup onto a side, the stock is carried as its box.",
+                        DLG_W,
+                        t.ink2,
+                    );
                 }
                 1 => {
                     let mut k = get(d, "stock_kind");
@@ -1961,7 +2097,7 @@ fn setup_dialog(
                                 set(d, key, s);
                             }
                         }
-                        "from" => note(ui, "The stock that setup provably left, turned over about x.", DLG_W, t.ink2),
+                        "from" => note(ui, "The stock that setup provably left, turned over about x, or posed as this setup sets the part (on a side: its box).", DLG_W, t.ink2),
                         "cylinder" | "tube" => {
                             let mut rows = vec![("d", "Diameter", "the part's reach + the radial margin")];
                             if k == "tube" {
@@ -2124,10 +2260,24 @@ fn lathe_dialog(
                     arg_choice(ui, t, "Chuck", &mut c, &chucks, "cam:setup:chuck", places);
                     set(d, "chuck", c);
                     note(ui, "The chuck's face (z), grip length and jaw height: its envelope as it turns is what G2 keeps every tool body clear of.", DLG_W, t.ink2);
+                    // a second operation: the piece an earlier lathe setup parted off, end for end
+                    let mut froms: Vec<(String, String)> = vec![(String::new(), "none (from the bar)".into())];
+                    froms.extend(
+                        w.stmts
+                            .iter()
+                            .filter(|s| s.func == "lathe_setup" && Some(s.name.as_str()) != d.id.as_deref())
+                            .map(|s| (s.name.clone(), format!("{} (the piece it parts off, end for end)", s.name))),
+                    );
+                    let mut fr = get(d, "from");
+                    arg_choice(ui, t, "Continue from", &mut fr, &froms, "cam:setup:from", places);
+                    set(d, "from", fr);
+                    if !get(d, "from").is_empty() {
+                        note(ui, "A second operation: the jaws grip the widest of the piece in their band, which that setup must have turned; its stock is what it left.", DLG_W, t.ink2);
+                    }
                 }
                 1 => {
                     for (key, label, hint, unit) in [
-                        ("bar", "Bar diameter", "required", "mm"),
+                        ("bar", "Bar diameter", "required (optional after another setup)", "mm"),
                         ("front", "Front face at", "the bar's front face, z", "mm z"),
                     ] {
                         let mut x = get(d, key);
@@ -4054,6 +4204,110 @@ fn text_window(ctx: &egui::Context, t: &Theme, v: Rect, w: &mut CamWs, places: &
 /// What the workspace said, as shown: a file it wrote or exported by its own name, not its
 /// folders ("Wrote /a/b/bracket_cam-sheet.html" → "Wrote bracket_cam-sheet.html"), and whether it
 /// is a thing done (shown in the note's ink) rather than one refused or failed (amber).
+/// What the view says when a refusal leaves nothing to draw (no op certified, and the run refused
+/// with a refusal this app reads): the first refusal ("Setup op1 is refused: Clearance is −1
+/// mm. …"), "and 2 more: see Checks" when there are more, its code and the language's words for
+/// the hover, and its buttons (the fix, the field, Checks) with what each does.
+pub fn empty_words(w: &CamWs) -> Option<Empty> {
+    let run = w.run.as_ref()?;
+    let fx = super::fixes::of_run(run);
+    let f = fx.first()?;
+    if w.stmts.iter().any(|s| s.is_op() && w.status(&s.name) == "built") {
+        return None;
+    }
+    let kind = match w.stmt(&f.stmt).map(|s| s.role.clone()) {
+        Some(super::doc::Role::Setup) => "Setup",
+        Some(super::doc::Role::Program) => "Program",
+        Some(_) => "Operation",
+        None => "",
+    };
+    let what = if kind.is_empty() {
+        format!("Nothing to show: {}", f.person)
+    } else {
+        format!("{kind} {} is refused: {}", f.stmt, f.person)
+    };
+    let more = match fx.len() - 1 {
+        0 => String::new(),
+        n => format!("and {n} more: see Checks"),
+    };
+    let mut buttons = vec![];
+    if f.edit.is_some() {
+        buttons.push((f.label.clone(), Cmd::Fix(0)));
+    }
+    if !f.field.is_empty() {
+        buttons.push((format!("Show {}", super::fixes::words_of(&f.field)), Cmd::ShowFix(0)));
+    }
+    if fx.len() > 1 {
+        buttons.push(("Checks".to_string(), Cmd::IssueChecks));
+    }
+    Some(Empty {
+        what,
+        more,
+        why: format!("{} \u{b7} {}", f.code, f.why),
+        buttons,
+    })
+}
+
+/// The view's words when a refusal leaves nothing to draw (`empty_words`).
+#[derive(Clone, Debug)]
+pub struct Empty {
+    /// The first refusal, as the panel says it.
+    pub what: String,
+    /// "and 2 more: see Checks", or nothing.
+    pub more: String,
+    /// Its code and the language's words (the hover).
+    pub why: String,
+    /// Each button's words and what it does.
+    pub buttons: Vec<(String, Cmd)>,
+}
+
+/// The status bar's Issues chip in Manufacture: the run's refusals (its errors, an op refused) and
+/// the ops not certified (waiting on a fix, not posted, stale), as (errors, warnings).
+pub fn issue_counts(w: &CamWs) -> (usize, usize) {
+    let Some(run) = &w.run else { return (0, 0) };
+    let fx = super::fixes::of_run(run);
+    // what only follows from a refused statement is not counted again (the panel's one line)
+    let follows = |e: &str| fx.iter().any(|f| f.error.is_some() && e.ends_with(&format!("unknown name `{}`", f.stmt)));
+    let mut errors = run.errors.iter().filter(|e| !follows(e)).count() + fx.iter().filter(|f| f.program.is_some()).count();
+    let mut warnings = 0;
+    for s in w.stmts.iter().filter(|s| s.is_op() && !s.suppressed) {
+        match w.status(&s.name) {
+            "built" | "generating" => {}
+            "refused" => errors += 1,
+            _ => warnings += 1,
+        }
+    }
+    (errors, warnings)
+}
+
+/// The first op the Checks tab should show for the chip: the first refused, else the first not
+/// certified.
+pub fn first_issue(w: &CamWs) -> Option<String> {
+    let ops: Vec<&super::doc::Stmt> = w.stmts.iter().filter(|s| s.is_op() && !s.suppressed).collect();
+    ops.iter()
+        .find(|s| w.status(&s.name) == "refused")
+        .or_else(|| ops.iter().find(|s| !matches!(w.status(&s.name), "built" | "generating")))
+        .map(|s| s.name.clone())
+}
+
+/// The ops a sentence names by their ribbon words ("Waterline", "3D Rough"), each with the
+/// function the document writes for it: "Waterline: `waterline(..)`", one a line.
+pub fn op_codes(s: &str) -> String {
+    // the longest words first, each taken out once found ("3D Rough" is not also "Rough")
+    let mut specs: Vec<&schema::OpSpec> = schema::OPS.iter().chain(schema::TURN_OPS).collect();
+    specs.sort_by_key(|x| std::cmp::Reverse(x.label.len()));
+    let mut left = s.to_string();
+    let mut out: Vec<(usize, String)> = vec![];
+    for spec in specs {
+        if let Some(at) = left.find(spec.label) {
+            left.replace_range(at..at + spec.label.len(), &" ".repeat(spec.label.len()));
+            out.push((at, format!("{}: `{}(..)`", spec.label, spec.func)));
+        }
+    }
+    out.sort();
+    out.into_iter().map(|x| x.1).collect::<Vec<_>>().join("\n")
+}
+
 pub fn said_words(s: &str) -> (String, bool) {
     let name = |p: &str| p.trim_end_matches('/').rsplit(['/', '\\']).next().unwrap_or(p).to_string();
     for done in ["Wrote ", "Exported ", "Downloaded "] {
@@ -4359,6 +4613,18 @@ fn machine_words(id: &str) -> String {
 /// draws over its label (docs/ux/STANDARD.md §5).
 fn fact(ui: &mut Ui, t: &Theme, k: &str, v: &str, w: f32, ink: Color32) {
     fact_r(ui, t, k, v, w, ink);
+}
+
+/// A label with its value as a sentence under it, wrapped inside the row (never past its edge).
+fn chain_fact(ui: &mut Ui, t: &Theme, k: &str, v: &str, w: f32, ink: Color32) -> egui::Response {
+    let pad = 14.0;
+    let kg = ui.painter().layout_no_wrap(k.to_string(), sans(12.0), t.ink2);
+    let (r, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
+    ui.painter().galley(pos2(r.left() + pad, r.center().y - kg.size().y * 0.5), kg, t.ink2);
+    let wg = ui.painter().layout(v.to_string(), sans(12.0), ink, w - 2.0 * pad);
+    let (r, resp) = ui.allocate_exact_size(vec2(w, wg.size().y + 6.0), Sense::hover());
+    ui.painter().galley(pos2(r.left() + pad, r.top() + 2.0), wg, ink);
+    resp
 }
 
 /// `fact` whose value is a sentence: in the body font, wrapped under its label when long.
@@ -4676,7 +4942,7 @@ pub fn check_project_post(doc: &str, name: &str) -> Result<usize, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cert, cert_of, choice_words, default_value, unchecked_chip, unchecked_words};
+    use super::{Cert, cert_of, choice_words, default_value, op_codes, unchecked_chip, unchecked_words};
 
     /// A run whose ops and programs all certify reads certified, naming what it leaves
     /// unchecked (mold_core_cam: "full except G4 (leftover not computed)" read "refused"); only a
@@ -4749,6 +5015,15 @@ mod tests {
         assert!(r.ok, "{:?}", r.errors);
         assert!(r.ops.iter().all(|o| o.status == "built"));
         assert_eq!(cert_of(r.ok, &r.certification), Cert::Unchecked("G4"), "{}", r.certification);
+    }
+
+    #[test]
+    fn a_sentence_s_ops_by_their_functions() {
+        assert_eq!(
+            op_codes("use a 3D op for that height, Waterline or 3D Rough"),
+            "Waterline: `waterline(..)`\n3D Rough: `zlevel(..)`"
+        );
+        assert_eq!(op_codes("the tool is too short"), "");
     }
 
     #[test]
