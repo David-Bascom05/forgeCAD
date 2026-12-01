@@ -167,7 +167,7 @@ pub const NEW_SETUP: u16 = 6;
 pub const SAVE: u16 = 7;
 pub const EXPORT_SDF: u16 = 8;
 pub const EXPORT_MJCF: u16 = 9;
-pub const MOVE_TOOL: u16 = 10;
+pub const MOVE_TOOL: u16 = 16;
 const TREE: [(u16, TreeOp); 6] = [
     (10, TreeOp::MakeRoot),
     (11, TreeOp::Drop),
@@ -339,6 +339,29 @@ mod tests {
         p.view = Some(view);
         s.urdf = Some(p);
         s
+    }
+
+    /// Each ribbon command its own id: `command` matches the named ones before the tree's, so a
+    /// shared id (Move Tool was 10, Make Root's) runs the wrong one.
+    #[test]
+    fn every_ribbon_command_has_its_own_id() {
+        let mut ids = vec![
+            EXPORT,
+            UNDO,
+            HOME,
+            AXES,
+            COM,
+            NEW_SETUP,
+            SAVE,
+            EXPORT_SDF,
+            EXPORT_MJCF,
+            MOVE_TOOL,
+        ];
+        ids.extend(TREE.iter().map(|t| t.0));
+        let n = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), n, "{ids:?}");
     }
 
     #[test]
