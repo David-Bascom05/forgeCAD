@@ -16,6 +16,8 @@ pub(super) enum Failure {
         edge: Edge,
         patch: u32,
         interior: bool,
+        /// One unresolved facet of each later failing patch component, in input order.
+        others: Vec<usize>,
     },
 }
 
@@ -24,6 +26,16 @@ impl Failure {
         match self {
             Self::Invalid(_) => None,
             Self::Gap { facet, .. } => Some(*facet),
+        }
+    }
+
+    /// The first gap's facet, then one of each later failing component's.
+    pub(super) fn target_facets(&self) -> Vec<usize> {
+        match self {
+            Self::Invalid(_) => Vec::new(),
+            Self::Gap { facet, others, .. } => {
+                std::iter::once(*facet).chain(others.iter().copied()).collect()
+            }
         }
     }
 }
@@ -96,6 +108,8 @@ pub(super) fn recover(
     let xyz: Vec<_> = points.iter().copied().map(p3).collect();
     let mut visited = vec![false; input.len()];
     let mut result = Vec::with_capacity(input.len());
+    let mut gap = None;
+    let mut others = Vec::new();
     for seed in 0..input.len() {
         if visited[seed] {
             continue;
@@ -123,16 +137,67 @@ pub(super) fn recover(
                 }
             }
         }
+        match patch(
+            &xyz,
+            input,
+            labels,
+            available,
+            &candidates,
+            seed,
+            anchor,
+            &component,
+        ) {
+            Ok(facets) => result.extend(facets),
+            Err(Failure::Gap { facet, .. }) if gap.is_some() => others.push(facet),
+            Err(failure @ Failure::Gap { .. }) => gap = Some(failure),
+            Err(invalid) => return Err(invalid),
+        }
+    }
+    match gap {
+        Some(Failure::Gap {
+            facet,
+            edge,
+            patch,
+            interior,
+            ..
+        }) => Err(Failure::Gap {
+            facet,
+            edge,
+            patch,
+            interior,
+            others,
+        }),
+        Some(invalid) => Err(invalid),
+        None => Ok(result),
+    }
+}
+
+/// Recover one coplanar component of a patch, seeded at `seed` with plane `anchor`.
+#[allow(clippy::too_many_arguments)]
+fn patch(
+    xyz: &[Point3],
+    input: &[[u32; 3]],
+    labels: &[u32],
+    available: &BTreeSet<[u32; 3]>,
+    candidates: &[Vec<[u32; 3]>],
+    seed: usize,
+    anchor: [Point3; 3],
+    component: &[usize],
+) -> Result<Vec<BoundaryFacet>, Failure> {
+    let mut result = Vec::new();
+    {
         if component.iter().all(|&f| available.contains(&sorted(input[f]))) {
-            result.extend(component.iter().map(|&parent| BoundaryFacet {
-                nodes: input[parent],
-                parent,
-            }));
-            continue;
+            return Ok(component
+                .iter()
+                .map(|&parent| BoundaryFacet {
+                    nodes: input[parent],
+                    parent,
+                })
+                .collect());
         }
         let mut border = BTreeMap::new();
         let mut members = BTreeSet::new();
-        for &f in &component {
+        for &f in component {
             for (v, w) in edges(input[f]) {
                 members.insert(v);
                 if border.remove(&(w, v)).is_none() && border.insert((v, w), f).is_some() {
@@ -181,6 +246,7 @@ pub(super) fn recover(
                 edge: e,
                 patch: labels[seed],
                 interior: false,
+                others: Vec::new(),
             })?);
         }
         let mut used = BTreeSet::new();
@@ -214,6 +280,7 @@ pub(super) fn recover(
                         edge: (v, w),
                         patch: labels[seed],
                         interior: true,
+                        others: Vec::new(),
                     });
                 }
             }
@@ -247,6 +314,27 @@ mod tests {
             available
         );
         assert!(recover(&points, &input, &[9, 7], &available).is_err());
+    }
+
+    #[test]
+    fn every_failing_component_names_a_facet() {
+        // two separate squares, neither diagonal available: two gaps, one per component
+        let points = [
+            Vec3::ZERO,
+            Vec3::X,
+            Vec3::X + Vec3::Y,
+            Vec3::Y,
+            Vec3::Z * 5.,
+            Vec3::Z * 5. + Vec3::X,
+            Vec3::Z * 5. + Vec3::X + Vec3::Y,
+            Vec3::Z * 5. + Vec3::Y,
+        ];
+        let input = [[0, 1, 2], [2, 3, 0], [4, 5, 6], [6, 7, 4]];
+        let failure = recover(&points, &input, &[1, 1, 2, 2], &BTreeSet::new()).unwrap_err();
+        let targets = failure.target_facets();
+        assert_eq!(targets.len(), 2);
+        assert_eq!(failure.target_facet(), Some(targets[0]));
+        assert!(targets[0] < 2 && targets[1] >= 2, "{targets:?}");
     }
 
     #[test]

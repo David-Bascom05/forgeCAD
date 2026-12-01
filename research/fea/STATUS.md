@@ -65,8 +65,10 @@ In the order the owner set:
 
    Details are in [solver.md](solver.md). Still open: a stronger smoother on poorly shaped
    meshes, and tied models (still direct).
-3. **General volume mesher.** The turned hub's boundary recovery; the 18-part survey and import
-   corpora with typed refusals; hex, wedge and pyramid cells; quad-dominant shells.
+3. **General volume mesher.** The 18-part linear survey fills all 18, native = WASI: the turned
+   hub's curved-patch facets now split within the CAD rounding budget. Still open: a Tet10 study
+   of the hub (CAD placement of recovered trim vertices, then sizing near its 1.4 mm wall); the
+   import corpora with typed refusals; hex, wedge and pyramid cells; quad-dominant shells.
 4. **Post-processing in the app.** Landed for solid studies: Solve in the ribbon (a background
    job), von Mises and displacement contours with a banded legend, the deformed shape
    (automatic or typed magnification), a probed node's values, and the maxima, reaction and

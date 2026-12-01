@@ -8,6 +8,7 @@ mod segments;
 
 use forge_math::{
     Point2, Point3, Vec3,
+    exact::Dy,
     predicates::{insphere, orient2d, orient3d},
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -397,7 +398,8 @@ fn fill(
     let mut parents = (0..faces.len()).collect::<Vec<_>>();
     let mut added = Vec::new();
     let mut work = 0;
-    const ROUNDS: usize = 12;
+    const ROUNDS: usize = 64;
+    const ROUNDS_ONE_FACET: usize = 12;
     for round in 0..=ROUNDS {
         let mut cells = delaunay(&points, &mut work)?;
         let mut exterior = points.clone();
@@ -454,37 +456,56 @@ fn fill(
             }));
             continue;
         }
-        let Some(i) = recovery_error.target_facet() else {
+        let Some(first) = recovery_error.target_facet() else {
             return Err(recovery_error.to_string());
         };
-        let facet = faces[i];
-        let (position, weights) = facet_point(&points, facet).ok_or_else(|| {
-            format!(
-                "{recovery_error}; no verified interior split for facet {}",
-                parents[i]
-            )
-        })?;
-        let node = points.len() as u32;
-        points.push(position);
-        let [a, b, c] = facet;
-        faces[i] = [a, b, node];
-        faces.extend([[b, c, node], [c, a, node]]);
-        let parent = parents[i];
-        parents.extend([parent; 2]);
-        owners.extend([owners[i]; 2]);
-        added.push(BoundaryVertex {
-            node,
-            source: BoundarySource::Facet {
-                facet,
-                weights,
-                parent,
-            },
-        });
+        // One facet a round through the first ROUNDS_ONE_FACET rounds (every mesh that filled
+        // before keeps its exact recovery); past them, one facet of every failing component.
+        let targets = if round < ROUNDS_ONE_FACET {
+            vec![first]
+        } else {
+            let mut t = recovery_error.target_facets();
+            t.truncate(allowance);
+            t
+        };
+        let tolerance = repair_tolerance_mm.map(|t| t / ROUNDS as f64);
+        for i in targets {
+            let facet = faces[i];
+            let Some((position, weights)) = facet_point(&points, facet, tolerance) else {
+                if i == first {
+                    return Err(format!(
+                        "{recovery_error}; no verified interior split for facet {}",
+                        parents[i]
+                    ));
+                }
+                continue;
+            };
+            let node = points.len() as u32;
+            points.push(position);
+            let [a, b, c] = facet;
+            faces[i] = [a, b, node];
+            faces.extend([[b, c, node], [c, a, node]]);
+            let parent = parents[i];
+            parents.extend([parent; 2]);
+            owners.extend([owners[i]; 2]);
+            added.push(BoundaryVertex {
+                node,
+                source: BoundarySource::Facet {
+                    facet,
+                    weights,
+                    parent,
+                },
+            });
+        }
     }
     unreachable!("bounded recovery loop exits at its final round")
 }
 
-fn facet_point(points: &[Vec3], facet: Face) -> Option<(Vec3, [f64; 3])> {
+/// A new vertex strictly inside `facet`: exactly on its plane where binary64 allows, else (a CAD
+/// fill, given a per-round `tolerance`) the exact barycentric point rounded within that distance,
+/// with all three children keeping the parent's winding. A curved patch's facet is seldom
+/// exactly representable inside; the recorded weights let the caller place it on the CAD surface.
+fn facet_point(points: &[Vec3], facet: Face, tolerance: Option<f64>) -> Option<(Vec3, [f64; 3])> {
     let [a, b, c] = facet.map(|v| points[v as usize]);
     let cross = (b - a).cross(c - a);
     let axis = [cross.x.abs(), cross.y.abs(), cross.z.abs()];
@@ -508,6 +529,31 @@ fn facet_point(points: &[Vec3], facet: Face) -> Option<(Vec3, [f64; 3])> {
             })
             && !points.contains(&p)
         {
+            return Some((p, weights));
+        }
+    }
+    let tolerance = tolerance?;
+    let dy = |v: Vec3, axis: usize| Dy::from_f64(v[axis]);
+    for weights in [
+        [1. / 3., 1. / 3., 1. / 3.],
+        [0.5, 0.25, 0.25],
+        [0.25, 0.5, 0.25],
+        [0.25, 0.25, 0.5],
+    ] {
+        // the weights as exact dyadics summing to one: the third is one minus the others
+        let w0 = Dy::from_f64(weights[0]);
+        let w1 = Dy::from_f64(weights[1]);
+        let w2 = Dy::from_f64(1.).sub(&w0).sub(&w1);
+        let target = std::array::from_fn(|axis| {
+            dy(a, axis)
+                .mul(&w0)
+                .add(&dy(b, axis).mul(&w1))
+                .add(&dy(c, axis).mul(&w2))
+        });
+        let Some(p) = segments::round_construction(target, tolerance) else {
+            continue;
+        };
+        if !points.contains(&p) && segments::keeps_winding([a, b, c], &[[a, b, p], [b, c, p], [c, a, p]]) {
             return Some((p, weights));
         }
     }
@@ -566,6 +612,27 @@ mod tests {
         assert!((volume(&fill) - (12. * 12. * 12. - 1.) / 6.).abs() < 1e-12);
         assert_eq!(fill.boundary.iter().map(|f| f.nodes).collect::<Vec<_>>(), faces);
         assert!(!fill.cells.iter().any(|cell| cell.iter().all(|&node| node >= 4)));
+    }
+
+    #[test]
+    fn a_curved_patch_facet_splits_within_the_cad_rounding_budget() {
+        // a vertical facet from the turned hub's relief cylinder: no exactly coplanar interior
+        // point at the fixed weights, so only a CAD fill (with its budget) may split it
+        let points = [
+            Vec3::new(6.725197956322152, 13.965017452487494, -25.),
+            Vec3::new(9.66409192881037, 12.11838797825446, -22.),
+            Vec3::new(6.725197956322152, 13.965017452487494, -22.),
+        ];
+        assert!(facet_point(&points, [0, 1, 2], None).is_none());
+        let (p, weights) = facet_point(&points, [0, 1, 2], Some(1e-9)).unwrap();
+        let [a, b, c] = points;
+        let exact = a * weights[0] + b * weights[1] + c * weights[2];
+        assert!((p - exact).length() < 1e-9, "{p:?} vs {exact:?}");
+        assert!(segments::keeps_winding(
+            [a, b, c],
+            &[[a, b, p], [b, c, p], [c, a, p]]
+        ));
+        assert!(facet_point(&points, [0, 1, 2], Some(1e-30)).is_none());
     }
 
     #[test]

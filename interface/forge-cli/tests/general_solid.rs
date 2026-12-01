@@ -684,6 +684,14 @@ fn linear_fill_preserves_the_native_and_step_collar_bore_and_cone() {
     assert_linear_fill("collar", &ported_collar(), collar_volume(), "0.02", 0.0025);
 }
 
+/// The turned hub (examples/machined/hub.fg): its cylindrical reliefs need interior splits of
+/// curved facets, many in a round, before every boundary facet is recovered.
+#[test]
+fn linear_fill_recovers_the_turned_hub_and_its_step() {
+    const HUB: &str = include_str!("../../../examples/machined/hub.fg");
+    assert_linear_fill("hub", HUB, 105_944.584_790_350_35, "0.1", 0.003);
+}
+
 fn assert_linear_fill(name: &str, source: &str, exact: f64, chord: &str, relative_volume_limit: f64) {
     let p = Project::new(&format!("linear-{name}"));
     let native = p.file(&format!("{name}.fg"), source);
@@ -748,6 +756,17 @@ fn assert_linear_fill(name: &str, source: &str, exact: f64, chord: &str, relativ
             assert_housing_material(contains);
         } else if name == "collar" {
             assert_collar_material(contains);
+        } else if name == "hub" {
+            // z along the axis, the part in z <= 0: material in the shoulder (radius 14 to 21 at
+            // z -30) and in the 1.4 mm wall between the two relief grooves (radius 15.5 to 16.9
+            // at z -22.5); void on the axis, outside the shoulder, in the outer groove and in
+            // the inner relief
+            assert!(contains(Vec3::new(20., 0., -30.)));
+            assert!(contains(Vec3::new(0., -16.2, -22.5)));
+            assert!(!contains(Vec3::new(0., 0., -30.)));
+            assert!(!contains(Vec3::new(-25., 0., -30.)));
+            assert!(!contains(Vec3::new(17.5, 0., -22.5)));
+            assert!(!contains(Vec3::new(0., 15., -23.5)));
         } else {
             assert!(!contains(Vec3::new(40.52, 18., 13.84)));
             assert!(contains(Vec3::new(40.52, 18., 7.)));
