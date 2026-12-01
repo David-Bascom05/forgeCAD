@@ -518,6 +518,10 @@ pub struct ProgramOut {
     pub post: String,
     pub text: Option<String>,
     pub lines: usize,
+    /// Each op path's lines in `text` (op, first, last; 1-based): from its first motion to its
+    /// last (its approach, cuts and retract), not the tool change, spindle, coolant or machine
+    /// home around it, nor what comes between setups (forge_post::print_mapped).
+    pub path_lines: Vec<(usize, usize, usize)>,
     /// Why it is not released, for a person.
     pub error: Option<String>,
     /// The error's typed code, for a program (`UnknownPost`, `OutOfRange`, `NotReleased`,
@@ -12482,6 +12486,7 @@ impl Cam {
             post: post.into(),
             text: None,
             lines: 0,
+            path_lines: vec![],
             error: None,
             code: None,
             round_trip: false,
@@ -13073,8 +13078,9 @@ impl Cam {
             title: name.into(),
             recs,
         };
-        let q = match forge_post::quantize(&program, &d) {
-            Ok(q) => q,
+        // the quantised program, and where each of the program's records went in it
+        let (q, rec_map) = match forge_post::quantize_mapped(&program, &d) {
+            Ok(x) => x,
             Err(e) => {
                 let (c, w) = post_words(&e, post);
                 po.code = Some(c.into());
@@ -13106,6 +13112,28 @@ impl Cam {
                     }
                 }
                 po.lines = txt.lines().count();
+                // each path's lines, from its first motion record to its last: its records
+                // through quantize's map (a record written as nothing maps to the next), then the
+                // printer's (the same text, `print` being `print_mapped`'s)
+                if let Ok((mapped, starts)) = forge_post::print_mapped(&q, &d) {
+                    debug_assert_eq!(mapped, txt);
+                    use forge_post::QRec;
+                    let motion = |i: &usize| {
+                        matches!(
+                            q.recs[*i],
+                            QRec::Rapid(_) | QRec::Line(..) | QRec::Arc { .. } | QRec::Cycle { .. } | QRec::Probe(..)
+                        )
+                    };
+                    po.path_lines = spans
+                        .iter()
+                        .filter_map(|&(oi, _, s, e)| {
+                            let (s, e) = (rec_map[s], rec_map[e]);
+                            let first = (s..e).find(motion)?;
+                            let last = (s..e).rev().find(motion)?;
+                            Some((oi, starts[first], starts[last + 1] - 1))
+                        })
+                        .collect();
+                }
                 po.text = Some(txt);
             }
             Err(e) => {

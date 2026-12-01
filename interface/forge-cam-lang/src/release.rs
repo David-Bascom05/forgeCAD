@@ -198,6 +198,12 @@ pub fn of_milling(cam: &crate::Cam, file: String) -> Release {
                     .filter(|(_, l)| is_index_block(l))
                     .map(|(i, _)| i + 1)
                     .collect();
+                // the posted program's op paths, by line (ProgramOut::path_lines)
+                let paths: &[(usize, usize, usize)] = cam
+                    .programs
+                    .iter()
+                    .find(|p| p.name == run.program && p.setups.contains(&si))
+                    .map_or(&[], |p| &p.path_lines);
                 for c in &run.contacts.contacts {
                     // a tool's body against the stock as first given (a superset of what is
                     // there: collide never claims a hit on it) is the certified checker's: G2/G3
@@ -225,7 +231,7 @@ pub fn of_milling(cam: &crate::Cam, file: String) -> Release {
                     };
                     if !on_swing
                         && ((tool(&c.a) && fixture(&c.b)) || (fixture(&c.a) && tool(&c.b)))
-                        && matches!(c.verdict, forge_machine::collide::Verdict::Near { .. })
+                        && held_by_g2g3(&c.verdict, c.line, paths)
                     {
                         held += 1;
                         continue;
@@ -383,4 +389,47 @@ pub fn is_index_block(line: &str) -> bool {
         && ws
             .iter()
             .all(|w| w.starts_with('N') || w == "G0" || w == "G00" || w.starts_with(['A', 'B', 'C']))
+}
+
+/// Whether a tool body's contact with the workholding's box on program line `line` is G2/G3's to
+/// decide: only a Near (a Hit is collide and the certifier disagreeing: shown, never hidden), and
+/// only on a line of an op's path (`paths`: ProgramOut::path_lines), where G2/G3 check every
+/// move. A tool change, a machine home, a move between setups or a rotary index is outside every
+/// path: its contact stays this gate's.
+pub fn held_by_g2g3(
+    verdict: &forge_machine::collide::Verdict,
+    line: usize,
+    paths: &[(usize, usize, usize)],
+) -> bool {
+    matches!(verdict, forge_machine::collide::Verdict::Near { .. })
+        && paths
+            .iter()
+            .any(|&(_, first, last)| first <= line && line <= last)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::held_by_g2g3;
+    use forge_machine::collide::Verdict;
+
+    /// Only a Near on a line of an op's path is G2/G3's: a Hit, or a Near on a tool change, a
+    /// machine home or a move between setups (outside every path), stays the gate's.
+    #[test]
+    fn only_a_near_inside_an_ops_path_is_held() {
+        let near = Verdict::Near {
+            s0: 0.0,
+            s1: 1.0,
+            gap_lo: 0.5,
+        };
+        let hit = Verdict::Hit {
+            s: 0.5,
+            witness: [0.0; 3],
+        };
+        let paths = [(0, 12, 40), (1, 46, 90)];
+        assert!(held_by_g2g3(&near, 12, &paths) && held_by_g2g3(&near, 90, &paths));
+        // the tool change between the two paths, and before the first
+        assert!(!held_by_g2g3(&near, 43, &paths) && !held_by_g2g3(&near, 5, &paths));
+        assert!(!held_by_g2g3(&hit, 20, &paths));
+        assert!(!held_by_g2g3(&near, 20, &[]));
+    }
 }
