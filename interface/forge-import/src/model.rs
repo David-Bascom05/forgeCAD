@@ -1,7 +1,9 @@
 //! Another system's model file (STEP, IGES, OpenCascade .brep, Parasolid .x_t/.x_b) brought in as
 //! a part: read by `forge_step::import`, which knows each by what it holds, as a part file's
-//! `import()` reads it. The part is `<stem>.fg` beside the file, holding `body = import("<file>")`.
-//! The CLI's `import` and the app's Import (research/hosted/HOME.md §3.5) both make it here.
+//! `import()` reads it. The part is `<stem>.fg` beside the file, holding `body = import("<file>")`;
+//! a STEP file whose products use others is an assembly instead (`crate::step_asm`): `<stem>.fg`
+//! the top, a file per product beside it. The CLI's `import`, Home's Import
+//! (research/hosted/HOME.md §3.5) and File > Import all make them here.
 
 /// The extensions a model file goes by: the same as `import()` finds beside a part.
 pub const MODEL_EXTS: &[&str] = &[
@@ -64,6 +66,56 @@ pub fn part_text(file: &str, imp: &forge_step::Imported) -> String {
             format!(" from {}", imp.system)
         }
     )
+}
+
+/// What a model file is made into beside it: the documents, and an assembly's counts.
+pub struct Made {
+    /// The documents to write, by file name, the top (`<stem>.fg`) first.
+    pub files: Vec<(String, String)>,
+    /// A STEP assembly's: None for a part.
+    pub assembly: Option<Assembly>,
+}
+
+/// A STEP assembly's counts, as `forgecad import` reports them.
+pub struct Assembly {
+    /// Uses written (occurrences of part files, at every level).
+    pub uses: usize,
+    /// Distinct part files written.
+    pub parts: usize,
+    /// Products (with their uses) left out, and why.
+    pub refused: Vec<String>,
+}
+
+/// The documents model file `file` (read as `imp`) is made into: one part reading it, or, where
+/// its products use others, the assembly as it is. Err (the reason, without the file's name)
+/// where the assembly can't be written as one without placing something wrongly.
+pub fn documents(file: &str, imp: &forge_step::Imported) -> Result<Made, String> {
+    use crate::step_asm::{self, NotAssembly};
+    let part = part_name(file)?;
+    let stem = part.trim_end_matches(".fg");
+    match step_asm::documents(imp, file, stem) {
+        Ok(d) => Ok(Made {
+            files: d.files,
+            assembly: Some(Assembly {
+                uses: d.uses,
+                parts: d.parts,
+                refused: d.refused,
+            }),
+        }),
+        Err(NotAssembly::NoUses) => Ok(Made {
+            files: vec![(part, part_text(file, imp))],
+            assembly: None,
+        }),
+        Err(NotAssembly::Incomplete) if imp.stats.assembly == 0 => Ok(Made {
+            files: vec![(part, part_text(file, imp))],
+            assembly: None,
+        }),
+        Err(NotAssembly::Incomplete) => Err(
+            "its assembly's placements could not all be read (a use skipped, or the walk's bound reached): not imported, rather than placed wrongly"
+                .into(),
+        ),
+        Err(NotAssembly::Cycle(p)) => Err(format!("product {p:?} uses itself: not an assembly")),
+    }
 }
 
 #[cfg(test)]

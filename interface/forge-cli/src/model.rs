@@ -45,7 +45,9 @@ pub fn import(src: &Path, dir: &Path) -> Result<(Json, String), String> {
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or("a file name is needed")?;
-    let part_name = forge_import::model::part_name(file)?;
+    forge_import::model::part_name(file)?;
+    let made =
+        forge_import::model::documents(file, &imp).map_err(|why| format!("{}: {why}", src.display()))?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let beside: PathBuf = dir.join(file);
     let same = match (std::fs::canonicalize(src), std::fs::canonicalize(&beside)) {
@@ -54,18 +56,61 @@ pub fn import(src: &Path, dir: &Path) -> Result<(Json, String), String> {
     };
     // a link there (even one leading nowhere) is never written through
     let there = |p: &Path| std::fs::symlink_metadata(p).is_ok();
+    // the top: `<stem>.fg`, a part or an assembly
+    let part = dir.join(&made.files[0].0);
+    if let Some((f, _)) = made.files.iter().find(|(f, _)| there(&dir.join(f))) {
+        return Err(format!(
+            "{}: there already; not overwritten",
+            dir.join(f).display()
+        ));
+    }
     if !same {
         if there(&beside) {
             return Err(format!("{}: there already; not overwritten", beside.display()));
         }
         std::fs::copy(src, &beside).map_err(|e| format!("{}: {e}", beside.display()))?;
     }
-    let part = dir.join(&part_name);
-    if there(&part) {
-        return Err(format!("{}: there already; not overwritten", part.display()));
+    for (f, text) in &made.files {
+        let p = dir.join(f);
+        std::fs::write(&p, text).map_err(|e| format!("{}: {e}", p.display()))?;
     }
-    let text = forge_import::model::part_text(file, &imp);
-    std::fs::write(&part, text).map_err(|e| format!("{}: {e}", part.display()))?;
+    if let Some(d) = made.assembly {
+        let mut out = vec![
+            ("ok", true.into()),
+            ("part", part.display().to_string().into()),
+            ("model", beside.display().to_string().into()),
+            ("assembly", true.into()),
+            ("occurrences", (d.uses as f64).into()),
+            ("parts", (d.parts as f64).into()),
+            (
+                "files",
+                Json::Arr(
+                    made.files
+                        .iter()
+                        .map(|(f, _)| dir.join(f).display().to_string().into())
+                        .collect(),
+                ),
+            ),
+            (
+                "refused_products",
+                Json::Arr(d.refused.iter().map(|r| r.as_str().into()).collect()),
+            ),
+        ];
+        out.extend(report(&imp));
+        let line = format!(
+            "{}: an assembly of {} occurrence(s) of {} part(s), {} refused -> {}{}",
+            src.display(),
+            d.uses,
+            d.parts,
+            imp.refusals.len(),
+            part.display(),
+            d.refused
+                .iter()
+                .map(|r| format!("\n  refused: {r}"))
+                .collect::<String>()
+        );
+        return Ok((Json::obj(out), line));
+    }
     let mut f = vec![
         ("ok", true.into()),
         ("part", part.display().to_string().into()),
@@ -85,10 +130,11 @@ pub fn import(src: &Path, dir: &Path) -> Result<(Json, String), String> {
 /// `src` written as a STEP file at `out`, its solids together (AP214, or AP242 with `ap242`).
 pub fn convert(src: &Path, out: &Path, ap242: bool) -> Result<(Json, String), String> {
     let imp = read(src)?;
-    let mut body = forge_topo::Body::new();
-    for s in &imp.solids {
-        body.append(&s.body);
-    }
+    // an assembly's uses placed where it puts them, as a part's `import()` takes the file
+    let body = forge_lang::media::whole(&imp).map_err(|e| match e {
+        forge_lang::feat_error::FileProblem::Unreadable(why) => format!("{}: {why}", src.display()),
+        other => format!("{}: {other:?}", src.display()),
+    })?;
     let mut opt = forge_step::Options {
         name: src
             .file_stem()

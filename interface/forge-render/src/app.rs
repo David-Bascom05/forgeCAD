@@ -194,6 +194,9 @@ pub struct App {
     /// Report input-to-pixels on exit (`--times`).
     times: bool,
     dialog: Option<std::sync::mpsc::Receiver<Option<String>>>,
+    /// File > Import's file picked, and its dialog's Choose… folder.
+    import_pick: Option<std::sync::mpsc::Receiver<Option<String>>>,
+    import_folder: Option<std::sync::mpsc::Receiver<Option<String>>>,
     /// Save As's, for an untitled document.
     save_as: Option<std::sync::mpsc::Receiver<Option<String>>>,
     /// File > Export's outcome, said in the status bar.
@@ -370,6 +373,30 @@ impl App {
                         let _ = proxy.send_event(());
                     });
                 }
+                // File > Import…: the system's file dialog off the loop, then the Import dialog
+                Action::Import => {
+                    let (send, recv) = std::sync::mpsc::channel();
+                    self.import_pick = Some(recv);
+                    let proxy = self.proxy.clone();
+                    std::thread::spawn(move || {
+                        let _ = send.send(crate::app::import_dialog());
+                        let _ = proxy.send_event(());
+                    });
+                }
+                Action::ImportFolder => {
+                    let (send, recv) = std::sync::mpsc::channel();
+                    self.import_folder = Some(recv);
+                    let proxy = self.proxy.clone();
+                    let at = l.gui.shell.import.as_ref().map(|d| d.dir.clone());
+                    std::thread::spawn(move || {
+                        let mut d = rfd::FileDialog::new();
+                        if let Some(at) = at.filter(|a| std::path::Path::new(a).is_dir()) {
+                            d = d.set_directory(at);
+                        }
+                        let _ = send.send(d.pick_folder().map(|f| f.to_string_lossy().into_owned()));
+                        let _ = proxy.send_event(());
+                    });
+                }
                 Action::Open | Action::Sheet(crate::shell::sheet::SheetCmd::NewPart) => {
                     let (send, recv) = std::sync::mpsc::channel();
                     self.dialog = Some(recv);
@@ -415,12 +442,42 @@ fn new_sheet_dialog() -> Option<String> {
     Some(f.to_string_lossy().into_owned())
 }
 
+/// File > Import's file dialog: a FreeCAD document, or a model file a part can read.
+fn import_dialog() -> Option<String> {
+    // each extension as it's written and in capitals: some pickers match them by case
+    let both = |xs: &[&str]| -> Vec<String> {
+        xs.iter()
+            .flat_map(|x| [x.to_string(), x.to_ascii_uppercase()])
+            .chain(xs.iter().filter(|x| **x == "fcstd").map(|_| "FCStd".to_string()))
+            .collect()
+    };
+    let mut all = vec!["fcstd"];
+    all.extend(crate::import::MODEL_EXTS);
+    let f = rfd::FileDialog::new()
+        .add_filter("FreeCAD and model files", &both(&all))
+        .add_filter("FreeCAD documents (.FCStd)", &both(&["fcstd"]))
+        .add_filter("STEP (.step, .stp)", &both(&["step", "stp"]))
+        .add_filter("IGES (.iges, .igs)", &both(&["iges", "igs"]))
+        .add_filter(
+            "Parasolid (.x_t, .x_b)",
+            &both(&["x_t", "x_b", "xmt_txt", "xmt_bin"]),
+        )
+        .add_filter("OpenCascade (.brep)", &both(&["brep"]))
+        .pick_file()?;
+    Some(f.to_string_lossy().into_owned())
+}
+
 /// The system's file dialog.
 fn open_dialog() -> Option<String> {
     let f = rfd::FileDialog::new()
-        .add_filter("Parts and drawings", &["fg", "dwg", "DWG"])
+        .add_filter(
+            "Parts and drawings",
+            &["fg", "dwg", "DWG", "FCStd", "fcstd", "FCSTD"],
+        )
         .add_filter("Forge parts", &["fg"])
         .add_filter("DWG drawings", &["dwg", "DWG"])
+        // imported (File > Import's dialog), not opened
+        .add_filter("FreeCAD documents (.FCStd)", &["FCStd", "fcstd", "FCSTD"])
         .pick_file()?;
     Some(f.to_string_lossy().into_owned())
 }
@@ -530,6 +587,22 @@ impl ApplicationHandler for App {
                 }
                 l.gui.shell.status = said;
                 l.window.request_redraw();
+            }
+        }
+        if let Some(d) = &self.import_pick
+            && let Ok(got) = d.try_recv()
+        {
+            self.import_pick = None;
+            if let (Some(path), Some(l)) = (got, &mut self.live) {
+                l.gui.import_file(&path);
+            }
+        }
+        if let Some(d) = &self.import_folder
+            && let Ok(got) = d.try_recv()
+        {
+            self.import_folder = None;
+            if let (Some(dir), Some(l)) = (got, &mut self.live) {
+                l.gui.import_folder(&dir);
             }
         }
         if let Some(d) = &self.dialog
@@ -737,6 +810,8 @@ pub fn run(
         next: None,
         times,
         dialog: None,
+        import_pick: None,
+        import_folder: None,
         save_as: None,
         exported: None,
         attachment: None,

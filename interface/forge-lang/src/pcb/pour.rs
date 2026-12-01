@@ -188,126 +188,71 @@ fn islands(r: &Region, span: Span) -> Result<Vec<Vec<Vec<Point>>>> {
     }
     Ok(groups)
 }
+/// One zone's fill, from what it is made of alone: the same plan fills the same islands.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Plan {
+    boundary: Vec<Point>,
+    outline: Vec<Point>,
+    /// Each clearance taken away, in order, with its gap.
+    cuts: Vec<(Shape, i64)>,
+    /// Relief gap, spoke width, and each relieved pad's copper and centre.
+    thermal: Option<(i64, i64, Reliefs)>,
+}
+
+/// Each relieved pad's copper and centre.
+type Reliefs = Vec<(Shape, Point)>;
+
+type Filled = BTreeMap<u64, Vec<(Plan, std::sync::Arc<Vec<Vec<Vec<Point>>>>)>>;
+
+/// Zones filled in this process, by plan: a board edited in the app fills again only the zones
+/// the edit reaches. Bounded: emptied when full.
+static FILLED: std::sync::Mutex<Option<Filled>> = std::sync::Mutex::new(None);
+const FILLED_MAX: usize = 2048;
+
+impl Plan {
+    fn fill(&self, span: Span) -> Result<Vec<Vec<Vec<Point>>>> {
+        let mut fill = combine(region(&self.boundary), &region(&self.outline), Op::Inter, span)?;
+        for (s, gap) in &self.cuts {
+            fill = subtract(fill, s, *gap, span)?;
+        }
+        if let Some((relief, width, pads)) = &self.thermal {
+            let (relief, width) = (*relief, *width);
+            // Restrict every spoke to legal copper already present after all foreign clearances.
+            for (copper, at) in pads {
+                let original = fill;
+                fill = subtract(original.clone(), copper, relief, span)?;
+                let [lo, hi] = copper.bounds2();
+                let [x, y] = *at;
+                let below = width / 2;
+                let above = width - below;
+                let reach = relief + 10_000;
+                for [x0, y0, x1, y1] in [
+                    [lo[0] / 2 - reach, y - below, hi[0] / 2 + reach, y + above],
+                    [x - below, lo[1] / 2 - reach, x + above, hi[1] / 2 + reach],
+                ] {
+                    let strip = region(&[[x0, y0], [x1, y0], [x1, y1], [x0, y1]]);
+                    let bridge = combine(original.clone(), &strip, Op::Inter, span)?;
+                    fill = combine(fill, &bridge, Op::Union, span)?;
+                }
+            }
+        }
+        islands(&fill, span)
+    }
+}
+
 impl Board {
     pub fn refill(&mut self) -> Result<()> {
-        let mut result = BTreeMap::new();
         let mut zones: Vec<_> = self.layout.zones.iter().collect();
         zones.sort_by_key(|(id, z)| (std::cmp::Reverse(z.priority), *id));
-        for (k, (id, z)) in zones.iter().enumerate() {
-            let gap = z
-                .gap
-                .max(self.process.as_ref().map_or(0, |p| p.min_spacing_nm))
-                .max(self.class_spacing(&z.net));
-            let edge_gap = gap.max(self.process.as_ref().and_then(|p| p.min_edge_nm).unwrap_or(0));
-            let footprint = Shape::Region(z.boundary.clone());
-            let overlaps = |s: &Shape, gap: i64| {
-                let [a, b] = footprint.bounds2();
-                let [c, d] = s.bounds2();
-                (0..2).all(|j| a[j] <= d[j] + 2 * gap + 10000 && c[j] <= b[j] + 2 * gap + 10000)
-            };
-            let mut fill = combine(region(&z.boundary), &region(&self.outline), Op::Inter, z.span)?;
-            for axis in geometry::sides(&self.outline) {
-                let border = Shape::Stroke { axis, width: 0 };
-                if overlaps(&border, edge_gap) {
-                    fill = subtract(fill, &border, edge_gap, z.span)?;
-                }
-            }
-            let mut obstacles: Vec<_> = self
-                .base_copper(&z.layer)
-                .into_iter()
-                .filter(|m| m.net != Some(&z.net))
-                .map(|m| (m.shape, gap.max(self.class_spacing(m.net.unwrap()))))
-                .collect();
-            obstacles.extend(
-                self.layout
-                    .cutouts
-                    .values()
-                    .map(|p| (Shape::Region(p.clone()), edge_gap)),
-            );
-            if self.is_inner_copper(&z.layer)
-                && let Some(min) = self.process.as_ref().and_then(|p| p.inner_drill_clearance_nm)
-            {
-                obstacles.extend(
-                    self.drills()
-                        .into_iter()
-                        .filter(|d| d.net.is_some() && d.net != Some(z.net.as_str()))
-                        .map(|d| (d.shape, min)),
-                );
-            }
-            obstacles.extend(
-                self.layout
-                    .layer_graphics
-                    .values()
-                    .filter(|g| g.layer == PlotLayer::Drawing(DrawingRole::Margin))
-                    .flat_map(|g| g.shapes.iter().cloned().map(|s| (s, edge_gap))),
-            );
-            obstacles.extend(self.layout.holes.values().map(|h| {
-                (
-                    Shape::Stroke {
-                        axis: [h.at, h.to.unwrap_or(h.at)],
-                        width: h.drill,
-                    },
-                    gap.max(
-                        self.process
-                            .as_ref()
-                            .and_then(|p| p.hole_clearance_nm)
-                            .unwrap_or(0),
-                    ),
-                )
-            }));
-            obstacles.extend(
-                self.layout
-                    .areas
-                    .values()
-                    .filter(|a| {
-                        (a.layer == z.layer || a.layer == "*")
-                            && a.net.is_none()
-                            && (a.restrict.is_empty() || a.restrict.contains(&CopperObject::Pour))
-                    })
-                    .map(|a| (Shape::Region(a.polygon.clone()), gap)),
-            );
-            obstacles.extend(
-                zones[..k]
-                    .iter()
-                    .filter(|(_, other)| other.layer == z.layer && other.net != z.net)
-                    .map(|(_, other)| {
-                        (
-                            Shape::Region(other.boundary.clone()),
-                            gap.max(self.class_spacing(&other.net)),
-                        )
-                    }),
-            );
-            for (s, gap) in obstacles {
-                if overlaps(&s, gap) {
-                    fill = subtract(fill, &s, gap, z.span)?;
-                }
-            }
-            if let Some((relief, width)) = z.thermal {
-                // Restrict every spoke to legal copper already present after all foreign clearances.
-                for pad in self
-                    .layout
-                    .pads
-                    .values()
-                    .filter(|p| p.net == z.net && p.drill.is_some() && overlaps(&p.copper, relief))
-                {
-                    let original = fill;
-                    fill = subtract(original.clone(), &pad.copper, relief, z.span)?;
-                    let [lo, hi] = pad.copper.bounds2();
-                    let [x, y] = pad.at;
-                    let below = width / 2;
-                    let above = width - below;
-                    let reach = relief + 10_000;
-                    for [x0, y0, x1, y1] in [
-                        [lo[0] / 2 - reach, y - below, hi[0] / 2 + reach, y + above],
-                        [x - below, lo[1] / 2 - reach, x + above, hi[1] / 2 + reach],
-                    ] {
-                        let strip = region(&[[x0, y0], [x1, y0], [x1, y1], [x0, y1]]);
-                        let bridge = combine(original.clone(), &strip, Op::Inter, z.span)?;
-                        fill = combine(fill, &bridge, Op::Union, z.span)?;
-                    }
-                }
-            }
-            for (index, triangles) in islands(&fill, z.span)?.into_iter().enumerate() {
+        // each zone's fill reads the board and the higher zones' boundaries, never another fill:
+        // the zones fill on all cores, the islands taken in zone order (the first fault is the
+        // first zone's, as one at a time)
+        let this = &*self;
+        let filled = crate::par::map(zones.len(), |k| this.fill(&zones, k));
+        let mut result = BTreeMap::new();
+        for (k, fill) in filled.into_iter().enumerate() {
+            let (id, z) = zones[k];
+            for (index, triangles) in fill?.into_iter().enumerate() {
                 result.insert(
                     format!("{id}#{index}"),
                     Island {
@@ -321,5 +266,142 @@ impl Board {
         }
         self.layout.fills = result;
         Ok(())
+    }
+
+    /// Zone k's islands (its legal copper, triangulated), zones in fill order.
+    fn fill(&self, zones: &[(&String, &Zone)], k: usize) -> Result<Vec<Vec<Vec<Point>>>> {
+        let plan = self.plan(zones, k);
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::hash::DefaultHasher::new();
+            plan.hash(&mut h);
+            h.finish()
+        };
+        if let Some(known) = FILLED.lock().ok().and_then(|g| {
+            g.as_ref()?
+                .get(&key)?
+                .iter()
+                .find(|(p, _)| *p == plan)
+                .map(|(_, got)| got.clone())
+        }) {
+            return Ok(known.as_ref().clone());
+        }
+        let got = plan.fill(zones[k].1.span)?;
+        if let Ok(mut g) = FILLED.lock() {
+            let m = g.get_or_insert_with(Default::default);
+            if m.len() >= FILLED_MAX {
+                m.clear();
+            }
+            m.entry(key)
+                .or_default()
+                .push((plan, std::sync::Arc::new(got.clone())));
+        }
+        Ok(got)
+    }
+
+    /// What zone k's fill is made from: its boundary within the outline, then each clearance
+    /// it overlaps, in the order they are taken away, and its thermal reliefs.
+    fn plan(&self, zones: &[(&String, &Zone)], k: usize) -> Plan {
+        let z = zones[k].1;
+        let gap = z
+            .gap
+            .max(self.process.as_ref().map_or(0, |p| p.min_spacing_nm))
+            .max(self.class_spacing(&z.net));
+        let edge_gap = gap.max(self.process.as_ref().and_then(|p| p.min_edge_nm).unwrap_or(0));
+        let footprint = Shape::Region(z.boundary.clone());
+        let overlaps = |s: &Shape, gap: i64| {
+            let [a, b] = footprint.bounds2();
+            let [c, d] = s.bounds2();
+            (0..2).all(|j| a[j] <= d[j] + 2 * gap + 10000 && c[j] <= b[j] + 2 * gap + 10000)
+        };
+        let mut cuts = Vec::new();
+        for axis in geometry::sides(&self.outline) {
+            let border = Shape::Stroke { axis, width: 0 };
+            if overlaps(&border, edge_gap) {
+                cuts.push((border, edge_gap));
+            }
+        }
+        let mut obstacles: Vec<_> = self
+            .base_copper(&z.layer)
+            .into_iter()
+            .filter(|m| m.net != Some(&z.net))
+            .map(|m| (m.shape, gap.max(self.class_spacing(m.net.unwrap()))))
+            .collect();
+        obstacles.extend(
+            self.layout
+                .cutouts
+                .values()
+                .map(|p| (Shape::Region(p.clone()), edge_gap)),
+        );
+        if self.is_inner_copper(&z.layer)
+            && let Some(min) = self.process.as_ref().and_then(|p| p.inner_drill_clearance_nm)
+        {
+            obstacles.extend(
+                self.drills()
+                    .into_iter()
+                    .filter(|d| d.net.is_some() && d.net != Some(z.net.as_str()))
+                    .map(|d| (d.shape, min)),
+            );
+        }
+        obstacles.extend(
+            self.layout
+                .layer_graphics
+                .values()
+                .filter(|g| g.layer == PlotLayer::Drawing(DrawingRole::Margin))
+                .flat_map(|g| g.shapes.iter().cloned().map(|s| (s, edge_gap))),
+        );
+        obstacles.extend(self.layout.holes.values().map(|h| {
+            (
+                Shape::Stroke {
+                    axis: [h.at, h.to.unwrap_or(h.at)],
+                    width: h.drill,
+                },
+                gap.max(
+                    self.process
+                        .as_ref()
+                        .and_then(|p| p.hole_clearance_nm)
+                        .unwrap_or(0),
+                ),
+            )
+        }));
+        obstacles.extend(
+            self.layout
+                .areas
+                .values()
+                .filter(|a| {
+                    (a.layer == z.layer || a.layer == "*")
+                        && a.net.is_none()
+                        && (a.restrict.is_empty() || a.restrict.contains(&CopperObject::Pour))
+                })
+                .map(|a| (Shape::Region(a.polygon.clone()), gap)),
+        );
+        obstacles.extend(
+            zones[..k]
+                .iter()
+                .filter(|(_, other)| other.layer == z.layer && other.net != z.net)
+                .map(|(_, other)| {
+                    (
+                        Shape::Region(other.boundary.clone()),
+                        gap.max(self.class_spacing(&other.net)),
+                    )
+                }),
+        );
+        cuts.extend(obstacles.into_iter().filter(|(s, gap)| overlaps(s, *gap)));
+        let thermal = z.thermal.map(|(relief, width)| {
+            let pads = self
+                .layout
+                .pads
+                .values()
+                .filter(|p| p.net == z.net && p.drill.is_some() && overlaps(&p.copper, relief))
+                .map(|p| (p.copper.clone(), p.at))
+                .collect();
+            (relief, width, pads)
+        });
+        Plan {
+            boundary: z.boundary.clone(),
+            outline: self.outline.clone(),
+            cuts,
+            thermal,
+        }
     }
 }

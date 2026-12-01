@@ -26,6 +26,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # a merge queue's group runs it too: train-gates.yml leaves forge-render's tests to `gpu` here
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
 
 # A new push to a pull request cancels that pull request's runs still queued or running for its
@@ -37,9 +40,14 @@ concurrency:
 env:
   CARGO_INCREMENTAL: 0
 
+# The full tier (docs: research/ci/tiers.md): on a pull request this runs only for a merge train
+# (claude/repo-review-mbdrlj-merge-*), which tests the exact tree that lands; on main, merge groups,
+# schedules and manual runs it runs as before. A single PR gets the smoke tier (train-gates' guards,
+# hidden, clippy and native on what the diff reaches; clippy.yml; the data guards) and its full run in
+# its train.
 jobs:
   cli:
-    if: github.event_name != 'push'
+    if: ${{ (github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-')) && (github.event_name != 'push') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -60,6 +68,7 @@ jobs:
           retention-days: 1
 
   parity:
+    if: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     defaults:
@@ -84,6 +93,7 @@ jobs:
           retention-days: 1
 
   wasm:
+    if: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-') }}
     strategy:
       fail-fast: false
       matrix:
@@ -120,6 +130,7 @@ jobs:
           retention-days: 1
 
   clippy:
+    if: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     defaults:
@@ -141,7 +152,7 @@ jobs:
         if: ${{ github.event_name != 'push' || steps.rust.outputs.cache-hit != 'true' }}
 
   gpu:
-    if: github.event_name != 'push'
+    if: ${{ (github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-')) && (github.event_name != 'push') }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     defaults:
@@ -165,7 +176,7 @@ jobs:
 
   browser:
     needs: [cli, parity, wasm]
-    if: github.event_name != 'push'
+    if: ${{ (github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-')) && (github.event_name != 'push') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -247,7 +258,9 @@ jobs:
           node web/tests/wall.cjs "$GITHUB_WORKSPACE/target/web"
           node web/tests/deeplink.cjs "$GITHUB_WORKSPACE/target/web"
           node web/tests/import.cjs "$GITHUB_WORKSPACE/target/web"
+          node web/tests/import_fcstd.cjs "$GITHUB_WORKSPACE/target/web"
           node web/tests/clipboard.cjs "$GITHUB_WORKSPACE/target/web"
+          node web/tests/view_state.cjs "$GITHUB_WORKSPACE/target/web"
       # hosted collaboration: two tabs on one part served by forge-server (research/hosted)
       - name: served
         if: matrix.test == 'e2e'
@@ -282,7 +295,7 @@ jobs:
   web:
     name: web
     needs: [cli, parity, wasm, clippy, gpu, browser]
-    if: ${{ always() && github.event_name != 'push' }}
+    if: ${{ (github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-')) && (always() && github.event_name != 'push') }}
     runs-on: ubuntu-latest
     steps:
       - run: |

@@ -1,8 +1,8 @@
 mod agent_bridge;
 mod fg;
 mod model;
-mod simplify;
 mod serve;
+mod simplify;
 mod web;
 
 use fg::{Args, COMMANDS};
@@ -705,15 +705,11 @@ fn import(argv: &[String]) -> ExitCode {
     if model::is_model_name(path) {
         return said(model::import(path, Path::new(&dir)), json);
     }
-    let stem = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .and_then(|s| s.split('.').next())
-        .unwrap_or("part")
-        .to_string();
-    let bodies = match std::fs::read(path)
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("part");
+    // the app's File > Import runs this same translation (forge_import::fcstd::import)
+    let imp = match std::fs::read(path)
         .map_err(|e| e.to_string())
-        .and_then(|d| forge_import::fcstd::translate(&d))
+        .and_then(|d| forge_import::fcstd::import(name, &d, None))
     {
         Ok(b) => b,
         Err(e) => {
@@ -721,8 +717,7 @@ fn import(argv: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let names = forge_import::fcstd::part_files(&stem, &bodies);
-    for (b, name) in bodies.iter().zip(&names) {
+    for (i, (b, name)) in imp.bodies.iter().zip(&imp.files).enumerate() {
         // names are [A-Za-z0-9_-] and dots: nothing a file holds can write outside DIR
         let out = std::path::Path::new(&dir).join(name);
         if out.parent() != Some(std::path::Path::new(&dir)) {
@@ -735,30 +730,10 @@ fn import(argv: &[String]) -> ExitCode {
             eprintln!("{}: {e}", out.display());
             return ExitCode::FAILURE;
         }
-        let why = b.fail.as_ref().map_or("", |f| f.why());
         if json {
-            println!(
-                "{{\"file\":{},\"body\":{},\"status\":\"{}\",\"why\":{},\"approx\":{}}}",
-                quoted(&stem),
-                quoted(&b.name),
-                b.status(),
-                quoted(why),
-                b.approx
-            );
-        } else if b.fg.is_some() {
-            println!(
-                "{}: {} {}{}",
-                b.name,
-                b.status(),
-                out.display(),
-                if why.is_empty() {
-                    String::new()
-                } else {
-                    format!(" ({why})")
-                }
-            );
+            println!("{}", imp.json(i));
         } else {
-            println!("{}: {} ({why})", b.name, b.status());
+            println!("{}", imp.line(i, &out.display().to_string()));
         }
     }
     ExitCode::SUCCESS

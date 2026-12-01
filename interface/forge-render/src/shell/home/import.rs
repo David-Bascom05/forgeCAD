@@ -345,16 +345,17 @@ pub fn made_words(st: &State) -> (String, bool) {
     };
     let c = counts(st);
     let bad: Vec<&String> = fold.iter().filter(|f| f.contains("didn't build")).collect();
+    let stopped: Vec<&String> = fold.iter().filter(|f| f.contains(" stopped: ")).collect();
     if !bad.is_empty() || !fold.is_empty() {
         let mut w = format!("\u{2192} {}", made_list(&c).unwrap_or_else(|| "nothing".into()));
+        let why = |f: &String| f.split(": ").skip(1).collect::<Vec<_>>().join(": ");
         if let Some(first) = bad.first() {
-            w.push_str(&format!(
-                " ({} didn't build: {})",
-                bad.len(),
-                first.split(": ").skip(1).collect::<Vec<_>>().join(": ")
-            ));
+            w.push_str(&format!(" ({} didn't build: {})", bad.len(), why(first)));
         }
-        return (w, !bad.is_empty());
+        if let Some(first) = stopped.first() {
+            w.push_str(&format!(" ({} built part way: {})", stopped.len(), why(first)));
+        }
+        return (w, !bad.is_empty() || !stopped.is_empty());
     }
     let mut parts: Vec<String> = vec![];
     if let Some(m) = made_list(&c) {
@@ -460,30 +461,45 @@ impl Job {
                     Ok(i) => i,
                     Err(why) => return refuse(format!("{why}. Check it opens in the program that made it.")),
                 };
-                let part = match forge_import::model::part_name(&name) {
-                    Ok(p) => p,
-                    Err(why) => return refuse(why),
+                if let Err(why) = forge_import::model::part_name(&name) {
+                    return refuse(why);
+                }
+                // a part reading it, or a STEP assembly's files: what `forgecad import` makes
+                let docs = match forge_import::model::documents(&name, &imp) {
+                    Ok(d) => d,
+                    Err(why) => return refuse(format!("{name}: {why}.")),
                 };
-                let text = forge_import::model::part_text(&name, &imp);
-                made.push((part.clone(), DocKind::Part));
+                if let Some(a) = &docs.assembly {
+                    fold.extend(a.refused.iter().map(|r| format!("Left out {r}")));
+                }
                 writes.push((name.clone(), data));
-                writes.push((part, text.into_bytes()));
+                for (f, text) in docs.files {
+                    made.push((f.clone(), forge_lang::doc_kind::doc_kind(&text)));
+                    writes.push((f, text.into_bytes()));
+                }
             }
             How::Fcstd => {
-                let bodies = match forge_import::fcstd::translate(&data) {
-                    Ok(b) => b,
+                // the entry point `forgecad import` and File > Import use: the same part files
+                let imp = match forge_import::fcstd::import(&name, &data, None) {
+                    Ok(i) => i,
                     Err(why) => return refuse(format!("{name}: FreeCAD's file would not read ({why}).")),
                 };
-                let stem = name.split('.').next().unwrap_or("part");
-                let files = forge_import::fcstd::part_files(stem, &bodies);
-                for (b, f) in bodies.iter().zip(&files) {
+                let bodies = &imp.bodies;
+                for (b, f) in bodies.iter().zip(&imp.files) {
+                    // a part file wherever the CLI writes one (`Imported::writes`), a body
+                    // translated up to a feature included
                     match (&b.fail, &b.fg) {
                         (None, Some(fg)) => {
                             made.push((f.clone(), forge_lang::doc_kind::doc_kind(fg)));
                             writes.push((f.clone(), fg.clone().into_bytes()));
                             fold.push(format!("{}: {f}", b.name));
                         }
-                        (Some(fail), _) => fold.push(format!("{} didn't build: {}", b.name, fail.why())),
+                        (Some(fail), Some(fg)) => {
+                            made.push((f.clone(), forge_lang::doc_kind::doc_kind(fg)));
+                            writes.push((f.clone(), fg.clone().into_bytes()));
+                            fold.push(format!("{} stopped: {}", b.name, fail.why()));
+                        }
+                        (Some(fail), None) => fold.push(format!("{} didn't build: {}", b.name, fail.why())),
                         (None, None) => fold.push(format!("{} didn't build: nothing to make of it", b.name)),
                     }
                 }

@@ -28,8 +28,14 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# The full tier (docs: research/ci/tiers.md): on a pull request this runs only for a merge train
+# (claude/repo-review-mbdrlj-merge-*), which tests the exact tree that lands; on main, merge groups,
+# schedules and manual runs it runs as before. A single PR gets the smoke tier (train-gates' guards,
+# hidden, clippy and native on what the diff reaches; clippy.yml; the data guards) and its full run in
+# its train.
 jobs:
   proofs:
+    if: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -114,6 +120,7 @@ jobs:
   # (`lake exe cache get`). Not built where this job was written (the Mathlib cache host was not reachable
   # there), so informative until a run shows it green.
   loft-ssi:
+    if: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-') }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     continue-on-error: true
@@ -161,6 +168,7 @@ jobs:
   # certificates (SplineLoops), on Mathlib v4.36.0-rc2 fetched with its build cache; then the kernel's
   # splines against the spec's oracle (lake exe splineoracle) and the committed digest.
   spline-spec:
+    if: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-') }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:

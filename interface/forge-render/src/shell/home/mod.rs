@@ -424,6 +424,9 @@ impl Shell {
             } else if self.prefs.open {
                 self.prefs.open = false;
                 true
+            } else if self.import_escape() {
+                // File > Import's dialog over Home: as its ×
+                true
             } else {
                 // the Sign in window closes itself; nothing else does anything
                 self.signin.is_none()

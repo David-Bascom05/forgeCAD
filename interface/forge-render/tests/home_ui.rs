@@ -1169,6 +1169,60 @@ fn import_picks_drops_keeps_both_cancels_and_refuses_in_words() {
     let _ = std::fs::remove_dir_all(&src);
 }
 
+/// A STEP file of several products, one using the others: Import makes the assembly and its
+/// parts, as `forgecad import` does (the one importer, forge_import::model).
+#[test]
+fn a_multi_product_step_imports_as_an_assembly() {
+    use forge_lang::doc_kind::DocKind;
+    use forge_render::shell::home::import::State;
+    let Some(mut h) = app((1400.0, 860.0)) else { return };
+    let d = scratch("import-asm");
+    let src = scratch("import-asm-src");
+    // ours, as STEP: a plate and a post used twice
+    std::fs::write(src.join("plate.fg"), PLATE).unwrap();
+    std::fs::write(src.join("post.fg"), PLATE.replace("(60, 40)", "(10, 10)")).unwrap();
+    let top = "assembly\n\nplate = part(\"plate.fg\", ground: true)\n\
+               a = part(\"post.fg\", ground: true, at: pose(at: (5, 5, 6)))\n\
+               b = part(\"post.fg\", ground: true, at: pose(at: (45, 25, 6)))\n";
+    std::fs::write(src.join("rig.fg"), top).unwrap();
+    let run = forge_lang::run(
+        top,
+        forge_lang::Options {
+            dir: Some(src.clone()),
+            step: Some("rig".into()),
+            ..Default::default()
+        },
+        Default::default(),
+    )
+    .0;
+    let files = forge_lang::export::step(&run, "rig").unwrap();
+    let step = src.join("out").join("rig.step");
+    std::fs::create_dir_all(step.parent().unwrap()).unwrap();
+    std::fs::write(&step, &files[0].text).unwrap();
+    h.gui.shell.home_import(vec![step], d.clone());
+    assert!(h.until(finished), "{}", h.gui.shell.home.docs.import.summary());
+    let made = match state(&h, "rig.step") {
+        State::Made { made, .. } => made,
+        s => panic!("{s:?}"),
+    };
+    // the top an assembly, a part file per product, the STEP kept beside them
+    assert_eq!(made[0].0, d.join("rig.fg").to_string_lossy(), "{made:?}");
+    assert_eq!(made[0].1, DocKind::Assembly, "{made:?}");
+    assert_eq!(
+        made.iter().filter(|(_, k)| *k == DocKind::Part).count(),
+        2,
+        "{made:?}"
+    );
+    assert!(d.join("rig.step").exists());
+    let top = std::fs::read_to_string(d.join("rig.fg")).unwrap();
+    assert!(top.starts_with("assembly\n"), "{top}");
+    assert_eq!(top.matches("part(\"rig-post.fg\"").count(), 2, "{top}");
+    let post = std::fs::read_to_string(d.join("rig-post.fg")).unwrap();
+    assert!(post.contains("body = import(\"rig.step\", solids: ["), "{post}");
+    let _ = std::fs::remove_dir_all(&d);
+    let _ = std::fs::remove_dir_all(&src);
+}
+
 #[test]
 fn new_folder_copy_and_delete_with_its_users_named() {
     let Some(mut h) = app((1400.0, 860.0)) else { return };

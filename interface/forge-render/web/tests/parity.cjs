@@ -3,6 +3,10 @@
 //   node web/tests/parity.cjs OUT [--examples N]   (OUT: web/build.sh's output, served here)
 // A hang fails fast: a file whose build takes longer than PARITY_FILE_MS (30 s) or a whole run
 // longer than PARITY_RUN_MS (10 min) stops the test, saying the file and the worker pool's state.
+// Both are also kept on this side: a page whose main thread is blocked (a wasm call that never
+// returns) runs no timer of its own and answers no evaluate, so neither the in-page wait nor a
+// read of the pool could ever end the run. Once, the threaded shard then sat out the job's whole
+// hour after rack18u/asm/post_kit.fg.
 // PARITY_SHARD=I/N (I from 0) tests every N-th file from the I-th, so N runs of I = 0..N-1 test
 // each file once between them (the CI runs them at once).
 const assert = require("node:assert/strict");
@@ -31,8 +35,15 @@ const t = require("./lib.cjs");
   let slowest = [0, ""];
   let memory = "?";
   // the whole run's cap: a stage that never ends (the native run, the page's load) is said too
+  // what the page answers within `ms`, else `fallback` (a blocked page answers nothing)
+  const within = (ms, promise, fallback) => {
+    let timer;
+    return Promise.race([promise, new Promise((ok) => { timer = setTimeout(() => ok(fallback), ms); })])
+      .finally(() => clearTimeout(timer));
+  };
   const cap = setTimeout(async () => {
-    const pool = page ? await page.evaluate(() => window.forgecad?.fc?.pool_state?.()).catch((e) => `unread: ${e.message}`) : null;
+    const pool = page ? await within(5000, page.evaluate(() => window.forgecad?.fc?.pool_state?.())
+      .catch((e) => `unread: ${e.message}`), "unread: the page's main thread is blocked") : null;
     console.error(`not ok - the run took over ${runMs / 1000} s, stopped at: ${stage}\n  workers: ${pool}`);
     process.exit(1);
   }, runMs);
@@ -64,7 +75,8 @@ const t = require("./lib.cjs");
       stage = `${pf} in the page`;
       const t0 = Date.now();
       // on a worker (the threaded build: the kernel's parallel paths on more workers)
-      const r = await p.evaluate(async ([f, ms]) => {
+      const blocked = { blocked: true };
+      const r = await within(fileMs + 15000, p.evaluate(async ([f, ms]) => {
         const fc = window.forgecad.fc;
         const id = fc.build_start(f);
         const end = performance.now() + ms;
@@ -74,7 +86,10 @@ const t = require("./lib.cjs");
           await new Promise((ok) => setTimeout(ok, 5));
         }
         return { timeout: fc.pool_state() };
-      }, [pf, fileMs]);
+      }, [pf, fileMs]), blocked);
+      if (r === blocked) {
+        throw new Error(`${pf}: no answer from the page in ${(fileMs + 15000) / 1000} s: its main thread is blocked (the in-page ${fileMs / 1000} s wait could not run)\n  console: ${p.problems.join(" | ")}`);
+      }
       if (r.timeout) {
         throw new Error(`${pf}: not built in ${fileMs / 1000} s (a hang?)\n  workers: ${r.timeout}\n  console: ${p.problems.join(" | ")}`);
       }
@@ -96,7 +111,7 @@ const t = require("./lib.cjs");
     memory = JSON.parse(await p.evaluate(() => window.forgecad.fc.pool_state())).memory_mib;
   } finally {
     clearTimeout(cap);
-    await b.close();
+    await within(10000, b.close(), null);
     proc.kill();
     fs.rmSync(dir, { recursive: true, force: true });
   }
