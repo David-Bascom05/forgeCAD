@@ -1462,6 +1462,10 @@ pub fn print(p: &QProgram, d: &Dialect) -> Result<String, PostError> {
                     });
                 }
                 w.emit(&fill(d.s("wcs"), &[("n", (first + n).to_string())]));
+                // the axis words after an offset mean another place: every axis and the G word
+                // stated again (verify/forge-cam Post.lean's `wcs`)
+                pos = [None; 3];
+                motion = None;
             }
             QRec::ToolChange { t, h, name } => {
                 for l in d.lines("tool_change") {
@@ -2047,6 +2051,8 @@ pub fn read(text_: &str, d: &Dialect) -> Result<Vec<Motion>, ReadError> {
                     header_wcs -= 1;
                 } else {
                     out.push(Motion::Wcs(*i));
+                    pos = [None; 3];
+                    motion = None;
                 }
                 continue;
             }
@@ -2292,6 +2298,8 @@ pub fn read(text_: &str, d: &Dialect) -> Result<Vec<Motion>, ReadError> {
                 }
                 g if wcs_g.is_some_and(|(f, c)| (f..f + c).contains(g)) => {
                     out.push(Motion::Wcs(g - wcs_g.unwrap().0));
+                    pos = [None; 3];
+                    motion = None;
                 }
                 90 | 94 | 17 | 20 | 21 | 40 | 49 | 98 | 64 | 54..=59 | 187 => {}
                 43 => skip_motion = true,

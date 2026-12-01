@@ -270,7 +270,22 @@ fn nc_programs_post_export_and_go_stale() {
         assert!(k < 4, "the Quality tab never opened");
     }
     shot(&mut h, "cam-quality-tab");
-    tap(&mut h, "cam:dock:programs");
+    // the Programs tab's click can be taken by a relaying frame the same way: once it was, and
+    // `cam:programs:allow` never came (#78's gpu job), so it's clicked again until it opens
+    let programs = |g: &Gui| g.shell.cam.as_ref().is_some_and(|w| w.programs_open && !w.quality_open);
+    for k in 0.. {
+        tap(&mut h, "cam:dock:programs");
+        for _ in 0..20 {
+            if programs(&h.gui) {
+                break;
+            }
+            h.step();
+        }
+        if programs(&h.gui) {
+            break;
+        }
+        assert!(k < 4, "the Programs tab never opened");
+    }
     h.step();
     h.step();
     tap(&mut h, "cam:programs:allow");
@@ -1454,6 +1469,12 @@ fn a_contours_chain_is_picked_in_the_view() {
     let d = h.gui.shell.cam.as_ref().unwrap().op_dlg.as_ref().unwrap();
     assert_eq!(d.get("chain"), format!("chain(f, \"{handle}\")"), "{}", h.gui.shell.status);
     assert!(h.gui.shell.status.contains("joined"), "{}", h.gui.shell.status);
+    // the dialog says what the chain is: a closed loop, at its height
+    let val = d.get("chain").to_string();
+    assert_eq!(
+        h.gui.shell.cam.as_mut().unwrap().chain_words(&val),
+        (true, "1 edge \u{b7} closed loop at z = 12 mm".to_string())
+    );
     shot(&mut h, "cam-contour-chain");
     // picked again: it leaves the chain
     pick(&mut h);

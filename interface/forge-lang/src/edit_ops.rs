@@ -60,6 +60,33 @@ pub fn precheck_set_arg(prog: &[Stmt], id: &str, arg: &str, text: &str) -> R<()>
     Ok(())
 }
 
+/// `SetParamText`: the text is one expression, and what it reads is bound above the param (or
+/// built in).
+pub fn precheck_param_text(prog: &[Stmt], param: &crate::error::ParamKey, text: &str) -> R<()> {
+    let e = expr_of(text)?;
+    let Some(at) = crate::edit::param_stmt(prog, param) else {
+        return Ok(());
+    };
+    let k = prog.iter().position(|s| std::ptr::eq(s, at)).unwrap_or(0);
+    let probe = Stmt {
+        kind: StmtKind::Expr(e),
+        span: Span::default(),
+        full: Span::default(),
+    };
+    let later = bound(&prog[k..]);
+    if let Some(n) = mentions_in(&probe, calls_closed(prog))
+        .iter()
+        .find(|n| later.contains(*n))
+    {
+        return Err(Error::StillRead {
+            name: n.clone(),
+            reader: param.to_string(),
+            span: prog[k].span,
+        });
+    }
+    Ok(())
+}
+
 /// `#K`: the call's K-th positional argument, which has no keyword to name it by.
 fn positional(arg: &str) -> Option<usize> {
     arg.strip_prefix('#')?.parse().ok()

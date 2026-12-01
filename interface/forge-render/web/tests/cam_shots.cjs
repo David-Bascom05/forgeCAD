@@ -41,7 +41,7 @@ const SHOTS = [
   ["cam-52-project-post.png", ["select prog", "post"], (s) => s.cam.dialogs.includes("post"), SHOP],
   // batch B: the part on its side, a contour's edge chain, a lathe setup's From
   ["cam-53-setup-orientation.png", ["put op1 up \"-y\"", "put op1 spin 90", "edit op1"], (s) => s.cam.dialogs.includes("setup") && s.cam.generated],
-  ["cam-54-contour-chain.png", ["select prof", "edit prof", "tab 1"], (s) => s.cam.dialogs.includes("op")],
+  ["cam-54-contour-chain.png", ["select prof", "edit prof", "tab 1", "pick-edge circle r=20 len=125.664 axis +z at 0,0,12"], (s) => s.cam.dialogs.includes("op")],
   ["cam-55-lathe-second-op.png", ["new-lathe-setup", "set chuck jaws", "set from op1"], (s) => s.cam.dialogs.includes("setup"), TURN],
   // a mould's 3D ops listed (zlevel, parallel, waterline, pencil, rest), the parallel's sheet
   ["cam-49-mould-3d.png", ["select fin", "edit fin"], (s) => s.cam.dialogs.includes("op") && s.cam.ops?.length >= 5, MOULD],

@@ -105,3 +105,57 @@ fn a_chain_in_a_setup_turned_over() {
     let op = cam.ops.iter().find(|o| o.name == "back").unwrap();
     assert_ne!(op.status, "refused", "{:?}", op.refusal);
 }
+
+/// The op dialog's words for a picked chain: what it is once closed, what is missing while open.
+#[test]
+fn a_picked_chain_in_words() {
+    let src = std::fs::read_to_string(dir().join("flange.fg")).unwrap();
+    let h = handle_of("flange.fg", "circle r=20 len=125.664 axis +z at 0,0,12");
+    assert_eq!(
+        forge_cam_lang::chain_words(&src, &dir(), &h),
+        (true, "1 edge \u{b7} closed loop at z = 12 mm".to_string())
+    );
+    // drawn where it was picked: the whole circle, r = 20 at z = 12
+    let lines = forge_cam_lang::chain_lines(&src, &dir(), &h);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].len(), 65);
+    for p in &lines[0] {
+        assert!(
+            ((p[0] * p[0] + p[1] * p[1]).sqrt() - 20.0).abs() < 1e-9 && p[2] == 12.0,
+            "{p:?}"
+        );
+    }
+    // one straight edge of the plate's top: open at both its ends
+    let (run, _) = forge_lang::run(
+        &src,
+        forge_lang::Options {
+            dir: Some(dir()),
+            ..Default::default()
+        },
+        Default::default(),
+    );
+    let body = run.body.unwrap();
+    let hs = forge_agent::select::handles(&body);
+    let line = body
+        .edge_ids()
+        .find(|&e| {
+            let ed = body.edge(e);
+            let (a, b) = (body.vertex(ed.start).point, body.vertex(ed.end).point);
+            matches!(ed.curve, forge_geom::curve::Curve::Line(_)) && a.z == 12.0 && b.z == 12.0
+        })
+        .expect("a straight edge of the plate's top");
+    let lh = hs[&forge_agent::select::name(&body, forge_agent::select::Ent::Edge(line))].clone();
+    let (closed, words) = forge_cam_lang::chain_words(&src, &dir(), &lh);
+    assert!(!closed);
+    assert!(
+        words.starts_with("1 edge \u{b7} not a closed loop yet: open at ("),
+        "{words}"
+    );
+    // an expression counts its edges only once joined
+    let (closed, words) = forge_cam_lang::chain_words(&src, &dir(), "edges(of: boss)");
+    assert!(!closed);
+    assert!(
+        words.starts_with("the chain \u{b7} its edges are not at one height"),
+        "{words}"
+    );
+}

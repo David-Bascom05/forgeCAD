@@ -13,10 +13,18 @@ on:
   push:
     branches: [main]
     paths: ["verify/ieee754/**", "research/kernel-audit/float-verification/**",
-      "kernel/forge-math/src/predicates.rs", ".github/workflows/ieee754.yml"]
+      "kernel/forge-math/src/predicates.rs", ".github/workflows/ieee754.yml",
+      # the Lake cache key, the predicates test's forge-math dev-dependency and its closure, and the cargo globals
+      "tools/ci/lake-cache.py", "kernel/forge-math/**", "kernel/forge-num-core/**", "kernel/forge-par/**", "kernel/forge-alloc/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/**",
+      # research/kernel-audit/float-verification/lean requires verify/aeneas/bridge
+      "verify/aeneas/bridge/**"]
   pull_request:
     paths: ["verify/ieee754/**", "research/kernel-audit/float-verification/**",
-      "kernel/forge-math/src/predicates.rs", ".github/workflows/ieee754.yml"]
+      "kernel/forge-math/src/predicates.rs", ".github/workflows/ieee754.yml",
+      # the Lake cache key, the predicates test's forge-math dev-dependency and its closure, and the cargo globals
+      "tools/ci/lake-cache.py", "kernel/forge-math/**", "kernel/forge-num-core/**", "kernel/forge-par/**", "kernel/forge-alloc/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/**",
+      # research/kernel-audit/float-verification/lean requires verify/aeneas/bridge
+      "verify/aeneas/bridge/**"]
   workflow_dispatch:
 
 # A new push to a pull request cancels that pull request's runs still queued or running for its
@@ -25,8 +33,14 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# The full tier (docs: research/ci/tiers.md): on a pull request this runs only for a merge train
+# (claude/repo-review-mbdrlj-merge-*), which tests the exact tree that lands; on main, merge groups,
+# schedules and manual runs it runs as before. A single PR gets the smoke tier (train-gates' guards,
+# hidden, clippy and native on what the diff reaches; clippy.yml; the data guards) and its full run in
+# its train.
 jobs:
   model:
+    if: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -72,6 +86,7 @@ jobs:
           key: ${{ steps.lake.outputs.key }}
 
   kernel-predicates:
+    if: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-') }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:

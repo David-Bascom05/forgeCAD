@@ -107,3 +107,105 @@ ignored G54-G59 and M00, so the read-back compared motion only. Every setup's `w
   `SameWorkOffset` with the fix at the default offsets; at 0, 1, 2 the text has G54 .. M00 .. G55
   .. M00 .. G56, each stop after M05, M09 and G28 Z0, every op certified; offsets out of range
   refused; GRBL and Heidenhain refuse the program).
+
+## The audit
+
+What can make a certificate wrong is narrow. The certifier checks the posted text's own path
+against the models it is given. An input that only shapes the path (a step, a leave, a lead) can
+make a bad path, and a bad path is refused. The inputs to fear are the ones that are the checks'
+**limits**, the **models** of what the tool must miss (part, stock, fixture, chuck, tool, machine),
+and anything the checker **assumes the control does** that the text does not say: where a move
+starts, how a G00 moves, which offset and tool are active.
+
+### (a) Numeric inputs
+
+| input | before | now |
+|---|---|---|
+| fixture / setup `clearance:` (mill) | any number, the limit as given | over 0, at most 1000 (`BadLimit`); kernel refuses < 0 or NaN (PR 1) |
+| `tol:` (mill, lathe) | any number; a large tol certifies a gouge that deep | 0 to 0.5 mm (PR 1) |
+| lathe `clearance:`, `holder_clearance:`, `rapid_clearance:` | any number | over 0; `Setup::check` refuses < 0 or NaN (PR 1) |
+| `wcs:` | cast `as u32`: −1 became G54, 1.5 became G55 | whole number 0..5 (`BadWcs`) (PR 1) |
+| op `step:`, `stepover:`, feeds, speeds (mill) | `step: 0` on a contour **aborted the run** (capacity overflow: an endless list of passes); 0 or negative feeds and speeds read | over 0, every op number finite (`BadValue`, `check_op_numbers`) (PR 2) |
+| lathe op `step`, `pitch`, `passes`, `d`, `peck` | unchecked | over 0 (`peck` ≥ 0), finite (PR 2) |
+| `chuck(face:, grip:, jaw:, body_r:, body_len:)` | a negative or zero jaw became an untyped region error; negative sizes shrank the obstacle | sizes over 0, face finite (`BadValue`) (PR 2) |
+| lathe `bar:`, `front:` | a NaN bar passed "the part is larger than the bar" | finite, radius over 0, in `Setup::check` (PR 2) |
+| `lathe_program(index:)` | (new) | finite, X ≥ 0 (PR 1) |
+| vise `clamp:`, `parallel:` | already refused out of range (fixture.rs / workholding) | unchanged |
+| tool `stickout:` | already refused if not over the flute length | unchanged |
+| the stock box | a box not holding the part is refused | unchanged |
+
+Checked and not a hazard: `leave:` (mill) shapes the path only; the part check is at −tol
+whatever the leave, so a negative leave is a gouge that is refused. `clear:` / `retract:` heights
+shape the rapids, which are checked against part, stock and fixture.
+
+### (b) Moves the certifier might not sweep
+
+| move | finding | status |
+|---|---|---|
+| lathe: the first G00 of each op (the link from the last tool) | **never checked** (bug 2) | checked with the new tool; links go one axis at a time through the index point (PR 1) |
+| lathe: the turret index itself | indexed wherever the last op ended | at the index point, clear of the work (PR 1) |
+| lathe: the last tool to the home (`G28 U0. W0.`), the first from it | from the last op's end, unchecked, both axes at once; the first G00 from the home to the first op's start unchecked | the first tool goes to the index point first and the last goes out to it, one axis at a time, checked (PR 2). Between the home and the index point, in any axis order, the tool stays in the region at or beyond the index point on both axes. `post::home_clear` checks that each obstacle (part, bar, chuck, other workholding) lies below that region in ρ or behind it in z, with the rapid clearance, for each body's reach; else `IndexNotClear`. With a placed machine, the home (the travel's far end) is checked beyond the index point. The default index point clears every tool's reach behind its tip (`post::default_index`) |
+| lathe: a two-axis G00 inside an op | none in the shipped programs: the ops' own rapids are single-axis, and only the approach from the home was diagonal (now through the index point) | the links between ops and to and from the home are single-axis (PR 1, PR 2) |
+| mill: a G00 below everything that moves two or more axes | checked as a straight line. A control with non-linear rapids (Fanuc parameter 1401 bit 1 = 0, each axis at its own rate) moves along a dog-leg inside the move's box | `rapid_legs` (PR 2). A rapid wholly at or above `safe_z` (the top of part, stock and fixture, with μ, plus the clearance) is one move: the tool's lowest point is above everything on every path in the box, so every axis order is clear (Heights.lean `apart_of_heights`). Below it, the rapid is posted one axis at a time (up first, then X, then Y; or X, then Y, then down), each leg certified. A canned cycle's traverse between holes, which the control makes in its own axis order, is refused below `safe_z` |
+| mill: the move from a tool change (or the last path) to the path's start | `G91 G28 Z0.` leaves the tool at machine Z top over the last XY; the first `G0 X Y Z` to the path's start was a move of no span, like bug 2. Between paths of one tool, the move from the last path's end was not checked either | PR 2. Every path ends at or above its clear height (the way up a checked move of the path) and is entered at its clear height over its start (the way down a checked move). The move between, from the Z home or the last path's end, stays at or above the clear height in any axis order. The clear height must be above everything (`safe_z`), or the program is refused (`LowClear`, with the fix). The probing-macro paths too, before their Z home |
+| G1, arcs, helices | swept (forge-cam-geom), proven (verify/forge-cam) | no finding |
+| probe moves | touch windows exempt from part and stock only, never the fixture | no finding |
+| peck / chip-break cycles | expanded and checked for any retract parameter in range (`CYCLE_PARAMS`) | no finding |
+
+### (c) Sequences
+
+| sequence | finding | status |
+|---|---|---|
+| several setups in one program | one work offset, no stop (bug 3) | per-setup offset, M00, spindle and coolant off, Z home, refusals, read-back check (PR 1) |
+| mill tool change | spindle stop, coolant off, Z home, M06, H, spindle and coolant per path | no finding |
+| lathe tool change | M05 after each op, T with its offset, G50 clamp and G96/G97 per op | no finding. The lathe posts command no coolant at all: on purpose, but a reader should know |
+| GRBL | M0 is its manual tool change | multi-setup programs refused (`NoProgramStop`) |
+| probing `probe_wcs` | sets an offset inside the program (macro S word); ops after it are certified in the setup's frame | unchanged; `setup_records` only checks `Wcs` records |
+
+### The proofs: what slipped past them, and how it is closed
+
+- **Bug 1.** Each clearance theorem has `hc : 0 < c`. That hypothesis is now checked where the
+  user gives the clearance, strictly: a clearance of 0 is refused too, because at c = 0 the
+  statements say nothing. One c = 0 check remains, from inside the code: the support face under
+  the stock when no workholding is declared (fclear 0, "no penetration"). It is outside the proven
+  statements and is listed open (a c = 0 variant of `clear_of_frontier` would cover it).
+- **Bug 2.** Not a proof gap in the geometry. The certified path left out moves the text has.
+  G6 (`Post.lean`) proves the text reads back as the records, but the records the checker took
+  per op did not start where the text puts the tool. Now `posted_moves` carries the position.
+  The hypothesis "every motion of the text is in some op's checked moves" holds by construction
+  (each motion after the first goes into the op it follows).
+- **Bug 3.** Certification assumed each op runs in its setup's work offset, and no statement
+  covered it: G6's Lean model was rapids, feeds, arcs and tool changes only. It is now a
+  run-time check on the round-tripped records (`setup_records`), and forge-post's round trip
+  compares offsets and stops. `Post.lean` (PR 2) models them as records: `wcs n` (the axes
+  stated again after it, as the printer now does in Rust too) and `stop`. `round_trip` holds
+  with them. `marks_round_trip` shows the text read back has exactly the records' offsets and
+  stops, in order, so `setup_records` checks the text.
+- **G1 at leave ≤ tol** (found in passing): `G1` is stated with the unsigned distance,
+  `δ − ε_in ≤ dist x y`. At δ ≤ ε_in (a finish, leave 0) it holds for any path, and
+  `G1_of_closedForm`'s first branch proves exactly that. So the proven statement said nothing
+  about finishing gouges. PR 2 adds `G1in` (Spec.lean): the cutter's ε_in-core (its points deeper
+  than ε_in inside it) never meets the part. A cutter plunged deeper than ε_in into the part fails
+  it. `core_disjoint_of_frontier` / `G1in_of_frontier` derive it from the runtime face check
+  (every face point at signed distance ≥ −tol from the cutter). They need three hypotheses:
+  - H1, the face check itself (as before);
+  - H2, a connected core: a rising-side cutter (tool.rs) wider than the tolerance has one, and
+    `certify_with` now refuses a cutter no wider (`bad_limit`; tests/g1in.rs);
+  - H3, a core point outside the part: the core reaches up to the cutter's top slice, which the
+    containment check proves above the part's faces for the whole tool (the cutter's top
+    slice itself is argued, not machine-checked: a cutter wholly buried in the part would also
+    fail its face checks where it entered).
+- **c = 0**: the support face under the stock when no workholding is declared is checked at
+  fclear 0 ("no penetration"). `G1in` covers it as a special case (its face checks at −0), with
+  H2 and H3 as above.
+
+### Shipped examples after the fixes
+
+Every machining document in examples/machined was run after PR 1 and again after PR 2
+(forge-cam-lang `run`, forge-turn-lang `run` and `run_checked`). collar, hub, nut and shaft turn certify in full on both stock models. block_m6,
+bracket, flange, mold_core, mold_core_finish, plate_break, plate_mark, slot_plate and well_island
+certify. manifold_cam refuses as before, by design (SHOP-PARTS.md: tools and 3D roughing). No
+example newly refuses after either PR. The kept programs (examples/machined/*_cam.nc) post the
+same text after PR 2: their rapids under `safe_z` were already single-axis and their paths
+already start and end at the clear height. The lathe programs change, through the index point. examples/machine/*.toml (simulations of their own G-code) pass
+forge-machine-lang's tests/examples.rs.

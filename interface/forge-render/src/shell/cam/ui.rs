@@ -563,8 +563,52 @@ impl Shell {
                     }
                 }
                 if let Some(run) = &w.run {
-                    for e in &run.errors {
-                        note(ui, e, width, t.error);
+                    // a refusal this app reads: its words, its fix as a button, its field a
+                    // click away; any other error as it is said
+                    let fx = super::fixes::of_run(run);
+                    // what only follows from a refused statement (`unknown name `op1``) is one
+                    // line under its refusal, not one per statement
+                    let follows = |e: &str| {
+                        fx.iter().any(|f| f.error.is_some() && e.ends_with(&format!("unknown name `{}`", f.stmt)))
+                    };
+                    for (i, e) in run.errors.iter().enumerate() {
+                        match fx.iter().position(|f| f.error == Some(i)) {
+                            Some(k) => {
+                                refusal(ui, &t, k, &fx[k], width, &mut cmds, &mut places);
+                                let n = run
+                                    .errors
+                                    .iter()
+                                    .filter(|e| e.ends_with(&format!("unknown name `{}`", fx[k].stmt)))
+                                    .count();
+                                if n > 0 {
+                                    note(
+                                        ui,
+                                        &format!(
+                                            "{n} operation{} wait{} on {}'s fix",
+                                            if n == 1 { "" } else { "s" },
+                                            if n == 1 { "s" } else { "" },
+                                            fx[k].stmt
+                                        ),
+                                        width,
+                                        t.ink2,
+                                    );
+                                }
+                            }
+                            None if follows(e) => {}
+                            None => {
+                                let r0 = ui.cursor().min.y;
+                                note(ui, e, width, t.error);
+                                // the ops it names, as the document writes them, on hover
+                                let codes = op_codes(e);
+                                if !codes.is_empty() {
+                                    let r = Rect::from_min_max(pos2(area.left(), r0), pos2(area.left() + width, ui.cursor().min.y));
+                                    ui.interact(r, ui.scope_id().with(("cam-error", i)), Sense::hover()).on_hover_text(codes);
+                                }
+                            }
+                        }
+                    }
+                    for (k, f) in fx.iter().enumerate().filter(|(_, f)| f.program.is_some()) {
+                        refusal(ui, &t, k, f, width, &mut cmds, &mut places);
                     }
                 }
                 // why a program can't be released: one sentence, the next step; the code and the
@@ -664,6 +708,42 @@ impl Shell {
         }
         if w.text_open {
             blocks.extend(text_window(ctx, &t, v, &mut w, &mut places));
+        }
+        // the Issues chip with no simulation open: the Checks window
+        if self.camsim.is_none() && w.issue_at.take().is_some() {
+            w.close_windows();
+            w.checks_open = true;
+        }
+        // a refusal that leaves nothing to draw: the view says why, in the panel's words, the
+        // fix and its field a click away (UX-LEAD)
+        if w.op_dlg.is_none()
+            && w.setup_dlg.is_none()
+            && !w.tools_open
+            && let Some(Empty { what, more, why, buttons }) = empty_words(&w)
+        {
+            // the view less its tool strip on the right: the box never covers it
+            let free = Rect::from_min_max(v.min, pos2(v.right() - 64.0, v.bottom()));
+            let width = 480.0_f32.min(free.width() - 48.0).max(200.0);
+            let mut hit = None;
+            let r = egui::Area::new(egui::Id::unique("cam-empty-view"))
+                .order(egui::Order::Middle)
+                .pivot(egui::Align2::CENTER_CENTER)
+                .fixed_pos(free.center())
+                .show(ctx, |ui| {
+                    frame(&t).show(ui, |ui| {
+                        ui.set_width(width);
+                        let labels: Vec<&str> = buttons.iter().map(|b| b.0.as_str()).collect();
+                        // the fix primary, as in the browser panel
+                        let primary = buttons.iter().position(|b| matches!(b.1, Cmd::Fix(_)));
+                        hit = crate::shell::ux::empty_state_with(ui, &t, &what, &more, &labels, primary, &mut places);
+                    });
+                });
+            // its code and the language's words (the line among them) on hover, as in the panel
+            places.push(("cam:empty".into(), r.response.rect));
+            r.response.on_hover_text(why);
+            if let Some(c) = hit.map(|k| buttons[k].1.clone()) {
+                w.command(c);
+            }
         }
         // the Section window's rect, for the view framed around it (Gui::cam_reframe)
         w.section_at = None;
@@ -846,6 +926,12 @@ fn details(
             };
             fact(ui, t, "Machine", &machine_words(&su.machine), width, t.ink);
             fact(ui, t, "Work offset", &wcs_word(su.offset), width, t.ink);
+            // after another setup in one program: the stop before it, and its own offset
+            if let Some(words) = stop_words(w, id) {
+                let r = fact_r(ui, t, "Program stop", "M00 before it", width, t.ink);
+                places.push(("cam:setup:stop".into(), r.rect));
+                note(ui, &words, width, t.ink2);
+            }
             if let Some(r) = run {
                 let ops: Vec<&super::run::OpRes> = r.ops.iter().filter(|o| o.setup == id).collect();
                 let total: f64 = ops.iter().map(|o| o.time_s).sum();
@@ -969,7 +1055,12 @@ fn details(
                 note(ui, why.trim_end_matches(')'), width, t.ink2);
             }
             if let Some(e) = &p.error {
-                note(ui, e, width, t.error);
+                // its fix, where the app reads one (the program's or a setup's field)
+                let fx = run.map(super::fixes::of_run).unwrap_or_default();
+                match fx.iter().position(|f| f.program.as_deref() == Some(p.name.as_str())) {
+                    Some(k) => refusal(ui, t, k, &fx[k], width, cmds, places),
+                    None => note(ui, e, width, t.error),
+                }
             }
             ui.horizontal(|ui| {
                 ui.add_space(14.0);
@@ -1320,6 +1411,70 @@ fn arg_field(
     arg_field_tip(ui, t, label, v, hint, "", unit, key, places);
 }
 
+/// A refusal the run gives, for a person: its words, its fix as a button (`cam:fix:K`, the edit
+/// made and generated again) and a button to its field (`cam:fix:show:K`: the statement's dialog,
+/// the field highlighted).
+fn refusal(ui: &mut Ui, t: &Theme, k: usize, f: &super::fixes::Fix, width: f32, cmds: &mut Vec<Cmd>, places: &mut Places) {
+    let who = if f.stmt.is_empty() { String::new() } else { format!("{}: ", f.stmt) };
+    // the sentence; its code and the Forge syntax of its fix on hover (UX-LEAD)
+    let y0 = ui.cursor().min.y;
+    note(ui, &format!("{who}{}", f.person), width, t.error);
+    let r = Rect::from_min_max(pos2(ui.min_rect().left(), y0), pos2(ui.min_rect().left() + width, ui.cursor().min.y));
+    ui.interact(r, ui.scope_id().with(("cam-refusal", k)), Sense::hover())
+        .on_hover_text(format!("{} · {}", f.code, f.why));
+    places.push((format!("cam:refusal:{k}"), r));
+    if f.edit.is_none() && f.field.is_empty() {
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.add_space(14.0);
+        if f.edit.is_some() && button(ui, t, &f.label, true, format!("cam:fix:{k}"), places) {
+            cmds.push(Cmd::Fix(k));
+        }
+        if !f.field.is_empty()
+            && button(ui, t, &format!("Show {}", super::fixes::words_of(&f.field)), false, format!("cam:fix:show:{k}"), places)
+        {
+            cmds.push(Cmd::ShowFix(k));
+        }
+    });
+    ui.add_space(2.0);
+}
+
+/// The setups a program runs one after another: where `setup` comes in one (after another
+/// setup), the words for it: its own work offset, and the program stop before it.
+fn stop_words(w: &CamWs, setup: &str) -> Option<String> {
+    let run = w.run.as_ref()?;
+    run.programs.iter().find_map(|p| {
+        let k = p.setups.iter().position(|s| s == setup)?;
+        (k > 0).then(|| {
+            format!(
+                "In program {} it runs after {}: the program stops (M00, spindle and coolant off, Z home) for the part to be refixtured, then sets this setup's own work offset.",
+                p.name, p.setups[k - 1]
+            )
+        })
+    })
+}
+
+thread_local! {
+    /// The fields the dialog being drawn shows refused: place key (`cam:setup:clearance`) and the
+    /// refusal's words (`SetupDlg::flags`), set for the dialog's frame.
+    static FLAGS: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The dialog's refused fields for this frame, under its place keys `prefix` + field.
+fn set_flags(prefix: &str, flags: &[(String, String)]) {
+    FLAGS.with(|f| *f.borrow_mut() = flags.iter().map(|(k, w)| (format!("{prefix}{k}"), w.clone())).collect());
+}
+
+/// The field at `key` highlighted, and the refusal's words under it, when the run refused it:
+/// a red outline (place `cam:flag:KEY`) and the words in the error colour.
+fn flag_field(ui: &mut Ui, t: &Theme, key: &str, r: Rect, places: &mut Places) -> Option<String> {
+    let why = FLAGS.with(|f| f.borrow().iter().find(|(k, _)| k == key).map(|x| x.1.clone()))?;
+    ui.painter().rect_stroke(r.expand(1.5), 4.0, Stroke::new(2.0, t.error), egui::StrokeKind::Outside);
+    places.push((format!("cam:flag:{key}"), r));
+    Some(why)
+}
+
 /// As `arg_field`, with `tip` on hover (a default's rule).
 #[allow(clippy::too_many_arguments)]
 fn arg_field_tip(
@@ -1333,6 +1488,7 @@ fn arg_field_tip(
     key: &str,
     places: &mut Places,
 ) {
+    let mut why = None;
     row(ui, t, label, DLG_W, 30.0, |ui| {
         // room for the unit as it measures (`mm/rev`, `m/min` are wider than `mm`), never cut
         let uw = ui.painter().layout_no_wrap(unit.to_string(), sans(12.0), t.ink2).size().x;
@@ -1347,9 +1503,13 @@ fn arg_field_tip(
             r.clone().on_hover_text(tip);
         }
         places.push((key.to_string(), r.rect));
+        why = flag_field(ui, t, key, r.rect, places);
         ui.add_space(4.0);
         ui.label(egui::RichText::new(unit).font(sans(12.0)).color(t.ink2));
     });
+    if let Some(w) = why {
+        note(ui, &w, DLG_W, t.error);
+    }
 }
 
 /// A choice among `items` (value, words); `now` the value as written.
@@ -1362,6 +1522,7 @@ fn arg_choice(
     key: &str,
     places: &mut Places,
 ) {
+    let mut why = None;
     row(ui, t, label, DLG_W, 30.0, |ui| {
         let shown = items
             .iter()
@@ -1389,7 +1550,11 @@ fn arg_choice(
             r.response.clone().on_hover_text(format!("Forge text: {words}"));
         }
         places.push((key.to_string(), r.response.rect));
+        why = flag_field(ui, t, key, r.response.rect, places);
     });
+    if let Some(w) = why {
+        note(ui, &w, DLG_W, t.error);
+    }
 }
 
 fn op_dialog(
@@ -1404,6 +1569,7 @@ fn op_dialog(
         w.text_open = true;
         return (false, None);
     };
+    set_flags("cam:op:arg:", &d.flags);
     let tabs_of = schema::tabs(spec);
     let (mut ok, mut cancel, mut apply, mut close) = (false, false, false, false);
     let tools: Vec<(String, String)> = w
@@ -1515,14 +1681,17 @@ fn op_dialog(
                     Kind::Chain => {
                         // the picked edges' handles; the chain written as `chain(PART, "..")`
                         let handles = super::chain_handles(&val);
-                        let shown = match handles.len() {
-                            0 => format!("none ({})", f.default),
-                            1 => "1 edge".to_string(),
-                            n => format!("{n} edges"),
+                        // what the chain is, in words under the label (a handle is a code: on hover)
+                        let (shown, ink) = if val.trim().is_empty() {
+                            (format!("None: the contour follows {}", f.default), t.ink2)
+                        } else {
+                            let (closed, words) = w.chain_words(&val);
+                            let words = if closed { words } else { format!("{words}. Pick more edges to close it; an open chain is not cut.") };
+                            (words, if closed { t.ink } else { t.warn })
                         };
-                        fact(ui, t, f.label, &shown, DLG_W, if handles.is_empty() { t.ink2 } else { t.ink });
+                        let r = chain_fact(ui, t, f.label, &shown, DLG_W.min(ui.available_width()), ink);
                         if !handles.is_empty() {
-                            note(ui, &handles.join(" "), DLG_W, t.ink2);
+                            r.on_hover_text(format!("Edge handles: {}", handles.join(" ")));
                             ui.horizontal(|ui| {
                                 ui.add_space(146.0);
                                 if button(ui, t, "Clear Chain", false, "cam:op:chain-clear".into(), places) {
@@ -1702,6 +1871,8 @@ fn setup_dialog(
     d: &mut SetupDlg,
     places: &mut Places,
 ) -> (bool, Option<Rect>) {
+    // the fields the last run refused, highlighted (the lathe's dialog writes the same keys)
+    set_flags("cam:setup:", &d.flags);
     if d.lathe {
         return lathe_dialog(ctx, t, v, w, d, places);
     }
@@ -1813,6 +1984,15 @@ fn setup_dialog(
                         .collect();
                     arg_choice(ui, t, "Work offset", &mut wcs, &offsets, "cam:setup:wcs", places);
                     set(d, "wcs", wcs);
+                    // in a program after another setup: each setup its own offset, a stop before
+                    if let Some(id) = &d.id
+                        && let Some(words) = stop_words(w, id)
+                    {
+                        let y0 = ui.cursor().min.y;
+                        note(ui, &words, DLG_W, t.ink2);
+                        let r = Rect::from_min_max(pos2(ui.min_rect().left(), y0), pos2(ui.min_rect().left() + DLG_W, ui.cursor().min.y));
+                        places.push(("cam:setup:dialog:stop".into(), r));
+                    }
                     let mut at = get(d, "at");
                     arg_field(ui, t, "Placed at (machine)", &mut at, "unplaced: G5 spans only", "", "cam:setup:at", places);
                     set(d, "at", at);
@@ -1846,6 +2026,23 @@ fn setup_dialog(
                     let mut spin = get(d, "spin");
                     arg_choice(ui, t, "Turned about it", &mut spin, &spins, "cam:setup:spin", places);
                     set(d, "spin", spin);
+                    // an orientation not applied yet: the browser's ticks are for the setup as it stands
+                    let was = |k: &str| {
+                        d.id.as_ref()
+                            .and_then(|id| w.stmt(id))
+                            .and_then(|s| s.arg(k))
+                            .unwrap_or("")
+                            .trim()
+                            .to_string()
+                    };
+                    if d.id.is_some() && (get(d, "up").trim() != was("up") || get(d, "spin").trim() != was("spin")) {
+                        note(
+                            ui,
+                            "The checks run again for this orientation when you press OK; until then the ticks are for the setup as it stands.",
+                            DLG_W,
+                            t.warn,
+                        );
+                    }
                     note(
                         ui,
                         "The part's axis named points up the spindle; the part is rotated exactly and checked as in any setup. Continuing from an earlier setup onto a side, the stock is carried as its box.",
@@ -3980,6 +4177,110 @@ fn text_window(ctx: &egui::Context, t: &Theme, v: Rect, w: &mut CamWs, places: &
 /// What the workspace said, as shown: a file it wrote or exported by its own name, not its
 /// folders ("Wrote /a/b/bracket_cam-sheet.html" → "Wrote bracket_cam-sheet.html"), and whether it
 /// is a thing done (shown in the note's ink) rather than one refused or failed (amber).
+/// What the view says when a refusal leaves nothing to draw (no op certified, and the run refused
+/// with a refusal this app reads): the first refusal ("Setup op1 is refused: Clearance is −1
+/// mm. …"), "and 2 more: see Checks" when there are more, its code and the language's words for
+/// the hover, and its buttons (the fix, the field, Checks) with what each does.
+pub fn empty_words(w: &CamWs) -> Option<Empty> {
+    let run = w.run.as_ref()?;
+    let fx = super::fixes::of_run(run);
+    let f = fx.first()?;
+    if w.stmts.iter().any(|s| s.is_op() && w.status(&s.name) == "built") {
+        return None;
+    }
+    let kind = match w.stmt(&f.stmt).map(|s| s.role.clone()) {
+        Some(super::doc::Role::Setup) => "Setup",
+        Some(super::doc::Role::Program) => "Program",
+        Some(_) => "Operation",
+        None => "",
+    };
+    let what = if kind.is_empty() {
+        format!("Nothing to show: {}", f.person)
+    } else {
+        format!("{kind} {} is refused: {}", f.stmt, f.person)
+    };
+    let more = match fx.len() - 1 {
+        0 => String::new(),
+        n => format!("and {n} more: see Checks"),
+    };
+    let mut buttons = vec![];
+    if f.edit.is_some() {
+        buttons.push((f.label.clone(), Cmd::Fix(0)));
+    }
+    if !f.field.is_empty() {
+        buttons.push((format!("Show {}", super::fixes::words_of(&f.field)), Cmd::ShowFix(0)));
+    }
+    if fx.len() > 1 {
+        buttons.push(("Checks".to_string(), Cmd::IssueChecks));
+    }
+    Some(Empty {
+        what,
+        more,
+        why: format!("{} \u{b7} {}", f.code, f.why),
+        buttons,
+    })
+}
+
+/// The view's words when a refusal leaves nothing to draw (`empty_words`).
+#[derive(Clone, Debug)]
+pub struct Empty {
+    /// The first refusal, as the panel says it.
+    pub what: String,
+    /// "and 2 more: see Checks", or nothing.
+    pub more: String,
+    /// Its code and the language's words (the hover).
+    pub why: String,
+    /// Each button's words and what it does.
+    pub buttons: Vec<(String, Cmd)>,
+}
+
+/// The status bar's Issues chip in Manufacture: the run's refusals (its errors, an op refused) and
+/// the ops not certified (waiting on a fix, not posted, stale), as (errors, warnings).
+pub fn issue_counts(w: &CamWs) -> (usize, usize) {
+    let Some(run) = &w.run else { return (0, 0) };
+    let fx = super::fixes::of_run(run);
+    // what only follows from a refused statement is not counted again (the panel's one line)
+    let follows = |e: &str| fx.iter().any(|f| f.error.is_some() && e.ends_with(&format!("unknown name `{}`", f.stmt)));
+    let mut errors = run.errors.iter().filter(|e| !follows(e)).count() + fx.iter().filter(|f| f.program.is_some()).count();
+    let mut warnings = 0;
+    for s in w.stmts.iter().filter(|s| s.is_op() && !s.suppressed) {
+        match w.status(&s.name) {
+            "built" | "generating" => {}
+            "refused" => errors += 1,
+            _ => warnings += 1,
+        }
+    }
+    (errors, warnings)
+}
+
+/// The first op the Checks tab should show for the chip: the first refused, else the first not
+/// certified.
+pub fn first_issue(w: &CamWs) -> Option<String> {
+    let ops: Vec<&super::doc::Stmt> = w.stmts.iter().filter(|s| s.is_op() && !s.suppressed).collect();
+    ops.iter()
+        .find(|s| w.status(&s.name) == "refused")
+        .or_else(|| ops.iter().find(|s| !matches!(w.status(&s.name), "built" | "generating")))
+        .map(|s| s.name.clone())
+}
+
+/// The ops a sentence names by their ribbon words ("Waterline", "3D Rough"), each with the
+/// function the document writes for it: "Waterline: `waterline(..)`", one a line.
+pub fn op_codes(s: &str) -> String {
+    // the longest words first, each taken out once found ("3D Rough" is not also "Rough")
+    let mut specs: Vec<&schema::OpSpec> = schema::OPS.iter().chain(schema::TURN_OPS).collect();
+    specs.sort_by_key(|x| std::cmp::Reverse(x.label.len()));
+    let mut left = s.to_string();
+    let mut out: Vec<(usize, String)> = vec![];
+    for spec in specs {
+        if let Some(at) = left.find(spec.label) {
+            left.replace_range(at..at + spec.label.len(), &" ".repeat(spec.label.len()));
+            out.push((at, format!("{}: `{}(..)`", spec.label, spec.func)));
+        }
+    }
+    out.sort();
+    out.into_iter().map(|x| x.1).collect::<Vec<_>>().join("\n")
+}
+
 pub fn said_words(s: &str) -> (String, bool) {
     let name = |p: &str| p.trim_end_matches('/').rsplit(['/', '\\']).next().unwrap_or(p).to_string();
     for done in ["Wrote ", "Exported ", "Downloaded "] {
@@ -4024,8 +4325,9 @@ pub fn status_line(w: &CamWs) -> String {
         (None, Some(Cert::Unchecked(g))) => format!("{built}/{n} ops certified \u{b7} {}", unchecked_chip(g)),
         _ => format!("{built}/{n} ops certified"),
     };
+    // the workspace named: the window and its tab show the part, the status the CAM document
     format!(
-        "{} \u{b7} {cert}{machining}{}",
+        "Manufacture \u{b7} {} \u{b7} {cert}{machining}{}",
         w.path.rsplit('/').next().unwrap_or(""),
         if w.dirty() { " \u{b7} unsaved" } else { "" }
     )
@@ -4284,6 +4586,18 @@ fn machine_words(id: &str) -> String {
 /// draws over its label (docs/ux/STANDARD.md §5).
 fn fact(ui: &mut Ui, t: &Theme, k: &str, v: &str, w: f32, ink: Color32) {
     fact_r(ui, t, k, v, w, ink);
+}
+
+/// A label with its value as a sentence under it, wrapped inside the row (never past its edge).
+fn chain_fact(ui: &mut Ui, t: &Theme, k: &str, v: &str, w: f32, ink: Color32) -> egui::Response {
+    let pad = 14.0;
+    let kg = ui.painter().layout_no_wrap(k.to_string(), sans(12.0), t.ink2);
+    let (r, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
+    ui.painter().galley(pos2(r.left() + pad, r.center().y - kg.size().y * 0.5), kg, t.ink2);
+    let wg = ui.painter().layout(v.to_string(), sans(12.0), ink, w - 2.0 * pad);
+    let (r, resp) = ui.allocate_exact_size(vec2(w, wg.size().y + 6.0), Sense::hover());
+    ui.painter().galley(pos2(r.left() + pad, r.top() + 2.0), wg, ink);
+    resp
 }
 
 /// `fact` whose value is a sentence: in the body font, wrapped under its label when long.
@@ -4589,7 +4903,7 @@ pub fn check_project_post(doc: &str, name: &str) -> Result<usize, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cert, cert_of, choice_words, default_value, unchecked_chip, unchecked_words};
+    use super::{Cert, cert_of, choice_words, default_value, op_codes, unchecked_chip, unchecked_words};
 
     /// A run whose ops and programs all certify reads certified, naming what it leaves
     /// unchecked (mold_core_cam: "full except G4 (leftover not computed)" read "refused"); only a
@@ -4662,6 +4976,15 @@ mod tests {
         assert!(r.ok, "{:?}", r.errors);
         assert!(r.ops.iter().all(|o| o.status == "built"));
         assert_eq!(cert_of(r.ok, &r.certification), Cert::Unchecked("G4"), "{}", r.certification);
+    }
+
+    #[test]
+    fn a_sentence_s_ops_by_their_functions() {
+        assert_eq!(
+            op_codes("use a 3D op for that height, Waterline or 3D Rough"),
+            "Waterline: `waterline(..)`\n3D Rough: `zlevel(..)`"
+        );
+        assert_eq!(op_codes("the tool is too short"), "");
     }
 
     #[test]

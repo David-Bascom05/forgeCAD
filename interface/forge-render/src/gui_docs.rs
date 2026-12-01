@@ -22,6 +22,7 @@ per_doc!(
         fg_restage: Option<crate::gui::Restage>,
         fg_folded: Option<crate::mesh::PartMesh>,
         fg_flat: Option<crate::mesh::PartMesh>,
+        fg_decals: crate::decal::Decals,
         fg_sketch: Option<crate::shell::fgsketch::Opened>,
         fg_sheets: Vec<crate::fg::SheetInfo>,
         fg_walls: Vec<crate::thermo_view::Gfx>,
@@ -40,14 +41,16 @@ per_doc!(
         inspector: gui_inspect::Inspector,
         fg_previewed: Option<String>,
         fg_marks_was: (Vec<u32>, Vec<crate::render::FaceColour>),
+        cam_chain_marks: (String, Vec<u32>),
         fg_then: Option<&'static str>,
+        view_click_last: Option<(f64, String)>,
     ],
     app [
         ctx, egui, shell, device, queue, adapter, waker, captured, over_view, pointer_px,
         pixels_per_point, warm_textures, target_px, mark_held, gpu_failed, settings_was, docs,
         active, watch, doc_later, agent, apps, markup_job, format, markup_wait, markup_occ, markup_occ_rx,
         speech, env_asked, studio, mach, window_out, photo, recording, sync_note_at,
-        audit_shapes,
+        audit_shapes, import_job,
     ]
 );
 

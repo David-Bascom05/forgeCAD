@@ -7,6 +7,7 @@
 //! the setup and op selected and a check's witness asked to be located, and `run`'s paths.
 
 pub mod doc;
+pub mod fixes;
 pub mod nc;
 
 /// The Manufacture environment's properties column, px: a dialog (its 382 px body) and its
@@ -21,13 +22,17 @@ pub fn narrow(screen_w: f32) -> bool {
     screen_w > 0.0 && screen_w < 1280.0
 }
 pub mod run;
-pub mod toollib;
 pub mod schema;
+pub mod toollib;
 pub mod turnview;
 mod ui;
-pub use ui::{check_project_post, new_project_post, project_posts, release_check};
-pub use ui::{CYCLE_TIP, alt_clear_words, said_words, certified_words, check_lines, cycle_words, text_panel_h};
-pub use ui::{Blocked, disabled_why, groups, release_block, release_words, status_fix, status_fix_tip, status_line};
+pub use ui::{Empty, check_project_post, empty_words, first_issue, issue_counts, new_project_post, project_posts, release_check};
+pub use ui::{
+    Blocked, disabled_why, groups, release_block, release_words, status_fix, status_fix_tip, status_line,
+};
+pub use ui::{
+    CYCLE_TIP, alt_clear_words, certified_words, check_lines, cycle_words, said_words, text_panel_h,
+};
 
 use doc::{Edit, Role, Stmt};
 use std::path::PathBuf;
@@ -141,6 +146,12 @@ pub enum Cmd {
     NewOp(&'static str),
     /// Statement `id`'s dialog.
     Edit(String),
+    /// The K-th of the run's refusals (`fixes::of_run`) fixed: its edit made, generated again.
+    Fix(usize),
+    /// The K-th refusal's field shown: its statement's dialog at it, the field highlighted.
+    ShowFix(usize),
+    /// The Issues chip: Simulation > Checks at the first issue.
+    IssueChecks,
     Select(String),
     Generate,
     Suppress(String),
@@ -194,6 +205,9 @@ pub struct SetupDlg {
     pub error: Option<String>,
     /// A lathe setup (`lathe_setup`, forge-turn-lang).
     pub lathe: bool,
+    /// The fields the last run refused (`fixes::flags`): keyword, the refusal in words. Each is
+    /// highlighted in the dialog with its words under it.
+    pub flags: Vec<(String, String)>,
 }
 
 /// An op dialog's state.
@@ -208,6 +222,8 @@ pub struct OpDlg {
     pub args: Vec<(String, String)>,
     pub was: Vec<(String, String)>,
     pub error: Option<String>,
+    /// The fields the last run refused, as `SetupDlg::flags`.
+    pub flags: Vec<(String, String)>,
 }
 
 impl OpDlg {
@@ -249,6 +265,8 @@ pub struct PartInfo {
     pub file: String,
     pub holes: Vec<forge_cam_lang::holes::HoleInfo>,
     pub sketches: Vec<String>,
+    /// The part's source, for what a picked chain of its edges is.
+    pub src: String,
 }
 
 /// An adaptive op's comparison with clear: (op, the run's text it was measured on, clear's bound
@@ -321,6 +339,13 @@ pub struct CamWs {
     pub undo: Vec<String>,
     pub redo: Vec<String>,
     pub parts: Vec<PartInfo>,
+    /// The last chain described in the op dialog: its text, and whether it is a closed loop
+    /// with its words (`chain_words`).
+    pub chain_said: Option<(String, (bool, String))>,
+    /// Asked by the Issues chip: the simulation's Checks tab, at this op (empty: its top).
+    pub issue_at: Option<String>,
+    /// The chain whose edges are drawn: its text, and its edges as polylines in the part's frame.
+    pub chain_drawn: Option<(String, Vec<Vec<[f64; 3]>>)>,
     /// Said to the user (an edit refused, a file written).
     pub said: Option<String>,
     /// `said` as last put in the shell's status (it is put there once, when it changes).
@@ -423,6 +448,9 @@ impl CamWs {
             undo: vec![],
             redo: vec![],
             parts: vec![],
+            chain_said: None,
+            issue_at: None,
+            chain_drawn: None,
             said_shown: None,
             col_label: String::new(),
             sheet_was: false,
@@ -486,6 +514,7 @@ impl CamWs {
                     ..forge_lang::Options::default()
                 };
                 info.holes = forge_cam_lang::holes::hole_view(&src, opts);
+                info.src = src.clone();
                 if let Ok(prog) = forge_lang::syntax::parse(&src) {
                     for st in &prog {
                         if let forge_lang::syntax::StmtKind::Block {
@@ -711,6 +740,44 @@ impl CamWs {
         )
     }
 
+    /// A chain's text (`chain(f, "@e1 @e2")`) in words: how many edges, and a closed loop at
+    /// its height, or what is missing ("not a closed loop yet: open at (0, 0) and (60, 0)").
+    /// Worked out once per text (the part is built again for it).
+    pub fn chain_words(&mut self, val: &str) -> (bool, String) {
+        if let Some((k, said)) = &self.chain_said
+            && k == val
+        {
+            return said.clone();
+        }
+        let inner = val.find('"').map_or("", |q| val[q + 1..].split('"').next().unwrap_or(""));
+        let said = match self.parts.first() {
+            Some(p) if !p.src.is_empty() => forge_cam_lang::chain_words(&p.src, &self.dir, inner),
+            _ => (false, "the part is not read".to_string()),
+        };
+        self.chain_said = Some((val.to_string(), said.clone()));
+        said
+    }
+
+    /// The op dialog's chain of edges as polylines in the part's frame, with the setup it is
+    /// cut in: drawn in the view while the dialog is up. Worked out once per chain.
+    pub fn chain_lines(&mut self) -> Option<(String, &[Vec<[f64; 3]>])> {
+        let d = self.op_dlg.as_ref()?;
+        let val = d.get("chain").to_string();
+        if val.trim().is_empty() {
+            return None;
+        }
+        let setup = d.setup.clone();
+        if self.chain_drawn.as_ref().is_none_or(|(k, _)| *k != val) {
+            let inner = val.find('"').map_or("", |q| val[q + 1..].split('"').next().unwrap_or(""));
+            let lines = match self.parts.first() {
+                Some(p) if !p.src.is_empty() => forge_cam_lang::chain_lines(&p.src, &self.dir, inner),
+                _ => vec![],
+            };
+            self.chain_drawn = Some((val, lines));
+        }
+        self.chain_drawn.as_ref().map(|(_, l)| (setup, l.as_slice()))
+    }
+
     /// The setup in focus, else the last.
     pub fn setup_now(&self) -> Option<String> {
         self.focus
@@ -729,6 +796,36 @@ impl CamWs {
                 None => self.said = Some("make a setup first: Setup > New Setup".into()),
             },
             Cmd::Edit(id) => self.open_dialog(&id),
+            Cmd::Fix(k) => {
+                let f = self
+                    .run
+                    .as_ref()
+                    .and_then(|r| fixes::of_run(r).into_iter().nth(k));
+                if let Some(e) = f.and_then(|f| f.edit)
+                    && self.edit(&e)
+                {
+                    self.command(Cmd::Generate);
+                }
+            }
+            Cmd::IssueChecks => {
+                // Simulation > Checks, at the first issue (the host opens the tab: `issue_at`)
+                // a refusal is the tab's first row (its top); else the first op not certified
+                let refused = self.run.as_ref().is_some_and(|r| !fixes::of_run(r).is_empty());
+                self.issue_at = Some(if refused { String::new() } else { ui::first_issue(self).unwrap_or_default() });
+            }
+            Cmd::ShowFix(k) => {
+                if let Some(f) = self
+                    .run
+                    .as_ref()
+                    .and_then(|r| fixes::of_run(r).into_iter().nth(k))
+                {
+                    if self.stmt(&f.stmt).is_some_and(|s| s.role == Role::Program) {
+                        self.command(Cmd::Programs);
+                    } else {
+                        self.open_dialog(&f.stmt);
+                    }
+                }
+            }
             Cmd::Select(id) => self.select(&id),
             Cmd::Generate => self.want_run = true,
             Cmd::Suppress(id) => {
@@ -923,6 +1020,12 @@ impl CamWs {
                 } else {
                     setup_args(&s)
                 };
+                if let Some(r) = &self.run {
+                    d.flags = fixes::flags(r, id);
+                    if let Some((f, _)) = d.flags.first() {
+                        d.tab = fixes::setup_tab(f, d.lathe);
+                    }
+                }
                 self.setup_dlg = Some(d);
             }
             Role::Op(func) => {
@@ -946,6 +1049,17 @@ impl CamWs {
                     }
                 }
                 d.was = d.args.clone();
+                if let Some(r) = &self.run {
+                    d.flags = fixes::flags(r, id);
+                    // open at the first refused field's tab
+                    if let Some((f, _)) = d.flags.first()
+                        && let Some(spec) = schema::spec(&d.func)
+                        && let Some(field) = spec.fields.iter().find(|x| x.arg == f.as_str())
+                        && let Some(k) = schema::tabs(spec).iter().position(|t| *t == field.tab)
+                    {
+                        d.tab = k;
+                    }
+                }
                 self.op_dlg = Some(d);
             }
             Role::Program => self.post_dlg = Some(PostDlg::default()),
@@ -974,6 +1088,7 @@ impl CamWs {
             ],
             error: None,
             lathe: false,
+            flags: vec![],
         }
     }
 
@@ -1000,6 +1115,7 @@ impl CamWs {
             ],
             error: None,
             lathe: true,
+            flags: vec![],
         }
     }
 
@@ -1046,6 +1162,7 @@ impl CamWs {
             was: vec![],
             args,
             error: None,
+            flags: vec![],
         }
     }
 
@@ -1393,7 +1510,9 @@ impl CamWs {
         let file = dir.join("tools.toml");
         let mut text = forge_dirs::fs::read_to_string(&file).unwrap_or_default();
         if text.is_empty() {
-            text.push_str("# The project's own tools (the Manufacture workspace's tool library writes here).\n");
+            text.push_str(
+                "# The project's own tools (the Manufacture workspace's tool library writes here).\n",
+            );
         }
         text.push('\n');
         text.push_str(toml);
@@ -1484,7 +1603,9 @@ fn call_args(inner: &str) -> Vec<(Option<String>, String)> {
         }
         // `key: value` when the text before the first colon is a name
         match piece.split_once(':') {
-            Some((k, v)) if k.trim().chars().all(|c| c.is_alphanumeric() || c == '_') && !k.trim().is_empty() => {
+            Some((k, v))
+                if k.trim().chars().all(|c| c.is_alphanumeric() || c == '_') && !k.trim().is_empty() =>
+            {
                 out.push((Some(k.trim().to_string()), v.trim().to_string()))
             }
             _ => out.push((None, piece.to_string())),
@@ -1513,7 +1634,9 @@ pub fn setup_args(s: &Stmt) -> Vec<(String, String)> {
         let Some(k) = &x.key else { continue };
         if k == "stock" {
             let t = x.text.trim();
-            let Some((head, inner)) = t.split_once('(') else { continue };
+            let Some((head, inner)) = t.split_once('(') else {
+                continue;
+            };
             let inner = inner.strip_suffix(')').unwrap_or(inner);
             let kws = call_args(inner);
             let kind = match head.trim() {
@@ -1568,9 +1691,15 @@ mod tests {
                 args: setup_args(s),
                 error: None,
                 lathe: false,
+                flags: vec![],
             };
             let kw = CamWs::setup_kw(&d);
-            assert_eq!(kw.iter().find(|k| k.0 == "stock").unwrap().1, stock, "{:?}", d.args);
+            assert_eq!(
+                kw.iter().find(|k| k.0 == "stock").unwrap().1,
+                stock,
+                "{:?}",
+                d.args
+            );
         }
     }
 
