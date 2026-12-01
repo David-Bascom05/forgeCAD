@@ -1001,7 +1001,6 @@ impl Shell {
             self.docs_and_status(ui, s, bottom);
             self.resize_edges(ui, s);
             self.menus(&ctx);
-            self.settings_window(&ctx);
             return;
         }
         if self.dwgdoc.is_some() {

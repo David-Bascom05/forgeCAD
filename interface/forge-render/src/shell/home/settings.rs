@@ -861,7 +861,7 @@ impl Shell {
                     .position(|z| *z == now)
                     .unwrap_or(Size::PRESETS.len());
                 if let Some(k) = chips(ui, places, key, &words, on, None) {
-                    want = Some(Size::PRESETS.get(k).copied().unwrap_or_else(|| match now {
+                    want = Some(Size::PRESETS.get(k).copied().unwrap_or(match now {
                         Size::Custom(..) => now,
                         _ => Size::Custom(1600, 1200),
                     }));
