@@ -1328,6 +1328,154 @@ offset failed: a round tighter than t, or walls meeting), `ThermoSize` (a size n
 finite, or out of all proportion to the shape), `UnknownMaterial` (fixes: the shop's materials),
 `NotAWall` and `WallNotUniform` (fix: from "outer"), `WallNotT` (fix: the wall's t), `NotABody`.
 
+## Looks
+
+```
+red   = look(on: base.end, colour: "#B02020", rough: 0.4)
+brass = look("Brass", on: faces(of: boss))
+sides = look(on: faces(of: base, normal: X), texture: "checker.png", map: "box", scale: 8)
+```
+
+An appearance for faces of the part. It is a named top-level statement that makes no solid,
+appearance only like `decal`: the build, the measures and every export are unchanged by it, and
+its numbers are not linted.
+
+- **Faces.** `on:` takes faces, in the selection language. They are kept by their kernel names and
+  found again in the finished part, so a look follows its faces through every edit that keeps
+  them.
+- **Appearance.** The first argument (or `appearance:`) is a name in the appearance library: the
+  project's `materials/appearances.toml`, the user's, then ForgeCAD's. A name not there is drawn
+  as the part's, and Render Studio's Looks says so.
+- **Changes to it.** `colour: "#RRGGBB"`, `metal: true|false`, `rough:` 0 to 1, `coat:
+  true|false`.
+- **Texture.** `texture:` is a PNG or JPEG, found and fenced beside the part as a decal's image is.
+  It is referenced, never embedded, and its bytes are an input of the run. The image multiplies
+  the base colour and repeats every `scale:` mm (default 50), turned by `rotate:`.
+- **`map:`** is how the texture is laid on the faces:
+  - `"planar"`: projected along the first face's normal, or `along:`
+  - `"cylinder"`: wrapped round the faces' cylinder, arc length true
+  - `"box"`: triplanar, the part's x, y and z planes blended by the normal
+  - `"uv"` (the default): each face by its own surface: a plane's frame, a cylinder's angle and
+    height, a sphere's latitude and longitude, anything else boxed
+- **Stacking.** A later look is over an earlier one on a face they share, and decals are over
+  looks (a decal's ink blends into the look under it).
+
+Warnings, on the statement: `LookFacesGone` (none of its faces is left), `LookMap` (`map:
+"cylinder"` on faces that are not one cylinder; boxed instead; fix `SetArg map "box"`).
+Errors: `MissingArg` (no faces, or nothing to change), `BadValue`, `Conflict` (a texture's
+placement with no texture), `UnknownWord`, `File`, `WrongType`. `fg build --json` lists them
+(`looks`).
+
+In the app, Render Studio's Appearance brush has Paint › Faces: a face clicked is written as a
+look of the brush's appearance (that look's `on:` extended, else a new `lookN`). Looks lists the
+document's looks; the one chosen has Appearance, Colour, Roughness, Metal, Clear coat, Texture
+(Choose… copies an image picked elsewhere beside the part), Map and Repeat every, each one
+`SetArg`, and Remove look. The viewport and Render Studio's path tracer both draw them.
+
+## Lights
+
+```
+scene = lights(style: "studio")
+scene = lights(style: "warm_light", key: {dir: (1, -1, 2), frame: "world", strength: 0.7},
+               fill: {colour: "#D2E0FF"}, studio: "softbox", turn: 30deg, strength: 1.5,
+               exposure: 0.5)
+```
+
+A document's lights: how the app lights this part wherever it is opened. It is a named top-level
+statement that makes no solid, and a document has one (a second is `DuplicateId`). It is
+presentation only, like `camera_path`: the build, the measures and every export are unchanged by
+it, and its numbers are not linted. With none, the app's own settings light the part, as before.
+
+Arguments:
+
+- `style:` is the viewport's lighting style: `studio` (the default, and the studio set),
+  `two_lights`, `cool_light`, `warm_light`, `grid_light`, `sharp_highlights`, `soft_light`,
+  `dark_sky`. Each is a key light, a fill light, the room's light from below and above, and the
+  highlights.
+- `key:` and `fill:` change that style's light, each field given:
+  - `dir: (x, y, z)`: toward the light, made unit
+  - `frame: "eye"|"world"`: eye is right, up and back from the view; world is z up
+  - `colour: "#RRGGBB"`
+  - `strength:` 0 to 4
+- `studio:` is Render Studio's lighting: `"softbox"` (the drawn studio), an HDRI by its key or
+  name, or a Radiance `.hdr` file.
+  - `turn:` is its turn about z.
+  - `strength:` is 0.05 to 8 times.
+  - `exposure:` is -4 to 4 stops.
+
+Errors: `UnknownWord` (`style`, `frame`), `UnknownArg` (a light's field), `BadValue` (a zero
+direction, a colour that is not `#RRGGBB`, a value out of its range), `WrongType`, `WrongDim`.
+`fg build --json` lists them (`lights`).
+
+In the app, Render Studio's Lighting fold shows whether the document's lights or the app's
+settings light the part.
+
+- Its Viewport row chooses the style.
+- Save Lights to Document (or Update Document Lights) writes the statement with the Studio's
+  lighting. That is one `AddFeature`, or a `ReplaceFeature` of the one there.
+- The browser lists the statement, and a double click opens Render Studio.
+
+## Camera paths
+
+```
+tour = camera_path(seconds: 8, keys: [{t: 0, view: "iso"},
+                                      {t: 4, view: "front", dist: 300},
+                                      {t: 8, view: "iso", turns: 1}])
+orbit = camera_path(turntable: 1, seconds: 12)
+```
+
+A named top-level statement that makes no solid. It is presentation only, like `properties`:
+the build, its stages, the measures and every export are unchanged by it, and its numbers are not
+design numbers, so there is no loose-literal lint. The app's Capture plays and records it, and so
+does `forgecad record F --path tour`.
+
+The camera is the app's orbit camera, with z up.
+
+- `yaw` is measured from +x toward +y.
+- `pitch` is measured up from the xy plane, from -90deg to 90deg.
+- The eye lies along (cos p cos y, cos p sin y, sin p) from the target.
+
+Arguments:
+
+- `seconds:` is the path's length. Left out, it is the last key's time, or 12 for a turntable
+  with no keys.
+- `keys:` is a list of keyed literals.
+- `turntable: N` turns the whole path N times at a steady rate.
+- `ease: "smooth"|"linear"`. `"smooth"` is a monotone cubic that starts and ends at rest and
+  never overshoots a key.
+
+A key's fields:
+
+- `t` (seconds, required, rising).
+- `view:` (`iso front back right left top bottom`, the eye's direction), or `yaw:` and `pitch:`.
+- `roll:`, `dist:` (mm), `fov:` (the vertical field), `target:` (a POINT or `(x, y, z)`).
+- `turns:` adds whole turns to the yaw on the way into this key. The sign gives the direction.
+
+A value a key leaves out is held from the key before it. Before the first key that gives a value,
+that key's value applies. A value no key gives is the app's: the subject framed as a photo frames
+it (70 %), from the path's direction, and the view's field. Between keys the yaw takes the shorter
+way round.
+
+Errors, each on the statement:
+
+- `MissingArg` (no keys and no turntable; a key without `t`).
+- `BadValue` (times not rising, a time outside `seconds`, a pitch past 90deg, a distance of 0 or
+  less, a field outside 0 to 180deg, `view` with `yaw` or `pitch`).
+- `UnknownWord` (`view`, `ease`), `UnknownArg` (a key field), `WrongDim`, `WrongType`.
+
+`fg build --json` lists the paths (`camera_paths`). A param a key reads counts as used by the
+path.
+
+In the app, Capture Settings › Camera chooses Turntable or a path:
+
+- A path chosen (or its browser row double-clicked) is previewed in the view from a strip at the
+  view's foot: the transport, a scrubber, the time, its keys and Done (or Esc), which brings the
+  settings back. The settings window steps aside so the view is clear. Preview Path opens the
+  strip again.
+- Add Key Here writes the view's camera as a key at the preview's time (one `SetArg` of `keys`,
+  every other key kept as written). A key within 1 ms of that time is replaced.
+- New Path adds `cameraN = camera_path(..)` with the view as its first key.
+
 ## Functions and recursion
 
 Functions are pure: they see their arguments, shared params, other functions and built-ins. A
@@ -1698,6 +1846,10 @@ bendsim [tooling T] [vendor V] [sequence S] [sheet NAME] [uts MPA]
                                tool and place; infeasible: each bend's blocking checks; fixes
 dfm                            each sheet against its vendor or shop: every violation with its
                                rule, measured value, limit and location (Vendor profiles)
+campath [NAME] [at T] [step S] a camera path's keys and its camera at T, or every S seconds (1)
+                               and at each key: yaw, pitch, roll, field (deg), distance and
+                               target (mm, null where the app frames it), the turntable's spin;
+                               schema forgecad.campath/1; NoSuchPath, NotBuilt
 ik LINK to X Y Z [rpy R P Y] [tool X Y Z] [from J V]..
                                a robot's (a part, assembly or URDF setup, as its URDF) joint
                                values that put LINK's tool point at the target, mm and degrees,

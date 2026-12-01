@@ -40,7 +40,9 @@ place of a hole: `edges(of: bolts[1], crease: "convex")`. Features: extrude cut 
 sweep loft coil thread hole fillet (circular, or conic: `fillet(E, r, conic: ratio(0.5))`) chamfer
 shell draft rib pattern, text (in a sketch:
 `label = text("AB-1", at: (x, y), size: s, font: "Open Sans")`, then `extrude(sk.label, h)`), decals (appearance only: `logo = decal("logo.png", on: base.end,
-width: 16)`), bodies,
+width: 16)`), looks on faces (`red = look(on: base.end, colour: "#B02020")`, `look("Brass",
+on: faces(of: boss))`, a `texture:` with `map: "planar"|"cylinder"|"box"|"uv"`), camera paths (`tour = camera_path(keys: [{t: 0, view: "iso"}, {t: 4, view: "front"}])`,
+presentation only), a document's lights (`scene = lights(style: "studio")`), bodies,
 sheet metal, weldments (`members` along a layout's segments with a standard or sketched section,
 `end_trim`, `end_cap`, `corner_plate`), components and assemblies (`help forge`).
 
@@ -56,11 +58,15 @@ query F params|features|stat|check
 query F SEL [--at FEAT]     @handles: `faces plane normal +z top`, `edges of boss convex`;
                             --at: the part as it stood after that feature (measure, render too)
 query F holes|aligned|interference|faces|cutlist | section z=67 | gap A B | frame SKETCH | dfm
+query F campath [NAME] [at T]  a camera_path's camera at T (yaw, pitch, dist, target; typed)
 query F bendsim [--tooling T] [--vendor V] [--sequence 3,1,2]
                             a sheet bent on a press brake: order, tooling, every check through
                             each bend's motion, fixes (docs/bendsim.md)
 measure F REF [REF] | mass | wall [exact]
 render F [VIEW] [--labels SEL] [--px N] [-o F.png]
+record F [--path NAME] [--seconds S] [--fps N] [--size WxH] [--frames] [--out F.mp4|DIR]
+                            the app's view, no window: a camera_path, the environment's
+                            timeline, or a turntable, to MP4 (ffmpeg) or PNG frames
 export F [ap214|ap242] [tol MM] [-o F.step] | dxf [SHEET] | dwg [SHEET]
 export F stl|3mf|obj [tol MM] [angle DEG] [ascii] [normals] [faces] [flat] [-o F.3mf]
                             meshes: an object per solid (an assembly's: per part, a 3MF item

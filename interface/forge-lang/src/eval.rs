@@ -384,8 +384,14 @@ pub struct Eval<'s> {
     /// Each plain hole's ISO 286 hole class (`hole(.., d:, fit: "H7")`), by the hole's id: what
     /// CAM reams to. Not part of the kernel's hole (it changes no geometry).
     pub hole_fits: Vec<(String, &'static str)>,
+    /// The camera paths (`campath.rs`): presentation only, never in the kernel's history.
+    pub campaths: Vec<crate::campath::CamPath>,
+    /// The document's lights (`lights.rs`): presentation only, never in the kernel's history.
+    pub lights: Option<Box<crate::lights::DocLights>>,
     /// The decals (`decal.rs`): appearance only, never in the kernel's history.
     pub decals: Vec<crate::decal::DecalSpec>,
+    /// The looks (`look.rs`): appearance only, never in the kernel's history.
+    pub looks: Vec<crate::look::LookSpec>,
     /// Each id made so far and where: a second is DuplicateId. FNV like `Scope`; nothing
     /// iterates it.
     ids: HashMap<String, Span, std::hash::BuildHasherDefault<NameHasher>>,
@@ -547,7 +553,10 @@ impl<'s> Eval<'s> {
             b: Builder::new(building, cache),
             feats: vec![],
             hole_fits: Vec::new(),
+            campaths: Vec::new(),
+            lights: None,
             decals: Vec::new(),
+            looks: Vec::new(),
             ids: HashMap::default(),
             hids: HashMap::default(),
             errors: vec![],
@@ -889,6 +898,11 @@ impl<'s> Eval<'s> {
                 go(self, f, false);
                 // iProperties are data about the part, not its design numbers
                 if matches!(&f.kind, ExprKind::Name(n) if n == "properties") {
+                    return;
+                }
+                // a camera path's keys and a document's lights are presentation, not design numbers
+                if matches!(&f.kind, ExprKind::Name(n) if n == "camera_path" || n == "lights" || n == "look")
+                {
                     return;
                 }
                 // an assembly's written poses are where the solve starts, not design numbers
@@ -2374,11 +2388,22 @@ impl<'s> Eval<'s> {
         span: Span,
         dims: Vec<Dimension>,
     ) -> R<(usize, u64)> {
-        crate::sheet::guard(self, &f, id, span)?;
+        // the feature moved into the builder's list first, once, and checked there (refused, it
+        // is taken out again): a large value, so no copy of it on the way in
+        self.b.features.push(f);
+        let f = self.b.features.last().expect("just added");
+        if let Err(e) = crate::sheet::guard(self, f, id, span) {
+            self.b.features.pop();
+            return Err(e);
+        }
         let hid = history_id(id);
-        self.register_history_id(id, hid, span)?;
+        if let Err(e) = self.register_history_id(id, hid, span) {
+            self.b.features.pop();
+            return Err(e);
+        }
         let was_building = self.b.building;
-        let result = self.b.push(f, hid).map_err(|error| Error::Build {
+        self.b.ids.push(hid);
+        let result = self.b.build_last().map_err(|error| Error::Build {
             span,
             id: id.into(),
             at: self.refused_at(&error),

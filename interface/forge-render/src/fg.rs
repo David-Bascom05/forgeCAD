@@ -214,6 +214,12 @@ pub struct Built {
     pub sheets: Vec<SheetInfo>,
     /// Each thermoform's panel row and its wall-thickness map (world triangles).
     pub thermos: Vec<(crate::shell::thermo::ThermoRow, crate::thermo_view::Gfx)>,
+    /// The document's camera paths, when this build read them (None: unchanged).
+    pub campaths: Option<Vec<forge_lang::campath::CamPath>>,
+    /// The document's looks on faces (`look(..)`), when this build read them.
+    pub looks: Option<Vec<forge_lang::look::LookOut>>,
+    /// The document's lights, when this build read them (the outer None: unchanged).
+    pub lights: Option<Option<forge_lang::lights::DocLights>>,
     /// The first build's renderer and scene: pipelines are dear, made here and never in a frame.
     pub view: Option<ViewMade>,
     /// What Forge names each face and edge, when the text changed since the last.
@@ -542,26 +548,43 @@ fn line_of(src: &str, at: u32) -> usize {
     src[..(at as usize).min(src.len())].matches('\n').count() + 1
 }
 
-/// The browser's rows with the decals' among them, each where its statement is (they make
-/// nothing the kernel builds, so they are not among the run's features).
-fn with_decals(mut feats: Vec<FeatRow>, run: &Run, src: &str) -> Vec<FeatRow> {
-    let first = run.feats.len().min(feats.len());
-    for (own, d) in (first..).zip(&run.decals) {
-        let line = line_of(src, d.span.lo);
-        let at = feats[..own].iter().position(|f| f.line > line).unwrap_or(own);
+/// The browser's rows with the decals, looks, camera paths and lights among them, each where its
+/// statement is (they make nothing the kernel builds, so they are not among the run's features),
+/// among the document's own rows (a component's rows follow those).
+fn with_extras(mut feats: Vec<FeatRow>, run: &Run, src: &str) -> Vec<FeatRow> {
+    let mut own = run.feats.len().min(feats.len());
+    let row =
+        |id: &str, kind: &str, lo: u32, status: Status, reads: &[forge_lang::error::ParamKey]| FeatRow {
+            id: id.to_string(),
+            kind: kind.into(),
+            line: line_of(src, lo),
+            status,
+            dims: vec![],
+            reads: reads.to_vec(),
+            frame: None,
+        };
+    let mut extras: Vec<FeatRow> = vec![];
+    for d in &run.decals {
         let gone = run.body.is_some() && d.faces.is_empty();
-        feats.insert(
-            at,
-            FeatRow {
-                id: d.id.clone(),
-                kind: "decal".into(),
-                line,
-                status: if gone { Status::NotBuilt } else { Status::Ok },
-                dims: vec![],
-                reads: d.reads.clone(),
-                frame: None,
-            },
-        );
+        let status = if gone { Status::NotBuilt } else { Status::Ok };
+        extras.push(row(&d.id, "decal", d.span.lo, status, &d.reads));
+    }
+    for l in &run.looks {
+        let gone = run.body.is_some() && l.faces.is_empty();
+        let status = if gone { Status::NotBuilt } else { Status::Ok };
+        extras.push(row(&l.id, "look", l.span.lo, status, &l.reads));
+    }
+    for p in &run.campaths {
+        extras.push(row(&p.id, "camera_path", p.span.lo, Status::Ok, &p.reads));
+    }
+    if let Some(l) = &run.lights {
+        extras.push(row(&l.id, "lights", l.span.lo, Status::Ok, &l.reads));
+    }
+    extras.sort_by_key(|r| r.line);
+    for r in extras {
+        let at = feats[..own].iter().position(|f| f.line > r.line).unwrap_or(own);
+        feats.insert(at, r);
+        own += 1;
     }
     feats
 }
@@ -604,7 +627,7 @@ pub fn rows(run: &Run, src: &str) -> (Vec<FeatRow>, Vec<ParamRow>, Vec<Issue>) {
             frame: f.frame,
         })
         .collect();
-    let feats = with_decals(feats, run, src);
+    let feats = with_extras(feats, run, src);
     let mut seen = std::collections::HashSet::new();
     let params = run
         .shared
@@ -1320,6 +1343,9 @@ impl Worker {
                 delta: None,
                 sheets: vec![],
                 thermos: vec![],
+                campaths: Some(run.campaths.clone()),
+                looks: Some(run.looks.clone()),
+                lights: Some(run.lights.as_deref().cloned()),
                 view,
                 anchors,
                 inspect: asm.as_ref().map(|a| a.inspect.clone()),
@@ -1420,6 +1446,9 @@ impl Worker {
                 delta: None,
                 sheets: vec![],
                 thermos: vec![],
+                campaths: None,
+                looks: None,
+                lights: None,
                 view,
                 anchors: None,
                 asm: None,
@@ -1562,6 +1591,9 @@ impl Worker {
                 delta,
                 sheets,
                 thermos: thermo_views(&run),
+                campaths: Some(run.campaths.clone()),
+                looks: Some(run.looks.clone()),
+                lights: Some(run.lights.as_deref().cloned()),
                 view,
                 anchors,
                 asm: None,
@@ -1579,7 +1611,14 @@ impl Worker {
                 checked: checks,
                 cutlist: Some(crate::shell::weld_ui::CutList::of(&run.welds)),
                 decals: Some({
-                    let list = crate::decal::of_run(&run.decals);
+                    // the looks under the decals: their appearances from the project's library,
+                    // then ForgeCAD's (read only when the part has a look)
+                    let list = if run.looks.is_empty() {
+                        crate::decal::of_run(&run.decals)
+                    } else {
+                        let (lib, _) = crate::studio::appearance::Appearances::load(self.dir.as_deref());
+                        crate::decal::of_run_all(&run.looks, &run.decals, &lib)
+                    };
                     crate::decal::Decals {
                         key: if list.is_empty() {
                             0

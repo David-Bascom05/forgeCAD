@@ -1870,6 +1870,9 @@ impl Shell {
             } else {
                 self.inspect.browser = None;
             }
+        } else if self.capture.settings_open && self.capture.strip {
+            // the preview's strip steps back to the settings
+            (self.capture.strip, self.capture.preview_playing) = (false, false);
         } else if self.capture.settings_open {
             self.capture.settings_open = false;
         } else if self.inspect.props.is_some() {
