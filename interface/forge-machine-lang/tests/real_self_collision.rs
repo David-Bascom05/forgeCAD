@@ -95,6 +95,8 @@ type Found = (String, String, String, String);
 
 /// Poses a contact of the primitives is checked at on the collision geometry, past the first.
 const POSES: usize = 1;
+/// Poses a move of the sweep is sampled at, end to end, for where its hulls already meet.
+const SAMPLES: usize = 64;
 
 fn sweep(m: &MachineDef, first: Option<&str>) -> Vec<(Found, Vec<Vec<f64>>)> {
     let mut found = Vec::new();
@@ -106,6 +108,11 @@ fn sweep(m: &MachineDef, first: Option<&str>) -> Vec<(Found, Vec<Vec<f64>>)> {
                 continue;
             }
             if first.is_some_and(|f| f != a.name) {
+                continue;
+            }
+            // a pair proven apart on the meshes (`apart_meshes`) is its proof's (tests/
+            // apart_proofs.rs): not swept here
+            if a.apart_meshes.iter().any(|(o, _)| *o == b.name) || b.apart_meshes.iter().any(|(o, _)| *o == a.name) {
                 continue;
             }
             let (ca, cb) = (chain(&a.link), chain(&b.link));
@@ -168,6 +175,29 @@ fn sweep(m: &MachineDef, first: Option<&str>) -> Vec<(Found, Vec<Vec<f64>>)> {
                 skip_stops: Vec::new(),
                 radius: Vec::new(),
             };
+            // the pair's hulls proven apart over the whole travel of the joints between them (every
+            // combination of their values, more than these moves): nothing meets
+            {
+                let bodies = collide::machine_bodies(&d2);
+                if let [x, y] = &bodies[..]
+                    && collide::prove_apart(&d2, x, y, d2.clearance, 5.0, 2.0, 2_000).is_ok()
+                {
+                    continue;
+                }
+            }
+            // where the hulls already meet at a sampled pose of a move: that pose and the move's
+            // end are checked on the real geometry, as from the move check's first contact,
+            // without proving the grazing approach to it span by span (minutes for the UMC-750's
+            // cradle under its head). A move where no sampled pose meets is checked whole
+            let sampled = segs.iter().find_map(|seg| {
+                let k = (0..=SAMPLES).find(|&k| !collide::check_pose(&d2, &seg.at(k as f64 / SAMPLES as f64)).is_empty())?;
+                let s = k as f64 / SAMPLES as f64;
+                Some((0..=POSES).map(|i| seg.at(s + (1.0 - s) * i as f64 / POSES as f64)).collect::<Vec<_>>())
+            });
+            if let Some(poses) = sampled {
+                found.push(((m.name.clone(), a.name.clone(), b.name.clone(), "Near".to_string()), poses));
+                continue;
+            }
             for seg in segs {
                 let tl = timeline(seg);
                 let rep = collide::check(&s2, &tl, &[]);

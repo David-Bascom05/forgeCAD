@@ -40,6 +40,31 @@ pub struct Tree {
     /// A solid tree holding the body (its containing envelope): a point outside it is outside the
     /// body, where `tris` cannot say (a maker's mesh, closed or not, checked as its surface).
     pub fill: Option<std::sync::Arc<Tree>>,
+    /// `content_hash`, once made (a tree shared in an Arc is made once a process).
+    memo: Memo,
+}
+
+/// A tree's content hash, kept once made: a clone starts without it (its fields may be changed
+/// before it is hashed), and two trees compare and print as their contents alone.
+#[derive(Default)]
+struct Memo(std::sync::OnceLock<u64>);
+
+impl Clone for Memo {
+    fn clone(&self) -> Memo {
+        Memo::default()
+    }
+}
+
+impl PartialEq for Memo {
+    fn eq(&self, _: &Memo) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for Memo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Memo")
+    }
 }
 
 /// Faces per leaf.
@@ -68,6 +93,7 @@ impl Tree {
             tris,
             solid: false,
             fill: None,
+            memo: Memo::default(),
         })
     }
 
@@ -85,8 +111,14 @@ impl Tree {
 
     /// A hash of what it holds (FNV-1a over the bits of its boxes, probes, triangles, whether
     /// solid, and its fill's): two trees with the same answers hash alike, wherever they live.
-    /// What a cache of its verdicts is keyed by (collide's cells), never its address.
+    /// What a cache of its verdicts is keyed by (collide's cells), never its address. Made once
+    /// and kept (change no field of a tree after hashing it: a clone, or `with_fill`, starts
+    /// afresh).
     pub fn content_hash(&self) -> u64 {
+        *self.memo.0.get_or_init(|| self.hash_now())
+    }
+
+    fn hash_now(&self) -> u64 {
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         let mut eat = |x: u64| {
             for b in x.to_le_bytes() {
@@ -115,6 +147,7 @@ impl Tree {
     /// This tree with `fill`, a solid tree holding its body, for the inside test.
     pub fn with_fill(mut self, fill: std::sync::Arc<Tree>) -> Tree {
         self.fill = Some(fill);
+        self.memo = Memo::default();
         self
     }
 
