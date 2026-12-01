@@ -79,7 +79,11 @@ pub fn words_in(metric: &str, cmp: Cmp, limit: f64, tol: f64, measured: f64, deg
     let (limit, tol, measured) = (d(limit), d(tol), d(measured));
     match k {
         Kind::Valid => {
-            let found = if measured == 1.0 { "a valid one" } else { "an invalid one" };
+            let found = if measured == 1.0 {
+                "a valid one"
+            } else {
+                "an invalid one"
+            };
             format!("expected a valid solid, found {found}")
         }
         Kind::Count(one, many) => {
@@ -123,7 +127,13 @@ pub fn raw(metric: &str, cmp: Cmp, limit: f64, tol: f64) -> String {
 
 /// `raw`, an angle's numbers in degrees when `deg` (`value = -20deg`).
 pub fn raw_in(metric: &str, cmp: Cmp, limit: f64, tol: f64, deg: bool) -> String {
-    let n = |x: f64| if deg { format!("{}deg", fmt(x.to_degrees())) } else { fmt(x) };
+    let n = |x: f64| {
+        if deg {
+            format!("{}deg", fmt(x.to_degrees()))
+        } else {
+            fmt(x)
+        }
+    };
     if kind(metric) == Kind::Valid {
         return "valid".into();
     }

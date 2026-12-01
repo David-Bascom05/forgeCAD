@@ -192,6 +192,7 @@ fn a_sweep_into_itself_is_refused_and_one_just_clear_builds() {
             path,
             ends: PathEnds::Path,
             op: Combine::New,
+            corners: Default::default(),
         }))];
         forge_model::feature_tools(History::new(&f, None), 0)
     };
@@ -216,6 +217,7 @@ fn a_sweep_into_itself_is_refused_and_one_just_clear_builds() {
             path: back,
             ends: PathEnds::Path,
             op: Combine::New,
+            corners: Default::default(),
         }))],
     };
     for r in [part.regenerate().map(|_| ()), part.regenerate_nary(1).map(|_| ())] {

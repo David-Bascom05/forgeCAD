@@ -30,6 +30,41 @@ pub enum InspectCmd {
     Cg,
     /// The Material Browser.
     Materials,
+    /// The analyses shown on the faces, each on or off (one at a time).
+    Zebra,
+    Draft,
+    Curvature,
+}
+
+/// The analysis shown on the faces (Inspect › Analysis), with its settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AnalysisView {
+    Zebra,
+    /// Pulled along an axis (0 x, 1 y, 2 z; `flip`: its minus), `deg` the least draft.
+    Draft {
+        axis: usize,
+        flip: bool,
+        deg: f32,
+    },
+    Curvature,
+}
+
+impl AnalysisView {
+    /// What the renderer draws for it.
+    pub fn render(self) -> crate::render::Analysis {
+        match self {
+            AnalysisView::Zebra => crate::render::Analysis::Zebra,
+            AnalysisView::Curvature => crate::render::Analysis::Curvature,
+            AnalysisView::Draft { axis, flip, deg } => {
+                let mut pull = [0.0; 3];
+                pull[axis.min(2)] = if flip { -1.0 } else { 1.0 };
+                crate::render::Analysis::Draft {
+                    pull,
+                    angle: deg.to_radians(),
+                }
+            }
+        }
+    }
 }
 
 /// What Measure has picked: an entity of a placed body, a whole body (an occurrence), or free
@@ -329,6 +364,8 @@ pub struct Inspect {
     pub props: Option<PropsPanel>,
     /// The centre of gravity's marker is on.
     pub cg: bool,
+    /// An analysis shown on the faces in place of their shading.
+    pub analysis: Option<AnalysisView>,
     /// The open document's iProperties, its kind, and its physical properties as last worked out.
     pub doc: Props,
     pub assembly: bool,
@@ -540,6 +577,22 @@ impl Shell {
                     )),
                 };
             }
+            InspectCmd::Zebra | InspectCmd::Draft | InspectCmd::Curvature => {
+                let want = match c {
+                    InspectCmd::Zebra => AnalysisView::Zebra,
+                    InspectCmd::Curvature => AnalysisView::Curvature,
+                    _ => AnalysisView::Draft {
+                        axis: 2,
+                        flip: false,
+                        deg: 1.0,
+                    },
+                };
+                let same = std::mem::discriminant(&want);
+                i.analysis = match i.analysis {
+                    Some(a) if std::mem::discriminant(&a) == same => None,
+                    _ => Some(want),
+                };
+            }
             InspectCmd::Cg => {
                 i.cg = !i.cg;
                 if i.cg && i.physical.is_none() {
@@ -556,6 +609,7 @@ impl Shell {
             self.inspect.props = None;
             self.inspect.section_open = false;
             self.inspect.cut = None;
+            self.inspect.analysis = None;
             return;
         }
         self.inspect_marks(ctx);
@@ -583,6 +637,9 @@ impl Shell {
         if self.inspect.props.is_some() {
             blocks.extend(self.iprops_window(ctx, &t, v, &mut places, &mut ops));
         }
+        if self.inspect.analysis.is_some() {
+            blocks.extend(self.analysis_window(ctx, &t, v, &mut places));
+        }
         self.materials_ui(ctx);
         self.view_blocks.extend(blocks);
         self.places.extend(places);
@@ -609,6 +666,74 @@ impl Shell {
             .min_width(w)
             .max_width(w)
             .frame(dialog_frame(t))
+    }
+
+    /// The analysis's legend and settings: Draft's pull and least angle, what the colours mean.
+    fn analysis_window(
+        &mut self,
+        ctx: &egui::Context,
+        t: &Theme,
+        v: Rect,
+        places: &mut Vec<(String, Rect)>,
+    ) -> Option<Rect> {
+        let mut close = false;
+        let a = self.inspect.analysis.as_mut()?;
+        let title = match a {
+            AnalysisView::Zebra => "Zebra Analysis",
+            AnalysisView::Draft { .. } => "Draft Analysis",
+            AnalysisView::Curvature => "Curvature Analysis",
+        };
+        let r = Self::inspect_window(title, "analysis", t, pos2(v.right() - 300.0, v.bottom() - 190.0), 270.0)
+            .show_placed(ctx, places, |ui, places| {
+                close = dialog_head(ui, t, "analysis", title, "analysis:close", places);
+                let note = |ui: &mut Ui, s: &str| {
+                    ui.label(egui::RichText::new(s).font(sans(11.0)).color(t.ink2));
+                };
+                let swatch = |ui: &mut Ui, c: Color32, s: &str| {
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                        ui.painter().rect_filled(r, 2.0, c);
+                        ui.label(egui::RichText::new(s).font(sans(12.0)).color(t.ink));
+                    });
+                };
+                match a {
+                    AnalysisView::Zebra => {
+                        note(ui, "Stripes reflected from a striped sky: where they break, faces meet at an angle; where they bend sharply, curvature jumps.");
+                    }
+                    AnalysisView::Curvature => {
+                        swatch(ui, Color32::from_rgb(0xDB, 0x38, 0x2E), "convex");
+                        swatch(ui, Color32::from_rgb(0x9E, 0x9E, 0x9E), "flat");
+                        swatch(ui, Color32::from_rgb(0x33, 0x66, 0xE6), "concave");
+                        note(ui, "Full colour at a radius of a tenth of the part's size or less. From the view's mesh: approximate.");
+                    }
+                    AnalysisView::Draft { axis, flip, deg } => {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Pull").font(sans(12.0)).color(t.ink));
+                            for (k, n) in ["X", "Y", "Z"].iter().enumerate() {
+                                let r = ui.selectable_label(*axis == k, egui::RichText::new(*n).font(sans(12.0)));
+                                places.push((format!("analysis:pull{n}"), r.rect));
+                                if r.clicked() {
+                                    *axis = k;
+                                }
+                            }
+                            let r = ui.checkbox(flip, egui::RichText::new("Flip").font(sans(12.0)));
+                            places.push(("analysis:flip".into(), r.rect));
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Least draft").font(sans(12.0)).color(t.ink));
+                            let r = ui.add(egui::DragValue::new(deg).range(0.0..=45.0).speed(0.1).suffix(" deg"));
+                            places.push(("analysis:angle".into(), r.rect));
+                        });
+                        swatch(ui, Color32::from_rgb(0x4D, 0xB8, 0x61), "drafts towards the pull");
+                        swatch(ui, Color32::from_rgb(0xD9, 0x52, 0x4D), "drafts away from it");
+                        swatch(ui, Color32::from_rgb(0xED, 0xC7, 0x33), "less than the least draft");
+                    }
+                }
+            });
+        if close {
+            self.inspect.analysis = None;
+        }
+        r.map(|r| r.response.rect)
     }
 
     fn section_window(

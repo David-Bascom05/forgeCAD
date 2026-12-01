@@ -134,4 +134,21 @@ theorem edit_closure {N N' D σ xs s s' ys Δ m l Δ' m' l'} (hb : s'.binder = s
   exact ⟨m1, l1, ms, ls, ms', ls', parts, parts', hl, hl', by rw [hm]; simp,
     by rw [hlg]; simp, by rw [hm']; simp, by rw [hlg']; simp, hk⟩
 
+/-- SetParamText (`edit.rs`: a param's right side set to any text, one expression, as a
+section's designation `"SHS 50x50x3"`): the binding `x = e` becomes `x = e'`, keeping its name.
+If both documents evaluate, every statement before it and every later one outside the closure of
+`x` keeps its fragment and log: only `x`'s readers, directly or through one another, may change. -/
+theorem setParamText_closure {N N' D σ xs ys Δ m l Δ' m' l'} {x : Name} {e e' : Expr}
+    (hD : ∀ y ∈ D.reads, y ∉ binders [Stmt.let_ x e] ∧ y ∉ binders ys)
+    (h : execS N D σ [] (xs ++ Stmt.let_ x e :: ys) = .ok (Δ, m, l))
+    (h' : execS N' D σ [] (xs ++ Stmt.let_ x e' :: ys) = .ok (Δ', m', l')) :
+    ∃ (m1 : Model) (l1 : Log) (ms : Model) (ls : Log) (ms' : Model) (ls' : Log)
+      (parts parts' : List (Model × Log)),
+      parts.length = ys.length ∧ parts'.length = ys.length ∧
+      m = m1 ++ ms ++ (parts.map Prod.fst).flatten ∧ l = l1 ++ ls ++ (parts.map Prod.snd).flatten ∧
+      m' = m1 ++ ms' ++ (parts'.map Prod.fst).flatten ∧
+      l' = l1 ++ ls' ++ (parts'.map Prod.snd).flatten ∧
+      keepBy (suppFrom [x] ys) parts = keepBy (suppFrom [x] ys) parts' :=
+  edit_closure (s := Stmt.let_ x e) (s' := Stmt.let_ x e') rfl hD h h'
+
 end ForgeLang

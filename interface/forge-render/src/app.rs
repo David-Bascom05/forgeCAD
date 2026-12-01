@@ -346,6 +346,50 @@ impl App {
                         let _ = proxy.send_event(());
                     });
                 }
+                // a board's fabrication package or a schematic's PDF: made now, written where the
+                // dialog says
+                Action::Eda(c) => {
+                    let (name, bytes, said) = match l.gui.eda_export(c) {
+                        Ok(x) => x,
+                        Err(e) => {
+                            l.gui.shell.status = format!("Not exported: {e}");
+                            continue;
+                        }
+                    };
+                    let ext = name.rsplit('.').next().unwrap_or("zip").to_owned();
+                    let dir = l
+                        .gui
+                        .shell
+                        .pcb
+                        .as_ref()
+                        .and_then(|e| e.path.clone())
+                        .or_else(|| l.gui.shell.electronics.as_ref().and_then(|e| e.path.clone()));
+                    let (send, recv) = std::sync::mpsc::channel();
+                    self.exported = Some(recv);
+                    let proxy = self.proxy.clone();
+                    l.gui.shell.status = format!("Export {name}: choose where");
+                    std::thread::spawn(move || {
+                        let kind = if ext == "pdf" { "PDF" } else { "Zip archive" };
+                        let mut d = rfd::FileDialog::new()
+                            .add_filter(kind, &[&ext])
+                            .set_file_name(&name);
+                        if let Some(dir) = dir.as_deref().and_then(|p| std::path::Path::new(p).parent()) {
+                            d = d.set_directory(dir);
+                        }
+                        let said = match d.save_file() {
+                            Some(out) => {
+                                let out = out.with_extension(&ext);
+                                match std::fs::write(&out, &bytes) {
+                                    Ok(()) => format!("Wrote {}: {said}", out.display()),
+                                    Err(e) => format!("Not exported: can't write {}: {e}", out.display()),
+                                }
+                            }
+                            None => String::new(),
+                        };
+                        let _ = send.send(said);
+                        let _ = proxy.send_event(());
+                    });
+                }
                 Action::ExportMesh(f) => {
                     let Some(s) = &l.gui.fg else { continue };
                     let (src, part) = (s.src.clone(), s.path.clone());
@@ -585,7 +629,7 @@ impl ApplicationHandler for App {
                     w.write_gen += 1;
                     w.exported += 1;
                 }
-                l.gui.shell.status = said;
+                l.gui.export_said(said);
                 l.window.request_redraw();
             }
         }

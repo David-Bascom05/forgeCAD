@@ -1,6 +1,6 @@
 //! What kind of document a file is, from its header (research/hosted/HOME.md §3.2): one rule for
 //! the app's dispatch, its tab icons, Home's listing and the file tools' where-used. A declared
-//! kind is the first non-comment line, one word (`drawing`, `robot`, `machining`, `pcb`,
+//! kind is the first non-comment line, one word (`drawing`, `urdf`, `machining`, `pcb`,
 //! `footprint_library`, `schematic`, `symbol_library`, `assembly`), read without parsing the file.
 //! Only an undeclared `.fg` is parsed, to tell an assembly (it places components) and sheet metal
 //! (it calls `sheet`) from a part; nothing is ever evaluated.
@@ -17,7 +17,8 @@ pub enum DocKind {
     SymbolLibrary,
     Pcb,
     FootprintLibrary,
-    Robot,
+    /// A URDF setup (`urdf`, forge_lang::urdf).
+    Urdf,
     Machining,
     Dwg,
     Dxf,
@@ -39,7 +40,7 @@ impl DocKind {
             DocKind::SymbolLibrary => "Symbol library",
             DocKind::Pcb => "PCB",
             DocKind::FootprintLibrary => "Footprint library",
-            DocKind::Robot => "Robot",
+            DocKind::Urdf => "URDF setup",
             DocKind::Machining => "Machining",
             DocKind::Dwg => "DWG drawing",
             DocKind::Dxf => "DXF drawing",
@@ -72,7 +73,7 @@ pub fn declared(src: &str) -> Option<DocKind> {
         "schematic" => DocKind::Schematic,
         "symbol_library" => DocKind::SymbolLibrary,
         "drawing" => DocKind::Drawing,
-        crate::robot::HEADER => DocKind::Robot,
+        crate::urdf::HEADER => DocKind::Urdf,
         "machining" => DocKind::Machining,
         "assembly" => DocKind::Assembly,
         _ => return None,
@@ -134,7 +135,7 @@ mod tests {
     fn headers_are_read_not_parsed() {
         // a header with a broken body is still its kind: nothing was parsed
         assert_eq!(doc_kind("# a sheet\ndrawing\nsheet(((\n"), DocKind::Drawing);
-        assert_eq!(doc_kind("  robot  # the arm\n"), DocKind::Robot);
+        assert_eq!(doc_kind("  urdf  # the arm\n"), DocKind::Urdf);
         assert_eq!(doc_kind("machining\n"), DocKind::Machining);
         assert_eq!(doc_kind("pcb\n"), DocKind::Pcb);
         assert_eq!(doc_kind("symbol_library\n"), DocKind::SymbolLibrary);
@@ -202,7 +203,7 @@ mod tests {
                 // the parsing checks see a kind only when the whole text parses
                 if crate::syntax::parse(&src).is_ok() {
                     assert_eq!(crate::drawing::is_drawing(&src), k == DocKind::Drawing, "{at}");
-                    assert_eq!(crate::robot::is_robot(&src), k == DocKind::Robot, "{at}");
+                    assert_eq!(crate::urdf::is_setup(&src), k == DocKind::Urdf, "{at}");
                 }
             }
         }

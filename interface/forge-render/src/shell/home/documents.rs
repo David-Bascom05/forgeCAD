@@ -660,7 +660,7 @@ fn parse_listing(
             Some("symbol_library") => DocKind::SymbolLibrary,
             Some("footprint_library") => DocKind::FootprintLibrary,
             Some("pcb") => DocKind::Pcb,
-            Some("robot") => DocKind::Robot,
+            Some("urdf") => DocKind::Urdf,
             Some("machining") => DocKind::Machining,
             _ => kind,
         };

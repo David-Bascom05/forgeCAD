@@ -227,40 +227,39 @@ impl Hole {
     }
 }
 
-fn segment_points(s: &Segment) -> impl Iterator<Item = Point2> {
-    let (pts, n) = match *s {
-        Segment::Spline(ref c) => {
-            let b = c.c.bbox(c.c.domain());
-            (
-                [
-                    (b.x.lo, b.y.lo),
-                    (b.x.lo, b.y.hi),
-                    (b.x.hi, b.y.lo),
-                    (b.x.hi, b.y.hi),
-                ]
-                .map(|(x, y)| Point2::new(x, y)),
-                4,
-            )
+/// Each of a profile's points that bound it, in order: a line's ends, an arc's or circle's box
+/// corners, a spline's box corners. Plain loops, not nested iterators over arrays: the hot
+/// boxes of up-to and hole tools are made from these with no copying.
+pub(crate) fn each_point(p: &Profile, mut f: impl FnMut(Point2)) {
+    for l in &p.loops {
+        for (s, _) in &l.segments {
+            match *s {
+                Segment::Spline(ref c) => {
+                    let b = c.c.bbox(c.c.domain());
+                    f(Point2::new(b.x.lo, b.y.lo));
+                    f(Point2::new(b.x.lo, b.y.hi));
+                    f(Point2::new(b.x.hi, b.y.lo));
+                    f(Point2::new(b.x.hi, b.y.hi));
+                }
+                Segment::Line { a, b } => {
+                    f(a);
+                    f(b);
+                }
+                Segment::Arc { center, radius, .. } | Segment::Circle { center, radius, .. } => {
+                    for (x, y) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+                        f(center + Vec2::new(x * radius, y * radius));
+                    }
+                }
+            }
         }
-        Segment::Line { a, b } => ([a, b, a, b], 2),
-        Segment::Arc { center, radius, .. } | Segment::Circle { center, radius, .. } => (
-            [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)]
-                .map(|(x, y)| center + Vec2::new(x * radius, y * radius)),
-            4,
-        ),
-    };
-    pts.into_iter().take(n)
-}
-
-pub(crate) fn profile_points(p: &Profile) -> impl Iterator<Item = Point2> + '_ {
-    p.loops
-        .iter()
-        .flat_map(|l| l.segments.iter().flat_map(|(s, _)| segment_points(s)))
+    }
 }
 
 /// The box of a profile's points on its plane.
 fn plane_box(profile: &Profile) -> Box3 {
-    Box3::from_points(profile_points(profile).map(|q| profile.plane.plane_point(q)))
+    let mut b = Box3::EMPTY;
+    each_point(profile, |q| b.include(profile.plane.plane_point(q)));
+    b
 }
 
 /// `b` moved by `v`: the box of its points each moved by `v`, to the bit (rounding `+ v` is
@@ -294,11 +293,11 @@ fn tool_box(f: &Feature) -> Box3 {
         Feature::Revolve { profile, axis, .. } => {
             let dir = axis.dir.normalize().unwrap_or(Vec2::Y);
             let (mut lo, mut hi, mut r) = (f64::INFINITY, f64::NEG_INFINITY, 0.0f64);
-            for q in profile_points(profile) {
+            each_point(profile, |q| {
                 let h = (q - axis.origin).dot(dir);
                 (lo, hi) = (lo.min(h), hi.max(h));
                 r = r.max((q - axis.origin).dot(dir.perp()).abs());
-            }
+            });
             let at = |h: f64| profile.plane.plane_point(axis.origin + dir * h);
             Box3::from_points([at(lo), at(hi)]).grow(r)
         }

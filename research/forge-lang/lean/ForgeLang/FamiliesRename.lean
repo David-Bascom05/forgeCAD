@@ -294,7 +294,7 @@ theorem run_append (E : ETab S α) (T X : TTab S α) :
     simp only [List.cons_append, run]
     rw [run_append E T X pre post]
 
-/-- Any edit of a machining or robot document (Add, Delete, Move, Replace, SetArg, Suppress: a
+/-- Any edit of a machining document or URDF setup (Add, Delete, Move, Replace, SetArg, Suppress: a
 change from some statement on) leaves every statement before the first one it changes exactly as
 it was: the same results, and the same state and environment where the change begins. -/
 theorem edit_prefix (E : ETab S α) (T X : TTab S α) (pre post post' : List St) (s : S)

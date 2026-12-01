@@ -85,6 +85,7 @@ fn a_reference_to_nothing_is_an_error() {
             thickness: 1.0,
             outward: false,
             open: vec![gone],
+            walls: Vec::new(),
         },
         Feature::Draft {
             faces: vec![gone],

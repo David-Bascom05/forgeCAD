@@ -221,7 +221,7 @@ pub fn kind_id(k: forge_lang::doc_kind::DocKind) -> &'static str {
         K::SymbolLibrary => "symbol_library",
         K::Pcb => "pcb",
         K::FootprintLibrary => "footprint_library",
-        K::Robot => "robot",
+        K::Urdf => "urdf",
         K::Machining => "machining",
         K::Dwg => "dwg",
         K::Dxf => "dxf",

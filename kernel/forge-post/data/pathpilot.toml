@@ -22,6 +22,7 @@ spindle_cw = "S{rpm} M03"
 spindle_ccw = "S{rpm} M04"
 spindle_stop = "M05"
 program_stop = "M00"
+optional_stop = "M01"
 wcs = "G{n}"
 wcs_first = 54
 wcs_count = 6
@@ -255,3 +256,10 @@ source = "https://tormach.com/g-code-formatting-reference"
 taken = "2026-11-23"
 where = "Tormach: G-Code Formatting Reference (PathPilot machine code library), web page, undated; Number format"
 note = "the number format reads decimals (inch feed increment not stated): 2 written"
+
+[[dialect.cite]]
+key = "optional_stop"
+source = "https://tormach.com/machine-codes/program-stop-and-program-end-m00-m01-m02-and-m30"
+taken = "2026-11-30"
+where = "Tormach: Program Stop and Program End (M00, M01, M02, M30), web; whole page (the program_stop citation's page)"
+note = "M01 optional program stop"

@@ -13,13 +13,21 @@ on:
             "research/**/lake-manifest.json", "interface/forge-lang/grammar.ll1",
             "interface/forge-lang/src/**", "interface/forge-lang/tests/parse_diff*",
             "kernel/forge-geom/src/spline.rs", "kernel/forge-geom/tests/spline_diff*",
-            ".github/workflows/lean.yml"]
+            ".github/workflows/lean.yml",
+      # the Lake cache key, what spline_diff's spline.rs uses (forge-geom, forge-math), forge-lang's build inputs, and the cargo globals
+      "tools/ci/lake-cache.py", "kernel/forge-geom/**", "kernel/forge-math/**", "interface/forge-lang/Cargo.toml", "interface/forge-lang/build.rs", "interface/forge-lang/hash-inputs.txt", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/**",
+      # spline-loops/fp requires verify/ieee754; parse_diff (FG_LEAN=1, only here) reads every *.fg and its ll1 module
+      "verify/ieee754/**", "**/*.fg", "interface/forge-lang/tests/ll1/**"]
   pull_request:
     paths: ["research/**/*.lean", "research/**/lean-toolchain", "research/**/lakefile.toml",
             "research/**/lake-manifest.json", "interface/forge-lang/grammar.ll1",
             "interface/forge-lang/src/**", "interface/forge-lang/tests/parse_diff*",
             "kernel/forge-geom/src/spline.rs", "kernel/forge-geom/tests/spline_diff*",
-            ".github/workflows/lean.yml"]
+            ".github/workflows/lean.yml",
+      # the Lake cache key, what spline_diff's spline.rs uses (forge-geom, forge-math), forge-lang's build inputs, and the cargo globals
+      "tools/ci/lake-cache.py", "kernel/forge-geom/**", "kernel/forge-math/**", "interface/forge-lang/Cargo.toml", "interface/forge-lang/build.rs", "interface/forge-lang/hash-inputs.txt", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/**",
+      # spline-loops/fp requires verify/ieee754; parse_diff (FG_LEAN=1, only here) reads every *.fg and its ll1 module
+      "verify/ieee754/**", "**/*.fg", "interface/forge-lang/tests/ll1/**"]
   workflow_dispatch:
 
 # A new push to a pull request cancels that pull request's runs still queued or running for its
