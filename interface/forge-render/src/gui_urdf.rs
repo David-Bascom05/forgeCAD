@@ -841,20 +841,27 @@ pub fn urdf_edit(file: &str, e: &forge_urdf::doc::Edit) -> Result<String, String
 pub fn urdf_write(file: &str) -> String {
     let e = match setup_export(file, None, false) {
         Ok(Ok(e)) => e,
-        Ok(Err(e)) => return format!("not exported: {}: {}", e.kind(), e.text()),
+        Ok(Err(e)) => return format!("Not exported: {}: {}", e.kind(), e.text()),
         Err(e) => return e,
     };
     let out = PathBuf::from(urdf::setup::out_dir(file));
+    // each file whole (written beside, renamed over), and all of them or none: a failure takes
+    // back the files this export wrote
+    let mut wrote: Vec<PathBuf> = vec![];
     for (n, b) in e.files() {
         let p = out.join(n);
-        if let Some(d) = p.parent()
-            && let Err(e) = forge_dirs::fs::create_dir_all(d)
-        {
-            return e.to_string();
+        let put = match p.parent() {
+            Some(d) => forge_dirs::fs::create_dir_all(d),
+            None => Ok(()),
         }
-        if let Err(e) = forge_dirs::fs::write(&p, b) {
-            return e.to_string();
+        .and_then(|()| forge_dirs::fs::write_atomic(&p, b));
+        if let Err(e) = put {
+            for w in &wrote {
+                let _ = forge_dirs::fs::remove_file(w);
+            }
+            return format!("Not exported: {}: {e}", p.display());
         }
+        wrote.push(p);
     }
     format!("wrote {}", out.display())
 }

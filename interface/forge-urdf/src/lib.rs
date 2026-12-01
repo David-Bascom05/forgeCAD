@@ -828,6 +828,10 @@ pub fn export_setup(
             e.text()
         )));
     }
+    // nor a part that built but is no valid solid (forge_lang::export::refusal)
+    if let Some(r) = forge_lang::export::refusal(run) {
+        return Err(UrdfError::NotBuilt(r.text()));
+    }
     let mut ex = Exported::new(name);
     let model = match &run.asm {
         Some(asm) => assembly(run, asm, o, &mut ex)?,

@@ -533,13 +533,16 @@ impl Host {
                 Action::ExportMesh(f) => {
                     let Some(s) = &self.gui.fg else { continue };
                     let name = format!("{}.{}", self.gui.shell.name.trim_end_matches(".fg"), f.ext());
-                    self.gui.shell.status = match crate::fg::mesh_file(&s.src, s.path.as_deref(), &name, f) {
+                    let said = match crate::fg::mesh_file(&s.src, s.path.as_deref(), &name, f) {
                         Ok((bytes, said)) => {
                             page_download(&name, Uint8Array::from(&bytes[..]));
                             said.replacen("Exported", "Downloaded", 1)
                         }
+                        // refused (a failed build, an invalid solid): nothing downloaded, the
+                        // Issues window up on why
                         Err(e) => format!("Not exported: {e}"),
                     };
+                    self.gui.export_said(said);
                 }
                 _ => {}
             }

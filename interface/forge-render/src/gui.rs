@@ -144,6 +144,9 @@ pub struct LastBuilt {
     pub ok: bool,
     pub measure: Option<forge_lang::Measure>,
     pub issues: Vec<String>,
+    /// The first error, as the Issues window lists it: the feature it is on, and its words (an
+    /// invalid solid's too: an error of its own).
+    pub first_error: Option<(Option<String>, String)>,
 }
 
 /// An assembly's occurrences, and each placement's mesh and solved pose.
@@ -2567,6 +2570,105 @@ impl Headless {
 }
 
 impl Gui {
+    /// Why the open part's last build may not be exported, or None: a build that failed, or a
+    /// part that is no valid solid (its measure's check problems), writes no file and says no
+    /// "Wrote"/"Exported" (research/kernel-audit/export-integrity.md).
+    pub(crate) fn export_refused(&self) -> Option<String> {
+        refused_of(self.last_built.as_ref())
+    }
+
+    /// `export_refused`, and when it refuses, the Issues window opened on the failed feature's
+    /// error (or the invalid solid's), its fixes as buttons there: the refusal is shown, not
+    /// only said.
+    pub fn export_gate(&mut self) -> Option<String> {
+        let why = self.export_refused()?;
+        self.show_refusal();
+        if let Some(d) = refused_detail(self.last_built.as_ref()) {
+            self.shell.status_detail = Some((why.clone(), d));
+        }
+        Some(why)
+    }
+
+    /// The Issues window up, for a refused export.
+    pub fn show_refusal(&mut self) {
+        if let Some(fg) = &mut self.shell.fg {
+            fg.issues_list = true;
+        }
+    }
+
+    /// What the host's export said (File > Export STL/3MF/OBJ, run off the window's thread): in
+    /// the status bar, and a refusal ("Not exported: ..") shown with the Issues window.
+    pub fn export_said(&mut self, said: String) {
+        if said.starts_with("Not exported") {
+            self.show_refusal();
+            // said once, the build's sentence; the exporter's whole chain on hover
+            let short = self.export_refused().unwrap_or_else(|| said.clone());
+            self.shell.status_detail = Some((short.clone(), said));
+            self.shell.status = short;
+            return;
+        }
+        self.shell.status = said;
+    }
+}
+
+/// `Gui::export_refused` of a build's word: one sentence, said once ("Not exported: round
+/// didn't build. The round shrinks to nothing ..; see Issues."); its whole chain is
+/// `refused_detail`'s.
+fn refused_of(b: Option<&LastBuilt>) -> Option<String> {
+    let b = b?;
+    let invalid = b.measure.as_ref().is_some_and(|m| m.problems > 0);
+    if b.ok && !invalid {
+        return None;
+    }
+    let (feature, text) = b.first_error.clone().unwrap_or((None, String::new()));
+    let what = match (&feature, invalid && b.ok) {
+        (Some(f), false) => format!("{f} didn't build"),
+        (None, false) => "the part didn't build".to_string(),
+        (Some(f), true) => format!("{f} isn't a valid solid"),
+        (None, true) => "the part isn't a valid solid".to_string(),
+    };
+    let why = plain_reason(&text, feature.as_deref());
+    Some(if why.is_empty() {
+        format!("Not exported: {what}; see Issues.")
+    } else {
+        format!("Not exported: {what}. {why}; see Issues.")
+    })
+}
+
+/// A refusal's whole chain of reasons, for the status line's hover.
+fn refused_detail(b: Option<&LastBuilt>) -> Option<String> {
+    b?.first_error.as_ref().map(|(_, t)| t.clone())
+}
+
+/// An error's words with the chain before them taken off: the feature's own name, "the kernel
+/// refused it", and the one-word kinds ("fillet: tangency: "); where it is (" (at @e..") left to
+/// the Issues window; the first letter capitalised, no closing full stop.
+pub(crate) fn plain_reason(text: &str, feature: Option<&str>) -> String {
+    let mut t = text.trim();
+    if let Some(f) = feature {
+        t = t.strip_prefix(&format!("{f}: ")).unwrap_or(t);
+    }
+    t = t.strip_prefix("the kernel refused it: ").unwrap_or(t);
+    while let Some((head, rest)) = t.split_once(": ") {
+        if !head.is_empty() && head.chars().all(|c| c.is_ascii_lowercase() || c == '_') {
+            t = rest;
+        } else {
+            break;
+        }
+    }
+    let t = t.split(" (at @").next().unwrap_or(t);
+    // the first clause: what follows (how to fix it, where) is the Issues window's and the hover's
+    let t = t.split(": ").next().unwrap_or(t);
+    let t = t.split("; ").next().unwrap_or(t);
+    let t = t.trim_end_matches('.');
+    let mut c = t.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => String::new(),
+    }
+}
+
+impl Gui {
     /// Opens a Forge (.fg) part: its worker builds it at once, and keeps its stages warm after.
     fn open_fg(&mut self, path: &str) -> bool {
         let gpu = crate::fg::gpu_of(&self.device, &self.queue, &self.adapter);
@@ -2731,7 +2833,13 @@ impl Gui {
                     .iter()
                     .map(|i| format!("{:?}: {}", i.severity, i.text))
                     .collect(),
+                first_error: b
+                    .issues
+                    .iter()
+                    .find(|i| i.severity == crate::shell::fg::Severity::Error && i.asm.is_none())
+                    .map(|i| (i.feature.clone(), i.text.clone())),
             });
+            let refused = refused_of(self.last_built.as_ref());
             if let Some(p) = &mut self.shell.fg {
                 p.summary = b.summary(crate::shell::ux::System::of_doc(self.shell.units));
                 // a part that gained a component is an assembly now (and back)
@@ -2745,6 +2853,7 @@ impl Gui {
                 if let Some(c) = b.cutlist {
                     p.cutlist = c;
                 }
+                p.cutlist_refused = refused.clone();
                 if p.selected.as_ref().is_some_and(|k| {
                     !p.feats.iter().any(|f| {
                         f.id == *k || f.id.starts_with(&format!("{k}.")) || f.id.starts_with(&format!("{k}["))

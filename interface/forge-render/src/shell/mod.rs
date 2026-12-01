@@ -383,6 +383,9 @@ pub struct Shell {
     pub waiting: Option<String>,
     /// The status line as last drawn: cut between its parts to fit (the tests read it).
     pub status_shown: String,
+    /// A status line's whole story, on its hover, while that line is the status: a refused
+    /// export's said in a sentence, its full chain of reasons here.
+    pub status_detail: Option<(String, String)>,
     pub view: ViewState,
     pub out: Vec<Action>,
     /// Where the viewport is, in logical pixels, snapped to device pixels.
@@ -516,6 +519,7 @@ impl Default for Shell {
             name: String::new(),
             waiting: None,
             status_shown: String::new(),
+            status_detail: None,
             status: String::new(),
             status_state: String::new(),
             status_event: None,
@@ -1562,6 +1566,13 @@ impl Shell {
         } else {
             None
         };
+        // a refused export's whole chain of reasons, kept with the line it belongs to
+        let detail = detail.or_else(|| {
+            self.status_detail
+                .as_ref()
+                .filter(|(line, _)| *line == self.status)
+                .map(|(_, d)| d.clone())
+        });
         // (a line whose paths were shortened to their names: the whole, paths and all)
         let whole = if pathed { full } else { words };
         let hover = match (cut || pathed, detail) {

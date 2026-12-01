@@ -787,7 +787,7 @@ fn command(cmd: &str, argv: &[String]) -> ExitCode {
         && let Some(content) = r.json.get("result").and_then(forge_agent::json::Json::str)
     {
         if let Some(path) = out.as_deref() {
-            if let Err(e) = std::fs::write(path, content) {
+            if let Err(e) = forge_dirs::fs::write_atomic(path, content) {
                 eprintln!("writing {path}: {e}");
                 return ExitCode::FAILURE;
             }
@@ -798,7 +798,9 @@ fn command(cmd: &str, argv: &[String]) -> ExitCode {
             text = content.to_owned();
         }
     }
-    if let Some(png) = &r.png {
+    // a failed reply writes nothing (the session drops an export's bytes then too): no file
+    // stands for a part that did not build or is no valid solid
+    if let Some(png) = r.png.as_ref().filter(|_| r.ok) {
         let ext = match cmd {
             "schematic" if a.words == ["pdf"] => "pdf",
             "export" if a.words.first().is_some_and(|w| w == "pcb-fab") => "zip",
@@ -840,7 +842,8 @@ fn command(cmd: &str, argv: &[String]) -> ExitCode {
             return ExitCode::SUCCESS;
         }
         let path = out.unwrap_or_else(|| format!("{stem}.{ext}"));
-        if let Err(e) = std::fs::write(&path, png) {
+        // whole or not at all: a temporary file beside it, renamed over it
+        if let Err(e) = forge_dirs::fs::write_atomic(&path, png) {
             eprintln!("writing {path}: {e}");
             return ExitCode::FAILURE;
         }
@@ -953,7 +956,7 @@ fn cam_post(a: &fg::Args, out: Option<&str>, allow_uncertified: bool) -> ExitCod
             eprintln!("{}: {e}", d.display());
             return ExitCode::FAILURE;
         }
-        if let Err(e) = std::fs::write(&path, &f.text) {
+        if let Err(e) = forge_dirs::fs::write_atomic(&path, &f.text) {
             eprintln!("writing {}: {e}", path.display());
             return ExitCode::FAILURE;
         }
@@ -965,6 +968,41 @@ fn cam_post(a: &fg::Args, out: Option<&str>, allow_uncertified: bool) -> ExitCod
 /// A URDF export's ZIP written out under `dir`.
 fn unpack(zip: &[u8], dir: &Path) -> Result<(), String> {
     let members = forge_mesh::zip::read(zip, 1 << 31).map_err(|e| format!("{e:?}"))?;
+    // whole or not at all: the members go into a new folder beside `dir`, which then takes its
+    // place (the folder that was there set aside first, removed once the new one stands)
+    let name = dir
+        .file_name()
+        .map_or_else(|| "urdf".into(), |n| n.to_string_lossy().into_owned());
+    let stamp = format!(
+        "{}-{}",
+        forge_dirs::process_id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    );
+    let tmp = dir.with_file_name(format!(".{name}.{stamp}.part"));
+    let old = dir.with_file_name(format!(".{name}.{stamp}.old"));
+    let filled = fill(&members, &tmp);
+    let placed = filled.and_then(|()| {
+        if dir.exists() {
+            std::fs::rename(dir, &old).map_err(|e| e.to_string())?;
+        }
+        std::fs::rename(&tmp, dir).map_err(|e| {
+            let _ = std::fs::rename(&old, dir);
+            e.to_string()
+        })
+    });
+    if placed.is_err() {
+        let _ = std::fs::remove_dir_all(&tmp);
+    } else {
+        let _ = std::fs::remove_dir_all(&old);
+    }
+    placed
+}
+
+/// The ZIP's members written under `dir`, made new.
+fn fill(members: &[(String, Vec<u8>)], dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     for (name, bytes) in members {
         // only names the exporter writes: no absolute path, no `..`
         let rel = Path::new(&name);
