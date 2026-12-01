@@ -203,7 +203,8 @@ use forge_fea_lang::solid::results as numbers;
 // The sheet's numbers as forge_fea_lang writes them, with the superscript minus the UI font lacks
 // drawn as a raised macron: "5.0 × 10¯¹⁰".
 fn on_screen(text: String) -> String {
-    text.replace('⁻', "¯")
+    // (the superscript minus written as its escape: it is replaced, never drawn)
+    text.replace('\u{207B}', "¯")
 }
 
 fn sig(v: f64) -> String {
