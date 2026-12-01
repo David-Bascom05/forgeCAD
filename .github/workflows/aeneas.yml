@@ -18,14 +18,22 @@ on:
       "research/kernel-audit/float-verification/**", "research/spline-loops/fp/**",
       "verify/forge-exact/**", "verify/forge-machine/**", "verify/forge-cam/**",
       "verify/forge-topo-check/**", "verify/sheet/**",
-      ".github/workflows/aeneas.yml"]
+      ".github/workflows/aeneas.yml",
+      # the Lake cache key (lake-cache.py) and Charon's cargo build of the translated crates (workspace manifest, lock, rustflags)
+      "tools/ci/lake-cache.py", "Cargo.toml", "Cargo.lock", ".cargo/**",
+      # verify/sheet (required by forge-sheet-core's Lean package) requires ../winding2d
+      "verify/winding2d/**"]
   pull_request:
     paths: ["kernel/**", "verify/aeneas/**", "verify/ieee754/**", "tools/aeneas/**",
       # what the verify/aeneas/*/lean packages require from outside verify/aeneas (lakefile paths)
       "research/kernel-audit/float-verification/**", "research/spline-loops/fp/**",
       "verify/forge-exact/**", "verify/forge-machine/**", "verify/forge-cam/**",
       "verify/forge-topo-check/**", "verify/sheet/**",
-      ".github/workflows/aeneas.yml"]
+      ".github/workflows/aeneas.yml",
+      # the Lake cache key (lake-cache.py) and Charon's cargo build of the translated crates (workspace manifest, lock, rustflags)
+      "tools/ci/lake-cache.py", "Cargo.toml", "Cargo.lock", ".cargo/**",
+      # verify/sheet (required by forge-sheet-core's Lean package) requires ../winding2d
+      "verify/winding2d/**"]
   workflow_dispatch:
 
 # A new push to a pull request cancels that pull request's runs still queued or running for its

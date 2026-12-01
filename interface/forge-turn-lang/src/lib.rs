@@ -17,7 +17,7 @@
 //! face  = turn_face(op1, tool: t1, to: 0, step: 1)
 //! rough = turn_rough(op1, tool: t1, leave: 0.3, step: 2, to: -56)
 //! fin   = turn_finish(op1, tool: t2, to: -55)
-//! prog  = lathe_program(op1, post: "fanuc-lathe", number: 1)
+//! prog  = lathe_program(op1, post: "fanuc-lathe", number: 1)   # units: "inch" posts in inches
 //! ```
 //!
 //! Also `bore_rough(op, tool:, leave:, step:, to:, from: D)` (D the drilled hole's diameter; then
@@ -125,6 +125,18 @@ pub struct TurnCam {
     tool_insert: Vec<Option<String>>,
     /// The cutting data of the tool `tool_of` last handed an op.
     pending_cut: Option<Cutting>,
+}
+
+/// A region's box: [ρ_min, z_min, ρ_max, z_max].
+fn bbox_of(r: &forge_cam_geom::region::Region) -> [f64; 4] {
+    let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+    for l in &r.loops {
+        for sg in &l.segs {
+            let (lo, hi) = forge_turn::ops::seg_box(sg);
+            b = [b[0].min(lo[0]), b[1].min(lo[1]), b[2].max(hi[0]), b[3].max(hi[1])];
+        }
+    }
+    b
 }
 
 fn named<'a>(a: &'a BTreeMap<String, V>, k: &str) -> Result<&'a V, String> {
@@ -272,6 +284,106 @@ impl TurnCam {
         Ok(out)
     }
 
+    /// A second operation from lathe setup k (part pi): the part turned end for end
+    /// (z ↦ zf − z, zf its back plus its front, so it keeps its z range), the stock the first
+    /// left of it, and the radius the jaws grip. The first must part the piece off and be
+    /// certified. Its exact stock is cut at the blade's far side and grown by 1 µm (twice the
+    /// most the posted text's rounding, 0.5 µm at 3 decimals, moves a cut), so it holds the real
+    /// piece.
+    fn second_op(
+        &self,
+        k: usize,
+        pi: usize,
+        chuck: &forge_turn::ops::Chuck,
+    ) -> Result<
+        (
+            forge_turn::profile::HalfProfile,
+            forge_cam_geom::region::Region,
+            f64,
+        ),
+        String,
+    > {
+        use forge_cam_geom::boolean::{Op, boolean, region_of};
+        if self.setup_part[k] != pi {
+            return Err("from: a lathe setup of the same part".into());
+        }
+        let (name, s1) = &self.setups[k];
+        if s1.start.is_some() {
+            return Err(format!(
+                "from: `{name}` is itself a second operation: a third is not taken yet"
+            ));
+        }
+        let job: Vec<forge_turn::ops::OpPath> = self
+            .paths
+            .iter()
+            .filter(|p| p.1 == k)
+            .map(|p| p.2.clone())
+            .collect();
+        let Some(cut) = job
+            .iter()
+            .rev()
+            .find(|p| p.tool.kind == forge_turn::insert::Kind::Part)
+        else {
+            return Err(format!(
+                "from: `{name}` does not part the piece off: end it with part_off(..) so the second operation has the piece to grip"
+            ));
+        };
+        // the blade's far side: its reference point is its nose radius from it
+        let zc = cut.start[1] - cut.tool.re;
+        // the exact stock (booleans): the columns may stand a sliver proud of a turned diameter
+        let rep = forge_turn::ops::certify(s1, &job, None)?;
+        if !rep.ok() {
+            return Err(format!(
+                "from: `{name}` is refused, so what it leaves is not known"
+            ));
+        }
+        let end = rep
+            .stock_end
+            .ok_or("from: the first operation's stock is not known")?;
+        let big = s1.bar_r + 10.0;
+        let piece_box = forge_cam_geom::region::Region {
+            loops: vec![forge_turn::profile::rect(0.0, zc, big, s1.bar_front + 10.0)],
+        };
+        let piece =
+            region_of(&boolean(&end, &piece_box, Op::Inter).map_err(|e| format!("the piece: {e:?}"))?);
+        let (grown, _) =
+            forge_cam_geom::offset::offset(&piece, -0.001).map_err(|e| format!("the piece: {e:?}"))?;
+        // the axis stays the axis: what the growing put past it is cut back
+        let right = forge_cam_geom::region::Region {
+            loops: vec![forge_turn::profile::rect(
+                0.0,
+                zc - 1.0,
+                big + 1.0,
+                s1.bar_front + 11.0,
+            )],
+        };
+        let piece = region_of(
+            &boolean(&region_of(&grown), &right, Op::Inter).map_err(|e| format!("the piece: {e:?}"))?,
+        );
+        let pb = self.parts[pi].bbox;
+        let zf = pb[1] + pb[3];
+        let start = forge_turn::profile::flip_z(&piece, zf);
+        // the jaws close on the widest of the piece in their band
+        let band = forge_cam_geom::region::Region {
+            loops: vec![forge_turn::profile::rect(
+                0.0,
+                chuck.z_face - chuck.grip,
+                big + 1.0,
+                chuck.z_face,
+            )],
+        };
+        let held = region_of(&boolean(&start, &band, Op::Inter).map_err(|e| format!("the grip: {e:?}"))?);
+        if held.loops.is_empty() {
+            return Err(format!(
+                "the jaws grip nothing: the piece turned end for end has no stock between z = {} and {}",
+                chuck.z_face - chuck.grip,
+                chuck.z_face
+            ));
+        }
+        let grip_r = bbox_of(&held)[2];
+        Ok((self.parts[pi].flipped(zf), start, grip_r))
+    }
+
     fn setup_of(&self, a: &BTreeMap<String, V>) -> Result<usize, String> {
         match named(a, "#0")? {
             V::Setup(i) => Ok(*i),
@@ -300,6 +412,39 @@ impl TurnCam {
             t.ap = c.ap;
             t.source = c.source.clone();
             self.pending_cut = Some(c);
+        }
+        // the op's own cutting data, over the tool's or the data's: `feed:` mm/rev, `vc:` m/min
+        let own = |k: &str| -> Result<Option<f64>, String> {
+            match a.get(k) {
+                None => Ok(None),
+                Some(V::Num(x)) if x.is_finite() && *x > 0.0 => Ok(Some(*x)),
+                Some(v) => Err(format!("`{k}:` is a number above 0, not {v:?}")),
+            }
+        };
+        // with no data for the stock, the op's own values are its cutting data, said as the op's
+        if (a.contains_key("feed") || a.contains_key("vc")) && self.pending_cut.is_none() {
+            self.pending_cut = Some(Cutting {
+                vc: t.vc,
+                f: t.f,
+                ap: t.ap,
+                source: "the tool's".into(),
+            });
+        }
+        if let Some(f) = own("feed")? {
+            t.f = f;
+            t.source = format!("{}; f: the op's feed", t.source);
+            if let Some(c) = self.pending_cut.as_mut() {
+                c.f = f;
+                c.source = format!("{}; f: the op's feed", c.source);
+            }
+        }
+        if let Some(vc) = own("vc")? {
+            t.vc = vc;
+            t.source = format!("{}; vc: the op's", t.source);
+            if let Some(c) = self.pending_cut.as_mut() {
+                c.vc = vc;
+                c.source = format!("{}; vc: the op's", c.source);
+            }
         }
         Ok((t, st))
     }
@@ -393,7 +538,36 @@ impl TurnCam {
     fn call(&mut self, name: &str, f: &str, a: &BTreeMap<String, V>, dir: &Path) -> Result<V, String> {
         let op =
             |me: &mut TurnCam, kind: &str, r: Result<OpPath, ops::OpError>, s: usize| -> Result<V, String> {
-                let p = r.map_err(|e| format!("{kind}: {e:?}"))?;
+                let mut p = r.map_err(|e| format!("{kind}: {e:?}"))?;
+                // the op's own spindle speed (G97, constant rpm) and coolant
+                match a.get("rpm") {
+                    None => {}
+                    Some(V::Num(n)) if n.is_finite() && *n >= 1.0 && n.fract() == 0.0 => {
+                        p.spindle = ops::Spindle::Rpm(*n)
+                    }
+                    Some(v) => return Err(format!("`rpm:` is a whole number of rpm, not {v:?}")),
+                }
+                if let Some(c) = a.get("coolant") {
+                    // by the words' table (forge-turn's), never a match on built-in-like words
+                    let c = match c {
+                        V::Str(w) => forge_turn::post::coolant_of_word(w)
+                            .ok_or("coolant: \"flood\", \"mist\", \"through\" or \"off\"")?,
+                        _ => return Err("coolant: \"flood\", \"mist\", \"through\" or \"off\"".into()),
+                    };
+                    let w = forge_turn::post::coolant_word(c);
+                    if let Some(m) = &me.setups[s].1.machine
+                        && c != forge_post::Coolant::Off
+                        && !m.coolants.is_empty()
+                        && !m.coolants.iter().any(|x| x == w)
+                    {
+                        return Err(format!(
+                            "coolant: the machine `{}` has no {w} coolant (it has: {})",
+                            m.name,
+                            m.coolants.join(", ")
+                        ));
+                    }
+                    p.coolant = Some(c);
+                }
                 me.paths.push((name.to_string(), s, p));
                 me.ops.push(OpOut {
                     name: name.into(),
@@ -498,10 +672,39 @@ impl TurnCam {
                         );
                     }
                 };
+                // a second operation: the part turned end for end, the stock what the first left
+                // of it once parted off (its exact stock grown by 1 µm, from the blade's far side
+                // on), the jaws on a diameter turned there
+                let second =
+                    match a.get("from") {
+                        None => None,
+                        Some(V::Setup(k)) => Some(self.second_op(*k, *pi, &chuck)?),
+                        Some(_) => return Err(
+                            "from: SETUP (the lathe setup this one continues, the part turned end for end)"
+                                .into(),
+                        ),
+                    };
+                let (part, bar_r, bar_front, start, grip_r) = match second {
+                    Some((part, start, grip_r)) => {
+                        let bb = bbox_of(&start);
+                        let bar_r = match a.get("bar") {
+                            Some(_) => 0.5 * num(a, "bar", None)?,
+                            None => bb[2],
+                        };
+                        (part, bar_r, bb[3], Some(start), Some(grip_r))
+                    }
+                    None => (
+                        self.parts[*pi].clone(),
+                        0.5 * num(a, "bar", None)?,
+                        num(a, "front", None)?,
+                        None,
+                        None,
+                    ),
+                };
                 let s = Setup {
-                    part: self.parts[*pi].clone(),
-                    bar_r: 0.5 * num(a, "bar", None)?,
-                    bar_front: num(a, "front", None)?,
+                    part,
+                    bar_r,
+                    bar_front,
                     chuck,
                     fixture_clearance: limit(a, "clearance", 1.0, 1000.0)?,
                     holder_clearance: limit(a, "holder_clearance", 0.25, 1000.0)?,
@@ -510,8 +713,10 @@ impl TurnCam {
                     machine,
                     place,
                     fixtures: Vec::new(),
+                    start,
+                    grip_r,
                 };
-                s.check().map_err(|e| format!("{e:?}"))?;
+                s.check().map_err(|forge_turn::ops::SetupError::Bad(m)| m)?;
                 self.setup_part.push(*pi);
                 self.setups.push((name.to_string(), s));
                 Ok(V::Setup(self.setups.len() - 1))
@@ -636,6 +841,11 @@ impl TurnCam {
                 let si = self.setup_of(a)?;
                 let post_name = text(a, "post", None)?;
                 let number = num(a, "number", Some(1.0))? as u32;
+                let inch = match text(a, "units", Some("mm"))?.as_str() {
+                    "mm" => false,
+                    "inch" => true,
+                    _ => return Err("units: \"mm\" or \"inch\"".into()),
+                };
                 // the turret's index point between ops: `index: (X diameter, Z)` of the
                 // programmed point, by default 2 mm outside the bar and before its front by 2 mm or
                 // by the tools' reach behind their tips (post::default_index)
@@ -664,7 +874,7 @@ impl TurnCam {
                         return Err("index: (X, Z), the tool-change point: X a diameter of at least 0".into());
                     }
                 };
-                self.program(name, si, &post_name, number, index);
+                self.program(name, si, &post_name, number, inch, index);
                 Ok(V::Num(0.0))
             }
             x => Err(format!("`{x}` is not a turning built-in")),
@@ -672,7 +882,9 @@ impl TurnCam {
     }
 
     /// Posts the setup's ops, reads the text back, certifies the path it means.
-    fn program(&mut self, name: &str, si: usize, post_name: &str, number: u32, index: [f64; 2]) {
+    /// In inches (`units: "inch"`): lengths and the lead in inches, feeds in inch/rev, the
+    /// surface speed in ft/min, read back to mm exactly before it is certified.
+    fn program(&mut self, name: &str, si: usize, post_name: &str, number: u32, inch: bool, index: [f64; 2]) {
         let mut out = ProgramOut {
             name: name.into(),
             post: post_name.into(),
@@ -684,6 +896,7 @@ impl TurnCam {
         let job: Vec<OpPath> = idx.iter().map(|&i| self.paths[i].2.clone()).collect();
         let s = &self.setups[si].1;
         let r = post::Dialect::get(post_name)
+            .and_then(|d| if inch { d.inch() } else { Ok(d) })
             .map_err(|e| format!("{e:?}"))
             .and_then(|d| {
                 if let Some(m) = &s.machine
@@ -692,6 +905,16 @@ impl TurnCam {
                     self.warnings.push(format!(
                         "the machine `{}` speaks `{}`, the program is posted as `{post_name}`",
                         m.name, m.control
+                    ));
+                }
+                // an inch step coarser than the tolerance: a coordinate exact in mm may post up
+                // to half a step past it, which the certifier then refuses (rightly); say why
+                let (un, ud) = d.mm_per_unit(d.decimals);
+                let step = un / ud;
+                if d.inch && step > s.tol {
+                    self.warnings.push(format!(
+                        "in inches `{post_name}` writes {} decimals, a step of {step} mm, coarser than the setup's tol: {} mm: a finish may post past the tolerance and be refused (tol: {} or more, or units: \"mm\")",
+                        d.decimals, s.tol, (2.0 * step * 1000.0).ceil() / 1000.0
                     ));
                 }
                 let q = post::quantize_indexed(&job, number, name, &d, Some(index))

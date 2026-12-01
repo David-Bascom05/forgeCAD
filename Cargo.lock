@@ -462,14 +462,17 @@ name = "forge-cam-lang"
 version = "0.1.0"
 dependencies = [
  "forge-agent",
+ "forge-asm",
  "forge-cam",
  "forge-cam-3d",
  "forge-cam-geom",
  "forge-dirs",
+ "forge-geom",
  "forge-git",
  "forge-lang",
  "forge-library",
  "forge-machine",
+ "forge-machine-builder",
  "forge-machine-lang",
  "forge-material",
  "forge-math",
@@ -479,6 +482,7 @@ dependencies = [
  "forge-sketch",
  "forge-step",
  "forge-tooling",
+ "forge-topo",
  "forge-turn-lang",
  "forge-workholding",
  "forge-workholding-builder",
@@ -527,6 +531,7 @@ dependencies = [
  "forge-import",
  "forge-keep",
  "forge-lang",
+ "forge-machine",
  "forge-machine-builder",
  "forge-machine-lang",
  "forge-material",
@@ -534,6 +539,7 @@ dependencies = [
  "forge-mesh",
  "forge-model",
  "forge-ops",
+ "forge-post",
  "forge-step",
  "forge-tooling-builder",
  "forge-topo",
@@ -749,6 +755,7 @@ name = "forge-machine-builder"
 version = "0.1.0"
 dependencies = [
  "forge-dirs",
+ "forge-geom",
  "forge-lang",
  "forge-library",
  "forge-machine",
@@ -995,6 +1002,7 @@ version = "0.1.0"
 dependencies = [
  "forge-geom",
  "forge-math",
+ "forge-ops",
  "forge-topo",
 ]
 
@@ -1137,6 +1145,7 @@ dependencies = [
  "forge-lang",
  "forge-material",
  "forge-memo",
+ "forge-post",
  "forge-tooling",
  "forge-turn",
 ]

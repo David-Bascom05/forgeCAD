@@ -4,6 +4,7 @@
 
 [[workholding]]
 name = "haas-vise-05-0404"
+label = "Haas 6\" CrossOver vise (05-0404)"
 kind = "vise"
 vendor = "Haas"
 product = "6 in single-station CrossOver vise, 9 in opening (PN 05-0404, Haas Workholding by Kurt: the DX6)"
@@ -28,6 +29,7 @@ taken = "2026-11-25"
 
 [[workholding]]
 name = "haas-vise-05-0405"
+label = "Haas 4\" CrossOver vise (05-0405)"
 kind = "vise"
 vendor = "Haas"
 product = "4 in single-station CrossOver vise, 6-1/2 in opening (PN 05-0405, Haas Workholding by Kurt: the DX4)"

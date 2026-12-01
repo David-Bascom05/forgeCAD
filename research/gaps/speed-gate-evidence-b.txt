@@ -1,0 +1,21 @@
+hub app: main 22870028 branch 22874030 +4002 (+0.0175%); alloc call deltas {'malloc': 0, 'free': 0, 'realloc': 0, 'calloc': 0}; forge callees 1334, with different call counts 6
+    +17 calls  core::ptr::drop_glue  (main 5201, branch 5218)
+    -8 calls  <forge_lang::syntax::Seg as core::cmp::Ord>::cmp  (main 14, branch 6)
+    -4 calls  <hashbrown::map::HashMap<alloc::string::String, alloc::rc::Rc<forge_lang::sketch::Solved>, std::hash::random::  (main 4, branch 0)
+    -1 calls  forge_lang::builtins::builtin  (main 48, branch 47)
+    +1 calls  <forge_lang::builtins::Args>::opt  (main 65, branch 66)
+    +1 calls  <core::slice::iter::Iter<forge_lang::syntax::Arg> as core::iter::traits::iterator::Iterator>::any  (main 0, branch 1)
+quadarm app: main 41507027 branch 41512958 +5931 (+0.0143%); alloc call deltas {'malloc': 0, 'free': 0, 'realloc': 0, 'calloc': 0}; forge callees 1353, with different call counts 6
+    +18 calls  core::ptr::drop_glue  (main 11186, branch 11204)
+    -14 calls  <hashbrown::map::HashMap<alloc::string::String, alloc::rc::Rc<forge_lang::sketch::Solved>, std::hash::random::  (main 14, branch 0)
+    +2 calls  <forge_lang::builtins::Args>::opt  (main 69, branch 71)
+    -1 calls  forge_lang::builtins::builtin  (main 58, branch 57)
+    +1 calls  <core::slice::iter::Iter<forge_lang::syntax::Arg> as core::iter::traits::iterator::Iterator>::any  (main 0, branch 1)
+    -1 calls  <hashbrown::raw::RawTable<(forge_topo::name::Name, forge_lang::build::Origin)> as core::clone::Clone>::clone  (main 1, branch 0)
+gearbox app: main 193392642 branch 193433475 +40833 (+0.0211%); alloc call deltas {'malloc': 0, 'free': 0, 'realloc': 0, 'calloc': 0}; forge callees 1546, with different call counts 8
+    -47 calls  <forge_lang::syntax::Seg as core::cmp::Ord>::cmp  (main 70, branch 23)
+    +43 calls  core::ptr::drop_glue  (main 71688, branch 71731)
+    -33 calls  <hashbrown::map::HashMap<alloc::string::String, alloc::rc::Rc<forge_lang::sketch::Solved>, std::hash::random::  (main 33, branch 0)
+    +6 calls  <forge_lang::builtins::Args>::opt  (main 183, branch 189)
+    +4 calls  forge_lang::wired::only_with  (main 24, branch 28)
+    -4 calls  <hashbrown::raw::RawTable<(forge_topo::name::Name, forge_lang::build::Origin)> as core::clone::Clone>::clone  (main 4, branch 0)

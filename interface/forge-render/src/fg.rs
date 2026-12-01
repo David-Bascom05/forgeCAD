@@ -160,6 +160,10 @@ pub struct AsmView {
     pub joints: Vec<forge_lang::asm::JointOut>,
     pub mobility: usize,
     pub bom: Vec<(String, usize)>,
+    /// The BOM's lines, flat and top level, and the columns and level the document asks for.
+    pub bom_lines: std::sync::Arc<[Vec<forge_lang::bom::Line>; 2]>,
+    pub bom_spec: forge_lang::bom::Spec,
+    pub explodes: Vec<forge_lang::explode::View>,
     pub expects: Vec<forge_lang::asm::ExpectOut>,
     /// The overlap check's counts, when it ran: interferences, intended contacts.
     pub overlap: Option<(usize, usize)>,
@@ -195,6 +199,8 @@ pub struct Built {
     pub ok: bool,
     pub feats: Vec<FeatRow>,
     pub params: Vec<ParamRow>,
+    /// The part family's table, if it has one.
+    pub configs: Option<Box<forge_lang::configs::Table>>,
     pub issues: Vec<Issue>,
     pub measure: Option<Measure>,
     pub timings: Timings,
@@ -212,6 +218,12 @@ pub struct Built {
     pub sheets: Vec<SheetInfo>,
     /// Each thermoform's panel row and its wall-thickness map (world triangles).
     pub thermos: Vec<(crate::shell::thermo::ThermoRow, crate::thermo_view::Gfx)>,
+    /// The document's camera paths, when this build read them (None: unchanged).
+    pub campaths: Option<Vec<forge_lang::campath::CamPath>>,
+    /// The document's looks on faces (`look(..)`), when this build read them.
+    pub looks: Option<Vec<forge_lang::look::LookOut>>,
+    /// The document's lights, when this build read them (the outer None: unchanged).
+    pub lights: Option<Option<forge_lang::lights::DocLights>>,
     /// The first build's renderer and scene: pipelines are dear, made here and never in a frame.
     pub view: Option<ViewMade>,
     /// What Forge names each face and edge, when the text changed since the last.
@@ -247,7 +259,11 @@ impl Built {
         let mut s = match &self.measure {
             Some(m) => format!(
                 "{} · {} · {} faces · ",
-                if m.problems == 0 { "valid" } else { "INVALID" },
+                if m.problems == 0 {
+                    "valid"
+                } else {
+                    "Not a valid solid"
+                },
                 crate::shell::ux::show(m.volume, crate::shell::ux::Qty::Volume, sys),
                 m.faces
             ),
@@ -536,26 +552,43 @@ fn line_of(src: &str, at: u32) -> usize {
     src[..(at as usize).min(src.len())].matches('\n').count() + 1
 }
 
-/// The browser's rows with the decals' among them, each where its statement is (they make
-/// nothing the kernel builds, so they are not among the run's features).
-fn with_decals(mut feats: Vec<FeatRow>, run: &Run, src: &str) -> Vec<FeatRow> {
-    let first = run.feats.len().min(feats.len());
-    for (own, d) in (first..).zip(&run.decals) {
-        let line = line_of(src, d.span.lo);
-        let at = feats[..own].iter().position(|f| f.line > line).unwrap_or(own);
+/// The browser's rows with the decals, looks, camera paths and lights among them, each where its
+/// statement is (they make nothing the kernel builds, so they are not among the run's features),
+/// among the document's own rows (a component's rows follow those).
+fn with_extras(mut feats: Vec<FeatRow>, run: &Run, src: &str) -> Vec<FeatRow> {
+    let mut own = run.feats.len().min(feats.len());
+    let row =
+        |id: &str, kind: &str, lo: u32, status: Status, reads: &[forge_lang::error::ParamKey]| FeatRow {
+            id: id.to_string(),
+            kind: kind.into(),
+            line: line_of(src, lo),
+            status,
+            dims: vec![],
+            reads: reads.to_vec(),
+            frame: None,
+        };
+    let mut extras: Vec<FeatRow> = vec![];
+    for d in &run.decals {
         let gone = run.body.is_some() && d.faces.is_empty();
-        feats.insert(
-            at,
-            FeatRow {
-                id: d.id.clone(),
-                kind: "decal".into(),
-                line,
-                status: if gone { Status::NotBuilt } else { Status::Ok },
-                dims: vec![],
-                reads: d.reads.clone(),
-                frame: None,
-            },
-        );
+        let status = if gone { Status::NotBuilt } else { Status::Ok };
+        extras.push(row(&d.id, "decal", d.span.lo, status, &d.reads));
+    }
+    for l in &run.looks {
+        let gone = run.body.is_some() && l.faces.is_empty();
+        let status = if gone { Status::NotBuilt } else { Status::Ok };
+        extras.push(row(&l.id, "look", l.span.lo, status, &l.reads));
+    }
+    for p in &run.campaths {
+        extras.push(row(&p.id, "camera_path", p.span.lo, Status::Ok, &p.reads));
+    }
+    if let Some(l) = &run.lights {
+        extras.push(row(&l.id, "lights", l.span.lo, Status::Ok, &l.reads));
+    }
+    extras.sort_by_key(|r| r.line);
+    for r in extras {
+        let at = feats[..own].iter().position(|f| f.line > r.line).unwrap_or(own);
+        feats.insert(at, r);
+        own += 1;
     }
     feats
 }
@@ -598,7 +631,7 @@ pub fn rows(run: &Run, src: &str) -> (Vec<FeatRow>, Vec<ParamRow>, Vec<Issue>) {
             frame: f.frame,
         })
         .collect();
-    let feats = with_decals(feats, run, src);
+    let feats = with_extras(feats, run, src);
     let mut seen = std::collections::HashSet::new();
     let params = run
         .shared
@@ -617,8 +650,33 @@ pub fn rows(run: &Run, src: &str) -> (Vec<FeatRow>, Vec<ParamRow>, Vec<Issue>) {
                 .unwrap_or("")
                 .to_string(),
             links: p.links.iter().cloned().collect(),
-            used_by: uses.get(&p.key).cloned().unwrap_or_default(),
+            used_by: uses.get(&p.key).cloned().unwrap_or_else(|| {
+                // what isn't a number (a section's designation) drives no dimension: the
+                // statements that read it
+                let mut by: Vec<String> = Vec::new();
+                if !p.key.owner.is_empty() || !matches!(p.value, Value::Str(_)) {
+                    return by;
+                }
+                let word = |t: &str| {
+                    t.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                        .any(|w| w == p.key.name)
+                };
+                for f in &run.feats {
+                    let s = crate::shell::fg::statement_of(&f.id).to_string();
+                    if by.contains(&s) {
+                        continue;
+                    }
+                    let reads = f.reads.iter().any(|k| **k == p.key)
+                        || crate::shell::sheet::call_args(src, &s)
+                            .is_some_and(|(_, args)| args.iter().any(|a| word(&a.1)));
+                    if reads {
+                        by.push(s);
+                    }
+                }
+                by
+            }),
             structural: run.observed.contains(&p.key),
+            measured: run.measured.contains(&p.key),
             line: line_of(src, p.span.lo),
         })
         .collect();
@@ -659,6 +717,32 @@ pub fn rows(run: &Run, src: &str) -> (Vec<FeatRow>, Vec<ParamRow>, Vec<Issue>) {
         }
     };
     let mut issues: Vec<Issue> = run.errors.iter().map(|e| issue(e, Severity::Error)).collect();
+    // a part that built but is no valid solid is a failed build: an error, on the feature that
+    // made the body, which every export refuses (research/kernel-audit/export-integrity.md)
+    if let Some(m) = run.measure.as_ref().filter(|m| m.problems > 0) {
+        let first = m.invalid.first();
+        let feat = first.and_then(|p| run.feats.iter().find(|f| f.id == p.body));
+        let (line, col) = feat.map_or((0, 0), |f| {
+            let (l, c, ..) = f.span.lines(src);
+            (l, c)
+        });
+        let text = first.map_or_else(
+            || "The part isn't a valid solid; it won't export".to_string(),
+            |p| invalid_words(p, m.problems),
+        );
+        issues.push(Issue {
+            severity: Severity::Error,
+            kind: "InvalidSolid".into(),
+            text,
+            line,
+            col,
+            fixes: vec![],
+            feature: feat.map(|f| f.id.clone()),
+            asm: None,
+            stale: false,
+            detail: None,
+        });
+    }
     for w in &run.warnings {
         let (kind, span, text) = match w {
             Warning::Lint(e) => {
@@ -981,8 +1065,9 @@ pub fn export_mesh(
     let name = out
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    // refused (no file) when the build failed or the part is no valid solid (meshfile::export)
     let (bytes, said) = mesh_file(src, part, &name, f)?;
-    forge_dirs::fs::write(out, &bytes).map_err(|e| format!("{}: {e}", out.display()))?;
+    forge_dirs::fs::write_atomic(out, &bytes).map_err(|e| format!("{}: {e}", out.display()))?;
     Ok(said)
 }
 
@@ -1238,7 +1323,10 @@ impl Worker {
                     .asm_checked_rows
                     .iter()
                     .filter(|r| !issues.iter().any(|i| i.kind == r.kind && i.text == r.text))
-                    .map(|r| Issue { stale: true, ..r.clone() })
+                    .map(|r| Issue {
+                        stale: true,
+                        ..r.clone()
+                    })
                     .collect();
                 issues.extend(kept);
             }
@@ -1247,6 +1335,7 @@ impl Worker {
                 ok: run.ok(),
                 feats,
                 params,
+                configs: run.props.configs.clone(),
                 issues,
                 measure: run.measure.clone(),
                 timings: run.timings.clone(),
@@ -1258,6 +1347,9 @@ impl Worker {
                 delta: None,
                 sheets: vec![],
                 thermos: vec![],
+                campaths: Some(run.campaths.clone()),
+                looks: Some(run.looks.clone()),
+                lights: Some(run.lights.as_deref().cloned()),
                 view,
                 anchors,
                 inspect: asm.as_ref().map(|a| a.inspect.clone()),
@@ -1346,6 +1438,7 @@ impl Worker {
                 ok: true,
                 feats,
                 params,
+                configs: checked.props.configs.clone(),
                 issues,
                 measure: None,
                 timings: checked.timings.clone(),
@@ -1357,6 +1450,9 @@ impl Worker {
                 delta: None,
                 sheets: vec![],
                 thermos: vec![],
+                campaths: None,
+                looks: None,
+                lights: None,
                 view,
                 anchors: None,
                 asm: None,
@@ -1487,6 +1583,7 @@ impl Worker {
                 ok: run.ok(),
                 feats,
                 params,
+                configs: run.props.configs.clone(),
                 issues,
                 measure: run.measure.clone(),
                 timings: run.timings.clone(),
@@ -1498,6 +1595,9 @@ impl Worker {
                 delta,
                 sheets,
                 thermos: thermo_views(&run),
+                campaths: Some(run.campaths.clone()),
+                looks: Some(run.looks.clone()),
+                lights: Some(run.lights.as_deref().cloned()),
                 view,
                 anchors,
                 asm: None,
@@ -1515,7 +1615,14 @@ impl Worker {
                 checked: checks,
                 cutlist: Some(crate::shell::weld_ui::CutList::of(&run.welds)),
                 decals: Some({
-                    let list = crate::decal::of_run(&run.decals);
+                    // the looks under the decals: their appearances from the project's library,
+                    // then ForgeCAD's (read only when the part has a look)
+                    let list = if run.looks.is_empty() {
+                        crate::decal::of_run(&run.decals)
+                    } else {
+                        let (lib, _) = crate::studio::appearance::Appearances::load(self.dir.as_deref());
+                        crate::decal::of_run_all(&run.looks, &run.decals, &lib)
+                    };
                     crate::decal::Decals {
                         key: if list.is_empty() {
                             0
@@ -1924,6 +2031,12 @@ fn asm_view(
         joints: out.joints.clone(),
         mobility: out.mobility,
         bom: out.bom.clone(),
+        bom_lines: std::sync::Arc::new([
+            forge_lang::bom::lines(out, forge_lang::bom::Level::Flat),
+            forge_lang::bom::lines(out, forge_lang::bom::Level::Top),
+        ]),
+        bom_spec: out.more.bom_spec.clone(),
+        explodes: out.more.explodes.clone(),
         expects: out.expects.clone(),
         overlap: out.overlap.as_ref().map(|_| (out.interferences, out.intended)),
         timings: out.timings.clone(),
@@ -2829,9 +2942,11 @@ impl Session {
         // Only the sync server may persist the acknowledged document there.
         #[cfg(target_arch = "wasm32")]
         if self.served() {
-            if !self.sync.as_ref().is_some_and(|link| {
-                link.ready() && link.pending() == 0 && link.snapshot().1 == self.src
-            }) {
+            if !self
+                .sync
+                .as_ref()
+                .is_some_and(|link| link.ready() && link.pending() == 0 && link.snapshot().1 == self.src)
+            {
                 return Err("Waiting for the server to confirm these edits.".into());
             }
             self.saved = self.src.clone();
@@ -2899,9 +3014,21 @@ fn closing_before_the_next_poll_keeps_the_offline_edit() {
         ca: None,
     };
     let link = forge_remote::Session::start(&remote, "part.fg", None).unwrap();
-    link.local(Op::Rename { from: "w".into(), to: "width".into() }, "shared width = 40\n".into()).unwrap();
+    link.local(
+        Op::Rename {
+            from: "w".into(),
+            to: "width".into(),
+        },
+        "shared width = 40\n".into(),
+    )
+    .unwrap();
     let pending = link.saved();
-    let mut editor = Session::new(Some(path.to_string_lossy().into_owned()), src.into(), None, Arc::new(|| {}));
+    let mut editor = Session::new(
+        Some(path.to_string_lossy().into_owned()),
+        src.into(),
+        None,
+        Arc::new(|| {}),
+    );
     editor.sync_file = Some(file);
     editor.sync = Some(Box::new(link));
     drop(editor);
@@ -2909,6 +3036,65 @@ fn closing_before_the_next_poll_keeps_the_offline_edit() {
     assert_eq!(reopened.kept_client().as_deref(), Some(pending.as_str()));
     drop(reopened);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// An invalid solid's first check problem in plain words, the check's kind left to the issue's
+/// chip: "A face of plate lies on the wrong side of its boundary (where plate meets round); it
+/// won't export. No automatic fix: edit round or plate."
+fn invalid_words(p: &forge_lang::validity::Invalid, problems: usize) -> String {
+    let body = p.body.as_str();
+    // "a face lies ..", "an edge has .." said of the body: "A face of plate lies .."
+    let reason = p.reason.as_str();
+    let said = ["a face's ", "a face ", "an edge ", "a corner "]
+        .iter()
+        .find_map(|lead| {
+            reason.strip_prefix(lead).map(|rest| {
+                let noun = lead.trim_end().trim_end_matches("'s");
+                format!("{noun} of {body} {rest}")
+            })
+        })
+        .unwrap_or_else(|| format!("{reason} (in {body})"));
+    // where: the features whose faces meet there ("the edge between a face made by plate and a
+    // face made by round": where plate meets round)
+    let mut made: Vec<String> = vec![];
+    for a in &p.at {
+        for part in a.split("made by ").skip(1) {
+            let f: String = part
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '[' | ']'))
+                .collect();
+            if !f.is_empty() && !made.contains(&f) {
+                made.push(f);
+            }
+        }
+    }
+    let at = match made.as_slice() {
+        [a, b, ..] => format!(" (where {a} meets {b})"),
+        [a] if a != body => format!(" (at {a})"),
+        _ => String::new(),
+    };
+    let more = if problems > 1 {
+        format!(
+            ", and {} more problem{}",
+            problems - 1,
+            if problems == 2 { "" } else { "s" }
+        )
+    } else {
+        String::new()
+    };
+    let mut fix: Vec<String> = made.iter().rev().cloned().collect();
+    if !fix.contains(&body.to_string()) {
+        fix.push(body.to_string());
+    }
+    let mut c = said.chars();
+    let said: String = c
+        .next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default();
+    format!(
+        "{said}{at}{more}; it won't export. No automatic fix: edit {}",
+        fix.join(" or ")
+    )
 }
 
 #[cfg(test)]
@@ -2922,7 +3108,11 @@ mod undrawn_tests {
     fn a_face_left_out_comes_with_its_border_and_place() {
         let body = crate::load::body("crank").expect("the crank bench part");
         let (_, _, none) = whole(&body, None);
-        assert_eq!(none, crate::shell::fg::Undrawn::default(), "a part that meshes leaves nothing out");
+        assert_eq!(
+            none,
+            crate::shell::fg::Undrawn::default(),
+            "a part that meshes leaves nothing out"
+        );
         let bad = body
             .face_ids()
             .find(|&f| matches!(body.face(f).surface, forge_geom::Surface::Plane(_)))
@@ -2938,10 +3128,19 @@ mod undrawn_tests {
         assert!(!f.why.is_empty());
         assert!(!f.edges.is_empty());
         let drawn: Vec<u32> = mesh.lods[0].edges.iter().map(|e| e.edge).collect();
-        assert!(f.edges.iter().all(|e| drawn.contains(e)), "{:?} in {drawn:?}", f.edges);
+        assert!(
+            f.edges.iter().all(|e| drawn.contains(e)),
+            "{:?} in {drawn:?}",
+            f.edges
+        );
         // its place is its own face's box: the middle inside it, and no bigger than the part
         let b = body.face_box(bad);
         assert!(b.x.lo <= f.center[0] && f.center[0] <= b.x.hi, "{:?}", f.center);
-        assert!(f.radius > 0.0 && (f.radius as f32) < mesh.radius * 2.0, "{}", f.radius);
+        assert!(
+            f.radius > 0.0 && (f.radius as f32) < mesh.radius * 2.0,
+            "{}",
+            f.radius
+        );
     }
 }
+

@@ -32,6 +32,8 @@ pub const NAMES: &[&str] = &[
     "splitface",
     "copybody",
     "movebody",
+    "scale",
+    "configs",
     "slide",
     "spin",
     "place",
@@ -41,7 +43,11 @@ pub const NAMES: &[&str] = &[
     "entity",
     "vary",
     "verts",
+    "in_context",
+    "camera_path",
+    "lights",
     "decal",
+    "look",
 ];
 
 /// A wired value.
@@ -144,6 +150,9 @@ pub fn call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
         "union" | "subtract" | "combine" => crate::bodies::combine(ev, name, args, span),
         "split" | "splitface" => crate::bodies::split(ev, name, args, span),
         "copybody" | "movebody" => crate::bodies::move_body(ev, name, args, span),
+        "scale" => crate::bodies::scale(ev, args, span),
+        "configs" => crate::configs::configs(ev, args, span),
+        "in_context" => crate::incontext::in_context(ev, args, span),
         "slide" | "spin" | "place" => crate::bodies::motion(ev, name, args, span),
         "text" => crate::media::text(ev, args, span),
         "import" => crate::media::import(ev, args, span),
@@ -151,7 +160,10 @@ pub fn call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
         "entity" => crate::media::entity(ev, args, span),
         "vary" => crate::fillets::vary(ev, args, span),
         "verts" => crate::verts::verts(ev, args, span),
+        "camera_path" => crate::campath::camera_path(ev, args, span),
+        "lights" => crate::lights::lights(ev, args, span),
         "decal" => crate::decal::decal(ev, args, span),
+        "look" => crate::look::look(ev, args, span),
         _ => Err(crate::error::Error::UnknownName {
             span,
             name: name.into(),

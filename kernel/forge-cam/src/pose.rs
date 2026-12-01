@@ -1,0 +1,199 @@
+//! A setup's pose of the part: a quarter-turn rotation, a signed permutation of the axes with
+//! determinant +1 (24 of them), taking the part's frame to the setup's (research/cam/gaps-plan.md
+//! 1a, side-face setups). Applied to a point it only moves and negates coordinates, so it is exact:
+//! a clearance shown in the setup's frame is the same clearance in the part's
+//! (verify/forge-cam Pose.lean).
+
+use forge_cam_geom::region::{Loop, P2, Region, Seg, p2};
+
+/// Rows of the rotation: setup coordinate i = Σ r[i][j] · part coordinate j.
+pub type Rot = [[i8; 3]; 3];
+
+pub const IDENTITY: Rot = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+
+/// The rotation applied to a point or a direction (exact: each coordinate is one of the
+/// part's, negated or not).
+pub fn apply(r: &Rot, v: [f64; 3]) -> [f64; 3] {
+    let row = |i: usize| -> f64 {
+        let mut s = 0.0;
+        for (j, &k) in r[i].iter().enumerate() {
+            match k {
+                1 => s = v[j],
+                -1 => s = -v[j],
+                _ => {}
+            }
+        }
+        s
+    };
+    [row(0), row(1), row(2)]
+}
+
+/// `a` after `b`.
+pub fn compose(a: &Rot, b: &Rot) -> Rot {
+    let mut out = [[0i8; 3]; 3];
+    for (i, row) in out.iter_mut().enumerate() {
+        for (j, x) in row.iter_mut().enumerate() {
+            *x = (0..3).map(|k| a[i][k] * b[k][j]).sum();
+        }
+    }
+    out
+}
+
+/// The inverse (the transpose).
+pub fn inverse(r: &Rot) -> Rot {
+    let mut out = [[0i8; 3]; 3];
+    for (i, row) in r.iter().enumerate() {
+        for (j, &x) in row.iter().enumerate() {
+            out[j][i] = x;
+        }
+    }
+    out
+}
+
+/// Whether `r` is a signed permutation with determinant +1.
+pub fn is_rotation(r: &Rot) -> bool {
+    let perm = (0..3)
+        .all(|i| r[i].iter().filter(|&&x| x != 0).count() == 1 && r[i].iter().all(|&x| x.abs() <= 1))
+        && (0..3).all(|j| (0..3).filter(|&i| r[i][j] != 0).count() == 1);
+    let det = r[0][0] as i32 * (r[1][1] as i32 * r[2][2] as i32 - r[1][2] as i32 * r[2][1] as i32)
+        - r[0][1] as i32 * (r[1][0] as i32 * r[2][2] as i32 - r[1][2] as i32 * r[2][0] as i32)
+        + r[0][2] as i32 * (r[1][0] as i32 * r[2][1] as i32 - r[1][1] as i32 * r[2][0] as i32);
+    perm && det == 1
+}
+
+/// The axis word (`+x`, `-y`, ..) as its unit direction.
+pub fn axis(word: &str) -> Option<[i8; 3]> {
+    Some(match word {
+        "+x" | "x" => [1, 0, 0],
+        "-x" => [-1, 0, 0],
+        "+y" | "y" => [0, 1, 0],
+        "-y" => [0, -1, 0],
+        "+z" | "z" => [0, 0, 1],
+        "-z" => [0, 0, -1],
+        _ => return None,
+    })
+}
+
+/// The pose whose up (setup +z) is the part's direction `up`, turned `quarters` quarter turns
+/// about it (counter-clockwise seen from above). With no turn, the setup's +x is the part's +x
+/// where `up` is not along x, else the part's +y.
+pub fn from_up(up: [i8; 3], quarters: i32) -> Rot {
+    // the setup's x and z in part coordinates; y = z × x
+    let x0: [i8; 3] = if up[0] != 0 { [0, 1, 0] } else { [1, 0, 0] };
+    let z = up;
+    let cross = |a: [i8; 3], b: [i8; 3]| -> [i8; 3] {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let mut x = x0;
+    let mut y = cross(z, x);
+    for _ in 0..quarters.rem_euclid(4) {
+        // a quarter turn about z, counter-clockwise: the new x is the old y
+        let nx = y;
+        y = cross(z, nx);
+        x = nx;
+    }
+    // rows: the setup's axes in part coordinates
+    [x, y, z]
+}
+
+/// A region moved by the rotation's xy part, for a rotation that keeps z or reverses it (`r[2]`
+/// is ±z): its loops reversed where that part mirrors, so the inside stays on the left.
+pub fn map_region(r: &Rot, rg: &Region) -> Region {
+    let m = |q: P2| {
+        let v = apply(r, [q.x, q.y, 0.0]);
+        p2(v[0], v[1])
+    };
+    let mirror = (r[0][0] as i32 * r[1][1] as i32 - r[0][1] as i32 * r[1][0] as i32) < 0;
+    Region {
+        loops: rg
+            .loops
+            .iter()
+            .map(|l| {
+                let segs: Vec<Seg> = l
+                    .segs
+                    .iter()
+                    .map(|s| match *s {
+                        Seg::Line { a, b } => Seg::Line { a: m(a), b: m(b) },
+                        Seg::Arc { a, b, c, ccw } => Seg::Arc {
+                            a: m(a),
+                            b: m(b),
+                            c: m(c),
+                            ccw: ccw != mirror,
+                        },
+                    })
+                    .collect();
+                let lp = Loop { segs };
+                if mirror { lp.reversed() } else { lp }
+            })
+            .collect(),
+    }
+}
+
+/// The box of a box rotated.
+pub fn map_box(r: &Rot, lo: [f64; 3], hi: [f64; 3]) -> ([f64; 3], [f64; 3]) {
+    let (a, b) = (apply(r, lo), apply(r, hi));
+    (
+        [a[0].min(b[0]), a[1].min(b[1]), a[2].min(b[2])],
+        [a[0].max(b[0]), a[1].max(b[1]), a[2].max(b[2])],
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_up_and_turn_is_a_rotation_taking_up_to_z() {
+        for w in ["+x", "-x", "+y", "-y", "+z", "-z"] {
+            let up = axis(w).unwrap();
+            for q in 0..4 {
+                let r = from_up(up, q);
+                assert!(is_rotation(&r), "{w} {q}: {r:?}");
+                let u = apply(&r, [up[0] as f64, up[1] as f64, up[2] as f64]);
+                assert_eq!(u, [0.0, 0.0, 1.0], "{w} {q}");
+                assert_eq!(compose(&inverse(&r), &r), IDENTITY);
+            }
+        }
+        // the four turns about one up are four different poses
+        let all: std::collections::BTreeSet<Rot> = (0..4).map(|q| from_up([0, -1, 0], q)).collect();
+        assert_eq!(all.len(), 4);
+        assert_eq!(from_up([0, 0, 1], 0), IDENTITY);
+    }
+
+    #[test]
+    fn a_region_keeps_its_inside_on_the_left() {
+        let sq = Region {
+            loops: vec![Loop {
+                segs: vec![
+                    Seg::Line {
+                        a: p2(0.0, 0.0),
+                        b: p2(2.0, 0.0),
+                    },
+                    Seg::Line {
+                        a: p2(2.0, 0.0),
+                        b: p2(2.0, 1.0),
+                    },
+                    Seg::Line {
+                        a: p2(2.0, 1.0),
+                        b: p2(0.0, 1.0),
+                    },
+                    Seg::Line {
+                        a: p2(0.0, 1.0),
+                        b: p2(0.0, 0.0),
+                    },
+                ],
+            }],
+        };
+        for q in 0..4 {
+            for up in [[0, 0, 1], [0, 0, -1]] {
+                let r = from_up(up, q);
+                let m = map_region(&r, &sq);
+                assert!(crate::leads::area(&m.loops[0].segs) > 0.0, "{up:?} {q}");
+            }
+        }
+    }
+}

@@ -259,6 +259,67 @@ pub fn move_body(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) ->
     Ok(feat(id, name, idx, hid, None))
 }
 
+/// `scale(of: BODIES, by: k | (kx, ky, kz), about: P)`: the bodies scaled about `about` (the
+/// origin unless given), by one factor or by one along each of the part's axes. A uniform scale
+/// keeps every face's kind; a stretch keeps planes and lines, and a cylinder, cone or torus
+/// only about an axis it stretches along or scales evenly across (else `Unsupported`, saying
+/// what). Every name is kept, so later features find their faces.
+pub fn scale(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
+    use crate::values::Dim;
+    not_in_sketch(ev, "scale", span)?;
+    let id = ev.take_id("scale", span)?;
+    let a = Args::bind(ev, "scale", &["of", "by", "about"], args, span)?;
+    if a.poisoned() {
+        return Ok(Value::Unresolved);
+    }
+    let of = body_ids(a.req("of")?, a.span("of"))?;
+    let factor = |v: &Value| -> R<f64> {
+        let n = crate::builtins::num_of(
+            v.clone(),
+            &[Dim::Ratio, Dim::Count],
+            a.span("by"),
+            "a scale factor",
+        )?;
+        if !(n.v.is_finite() && n.v > 0.0) {
+            return Err(crate::error::Error::BadValue {
+                span: a.span("by"),
+                what: "a scale factor (more than 0)",
+                value: n.v,
+            });
+        }
+        Ok(n.v)
+    };
+    let by = match a.req("by")? {
+        Value::Tuple(t) if t.len() == 3 => {
+            forge_math::Vec3::new(factor(&t[0])?, factor(&t[1])?, factor(&t[2])?)
+        }
+        v => {
+            let k = factor(&v)?;
+            forge_math::Vec3::new(k, k, k)
+        }
+    };
+    let about = match a.opt("about") {
+        // a place written out, (x, y, z), or a point of the part
+        Some(Value::Tuple(t)) if t.len() == 3 => {
+            let c = |k: usize| -> R<f64> {
+                Ok(crate::builtins::num_of(t[k].clone(), LEN, a.span("about"), "a coordinate")?.v)
+            };
+            forge_math::Point3::new(c(0)?, c(1)?, c(2)?)
+        }
+        Some(v) => crate::builtins::point_of(ev, v, a.span("about"))?,
+        None => forge_math::Point3::ORIGIN,
+    };
+    let f = Feature::Body(Box::new(BodyFeature::In {
+        bodies: Pick::Some(of),
+        feature: Feature::Body(Box::new(BodyFeature::Move {
+            steps: vec![Step::Scale { about, by }],
+            copy: false,
+        })),
+    }));
+    let (idx, hid) = ev.push_feature(&id, "scale", f, span, vec![])?;
+    Ok(feat(id, "scale", idx, hid, None))
+}
+
 /// `slide(along: DIR, by: L)`, `spin(about: AXIS, by: A)`, `place(PLANE)` (world to its frame).
 pub fn motion(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Value> {
     let names: &[&'static str] = match name {

@@ -544,6 +544,8 @@ impl Shell {
             .id_salt("home-account")
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                // two columns only where a session's row fits one: beside the side column at
+                // 1400 px it is one, scrolled
                 let wide = ui.available_width() >= 900.0;
                 ui.set_max_width(if wide { 1100.0 } else { 640.0 });
                 ui.spacing_mut().item_spacing = vec2(S2, S2);

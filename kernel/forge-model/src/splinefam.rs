@@ -416,6 +416,7 @@ pub fn spline_sweep(seed: u64) -> Part {
                 path,
                 ends: crate::PathEnds::Path,
                 op: Combine::New,
+                corners: Default::default(),
             })));
         }
         1 => {
@@ -436,6 +437,7 @@ pub fn spline_sweep(seed: u64) -> Part {
                 }],
                 ends: crate::PathEnds::Path,
                 op: Combine::New,
+                corners: Default::default(),
             })));
         }
         _ => {

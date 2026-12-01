@@ -135,6 +135,8 @@ pub struct Home {
     /// is up, Home's own while a document is), swapped back when it is shown again.
     pub was_on: bool,
     pub other_status: String,
+    /// A frame has been drawn: `was_on` holds where the last one was.
+    pub started: bool,
     /// `[home]` read from the settings once.
     loaded: bool,
     /// `[home]` as last written: written again only when it changed.
@@ -379,12 +381,24 @@ impl Shell {
         }
         // the view behind takes no pointer
         self.view_blocks.push(s);
+        // the agent's dictation key, as over a document: what is said lands in its box
+        self.voice_keys(&ctx);
         self.home_keys(&ctx);
         let bottom = s.height() - DOCS_H - STATUS_H;
-        let area = Rect::from_min_max(pos2(0.0, TITLE_H), pos2(s.width(), bottom));
+        self.home.narrow = s.width() <= NARROW_W;
+        // the side column (Browser, Agent, Versions) stays at Home's left: the agent is the
+        // app's, not a document's, and an empty project is chatted into its first part from
+        // there. A phone-wide window has room for Home only.
+        let side_w = if self.home.narrow { 0.0 } else { self.side_w() };
+        let side = Rect::from_min_max(pos2(0.0, TITLE_H), pos2(side_w, bottom));
+        let left = if side_w > 0.0 { side_w + 1.0 } else { 0.0 };
+        let area = Rect::from_min_max(pos2(left, TITLE_H), pos2(s.width(), bottom));
         ui.painter().rect_filled(area, 0.0, t.bg);
         self.title_bar(ui, s.width());
-        self.home.narrow = s.width() <= NARROW_W;
+        if side_w > 0.0 {
+            self.side(ui, side);
+            self.side_splitter(ui, side, s.width());
+        }
         let body = if self.home.narrow {
             let chips = self.home_chips(ui, area);
             Rect::from_min_max(pos2(area.left(), chips), area.max)
@@ -402,6 +416,8 @@ impl Shell {
         self.docs_confirm(&ctx);
         self.signin_window(&ctx);
         self.settings_window(&ctx);
+        // the agent's markup over Home too: what is marked is what is seen
+        self.markup_ui(ui);
         self.home_keep();
     }
 
@@ -411,6 +427,13 @@ impl Shell {
         if self.prefs.capture.is_some() {
             // Settings is taking a key for a command: it gets it
             self.shortcuts(ctx);
+            return;
+        }
+        // the side column's agent: its windows and its running turn take Esc first, as over a
+        // document
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape))
+            && (self.markup_escape(ctx) || self.agent.takes_escape(ctx))
+        {
             return;
         }
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {

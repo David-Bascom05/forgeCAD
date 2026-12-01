@@ -25,6 +25,8 @@ pub struct Model {
     pub grounded: Vec<String>,
     /// Each body's threads drawn by convention, in its frame (`Options::cosmetic_threads`).
     pub threads: Vec<Arc<Vec<crate::holes::Cosmetic>>>,
+    /// An assembly's saved exploded views (`NAME = explode(..)`).
+    pub explodes: Vec<crate::explode::View>,
 }
 
 impl Model {
@@ -38,11 +40,13 @@ impl Model {
                 files: vec![String::new()],
                 grounded: vec![],
                 threads: vec![Arc::new(run.threads.clone())],
+                explodes: vec![],
             });
         }
         let a = run.asm.as_ref()?;
         let mut m = Model {
             grounded: a.grounded.clone(),
+            explodes: a.more.explodes.clone(),
             ..Model::default()
         };
         for (k, (path, file, pose)) in a.occurrences.iter().enumerate() {

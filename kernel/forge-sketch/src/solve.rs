@@ -279,6 +279,69 @@ impl Sketch {
         Ok(self.solve_weighted(&w, None))
     }
 
+    /// `drag` for several points at once, and a circle's radius: a line's two ends carried
+    /// together, a rim pulled out. Each target is held exactly if the sketch still solves so;
+    /// otherwise they only pull, and everything ends where the constraints put it nearest.
+    pub fn drag_all(
+        &mut self,
+        points: &[(EntityId, Point2)],
+        radius: Option<(EntityId, f64)>,
+    ) -> Result<SolveReport, crate::SketchError> {
+        let before = self.params.clone();
+        let mut w = vec![1.0; self.params.len()];
+        let mut held = 0;
+        for &(p, at) in points {
+            let (px, py) = self.point_params(p)?;
+            w[px] = 1e3;
+            w[py] = 1e3;
+            self.params[px] = at.x;
+            self.params[py] = at.y;
+            self.constraints.push(ConstraintRec {
+                id: ConstraintId(0),
+                c: Constraint::Fixed(p),
+                data: [at.x, at.y],
+            });
+            held += 1;
+        }
+        if let Some((c, r)) = radius {
+            let Ok(Entity::Circle { r: k, .. }) = self.rec(c).map(|x| x.kind) else {
+                self.constraints.truncate(self.constraints.len() - held);
+                self.params = before;
+                return Err(crate::SketchError::WrongKind(c));
+            };
+            if !(r.is_finite() && r > 0.0) {
+                self.constraints.truncate(self.constraints.len() - held);
+                self.params = before;
+                return Err(crate::SketchError::BadValue);
+            }
+            w[k] = 1e3;
+            self.params[k] = r;
+            self.constraints.push(ConstraintRec {
+                id: ConstraintId(0),
+                c: Constraint::Radius(c, r),
+                data: [0.0, 0.0],
+            });
+            held += 1;
+        }
+        let exact = self.solve_weighted(&w, None);
+        self.constraints.truncate(self.constraints.len() - held);
+        if exact.status == Status::Solved {
+            return Ok(exact);
+        }
+        self.params = before;
+        for &(p, at) in points {
+            let (px, py) = self.point_params(p)?;
+            self.params[px] = at.x;
+            self.params[py] = at.y;
+        }
+        if let Some((c, r)) = radius
+            && let Ok(Entity::Circle { r: k, .. }) = self.rec(c).map(|x| x.kind)
+        {
+            self.params[k] = r;
+        }
+        Ok(self.solve_weighted(&w, None))
+    }
+
     /// Fixed, coincident, concentric, horizontal, vertical and axis-distance constraints tie
     /// parameters linearly; they are met exactly by tying, and only the free roots move.
     /// Returns the ties and which constraints are left as residual rows.

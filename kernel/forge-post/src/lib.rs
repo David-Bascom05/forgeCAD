@@ -131,7 +131,59 @@ pub struct Dialect {
     /// Lengths and feeds in inches (`PostOptions::inch`): `decimals` and `feed_decimals` are then
     /// the inch ones, and the program's integer units 10^-decimals inch.
     pub inch: bool,
+    /// A user's own post (`Dialect::user`, a project's `cam/posts/NAME.toml`): its codes are the
+    /// user's, cited by no source; the program says so in its reply.
+    pub user: bool,
     t: Table,
+}
+
+/// The most a user's post file may hold, in bytes.
+pub const USER_MAX: usize = 64 * 1024;
+
+/// Every `{name}` in a template.
+fn placeholders(s: &str) -> Vec<&str> {
+    let mut out = vec![];
+    let mut rest = s;
+    while let Some(i) = rest.find('{') {
+        let Some(j) = rest[i..].find('}') else { break };
+        out.push(&rest[i + 1..i + j]);
+        rest = &rest[i + j + 1..];
+    }
+    out
+}
+
+/// The strings of a value (a template or a list of them).
+fn strings(v: &toml::Val) -> Vec<&str> {
+    match v {
+        toml::Val::Str(s) => vec![s.as_str()],
+        toml::Val::Arr(a) => a.iter().flat_map(strings).collect(),
+        _ => vec![],
+    }
+}
+
+/// The keys the built-in dialects set, and the placeholders their templates use: what a user's
+/// post may say (nothing else is read, so nothing else may be written).
+fn builtin_words() -> (
+    std::collections::BTreeSet<String>,
+    std::collections::BTreeSet<String>,
+) {
+    let mut keys: std::collections::BTreeSet<String> = KEYS.iter().map(|k| k.to_string()).collect();
+    let mut holes = std::collections::BTreeSet::new();
+    for (_, src) in DIALECTS {
+        let Ok(root) = toml::parse(src) else { continue };
+        let Some(toml::Val::Table(t)) = root.get("dialect") else {
+            continue;
+        };
+        for (k, v) in t {
+            keys.insert(k.clone());
+            for s in strings(v) {
+                for h in placeholders(s) {
+                    holes.insert(h.to_string());
+                }
+            }
+        }
+    }
+    (keys, holes)
 }
 
 /// What a post may change of its dialect (`Dialect::with`). None keeps the dialect's own.
@@ -163,7 +215,7 @@ pub struct Cite {
 }
 
 /// The template keys a dialect may set; with `cite_required`, each one it sets is cited.
-pub const KEYS: [&str; 54] = [
+pub const KEYS: [&str; 55] = [
     "program_open",
     "program_close",
     "comment",
@@ -179,6 +231,7 @@ pub const KEYS: [&str; 54] = [
     "arc",
     "retract_home",
     "program_stop",
+    "optional_stop",
     "coolant_flood",
     "coolant_mist",
     "coolant_through",
@@ -244,6 +297,51 @@ impl Dialect {
         })
     }
 
+    /// A user's own post: a `[dialect]` table in the built-ins' format (docs/posts.md), read as
+    /// data only. Sandboxed: at most `USER_MAX` bytes; only the keys the built-in dialects set
+    /// and only the placeholders their templates use (anything else would be ignored, or printed
+    /// as it stands, so it is refused); its name is no built-in's or refused control's. No code
+    /// runs and nothing else is read. Its programs are posted, read back and certified as any.
+    pub fn user(src: &str) -> Result<Dialect, PostError> {
+        if src.len() > USER_MAX {
+            return Err(PostError::Dialect(format!(
+                "the file is {} bytes, more than a post's {USER_MAX}",
+                src.len()
+            )));
+        }
+        let mut d = Dialect::parse(src)?;
+        if DIALECTS.iter().any(|(n, _)| *n == d.name) || UNAVAILABLE.iter().any(|(n, _)| *n == d.name) {
+            return Err(PostError::Dialect(format!(
+                "name = \"{}\" is a built-in post's: give your own post a name of its own",
+                d.name
+            )));
+        }
+        let (keys, holes) = builtin_words();
+        for (k, v) in &d.t {
+            if !keys.contains(k) {
+                return Err(PostError::Dialect(format!(
+                    "`{k}` is not a post key (docs/posts.md lists them)"
+                )));
+            }
+            for s in strings(v) {
+                for h in placeholders(s) {
+                    if !holes.contains(h) {
+                        return Err(PostError::Dialect(format!(
+                            "`{k}` uses {{{h}}}, which no post fills (docs/posts.md lists them)"
+                        )));
+                    }
+                }
+            }
+        }
+        d.user = true;
+        Ok(d)
+    }
+
+    /// The source text of a built-in dialect (a user's post starts from a copy of one).
+    pub fn builtin_src(name: &str) -> Option<&'static str> {
+        DIALECTS.iter().find(|(n, _)| *n == name).map(|(_, s)| *s)
+    }
+
     pub fn parse(src: &str) -> Result<Dialect, PostError> {
         let root =
             toml::parse(src).map_err(|e| PostError::Dialect(format!("line {}: {}", e.line, e.what)))?;
@@ -298,6 +396,7 @@ impl Dialect {
             cites,
             assumes_modes: Vec::new(),
             inch: false,
+            user: false,
             extension: text(&t, "extension").unwrap_or("nc").to_string(),
             feed_decimals: decimals_of("feed_decimals", num(&t, "feed_decimals").unwrap_or(1.0))
                 .map_err(PostError::Dialect)?,
@@ -528,6 +627,9 @@ pub enum Rec {
     /// A program stop (the dialect's `program_stop`, M00): the control stops, spindle and
     /// coolant off, until the operator presses cycle start (between setups: to refixture).
     Stop,
+    /// An optional stop (the dialect's `optional_stop`, M01): the control stops only with its
+    /// optional-stop switch on (an op's `optional_stop: "message"`). Never a setup's stop.
+    OptionalStop,
     /// A probe (skip) move toward `to` at feed `f`: the control stops where the probe triggers
     /// and alarms if it reaches `to` untriggered (LinuxCNC G38.2, Grbl G38.2). The dialect's
     /// `probe_move` writes it, all three axis words; afterwards the position is unknown to the
@@ -607,6 +709,7 @@ pub enum QRec {
     Dwell(Q),
     Home,
     Stop,
+    OptionalStop,
     Probe([Q; 3], Q),
     ProbeOn(bool),
     ProbeProtected([Q; 3], Q),
@@ -644,6 +747,7 @@ pub enum Motion {
     Wcs(u32),
     /// A program stop: the control waits for the operator (M00).
     Stop,
+    OptionalStop,
     /// A probe (skip) move toward the point at the feed: it stops where the probe triggers.
     Probe([Q; 3], Q),
     /// The probe switched on or off (a macro whose small Z move is not published).
@@ -911,6 +1015,14 @@ fn comp_rules(p: &Program) -> Result<(), PostError> {
 }
 
 pub fn quantize(p: &Program, d: &Dialect) -> Result<QProgram, PostError> {
+    quantize_mapped(p, d).map(|(q, _)| q)
+}
+
+/// `quantize`, with where each of `p.recs` went: the index in the quantised records of the one
+/// it was written as (at most one each), one per record and one past the last. A record the
+/// dialect writes as nothing (a `Wcs(0)` where it has no work offset word: Heidenhain's) maps
+/// to the next one written.
+pub fn quantize_mapped(p: &Program, d: &Dialect) -> Result<(QProgram, Vec<usize>), PostError> {
     let k = d.decimals;
     let fk = d.feed_decimals;
     let inch = d.inch;
@@ -922,7 +1034,9 @@ pub fn quantize(p: &Program, d: &Dialect) -> Result<QProgram, PostError> {
     let mut at: Option<[f64; 3]> = None;
     comp_rules(p)?;
     probe_rules(p)?;
+    let mut map = Vec::with_capacity(p.recs.len() + 1);
     for r in &p.recs {
+        map.push(out.len());
         let from = at;
         match r {
             Rec::Rapid(v) | Rec::Line(v, _) | Rec::Arc { to: v, .. } => at = Some(*v),
@@ -1028,16 +1142,21 @@ pub fn quantize(p: &Program, d: &Dialect) -> Result<QProgram, PostError> {
             Rec::Dwell(s) => QRec::Dwell(quant(*s * 1000.0, 0)?),
             Rec::Home => QRec::Home,
             Rec::Stop => QRec::Stop,
+            Rec::OptionalStop => QRec::OptionalStop,
         });
     }
-    Ok(QProgram {
-        number: p.number,
-        title: p.title.clone(),
-        recs: out,
-        decimals: k,
-        feed_decimals: fk,
-        inch,
-    })
+    map.push(out.len());
+    Ok((
+        QProgram {
+            number: p.number,
+            title: p.title.clone(),
+            recs: out,
+            decimals: k,
+            feed_decimals: fk,
+            inch,
+        },
+        map,
+    ))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1134,6 +1253,7 @@ pub fn motions_with(p: &QProgram, params: (f64, f64)) -> Vec<Motion> {
             QRec::Comment(_) => {}
             QRec::Wcs(n) => out.push(Motion::Wcs(*n)),
             QRec::Stop => out.push(Motion::Stop),
+            QRec::OptionalStop => out.push(Motion::OptionalStop),
             QRec::Comp(c) => out.push(Motion::Comp(*c)),
             QRec::ToolChange { t, .. } => out.push(Motion::Tool(*t)),
             QRec::Spindle { rpm, cw } => out.push(Motion::Spindle(*rpm, *cw)),
@@ -1259,6 +1379,13 @@ fn no_probe(d: &Dialect, key: &str) -> PostError {
 }
 
 pub fn print(p: &QProgram, d: &Dialect) -> Result<String, PostError> {
+    print_mapped(p, d).map(|(s, _)| s)
+}
+
+/// `print`, with where each record begins: the text's 1-based line its output starts on, one
+/// per record of `p.recs` and one more past the last (a record that writes nothing starts where
+/// the next does). The text is `print`'s, byte for byte.
+pub fn print_mapped(p: &QProgram, d: &Dialect) -> Result<(String, Vec<usize>), PostError> {
     let k = d.decimals;
     let num_ = |q: Q| d.coord(q);
     let fnum = |q: Q| {
@@ -1312,7 +1439,18 @@ pub fn print(p: &QProgram, d: &Dialect) -> Result<String, PostError> {
             *slot = Some(v);
         }
     };
+    // the text lines written so far (a line may hold a newline of its template's)
+    let mut starts: Vec<usize> = Vec::with_capacity(p.recs.len() + 1);
+    let (mut counted, mut text_lines) = (0usize, 0usize);
+    let mut line_now = |lines: &[String]| -> usize {
+        for l in &lines[counted..] {
+            text_lines += 1 + l.matches('\n').count();
+        }
+        counted = lines.len();
+        text_lines + 1
+    };
     for r in &p.recs {
+        starts.push(line_now(&w.lines));
         match r {
             QRec::Comment(s) => w.comment(s),
             QRec::Comp(c) => {
@@ -1637,6 +1775,16 @@ pub fn print(p: &QProgram, d: &Dialect) -> Result<String, PostError> {
                     &[("ms", ms.to_string()), ("s", digits(*ms, 3, Point::Never))],
                 ));
             }
+            QRec::OptionalStop => {
+                let st = d.s("optional_stop");
+                if st.is_empty() {
+                    return Err(PostError::Unsupported {
+                        what: format!("an optional stop on {} (it states none)", d.name),
+                        fix: "a program stop instead (`stop:`), or no stop".into(),
+                    });
+                }
+                w.emit(st);
+            }
             QRec::Stop => {
                 let st = d.s("program_stop");
                 if st.is_empty() {
@@ -1662,6 +1810,8 @@ pub fn print(p: &QProgram, d: &Dialect) -> Result<String, PostError> {
             }
         }
     }
+    // past the last record: where the program's close begins
+    starts.push(line_now(&w.lines));
     for l in d.lines("program_close") {
         let l = fill(
             &l,
@@ -1679,7 +1829,7 @@ pub fn print(p: &QProgram, d: &Dialect) -> Result<String, PostError> {
     }
     let mut s = w.lines.join("\n");
     s.push('\n');
-    Ok(s)
+    Ok((s, starts))
 }
 
 fn write_moves(
@@ -1855,6 +2005,12 @@ pub fn read(text_: &str, d: &Dialect) -> Result<Vec<Motion>, ReadError> {
         .trim()
         .strip_prefix('M')
         .and_then(|m| m.parse().ok());
+    // the optional stop's M number (M01 is 1), when the dialect states one
+    let opt_m: Option<u32> = d
+        .s("optional_stop")
+        .trim()
+        .strip_prefix('M')
+        .and_then(|m| m.parse().ok());
     // the work offsets as G words (G54 ..): their numbers, when the dialect writes them so
     let wcs_g: Option<(u32, u32)> = (d.s("wcs") == "G{n}").then(|| {
         (
@@ -1993,6 +2149,7 @@ pub fn read(text_: &str, d: &Dialect) -> Result<Vec<Motion>, ReadError> {
                 88 => out.push(Motion::Coolant(Coolant::Through)),
                 9 | 89 => out.push(Motion::Coolant(Coolant::Off)),
                 m if stop_m == Some(*m) => out.push(Motion::Stop),
+                m if opt_m == Some(*m) => out.push(Motion::OptionalStop),
                 0 | 2 | 30 => {}
                 m => {
                     return Err(ReadError {
@@ -2388,6 +2545,124 @@ fn raw_tool(text_: &str, ln: usize) -> u32 {
             .unwrap_or(0);
     }
     0
+}
+
+/// A program using every record a post writes: a face pass, arcs (a full circle, a helix), a
+/// peck and a dwell cycle, a tap with `with_tap`, coolant and a dwell (tests and `post check`).
+pub fn sample_program(with_tap: bool) -> Program {
+    let mut recs = vec![
+        Rec::Comment("op1 (face)".into()),
+        Rec::Wcs(0),
+        Rec::ToolChange {
+            t: 1,
+            h: 1,
+            name: "flat-6".into(),
+        },
+        Rec::Spindle {
+            rpm: 9549.3,
+            cw: true,
+        },
+        Rec::Coolant(Coolant::Flood),
+        Rec::Rapid([-43.0, -43.0, 25.0]),
+        Rec::Rapid([-43.0, -43.0, 2.0]),
+        Rec::Line([-43.0, -43.0, -1.0], 300.0),
+        Rec::Line([43.0, -43.0, -1.0], 1200.0),
+        Rec::Arc {
+            to: [46.0, -40.0, -1.0],
+            c: [43.0, -40.0],
+            cw: false,
+            f: 1200.0,
+        },
+        Rec::Line([46.0, 40.0, -1.0], 1200.0),
+        // a full circle, then a helix down
+        Rec::Arc {
+            to: [46.0, 40.0, -1.0],
+            c: [40.0, 40.0],
+            cw: true,
+            f: 1000.0,
+        },
+        Rec::Arc {
+            to: [34.0, 40.0, -2.5],
+            c: [40.0, 40.0],
+            cw: true,
+            f: 1000.0,
+        },
+        Rec::Line([0.1 + 0.2, 1.0 / 3.0, -2.5], 1000.0),
+        Rec::Rapid([0.3, 0.3333333333333333, 25.0]),
+        Rec::Rapid([30.0, 0.0, 25.0]),
+        Rec::Cycle {
+            kind: CycleKind::Peck,
+            holes: vec![[30.0, 0.0], [0.0, 30.0], [-30.0, 0.0]],
+            z: -14.0,
+            r: 2.0,
+            clear: 25.0,
+            q: 4.0,
+            dwell: 0.0,
+            f: 150.0,
+        },
+        Rec::Rapid([0.0, -30.0, 25.0]),
+        Rec::Cycle {
+            kind: CycleKind::Dwell,
+            holes: vec![[0.0, -30.0]],
+            z: -3.0,
+            r: 2.0,
+            clear: 25.0,
+            q: 0.0,
+            dwell: 0.25,
+            f: 120.0,
+        },
+    ];
+    if with_tap {
+        recs.push(Rec::Cycle {
+            kind: CycleKind::Tap,
+            holes: vec![[0.0, -30.0]],
+            z: -10.0,
+            r: 2.0,
+            clear: 25.0,
+            q: 0.0,
+            dwell: 0.0,
+            f: 1000.0,
+        });
+    }
+    recs.extend([Rec::Dwell(0.5), Rec::Coolant(Coolant::Off), Rec::SpindleStop]);
+    Program {
+        number: 1001,
+        title: "flange (op 1)".into(),
+        recs,
+    }
+}
+
+/// The test program without what the dialect refuses by design (a dwell whose units no open
+/// source gives, a coolant whose code is machine-configured): those refusals are tested apart.
+pub fn sample_for(d: &Dialect, tap: bool) -> Program {
+    let mut p = sample_program(tap);
+    if d.s("dwell").is_empty() {
+        p.recs.retain(|r| {
+            !matches!(
+                r,
+                Rec::Dwell(_)
+                    | Rec::Cycle {
+                        kind: CycleKind::Dwell,
+                        ..
+                    }
+            )
+        });
+    }
+    if d.s("coolant_flood").is_empty() {
+        p.recs.retain(|r| !matches!(r, Rec::Coolant(_)));
+    }
+    p
+}
+
+/// A user's post checked (`forgecad post check`): the sample program, ended by the machine-home
+/// retract where the post has one, posted, printed and read back to the same motion.
+pub fn check_user(d: &Dialect) -> Result<String, String> {
+    let mut p = sample_for(d, false);
+    if !d.lines("retract_home").is_empty() {
+        p.recs.push(Rec::Home);
+    }
+    let q = quantize(&p, d).map_err(|e| format!("{e:?}"))?;
+    round_trip(&q, d).map(|(t, _)| t)
 }
 
 /// The round trip (G6): the motion our text means is exactly the program's.

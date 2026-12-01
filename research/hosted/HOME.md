@@ -47,8 +47,12 @@ operations' API is the gaps worker's (§3.4), which they checked on 2026-11-30. 
 
 - **Home is a tab**, pinned first in the document strip. It shows a house and the word "Home",
   cannot be closed, and is never a start page that goes away.
-- **Home fills the area under the title bar.** The ribbon, browser and view are gone while it is
-  active. The title bar, document strip and status bar stay.
+- **Home fills the area under the title bar, beside the side column.** The ribbon and view are
+  gone while it is active. The title bar, document strip, status bar and the side column (Model,
+  Agent, Versions) stay: the agent is the app's, not a document's, and an empty project is chatted
+  into its first part from there. Its dictation key and markup work over Home too. A phone-wide
+  window (≤ 480 px) has room for Home only. (Pre-verify's render step found the agent's tests
+  could not reach the Agent tab with nothing open; this is that fix.)
 - **No open document means Home.** It replaces "No document open", and that page's buttons move
   into Documents.
 - **The left nav** is 200 px wide: Documents, Account, Organization, Settings. Organization is shown

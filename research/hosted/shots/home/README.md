@@ -1,6 +1,6 @@
 # Home H1: review shots (research/hosted/HOME.md §9)
 
-Native shots come from the GUI tests (`interface/forge-render/tests/home_ui.rs`, `FORGE_SHOTS=DIR`) at 2x, 1400×860 unless the name says narrow (480×800). Web shots come from `web/tests/home_web.cjs` (`FORGE_WEB_SHOTS=DIR`) at 1400×860 and 480×800; that test checks each state in CI, and only the pictures stay local. Each is quantised to 128 colours.
+Native shots come from the GUI tests (`interface/forge-render/tests/home_ui.rs`, `FORGE_SHOTS=DIR`) at 2x, 1400×860 unless the name says narrow (480×800). Web shots come from `web/tests/home_web.cjs` (`FORGE_WEB_SHOTS=DIR`) at 1400×860 and 480×800; that test checks each state in CI, and only the pictures stay local. Each is quantised to 128 colours. Native shots were retaken after the side column was kept beside Home (HOME.md §2); Account is one scrolled column at 1400 px beside it.
 
 ## Native
 

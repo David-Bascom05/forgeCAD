@@ -39,6 +39,9 @@ extern "C" {
     /// The page's: a file handed to the person as a download (a photo, a recording).
     #[wasm_bindgen(js_namespace = window, js_name = forge_download)]
     fn page_download(name: &str, bytes: Uint8Array);
+    /// The page's: a PDF printed by the browser (a hidden frame's print dialog).
+    #[wasm_bindgen(js_namespace = window, js_name = forge_print)]
+    fn page_print(name: &str, bytes: Uint8Array);
     /// The page's: File > Save As, a name asked for.
     #[wasm_bindgen(js_namespace = window, js_name = forge_save_as)]
     fn page_save_as(name: &str);
@@ -520,18 +523,41 @@ impl Host {
                 Action::SaveAs => page_save_as(&self.gui.shell.name),
                 // File > Export STL / 3MF / OBJ: built here and handed to the browser's downloads
                 // (it did nothing: the desktop's file dialog has no page counterpart)
-                Action::ExportMesh(f) => {
-                    let Some(s) = &self.gui.fg else { continue };
-                    let name = format!("{}.{}", self.gui.shell.name.trim_end_matches(".fg"), f.ext());
-                    self.gui.shell.status = match crate::fg::mesh_file(&s.src, s.path.as_deref(), &name, f) {
-                        Ok((bytes, said)) => {
+                // a board's fabrication package or a schematic's PDF, to the browser's downloads
+                Action::Eda(c) => {
+                    self.gui.shell.status = match self.gui.eda_export(c) {
+                        Ok((name, bytes, said)) => {
                             page_download(&name, Uint8Array::from(&bytes[..]));
-                            said.replacen("Exported", "Downloaded", 1)
+                            format!("Downloaded {name}: {said}")
                         }
                         Err(e) => format!("Not exported: {e}"),
                     };
                 }
+                Action::ExportMesh(f) => {
+                    let Some(s) = &self.gui.fg else { continue };
+                    let name = format!("{}.{}", self.gui.shell.name.trim_end_matches(".fg"), f.ext());
+                    let said = match crate::fg::mesh_file(&s.src, s.path.as_deref(), &name, f) {
+                        Ok((bytes, said)) => {
+                            page_download(&name, Uint8Array::from(&bytes[..]));
+                            said.replacen("Exported", "Downloaded", 1)
+                        }
+                        // refused (a failed build, an invalid solid): nothing downloaded, the
+                        // Issues window up on why
+                        Err(e) => format!("Not exported: {e}"),
+                    };
+                    self.gui.export_said(said);
+                }
                 _ => {}
+            }
+        }
+        // a file made to keep: the browser's download
+        if let Some(o) = self.gui.shell.offer.take() {
+            if o.print {
+                page_print(&o.name, Uint8Array::from(&o.bytes[..]));
+                self.gui.shell.status = format!("{}: the browser's print dialog", o.name);
+            } else {
+                page_download(&o.name, Uint8Array::from(&o.bytes[..]));
+                self.gui.shell.status = format!("Downloaded {}", o.name);
             }
         }
         if let Some(w) = &mut self.gui.shell.cam
@@ -896,14 +922,15 @@ fn num(x: f64) -> Json {
 
 /// What the page (and the tests) read of the app: the open document, its last build's word,
 /// exact (the volume's bits too, to compare with a native build's).
-/// The Robot environment as the tests wait on it: up, built, the view fitted, what is selected.
-fn robot_json(g: &Gui) -> Json {
-    let Some(p) = &g.shell.robot else {
+/// The URDF environment as the tests wait on it: up, built, the view fitted, what is selected,
+/// its setup's file and whether it is written yet.
+fn urdf_json(g: &Gui) -> Json {
+    let Some(p) = &g.shell.urdf else {
         return Json::Null;
     };
     let sel = match &p.sel {
-        Some(crate::shell::robot::Sel::Link(n)) => format!("link:{n}").into(),
-        Some(crate::shell::robot::Sel::Joint(n)) => format!("joint:{n}").into(),
+        Some(crate::shell::urdf::Sel::Link(n)) => format!("link:{n}").into(),
+        Some(crate::shell::urdf::Sel::Joint(n)) => format!("joint:{n}").into(),
         None => Json::Null,
     };
     Json::obj(vec![
@@ -915,6 +942,27 @@ fn robot_json(g: &Gui) -> Json {
             p.error.as_ref().map_or(Json::Null, |e| e.1.clone().into()),
         ),
         ("sel", sel),
+        ("file", p.file.clone().into()),
+        ("pending", p.pending.is_some().into()),
+        ("said", p.said.clone().into()),
+        (
+            "reach",
+            p.reach.as_ref().map_or(Json::Null, |r| {
+                Json::obj(vec![
+                    ("link", r.link.clone().into()),
+                    (
+                        "reachable",
+                        r.result.as_ref().map_or(Json::Null, |o| o.reachable.into()),
+                    ),
+                ])
+            }),
+        ),
+        (
+            "export_refused",
+            p.export_refused
+                .as_ref()
+                .map_or(Json::Null, |e| format!("{}: {}", e.0, e.1).into()),
+        ),
     ])
 }
 
@@ -1035,6 +1083,38 @@ fn home_json(g: &Gui) -> Json {
             ]),
         ),
     ])
+}
+
+fn simplify_json(g: &Gui) -> Json {
+    let s = &g.shell.simplify;
+    let panel = s.panel.as_ref().map_or(Json::Null, |p| {
+        Json::obj(vec![
+            ("busy", p.busy.into()),
+            ("writing", p.writing.into()),
+            ("holes", p.holes.get_mm().map_or(Json::Null, num)),
+            (
+                "report",
+                p.ready().map_or(Json::Null, |r| Json::Str(r.report.clone())),
+            ),
+            (
+                "refused",
+                match &p.shown {
+                    Some(Err(e)) => e.words.clone().into(),
+                    _ => Json::Null,
+                },
+            ),
+            ("kept", num(p.keep_faces.values().map(|v| v.len()).sum::<usize>() as f64)),
+        ])
+    });
+    let link = s.link.as_ref().map_or(Json::Null, |l| {
+        Json::obj(vec![
+            ("source", l.source.clone().into()),
+            ("changed", l.changed.map_or(Json::Null, Json::from)),
+            ("busy", l.busy.into()),
+            ("problem", l.problem.clone().map_or(Json::Null, Json::from)),
+        ])
+    });
+    Json::obj(vec![("panel", panel), ("link", link)])
 }
 
 /// File > Import's dialog as the tests read it: where it is, its bodies, and its report.
@@ -1159,6 +1239,24 @@ fn state_json(g: &Gui, canvas: Json) -> String {
         ("status", crate::shell::shown(&g.shell.status).into_owned().into()),
         // Home: shown or not, the listing, and an import's rows (a test reads them)
         ("home", home_json(g)),
+        // the open board, for the electronics tests: its footprints and tracks, its checks shown
+        (
+            "pcb",
+            g.shell.pcb.as_ref().map_or(Json::Null, |e| {
+                let (footprints, tracks) = e.counts();
+                let (nets, offered) = e.offered();
+                Json::obj(vec![
+                    ("nets", num(nets as f64)),
+                    ("offered", num(offered as f64)),
+                    ("footprints", num(footprints as f64)),
+                    ("tracks", num(tracks as f64)),
+                    ("checks", e.checks_shown().into()),
+                    ("dirty", e.dirty().into()),
+                ])
+            }),
+        ),
+        ("schematic", g.shell.electronics.is_some().into()),
+        ("name", g.shell.name.clone().into()),
         // the section view: what the view draws cut, and what the View and Inspect tabs'
         // Section buttons say (tests/view_state.rs, web/tests/view_state.cjs)
         (
@@ -1211,7 +1309,30 @@ fn state_json(g: &Gui, canvas: Json) -> String {
             }),
         ),
         ("cam", cam_json(g)),
-        ("robot", robot_json(g)),
+        ("urdf", urdf_json(g)),
+        // weldments: the editor open (its member or statement), a tool dialog's kind, the cut
+        // list's sections row by row and its plates, the Parameters window up
+        (
+            "weld",
+            g.shell.fg.as_ref().map_or(Json::Null, |p| {
+                Json::obj(vec![
+                    (
+                        "edit",
+                        p.weld_edit
+                            .as_ref()
+                            .map_or(Json::Null, |w| w.member_id().unwrap_or(w.frame.clone()).into()),
+                    ),
+                    ("tool", p.tool.as_ref().map_or(Json::Null, |t| t.kind.into())),
+                    (
+                        "sections",
+                        Json::Arr(p.cutlist.lines.iter().map(|l| l.section.clone().into()).collect()),
+                    ),
+                    ("plates", num(p.cutlist.plates.len() as f64)),
+                    ("cutlist", p.cutlist_open.into()),
+                    ("params", p.params_open.into()),
+                ])
+            }),
+        ),
         // a pick of the view in flight (the host draws on until it is answered)
         ("pick_busy", g.pick_busy().into()),
         // Inspect > Wall: waiting for its button, working (how far), and its reading
@@ -1237,6 +1358,9 @@ fn state_json(g: &Gui, canvas: Json) -> String {
                     ])
                 }),
         ),
+        // Simplify: its panel (previewing, the preview's report as the CLI prints it, a refusal)
+        // and a derived document's link
+        ("simplify", simplify_json(g)),
         // where the shell's named things are, for the tests' clicks (`app_click`)
         (
             "places",
@@ -1248,12 +1372,31 @@ fn state_json(g: &Gui, canvas: Json) -> String {
                         n.starts_with("cam:")
                             || n.starts_with("tab:")
                             || n.starts_with("tool:")
-                            || n.starts_with("robot:")
+                            || n.starts_with("urdf:")
+                            || n.starts_with("asm:row:")
+                            || n.starts_with("asm:menu:")
                             || n.starts_with("electronics:")
                             || n.starts_with("measure:")
                             || n.starts_with("side:")
                             || n.starts_with("agent:")
                             || n.starts_with("status:")
+                            // a part's forms and its Parameters dialog's rows and fields
+                            || n.starts_with("fg:")
+                            // an assembly's dialogs (Bill of Materials, Explode, Cut)
+                            || n.starts_with("asm:")
+                            // a weldment's Cut List and its buttons
+                            || n.starts_with("weld:")
+                            || n.starts_with("fg:row:")
+                            || n.starts_with("fg:param:")
+                            || n.starts_with("fg:tool:")
+                            // an empty state's buttons (`ux::empty_state`), the simulation's tabs
+                            || n.starts_with("empty:")
+                            || n.starts_with("camsim:")
+                            || n.starts_with("pcb:")
+                            || n.starts_with("eda:")
+                            || n.starts_with("file")
+                            || n.starts_with("doc:")
+                            || n.starts_with("simplify:")
                     })
                     .map(|(n, r)| {
                         Json::obj(vec![
@@ -1278,9 +1421,14 @@ fn state_json(g: &Gui, canvas: Json) -> String {
 
 /// A workspace command as words, for the tests to drive it without a pointer: `select ID`,
 /// `edit ID`, `new-op FUNC`, `new-setup`, `tab K` (the open dialog's), `set ARG TEXT` (the op
-/// dialog's), `post`, `tools`, `checks`, `generate`, `close` (every window).
+/// dialog's), `put ID ARG TEXT` and `unset ID ARG` (a statement's keyword), `post`, `tools`,
+/// `checks`, `generate`, `close` (every window).
 fn cam_words(g: &mut Gui, words: &str) -> Result<(), String> {
     use crate::shell::cam::Cmd;
+    // an edge of the part picked for the op dialog's chain, by its description (`query`'s)
+    if let Some(d) = words.strip_prefix("pick-edge ") {
+        return g.cam_pick_edge(d).map(|_| ());
+    }
     let w = g.shell.cam.as_mut().ok_or("no machining document open")?;
     let (verb, rest) = words.split_once(' ').unwrap_or((words, ""));
     match verb {
@@ -1291,6 +1439,9 @@ fn cam_words(g: &mut Gui, words: &str) -> Result<(), String> {
             w.command(Cmd::NewOp(f));
         }
         "new-setup" => w.command(Cmd::NewSetup),
+        "new-lathe-setup" => w.command(Cmd::NewLatheSetup),
+        // the status bar's Issues chip: Simulation > Checks at the first issue
+        "issues" => w.command(Cmd::IssueChecks),
         "tab" => {
             let k: usize = rest.parse().map_err(|_| "tab K")?;
             if let Some(d) = &mut w.op_dlg {
@@ -1301,7 +1452,16 @@ fn cam_words(g: &mut Gui, words: &str) -> Result<(), String> {
         }
         "set" => {
             let (k, v) = rest.split_once(' ').unwrap_or((rest, ""));
-            w.op_dlg.as_mut().ok_or("no op dialog")?.set(k, v.into());
+            if let Some(d) = &mut w.op_dlg {
+                d.set(k, v.into());
+            } else {
+                // the setup dialog's keyword (`set from op1`)
+                let d = w.setup_dlg.as_mut().ok_or("no op or setup dialog")?;
+                match d.args.iter_mut().find(|(n, _)| n == k) {
+                    Some(x) => x.1 = v.into(),
+                    None => d.args.push((k.into(), v.into())),
+                }
+            }
         }
         // the tool library: narrowed, a tool shown, a new one derived from it or made
         "tools-find" => w.tools_find.text = rest.into(),
@@ -1317,6 +1477,12 @@ fn cam_words(g: &mut Gui, words: &str) -> Result<(), String> {
             w.tools_form = Some(crate::shell::cam::toollib::ToolForm::derived(&w.lib, x));
         }
         "tools-new" => w.tools_form = Some(crate::shell::cam::toollib::ToolForm::blank(&w.lib, forge_tooling::Kind::Flat)),
+        "put" => {
+            // a statement's keyword written (a test posts a program in inches: `put prog units "inch"`)
+            let (id, r) = rest.split_once(' ').ok_or("put ID ARG TEXT")?;
+            let (arg, text) = r.split_once(' ').ok_or("put ID ARG TEXT")?;
+            w.edit(&crate::shell::cam::doc::Edit::Set { id: id.into(), arg: arg.into(), text: text.into() });
+        }
         "unset" => {
             // a statement's keyword taken out (a test makes a setup unplaced: `unset op1 at`)
             let (id, arg) = rest.split_once(' ').ok_or("unset ID ARG")?;
@@ -1332,6 +1498,8 @@ fn cam_words(g: &mut Gui, words: &str) -> Result<(), String> {
         "post" => w.command(Cmd::PostProcess),
         "tools" => w.command(Cmd::ToolLibrary),
         "programs" => w.command(Cmd::Programs),
+        // NC Programs' Release Check (`forgecad cam F certify`)
+        "release" => crate::shell::cam::release_check(w),
         "quality" => w.command(Cmd::Quality),
         "checks" => w.command(Cmd::Checks),
         "generate" => w.command(Cmd::Generate),
@@ -1412,6 +1580,8 @@ fn cam_json(g: &Gui) -> Json {
         // the status bar's words in Manufacture (what was refused first)
         ("status_line", crate::shell::cam::status_line(w).into()),
         ("release_block", crate::shell::cam::release_block(w).map_or(Json::Null, Json::from)),
+        // the last Release Check's exit, as `forgecad cam F certify` (0 released, 3 in part, 1 refused)
+        ("release", w.release.as_ref().map_or(Json::Null, |(_, r)| (r.exit(false) as f64).into())),
         ("exported", (w.exported as f64).into()),
         (
             "colour_by",

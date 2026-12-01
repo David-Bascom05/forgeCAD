@@ -232,6 +232,7 @@ fn a_kernel_refusal_is_words() {
             })),
         },
         fit: None,
+        at: None,
     };
     let t = e.text();
     assert!(

@@ -328,7 +328,7 @@ fn a_hidden_part_is_served_as_geometry_only() {
     let root = std::env::temp_dir().join(format!("forge-hidden-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("acme/purchased")).unwrap();
-    let ex = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/robot");
+    let ex = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/urdf");
     for f in ["base.fg", "link.fg"] {
         std::fs::copy(ex.join(f), root.join("acme").join(f)).unwrap();
     }

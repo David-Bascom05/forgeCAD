@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 fn arm(tag: &str) -> PathBuf {
-    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/robot");
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/urdf");
     let d = std::env::temp_dir().join(format!("forge-provided-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
