@@ -1,0 +1,12 @@
+structural
+part = "pressure_cylinder.fg"
+domain = "revolved_quarter"
+fixed_z = "body.side(prof.section[0])"
+loaded = "body.side(prof.section[3])"
+pressure_mpa = 10
+young_mpa = 210000
+poisson = 0.3
+size_mm = 4
+probe_wall = "body.side(prof.section[3])"
+probe_offset_mm = 2
+probe_width_mm = 0.5

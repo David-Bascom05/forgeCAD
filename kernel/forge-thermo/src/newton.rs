@@ -11,14 +11,14 @@ use forge_math::{Vec3, dmath};
 
 /// A symmetric matrix over the nodes: a 3x3 block (row-major) for each ordered pair of nodes that
 /// share a triangle or a hinge.
-pub(crate) struct Blocks {
+pub struct Blocks {
     start: Vec<usize>,
     col: Vec<u32>,
-    pub(crate) val: Vec<[f64; 9]>,
+    pub val: Vec<[f64; 9]>,
 }
 
 impl Blocks {
-    pub(crate) fn new(nodes: usize, groups: &[&[usize]]) -> Blocks {
+    pub fn new(nodes: usize, groups: &[&[usize]]) -> Blocks {
         let mut adj: Vec<Vec<u32>> = (0..nodes).map(|k| vec![k as u32]).collect();
         for g in groups {
             for &u in *g {
@@ -37,8 +37,25 @@ impl Blocks {
         Blocks { start, col, val }
     }
 
+    pub(crate) fn nodes(&self) -> usize {
+        self.start.len() - 1
+    }
+
+    /// A zero-valued matrix with the same indexed block layout.
+    pub fn zeroed_like(&self) -> Self {
+        Self {
+            start: self.start.clone(),
+            col: self.col.clone(),
+            val: vec![[0.; 9]; self.col.len()],
+        }
+    }
+
+    pub(crate) fn graph(&self) -> (&[usize], &[u32]) {
+        (&self.start, &self.col)
+    }
+
     /// The block of nodes (u, v).
-    pub(crate) fn at(&self, u: usize, v: usize) -> usize {
+    pub fn at(&self, u: usize, v: usize) -> usize {
         let r = self.start[u]..self.start[u + 1];
         r.start
             + self.col[r]
@@ -46,14 +63,15 @@ impl Blocks {
                 .expect("nodes sharing a triangle")
     }
 
-    fn row(&self, u: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
+    /// Block indices and neighboring nodes for a matrix-vector product.
+    pub fn row(&self, u: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
         (self.start[u]..self.start[u + 1]).map(|k| (k, self.col[k] as usize))
     }
 }
 
 /// The nodes in the order of a nested dissection of their places on the reference plane: each
 /// half by the wider side's middle, the half's nodes next to the other half last.
-pub(crate) fn dissect(at: &[[f64; 2]], adj: &Blocks) -> Vec<u32> {
+pub(crate) fn dissect<const D: usize>(at: &[[f64; D]], adj: &Blocks) -> Vec<u32> {
     let mut out = Vec::with_capacity(at.len());
     let mut mark = vec![0u32; at.len()];
     let mut stamp = 0;
@@ -68,9 +86,9 @@ pub(crate) fn dissect(at: &[[f64; 2]], adj: &Blocks) -> Vec<u32> {
     out
 }
 
-fn split(
+fn split<const D: usize>(
     nodes: Vec<u32>,
-    at: &[[f64; 2]],
+    at: &[[f64; D]],
     adj: &Blocks,
     mark: &mut [u32],
     stamp: &mut u32,
@@ -80,14 +98,19 @@ fn split(
         out.extend(nodes);
         return;
     }
-    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    let (mut lo, mut hi) = ([f64::INFINITY; D], [f64::NEG_INFINITY; D]);
     for &k in &nodes {
-        for c in 0..2 {
+        for c in 0..D {
             lo[c] = lo[c].min(at[k as usize][c]);
             hi[c] = hi[c].max(at[k as usize][c]);
         }
     }
-    let axis = usize::from(hi[1] - lo[1] > hi[0] - lo[0]);
+    let mut axis = 0;
+    for c in 1..D {
+        if hi[c] - lo[c] > hi[axis] - lo[axis] {
+            axis = c;
+        }
+    }
     let mut by = nodes;
     by.sort_by(|&a, &b| {
         at[a as usize][axis]
@@ -214,7 +237,7 @@ impl Fronts<'_> {
             map[i as usize] = q as u32;
         }
         p.iter_mut().for_each(|v| *v = 0.0);
-        let mut w = vec![0.0; m * m];
+        let mut w = vec![0.0; m * (m + 1) / 2];
         let mut diag = vec![0.0; k];
         for c in 0..k {
             for q in self.ap[f + c]..self.ap[f + c + 1] {
@@ -232,52 +255,115 @@ impl Fronts<'_> {
             let u = take(c);
             let sc = self.sup[c as usize];
             let below = &self.rows[sc.rows.0 + sc.k..sc.rows.1];
-            let mc = below.len();
+            // Adjacent child rows often remain adjacent in the parent. Copy the
+            // matching runs together, preserving the addition order at each entry.
+            let mut runs: Vec<(usize, usize, usize)> = Vec::new();
             for (x, &gi) in below.iter().enumerate() {
                 let li = map[gi as usize] as usize;
-                for (y, &gj) in below[..=x].iter().enumerate() {
-                    let lj = map[gj as usize] as usize;
-                    let v = u[x * mc + y];
-                    if lj < k {
-                        p[li * k + lj] += v;
+                if let Some((_, start, count)) = runs.last_mut()
+                    && *start + *count == li
+                    && li != k
+                {
+                    *count += 1;
+                } else {
+                    runs.push((x, li, 1));
+                }
+                let begin = x * (x + 1) / 2;
+                let src = &u[begin..begin + x + 1];
+                for &(offset, start, len) in &runs {
+                    let target = if start < k {
+                        let first = li * k + start;
+                        &mut p[first..first + len]
                     } else {
-                        w[(li - k) * m + lj - k] += v;
+                        let row = li - k;
+                        let first = row * (row + 1) / 2 + start - k;
+                        &mut w[first..first + len]
+                    };
+                    for (dst, &v) in target.iter_mut().zip(&src[offset..offset + len]) {
+                        *dst += v;
                     }
                 }
             }
         }
-        // the panel, column by column (left-looking in it)
-        for c in 0..k {
-            for i in c..r {
-                let (head, tail) = p.split_at_mut(i * k);
-                let row_i = &mut tail[..k];
-                let s = if i == c {
-                    dot(&row_i[..c], &row_i[..c])
-                } else {
-                    dot(&row_i[..c], &head[c * k..c * k + c])
-                };
-                row_i[c] -= s;
+        // Complete neighboring panel rows at a time. Rows outside this
+        // band are final, and each cell uses exactly its original prefix.
+        let mut packed = vec![[0.; FRONT_ROWS]; k];
+        for first in (0..r).step_by(FRONT_ROWS) {
+            let width = (r - first).min(FRONT_ROWS);
+            let end = first.min(k);
+            for c in 0..end {
+                let coeffs = &p[c * k..c * k + c];
+                let sums = packed_dot(coeffs, &packed[..c]);
+                let d = p[c * k + c];
+                for lane in 0..width {
+                    packed[c][lane] = (p[(first + lane) * k + c] - sums[lane]) / d;
+                }
             }
-            let d = p[c * k + c];
-            if d.is_nan() || d <= 1e-13 * diag[c] {
-                return None;
-            }
-            let d = d.sqrt();
-            p[c * k + c] = d;
-            for i in c + 1..r {
-                p[i * k + c] /= d;
+            for lane in 0..width {
+                let i = first + lane;
+                let (before, row) = p.split_at_mut(i * k);
+                let row = &mut row[..k];
+                for (cell, col) in row[..end].iter_mut().zip(&packed[..end]) {
+                    *cell = col[lane];
+                }
+                for c in end..i.min(k) {
+                    let prev = &before[c * k..(c + 1) * k];
+                    row[c] = (row[c] - dot(&row[..c], &prev[..c])) / prev[c];
+                }
+                if i < k {
+                    let d = row[i] - dot(&row[..i], &row[..i]);
+                    if d.is_nan() || d <= 1e-13 * diag[i] {
+                        return None;
+                    }
+                    row[i] = d.sqrt();
+                }
             }
         }
-        // what it leaves its parent: its rows below less their panel rows' products
+        // Transpose neighboring rows so each SIMD lane computes one
+        // independent original dot product with the same four partial sums.
         let low = &p[k * k..];
-        for x in 0..m {
-            let rx = &low[x * k..x * k + k];
-            for y in 0..=x {
-                w[x * m + y] -= dot(rx, &low[y * k..y * k + k]);
+        for y in (0..m).step_by(FRONT_ROWS) {
+            let width = (m - y).min(FRONT_ROWS);
+            for lane in 0..width {
+                for (row, &v) in packed.iter_mut().zip(&low[(y + lane) * k..(y + lane + 1) * k]) {
+                    row[lane] = v;
+                }
+            }
+            for x in y..m {
+                let sums = packed_dot(&low[x * k..(x + 1) * k], &packed);
+                let offset = x * (x + 1) / 2 + y;
+                let n = width.min(x - y + 1);
+                for (dst, &sum) in w[offset..offset + n].iter_mut().zip(&sums[..n]) {
+                    *dst -= sum;
+                }
             }
         }
         Some(w)
     }
+}
+
+// Independent rows share a coefficient load while retaining each dot product’s reduction order.
+const FRONT_ROWS: usize = 12;
+
+#[inline]
+fn packed_dot(left: &[f64], right: &[[f64; FRONT_ROWS]]) -> [f64; FRONT_ROWS] {
+    let mut sums = [[0.; FRONT_ROWS]; 4];
+    let (x4, xt) = left.as_chunks::<4>();
+    let (y4, yt) = right.as_chunks::<4>();
+    for (x, y) in x4.iter().zip(y4) {
+        for k in 0..4 {
+            for lane in 0..FRONT_ROWS {
+                sums[k][lane] += x[k] * y[k][lane];
+            }
+        }
+    }
+    let mut out = std::array::from_fn(|i| (sums[0][i] + sums[2][i]) + (sums[1][i] + sums[3][i]));
+    for (&x, y) in xt.iter().zip(yt) {
+        for i in 0..FRONT_ROWS {
+            out[i] += x * y[i];
+        }
+    }
+    out
 }
 
 /// a . b, in four running sums (the same order everywhere).
@@ -304,6 +390,16 @@ impl Chol {
     /// The coordinates `mask` moves, in `order`'s order of the nodes: the pattern, the
     /// elimination tree and the supernodes, kept while the mask is.
     pub(crate) fn pattern(&mut self, mask: &[u8], order: &[u32], m: &Blocks) {
+        self.build_pattern(mask, order, m, true);
+    }
+
+    pub(crate) fn symbolic(mask: &[u8], order: &[u32], m: &Blocks) -> Self {
+        let mut plan = Self::default();
+        plan.build_pattern(mask, order, m, false);
+        plan
+    }
+
+    fn build_pattern(&mut self, mask: &[u8], order: &[u32], m: &Blocks, workspace: bool) {
         if self.mask == mask && !self.ap.is_empty() {
             return;
         }
@@ -437,10 +533,12 @@ impl Chol {
             debug_assert_eq!(r, k + lnz[f + k - 1]);
             self.sup[s].rows = (start, self.rows.len());
             self.sup[s].panel = panel;
-            panel += r * k;
+            panel = panel.saturating_add(r.saturating_mul(k));
         }
-        self.panel = vec![0.0; panel];
-        self.map = vec![0; n];
+        if workspace {
+            self.panel = vec![0.0; panel];
+            self.map = vec![0; n];
+        }
         self.split(kids);
     }
 
@@ -517,6 +615,46 @@ impl Chol {
     /// positive definite. The subtrees of `tasks` on their own threads, the rest after: each
     /// supernode's arithmetic the same whichever thread does it.
     pub(crate) fn factor(&mut self, a: &[[f64; 9]], b: Option<&[[f64; 9]]>, shift: f64) -> bool {
+        let mut panel = std::mem::take(&mut self.panel);
+        let mut map = std::mem::take(&mut self.map);
+        let ok = self.factor_into(a, b, shift, &mut panel, &mut map);
+        self.panel = panel;
+        self.map = map;
+        ok
+    }
+
+    /// Numeric storage implied by the symbolic supernodes, before allocating it.
+    pub(crate) fn numeric_panel_bytes(&self) -> u64 {
+        self.sup.iter().fold(0u64, |bytes, s| {
+            let rows = (s.rows.1 - s.rows.0) as u64;
+            bytes.saturating_add(rows.saturating_mul(s.k as u64).saturating_mul(8))
+        })
+    }
+
+    pub(crate) fn numeric_panel(
+        &self,
+        a: &[[f64; 9]],
+    ) -> Result<Option<Vec<f64>>, std::collections::TryReserveError> {
+        let len = usize::try_from(self.numeric_panel_bytes() / 8).unwrap_or(usize::MAX);
+        let mut panel = Vec::new();
+        panel.try_reserve_exact(len)?;
+        panel.resize(len, 0.);
+        let mut map = Vec::new();
+        map.try_reserve_exact(self.at.len())?;
+        map.resize(self.at.len(), 0);
+        Ok(self
+            .factor_into(a, None, 0., &mut panel, &mut map)
+            .then_some(panel))
+    }
+
+    fn factor_into(
+        &self,
+        a: &[[f64; 9]],
+        b: Option<&[[f64; 9]]>,
+        shift: f64,
+        panel: &mut [f64],
+        map: &mut [u32],
+    ) -> bool {
         let n = self.at.len();
         let cx = Fronts {
             sup: &self.sup,
@@ -530,7 +668,7 @@ impl Chol {
             shift,
         };
         let mut update: Vec<Vec<f64>> = vec![vec![]; self.sup.len()];
-        let mut rest: &mut [f64] = &mut self.panel;
+        let mut rest: &mut [f64] = panel;
         let mut at = 0;
         let mut jobs = vec![];
         for &(lo, hi) in &self.tasks {
@@ -575,13 +713,8 @@ impl Chol {
         for &s in &self.top {
             let s = s as usize;
             let (from, len) = (self.sup[s].panel, self.sup[s].size());
-            let p = &mut self.panel[from..from + len];
-            match cx.front(
-                s,
-                p,
-                &mut |c| std::mem::take(&mut update[c as usize]),
-                &mut self.map,
-            ) {
+            let p = &mut panel[from..from + len];
+            match cx.front(s, p, &mut |c| std::mem::take(&mut update[c as usize]), map) {
                 Some(u) => update[s] = u,
                 None => return false,
             }
@@ -589,11 +722,29 @@ impl Chol {
         true
     }
 
+    /// Keep only the permutation and triangular panels needed to solve new
+    /// right-hand sides. Newton's refactorable matrix retains its symbolic data.
+    pub(crate) fn into_solve_only(self) -> (Self, Vec<f64>) {
+        (
+            Self {
+                at: self.at,
+                rows: self.rows,
+                sup: self.sup,
+                ..Self::default()
+            },
+            self.panel,
+        )
+    }
+
     /// Solves the factored system in place (`x` by the coordinates' order).
     pub(crate) fn solve(&self, x: &mut [f64]) {
+        self.solve_panel(&self.panel, x)
+    }
+
+    pub(crate) fn solve_panel(&self, panel: &[f64], x: &mut [f64]) {
         for s in &self.sup {
             let rs = &self.rows[s.rows.0..s.rows.1];
-            let p = &self.panel[s.panel..s.panel + rs.len() * s.k];
+            let p = &panel[s.panel..s.panel + rs.len() * s.k];
             let k = s.k;
             for c in 0..k {
                 let v = (x[s.f + c] - dot(&p[c * k..c * k + c], &x[s.f..s.f + c])) / p[c * k + c];
@@ -605,7 +756,7 @@ impl Chol {
         }
         for s in self.sup.iter().rev() {
             let rs = &self.rows[s.rows.0..s.rows.1];
-            let p = &self.panel[s.panel..s.panel + rs.len() * s.k];
+            let p = &panel[s.panel..s.panel + rs.len() * s.k];
             let k = s.k;
             for (q, &i) in rs.iter().enumerate().skip(k) {
                 let xi = x[i as usize];
@@ -844,6 +995,21 @@ pub(crate) fn element(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_rows_keep_scalar_dot_bits() {
+        let left: Vec<_> = (0..37).map(|k| (k as f64 - 18.125) / 7.0).collect();
+        let right: Vec<_> = (0..left.len())
+            .map(|k| std::array::from_fn(|lane| (((k + 3) * (lane + 1)) as f64 - 79.8) / 13.0))
+            .collect();
+        for n in 0..=left.len() {
+            let band = packed_dot(&left[..n], &right[..n]);
+            for (lane, result) in band.into_iter().enumerate() {
+                let column: Vec<_> = right[..n].iter().map(|row| row[lane]).collect();
+                assert_eq!(result.to_bits(), dot(&left[..n], &column).to_bits());
+            }
+        }
+    }
 
     fn energy(law: &Law, x: [Vec3; 3], dinv: [[f64; 2]; 2], vol: f64, wrinkle: bool) -> f64 {
         let (e1, e2) = (x[1] - x[0], x[2] - x[0]);

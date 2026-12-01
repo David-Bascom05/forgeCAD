@@ -49,7 +49,9 @@ export class ServerBackend {
       body = await r.json();
     } catch {}
     if (r.status === 412) throw new StaleBase(what, body.etag ?? null);
-    throw new Error(`${what}: ${r.status} ${body.error ?? r.statusText}`);
+    const error = new Error(`${what}: ${r.status} ${body.error ?? r.statusText}`);
+    if (r.status === 404) error.name = "NotFoundError";
+    throw error;
   }
   async info() {
     const r = await fetch(`${this.base}/api/info`, { headers: this.headers() });
@@ -206,7 +208,7 @@ export class IdbBackend {
   }
   async read(p) {
     const bytes = await this.tx("readonly", (s) => s.get(this.key(p)));
-    if (!bytes) throw new Error(`${p}: no such file`);
+    if (!bytes) throw new DOMException(`${p}: no such file`, "NotFoundError");
     return { bytes: new Uint8Array(bytes), version: await digest(bytes) };
   }
   async write(p, bytes, base) {
@@ -251,6 +253,7 @@ export class Mirror {
     this.versions = new Map();
     // what the app has written: a load still under way leaves it be
     this.touched = new Set();
+    this.latestWrite = new Map();
     this.queue = Promise.resolve();
     this.pending = 0;
   }
@@ -285,16 +288,22 @@ export class Mirror {
     return path.startsWith(`${this.mount}/`);
   }
   /// The app wrote (bytes) or removed (null) a file.
-  changed(path, bytes) {
+  changed(path, bytes, studyTicket = 0) {
     const rel = path.slice(this.mount.length + 1);
     this.touched.add(rel);
     const copy = bytes ? bytes.slice() : null;
+    const write = {};
+    this.latestWrite.set(rel, write);
     this.pending += 1;
     this.queue = this.queue
       .then(async () => {
         const base = this.versions.has(rel) ? this.versions.get(rel) : null;
         if (copy) {
           this.versions.set(rel, await this.backend.write(rel, copy, base ?? null));
+          if (studyTicket) {
+            if (this.latestWrite.get(rel) === write) this.fc.fs_load(path, copy);
+            this.fc.app_study_store_result(studyTicket);
+          }
         } else if (this.versions.has(rel)) {
           await this.backend.remove(rel, base);
           this.versions.delete(rel);
@@ -306,8 +315,43 @@ export class Mirror {
           }
         }
       })
-      .catch((e) => this.onError(e, `${this.mount}/${rel}`))
-      .finally(() => (this.pending -= 1));
+      .catch(async (e) => {
+        if (!studyTicket) {
+          this.onError(e, `${this.mount}/${rel}`);
+          return;
+        }
+        let reason = e.message ?? String(e);
+        if (e.name === "StaleBase" && this.latestWrite.get(rel) === write) {
+          try {
+            await this.restoreStudy(rel, path, write);
+          } catch (refresh) {
+            reason += `; could not refresh stored file: ${refresh.message ?? String(refresh)}`;
+          }
+        }
+        this.fc.app_study_store_result(studyTicket, reason);
+      })
+      .finally(() => {
+        if (this.latestWrite.get(rel) === write) this.latestWrite.delete(rel);
+        this.pending -= 1;
+      });
+  }
+  /// A rejected structural draft remains in its session. Only confirmed backend
+  /// bytes belong in the filesystem, and a more recent queued write owns its path.
+  async restoreStudy(rel, path, write) {
+    let stored;
+    try {
+      stored = await this.backend.read(rel);
+    } catch (e) {
+      if (e.name !== "NotFoundError") throw e;
+    }
+    if (this.latestWrite.get(rel) !== write) return;
+    if (stored) {
+      this.versions.set(rel, stored.version);
+      this.fc.fs_load(path, stored.bytes);
+    } else {
+      this.versions.delete(rel);
+      this.fc.fs_forget_file(path);
+    }
   }
   /// Resolves when every change so far is kept.
   settled() {

@@ -1,0 +1,5 @@
+structural
+assembly = "assembly.fg"
+shell_studies = {ring: "ring_study.fg", insert: "insert_study.fg"}
+seams = [("frame:opening", "plug:@outer")]
+static_cases = {pull: {fixed_translations: ["frame:@outer"], rim_forces: [{on: "plug:bore", total_n: (100, 0, 0)}]}}

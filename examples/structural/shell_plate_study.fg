@@ -1,0 +1,11 @@
+structural
+part = "shell_plate.fg"
+sheet = "plate"
+size_mm = 6
+hole_feature = "clearance"
+max_chord_mm = 0.01
+hole_size_mm = 1
+young_mpa = 210000
+poisson = 0.3
+max_relative_area_error = 0.001
+min_quality = 0.18

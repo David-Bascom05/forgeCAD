@@ -1,0 +1,5 @@
+structural
+assembly = "assembly.fg"
+solid_studies = {bar: "bar_study.fg"}
+solid_interfaces = [("left.loaded", "right.fixed")]
+solid_cases = {tension: {fixed: ["left.fixed"], loaded: "right.loaded", force_n: (120,0,0)}}
