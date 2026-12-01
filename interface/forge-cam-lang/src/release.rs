@@ -188,6 +188,7 @@ pub fn of_milling(cam: &crate::Cam, file: String) -> Release {
             }
             Ok(run) => {
                 let mut covered = 0usize;
+                let mut held = 0usize;
                 for c in &run.contacts.contacts {
                     // a tool's body against the stock as first given (a superset of what is
                     // there: collide never claims a hit on it) is the certified checker's: G2/G3
@@ -201,6 +202,23 @@ pub fn of_milling(cam: &crate::Cam, file: String) -> Release {
                     let stock = |n: &str| n == "stock (as given)";
                     if (tool(&c.a) && stock(&c.b)) || (stock(&c.a) && tool(&c.b)) {
                         covered += 1;
+                        continue;
+                    }
+                    // a tool's body near a modelled piece of the workholding (a jaw: here its
+                    // bounding box, a superset, so never a Hit) is G2/G3's too: they prove every
+                    // body of the tool keeps the fixture's clearance from the workholding as
+                    // modelled on every posted move (else the op is refused, fixture_collision).
+                    // Only a Near: a Hit on the workholding after G2/G3 passed is a disagreement,
+                    // judged here; the machine's bodies against the workholding stay judged here
+                    let fixture = |n: &str| {
+                        run.work
+                            .iter()
+                            .any(|w| w.name == n && w.role == forge_machine::collide::Role::Fixture)
+                    };
+                    if matches!(c.verdict, forge_machine::collide::Verdict::Near { .. })
+                        && ((tool(&c.a) && fixture(&c.b)) || (fixture(&c.a) && tool(&c.b)))
+                    {
+                        held += 1;
                         continue;
                     }
                     let what = match &c.verdict {
@@ -219,6 +237,12 @@ pub fn of_milling(cam: &crate::Cam, file: String) -> Release {
                         format!("setup {}, program {} line {}", s.name, run.program, c.line),
                         what,
                     );
+                }
+                if held > 0 {
+                    not_checked.push(format!(
+                        "setup {}: {held} moves of a tool body near the workholding's box (a superset): decided by G2/G3 against the workholding as modelled (fixture_collision; certified)",
+                        s.name
+                    ));
                 }
                 if covered > 0 {
                     not_checked.push(format!(
