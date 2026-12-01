@@ -1,7 +1,7 @@
 // node web/tests/fea_results.cjs OUT: a solid study solved in the browser editor. Solve, the von
 // Mises and displacement contours with their legend, the deformed shape and a probed node; the
 // largest von Mises stress the sheet gives is the one native forgecad's VTK output gives for the
-// same study. FORGE_WEB_SHOTS=DIR keeps web-fea-results-*.png at the three review sizes.
+// same study, and the CalculiX comparison says it needs the desktop app. FORGE_WEB_SHOTS=DIR keeps web-fea-results-*.png at the three review sizes.
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
@@ -70,6 +70,8 @@ function maxVonMises(vtk) {
       await click(p, "sample");
       await state(p, "a node probed", (s) => place(s, "probe"));
       await shot(p, "probe", size);
+      // CalculiX is a separate program: the browser offers the comparison but cannot run it
+      await state(p, "CalculiX unavailable here", (s) => s.fea.calculix === false && place(s, "compare-calculix"));
       t.check(p);
       console.log(`ok - ${size.join("x")}: solved in the browser; max von Mises ${shown.toFixed(4)} MPa = native; contours, deformed shape and a probe`);
       await p.close();

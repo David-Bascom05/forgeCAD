@@ -25,6 +25,8 @@ pub(super) enum Action {
     RemoveControl(usize, u64),
     /// Solve the solid study's active case in the background, if still at this revision.
     Solve(u64),
+    /// Run CalculiX on the solid study's deck and compare its answer with the current results.
+    CompareCalculix(u64),
     Undo,
     Redo,
     Save,

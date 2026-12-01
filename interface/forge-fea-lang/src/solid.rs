@@ -2,6 +2,8 @@
 pub mod boundary;
 mod cases;
 mod face_size;
+pub mod calculix;
+pub mod deck;
 pub mod results;
 pub use cases::set_active_case;
 pub use forge_fea::cell_faces;

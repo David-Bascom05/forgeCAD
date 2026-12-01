@@ -1,7 +1,7 @@
 //! Structural study text and its revision-bound preview, owned by the document tab.
 use super::gui_fea_assembly_view::solids as solid_assembly;
 use super::{Gui, LastBuilt, Waker, gui_fea_assembly_view, gui_fea_solid_view, gui_fea_view, name_of};
-use forge_fea_lang::solid::results::Results;
+use forge_fea_lang::solid::{calculix::Comparison, results::Results};
 use forge_fea_lang::{AssemblyCache, AssemblyPreview, Preview};
 use forge_lang::deps::{self, Deps};
 #[cfg(not(target_arch = "wasm32"))]
@@ -141,6 +141,12 @@ pub(crate) struct Session {
     /// The solved fields of the solid study, by the revision they are for, and how long it took.
     pub(super) results: Option<(u64, Arc<Results>, f64)>,
     pub(super) solving: bool,
+    /// A running CalculiX comparison, by revision, and the last one's answer.
+    compare: Option<(u64, Receiver<Result<Comparison, String>>)>,
+    pub(super) comparison: Option<(u64, Comparison)>,
+    pub(super) comparing: bool,
+    /// Whether a CalculiX program can be run here (never in the browser).
+    pub(super) calculix: bool,
     mode: Mode,
     assembly_cache: Option<AssemblyCache>,
 }
@@ -178,6 +184,10 @@ impl Session {
             solve: None,
             results: None,
             solving: false,
+            compare: None,
+            comparison: None,
+            comparing: false,
+            calculix: forge_fea_lang::solid::calculix::program().is_some(),
             mode,
             assembly_cache: None,
         }
@@ -535,8 +545,64 @@ impl Session {
         }
     }
 
+    /// Run CalculiX on the solid study's deck, in the background, and compare with the results
+    /// of this revision.
+    fn start_compare(&mut self, wake: &Waker) {
+        let Some(doc) = self.solid.as_ref() else { return };
+        let Some((_, ours, _)) = self.results.as_ref().filter(|r| r.0 == self.revision) else {
+            return;
+        };
+        let ours = ours.clone();
+        let p = &doc.preview;
+        let mesh = forge_fea_lang::solid::results::Mesh {
+            points: p.domain.mesh.points.clone(),
+            cells: p.domain.mesh.cells.clone(),
+            fixed: p.domain.mesh.fixed.clone(),
+            loaded: p.domain.mesh.loaded.clone(),
+        };
+        let study = p.study.clone();
+        let restraints = p.domain.restraints.clone();
+        let (tx, rx) = mpsc::channel();
+        self.compare = Some((self.revision, rx));
+        self.comparing = true;
+        self.status = "Running CalculiX…".into();
+        let wake = wake.clone();
+        crate::plat::spawn("forge-fea-calculix", move || {
+            let _ = tx.send(forge_fea_lang::solid::calculix::run(
+                &study,
+                &mesh,
+                restraints.as_ref(),
+                &ours,
+            ));
+            wake();
+        });
+    }
+
+    fn poll_compare(&mut self) {
+        let Some((asked, rx)) = &self.compare else { return };
+        let asked = *asked;
+        let outcome = match rx.try_recv() {
+            Ok(r) => r,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("CalculiX ended without a result".into()),
+        };
+        self.compare = None;
+        self.comparing = false;
+        if asked != self.revision {
+            return;
+        }
+        match outcome {
+            Ok(c) => {
+                self.status = format!("CalculiX finished in {:.1} s", c.seconds);
+                self.comparison = Some((asked, c));
+            }
+            Err(why) => self.status = format!("CalculiX comparison failed · {why}"),
+        }
+    }
+
     fn poll(&mut self, wake: &Waker) {
         self.poll_solve();
+        self.poll_compare();
         if let Some((asked, job)) = &self.job {
             match job.try_recv() {
                 Ok(done) => {
@@ -808,6 +874,11 @@ impl Gui {
                     session.start_solve(&self.waker);
                 }
             }
+            Action::CompareCalculix(revision) => {
+                if session.revision == revision && !session.comparing && session.calculix {
+                    session.start_compare(&self.waker);
+                }
+            }
             Action::RemoveControl(index, revision) => {
                 if session.revision == revision && session.clean_study_current() {
                     match forge_fea_lang::mesh_control::remove(&session.source, index) {
@@ -859,7 +930,6 @@ impl Gui {
         }
     }
 
-    /// Fingerprint of the FE geometry published in the current editor tab.
     /// The largest nodal von Mises stress of the solid study's current results, MPa.
     pub fn fea_solid_max_von_mises(&self) -> Option<f64> {
         let session = self.fea.as_ref()?;
@@ -867,6 +937,14 @@ impl Gui {
         (*revision == session.revision).then(|| r.von_mises.iter().fold(0., |m: f64, &v| m.max(v)))
     }
 
+    /// The CalculiX comparison of the solid study's current results, if one has run.
+    pub fn fea_solid_calculix(&self) -> Option<&Comparison> {
+        let session = self.fea.as_ref()?;
+        let (revision, c) = session.comparison.as_ref()?;
+        (*revision == session.revision).then_some(c)
+    }
+
+    /// Fingerprint of the FE geometry published in the current editor tab.
     pub fn fea_mesh_signature(&self) -> Option<String> {
         let session = self.fea.as_ref().filter(|s| !s.pending && s.error.is_none())?;
         if let Some(doc) = &session.solid_assembly {

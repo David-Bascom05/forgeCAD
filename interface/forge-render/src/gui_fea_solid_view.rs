@@ -585,6 +585,57 @@ pub(super) fn show(
                                 "Pick Nodes, then click the part to probe a node.",
                             );
                         }
+                        // the same deck run by CalculiX, a separate program, and the two answers
+                        ui.separator();
+                        if control(
+                            ui,
+                            places,
+                            "compare-calculix",
+                            "Compare with CalculiX",
+                            s.calculix && !s.comparing,
+                        ) {
+                            action = Some(Action::CompareCalculix(s.revision));
+                        }
+                        if !s.calculix {
+                            super::gui_fea_view::caption(
+                                ui,
+                                if cfg!(target_arch = "wasm32") {
+                                    "CalculiX runs as a separate program, so only in the desktop app."
+                                } else {
+                                    "Install CalculiX (ccx), or set FORGE_CCX to its program, to compare."
+                                },
+                            );
+                        } else if s.comparing {
+                            ui.label("Running CalculiX…");
+                        } else if let Some((_, c)) = s.comparison.as_ref().filter(|c| c.0 == s.revision) {
+                            let verdict = if c.max_over_peak() < 1e-4 {
+                                "Agrees"
+                            } else {
+                                "Differs"
+                            };
+                            let row = ui.strong(format!("{verdict} with CalculiX"));
+                            note(places, "calculix-result", row.rect);
+                            ui.label(format!(
+                                "Max displacement difference {} mm",
+                                sig(c.max_difference_mm)
+                            ));
+                            ui.label(format!(
+                                "{:.1e} of the peak · relative L2 {:.1e}",
+                                c.max_over_peak(),
+                                c.relative_l2
+                            ));
+                            ui.label(format!(
+                                "Reactions differ by {:.1e} N",
+                                (c.reaction - c.reaction_ccx).length()
+                            ));
+                            super::gui_fea_view::caption(
+                                ui,
+                                &format!(
+                                    "Same deck as --solid-deck · CalculiX {:.1} s, one thread",
+                                    c.seconds
+                                ),
+                            );
+                        }
                     }
                     ui.horizontal_wrapped(|ui| {
                         for (key, text, v) in [
@@ -891,6 +942,8 @@ pub(super) fn ui_state(s: &Session) -> forge_agent::json::Json {
         ),
         ("size_mm", p.map_or(Json::Null, |p| Json::Num(p.study.h))),
         ("solving", s.solving.into()),
+        ("comparing", s.comparing.into()),
+        ("calculix", s.calculix.into()),
         (
             "max_von_mises",
             s.results
