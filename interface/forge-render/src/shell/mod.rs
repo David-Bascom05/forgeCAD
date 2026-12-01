@@ -1720,6 +1720,35 @@ impl Shell {
             ),
             None => "The app's length unit: change it in Settings".to_string(),
         };
+        // Manufacture: the run's refusals (red) and the ops not certified (amber), a click from
+        // Simulation > Checks at the first one (UX-LEAD)
+        if self.tab == CAM_TAB
+            && let Some(w) = self.cam.as_mut()
+        {
+            let (errors, warnings) = cam::issue_counts(w);
+            let text = format!("{} \u{b7} {}", fg::plural(errors, "error"), fg::plural(warnings, "warning"));
+            let g = ui.fonts_mut(|f| f.layout_no_wrap(text, sans(12.0), Color32::WHITE));
+            let right = Self::units_chip(&units, &units_hover, ui, &p, st) - theme::S2;
+            let r = Rect::from_min_max(pos2(right - g.size().x - 22.0, st.top() + 2.0), pos2(right, st.bottom() - 2.0));
+            let resp = ui
+                .interact(r, ui.scope_id().with("status-cam-issues"), Sense::click())
+                .on_hover_text("The refusals and the ops not certified: Simulation > Checks");
+            p.rect_filled(r, theme::R1, Color32::from_white_alpha(if resp.hovered() { 32 } else { 14 }));
+            let ink = if errors > 0 {
+                t.error
+            } else if warnings > 0 {
+                fg::WARN
+            } else {
+                Color32::WHITE
+            };
+            icons::draw(&p, pos2(r.left() + 3.0, r.center().y - 7.0), 14.0, "warning", 1.5, ink);
+            p.galley(pos2(r.left() + 20.0, r.center().y - g.size().y * 0.5), g, ink);
+            self.places.push(("cam:issues".into(), r));
+            if resp.clicked() {
+                w.command(cam::Cmd::IssueChecks);
+            }
+            return;
+        }
         if let Some(fg) = &mut self.fg {
             if let Some(a) = &fg.asm
                 && !a.timings.is_empty()

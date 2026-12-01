@@ -76,6 +76,9 @@ pub struct OpRes {
     pub hex: Option<f64>,
     pub vc: Option<f64>,
     pub power_kw: Option<f64>,
+    /// G8: whether the vise holds the part against the cut, in words ("held: ..", "not held: ..",
+    /// "not checked: why"); None where no vise holds it.
+    pub held: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -313,6 +316,10 @@ pub fn run_unmeasured(text: &str, dir: &Path) -> Run {
                 hex: f.and_then(|f| n(f, "hex")),
                 vc: f.and_then(|f| n(f, "vc")),
                 power_kw: f.and_then(|f| n(f, "power_kw")),
+                held: x.get("held").and_then(|h| match h {
+                    Json::Str(t) => Some(t.clone()),
+                    _ => None,
+                }),
             }
         })
         .collect();

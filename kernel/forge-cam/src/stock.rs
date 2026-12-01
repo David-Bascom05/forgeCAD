@@ -167,6 +167,36 @@ impl InProcess {
         }
     }
 
+    /// The stock in a setup posed by `r` (crate::pose, part to setup frame). A rotation that
+    /// keeps the up axis (or reverses it) carries every region it cleared exactly (reversed,
+    /// what was cleared from a floor up is cleared from below up to its negation, as `turned`
+    /// does); a side turn keeps only the box: more material than is there, never less, so every
+    /// check made against it holds of the real stock (verify/forge-cam Pose.lean).
+    pub fn rotated(&self, r: &crate::pose::Rot) -> InProcess {
+        let (min, max) = crate::pose::map_box(r, self.min, self.max);
+        let m = |rg: &Region| crate::pose::map_region(r, rg);
+        match r[2] {
+            [0, 0, 1] => InProcess {
+                min,
+                max,
+                voids: self.voids.iter().map(|(rg, f)| (m(rg), *f)).collect(),
+                under: self.under.iter().map(|(rg, c)| (m(rg), *c)).collect(),
+            },
+            [0, 0, -1] => InProcess {
+                min,
+                max,
+                voids: self.under.iter().map(|(rg, c)| (m(rg), -c)).collect(),
+                under: self.voids.iter().map(|(rg, f)| (m(rg), -f)).collect(),
+            },
+            _ => InProcess {
+                min,
+                max,
+                voids: vec![],
+                under: vec![],
+            },
+        }
+    }
+
     pub fn cut(&mut self, region: Region, floor: f64) {
         if floor < self.max[2] {
             self.voids.push((region, floor));

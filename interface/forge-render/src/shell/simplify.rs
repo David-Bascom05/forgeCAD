@@ -30,17 +30,26 @@ pub enum Mode {
     Exclude,
     /// Its exact box in its place.
     Envelope,
+    /// The least cylinder round it, along the part's x, y or z.
+    Cylinder,
 }
 
 impl Mode {
-    pub const ALL: [Mode; 4] = [Mode::Include, Mode::Keep, Mode::Exclude, Mode::Envelope];
+    pub const ALL: [Mode; 5] = [
+        Mode::Include,
+        Mode::Keep,
+        Mode::Exclude,
+        Mode::Envelope,
+        Mode::Cylinder,
+    ];
 
     pub fn word(self) -> &'static str {
         match self {
             Mode::Include => "Include",
             Mode::Keep => "Keep as is",
             Mode::Exclude => "Exclude",
-            Mode::Envelope => "Envelope",
+            Mode::Envelope => "Box envelope",
+            Mode::Cylinder => "Cylinder envelope",
         }
     }
 }
@@ -83,6 +92,8 @@ pub struct PartBox {
     pub id: String,
     pub corners: [[f64; 3]; 8],
     pub diagonal: f64,
+    /// Its cylinder envelope, when the rules make one: the axis's two ends and the radius.
+    pub cylinder: Option<([f64; 3], [f64; 3], f64)>,
 }
 
 /// What a preview found: the engine's changes, the source's parts, the face counts, and the
@@ -206,9 +217,22 @@ pub struct Panel {
     pub derived: Option<String>,
     pub assembly: bool,
     pub holes: Limit,
+    pub blind_holes: Limit,
+    pub counterbores: Limit,
+    pub countersinks: Limit,
     pub pockets: Limit,
+    pub curved_pockets: Limit,
     pub bosses: Limit,
+    pub curved_bosses: Limit,
+    pub fillets: Limit,
+    pub chamfers: Limit,
+    pub text: Limit,
     pub components: Limit,
+    /// One solid out of every kept component.
+    pub merge: bool,
+    pub fill_voids: bool,
+    /// Components wholly inside the others left out.
+    pub remove_internal: bool,
     pub modes: BTreeMap<String, Mode>,
     pub keep_faces: BTreeMap<String, BTreeSet<Name>>,
     pub remove_faces: BTreeMap<String, BTreeSet<Name>>,
@@ -227,7 +251,7 @@ pub struct Panel {
     pub unsaved: bool,
     /// The detail row under the pointer (a change's index).
     pub hover: Option<usize>,
-    /// The rules the panel has no row for yet (fillets, chamfers, hole kinds, ..), as the
+    /// The rules the panel has no row for (none today: a rule the engine gains later), as the
     /// document being edited has them: carried through unchanged.
     pub carried: Rules,
 }
@@ -242,9 +266,20 @@ impl Panel {
             derived: None,
             assembly,
             holes: Limit::new(true, 5.0),
+            blind_holes: Limit::new(false, 5.0),
+            counterbores: Limit::new(false, 10.0),
+            countersinks: Limit::new(false, 10.0),
             pockets: Limit::new(false, 10.0),
+            curved_pockets: Limit::new(false, 10.0),
             bosses: Limit::new(false, 10.0),
+            curved_bosses: Limit::new(false, 10.0),
+            fillets: Limit::new(false, 2.0),
+            chamfers: Limit::new(false, 2.0),
+            text: Limit::new(false, 10.0),
             components: Limit::new(false, 20.0),
+            merge: false,
+            fill_voids: false,
+            remove_internal: false,
             modes: BTreeMap::new(),
             keep_faces: BTreeMap::new(),
             remove_faces: BTreeMap::new(),
@@ -269,13 +304,25 @@ impl Panel {
             .file_name()
             .map_or(String::new(), |s| s.to_string_lossy().to_string());
         p.holes = Limit::of(r.hole_diameter, 5.0);
+        p.blind_holes = Limit::of(r.blind_hole_diameter, 5.0);
+        p.counterbores = Limit::of(r.counterbore_diameter, 10.0);
+        p.countersinks = Limit::of(r.countersink_diameter, 10.0);
         p.pockets = Limit::of(r.pocket_diagonal, 10.0);
+        p.curved_pockets = Limit::of(r.curved_pocket_diagonal, 10.0);
         p.bosses = Limit::of(r.boss_diagonal, 10.0);
+        p.curved_bosses = Limit::of(r.curved_boss_diagonal, 10.0);
+        p.fillets = Limit::of(r.fillet_radius, 2.0);
+        p.chamfers = Limit::of(r.chamfer_size, 2.0);
+        p.text = Limit::of(r.text_size, 10.0);
         p.components = Limit::of(r.component_diagonal, 20.0);
+        p.merge = r.merge;
+        p.fill_voids = r.fill_voids;
+        p.remove_internal = r.remove_internal;
         for (set, m) in [
             (&r.keep, Mode::Keep),
             (&r.exclude, Mode::Exclude),
             (&r.envelopes, Mode::Envelope),
+            (&r.cylinder_envelopes, Mode::Cylinder),
         ] {
             for id in set {
                 p.modes.insert(id.clone(), m);
@@ -302,18 +349,34 @@ impl Panel {
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect()
         };
+        // every rule has its row today; a rule the engine gains later still rides through an
+        // edit, as the document had it, until its row is added
+        #[allow(clippy::needless_update)]
         Rules {
             hole_diameter: self.holes.get(),
+            blind_hole_diameter: self.blind_holes.get(),
+            counterbore_diameter: self.counterbores.get(),
+            countersink_diameter: self.countersinks.get(),
             pocket_diagonal: self.pockets.get(),
+            curved_pocket_diagonal: self.curved_pockets.get(),
             boss_diagonal: self.bosses.get(),
+            curved_boss_diagonal: self.curved_bosses.get(),
+            fillet_radius: self.fillets.get(),
+            chamfer_size: self.chamfers.get(),
+            text_size: self.text.get(),
             component_diagonal: if self.assembly {
                 self.components.get()
             } else {
                 None
             },
+            // a part is one solid already, and has no components to merge or leave out
+            merge: self.assembly && self.merge,
+            fill_voids: self.fill_voids,
+            remove_internal: self.assembly && self.remove_internal,
             keep: with(Mode::Keep),
             exclude: with(Mode::Exclude),
             envelopes: with(Mode::Envelope),
+            cylinder_envelopes: with(Mode::Cylinder),
             keep_faces: faces(&self.keep_faces),
             remove_faces: faces(&self.remove_faces),
             ..self.carried.clone()
@@ -347,7 +410,7 @@ impl Panel {
         }
         let keep = self.keep_faces.entry(part.into()).or_default();
         match detail.map(|c| c.action) {
-            Some("fill bore" | "fill pocket" | "remove boss") => {
+            Some(a) if goes(a) => {
                 keep.insert(face);
                 Some(format!("The {what} is kept"))
             }
@@ -376,8 +439,9 @@ impl Panel {
         let Some(p) = self.ready() else { return out };
         for (k, c) in p.changes.iter().enumerate() {
             let tint = match c.action {
-                "fill bore" | "fill pocket" | "remove boss" | "heal" => Tint::Goes,
-                "keep bore" | "keep detail" if self.kept_by_pick(c) => Tint::Kept,
+                a if goes(a) => Tint::Goes,
+                a if refused(a) => Tint::Refused,
+                a if kept(a) && self.kept_by_pick(c) => Tint::Kept,
                 _ => continue,
             };
             let tint = if self.hover == Some(k) { Tint::Hover } else { tint };
@@ -392,6 +456,12 @@ impl Panel {
         self.keep_faces
             .get(&c.part)
             .is_some_and(|k| c.faces.iter().any(|f| k.contains(f)))
+    }
+
+    /// The cylinder envelopes to draw: each one's axis ends and radius.
+    pub fn cylinders(&self) -> Vec<([f64; 3], [f64; 3], f64)> {
+        self.ready()
+            .map_or_else(Vec::new, |p| p.parts.iter().filter_map(|b| b.cylinder).collect())
     }
 
     /// The envelopes to draw: each enveloped component's box.
@@ -415,7 +485,7 @@ impl Panel {
         self.ready().map_or_else(BTreeSet::new, |p| {
             p.changes
                 .iter()
-                .filter(|c| c.action == "exclude")
+                .filter(|c| matches!(c.action, "exclude" | "remove internal"))
                 .map(|c| c.part.clone())
                 .collect()
         })
@@ -435,19 +505,52 @@ pub enum Tint {
     Refused,
 }
 
-fn is_detail(action: &str) -> bool {
+/// The engine's actions that take something away.
+fn goes(action: &str) -> bool {
     matches!(
         action,
-        "fill bore" | "keep bore" | "fill pocket" | "remove boss" | "keep detail"
+        "fill bore"
+            | "fill blind hole"
+            | "fill counterbore"
+            | "fill countersink"
+            | "fill pocket"
+            | "remove boss"
+            | "remove fillet"
+            | "remove chamfer"
+            | "remove text"
+            | "fill voids"
+            | "heal"
     )
+}
+
+/// A detail within its rule the engine left: over the limit, or held by a kept face.
+fn kept(action: &str) -> bool {
+    action.starts_with("keep ")
+}
+
+/// A detail the engine could not take away (it says why).
+fn refused(action: &str) -> bool {
+    action.starts_with("refuse ")
+}
+
+/// A detail a row lists and a click keeps or lets go.
+fn is_detail(action: &str) -> bool {
+    (goes(action) && !matches!(action, "heal" | "fill voids")) || kept(action) || refused(action)
 }
 
 fn kind(action: &str) -> &'static str {
     match action {
-        "fill bore" | "keep bore" => "hole",
+        "fill bore" | "keep bore" | "keep hole" | "refuse hole" => "hole",
+        "fill blind hole" => "blind hole",
+        "fill counterbore" => "counterbore",
+        "fill countersink" => "countersink",
         "fill pocket" => "pocket",
         "remove boss" => "boss",
-        "keep detail" => "detail",
+        "remove fillet" | "keep fillet" | "refuse fillet" => "fillet",
+        "remove chamfer" | "keep chamfer" | "refuse chamfer" => "chamfer",
+        "remove text" => "letter",
+        "fill voids" => "void",
+        "keep detail" | "refuse detail" => "detail",
         _ => "face",
     }
 }
@@ -456,31 +559,93 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// The preview's counts in words: `12 holes ≤ 5 mm · 3 pockets ≤ 10 mm`, then what's kept.
+/// The preview's counts in words: `12 holes ≤ 5 mm · 3 fillets ≤ 2 mm`, then what's kept and
+/// what the engine could not take away.
 pub fn summary(p: &Previewed, rules: &Rules, sys: System) -> (String, String) {
     let n = |a: &str| p.changes.iter().filter(|c| c.action == a).count();
     let lim = |v: Option<f64>| v.map_or(String::new(), |v| format!(" ≤ {}", ux::show(v, Qty::Length, sys)));
+    // a flat and a curved rule share their action: the one limit when only one is on
+    let either = |a: Option<f64>, b: Option<f64>| match (a, b) {
+        (Some(x), None) | (None, Some(x)) => Some(x),
+        _ => None,
+    };
     let mut goes = vec![];
-    if rules.hole_diameter.is_some() {
-        goes.push(format!(
-            "{}{}",
-            plural(n("fill bore"), "hole", "holes"),
-            lim(rules.hole_diameter)
-        ));
-    }
-    if rules.pocket_diagonal.is_some() {
-        goes.push(format!(
-            "{}{}",
-            plural(n("fill pocket"), "pocket", "pockets"),
-            lim(rules.pocket_diagonal)
-        ));
-    }
-    if rules.boss_diagonal.is_some() {
-        goes.push(format!(
-            "{}{}",
-            plural(n("remove boss"), "boss", "bosses"),
-            lim(rules.boss_diagonal)
-        ));
+    let rows: [(bool, &str, &str, &str, Option<f64>); 10] = [
+        (
+            rules.hole_diameter.is_some(),
+            "fill bore",
+            "hole",
+            "holes",
+            rules.hole_diameter,
+        ),
+        (
+            rules.blind_hole_diameter.is_some(),
+            "fill blind hole",
+            "blind hole",
+            "blind holes",
+            rules.blind_hole_diameter,
+        ),
+        (
+            rules.counterbore_diameter.is_some(),
+            "fill counterbore",
+            "counterbore",
+            "counterbores",
+            rules.counterbore_diameter,
+        ),
+        (
+            rules.countersink_diameter.is_some(),
+            "fill countersink",
+            "countersink",
+            "countersinks",
+            rules.countersink_diameter,
+        ),
+        (
+            rules.pocket_diagonal.is_some() || rules.curved_pocket_diagonal.is_some(),
+            "fill pocket",
+            "pocket",
+            "pockets",
+            either(rules.pocket_diagonal, rules.curved_pocket_diagonal),
+        ),
+        (
+            rules.boss_diagonal.is_some() || rules.curved_boss_diagonal.is_some(),
+            "remove boss",
+            "boss",
+            "bosses",
+            either(rules.boss_diagonal, rules.curved_boss_diagonal),
+        ),
+        (
+            rules.fillet_radius.is_some(),
+            "remove fillet",
+            "fillet",
+            "fillets",
+            rules.fillet_radius,
+        ),
+        (
+            rules.chamfer_size.is_some(),
+            "remove chamfer",
+            "chamfer",
+            "chamfers",
+            rules.chamfer_size,
+        ),
+        (
+            rules.text_size.is_some(),
+            "remove text",
+            "letter",
+            "letters",
+            rules.text_size,
+        ),
+        (
+            rules.fill_voids,
+            "fill voids",
+            "void filled",
+            "voids filled",
+            None,
+        ),
+    ];
+    for (on, action, one, many, limit) in rows {
+        if on {
+            goes.push(format!("{}{}", plural(n(action), one, many), lim(limit)));
+        }
     }
     let picked: usize = p
         .changes
@@ -493,13 +658,25 @@ pub fn summary(p: &Previewed, rules: &Rules, sys: System) -> (String, String) {
     }
     for (a, one, many) in [
         ("exclude", "component excluded", "components excluded"),
-        ("envelope", "envelope", "envelopes"),
+        (
+            "remove internal",
+            "internal component left out",
+            "internal components left out",
+        ),
+        ("envelope", "box envelope", "box envelopes"),
+        ("envelope cylinder", "cylinder envelope", "cylinder envelopes"),
+        ("merge", "merged into one solid", "merged into one solid"),
     ] {
         if n(a) > 0 {
-            goes.push(plural(n(a), one, many));
+            goes.push(if a == "merge" {
+                one.to_string()
+            } else {
+                plural(n(a), one, many)
+            });
         }
     }
-    let kept = n("keep bore") + n("keep detail");
+    let kept_n = p.changes.iter().filter(|c| kept(c.action)).count();
+    let refused_n = p.changes.iter().filter(|c| refused(c.action)).count();
     let head = if goes.is_empty() {
         "Nothing to remove: turn on a rule or pick faces".to_string()
     } else {
@@ -511,7 +688,8 @@ pub fn summary(p: &Previewed, rules: &Rules, sys: System) -> (String, String) {
         .iter()
         .filter_map(|c| match c.action {
             "exclude" => Some(format!("{} excluded", c.part)),
-            "envelope" => Some(format!("{} enveloped", c.part)),
+            "remove internal" => Some(format!("{} inside", c.part)),
+            "envelope" | "envelope cylinder" => Some(format!("{} enveloped", c.part)),
             _ => None,
         })
         .collect();
@@ -520,16 +698,16 @@ pub fn summary(p: &Previewed, rules: &Rules, sys: System) -> (String, String) {
         1..=3 => format!("{head} ({})", out.join(", ")),
         k => format!("{head} ({}, {} more)", out[..2].join(", "), k - 2),
     };
-    let foot = format!(
-        "{} → {} faces{}",
-        p.faces_before,
-        p.faces_after,
-        if kept > 0 {
-            format!(" · {} kept", plural(kept, "detail", "details"))
-        } else {
-            String::new()
-        }
-    );
+    let mut foot = format!("{} → {} faces", p.faces_before, p.faces_after);
+    if kept_n > 0 {
+        foot.push_str(&format!(" · {} kept", plural(kept_n, "detail", "details")));
+    }
+    if refused_n > 0 {
+        foot.push_str(&format!(
+            " · {} can't be removed",
+            plural(refused_n, "detail", "details")
+        ));
+    }
     (head, foot)
 }
 
@@ -634,7 +812,6 @@ impl Shell {
                         ui.set_width(PANEL_W - 8.0);
                         input(ui, &t, &mut p, sys, places);
                         features(ui, &t, &mut p, sys, places);
-                        unsupported(ui, &t, places);
                         output(ui, &t, &mut p, places);
                     });
                 ui.add_space(S2);
@@ -645,7 +822,16 @@ impl Shell {
                     let can = p.ready().is_some() && !p.busy && !p.writing && !p.unsaved;
                     let word = if p.derived.is_some() { "Update" } else { "OK" };
                     let b = ui
-                        .add_enabled(can, egui::Button::new(RichText::new(word).font(theme::body())))
+                        // the primary action, in the accent as the feature dialogs draw theirs
+                        .add_enabled(
+                            can,
+                            egui::Button::new(
+                                RichText::new(word)
+                                    .font(theme::medium(13.0))
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(if can { t.accent } else { t.raised }),
+                        )
                         .on_disabled_hover_text(if p.unsaved {
                             "Save the part first: Simplify reads it from its file"
                         } else if p.busy {
@@ -909,11 +1095,18 @@ fn input(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, sys: System, places: &mut
         sys,
         places,
     );
+    let c = ui
+        .checkbox(
+            &mut p.remove_internal,
+            RichText::new("Leave out internal components").font(theme::body()),
+        )
+        .on_hover_text("Components wholly inside the others, and the cavities they close");
+    places.push(("simplify:internal".into(), c.rect));
     unavailable(
         ui,
         t,
-        "Cylinder envelopes",
-        "Not yet available: envelopes are boxes (the engine makes no cylinders yet)",
+        "By view representation",
+        "Needs saved view states, not in this version yet: pick each component's row above",
         places,
     );
 }
@@ -959,95 +1152,41 @@ fn limit_row(
     });
 }
 
-/// A rule Inventor users look for that the engine has not got: drawn off, the reason on hover.
+/// A rule Inventor users look for that forgeCAD has not got: drawn off, the reason under it (and
+/// on hover).
 fn unavailable(ui: &mut Ui, t: &theme::Theme, label: &str, why: &str, places: &mut Places) {
-    ui.horizontal(|ui| {
-        let mut off = false;
-        let r = ui
-            .add_enabled(
-                false,
-                egui::Checkbox::new(&mut off, RichText::new(label).font(theme::body())),
-            )
-            .on_disabled_hover_text(why);
-        places.push((format!("simplify:na:{label}"), r.rect));
-        ui.label(
-            RichText::new("not yet available")
-                .font(theme::caption())
-                .color(t.ink2),
-        );
-    });
+    let mut off = false;
+    let r = ui
+        .add_enabled(
+            false,
+            egui::Checkbox::new(&mut off, RichText::new(label).font(theme::body())),
+        )
+        .on_disabled_hover_text(why);
+    places.push((format!("simplify:na:{label}"), r.rect));
+    ui.add(egui::Label::new(RichText::new(why).font(theme::caption()).color(t.ink2)).wrap());
 }
 
-/// What Inventor users look for that the engine has not got yet, after what it has.
-fn unsupported(ui: &mut Ui, t: &theme::Theme, places: &mut Places) {
-    note(
-        ui,
-        t,
-        "Through holes, and pockets and bosses with flat faces and straight edges",
-    );
-    unavailable(
-        ui,
-        t,
-        "Fillets",
-        "Not yet available: the engine does not recognise fillets yet",
-        places,
-    );
-    unavailable(
-        ui,
-        t,
-        "Chamfers",
-        "Not yet available: the engine does not recognise chamfers yet",
-        places,
-    );
-    unavailable(
-        ui,
-        t,
-        "Embossed text",
-        "Not yet available: text has curved edges, which recognition does not take yet",
-        places,
-    );
+/// A group of rows under a header that folds; held open while one of its rules is on.
+fn collapsing(
+    ui: &mut Ui,
+    key: &str,
+    title: &str,
+    on: bool,
+    places: &mut Places,
+    body: impl FnOnce(&mut Ui, &mut Places),
+) {
+    let r = egui::CollapsingHeader::new(RichText::new(title).font(theme::small()))
+        .id_salt(("simplify-group", key))
+        .default_open(on)
+        .open(on.then_some(true))
+        .show(ui, |ui| body(ui, places));
+    places.push((format!("simplify:group:{key}"), r.header_response.rect));
 }
 
-fn features(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, sys: System, places: &mut Places) {
-    section(ui, t, "Features to remove");
-    limit_row(
-        ui,
-        t,
-        &mut p.holes,
-        "Holes",
-        "through holes of a diameter",
-        "holes",
-        sys,
-        places,
-    );
-    limit_row(
-        ui,
-        t,
-        &mut p.pockets,
-        "Pockets",
-        "pockets of a box diagonal",
-        "pockets",
-        sys,
-        places,
-    );
-    limit_row(
-        ui,
-        t,
-        &mut p.bosses,
-        "Embossed features",
-        "bosses of a box diagonal",
-        "bosses",
-        sys,
-        places,
-    );
-    ui.add_space(S1);
+/// What you picked, and Clear picks: under the details, so they stay in view above it.
+fn picks_line(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, places: &mut Places) {
     let picked: usize = p.remove_faces.values().map(BTreeSet::len).sum();
     let kept: usize = p.keep_faces.values().map(BTreeSet::len).sum();
-    note(
-        ui,
-        t,
-        "Click a highlighted detail in the view to keep it; click any other face to remove it",
-    );
     if picked + kept > 0 {
         ui.horizontal(|ui| {
             ui.label(
@@ -1067,6 +1206,114 @@ fn features(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, sys: System, places: &
             }
         });
     }
+}
+
+fn features(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, sys: System, places: &mut Places) {
+    section(ui, t, "Features to remove");
+    // three groups, each open while one of its rules is on (holes, by default), so the details
+    // the rules find stay in view below them
+    let o = [&p.holes, &p.blind_holes, &p.counterbores, &p.countersinks]
+        .iter()
+        .any(|l| l.on);
+    collapsing(ui, "holes", "Holes, by diameter", o, places, |ui, places| {
+        for (l, label, what, key) in [
+            (
+                &mut p.holes,
+                "Through holes",
+                "through holes of a diameter",
+                "holes",
+            ),
+            (
+                &mut p.blind_holes,
+                "Blind holes",
+                "blind holes of a diameter",
+                "blind",
+            ),
+            (
+                &mut p.counterbores,
+                "Counterbored",
+                "counterbored holes of a largest diameter",
+                "counterbores",
+            ),
+            (
+                &mut p.countersinks,
+                "Countersunk",
+                "countersunk holes of a largest diameter",
+                "countersinks",
+            ),
+        ] {
+            limit_row(ui, t, l, label, what, key, sys, places);
+        }
+    });
+    let o = [
+        &p.pockets,
+        &p.curved_pockets,
+        &p.bosses,
+        &p.curved_bosses,
+        &p.text,
+    ]
+    .iter()
+    .any(|l| l.on);
+    collapsing(
+        ui,
+        "details",
+        "Pockets, bosses and text, by box diagonal",
+        o,
+        places,
+        |ui, places| {
+            for (l, label, what, key) in [
+                (
+                    &mut p.pockets,
+                    "Flat pockets",
+                    "pockets with flat faces and straight edges",
+                    "pockets",
+                ),
+                (
+                    &mut p.curved_pockets,
+                    "Curved pockets",
+                    "pockets with a curved face or edge",
+                    "curved_pockets",
+                ),
+                (
+                    &mut p.bosses,
+                    "Flat bosses",
+                    "bosses with flat faces and straight edges",
+                    "bosses",
+                ),
+                (
+                    &mut p.curved_bosses,
+                    "Curved bosses",
+                    "bosses with a curved face or edge",
+                    "curved_bosses",
+                ),
+                (&mut p.text, "Embossed text", "letters", "text"),
+            ] {
+                limit_row(ui, t, l, label, what, key, sys, places);
+            }
+        },
+    );
+    let o = p.fillets.on || p.chamfers.on;
+    collapsing(
+        ui,
+        "blends",
+        "Fillets by radius, chamfers by distance",
+        o,
+        places,
+        |ui, places| {
+            for (l, label, what, key) in [
+                (
+                    &mut p.fillets,
+                    "Fillets",
+                    "fillets and rounds of a radius",
+                    "fillets",
+                ),
+                (&mut p.chamfers, "Chamfers", "chamfers of a distance", "chamfers"),
+            ] {
+                limit_row(ui, t, l, label, what, key, sys, places);
+            }
+        },
+    );
+    ui.add_space(S1);
     // the details found, each to hover (lit in the view) and click (kept or removed)
     let rows: Vec<(usize, Change)> = p
         .ready()
@@ -1079,7 +1326,11 @@ fn features(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, sys: System, places: &
                 .collect()
         })
         .unwrap_or_default();
+    // the hint under the details it is about (one line: the details stay in view)
+    let hint = "Click a detail, here or in the view, to keep or remove it";
     if rows.is_empty() {
+        note(ui, t, hint);
+        picks_line(ui, t, p, places);
         return;
     }
     ui.add_space(S1);
@@ -1088,7 +1339,7 @@ fn features(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, sys: System, places: &
     // in the panel's own scroll (a second scroll area inside it took a click as a drag)
     ui.scope(|ui| {
         for (n, (k, c)) in rows.iter().enumerate() {
-            let goes = matches!(c.action, "fill bore" | "fill pocket" | "remove boss");
+            let gone = goes(c.action);
             let size = c.size.map_or(String::new(), |s| {
                 let sz = ux::show(s, Qty::Length, sys);
                 if kind(c.action) == "hole" {
@@ -1101,12 +1352,16 @@ fn features(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, sys: System, places: &
                 .remove_faces
                 .get(&c.part)
                 .is_some_and(|r| c.faces.iter().any(|f| r.contains(f)));
-            let state = if goes {
+            let state = if gone {
                 "removed"
             } else if picked_off {
                 "picked to remove"
+            } else if refused(c.action) {
+                "can't be removed"
             } else if p.kept_by_pick(c) {
                 "kept by you"
+            } else if c.why.is_some() {
+                "kept"
             } else {
                 "kept: over the limit"
             };
@@ -1120,8 +1375,10 @@ fn features(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, sys: System, places: &
             if resp.hovered() || p.hover == Some(*k) {
                 ui.painter().rect_filled(r, theme::R1, t.hover);
             }
-            let dot = if goes || picked_off {
+            let dot = if gone || picked_off {
                 t.warn
+            } else if refused(c.action) {
+                t.error
             } else if p.kept_by_pick(c) {
                 t.success
             } else {
@@ -1146,6 +1403,23 @@ fn features(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, sys: System, places: &
             if ui.clip_rect().contains_rect(r) {
                 places.push((format!("simplify:detail:{n}"), r));
             }
+            // why the engine kept or refused it, and the volume it takes away
+            let mut tip = vec![];
+            if let Some(w) = &c.why {
+                tip.push(capital(w));
+            }
+            if let Some(v) = c.volume {
+                tip.push(format!(
+                    "{} {}",
+                    if v < 0.0 { "Takes away" } else { "Adds" },
+                    ux::show(v.abs(), Qty::Volume, sys)
+                ));
+            }
+            let resp = if tip.is_empty() {
+                resp
+            } else {
+                resp.on_hover_text(tip.join("\n"))
+            };
             if resp.hovered() {
                 hover = Some(*k);
             }
@@ -1154,10 +1428,12 @@ fn features(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, sys: System, places: &
             }
         }
     });
+    note(ui, t, hint);
     p.hover = hover;
     if let Some((part, face)) = click {
         p.toggle(&part, face);
     }
+    picks_line(ui, t, p, places);
 }
 
 fn capital(s: &str) -> String {
@@ -1190,10 +1466,30 @@ fn output(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, places: &mut Places) {
         ui.add(egui::Label::new(RichText::new(&short).font(theme::small()).color(t.ink)).truncate())
             .on_hover_text(format!("{folder} · the source's folder, beside its snapshot"));
     });
+    let c = ui
+        .checkbox(
+            &mut p.fill_voids,
+            RichText::new("Fill internal voids").font(theme::body()),
+        )
+        .on_hover_text("Cavities closed inside a part, filled solid");
+    places.push(("simplify:voids".into(), c.rect));
+    if p.assembly {
+        let c = ui
+            .checkbox(
+                &mut p.merge,
+                RichText::new("Merge into one solid").font(theme::body()),
+            )
+            .on_hover_text("Every kept component fused into a single body; touching bodies join");
+        places.push(("simplify:merge".into(), c.rect));
+    }
     note(
         ui,
         t,
-        "One solid body per part, from a checked STEP snapshot beside it",
+        if p.assembly && p.merge {
+            "One solid, from a checked STEP snapshot beside it"
+        } else {
+            "One solid body per part, from a checked STEP snapshot beside it"
+        },
     );
     if !editing {
         let c = ui.checkbox(
@@ -1219,7 +1515,7 @@ fn legend(ui: &mut Ui, t: &theme::Theme, places: &mut Places) {
             let excluded = Color32::from_rgb(0x4A, 0x4F, 0x57);
             for (k, (word, c)) in [
                 ("Removed", t.warn),
-                ("Kept", t.success),
+                ("Kept by you", t.success),
                 ("Refused", t.error),
                 ("Excluded", excluded),
             ]
@@ -1245,13 +1541,13 @@ fn preview_line(ui: &mut Ui, t: &theme::Theme, p: &Panel, sys: System, places: &
             None => ux::loading(ui, t, "previewing"),
             Some(Ok(r)) => {
                 let (head, foot) = summary(r, &p.rules(), sys);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(head).font(theme::body()).color(t.ink));
-                    if p.busy {
-                        ux::loading(ui, t, "");
-                    }
-                });
-                ui.label(RichText::new(foot).font(theme::small()).color(t.ink2));
+                // wrapped in the panel's width: a long count never widens the panel
+                ui.set_max_width(PANEL_W - 8.0);
+                ui.add(egui::Label::new(RichText::new(head).font(theme::body()).color(t.ink)).wrap());
+                if p.busy {
+                    ux::loading(ui, t, "previewing");
+                }
+                ui.add(egui::Label::new(RichText::new(foot).font(theme::small()).color(t.ink2)).wrap());
             }
             Some(Err(e)) => {
                 if p.busy {

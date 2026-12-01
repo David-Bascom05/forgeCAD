@@ -50,6 +50,8 @@ pub enum Kind {
     Num(&'static str),
     /// Words for a person (a stop's message): written quoted, shown without the quotes.
     Words,
+    /// A chain of the part's edges (`chain(f, "@e1 @e2")`), picked in the view.
+    Chain,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -159,6 +161,13 @@ pub const OPS: &[OpSpec] = &[
                 Geometry,
                 Choice(&["outside", "inside"]),
                 "outside",
+            ),
+            f(
+                "chain",
+                "Edge chain",
+                Geometry,
+                Kind::Chain,
+                "the section's outline or holes",
             ),
             f(
                 "from",
