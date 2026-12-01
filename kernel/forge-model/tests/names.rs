@@ -150,6 +150,7 @@ fn a_face_cut_into_one_piece_keeps_its_name_on_both_paths() {
                     thickness: 1.0,
                     outward: false,
                     open: vec![top],
+                    walls: Vec::new(),
                 },
             ],
         };

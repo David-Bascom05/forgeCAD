@@ -205,8 +205,8 @@ open ForgeLang ForgeLang.Counter
 #print axioms Families.rename_run
 #print axioms Families.rename_accepted
 #print axioms Families.exec_new_refused
-#print axioms Families.robot_conservative
-#print axioms LL1.Documents.robot_doc_accepted
+#print axioms Families.urdf_conservative
+#print axioms LL1.Documents.urdf_doc_accepted
 #print axioms Families.run_append
 #print axioms Families.edit_prefix
 #print axioms ren_nested
@@ -219,6 +219,15 @@ open ForgeLang ForgeLang.Counter
 #print axioms Families.misspelled_refused
 #print axioms Families.checkArgs_extend
 #print axioms Families.checkArgs_new
+#print axioms Extension.Prog.run_extend
+#print axioms Extension.extend_conservative
+#print axioms Extension.construction_args
+#print axioms Extension.construction_was_refused
+#print axioms Extension.method_extend
+#print axioms Extension.space_unbound
+#print axioms Extension.space_bound
+#print axioms Extension.scale_conservative
+#print axioms Extension.scale_not_keyword
 #print axioms liftLiteral_at
 #print axioms Builtins.extend_unrefused
 #print axioms Builtins.unrefused_new

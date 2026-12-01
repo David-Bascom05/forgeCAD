@@ -283,6 +283,23 @@ fn outside_zones(m: &forge_machine::MachineDef, q0: &[f64], q1: &[f64]) -> Vec<(
     out
 }
 
+/// The pairs whose primitives meet in travel where a body has envelope boxes (`envelope`: a
+/// maker's model grown by its sag; the primitives are their coarse hull), in the sweep's order:
+/// not contacts by themselves; forge-machine-lang tests/real_self_collision.rs checks each on
+/// the boxes along the move, and pins what meets there.
+const HULL_CONTACTS: &[(&str, &str, &str)] = &[
+    ("haas-vf-2", "table", "column"),
+    ("haas-vf-2", "saddle", "column"),
+    ("haas-umc-750", "platter", "support-l"),
+    ("haas-umc-750", "platter", "head"),
+    ("haas-umc-750", "platter", "base"),
+    ("haas-umc-750", "cradle", "head"),
+    ("haas-umc-750", "cradle", "base"),
+    ("haas-umc-750", "support-l", "head"),
+    ("haas-umc-750", "support-r", "head"),
+    ("haas-umc-750", "head", "base"),
+];
+
 /// The contacts the sweep finds in vendor records' published travel (machine, body, body, Hit or
 /// Near), pinned: each such record cites its crash zones unknown (`zones`), and a run whose moves
 /// reach the pair reports a possible contact, not checked. A new contact fails here (look at the
@@ -304,10 +321,6 @@ const VENDOR_CONTACTS: &[(&str, &str, &str, &str)] = &[
     ("dn-solutions-nhp-6300", "pallet", "head", "Hit"),
     ("dn-solutions-nhp-6300-2nd", "pallet", "nose", "Hit"),
     ("dn-solutions-nhp-6300-2nd", "pallet", "head", "Hit"),
-    // measured on Haas's model (tools/machines/haas.py MODEL): the head reaches the tilted cradle
-    // and the platter at the ends of its travel, as the UMC-500's and -1000's do
-    ("haas-umc-750", "platter", "head", "Hit"),
-    ("haas-umc-750", "cradle", "head", "Hit"),
     ("haas-st-10", "chuck", "turret", "Hit"),
     ("haas-st-20", "chuck", "turret", "Hit"),
     ("haas-st-30", "chuck", "turret", "Hit"),
@@ -382,6 +395,7 @@ const VENDOR_CONTACTS: &[(&str, &str, &str, &str)] = &[
 fn builtin_machines_have_no_self_collision_in_travel() {
     let mut bad = Vec::new();
     let mut vendor = Vec::new();
+    let mut hulls: Vec<(String, String, String)> = Vec::new();
     for m in builtin() {
         let bad = if m.name.starts_with("generic-") {
             &mut bad
@@ -422,8 +436,17 @@ fn builtin_machines_have_no_self_collision_in_travel() {
                         }
                     }
                 }
+                // the records' primitives (a body's envelope boxes, `solid`, through the whole
+                // travel would take minutes: see HULL_CONTACTS)
                 let mut d2 = m.clone();
-                d2.bodies = vec![a.clone(), b.clone()];
+                d2.bodies = [a, b]
+                    .map(|x| forge_machine::def::Body {
+                        solid: None,
+                        apart: Vec::new(),
+                        apart_meshes: Vec::new(),
+                        ..x.clone()
+                    })
+                    .to_vec();
                 let mount = |k: MountKind| {
                     d2.mounts
                         .iter()
@@ -448,6 +471,23 @@ fn builtin_machines_have_no_self_collision_in_travel() {
                     skip_stops: Vec::new(),
                     radius: Vec::new(),
                 };
+                // a pair pinned as meeting (HULL_CONTACTS): a pose of the sweep at which the
+                // hulls already meet settles it, where the move's check would find a contact
+                // only after proving the whole grazing approach to it span by span (minutes for
+                // the UMC-750's cradle under its head). Only an order: a pinned pair met at no
+                // pose is checked along its moves below, and the list is compared exactly
+                let pinned = HULL_CONTACTS
+                    .iter()
+                    .any(|(x, y, z)| *x == m.name && *y == a.name && *z == b.name);
+                if pinned
+                    && (a.solid.is_some() || b.solid.is_some())
+                    && segs.iter().any(|seg| {
+                        (0..=64).any(|k| !collide::check_pose(&d2, &seg.at(k as f64 / 64.0)).is_empty())
+                    })
+                {
+                    hulls.push((m.name.clone(), a.name.clone(), b.name.clone()));
+                    continue;
+                }
                 for seg in segs {
                     let tl = sim::Timeline {
                         segments: vec![seg],
@@ -467,6 +507,13 @@ fn builtin_machines_have_no_self_collision_in_travel() {
                     };
                     let rep = collide::check(&s2, &tl, &[]);
                     if let Some(c) = rep.contacts.first() {
+                        // where a body has envelope boxes, the primitives are their coarse hull:
+                        // pinned apart (HULL_CONTACTS), checked on the boxes along the move by
+                        // forge-machine-lang tests/real_self_collision.rs
+                        if a.solid.is_some() || b.solid.is_some() {
+                            hulls.push((m.name.clone(), a.name.clone(), b.name.clone()));
+                            break;
+                        }
                         let q = match &c.verdict {
                             Verdict::Hit { s, .. } => tl.segments[0].at(*s),
                             Verdict::Near { s0, s1, .. } => tl.segments[0].at(0.5 * (s0 + s1)),
@@ -505,6 +552,12 @@ fn builtin_machines_have_no_self_collision_in_travel() {
         "vendor contacts changed: new {new:?}; gone {gone:?}\n{}",
         vendor.join("\n")
     );
+    // the hulls' contacts, exactly as pinned
+    let pinned: Vec<(String, String, String)> = HULL_CONTACTS
+        .iter()
+        .map(|(m, a, b)| (m.to_string(), a.to_string(), b.to_string()))
+        .collect();
+    assert_eq!(hulls, pinned, "hull contacts changed");
     // each such record says its crash zones are not published
     for (m, ..) in VENDOR_CONTACTS {
         let d = forge_machine::library::builtin_named(m).unwrap();

@@ -86,6 +86,25 @@ kind_coat = "stand-in"
 kind_coat_rough = "stand-in"
 
 [[appearance]]
+name = "Aluminium, anodised dyed"
+family = "metal"
+base = [0.5, 0.5, 0.5]
+metal = 0
+rough = 0.4
+ior = 1.65
+coat = 0.5
+coat_rough = 0.25
+part_colour = true
+materials = ["anodised dyed aluminium"]
+source = "Stand-in: a dye in a porous oxide, seen as a dielectric of the part's colour (as anodised black)"
+kind_base = "stand-in"
+kind_rough = "stand-in"
+kind_ior = "stand-in"
+kind_coat = "stand-in"
+kind_coat_rough = "stand-in"
+note = "the default for a material aliased `anodised dyed aluminium` (a project's own finish of an alloy, its colour the material's)"
+
+[[appearance]]
 name = "Aluminium, anodised black"
 family = "metal"
 base = [0.025, 0.025, 0.028]

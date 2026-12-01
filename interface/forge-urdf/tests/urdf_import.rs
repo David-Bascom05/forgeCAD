@@ -1,15 +1,15 @@
-//! `forgecad import ROBOT.urdf`: a URDF read into an unlinked robot document and written back.
+//! `forgecad import ROBOT.urdf`: a URDF read into an unlinked URDF setup and written back.
 //! The XML reader on what URDF files hold (comments, entities, CDATA, single quotes); the arm's
 //! export imported and exported again with the same tree, kinematics (forward kinematics at the
 //! same positions, every link to 1e-9 m), inertials and geometry; a hand-written URDF with what
 //! the arm lacks (an inertial turned by rpy, primitives, a prismatic mimicking a revolute,
-//! package:// meshes, a gazebo tag) the same; and an unlinked robot's refusals.
+//! package:// meshes, a gazebo tag) the same; and an unlinked setup's refusals.
 
 mod urdf_util;
 
 use forge_lang::Options;
+use forge_urdf::doc;
 use forge_urdf::import::{import, parse_xml};
-use forge_urdf::robot;
 use forge_urdf::{self as urdf, Exported};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -39,7 +39,7 @@ fn unpack(e: &Exported, d: &Path) -> PathBuf {
 fn round_trip(urdf_file: &Path, doc_dir: &Path, name: &str) -> (String, Exported) {
     let xml = std::fs::read_to_string(urdf_file).expect("the urdf");
     let i = import(&xml, urdf_file.parent().expect("dir"), doc_dir).expect("imports");
-    let r = robot::read(&i.text, Some(doc_dir)).unwrap_or_else(|e| panic!("{e:?}\n{}", i.text));
+    let r = doc::read(&i.text, Some(doc_dir)).unwrap_or_else(|e| panic!("{e:?}\n{}", i.text));
     assert!(r.source.is_none());
     let e = urdf::export_unlinked(name, &urdf::Options::default(), &r)
         .unwrap_or_else(|e| panic!("{e}\n{}", i.text));
@@ -67,7 +67,7 @@ fn the_xml_reader_takes_what_urdf_files_hold() {
 
 #[test]
 fn the_arm_comes_back_the_same() {
-    let d = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/robot");
+    let d = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/urdf");
     let src = std::fs::read_to_string(d.join("arm2.fg")).expect("the arm");
     let opts = Options {
         dir: Some(d.clone()),
@@ -269,22 +269,22 @@ fn a_hand_written_urdf_comes_back_with_what_the_document_can_carry() {
 #[test]
 fn an_unlinked_robot_must_be_a_tree() {
     let e = |body: &str| {
-        let r = robot::read(&format!("robot\nsrc = source(none)\n{body}"), None).expect("reads");
+        let r = doc::read(&format!("urdf\nsrc = source(none)\n{body}"), None).expect("reads");
         urdf::export_unlinked("t", &urdf::Options::default(), &r)
     };
     let two_roots = e("a = link()\nb = link()\n");
-    assert!(matches!(two_roots, Err(urdf::UrdfError::Robot(m)) if m.contains("one root link, not 2")));
+    assert!(matches!(two_roots, Err(urdf::UrdfError::Setup(m)) if m.contains("one root link, not 2")));
     let twice = e(
         "a = link()\nb = link()\nc = link()\nj = joint(parent: a, child: c, type: \"fixed\")\nk = joint(parent: b, child: c, type: \"fixed\")\n",
     );
-    assert!(matches!(twice, Err(urdf::UrdfError::Robot(m)) if m.contains("child of two joints")));
+    assert!(matches!(twice, Err(urdf::UrdfError::Setup(m)) if m.contains("child of two joints")));
     let lim = e("a = link()\nb = link()\nj = joint(parent: a, child: b, type: \"revolute\")\n");
-    assert!(matches!(lim, Err(urdf::UrdfError::Robot(m)) if m.contains("needs a limit")));
+    assert!(matches!(lim, Err(urdf::UrdfError::Setup(m)) if m.contains("needs a limit")));
     let ok = e(
         "a = link(mass: 1, inertia: (1, 0, 0, 1, 0, 1))\nb = link()\nj = joint(parent: a, child: b, type: \"continuous\", axis: (0, 0, 2), effort: 1, velocity: 1)\n",
     );
     let ok = ok.expect("a tree");
     assert!(ok.urdf.contains("<axis xyz=\"0 0 1\"/>"));
-    let linked = robot::read("robot\nsrc = source(\"x.fg\")\na = link()\n", None);
-    assert!(linked.is_err(), "a linked robot's links are its source's");
+    let linked = doc::read("urdf\nsrc = source(\"x.fg\")\na = link()\n", None);
+    assert!(linked.is_err(), "a linked setup's links are its source's");
 }

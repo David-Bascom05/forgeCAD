@@ -520,16 +520,29 @@ impl Host {
                 Action::SaveAs => page_save_as(&self.gui.shell.name),
                 // File > Export STL / 3MF / OBJ: built here and handed to the browser's downloads
                 // (it did nothing: the desktop's file dialog has no page counterpart)
+                // a board's fabrication package or a schematic's PDF, to the browser's downloads
+                Action::Eda(c) => {
+                    self.gui.shell.status = match self.gui.eda_export(c) {
+                        Ok((name, bytes, said)) => {
+                            page_download(&name, Uint8Array::from(&bytes[..]));
+                            format!("Downloaded {name}: {said}")
+                        }
+                        Err(e) => format!("Not exported: {e}"),
+                    };
+                }
                 Action::ExportMesh(f) => {
                     let Some(s) = &self.gui.fg else { continue };
                     let name = format!("{}.{}", self.gui.shell.name.trim_end_matches(".fg"), f.ext());
-                    self.gui.shell.status = match crate::fg::mesh_file(&s.src, s.path.as_deref(), &name, f) {
+                    let said = match crate::fg::mesh_file(&s.src, s.path.as_deref(), &name, f) {
                         Ok((bytes, said)) => {
                             page_download(&name, Uint8Array::from(&bytes[..]));
                             said.replacen("Exported", "Downloaded", 1)
                         }
+                        // refused (a failed build, an invalid solid): nothing downloaded, the
+                        // Issues window up on why
                         Err(e) => format!("Not exported: {e}"),
                     };
+                    self.gui.export_said(said);
                 }
                 _ => {}
             }
@@ -896,14 +909,15 @@ fn num(x: f64) -> Json {
 
 /// What the page (and the tests) read of the app: the open document, its last build's word,
 /// exact (the volume's bits too, to compare with a native build's).
-/// The Robot environment as the tests wait on it: up, built, the view fitted, what is selected.
-fn robot_json(g: &Gui) -> Json {
-    let Some(p) = &g.shell.robot else {
+/// The URDF environment as the tests wait on it: up, built, the view fitted, what is selected,
+/// its setup's file and whether it is written yet.
+fn urdf_json(g: &Gui) -> Json {
+    let Some(p) = &g.shell.urdf else {
         return Json::Null;
     };
     let sel = match &p.sel {
-        Some(crate::shell::robot::Sel::Link(n)) => format!("link:{n}").into(),
-        Some(crate::shell::robot::Sel::Joint(n)) => format!("joint:{n}").into(),
+        Some(crate::shell::urdf::Sel::Link(n)) => format!("link:{n}").into(),
+        Some(crate::shell::urdf::Sel::Joint(n)) => format!("joint:{n}").into(),
         None => Json::Null,
     };
     Json::obj(vec![
@@ -915,6 +929,27 @@ fn robot_json(g: &Gui) -> Json {
             p.error.as_ref().map_or(Json::Null, |e| e.1.clone().into()),
         ),
         ("sel", sel),
+        ("file", p.file.clone().into()),
+        ("pending", p.pending.is_some().into()),
+        ("said", p.said.clone().into()),
+        (
+            "reach",
+            p.reach.as_ref().map_or(Json::Null, |r| {
+                Json::obj(vec![
+                    ("link", r.link.clone().into()),
+                    (
+                        "reachable",
+                        r.result.as_ref().map_or(Json::Null, |o| o.reachable.into()),
+                    ),
+                ])
+            }),
+        ),
+        (
+            "export_refused",
+            p.export_refused
+                .as_ref()
+                .map_or(Json::Null, |e| format!("{}: {}", e.0, e.1).into()),
+        ),
     ])
 }
 
@@ -970,6 +1005,38 @@ fn agent_json(a: &crate::shell::agent::AgentTab) -> Json {
             a.problem.as_ref().map_or(Json::Null, |p| p.text.clone().into()),
         ),
     ])
+}
+
+fn simplify_json(g: &Gui) -> Json {
+    let s = &g.shell.simplify;
+    let panel = s.panel.as_ref().map_or(Json::Null, |p| {
+        Json::obj(vec![
+            ("busy", p.busy.into()),
+            ("writing", p.writing.into()),
+            ("holes", p.holes.get_mm().map_or(Json::Null, num)),
+            (
+                "report",
+                p.ready().map_or(Json::Null, |r| Json::Str(r.report.clone())),
+            ),
+            (
+                "refused",
+                match &p.shown {
+                    Some(Err(e)) => e.words.clone().into(),
+                    _ => Json::Null,
+                },
+            ),
+            ("kept", num(p.keep_faces.values().map(|v| v.len()).sum::<usize>() as f64)),
+        ])
+    });
+    let link = s.link.as_ref().map_or(Json::Null, |l| {
+        Json::obj(vec![
+            ("source", l.source.clone().into()),
+            ("changed", l.changed.map_or(Json::Null, Json::from)),
+            ("busy", l.busy.into()),
+            ("problem", l.problem.clone().map_or(Json::Null, Json::from)),
+        ])
+    });
+    Json::obj(vec![("panel", panel), ("link", link)])
 }
 
 /// File > Import's dialog as the tests read it: where it is, its bodies, and its report.
@@ -1092,6 +1159,24 @@ fn state_json(g: &Gui, canvas: Json) -> String {
             num(g.view.as_ref().map_or(0, |v| v.nav.selected.len()) as f64),
         ),
         ("status", crate::shell::shown(&g.shell.status).into_owned().into()),
+        // the open board, for the electronics tests: its footprints and tracks, its checks shown
+        (
+            "pcb",
+            g.shell.pcb.as_ref().map_or(Json::Null, |e| {
+                let (footprints, tracks) = e.counts();
+                let (nets, offered) = e.offered();
+                Json::obj(vec![
+                    ("nets", num(nets as f64)),
+                    ("offered", num(offered as f64)),
+                    ("footprints", num(footprints as f64)),
+                    ("tracks", num(tracks as f64)),
+                    ("checks", e.checks_shown().into()),
+                    ("dirty", e.dirty().into()),
+                ])
+            }),
+        ),
+        ("schematic", g.shell.electronics.is_some().into()),
+        ("name", g.shell.name.clone().into()),
         // the section view: what the view draws cut, and what the View and Inspect tabs'
         // Section buttons say (tests/view_state.rs, web/tests/view_state.cjs)
         (
@@ -1144,7 +1229,7 @@ fn state_json(g: &Gui, canvas: Json) -> String {
             }),
         ),
         ("cam", cam_json(g)),
-        ("robot", robot_json(g)),
+        ("urdf", urdf_json(g)),
         // weldments: the editor open (its member or statement), a tool dialog's kind, the cut
         // list's sections row by row and its plates, the Parameters window up
         (
@@ -1193,6 +1278,9 @@ fn state_json(g: &Gui, canvas: Json) -> String {
                     ])
                 }),
         ),
+        // Simplify: its panel (previewing, the preview's report as the CLI prints it, a refusal)
+        // and a derived document's link
+        ("simplify", simplify_json(g)),
         // where the shell's named things are, for the tests' clicks (`app_click`)
         (
             "places",
@@ -1204,12 +1292,17 @@ fn state_json(g: &Gui, canvas: Json) -> String {
                         n.starts_with("cam:")
                             || n.starts_with("tab:")
                             || n.starts_with("tool:")
-                            || n.starts_with("robot:")
+                            || n.starts_with("urdf:")
+                            || n.starts_with("asm:row:")
+                            || n.starts_with("asm:menu:")
                             || n.starts_with("electronics:")
                             || n.starts_with("measure:")
                             || n.starts_with("side:")
                             || n.starts_with("agent:")
                             || n.starts_with("status:")
+                            // a part's forms and its Parameters dialog's rows and fields
+                            || n.starts_with("fg:")
+                            // a weldment's Cut List and its buttons
                             || n.starts_with("weld:")
                             || n.starts_with("fg:row:")
                             || n.starts_with("fg:param:")
@@ -1217,6 +1310,11 @@ fn state_json(g: &Gui, canvas: Json) -> String {
                             // an empty state's buttons (`ux::empty_state`), the simulation's tabs
                             || n.starts_with("empty:")
                             || n.starts_with("camsim:")
+                            || n.starts_with("pcb:")
+                            || n.starts_with("eda:")
+                            || n.starts_with("file")
+                            || n.starts_with("doc:")
+                            || n.starts_with("simplify:")
                     })
                     .map(|(n, r)| {
                         Json::obj(vec![

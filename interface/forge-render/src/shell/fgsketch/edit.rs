@@ -357,12 +357,7 @@ impl Rd<'_> {
                     return unsupported();
                 };
                 ents.push((n, name.unwrap_or("").to_string()));
-                let row = Row::Line(pa, pb);
-                if arg(args, 9, "construction").is_some_and(|c| matches!(c.kind, ExprKind::Bool(true))) {
-                    row.cons()
-                } else {
-                    row
-                }
+                Row::Line(pa, pb)
             }
             "circle" => {
                 let (e, _) = ent()?;
@@ -666,6 +661,13 @@ impl Rd<'_> {
             }
             f => return Err(format!("`{f}`")),
         };
+        // construction geometry (`construction: true`, any curve); one written otherwise is
+        // the file's to keep
+        let row = match arg(args, 9, "construction").map(|c| &c.kind) {
+            None | Some(ExprKind::Bool(false)) => row,
+            Some(ExprKind::Bool(true)) if row.is_geometry() => row.cons(),
+            Some(_) => return what("a `construction` the sketcher can't read"),
+        };
         stmts.push(St {
             span: s.span,
             name: name.map(str::to_string),
@@ -873,6 +875,27 @@ fn canon(row: &Row, names: &HashMap<String, String>) -> Row {
     r
 }
 
+/// The splice that puts `construction: true` on a statement's call (before its closing
+/// parenthesis), or takes it off (with the comma before it).
+fn construction_flag(src: &str, st: Span, on: bool) -> (Span, String) {
+    let (lo, hi) = (st.lo as usize, st.hi as usize);
+    let text = &src[lo..hi];
+    if on {
+        let close = text.rfind(')').map_or(hi, |k| lo + k);
+        return (Span::new(close, close), ", construction: true".into());
+    }
+    match text.find("construction") {
+        Some(k) => {
+            // back to the comma before it, on to the end of its value
+            let from = text[..k].rfind(',').unwrap_or(k);
+            let rest = &text[k..];
+            let to = rest.find([',', ')']).unwrap_or(rest.len());
+            (Span::new(lo + from, lo + k + to), String::new())
+        }
+        None => (Span::new(hi, hi), String::new()),
+    }
+}
+
 /// A row with its values left out: its shape.
 fn shape(row: &Row) -> Row {
     let mut r = row.clone();
@@ -927,6 +950,17 @@ impl Opened {
                 continue;
             }
             let of = &self.of[o];
+            // made construction or real again: only the flag changes in the text
+            let flip = a.is_cons() != b.is_cons() && of.main;
+            let (a, b) = if flip {
+                (a.plain().clone(), b.plain().clone())
+            } else {
+                (a, b)
+            };
+            if flip {
+                let st = self.stmts[of.st].span;
+                splices.push(construction_flag(src, st, b.is_geometry() && rows[k].is_cons()));
+            }
             // the same row, only values changed: each is put back where it's written
             let (va, vb) = (a.values(), b.values());
             let same = shape(&a) == shape(&b)
@@ -1091,6 +1125,64 @@ mod tests {
                 out.push(p);
             }
         }
+    }
+
+    /// A plate and construction geometry of every kind the sketcher holds crossing it.
+    const CONSTRUCTION: &str = "sketch s(on: xy) {
+  o = rect(corner: (0, 0), size: (40, 20))
+  g = line((-5, 10), (45, 10), construction: true)
+  c = circle((0, 10), 6, construction: true)
+  a = arc(center: (40, 10), from: (40, 0), to: (40, 20), construction: true)
+  e = ellipse(center: (20, 20), major: (30, 20), b: 4, construction: true)
+  k = rect(corner: (35, 15), size: (10, 10), construction: true)
+  q = poly([(35, -5), (45, -5), (45, 5)], construction: true)
+  sp = spline([(-5, 5), (20, 10), (45, 5)], construction: true)
+}
+base = extrude(s, 5)
+";
+
+    #[test]
+    fn construction_of_every_kind_reads_back_as_construction_and_finishes_unchanged() {
+        let o = open(CONSTRUCTION, "s", None).unwrap();
+        assert!(o.read_only.is_none(), "{:?}", o.read_only);
+        let cons = o.rows.iter().filter(|r| r.is_cons()).count();
+        assert_eq!(cons, 7, "{:#?}", o.rows);
+        assert!(!o.rows[0].is_cons(), "the plate stays real");
+        let m = mode(&o);
+        assert!(m.error.is_none(), "{:?}", m.error);
+        assert!(o.write_back(&m.rows, m.kept()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn chosen_geometry_flips_to_construction_and_back_and_is_written_so() {
+        let src = "sketch s(on: xy) {\n  o = rect(corner: (0, 0), size: (40, 20))\n  c = circle((20, 10), 4)\n}\nbase = extrude(s, 5)\n";
+        let o = open(src, "s", None).unwrap();
+        let mut m = mode(&o);
+        m.more.sel = vec!["c1".into()];
+        m.set_tool(Some(crate::shell::sketching::SkTool::Construction));
+        assert!(m.error.is_none(), "{:?}", m.error);
+        let circle = m
+            .rows
+            .iter()
+            .position(|r| matches!(r.plain(), Row::Circle(..)))
+            .unwrap();
+        assert!(m.rows[circle].is_cons(), "{:?}", m.rows);
+        assert!(!m.more.construction, "the toggle for new geometry is untouched");
+        let ops = o.write_back(&m.rows, m.kept()).unwrap();
+        let after = apply(src, &ops).unwrap();
+        assert!(
+            after.contains("circle((20, 10), 4, construction: true)"),
+            "{after}"
+        );
+        let run = forge_lang::run(&after, Default::default(), Default::default()).0;
+        assert!(run.errors.is_empty(), "{after}");
+        // the hole has gone: the plate is whole
+        let v = run.measure.as_ref().unwrap().volume;
+        assert!((v - 4000.0).abs() < 1e-6, "{v}");
+        // and back: real again, as the file was
+        m.set_tool(Some(crate::shell::sketching::SkTool::Construction));
+        assert!(!m.rows[circle].is_cons());
+        assert!(o.write_back(&m.rows, m.kept()).unwrap().is_empty());
     }
 
     #[test]

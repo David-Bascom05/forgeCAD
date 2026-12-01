@@ -42,12 +42,12 @@ fn usage() -> ExitCode {
          forgecad agent list | send WINDOW MESSAGE | status WINDOW REQUEST\n       \
          forgecad update [INSTALL_ROOT]   (install latest main)\n       \
          forgecad photo F [--env E] [--out F.png] [--size WxH]   (the app's view as a PNG, no window)\n       \
-         forgecad record F [--env E] [--out F.mp4|DIR] [--fps N] [--size WxH] [--seconds S] [--frames]\n       \
-           (the environment's timeline, or a turntable, to MP4 by ffmpeg or PNG frames; no window)\n       \
+         forgecad record F [--env E] [--out F.mp4|DIR] [--fps N] [--size WxH] [--seconds S] [--path NAME] [--frames]\n       \
+           (the environment's timeline, a turntable, or the document's camera_path NAME, to MP4 by ffmpeg or PNG frames; no window)\n       \
          forgecad build|check|query|measure|render|export FILE.fg [ARGS] [--json] [--labels SEL] [--px N] [--at FEAT] [-o OUT]\n       \
          forgecad simplify preview|create SOURCE [--holes MM] [--pockets MM] [--bosses MM] [--components MM] [-o DERIVED.fg] [--json]\n       \
          forgecad simplify refresh|pause|resume|detach DERIVED.fg\n       \
-         forgecad edit FILE.fg 'OP'.. [--base VERSION]   (typed ops, as a part's fixes give them; export F.fg stl|3mf|obj|urdf|dxf [SHEET])\n       \
+         forgecad edit FILE.fg 'OP'.. [--base VERSION]   (typed ops, as a part's fixes give them; export F.fg stl|3mf|obj|urdf|sdf|mjcf|dxf [SHEET])\n       \
          forgecad cam FILE.fg [sheet] [--json] [-o OUT]   (a machining document: certified toolpaths, the program or setup sheet)\n       \
          forgecad post list | show NAME | check cam/posts/NAME.toml [--json]   (milling posts; a project's own post checked)\n       \
          forgecad cam FILE.fg certify [--strict] [--json]   (the whole document as a release gate: exit 0 clean, 3 in part, 1 a violation)\n       \
@@ -173,7 +173,7 @@ fn capture(cmd: &str, args: &[String]) -> ExitCode {
         match a.as_str() {
             "--frames" if cmd == "record" => pass.push(a.clone()),
             f if !f.starts_with("--") && file.is_none() => file = Some(f.to_string()),
-            "--env" | "--out" | "--size" | "--fps" | "--seconds" => {
+            "--env" | "--out" | "--size" | "--fps" | "--seconds" | "--path" => {
                 let Some(v) = it.next().cloned() else {
                     return usage();
                 };
@@ -599,8 +599,73 @@ fn tool_import(argv: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// `forgecad machine model apart MACHINE A B [--step DEG|MM]`: bodies A and B of a built-in
+/// machine proven apart over the travel of the one joint between them, on its shipped meshes
+/// grown by their sag (forge_machine_lang::apart), to the record's clearance. Prints the proof as
+/// one JSON line (what tools/machines/haas.py records as `apart_meshes` and its cite).
+fn machine_apart(argv: &[String]) -> ExitCode {
+    let (Some(m), Some(a), Some(b)) = (argv.first(), argv.get(1), argv.get(2)) else {
+        eprintln!("usage: forgecad machine model apart MACHINE A B [--step DEG|MM]");
+        return ExitCode::from(2);
+    };
+    let step = match (argv.get(3).map(String::as_str), argv.get(4)) {
+        (None, _) => 0.05,
+        (Some("--step"), Some(v)) => match v.parse::<f64>() {
+            Ok(x) if x > 0.0 => x,
+            _ => {
+                eprintln!("error: --step {v}: a size in degrees (rotary) or mm (linear)");
+                return ExitCode::from(2);
+            }
+        },
+        _ => {
+            eprintln!("usage: forgecad machine model apart MACHINE A B [--step DEG|MM]");
+            return ExitCode::from(2);
+        }
+    };
+    let Some(def) = forge_machine::library::builtin_named(m) else {
+        eprintln!("error: `{m}` is not a built-in machine");
+        return ExitCode::FAILURE;
+    };
+    let meshes = forge_machine_builder::models::shipped_meshes(m);
+    if meshes.is_empty() {
+        eprintln!("error: {m}'s meshes are not here (git lfs pull)");
+        return ExitCode::FAILURE;
+    }
+    match forge_machine_lang::apart::prove_apart_on_meshes(&def, a, b, &meshes, def.clearance, step) {
+        Ok(p) => {
+            let files: Vec<String> = p
+                .hashes
+                .iter()
+                .map(|(f, h)| format!("[{:?}, {:?}]", f, h))
+                .collect();
+            println!(
+                "{{\"machine\": {m:?}, \"a\": {a:?}, \"b\": {b:?}, \"joint\": {:?}, \"range\": [{}, {}], \"clearance\": {}, \"least\": {:.2}, \"nearest\": {:.2}, \"at\": {:.2}, \"sags\": [{}, {}], \"pieces\": {}, \"meshes\": [{}]}}",
+                p.joint,
+                p.range[0],
+                p.range[1],
+                def.clearance,
+                p.least,
+                p.nearest,
+                p.at,
+                p.sags[0],
+                p.sags[1],
+                p.pieces,
+                files.join(", ")
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// Posted G-code simulated on a machine (forge-machine): `list` the machines, or run a setup file.
 fn machine(argv: &[String]) -> ExitCode {
+    if argv.len() >= 2 && argv[0] == "model" && argv[1] == "apart" {
+        return machine_apart(&argv[2..]);
+    }
     let envelopes = |def: &forge_machine_lang::MachineDefRef, dir: &std::path::Path| {
         forge_machine_lang::envelope_checks(def, dir)
     };
@@ -757,6 +822,7 @@ fn command(cmd: &str, argv: &[String]) -> ExitCode {
             "--px" => a.px = it.next().and_then(|p| p.parse().ok()),
             "--at" => a.at = it.next().cloned(),
             "--base" => a.base = it.next().cloned(),
+            "--config" | "--state" => a.config = it.next().cloned(),
             // `query F bendsim`'s: carried as its words
             flag @ ("--vendor" | "--tooling" | "--sequence" | "--sheet" | "--uts") => {
                 a.words.push(flag.trim_start_matches("--").to_string());
@@ -771,7 +837,7 @@ fn command(cmd: &str, argv: &[String]) -> ExitCode {
             "--strict" => strict = true,
             w if w.starts_with("--") => {
                 eprintln!(
-                    "unknown option {w} (--json --labels --px --at --base -o; bendsim: --vendor --tooling --sequence --sheet --uts; urdf: --placeholder-limits; cam post: --allow-uncertified; cam certify: --strict)"
+                    "unknown option {w} (--json --labels --px --at --base -o; bendsim: --vendor --tooling --sequence --sheet --uts; urdf, sdf, mjcf: --placeholder-limits; cam post: --allow-uncertified; cam certify: --strict)"
                 );
                 return ExitCode::from(2);
             }
@@ -811,7 +877,7 @@ fn command(cmd: &str, argv: &[String]) -> ExitCode {
         && let Some(content) = r.json.get("result").and_then(forge_agent::json::Json::str)
     {
         if let Some(path) = out.as_deref() {
-            if let Err(e) = std::fs::write(path, content) {
+            if let Err(e) = forge_dirs::fs::write_atomic(path, content) {
                 eprintln!("writing {path}: {e}");
                 return ExitCode::FAILURE;
             }
@@ -822,7 +888,9 @@ fn command(cmd: &str, argv: &[String]) -> ExitCode {
             text = content.to_owned();
         }
     }
-    if let Some(png) = &r.png {
+    // a failed reply writes nothing (the session drops an export's bytes then too): no file
+    // stands for a part that did not build or is no valid solid
+    if let Some(png) = r.png.as_ref().filter(|_| r.ok) {
         let ext = match cmd {
             "schematic" if a.words == ["pdf"] => "pdf",
             "export" if a.words.first().is_some_and(|w| w == "pcb-fab") => "zip",
@@ -831,7 +899,7 @@ fn command(cmd: &str, argv: &[String]) -> ExitCode {
             "export" if a.words.first().is_some_and(|w| w == "stl") => "stl",
             "export" if a.words.first().is_some_and(|w| w == "3mf") => "3mf",
             "export" if a.words.first().is_some_and(|w| w == "obj") => "obj",
-            "export" if a.words.first().is_some_and(|w| w == "urdf") => "zip",
+            "export" if a.words.first().is_some_and(|w| w == "urdf" || w == "sdf" || w == "mjcf") => "zip",
             "export" => "step",
             "cam" if a.words.first().is_some_and(|w| w == "sheet") => "html",
             "cam" => "nc",
@@ -842,10 +910,17 @@ fn command(cmd: &str, argv: &[String]) -> ExitCode {
         let stem = a.file.trim_end_matches(".fg");
         // a URDF is a directory (the robot and its meshes), or the ZIP as it is with `-o X.zip`
         if cmd == "export"
-            && a.words.first().is_some_and(|w| w == "urdf")
+            && a.words.first().is_some_and(|w| w == "urdf" || w == "sdf" || w == "mjcf")
             && !out.as_deref().is_some_and(|o| o.ends_with(".zip"))
         {
-            let dir = out.unwrap_or_else(|| format!("{stem}_urdf"));
+            let fmt = a.words.first().map_or("urdf", String::as_str);
+            let dir = out.unwrap_or_else(|| {
+                let d = forge_urdf::setup::out_dir(&a.file);
+                match fmt {
+                    "urdf" => d,
+                    f => format!("{}_{f}", d.strip_suffix("_urdf").unwrap_or(&d)),
+                }
+            });
             if let Err(e) = unpack(png, Path::new(&dir)) {
                 eprintln!("writing {dir}: {e}");
                 return ExitCode::FAILURE;
@@ -857,7 +932,8 @@ fn command(cmd: &str, argv: &[String]) -> ExitCode {
             return ExitCode::SUCCESS;
         }
         let path = out.unwrap_or_else(|| format!("{stem}.{ext}"));
-        if let Err(e) = std::fs::write(&path, png) {
+        // whole or not at all: a temporary file beside it, renamed over it
+        if let Err(e) = forge_dirs::fs::write_atomic(&path, png) {
             eprintln!("writing {path}: {e}");
             return ExitCode::FAILURE;
         }
@@ -975,13 +1051,13 @@ fn post_cmd(args: &[String]) -> ExitCode {
     }
 }
 
-/// `import ROBOT.urdf [-o DIR]`: the URDF as an unlinked robot document, DIR/ROBOT_robot.fg, its
+/// `import ROBOT.urdf [-o DIR]`: the URDF as an unlinked URDF setup, DIR/ROBOT.urdf.fg, its
 /// meshes referenced where they are.
 fn import_urdf(path: &Path, dir: &Path, json: bool) -> ExitCode {
     let stem = path
         .file_stem()
         .map_or_else(|| "robot".into(), |s| s.to_string_lossy().into_owned());
-    let out = dir.join(format!("{stem}_robot.fg"));
+    let out = dir.join(format!("{stem}{}", forge_lang::urdf::SETUP_SUFFIX));
     let urdf_dir = path
         .parent()
         .map(|p| {
@@ -1060,7 +1136,7 @@ fn cam_post(a: &fg::Args, out: Option<&str>, allow_uncertified: bool) -> ExitCod
             eprintln!("{}: {e}", d.display());
             return ExitCode::FAILURE;
         }
-        if let Err(e) = std::fs::write(&path, &f.text) {
+        if let Err(e) = forge_dirs::fs::write_atomic(&path, &f.text) {
             eprintln!("writing {}: {e}", path.display());
             return ExitCode::FAILURE;
         }
@@ -1072,6 +1148,41 @@ fn cam_post(a: &fg::Args, out: Option<&str>, allow_uncertified: bool) -> ExitCod
 /// A URDF export's ZIP written out under `dir`.
 fn unpack(zip: &[u8], dir: &Path) -> Result<(), String> {
     let members = forge_mesh::zip::read(zip, 1 << 31).map_err(|e| format!("{e:?}"))?;
+    // whole or not at all: the members go into a new folder beside `dir`, which then takes its
+    // place (the folder that was there set aside first, removed once the new one stands)
+    let name = dir
+        .file_name()
+        .map_or_else(|| "urdf".into(), |n| n.to_string_lossy().into_owned());
+    let stamp = format!(
+        "{}-{}",
+        forge_dirs::process_id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    );
+    let tmp = dir.with_file_name(format!(".{name}.{stamp}.part"));
+    let old = dir.with_file_name(format!(".{name}.{stamp}.old"));
+    let filled = fill(&members, &tmp);
+    let placed = filled.and_then(|()| {
+        if dir.exists() {
+            std::fs::rename(dir, &old).map_err(|e| e.to_string())?;
+        }
+        std::fs::rename(&tmp, dir).map_err(|e| {
+            let _ = std::fs::rename(&old, dir);
+            e.to_string()
+        })
+    });
+    if placed.is_err() {
+        let _ = std::fs::remove_dir_all(&tmp);
+    } else {
+        let _ = std::fs::remove_dir_all(&old);
+    }
+    placed
+}
+
+/// The ZIP's members written under `dir`, made new.
+fn fill(members: &[(String, Vec<u8>)], dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     for (name, bytes) in members {
         // only names the exporter writes: no absolute path, no `..`
         let rel = Path::new(&name);

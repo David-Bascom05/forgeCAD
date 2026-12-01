@@ -1,0 +1,104 @@
+start-up taken off: yes
+bracket   app           9677010 base        9676899 +0.0011%
+bracket   cli          16111645 base       16111526 +0.0007%
+bracket   edit         18499455 base       18499045 +0.0022%
+bracket   nary1         6825494 base        6825503 -0.0001%  (diagnostic)
+bracket   seq           7087558 base        7087576 -0.0003%  (diagnostic)
+clamp     app          11610342 base       11609874 +0.0040%
+clamp     cli          25525567 base       25525333 +0.0009%
+clamp     edit         22434191 base       22433280 +0.0041%
+clamp     nary1         8800736 base        8800655 +0.0009%  (diagnostic)
+clamp     seq           8782852 base        8782870 -0.0002%  (diagnostic)
+conrod    app          59138278 base       59138615 -0.0006%
+conrod    cli         232206741 base      232207411 -0.0003%
+conrod    edit        118151655 base      118152397 -0.0006%
+conrod    nary1        51275656 base       51275575 +0.0002%  (diagnostic)
+conrod    seq          52838730 base       52838748 -0.0000%  (diagnostic)
+coplanar  nary1       149987448 base      149987448 +0.0000%
+coplanar  seq         180343855 base      180343855 +0.0000%
+crank     app         240355119 base      240354807 +0.0001%
+crank     cli         411588530 base      411588646 -0.0000%
+crank     edit        478104781 base      478104177 +0.0001%
+crank     nary1       217486136 base      217486145 -0.0000%  (diagnostic)
+crank     seq         186181365 base      186181383 -0.0000%  (diagnostic)
+density   open        652435258 base      652393853 +0.0063%
+fan-board open       2761854199 base     2761873349 -0.0007%
+fan-schematic open        124712441 base      124684130 +0.0227%
+frame     app         401115384 base      401115298 +0.0000%
+frame     cli         780174240 base      780176249 -0.0003%
+frame     edit        692255750 base      692254983 +0.0001%
+frame     nary1       328119270 base      328119288 -0.0000%  (diagnostic)
+frame     seq         263226734 base      263226761 -0.0000%  (diagnostic)
+gearbox   app         193430758 base      193429800 +0.0005%
+gearbox   cli         462720739 base      462722196 -0.0003%
+gearbox   edit        382119634 base      382118001 +0.0004%
+gearbox   nary1       199855655 base      199855628 +0.0000%  (diagnostic)
+gearbox   seq         172429865 base      172429919 -0.0000%  (diagnostic)
+guard     app          56342643 base       56341479 +0.0021%
+guard     cli          73971724 base       73970770 +0.0013%
+guard     edit        112018757 base      112016424 +0.0021%
+guard     nary1        53832557 base       53832503 +0.0001%  (diagnostic)
+guard     seq          53946873 base       53946882 -0.0000%  (diagnostic)
+heatsink  app          92102171 base       92088295 +0.0151%
+heatsink  cli         161725354 base      161712705 +0.0078%
+heatsink  edit        180276864 base      180249135 +0.0154%
+heatsink  nary1        68819546 base       68819519 +0.0000%  (diagnostic)
+heatsink  seq          81021842 base       81021860 -0.0000%  (diagnostic)
+hole-grid nary1       107421341 base      107421341 +0.0000%
+hole-grid seq         115327720 base      115327720 +0.0000%
+housing   nary1       138601747 base      138601747 +0.0000%
+housing   seq         133101565 base      133101565 +0.0000%
+hub       app          22861677 base       22859643 +0.0089%
+hub       cli          35244291 base       35242268 +0.0057%
+hub       edit         42268990 base       42264522 +0.0106%
+hub       nary1        15845339 base       15845339 +0.0000%  (diagnostic)
+hub       seq          17223992 base       17224001 -0.0001%  (diagnostic)
+insert    app          26521214 base       26521515 -0.0011%
+insert    cli          35158828 base       35159147 -0.0009%
+insert    edit         47019078 base       47019550 -0.0010%
+insert    nary1        18292113 base       18292086 +0.0001%  (diagnostic)
+insert    seq          18032980 base       18032998 -0.0001%  (diagnostic)
+jack      app         372917683 base      372916651 +0.0003%
+jack      cli         774449570 base      774448891 +0.0001%
+jack      edit        582948400 base      582946308 +0.0004%
+jack      nary1       162955299 base      162955290 +0.0000%  (diagnostic)
+jack      seq         208190712 base      208190712 +0.0000%  (diagnostic)
+manifold  app         243124652 base      243123322 +0.0005%
+manifold  cli         399233788 base      399232817 +0.0002%
+manifold  edit        540282805 base      540280252 +0.0005%
+manifold  nary1       157436474 base      157436492 -0.0000%  (diagnostic)
+manifold  seq         157337049 base      157337076 -0.0000%  (diagnostic)
+mixed     nary1      1469461772 base     1469461772 +0.0000%
+mixed     seq        1627588038 base     1627588038 +0.0000%
+patterns  nary1       143120604 base      143120604 +0.0000%
+patterns  seq         184534621 base      184534621 +0.0000%
+plate     nary1       123851579 base      123851579 +0.0000%
+plate     seq         135864140 base      135864140 +0.0000%
+quadarm   app          41485580 base       41485819 -0.0006%
+quadarm   cli          56886196 base       56886758 -0.0010%
+quadarm   edit         81992503 base       81993011 -0.0006%
+quadarm   nary1        32758937 base       32758955 -0.0001%  (diagnostic)
+quadarm   seq          32739551 base       32739569 -0.0001%  (diagnostic)
+shaft     nary1       396863461 base      396863461 +0.0000%
+shaft     seq         440208913 base      440208913 +0.0000%
+torture   nary1       123851570 base      123851570 +0.0000%
+torture   seq         135864131 base      135864131 +0.0000%
+tour      nary1         8406405 base        8406405 +0.0000%
+tour      seq           9644716 base        9644716 +0.0000%
+upto      nary1        30030572 base       30030572 +0.0000%
+upto      seq          40023800 base       40023800 +0.0000%
+upto-flat nary1        11219327 base       11219327 +0.0000%
+upto-flat seq          14143576 base       14143576 +0.0000%
+valve     app         120043063 base      120043842 -0.0006%
+valve     cli         617326251 base      617328516 -0.0004%
+valve     edit        235521297 base      235522714 -0.0006%
+valve     nary1       108749235 base      108749226 +0.0000%  (diagnostic)
+valve     seq         109071460 base      109071460 +0.0000%  (diagnostic)
+volute    app        1090852844 base     1090853625 -0.0001%
+volute    cli        1485757179 base     1485758240 -0.0001%
+volute    edit       2190982658 base     2190984331 -0.0001%
+volute    nary1       487887376 base      487887376 +0.0000%  (diagnostic)
+volute    seq         487921383 base      487921392 -0.0000%  (diagnostic)
+strict total 23532998678 base 23532881320 +0.0005%  worst strict line +0.0227% ('fan-schematic', 'open')
+band exit 0
+bits identical

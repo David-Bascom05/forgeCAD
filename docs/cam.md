@@ -13,6 +13,25 @@ text, read back, and the path the text means is **certified** against the exact 
   spindle's Z is the tip's plus the tool's length: stick-out and holder gauge), for a setup placed
   with `at:` (the work offset in machine coordinates); an unplaced setup has each axis's span
   checked against its travel, and the reply's warnings say the positions were not.
+- **machine_collision** (G5, a setup placed with `at:` on a machine forge-machine defines): the
+  posted program played on the machine, its bodies as their collision geometry (on a machine
+  forgecad ships a maker's model of, each body's mesh grown by its measured sag where the host
+  has the meshes, else its containing envelope; below), against the tool, its holder, the
+  workholding and the stock as given; and the workholding seated on the table where the work offset puts it. A contact, or the
+  device's base into the table, refuses the program (`MachineCollision`, `WorkholdingOffTable`,
+  with where and a fix: for the table, the `at:` that seats it); a device above the table is a
+  warning with the same fix. The tool against the stock and the vise is the exact checks' above,
+  not this one's. A `grbl` program (tool lengths set by hand) is not played, and the reply says so;
+  so does one whose check outruns its budget (the moves left unchecked, named).
+  The reply says, per placed setup (`machines[]` in JSON, a line under the certification in text,
+  the Setups chip and the simulation's Checks in the app), what the machine was checked against:
+  "meshes, each grown 6.3 mm to hold the real surface between their facets", "containing envelopes (… the meshes are
+  not here)" (the Setups chip: "certified · on envelopes"), or its record's bodies; per body in
+  JSON (`geometry`: mesh, envelope, part, prims). Where a checked body leaves out part of the
+  real machine (the shipped index's ledger, `uncontained`), it names those regions ("known
+  uncontained machine regions: …"), and a plan whose tool, holder or workholding comes near one
+  gets a warning: not checked, look at it in the simulation.
+  The app offers the fixes: the work offset that seats the workholding, the setup's dialog.
 - **machine_limit** (G5, runtime): every spindle speed (S) the posted text commands within the
   machine's `rpm` range, and every feed (F) at most its `max_feed`, as read back from the text
   (decided exactly: the posted integers against the limits scaled in outward-rounded arithmetic).
@@ -397,6 +416,41 @@ program. The
 reply's op carries `probe`: the kind, what it measures, its points (each surface point and the
 direction of travel), the work offset, `sets_wcs` (false: a G38.2 post leaves the result in
 the control's variables and writes no offset), and the inspection's nominal and tolerance.
+
+## On real machines: the makers' models
+
+A machine record with a maker's model (kernel/forge-machine/data/models, research/machines/
+model-sources.md) is checked on that model:
+- **the meshes**, where the host has them: each body's mesh with every triangle grown by its
+  `sag`, the farthest the real body's surface lies from the mesh outside its solid, measured
+  against the maker's own file (`forgecad machine model sag`: every triangle of the maker's
+  tessellation sampled every 2 mm, plus the step and the tessellation's chord). The meshes are
+  Git LFS, out of normal clones (`forgecad machine model fetch MACHINE`); natively they are read
+  from there, and a web host supplies the files it fetched (forge_machine_lang::supply_meshes):
+  the check itself reads no file, so native = wasm on the same bytes.
+- **the containing envelopes**, where it has not: each body's mesh grown by its sag, voxelized
+  at 5 mm, filled inside, merged into boxes (`forgecad machine model envelope`; the record's
+  `envelope`, built into forgecad). They hold the real body, so a pass on them is a pass on the
+  machine. They reach up to a cell past the mesh grown by its sag, so a plan the meshes clear
+  may be refused on them. The reply says which it was checked on.
+- The record's primitives are those envelopes' coarse hull (at most 32 boxes; the `.fg` part
+  the same), cheap for the sweeps. The body carrying the part mount is cut at the mount's
+  plane, since the datum is its real top. A pair proven apart over the whole travel of the joints
+  between them is `apart`, and a job does not check it: proven on their envelopes, or on the
+  meshes grown by their sag (`forgecad machine model apart MACHINE A B`; the record's
+  `apart_meshes` names the meshes' hashes, and with other meshes the pair is checked per job,
+  with a warning). Each cites its proof (`apart.A.B`), and the tests prove each again.
+Without the meshes the reply warns that they are not downloaded and the simulation draws the
+envelopes. Haas Tooling's vises (`haas-vise-05-0404`, 6 in; `haas-vise-05-0405`, 4 in) are
+checked as their models compiled (kernel/forge-workholding/data/check).
+Examples, all 3-axis (forge-cam-lang tests/real_machines.rs runs them):
+
+| example | machine | vise | ops | result |
+|---|---|---|---|---|
+| examples/machined/pump_cover_cam.fg | haas-vf-2 | haas-vise-05-0404 across X | facing, pocket by heights, pocket of a hole feature, contour, drill | certified in full |
+| examples/machined/clamp_bar_cam.fg | haas-mini-mill | haas-vise-05-0405 across X | facing, slot (ramped), engrave, contour, drill | certified in full |
+| examples/machined/sensor_mount_crash_cam.fg | haas-umc-750 (B0 C0) | haas-vise-05-0404 across Y, 80 mm off centre | facing, pocket, pocket of a hole feature, contour, drill | refused: the vise's drive end into the trunnion support (`MachineCollision`, with the fix) |
+| examples/machined/sensor_mount_cam.fg | haas-umc-750 (B0 C0) | haas-vise-05-0404 across X, centred | the same | certified in full: the correction |
 
 ## Libraries
 

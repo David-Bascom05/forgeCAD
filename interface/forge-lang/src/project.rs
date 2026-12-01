@@ -59,6 +59,7 @@ pub fn project(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
             id: made[0],
             kind: EntKind::Loop,
             loop_segs: Rc::new(made),
+            at: forge_math::Point2::ORIGIN,
         }),
     })
 }

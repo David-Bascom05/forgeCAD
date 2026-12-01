@@ -116,6 +116,7 @@ pub fn fuzz(seed: u64) -> Part {
             thickness: r.range(0.05, 0.25) * h.min(d),
             outward: false,
             open: vec![top],
+            walls: Vec::new(),
         }),
         _ => {}
     }
@@ -480,6 +481,7 @@ pub fn parts() -> Vec<(&'static str, Part, Option<f64>)> {
                 thickness: 2.0,
                 outward: false,
                 open: vec![top],
+                walls: Vec::new(),
             },
             edit(Edit::Rib(Box::new(Rib {
                 plane: Frame::WORLD.with_origin(Point3::new(0.0, 0.0, h)),

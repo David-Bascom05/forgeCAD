@@ -31,7 +31,8 @@ pub use ui::{
     Blocked, disabled_why, groups, release_block, release_words, status_fix, status_fix_tip, status_line,
 };
 pub use ui::{
-    CYCLE_TIP, alt_clear_words, certified_words, check_lines, cycle_words, said_words, text_panel_h,
+    CYCLE_TIP, alt_clear_words, certified_words, check_lines, cycle_words, machine_gaps, on_envelopes,
+    said_words, text_panel_h,
 };
 
 use doc::{Edit, Role, Stmt};
