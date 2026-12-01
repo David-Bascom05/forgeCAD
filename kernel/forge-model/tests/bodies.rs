@@ -433,6 +433,15 @@ fn split_faces_with(
     f.push(body(BodyFeature::SplitFace { faces, by }));
     let got = regen(f.clone());
     let after = Part { features: f }.regenerate().expect("regen");
+    // every vertex within the body's bound, which an index looks past (G9)
+    for v in &after.vertices {
+        assert!(
+            v.tol <= after.vertex_tol().max(forge_math::tol::LINEAR),
+            "a vertex's tol {} past the body's bound {}",
+            v.tol,
+            after.vertex_tol()
+        );
+    }
     assert!(near(got[0].1, volume(&before)), "{got:?}");
     assert_eq!(
         after.face_ids().count(),
@@ -484,6 +493,19 @@ fn splitting_faces() {
     split_faces_with(holed.clone(), vec![top], Cutter::Plane(at(5.0)), 1, sequential);
     // beside the hole, which goes with its piece
     split_faces_with(holed, vec![top], Cutter::Plane(at(8.0)), 1, sequential);
+    // a bore's wall across, off the block's centre: the crossing on the wall's seam takes a tol
+    // of its own, and the body's bound with it
+    let bored = vec![
+        block(p3(0.0, 0.0, 0.0), 20.0, 10.0, 8.0, Combine::New),
+        rod(p3(14.0, 5.0, -1.0), 2.0, 10.0, Combine::Cut),
+    ];
+    split_faces_with(
+        bored,
+        vec![Name::feature(2).with_str("side").with(0)],
+        Cutter::Plane(Frame::WORLD.with_origin(p3(0.0, 0.0, 4.0))),
+        1,
+        sequential,
+    );
     // a rod's side, along its axis and across it
     let side = Name::feature(1).with_str("side").with(0);
     let r = vec![rod(p3(0.0, 0.0, 0.0), 5.0, 10.0, Combine::New)];

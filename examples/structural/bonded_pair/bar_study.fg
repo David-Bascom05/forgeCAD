@@ -1,0 +1,9 @@
+structural
+part = "bar.fg"
+domain = "solid"
+fixed = "bar.side(plan.outline[3])"
+loaded = "bar.side(plan.outline[1])"
+force_n = (120,0,0)
+size_mm = 6
+young_mpa = 100000
+poisson = 0

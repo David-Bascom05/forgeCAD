@@ -185,8 +185,8 @@ fn split_one(b: &mut Body, f: FaceId, by: &Surface, root: Name) -> Result<(), Bo
                     b.add_tolerant_vertex(p, gap + tol::LINEAR, vnames[x])
                 }),
             };
-            let tv = &mut b.vertices[v.index()].tol;
-            *tv = tv.max(gap + tol::LINEAR);
+            // (the body's bound with it: an index looks that far past every vertex, G9)
+            b.grow_vertex_tol(v, gap + tol::LINEAR);
             vert.insert(x, v);
         }
     }

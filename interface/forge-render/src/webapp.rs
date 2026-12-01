@@ -30,6 +30,8 @@ extern "C" {
     /// The page's: a file of the project written (its bytes) or removed (null), to keep.
     #[wasm_bindgen(js_namespace = window, js_name = forge_fs_changed)]
     fn page_changed(path: &str, bytes: Option<Uint8Array>);
+    #[wasm_bindgen(js_namespace = window, js_name = forge_study_write)]
+    fn page_study_write(path: &str, bytes: Uint8Array, ticket: u32);
     /// The page's: File > Open (the project's files, or one from the computer).
     #[wasm_bindgen(js_namespace = window, js_name = forge_pick)]
     fn page_pick();
@@ -69,15 +71,18 @@ enum Ask {
     Save,
     /// Files arrived behind the first frame: the open part built again (what it read may be new).
     Rebuild,
+    CheckFiles,
     Apply(forge_lang::error::Op),
     /// The next frame's pixels, for the page (`app_pixels`).
     Pixels(js_sys::Function),
+    MeshSignature(js_sys::Function),
     /// An environment by name (`?env=`), entered once the document has built.
     Env(String),
     /// The Bend Simulation at a step and an instant in it.
     BendAt(u32, f64),
     /// A file the app wrote that the page's storage refused or lost: (project path, why).
     StoreFailed(String, String),
+    StudyStored(u32, Option<String>),
     /// The page's word for the status line (a link's file it would not open, say).
     Say(String),
     /// A link's file waits for the project's files (`?open=`): said, the empty view spinning.
@@ -110,6 +115,7 @@ enum Ask {
 
 thread_local! {
     static INBOX: RefCell<Vec<Ask>> = const { RefCell::new(Vec::new()) };
+    static FILE_CHECK_QUEUED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static WAKE: RefCell<Option<EventLoopProxy<Msg>>> = const { RefCell::new(None) };
     /// The app's state as the page reads it (`app_state`), made after each frame.
     static STATE: RefCell<String> = RefCell::new("{\"ready\":false}".into());
@@ -652,13 +658,22 @@ impl Host {
                     }
                 }
                 Ask::Rebuild => self.gui.rebuild_open(),
+                Ask::CheckFiles => {
+                    FILE_CHECK_QUEUED.with(|queued| queued.set(false));
+                    self.gui.check_files();
+                }
                 Ask::Apply(op) => {
                     if let Err(e) = self.gui.fg_apply(op) {
                         self.gui.shell.status = e;
                     }
                 }
                 Ask::Pixels(f) => self.pixels(f),
+                Ask::MeshSignature(f) => {
+                    let value = self.gui.fea_mesh_signature().map_or(JsValue::NULL, JsValue::from);
+                    let _ = f.call1(&JsValue::NULL, &value);
+                }
                 Ask::StoreFailed(path, why) => self.gui.store_failed(&path, &why),
+                Ask::StudyStored(ticket, why) => self.gui.store_study_result(ticket, why.as_deref()),
                 Ask::Say(text) => self.gui.shell.status = text,
                 Ask::AgentPicture(bytes) => {
                     if !self.gui.agent_picture(bytes)
@@ -1173,6 +1188,7 @@ fn import_json(g: &Gui) -> Json {
 
 fn state_json(g: &Gui, canvas: Json) -> String {
     let doc = g.fg.as_ref();
+    let structural = g.fea_document();
     let built = g.last_built.as_ref().map(|b| {
         let mut f = vec![
             ("seq", num(b.seq as f64)),
@@ -1194,6 +1210,7 @@ fn state_json(g: &Gui, canvas: Json) -> String {
     }
     Json::obj(audit.into_iter().chain(vec![
         ("ready", true.into()),
+        ("fea", g.fea_state()),
         ("import", import_json(g)),
         ("first_frame_ms", num(FIRST_FRAME.with(|f| f.get()))),
         // frames drawn so far: a test waits on this, not on pictures, for a change to be drawn
@@ -1201,11 +1218,16 @@ fn state_json(g: &Gui, canvas: Json) -> String {
         ("canvas", canvas),
         (
             "path",
-            doc.and_then(|s| s.path.clone()).map_or(Json::Null, Json::from),
+            doc.and_then(|s| s.path.as_deref())
+                .or_else(|| structural.map(|(path, _)| path))
+                .map_or(Json::Null, |path| path.to_owned().into()),
         ),
         ("seq", doc.map_or(Json::Null, |s| num(s.seq as f64))),
         ("done", doc.map_or(Json::Null, |s| num(s.done as f64))),
-        ("dirty", doc.is_some_and(|s| s.dirty()).into()),
+        (
+            "dirty",
+            doc.map_or_else(|| structural.is_some_and(|(_, dirty)| dirty), |s| s.dirty()).into(),
+        ),
         // a served part: the link's state and the text's hash (a test compares tabs by it)
         (
             "sync",
@@ -1370,6 +1392,7 @@ fn state_json(g: &Gui, canvas: Json) -> String {
                     .iter()
                     .filter(|(n, _)| {
                         n.starts_with("cam:")
+                            || n.starts_with("fea:")
                             || n.starts_with("tab:")
                             || n.starts_with("tool:")
                             || n.starts_with("urdf:")
@@ -1665,6 +1688,13 @@ thread_local! {
     static PAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Submit study text directly to storage. The page installs the acknowledged
+/// revision in the virtual filesystem only after storage accepts it.
+pub(crate) fn submit_study_write(path: &std::path::Path, bytes: &[u8], ticket: u32) {
+    let path = forge_dirs::fs::mem::norm(path);
+    page_study_write(&path.to_string_lossy(), Uint8Array::from(bytes), ticket);
+}
+
 /// Whether this is the page's own thread.
 fn on_page() -> bool {
     PAGE.with(|p| p.get())
@@ -1749,6 +1779,13 @@ struct Pace {
 fn ask(a: Ask) {
     INBOX.with(|b| b.borrow_mut().push(a));
     wake();
+}
+
+fn check_files_soon() {
+    // A project bundle may load thousands of files before the next frame.
+    if !FILE_CHECK_QUEUED.with(|queued| queued.replace(true)) {
+        ask(Ask::CheckFiles);
+    }
 }
 
 /// Opens a file of the page's filesystem in its own tab.
@@ -1861,6 +1898,11 @@ pub fn app_agent_picture(bytes: Vec<u8>) {
 #[wasm_bindgen]
 pub fn app_store_failed(path: String, why: String) {
     ask(Ask::StoreFailed(path, why));
+}
+
+#[wasm_bindgen]
+pub fn app_study_store_result(ticket: u32, why: Option<String>) {
+    ask(Ask::StudyStored(ticket, why));
 }
 
 /// How many sketches this thread keeps (`forge_keep::kept`): none between frames, as each frame
@@ -2000,6 +2042,12 @@ pub fn app_pixels(then: js_sys::Function) {
     ask(Ask::Pixels(then));
 }
 
+/// The currently published mesh in the active structural tab, or null while preparing.
+#[wasm_bindgen]
+pub fn app_mesh_signature(then: js_sys::Function) {
+    ask(Ask::MeshSignature(then));
+}
+
 /// A Machine Builder command (`Gui::machine_command`: open, template KIND NAME, jog J V, check,
 /// save project, ...); its answer is the state's `status`, prefixed `machine:`.
 #[wasm_bindgen]
@@ -2032,11 +2080,22 @@ pub fn fs_load(path: &str, bytes: &[u8]) {
     LOADING.with(|l| *l.borrow_mut() = true);
     forge_dirs::fs::mem::load(path, bytes.to_vec());
     LOADING.with(|l| *l.borrow_mut() = false);
+    check_files_soon();
 }
 
 #[wasm_bindgen]
 pub fn fs_unload(prefix: &str) {
     forge_dirs::fs::mem::unload(prefix);
+    check_files_soon();
+}
+
+/// Removes a backend-confirmed missing file without echoing a new delete.
+#[wasm_bindgen]
+pub fn fs_forget_file(path: &str) {
+    LOADING.with(|l| *l.borrow_mut() = true);
+    let _ = forge_dirs::fs::remove_file(path);
+    LOADING.with(|l| *l.borrow_mut() = false);
+    check_files_soon();
 }
 
 #[wasm_bindgen]
@@ -2047,7 +2106,9 @@ pub fn fs_read(path: &str) -> Option<Uint8Array> {
 /// Writes a file as the app would (the page is told, to keep it).
 #[wasm_bindgen]
 pub fn fs_write(path: &str, bytes: &[u8]) -> Result<(), JsValue> {
-    forge_dirs::fs::write(path, bytes).map_err(|e| JsValue::from_str(&e.to_string()))
+    forge_dirs::fs::write(path, bytes).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    check_files_soon();
+    Ok(())
 }
 
 /// Every file under `prefix`.

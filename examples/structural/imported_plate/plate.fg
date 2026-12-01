@@ -1,0 +1,10 @@
+sketch outline(on: xy) {
+  rim = rect(corner: (8, -7), size: (64, 36))
+}
+plate = extrude(outline, 3)
+sketch drill(on: plate.end) {
+  center = pt(29, 6)
+}
+bore = hole(at: drill.center, d: 8, depth: thru)
+expect valid
+expect bodies = 1

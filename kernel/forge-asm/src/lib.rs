@@ -32,8 +32,14 @@ pub fn solve<P: Parts>(asm: &Assembly, parts: &P, opts: &Options) -> Solution {
     Solver::new(asm.clone(), parts, *opts).solution
 }
 
-/// The anchor pass alone: every joint end looked up by name, and nothing solved.
+/// Broken ends of active joints and loose constraints at this assembly level.
 pub fn check_anchors<P: Parts>(asm: &Assembly, parts: &P) -> Vec<Diagnostic> {
+    // Only resolve_links emits a returned diagnostic, while looking up an end
+    // of an unsuppressed joint or loose constraint. Diagnostics from level,
+    // including nested assembly planning, are intentionally discarded below.
+    if asm.joints.iter().all(|j| j.suppressed) && asm.constraints.iter().all(|c| c.suppressed) {
+        return Vec::new();
+    }
     let mut diags = Vec::new();
     let mut subs = BTreeMap::new();
     let (bodies, of, _, suppressed) = plan::level(asm, parts, &mut subs, &mut Vec::new(), &mut diags);
@@ -163,6 +169,100 @@ impl<P: Parts> Solver<P> {
             }
             _ => self.replan(),
         }
+    }
+
+    /// Apply a placement-only revision against the same evaluated parts and subassemblies.
+    /// The caller must establish that the catalog is unchanged, as for a joint-drive edit.
+    /// Returns false without changing this solver when the revision needs a full plan.
+    pub fn try_ground_pose_update(&mut self, new: &Assembly) -> bool {
+        let old = &self.asm;
+        if !old.joints.is_empty()
+            || !new.joints.is_empty()
+            || !old.constraints.is_empty()
+            || !new.constraints.is_empty()
+            || !old.relations.is_empty()
+            || !new.relations.is_empty()
+            || !old.fits.is_empty()
+            || !new.fits.is_empty()
+            || !old.fit_rules.is_empty()
+            || !new.fit_rules.is_empty()
+            || old.rank != new.rank
+            || old.instances.len() != new.instances.len()
+            || !self.solution.diagnostics.is_empty()
+        {
+            return false;
+        }
+        let mut changed = Vec::new();
+        for (slot, (a, b)) in old.instances.iter().zip(&new.instances).enumerate() {
+            if a.id != b.id
+                || a.of != b.of
+                || a.ground != b.ground
+                || a.suppressed != b.suppressed
+                || a.reference != b.reference
+            {
+                return false;
+            }
+            let coordinates =
+                |f: forge_math::Frame| [f.origin.to_vec(), f.x().get(), f.y().get(), f.z().get()];
+            let old_pose = coordinates(a.pose);
+            let new_pose = coordinates(b.pose);
+            if old_pose.iter().zip(new_pose).all(|(x, y)| {
+                x.x.to_bits() == y.x.to_bits()
+                    && x.y.to_bits() == y.y.to_bits()
+                    && x.z.to_bits() == y.z.to_bits()
+            }) {
+                continue;
+            }
+            if !a.ground || a.suppressed || !new_pose.iter().all(|p| p.is_finite()) {
+                return false;
+            }
+            let Ok(body) = self.plan.bodies.binary_search_by_key(&a.id, |b| b.id) else {
+                return false;
+            };
+            if let Component::Assembly(doc) = &a.of
+                && !self.plan.subs.contains_key(doc)
+            {
+                return false;
+            }
+            changed.push((slot, body));
+        }
+        if changed.is_empty() {
+            return true;
+        }
+        for (slot, i) in changed {
+            let instance = &new.instances[slot];
+            self.asm.instances[slot].pose = instance.pose;
+            let body = &mut self.plan.bodies[i];
+            body.written = instance.pose;
+            self.plan.clusters[body.cluster].written = instance.pose;
+            // Match solve::run even for the singleton cluster's identity offset.
+            let pose = instance.pose.compose(&body.offset);
+            self.solution.poses[i].1 = pose;
+            let occurrences = &mut self.solution.occurrences;
+            let start = occurrences.partition_point(|o| o.path[0] < body.id);
+            match &instance.of {
+                Component::Part(_) => occurrences[start].pose = pose,
+                Component::Assembly(doc) => {
+                    let locals = &self.plan.subs[doc].occ;
+                    for (occ, (_, local, _)) in occurrences[start..start + locals.len()]
+                        .iter_mut()
+                        .zip(locals.values())
+                    {
+                        occ.pose = pose.compose(local);
+                    }
+                }
+            }
+        }
+        // Keep the plan usable by later solver operations. Independent grounded bodies
+        // use no angular residuals, but its lever is still a function of their written poses.
+        let origins = self
+            .plan
+            .bodies
+            .iter()
+            .map(|b| b.written.origin)
+            .collect::<Vec<_>>();
+        self.plan.size = plan::lever(&origins, std::iter::empty());
+        true
     }
 
     /// Replaces the whole document (a text edit) and re-plans.

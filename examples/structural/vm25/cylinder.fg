@@ -1,0 +1,9 @@
+shared inner = 101.6
+shared outer = 203.2
+shared height = 25.4
+sketch prof(on: xz) {
+  section = poly([(inner,0),(outer,0),(outer,height),(inner,height)])
+  zax = line((0,0),(0,height), construction: true)
+}
+body = revolve(prof.section, axis: prof.zax)
+expect valid

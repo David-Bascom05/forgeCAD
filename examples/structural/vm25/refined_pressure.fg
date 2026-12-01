@@ -1,0 +1,11 @@
+structural
+part = "cylinder.fg"
+domain = "revolved_quarter"
+fixed_z = "body.side(prof.section[0])"
+loaded = "body.side(prof.section[3])"
+pressure_mpa = 206.84271879505
+young_mpa = 206842.71879505
+poisson = 0.3
+size_mm = 5.645
+circumferential_mm = 18
+coupled_z = "body.side(prof.section[2])"

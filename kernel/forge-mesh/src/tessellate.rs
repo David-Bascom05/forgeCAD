@@ -95,6 +95,58 @@ fn conic_segments(width: f64, bend: f64, turn: f64, q: &Quality) -> f64 {
     by_chord.max(by_angle)
 }
 
+/// Orthogonal projection onto the radial plane sends a triangle to a
+/// triangle (possibly a segment). Its greatest radius occurs at one of its
+/// vertices and its least radius is at the origin or on a projected edge.
+fn cylinder_triangle_holds(
+    cylinder: &forge_geom::Cylinder,
+    xyz: [forge_math::Point3; 3],
+    chord: f64,
+) -> bool {
+    use forge_math::predicates::orient2d;
+    let triangle = xyz.map(|world| {
+        let p = cylinder.frame.point_to_local(world);
+        Point2::new(p.x, p.y)
+    });
+    if triangle.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
+        return false;
+    }
+    let [a, b, c] = triangle;
+    let area = orient2d(a, b, c);
+    let edges = [(a, b), (b, c), (c, a)];
+    let contains_axis = area != 0.
+        && edges.iter().all(|&(u, v)| {
+            let side = orient2d(u, v, Point2::ORIGIN);
+            side == 0. || side.is_sign_positive() == area.is_sign_positive()
+        });
+    let radius_min = if contains_axis {
+        0.
+    } else {
+        edges
+            .into_iter()
+            .map(|(u, v)| {
+                let edge = v - u;
+                let length_sq = edge.length_sq();
+                let offset = u - Point2::ORIGIN;
+                if length_sq == 0. {
+                    offset.length()
+                } else {
+                    let t = (-offset.dot(edge) / length_sq).clamp(0., 1.);
+                    (offset + edge * t).length()
+                }
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+    let radius_max = triangle
+        .into_iter()
+        .map(|p| (p - Point2::ORIGIN).length())
+        .fold(0., f64::max);
+    radius_min.is_finite()
+        && radius_max.is_finite()
+        && cylinder.radius - radius_min <= chord
+        && radius_max - cylinder.radius <= chord
+}
+
 /// Whether the triangle `x`, its corners on the sphere of centre `o` and radius `r`, sags past
 /// `chord` at the centre's foot on its plane, the deepest point of the triangle when it lies in
 /// it (cold: only a triangle whose centroid sags near the chord asks).
@@ -295,14 +347,19 @@ fn uv_scale(s: &Surface) -> (f64, f64) {
 }
 
 /// Grid steps for points inside a face, where the surface curves in both directions.
-fn interior_steps(s: &Surface, q: &Quality) -> Option<(f64, f64)> {
+fn interior_steps(s: &Surface, q: &Quality, cylinder_axial_mm: Option<f64>) -> Option<(f64, f64)> {
     match s {
         Surface::Plane(_) => None,
         // straight along v: columns across u, rows only as far apart as keeps triangles shapely
         // (rows four columns apart let refinement near a boundary run on, splitting edges
         // into ones as long, and leave triangles across two columns: 3.5 chords deep;
         // research/mesh-bounds/)
-        Surface::Cylinder(c) => Some((arc_step(c.radius, q), 2.0 * c.radius * arc_step(c.radius, q))),
+        Surface::Cylinder(c) => {
+            let angle = arc_step(c.radius, q);
+            // Axial spacing is independent of radial chord error: a cylinder
+            // is straight along v. This option leaves angular/trim cuts alone.
+            Some((angle, cylinder_axial_mm.unwrap_or(2.0 * c.radius * angle)))
+        }
         Surface::Cone(c) => {
             let r = c.radius.max(1.0);
             Some((arc_step(r, q), 2.0 * r * arc_step(r, q)))
@@ -869,7 +926,83 @@ pub fn tessellate(body: &Body, q: &Quality) -> Result<TriMesh, TessError> {
     if body.dead > 0 {
         return tessellate(&body.compact(), q);
     }
-    tessellate_with(body, q, false)
+    tessellate_with(body, q, false, None, None, None)
+}
+
+// Keep the surface, its curve samples and the downstream topology audit within memory.
+const PARAMETER_MESH_NODES: usize = 500_000;
+
+/// Strict surface mesh and the corresponding exact curve parameters for each edge polyline.
+pub fn tessellate_with_parameters(body: &Body, q: &Quality) -> Result<(TriMesh, Vec<Vec<f64>>), TessError> {
+    if body.dead > 0 {
+        return tessellate_with_parameters(&body.compact(), q);
+    }
+    let mut parameters = Vec::new();
+    let mesh = tessellate_with(body, q, false, Some(&mut parameters), None, None)?;
+    Ok((mesh, parameters))
+}
+
+/// Strict parameterized surface mesh with a physical length limit on each
+/// straight CAD edge chord, applied before either incident face is meshed.
+/// Curved edges and interior face chords retain their existing quality rules.
+pub fn tessellate_with_straight_chord_limit(
+    body: &Body,
+    q: &Quality,
+    max_straight_chord_mm: f64,
+) -> Result<(TriMesh, Vec<Vec<f64>>), TessError> {
+    if !max_straight_chord_mm.is_finite() || max_straight_chord_mm <= 0. {
+        return Err(TessError::Face {
+            face: FaceId(0),
+            error: CdtError::Internal(Fault::EdgeTooFine),
+        });
+    }
+    if body.dead > 0 {
+        return tessellate_with_straight_chord_limit(&body.compact(), q, max_straight_chord_mm);
+    }
+    let mut parameters = Vec::new();
+    let mesh = tessellate_with(
+        body,
+        q,
+        false,
+        Some(&mut parameters),
+        Some(max_straight_chord_mm),
+        None,
+    )?;
+    Ok((mesh, parameters))
+}
+
+/// Strict, parameterized CAD mesh for a volume solver. On analytic cylinders
+/// the axial grid can be sized separately from angular chord accuracy.
+/// This also checks the entire radial image of each cylinder triangle, along
+/// with the normal trim and chord checks used by the strict tessellator.
+pub fn tessellate_with_solver_sizing(
+    body: &Body,
+    q: &Quality,
+    max_straight_chord_mm: Option<f64>,
+    cylinder_axial_mm: f64,
+) -> Result<(TriMesh, Vec<Vec<f64>>), TessError> {
+    if !cylinder_axial_mm.is_finite()
+        || cylinder_axial_mm <= 0.
+        || max_straight_chord_mm.is_some_and(|x| !x.is_finite() || x <= 0.)
+    {
+        return Err(TessError::Face {
+            face: FaceId(0),
+            error: CdtError::Internal(Fault::EdgeTooFine),
+        });
+    }
+    if body.dead > 0 {
+        return tessellate_with_solver_sizing(&body.compact(), q, max_straight_chord_mm, cylinder_axial_mm);
+    }
+    let mut parameters = Vec::new();
+    let mesh = tessellate_with(
+        body,
+        q,
+        false,
+        Some(&mut parameters),
+        max_straight_chord_mm,
+        Some(cylinder_axial_mm),
+    )?;
+    Ok((mesh, parameters))
 }
 
 /// What drawing one body from a file may spend outside an import: eight files' reads' worth, as
@@ -891,7 +1024,7 @@ pub fn tessellate_tolerant(body: &Body, q: &Quality) -> Result<TriMesh, TessErro
     // A file's (FILE) refused 102 of the Haas machine models' solids that mesh in under a second
     // or a few (HFL-1313-3 #69702: 150M evaluations, 0.7 s; research/kernel-stress).
     let _b = (!forge_geom::budget::limited()).then(|| forge_geom::budget::scoped(MESH));
-    tessellate_with(body, q, true)
+    tessellate_with(body, q, true, None, None, None)
 }
 
 impl TessError {
@@ -998,7 +1131,14 @@ impl Samples {
     }
 }
 
-fn tessellate_with(body: &Body, q: &Quality, mend: bool) -> Result<TriMesh, TessError> {
+fn tessellate_with(
+    body: &Body,
+    q: &Quality,
+    mend: bool,
+    parameters: Option<&mut Vec<Vec<f64>>>,
+    straight_chord_limit: Option<f64>,
+    cylinder_axial_mm: Option<f64>,
+) -> Result<TriMesh, TessError> {
     let mut mesh = TriMesh::default();
     let vertex_index: Vec<u32> = body.vertices.iter().map(|v| mesh.add_vertex(v.point)).collect();
 
@@ -1014,9 +1154,18 @@ fn tessellate_with(body: &Body, q: &Quality, mend: bool) -> Result<TriMesh, Tess
             .coedges
             .iter()
             .any(|&c| doubly_curved(&body.face(body.coedge_face(c)).surface));
-        let n = edge_segments(&edge.curve, edge.range, q, fine);
+        let mut n = edge_segments(&edge.curve, edge.range, q, fine);
+        if let Some(limit) = straight_chord_limit
+            && matches!(&edge.curve, Curve::Line(_))
+        {
+            let a = body.vertex(edge.start).point;
+            let b = body.vertex(edge.end).point;
+            n = n.max((a.distance(b) / limit).ceil() as usize);
+        }
         // a file's arc of a huge radius, or a bad number: no room to be had, and no mesh
-        if n > MAX_EDGE_CUTS {
+        if n > MAX_EDGE_CUTS
+            || (parameters.is_some() && mesh.positions.len().saturating_add(n) > PARAMETER_MESH_NODES)
+        {
             return Err(TessError::Face {
                 face: body.coedge_face(edge.coedges[0]),
                 error: CdtError::Internal(Fault::EdgeTooFine),
@@ -1077,7 +1226,10 @@ fn tessellate_with(body: &Body, q: &Quality, mend: bool) -> Result<TriMesh, Tess
             continue;
         }
         splits += cuts.len();
-        if splits > MAX_EDGE_CUTS {
+        if splits > MAX_EDGE_CUTS
+            || (parameters.is_some()
+                && mesh.positions.len().saturating_add(cuts.len()) > PARAMETER_MESH_NODES)
+        {
             return Err(TessError::Face {
                 face: f,
                 error: CdtError::Internal(Fault::CrossingsTooFine),
@@ -1149,8 +1301,40 @@ fn tessellate_with(body: &Body, q: &Quality, mend: bool) -> Result<TriMesh, Tess
     for (i, prep) in preps.into_iter().enumerate() {
         let f = FaceId(i as u32);
         let prep = prep.expect("every face drawn");
-        mesh_face(body, f, prep, &segments, q, mend, &mut mesh)
-            .map_err(|error| TessError::Face { face: f, error })?;
+        let first_triangle = mesh.triangles.len();
+        mesh_face(
+            body,
+            f,
+            prep,
+            &segments,
+            q,
+            (mend, parameters.is_some(), cylinder_axial_mm),
+            &mut mesh,
+        )
+        .map_err(|error| TessError::Face { face: f, error })?;
+        if cylinder_axial_mm.is_some()
+            && let Surface::Cylinder(cylinder) = &body.face(f).surface
+            && mesh.triangles[first_triangle..].iter().any(|triangle| {
+                !cylinder_triangle_holds(cylinder, triangle.map(|i| mesh.positions[i as usize]), q.chord)
+            })
+        {
+            return Err(TessError::Face {
+                face: f,
+                error: CdtError::Internal(Fault::CylinderChordUncertified),
+            });
+        }
+        if parameters.is_some()
+            && (mesh.positions.len() > PARAMETER_MESH_NODES
+                || mesh.triangles.len() > 2 * PARAMETER_MESH_NODES)
+        {
+            return Err(TessError::Face {
+                face: f,
+                error: CdtError::Internal(Fault::EdgeTooFine),
+            });
+        }
+    }
+    if let Some(parameters) = parameters {
+        parameters.extend(edge_samples.iter().map(|s| s.iter().map(|&(t, _)| t).collect()));
     }
     mesh.edges = edge_samples
         .iter()
@@ -1604,13 +1788,48 @@ fn prepare_face(
     }))
 }
 
+// A free site placed on a true trim between two polygonal trim stations can
+// belong to both faces' chord polygons. Each chart would independently create
+// a different vertex there. Leave this part of the constrained triangulation
+// to its shared CAD edge stations. No known CAD node is moved or identified.
+fn free_site_on_trim(
+    body: &Body,
+    trims: &[(forge_topo::EdgeId, forge_math::Box3)],
+    site: forge_math::Point3,
+    chord: f64,
+) -> bool {
+    // Monotone ordering of finite binary64 coordinates (both zeros coincide).
+    let ordered = |x: f64| {
+        let magnitude = x.to_bits() & !(1u64 << 63);
+        if x.is_sign_negative() {
+            (1u64 << 63) - magnitude
+        } else {
+            (1u64 << 63) + magnitude
+        }
+    };
+    trims.iter().any(|&(id, bounds)| {
+        if !bounds.contains(site) {
+            return false;
+        }
+        let edge = body.edge(id);
+        let parameter = edge.curve.closest(site, edge.range);
+        if !edge.range.contains(parameter) {
+            return false;
+        }
+        let on = edge.curve.eval(parameter);
+        on.is_finite()
+            && (site - on).abs_max() <= chord
+            && (0..3).all(|i| ordered(site[i]).abs_diff(ordered(on[i])) <= 4)
+    })
+}
+
 fn mesh_face(
     body: &Body,
     f: FaceId,
     prep: Box<Prep>,
     segments: &Segments,
     q: &Quality,
-    mend: bool,
+    (mend, capped, cylinder_axial_mm): (bool, bool, Option<f64>),
     mesh: &mut TriMesh,
 ) -> Result<(), CdtError> {
     let face = body.face(f);
@@ -1703,19 +1922,23 @@ fn mesh_face(
         }
         _ => None,
     };
+    let steps = interior_steps(surface, q, cylinder_axial_mm);
     // an analytic face's grid: cells clear of the boundary are triangulated straight off the
     // grid, the band between them and the boundary by the constrained Delaunay
     let mut grid: Option<Grid> = None;
     if let Some((n, c)) = &nodes {
         n.grid(c, &mut interior);
         interior.iter_mut().for_each(|p| *p = layout.put(*p));
-    } else if let Some((du, dv)) = grid_cone.or(interior_steps(surface, q)) {
+    } else if let Some((du, dv)) = grid_cone.or(steps) {
         match surface {
             Surface::Cone(c) if grid_cone.is_none() => {
                 // rows across the rulings, each with points as close as its own radius needs but
                 // no closer than half the rows' spacing (rows run together towards the apex)
                 let r = c.radius_at(0.5 * (lo.y + hi.y)).max(forge_math::tol::LINEAR);
                 let nv = ((hi.y - lo.y) / (2.0 * r * arc_step(r, q))).ceil().max(1.0) as usize;
+                if capped && nv > PARAMETER_MESH_NODES {
+                    return Err(CdtError::Internal(Fault::FaceTooFine));
+                }
                 let gap = (hi.y - lo.y) / nv as f64 / c.cos_a();
                 for j in 1..nv {
                     let v = lo.y + (hi.y - lo.y) * j as f64 / nv as f64;
@@ -1725,6 +1948,16 @@ fn mesh_face(
                         .min(span * r / (0.5 * gap))
                         .ceil()
                         .max(1.0) as usize;
+                    if capped
+                        && mesh
+                            .positions
+                            .len()
+                            .saturating_add(interior.len())
+                            .saturating_add(nu)
+                            > PARAMETER_MESH_NODES
+                    {
+                        return Err(CdtError::Internal(Fault::FaceTooFine));
+                    }
                     for i in 1..nu {
                         interior.push(layout.put(Point2::new(lo.x + span * i as f64 / nu as f64, v)));
                     }
@@ -1734,7 +1967,10 @@ fn mesh_face(
                 let nu = ((hi.x - lo.x) / du).ceil().max(1.0) as usize;
                 let nv = ((hi.y - lo.y) / dv).ceil().max(1.0) as usize;
                 // (a file's bad number can ask for any grid at all)
-                if nu.saturating_mul(nv) > MAX_EDGE_CUTS {
+                if nu.saturating_mul(nv) > MAX_EDGE_CUTS
+                    || (capped
+                        && mesh.positions.len().saturating_add(nu.saturating_mul(nv)) > PARAMETER_MESH_NODES)
+                {
                     return Err(CdtError::Internal(Fault::FaceTooFine));
                 }
                 let mut g = Grid::new(lo, hi, nu, nv, &uv, &loops);
@@ -1754,6 +1990,23 @@ fn mesh_face(
                             interior.push(layout.put(p));
                         }
                     }
+                }
+                if capped && !interior.is_empty() {
+                    let mut ids: Vec<_> = face
+                        .loops
+                        .iter()
+                        .flat_map(|&lp| body.lp(lp).coedges())
+                        .map(|co| body.coedge(co).edge)
+                        .collect();
+                    ids.sort_unstable();
+                    ids.dedup();
+                    let trims: Vec<_> = ids
+                        .into_iter()
+                        .map(|id| (id, body.edge_box(id).grow(q.chord)))
+                        .collect();
+                    interior.retain(|&site| {
+                        !free_site_on_trim(body, &trims, surface.eval(layout.uv(site)), q.chord)
+                    });
                 }
                 if let Some(stairs) = stairs {
                     for cycle in stairs {
@@ -1849,7 +2102,7 @@ fn mesh_face(
     // middle sags at most as far as the circle round it, no larger than the step's), and neither
     // needs a look (a procedural face's curvatures at its nodes are only samples: everything there
     // is looked at)
-    let cell = match (surface, grid_cone.or(interior_steps(surface, q))) {
+    let cell = match (surface, grid_cone.or(steps)) {
         (Surface::Sphere(_) | Surface::Torus(_) | Surface::Cylinder(_), Some((du, dv))) => (du * su, dv * sv),
         (Surface::Cone(_), Some((du, dv))) if grid_cone.is_some() => (du * su, dv * sv),
         _ => (0.0, 0.0),
@@ -3214,6 +3467,110 @@ mod tests {
         closed(&m);
         assert_eq!(m.triangles.len(), 12);
         assert!((m.volume() - 1000.0).abs() < 1e-9, "{}", m.volume());
+    }
+
+    #[test]
+    fn trim_witness_checks_the_bounded_edge_and_distinguishes_nearby_free_sites() {
+        let frame = Frame::from_z(Point3::new(20., 30., 40.), Vec3::Z.normalize().unwrap());
+        let profile = Profile {
+            plane: frame,
+            loops: vec![Profile::rectangle(Point2::ORIGIN, 4., 6., 0)],
+        };
+        let body = extrude(&profile, 5., 1).unwrap();
+        let id = body
+            .edge_ids()
+            .find(|&id| {
+                let e = body.edge(id);
+                let a = e.curve.eval(e.range.lo);
+                let b = e.curve.eval(e.range.hi);
+                a.x != b.x && a.y == b.y && a.z == b.z
+            })
+            .unwrap();
+        let edge = body.edge(id);
+        let trims = [(id, body.edge_box(id).grow(0.02))];
+        let mut q = edge.curve.eval(edge.range.lo.midpoint(edge.range.hi));
+        assert!(free_site_on_trim(&body, &trims, q, 0.02));
+        q.y = q.y.next_up();
+        assert!(free_site_on_trim(&body, &trims, q, 0.02));
+        for _ in 0..8 {
+            q.y = q.y.next_up();
+        }
+        assert!(!free_site_on_trim(&body, &trims, q, 0.02));
+        let beyond =
+            edge.curve.eval(edge.range.hi) + (body.vertex(edge.end).point - body.vertex(edge.start).point);
+        assert!(!free_site_on_trim(&body, &trims, beyond, 0.02));
+    }
+
+    #[test]
+    fn solver_sizing_keeps_rotated_cylinder_trim_samples() {
+        let frame = Frame::from_z(
+            Point3::new(6., -2., 8.),
+            Vec3::new(2., 3., 5.).normalize().unwrap(),
+        );
+        let profile = Profile {
+            plane: frame,
+            loops: vec![Profile::circle(Point2::ORIGIN, 2., 0)],
+        };
+        let body = extrude(&profile, 24., 1).unwrap();
+        let q = Quality {
+            chord: 0.09,
+            ..Quality::default()
+        };
+        let (default, trim) = tessellate_with_parameters(&body, &q).unwrap();
+        let (sized, sized_trim) = tessellate_with_solver_sizing(&body, &q, None, 3.5).unwrap();
+        closed(&sized);
+        assert!((sized.volume() - default.volume()).abs() < 0.1);
+        assert_eq!(trim, sized_trim);
+        assert_eq!(default.edges, sized.edges);
+        for &i in sized.edges.iter().flatten() {
+            assert_eq!(sized.positions[i as usize], default.positions[i as usize]);
+        }
+    }
+
+    #[test]
+    fn cylinder_chord_check_accounts_for_the_inside_of_the_projected_triangle() {
+        let cylinder = forge_geom::Cylinder {
+            frame: Frame::WORLD,
+            radius: 1.,
+        };
+        let a = Point3::new(1., 0., 0.);
+        let b = Point3::new(-1., 0., 3.);
+        let c = Point3::new(0., 1., 2.);
+        assert!(!cylinder_triangle_holds(&cylinder, [a, b, c], 0.95));
+        assert!(cylinder_triangle_holds(&cylinder, [a, a + Vec3::Z, c], 0.3));
+        assert!(!cylinder_triangle_holds(&cylinder, [a, a + Vec3::Z, c], 0.25));
+    }
+
+    #[test]
+    fn straight_chord_limit_is_opt_in_and_keeps_shared_parameters() {
+        let profile = Profile {
+            plane: Frame::WORLD,
+            loops: vec![Profile::rectangle(Point2::ORIGIN, 10.0, 20.0, 0)],
+        };
+        let body = extrude(&profile, 5.0, 1).unwrap();
+        let q = Quality::default();
+        let (original, original_parameters) = tessellate_with_parameters(&body, &q).unwrap();
+        let (same, same_parameters) = tessellate_with_straight_chord_limit(&body, &q, 100.).unwrap();
+        assert_eq!(same.positions, original.positions);
+        assert_eq!(same.triangles, original.triangles);
+        assert_eq!(same.face_of, original.face_of);
+        assert_eq!(same.edges, original.edges);
+        assert_eq!(same_parameters, original_parameters);
+
+        let (sized, parameters) = tessellate_with_straight_chord_limit(&body, &q, 3.).unwrap();
+        closed(&sized);
+        assert!(sized.positions.len() > original.positions.len());
+        assert!((sized.volume() - original.volume()).abs() < 1e-9);
+        for (edge, (nodes, params)) in body.edges.iter().zip(sized.edges.iter().zip(&parameters)) {
+            assert_eq!(nodes.len(), params.len());
+            for (&node, &t) in nodes.iter().zip(params) {
+                assert!(sized.positions[node as usize].distance(edge.curve.eval(t)) < 1e-12);
+            }
+            for pair in nodes.windows(2) {
+                assert!(sized.positions[pair[0] as usize].distance(sized.positions[pair[1] as usize]) <= 3.);
+            }
+        }
+        assert!(tessellate_with_straight_chord_limit(&body, &q, f64::NAN).is_err());
     }
 
     #[test]

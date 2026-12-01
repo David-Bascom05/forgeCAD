@@ -33,6 +33,7 @@ mod dwgdoc_ui;
 pub mod dwgprops;
 pub mod eda;
 pub mod electronics;
+pub mod fea_ribbon;
 pub(crate) mod empty;
 pub mod env;
 pub mod fg;
@@ -171,6 +172,8 @@ pub enum Action {
     Pcb(pcb::Command),
     /// An electronics document's Manage / File asks: exports and links.
     Eda(eda::Cmd),
+    /// A structural study's ribbon command, by its view key (`worst`, `iso` ..).
+    Fea(&'static str),
     AttachDatasheet,
     Electronics(electronics::Tool),
     Open,
@@ -392,6 +395,9 @@ pub struct Shell {
     pub tab: usize,
     pub name: String,
     pub status: String,
+    pub fea_open: bool,
+    /// The open study's kind and what its view said of each ribbon command last frame.
+    pub fea_tools: fea_ribbon::Tools,
     /// A file made to keep, waiting for the host to ask where (`offer::Offer`).
     pub offer: Option<offer::Offer>,
     /// The status line's two layers: what a standing state last wrote there (`state_status`),
@@ -548,6 +554,8 @@ impl Default for Shell {
             status_shown: String::new(),
             status_detail: None,
             status: String::new(),
+            fea_open: false,
+            fea_tools: fea_ribbon::Tools::default(),
             offer: None,
             status_state: String::new(),
             status_event: None,
@@ -943,6 +951,26 @@ impl Shell {
             self.electronics_ui(ui);
             return;
         }
+        if self.fea_open {
+            // a study has two tabs; any other number (a part's, left over) is the study's
+            if self.tab != fea_ribbon::MANAGE_TAB {
+                self.tab = fea_ribbon::STUDY_TAB;
+            }
+            let top = s.top() + TITLE_H + TABS_H + RIBBON_H;
+            let bottom = (s.bottom() - DOCS_H - STATUS_H).max(top);
+            self.view_rect = Rect::from_min_max(pos2(s.left(), top), pos2(s.right(), bottom));
+            self.view_owned = true;
+            self.view_hidden = false;
+            self.title_bar(ui, s.width());
+            self.shortcuts(&ctx);
+            self.tabs_row(ui, s.width());
+            self.ribbon(ui, s.width());
+            self.docs_and_status(ui, s, bottom);
+            self.resize_edges(ui, s);
+            self.menus(&ctx);
+            self.settings_window(&ctx);
+            return;
+        }
         if self.dwgdoc.is_some() {
             self.dwgdoc_ui(ui);
             self.settings_window(&ctx);
@@ -1208,7 +1236,11 @@ impl Shell {
             }
         }
         // a Forge file with edits not yet written says so, as File > Save clears it
-        let dirty = self.drawing.is_none() && self.fg.as_ref().is_some_and(|f| f.dirty);
+        let dirty = if self.fea_open {
+            self.doc_tabs.get(self.active_doc).is_some_and(|d| d.dirty)
+        } else {
+            self.drawing.is_none() && self.fg.as_ref().is_some_and(|f| f.dirty)
+        };
         let name = if self.home_active() {
             "Home".to_string()
         } else if dirty {
@@ -1301,6 +1333,7 @@ impl Shell {
                 continue;
             }
             let name: String = match k {
+                k if self.fea_open => if k == fea_ribbon::MANAGE_TAB { "Manage" } else { "Structural Study" }.into(),
                 k if self.pcb.is_some() => match k {
                     0 => "PCB Layout",
                     1 => "Inspect",
@@ -1463,6 +1496,10 @@ impl Shell {
     /// In an environment, its own tabs then Inspect, View and Manage; else the design's, then
     /// Environments (Thermoform, Flat Pattern and the rest are entered from there).
     pub fn tab_order(&self) -> Vec<usize> {
+        // a structural study: its own tab, then Manage as a part has (Save, Open, Settings)
+        if self.fea_open {
+            return vec![fea_ribbon::STUDY_TAB, fea_ribbon::MANAGE_TAB];
+        }
         // the same tabs as a part's where they apply: Manage (Save, Open, exports, Settings) too
         if self.pcb.is_some() {
             return vec![0, 1, 2, eda::MANAGE_TAB];
@@ -2262,10 +2299,10 @@ impl Shell {
             // a Forge file is written when asked (Ctrl+S too)
             items.push((
                 "Save",
-                (model_open || self.electronics.is_some() || self.pcb.is_some())
+                (model_open || self.fea_open || self.electronics.is_some() || self.pcb.is_some())
                     .then_some(Action::Fg(FgCmd::Save)),
             ));
-            if self.electronics.is_some() || self.pcb.is_some() {
+            if self.fea_open || self.electronics.is_some() || self.pcb.is_some() {
                 items.push(("Save As…", Some(Action::SaveAs)));
             }
             // a board's or schematic's own exports, in place of the part's drawing and meshes,
