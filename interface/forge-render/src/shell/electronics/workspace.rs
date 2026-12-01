@@ -369,7 +369,7 @@ impl Editor {
                         .and_then(|file| {
                             let out = Path::new(file).with_extension("pdf");
                             let data = sch::sheet_pdf(&self.doc, &self.circuit).map_err(|e| e.message)?;
-                            forge_dirs::fs::write(&out, data).map_err(|e| e.to_string())?;
+                            forge_dirs::fs::write_atomic(&out, data).map_err(|e| e.to_string())?;
                             Ok(format!("Exported {}", out.display()))
                         });
                     self.message = result.unwrap_or_else(|e| e);

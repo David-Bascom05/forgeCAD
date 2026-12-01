@@ -367,9 +367,11 @@ fn linuxcnc_exit_and_refusals() {
     // an arc after G40
     let e = lcnc_path("Y30.\n", "G2 X10. Y30. I5. J0", 5.0).unwrap_err();
     assert!(e.1.contains("straight"), "{e:?}");
-    // Fanuc cites no corner behaviour: G41 refused by the shell
+    // Haas cites no corner behaviour: G41 refused by the shell (the generic Fanuc table cites
+    // NIST IR 6556's, which it restates, and reads it)
     let m = builtin_named("generic-vmc3").unwrap();
-    let c = Control::for_dialect(&m, "fanuc", 1).unwrap();
+    assert!(Control::for_dialect(&m, "fanuc", 1).unwrap().comp.is_some());
+    let c = Control::for_dialect(&m, "haas", 1).unwrap();
     assert!(c.comp.is_none());
     assert!(
         gcode::run("G41 D1\n", &c)

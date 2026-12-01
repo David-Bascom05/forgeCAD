@@ -52,10 +52,12 @@ pub mod gui_markup;
 mod gui_overlay;
 #[path = "gui_record.rs"]
 pub mod gui_record;
-#[path = "gui_robot.rs"]
-pub mod gui_robot;
+#[path = "gui_urdf.rs"]
+pub mod gui_urdf;
 #[path = "gui_sheet.rs"]
 mod gui_sheet;
+#[path = "gui_simplify.rs"]
+pub mod gui_simplify;
 #[path = "gui_speech.rs"]
 pub mod gui_speech;
 #[path = "gui_studio.rs"]
@@ -142,6 +144,9 @@ pub struct LastBuilt {
     pub ok: bool,
     pub measure: Option<forge_lang::Measure>,
     pub issues: Vec<String>,
+    /// The first error, as the Issues window lists it: the feature it is on, and its words (an
+    /// invalid solid's too: an error of its own).
+    pub first_error: Option<(Option<String>, String)>,
 }
 
 /// An assembly's occurrences, and each placement's mesh and solved pose.
@@ -305,6 +310,8 @@ pub struct Gui {
     body_rows: Option<crate::scene::Rows>,
     /// Measure, sections and physical properties: the exact bodies, the jobs' thread.
     inspector: gui_inspect::Inspector,
+    /// Simplify's jobs: its preview, OK, a derived document's link.
+    simp: gui_simplify::SimplifyHost,
     /// The open tool's statement last shown as a preview.
     fg_previewed: Option<String>,
     /// A tool to open on the sketch being drawn once it's finished (New Extrude with no sketch
@@ -445,6 +452,7 @@ impl Gui {
             explode: Default::default(),
             body_rows: None,
             inspector: Default::default(),
+            simp: Default::default(),
             fg_previewed: None,
             fg_marks_was: Default::default(),
             fg_then: None,
@@ -568,11 +576,11 @@ impl Gui {
             }
             return true;
         }
-        // a robot document: its source with the Robot panel
+        // a URDF setup: its source in the URDF environment
         if path.ends_with(".fg")
-            && forge_dirs::fs::read_to_string(path).is_ok_and(|s| forge_lang::robot::is_robot(&s))
+            && forge_dirs::fs::read_to_string(path).is_ok_and(|s| forge_lang::urdf::is_setup(&s))
         {
-            return self.open_robot(path);
+            return self.open_urdf(path);
         }
         // a machining document opens in the Manufacture workspace, over its part
         if path.ends_with(".fg")
@@ -1094,6 +1102,15 @@ impl Gui {
         self.versions_frame();
         let mut host = Vec::new();
         for a in std::mem::take(&mut self.shell.out) {
+            // Save (Ctrl+S) in the URDF environment writes a setup not yet written too, then the
+            // document as ever
+            if a == Action::Fg(crate::shell::FgCmd::Save)
+                && self.shell.urdf_on()
+                && let Some(p) = &mut self.shell.urdf
+                && p.pending.is_some()
+            {
+                p.out.push(crate::shell::urdf::UrdfAct::Save);
+            }
             let a = match a {
                 Action::Key(k) => match self.key_command(k) {
                     Some(a) => a,
@@ -1110,6 +1127,10 @@ impl Gui {
                 }
                 Action::EnterEnv(id) => {
                     self.env_enter(id);
+                    continue;
+                }
+                Action::NewUrdfSetup => {
+                    self.urdf_new_setup();
                     continue;
                 }
                 Action::ExitEnv => {
@@ -1572,6 +1593,10 @@ impl Gui {
         self.sync_tab();
         self.save_settings();
         self.inspect_tick();
+        // an answer came: drawn again, so the panel lays out what it says
+        if self.simplify_tick() {
+            animating = true;
+        }
         self.sheet_frame();
         self.env_frame();
         self.bendsim_frame();
@@ -1582,7 +1607,7 @@ impl Gui {
         if self.explode_tick() {
             animating = true;
         }
-        if self.robot_tick() {
+        if self.urdf_tick() {
             animating = true;
         }
         self.body_eye();
@@ -2451,6 +2476,25 @@ impl Headless {
     }
 
     /// Queues a click at the middle of what the shell last drew under this name.
+    /// A click on what's noted as `name` as the page's `app_click` gives it: the press and the
+    /// release in one frame, carrying their place, with no hover first, then the pointer gone.
+    pub fn tap(&mut self, name: &str) -> bool {
+        let Some(r) = self.placed(name) else {
+            return false;
+        };
+        for pressed in [true, false] {
+            self.pending.push(egui::Event::PointerButton {
+                pos: r.center(),
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+        }
+        self.pending.push(egui::Event::PointerGone);
+        self.step();
+        true
+    }
+
     pub fn click(&mut self, name: &str) -> bool {
         let Some(r) = self.placed(name) else {
             return false;
@@ -2522,6 +2566,105 @@ impl Headless {
             }
         }
         out
+    }
+}
+
+impl Gui {
+    /// Why the open part's last build may not be exported, or None: a build that failed, or a
+    /// part that is no valid solid (its measure's check problems), writes no file and says no
+    /// "Wrote"/"Exported" (research/kernel-audit/export-integrity.md).
+    pub(crate) fn export_refused(&self) -> Option<String> {
+        refused_of(self.last_built.as_ref())
+    }
+
+    /// `export_refused`, and when it refuses, the Issues window opened on the failed feature's
+    /// error (or the invalid solid's), its fixes as buttons there: the refusal is shown, not
+    /// only said.
+    pub fn export_gate(&mut self) -> Option<String> {
+        let why = self.export_refused()?;
+        self.show_refusal();
+        if let Some(d) = refused_detail(self.last_built.as_ref()) {
+            self.shell.status_detail = Some((why.clone(), d));
+        }
+        Some(why)
+    }
+
+    /// The Issues window up, for a refused export.
+    pub fn show_refusal(&mut self) {
+        if let Some(fg) = &mut self.shell.fg {
+            fg.issues_list = true;
+        }
+    }
+
+    /// What the host's export said (File > Export STL/3MF/OBJ, run off the window's thread): in
+    /// the status bar, and a refusal ("Not exported: ..") shown with the Issues window.
+    pub fn export_said(&mut self, said: String) {
+        if said.starts_with("Not exported") {
+            self.show_refusal();
+            // said once, the build's sentence; the exporter's whole chain on hover
+            let short = self.export_refused().unwrap_or_else(|| said.clone());
+            self.shell.status_detail = Some((short.clone(), said));
+            self.shell.status = short;
+            return;
+        }
+        self.shell.status = said;
+    }
+}
+
+/// `Gui::export_refused` of a build's word: one sentence, said once ("Not exported: round
+/// didn't build. The round shrinks to nothing ..; see Issues."); its whole chain is
+/// `refused_detail`'s.
+fn refused_of(b: Option<&LastBuilt>) -> Option<String> {
+    let b = b?;
+    let invalid = b.measure.as_ref().is_some_and(|m| m.problems > 0);
+    if b.ok && !invalid {
+        return None;
+    }
+    let (feature, text) = b.first_error.clone().unwrap_or((None, String::new()));
+    let what = match (&feature, invalid && b.ok) {
+        (Some(f), false) => format!("{f} didn't build"),
+        (None, false) => "the part didn't build".to_string(),
+        (Some(f), true) => format!("{f} isn't a valid solid"),
+        (None, true) => "the part isn't a valid solid".to_string(),
+    };
+    let why = plain_reason(&text, feature.as_deref());
+    Some(if why.is_empty() {
+        format!("Not exported: {what}; see Issues.")
+    } else {
+        format!("Not exported: {what}. {why}; see Issues.")
+    })
+}
+
+/// A refusal's whole chain of reasons, for the status line's hover.
+fn refused_detail(b: Option<&LastBuilt>) -> Option<String> {
+    b?.first_error.as_ref().map(|(_, t)| t.clone())
+}
+
+/// An error's words with the chain before them taken off: the feature's own name, "the kernel
+/// refused it", and the one-word kinds ("fillet: tangency: "); where it is (" (at @e..") left to
+/// the Issues window; the first letter capitalised, no closing full stop.
+pub(crate) fn plain_reason(text: &str, feature: Option<&str>) -> String {
+    let mut t = text.trim();
+    if let Some(f) = feature {
+        t = t.strip_prefix(&format!("{f}: ")).unwrap_or(t);
+    }
+    t = t.strip_prefix("the kernel refused it: ").unwrap_or(t);
+    while let Some((head, rest)) = t.split_once(": ") {
+        if !head.is_empty() && head.chars().all(|c| c.is_ascii_lowercase() || c == '_') {
+            t = rest;
+        } else {
+            break;
+        }
+    }
+    let t = t.split(" (at @").next().unwrap_or(t);
+    // the first clause: what follows (how to fix it, where) is the Issues window's and the hover's
+    let t = t.split(": ").next().unwrap_or(t);
+    let t = t.split("; ").next().unwrap_or(t);
+    let t = t.trim_end_matches('.');
+    let mut c = t.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => String::new(),
     }
 }
 
@@ -2690,7 +2833,13 @@ impl Gui {
                     .iter()
                     .map(|i| format!("{:?}: {}", i.severity, i.text))
                     .collect(),
+                first_error: b
+                    .issues
+                    .iter()
+                    .find(|i| i.severity == crate::shell::fg::Severity::Error && i.asm.is_none())
+                    .map(|i| (i.feature.clone(), i.text.clone())),
             });
+            let refused = refused_of(self.last_built.as_ref());
             if let Some(p) = &mut self.shell.fg {
                 p.summary = b.summary(crate::shell::ux::System::of_doc(self.shell.units));
                 // a part that gained a component is an assembly now (and back)
@@ -2704,6 +2853,7 @@ impl Gui {
                 if let Some(c) = b.cutlist {
                     p.cutlist = c;
                 }
+                p.cutlist_refused = refused.clone();
                 if p.selected.as_ref().is_some_and(|k| {
                     !p.feats.iter().any(|f| {
                         f.id == *k || f.id.starts_with(&format!("{k}.")) || f.id.starts_with(&format!("{k}["))
@@ -2805,7 +2955,7 @@ impl Gui {
                 self.fg_asm = Some((a.occ.clone(), a.placed.clone()));
                 self.fg_asm_boxes = a.boxes.clone();
                 self.explode.stale();
-                Self::robot_solved(&mut self.shell.robot);
+                Self::urdf_solved(&mut self.shell.urdf);
                 asm_moved = true;
                 // which part is placed where changed: the view made again, the camera kept
                 if let Some(all) = restaged {

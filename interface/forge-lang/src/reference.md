@@ -1008,7 +1008,8 @@ jlc           partial (JLCCNC, read 2026-11-23): minimum bending edge and hole t
 
 Profiles are searched in the project's `vendors/*.toml` beside the file, then the user's
 `<config>/forgecad/vendors/*.toml` (Linux `~/.config/forgecad/vendors`), then the built-in ones;
-an id found first wins. `forgecad vendor new myshop --from sendcutsend` copies one to edit;
+an id found first wins. A session kept to its root (`serve`, MCP) reads the project's profiles
+inside the root (each file's real path, links resolved, under it) and never the user's. `forgecad vendor new myshop --from sendcutsend` copies one to edit;
 `import F` saves a file into the user's folder, `export ID -o F` writes one out.
 
 The file (format 1), a TOML subset; lengths in its `units` ("in" or "mm"), angles in degrees:
@@ -1084,7 +1085,9 @@ Dates are YYYY-MM-DD (`BadDate`); its numbers are no design numbers (no literals
 `NoSuchBody`), `sheet(.., material: ..)` a sheet's: a body takes its own, else its sheet's, else
 the part's. Names are forge-material's library (`kernel/forge-material/data/materials.toml`), by
 name or alias, ignoring case and punctuation; a project's `materials/*.toml` beside the file and
-the user's `~/.config/forgecad/materials/*.toml` are searched first. An unknown name is
+the user's `~/.config/forgecad/materials/*.toml` are searched first (a session kept to its root
+reads the project's inside the root only, never the user's; a material with no `colour` is drawn
+in its family's). An unknown name is
 `UnknownMaterial` with the nearest names as fixes (SetProperty, or SetArg on a sheet). A
 document with components but no body of its own has no use for a material
 (`MaterialInAssembly`): its parts' give its mass. A body component weighs by its own material,
@@ -1592,6 +1595,17 @@ bendsim [tooling T] [vendor V] [sequence S] [sheet NAME] [uts MPA]
                                tool and place; infeasible: each bend's blocking checks; fixes
 dfm                            each sheet against its vendor or shop: every violation with its
                                rule, measured value, limit and location (Vendor profiles)
+ik LINK to X Y Z [rpy R P Y] [tool X Y Z] [from J V]..
+                               a robot's (a part, assembly or URDF setup, as its URDF) joint
+                               values that put LINK's tool point at the target, mm and degrees,
+                               within the joints' limits: reachable, each joint's value, the
+                               errors, the Jacobian's singular values and manipulability, the
+                               joints at a limit; or why not (OutOfReach, JointLimits, Singular
+                               with the aligned joints, NoConvergence) with the nearest found;
+                               schema forgecad.ik/1; NoChain (no such link, a planar joint on
+                               the way). Over MCP, also the `ik` tool with typed arguments
+                               (`file`, `link`, `target` [x, y, z], `rpy`, `tool`, `from`
+                               {joint: value}) and the same reply
 ```
 
 `bendsim`: T is a standard tooling set (`std-eu`, `std-us`) or a `.json` tooling file; V a vendor
@@ -1619,6 +1633,46 @@ fg reference
 fg query FILE QUERY.. [--json]
 forgecad vendor list | show ID | export ID [-o F] | import F | new ID [--from ID] [--name N] |
                 check F [--json]      sheet-metal vendor profiles (Vendor profiles)
+```
+
+## Machining
+
+A `machining` first statement selects the CAM language: `part(..)`, `machine(..)`, `tool(..)`,
+`setup(..)`, the ops (facing, clear, contour, pocket, drill, the 3D finishes ..) and
+`program(..)`; a `lathe_setup` makes it a turning document (`turn_face`, `turn_rough` ..,
+`lathe_program(..)`). Every op is posted, the text read back, and the path the text means is
+certified. Full reference: docs/cam.md, docs/cam-turning.md.
+
+```
+p = program(op1, post: "fanuc", number: 1000, units: "inch")   # lengths in inches, feeds in/min
+p = lathe_program(op1, post: "fanuc-lathe", units: "inch")     # feeds in/rev, surface speed ft/min
+```
+`units:` is `"mm"` (the default) or `"inch"`: the dialect's cited inch code (G20) and its inch
+decimals; a dialect with no cited inch code refuses it, with the fix. Read back to mm exactly and
+certified as the mm program; an inch step coarser than the setup's `tol:` is a warning.
+
+A contour takes `comp: "wear"` (or `"inverse_wear"`) with `wear: W` (default 0.1): G41/G42 around
+each loop, the tool centre's path posted, certified again with every body grown by the wear;
+it needs a lead line longer than the wear and a post that cites compensation (fanuc, linuxcnc).
+
+Any milling op takes `stop: "message"` (M00 before it) or `optional_stop: "message"` (M01).
+
+Any op takes its own `coolant:` (`"flood"`, `"mist"`, `"through"`, `"off"`), over the program's;
+a turning op also its own `feed:` (mm/rev), `vc:` (m/min) and fixed `rpm:`.
+
+`post: "NAME"` that is no built-in post reads the project's own post, `cam/posts/NAME.toml` beside
+the document: a built-in's table (`forgecad post show fanuc`) renamed and changed, read as data
+only (its keys and placeholders those of the built-ins, at most 64 KiB, no code), posted, read
+back and certified as any post; the reply names its file (docs/posts.md).
+
+```
+forgecad cam F.fg [--json] [-o F.nc]       post and certify; exit 0 full, 3 partial, 1 refused
+forgecad cam F.fg post [PROGRAM] [-o F]    the NC text (refused unless certified)
+forgecad cam F.fg sheet -o F.html          the setup sheet
+forgecad post list | show NAME            the milling posts; a built-in's table
+forgecad post check cam/posts/NAME.toml    a project's own post, checked (docs/posts.md)
+forgecad cam F.fg certify [--strict]       release gate (forgecad.certify/1): every op, program and
+                                           machine run; exit 0 clean, 3 in part, 1 a violation
 ```
 
 ## Schematics and symbol libraries

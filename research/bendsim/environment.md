@@ -151,7 +151,7 @@ and merge both branches into mine (no force-push), or wait, as the coordinator d
 ## 8. The bending program editor (David: "with proper tools to reorder and things. sim + manufacturing editor")
 
 The environment is a press-brake **program editor**, not a viewer. Its source of truth is a
-companion text document, like CAM's `machining` document and URDF's robot document; the UI only
+companion text document, like CAM's `machining` document and the URDF environment's URDF setup; the UI only
 writes edit ops to it, with undo/redo; every edit re-simulates (certified sim per step) and the 3D
 view and timeline follow.
 

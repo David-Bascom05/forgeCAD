@@ -17,7 +17,7 @@
 //! face  = turn_face(op1, tool: t1, to: 0, step: 1)
 //! rough = turn_rough(op1, tool: t1, leave: 0.3, step: 2, to: -56)
 //! fin   = turn_finish(op1, tool: t2, to: -55)
-//! prog  = lathe_program(op1, post: "fanuc-lathe", number: 1)
+//! prog  = lathe_program(op1, post: "fanuc-lathe", number: 1)   # units: "inch" posts in inches
 //! ```
 //!
 //! Also `bore_rough(op, tool:, leave:, step:, to:, from: D)` (D the drilled hole's diameter; then
@@ -301,6 +301,39 @@ impl TurnCam {
             t.source = c.source.clone();
             self.pending_cut = Some(c);
         }
+        // the op's own cutting data, over the tool's or the data's: `feed:` mm/rev, `vc:` m/min
+        let own = |k: &str| -> Result<Option<f64>, String> {
+            match a.get(k) {
+                None => Ok(None),
+                Some(V::Num(x)) if x.is_finite() && *x > 0.0 => Ok(Some(*x)),
+                Some(v) => Err(format!("`{k}:` is a number above 0, not {v:?}")),
+            }
+        };
+        // with no data for the stock, the op's own values are its cutting data, said as the op's
+        if (a.contains_key("feed") || a.contains_key("vc")) && self.pending_cut.is_none() {
+            self.pending_cut = Some(Cutting {
+                vc: t.vc,
+                f: t.f,
+                ap: t.ap,
+                source: "the tool's".into(),
+            });
+        }
+        if let Some(f) = own("feed")? {
+            t.f = f;
+            t.source = format!("{}; f: the op's feed", t.source);
+            if let Some(c) = self.pending_cut.as_mut() {
+                c.f = f;
+                c.source = format!("{}; f: the op's feed", c.source);
+            }
+        }
+        if let Some(vc) = own("vc")? {
+            t.vc = vc;
+            t.source = format!("{}; vc: the op's", t.source);
+            if let Some(c) = self.pending_cut.as_mut() {
+                c.vc = vc;
+                c.source = format!("{}; vc: the op's", c.source);
+            }
+        }
         Ok((t, st))
     }
 
@@ -393,7 +426,36 @@ impl TurnCam {
     fn call(&mut self, name: &str, f: &str, a: &BTreeMap<String, V>, dir: &Path) -> Result<V, String> {
         let op =
             |me: &mut TurnCam, kind: &str, r: Result<OpPath, ops::OpError>, s: usize| -> Result<V, String> {
-                let p = r.map_err(|e| format!("{kind}: {e:?}"))?;
+                let mut p = r.map_err(|e| format!("{kind}: {e:?}"))?;
+                // the op's own spindle speed (G97, constant rpm) and coolant
+                match a.get("rpm") {
+                    None => {}
+                    Some(V::Num(n)) if n.is_finite() && *n >= 1.0 && n.fract() == 0.0 => {
+                        p.spindle = ops::Spindle::Rpm(*n)
+                    }
+                    Some(v) => return Err(format!("`rpm:` is a whole number of rpm, not {v:?}")),
+                }
+                if let Some(c) = a.get("coolant") {
+                    // by the words' table (forge-turn's), never a match on built-in-like words
+                    let c = match c {
+                        V::Str(w) => forge_turn::post::coolant_of_word(w)
+                            .ok_or("coolant: \"flood\", \"mist\", \"through\" or \"off\"")?,
+                        _ => return Err("coolant: \"flood\", \"mist\", \"through\" or \"off\"".into()),
+                    };
+                    let w = forge_turn::post::coolant_word(c);
+                    if let Some(m) = &me.setups[s].1.machine
+                        && c != forge_post::Coolant::Off
+                        && !m.coolants.is_empty()
+                        && !m.coolants.iter().any(|x| x == w)
+                    {
+                        return Err(format!(
+                            "coolant: the machine `{}` has no {w} coolant (it has: {})",
+                            m.name,
+                            m.coolants.join(", ")
+                        ));
+                    }
+                    p.coolant = Some(c);
+                }
                 me.paths.push((name.to_string(), s, p));
                 me.ops.push(OpOut {
                     name: name.into(),
@@ -636,6 +698,11 @@ impl TurnCam {
                 let si = self.setup_of(a)?;
                 let post_name = text(a, "post", None)?;
                 let number = num(a, "number", Some(1.0))? as u32;
+                let inch = match text(a, "units", Some("mm"))?.as_str() {
+                    "mm" => false,
+                    "inch" => true,
+                    _ => return Err("units: \"mm\" or \"inch\"".into()),
+                };
                 // the turret's index point between ops: `index: (X diameter, Z)` of the
                 // programmed point, by default 2 mm outside the bar and before its front by 2 mm or
                 // by the tools' reach behind their tips (post::default_index)
@@ -664,7 +731,7 @@ impl TurnCam {
                         return Err("index: (X, Z), the tool-change point: X a diameter of at least 0".into());
                     }
                 };
-                self.program(name, si, &post_name, number, index);
+                self.program(name, si, &post_name, number, inch, index);
                 Ok(V::Num(0.0))
             }
             x => Err(format!("`{x}` is not a turning built-in")),
@@ -672,7 +739,9 @@ impl TurnCam {
     }
 
     /// Posts the setup's ops, reads the text back, certifies the path it means.
-    fn program(&mut self, name: &str, si: usize, post_name: &str, number: u32, index: [f64; 2]) {
+    /// In inches (`units: "inch"`): lengths and the lead in inches, feeds in inch/rev, the
+    /// surface speed in ft/min, read back to mm exactly before it is certified.
+    fn program(&mut self, name: &str, si: usize, post_name: &str, number: u32, inch: bool, index: [f64; 2]) {
         let mut out = ProgramOut {
             name: name.into(),
             post: post_name.into(),
@@ -684,6 +753,7 @@ impl TurnCam {
         let job: Vec<OpPath> = idx.iter().map(|&i| self.paths[i].2.clone()).collect();
         let s = &self.setups[si].1;
         let r = post::Dialect::get(post_name)
+            .and_then(|d| if inch { d.inch() } else { Ok(d) })
             .map_err(|e| format!("{e:?}"))
             .and_then(|d| {
                 if let Some(m) = &s.machine
@@ -692,6 +762,16 @@ impl TurnCam {
                     self.warnings.push(format!(
                         "the machine `{}` speaks `{}`, the program is posted as `{post_name}`",
                         m.name, m.control
+                    ));
+                }
+                // an inch step coarser than the tolerance: a coordinate exact in mm may post up
+                // to half a step past it, which the certifier then refuses (rightly); say why
+                let (un, ud) = d.mm_per_unit(d.decimals);
+                let step = un / ud;
+                if d.inch && step > s.tol {
+                    self.warnings.push(format!(
+                        "in inches `{post_name}` writes {} decimals, a step of {step} mm, coarser than the setup's tol: {} mm: a finish may post past the tolerance and be refused (tol: {} or more, or units: \"mm\")",
+                        d.decimals, s.tol, (2.0 * step * 1000.0).ceil() / 1000.0
                     ));
                 }
                 let q = post::quantize_indexed(&job, number, name, &d, Some(index))
