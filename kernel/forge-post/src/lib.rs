@@ -29,7 +29,7 @@ use forge_cam_geom::big::Nat;
 use forge_cam_geom::real::Dy;
 use forge_tooling::toml::{self, Table, num, text, texts};
 
-pub const DIALECTS: [(&str, &str); 12] = [
+pub const DIALECTS: [(&str, &str); 13] = [
     ("fanuc", include_str!("../data/fanuc.toml")),
     ("haas", include_str!("../data/haas.toml")),
     ("haas-hsm", include_str!("../data/haas-hsm.toml")),
@@ -42,6 +42,7 @@ pub const DIALECTS: [(&str, &str); 12] = [
     ("mach4", include_str!("../data/mach4.toml")),
     ("centroid-cnc12", include_str!("../data/centroid-cnc12.toml")),
     ("masso", include_str!("../data/masso.toml")),
+    ("sinumerik-840d", include_str!("../data/sinumerik-840d.toml")),
 ];
 
 /// Controls whose dialect we cannot restate: no openly published programming manual gives the
@@ -215,7 +216,7 @@ pub struct Cite {
 }
 
 /// The template keys a dialect may set; with `cite_required`, each one it sets is cited.
-pub const KEYS: [&str; 57] = [
+pub const KEYS: [&str; 61] = [
     "program_open",
     "program_close",
     "comment",
@@ -279,7 +280,12 @@ pub const KEYS: [&str; 57] = [
     // indexing (3+2): the rotary axes' rapid block (`{abc}`: B30. C90.), and a tilted-plane
     // function the dialect's control has that no source has been read for (refused, named)
     "rotary_index",
+    "rotary_modulo",
     "work_plane",
+    // a tilted frame (SINUMERIK: TRAORI, AROT per axis, TRAFOOF)
+    "frame_on",
+    "frame_rot",
+    "frame_off",
 ];
 
 impl Dialect {
@@ -661,10 +667,16 @@ pub enum Rec {
         q: f64,
         wcs: Option<u32>,
     },
-    /// An index of the rotary axes (an indexed setup, 3+2): each axis letter (A, B, C) and its
-    /// value in degrees, in one rapid block (the dialect's `rotary_index`), the tool already
-    /// retracted. A dialect with no cited rotary words refuses it, with its `work_plane` why.
-    Index(Vec<(char, f64)>),
+    /// An index of the rotary axes (an indexed setup, 3+2): each axis letter (A, B, C), its
+    /// value in degrees, and whether the axis is a modulo (cyclic) one, in one rapid block (the
+    /// dialect's `rotary_index`; a modulo axis's word by `rotary_modulo` where the dialect has
+    /// it), the tool already retracted. A dialect with no cited rotary words refuses it, with
+    /// its `work_plane` why.
+    Index(Vec<(char, f64, bool)>),
+    /// The tilted frame on (an indexed setup's programmable frame, `frame_on` then one
+    /// `frame_rot` block per rotation, each about the frame's own axis as it stands: SINUMERIK's
+    /// TRAORI and AROT), or off (`frame_off`). Programs on a dialect without them never carry one.
+    Frame(Option<Vec<(char, f64)>>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -727,8 +739,11 @@ pub enum QRec {
         q: Q,
         wcs: Option<u32>,
     },
-    /// Rotary axes to degrees, at `decimals` (no unit conversion: degrees in mm or inch).
-    Index(Vec<(char, Q)>),
+    /// Rotary axes to degrees, at `decimals` (no unit conversion: degrees in mm or inch), as
+    /// written (a modulo axis's by `rotary_modulo`: within 0 to 360), and whether it is modulo.
+    Index(Vec<(char, Q, bool)>),
+    /// The frame on (its rotations, degrees at `decimals`) or off.
+    Frame(Option<Vec<(char, Q)>>),
 }
 
 /// What the control does: the motion and the machine-state events, in integer units.
@@ -771,9 +786,12 @@ pub enum Motion {
         q: Q,
         wcs: Option<u32>,
     },
-    /// The rotary axes indexed (each letter to its value, degrees at `decimals`): the position
-    /// in X, Y, Z is the program's to state again after it.
+    /// The rotary axes indexed (each letter to its value as written, degrees at `decimals`):
+    /// the position in X, Y, Z is the program's to state again after it.
     Index(Vec<(char, Q)>),
+    /// The tilted frame on (its rotations in order, each about the frame's axis as it stands)
+    /// or off.
+    Frame(Option<Vec<(char, Q)>>),
 }
 
 /// The nearest integer to x · 10^k, ties to even, exactly.
@@ -1006,6 +1024,7 @@ fn comp_rules(p: &Program) -> Result<(), PostError> {
             | Rec::Dwell(_)
             | Rec::Home
             | Rec::Index(_)
+            | Rec::Frame(_)
             | Rec::Probe { .. }
             | Rec::ProbeOn(_)
             | Rec::ProbeProtected { .. }
@@ -1153,14 +1172,36 @@ pub fn quantize(p: &Program, d: &Dialect) -> Result<QProgram, PostError> {
                             d.name,
                             work_plane_why(d)
                         ),
-                        fix: "post it on `linuxcnc` (RS274/NGC's A, B, C words) or `siemens-840d` (TRAORI and AROT frames)".into(),
+                        fix: "post it on `linuxcnc` (RS274/NGC's A, B, C words) or `sinumerik-840d` (TRAORI and AROT frames)".into(),
                     });
                 }
+                let modulo = !d.s("rotary_modulo").is_empty();
+                let turn = quant(360.0, k)?;
                 QRec::Index(
                     v.iter()
-                        .map(|(c, x)| Ok((*c, quant(*x, k)?)))
+                        .map(|(c, x, cyc)| {
+                            let q = quant(*x, k)?;
+                            // a modulo axis by its own word: its position within 0 to 360
+                            Ok((*c, if *cyc && modulo { q.rem_euclid(turn) } else { q }, *cyc))
+                        })
                         .collect::<Result<_, PostError>>()?,
                 )
+            }
+            Rec::Frame(f) => {
+                if d.s("frame_rot").is_empty() || !d.has_lines("frame_on") || !d.has_lines("frame_off") {
+                    return Err(PostError::Unsupported {
+                        what: format!("a tilted frame on {} (it states no frame_on, frame_rot, frame_off)", d.name),
+                        fix: "post the indexed setup with its rotary words alone (post-side rotation)".into(),
+                    });
+                }
+                QRec::Frame(match f {
+                    None => None,
+                    Some(v) => Some(
+                        v.iter()
+                            .map(|(c, x)| Ok((*c, quant(*x, k)?)))
+                            .collect::<Result<_, PostError>>()?,
+                    ),
+                })
             }
             Rec::Stop => QRec::Stop,
             Rec::OptionalStop => QRec::OptionalStop,
@@ -1312,7 +1353,8 @@ pub fn motions_with(p: &QProgram, params: (f64, f64)) -> Vec<Motion> {
             }
             QRec::Dwell(ms) => out.push(Motion::Dwell(*ms)),
             QRec::Home => out.push(Motion::Home),
-            QRec::Index(v) => out.push(Motion::Index(v.clone())),
+            QRec::Index(v) => out.push(Motion::Index(v.iter().map(|(c, q, _)| (*c, *q)).collect())),
+            QRec::Frame(f) => out.push(Motion::Frame(f.clone())),
         }
     }
     out
@@ -1807,8 +1849,39 @@ pub fn print(p: &QProgram, d: &Dialect) -> Result<String, PostError> {
                 w.emit(st);
             }
             QRec::Index(v) => {
-                let words: Vec<String> = v.iter().map(|(c, q)| format!("{c}{}", d.coord(*q))).collect();
+                let words: Vec<String> = v
+                    .iter()
+                    .map(|(c, q, cyc)| {
+                        if *cyc && !d.s("rotary_modulo").is_empty() {
+                            fill(d.s("rotary_modulo"), &[("a", c.to_string()), ("v", d.coord(*q))])
+                        } else {
+                            format!("{c}{}", d.coord(*q))
+                        }
+                    })
+                    .collect();
                 w.emit(&fill(d.s("rotary_index"), &[("abc", words.join(" "))]));
+                pos = [None; 3];
+                motion = None;
+            }
+            QRec::Frame(f) => {
+                match f {
+                    Some(v) => {
+                        for l in d.lines("frame_on") {
+                            w.emit(&l);
+                        }
+                        for (c, q) in v {
+                            w.emit(&fill(
+                                d.s("frame_rot"),
+                                &[("axis", c.to_string()), ("deg", d.coord(*q))],
+                            ));
+                        }
+                    }
+                    None => {
+                        for l in d.lines("frame_off") {
+                            w.emit(&l);
+                        }
+                    }
+                }
                 pos = [None; 3];
                 motion = None;
             }
@@ -2054,6 +2127,22 @@ pub fn read(text_: &str, d: &Dialect) -> Result<Vec<Motion>, ReadError> {
         .chain(d.lines("safe_start").iter())
         .filter(|l| wcs_blocks.iter().any(|(b, _)| *b == tok(l)))
         .count();
+    // a native SINUMERIK program (`native = "840d"`): its own whole blocks, as the dialect
+    // writes them
+    let native = d.s("native") == "840d";
+    let blocks = |key: &str| -> Vec<Vec<String>> { d.lines(key).iter().map(|l| tok(l)).collect() };
+    let home_blocks = blocks("retract_home");
+    let frame_on = blocks("frame_on");
+    let frame_off = blocks("frame_off");
+    let rot_head: Option<String> = d
+        .s("frame_rot")
+        .split_whitespace()
+        .next()
+        .filter(|h| !h.contains('{'))
+        .map(|h| h.to_ascii_uppercase());
+    let modulo = !d.s("rotary_modulo").is_empty();
+    // the tool a T block selected, for an M6 in a block of its own
+    let mut selected_t: Option<u32> = None;
     for (n, raw) in text_.lines().enumerate() {
         let ln = n + 1;
         let raw = match eol.and_then(|c| raw.find(c)) {
@@ -2065,13 +2154,14 @@ pub fn read(text_: &str, d: &Dialect) -> Result<Vec<Motion>, ReadError> {
         } else {
             raw.trim_end().strip_suffix(block_end.as_str()).unwrap_or(raw)
         };
-        // comments and the program brackets
+        // comments and the program brackets (a native SINUMERIK program's comments are `;` to
+        // the line's end, its parentheses a call's: `C=DC(90.)`)
         let mut s = String::new();
         let mut depth = 0;
         for ch in raw.chars() {
             match ch {
-                '(' => depth += 1,
-                ')' => depth -= 1,
+                '(' if !native => depth += 1,
+                ')' if !native => depth -= 1,
                 _ if depth == 0 => s.push(ch),
                 _ => {}
             }
@@ -2082,11 +2172,72 @@ pub fn read(text_: &str, d: &Dialect) -> Result<Vec<Motion>, ReadError> {
         if s.is_empty() || pct_block(s) {
             continue;
         }
+        // a native program's own whole blocks: its home retract (`SUPA G0 Z0 D0`), the frame
+        // on (`TRAORI`) and off (`TRAFOOF`), and a frame rotation (`AROT Y30.`)
+        if native {
+            let b: Vec<String> = tok(s)
+                .into_iter()
+                .filter(|w| {
+                    !(w.starts_with('N') && w.len() > 1 && w[1..].bytes().all(|c| c.is_ascii_digit()))
+                })
+                .collect();
+            if home_blocks.contains(&b) {
+                if !out.ends_with(&[Motion::Home]) {
+                    out.push(Motion::Home);
+                }
+                pos = [None; 3];
+                motion = None;
+                continue;
+            }
+            if frame_on.contains(&b) {
+                out.push(Motion::Frame(Some(vec![])));
+                pos = [None; 3];
+                motion = None;
+                continue;
+            }
+            if frame_off.contains(&b) {
+                out.push(Motion::Frame(None));
+                pos = [None; 3];
+                motion = None;
+                continue;
+            }
+            if let (Some(head), 2) = (&rot_head, b.len())
+                && b[0] == *head
+            {
+                let mut cs = b[1].chars();
+                let ax = cs
+                    .next()
+                    .filter(|c| matches!(c, 'X' | 'Y' | 'Z'))
+                    .ok_or_else(|| ReadError {
+                        line: ln,
+                        what: format!("`{s}`: a frame rotation about X, Y or Z"),
+                    })?;
+                let q = parse_q(cs.as_str(), k, ln)?;
+                match out.last_mut() {
+                    Some(Motion::Frame(Some(v))) => v.push((ax, q)),
+                    _ => {
+                        return Err(ReadError {
+                            line: ln,
+                            what: format!("`{s}`: a frame rotation not after the frame's start"),
+                        });
+                    }
+                }
+                continue;
+            }
+        }
         let mut words: Vec<(char, String)> = Vec::new();
         for w in s.split_whitespace() {
             let mut cs = w.chars();
             let l = cs.next().unwrap().to_ascii_uppercase();
-            words.push((l, cs.as_str().to_string()));
+            let mut v = cs.as_str().to_string();
+            // a native tool by name, T="T<n>" (the post names tool n so): its number
+            if native
+                && l == 'T'
+                && let Some(n) = v.strip_prefix("=\"T").and_then(|r| r.strip_suffix('"'))
+            {
+                v = n.to_string();
+            }
+            words.push((l, v));
         }
         let get = |c: char| words.iter().find(|(l, _)| *l == c).map(|(_, v)| v.clone());
         if !wcs_blocks.is_empty() {
@@ -2161,6 +2312,11 @@ pub fn read(text_: &str, d: &Dialect) -> Result<Vec<Motion>, ReadError> {
             let mut v = vec![];
             for (l, x) in &words {
                 if matches!(l, 'A' | 'B' | 'C') {
+                    // a modulo axis's word (`C=DC(90.)`): its value
+                    let x = match (modulo, x.strip_prefix("=DC(").and_then(|r| r.strip_suffix(')'))) {
+                        (true, Some(inner)) => inner,
+                        _ => x.as_str(),
+                    };
                     v.push((*l, parse_q(x, k, ln)?));
                 }
             }
@@ -2168,6 +2324,9 @@ pub fn read(text_: &str, d: &Dialect) -> Result<Vec<Motion>, ReadError> {
             pos = [None; 3];
             motion = Some(0);
             continue;
+        }
+        if let Some(t) = get('T').and_then(|t| t.parse::<u32>().ok()) {
+            selected_t = Some(t);
         }
         // (a probing macro's S is the work offset it sets, not a speed)
         if let Some(sv) = get('S')
@@ -2185,7 +2344,9 @@ pub fn read(text_: &str, d: &Dialect) -> Result<Vec<Motion>, ReadError> {
             match m {
                 3 | 4 => out.push(Motion::Spindle(rpm, *m == 3)),
                 5 => out.push(Motion::SpindleStop),
-                6 => out.push(Motion::Tool(get('T').and_then(|t| t.parse().ok()).unwrap_or(0))),
+                6 => out.push(Motion::Tool(
+                    get('T').and_then(|t| t.parse().ok()).or(selected_t).unwrap_or(0),
+                )),
                 7 => out.push(Motion::Coolant(Coolant::Mist)),
                 8 => out.push(Motion::Coolant(Coolant::Flood)),
                 88 => out.push(Motion::Coolant(Coolant::Through)),
@@ -2565,9 +2726,12 @@ pub fn normalize(m: &[Motion]) -> Vec<Motion> {
                 at = Some(*p);
             }
             Motion::Arc { to, .. } => at = Some(*to),
-            Motion::Home | Motion::Index(_) | Motion::Tool(_) | Motion::Probe(..) | Motion::ProbeOn(_) => {
-                at = None
-            }
+            Motion::Home
+            | Motion::Index(_)
+            | Motion::Frame(_)
+            | Motion::Tool(_)
+            | Motion::Probe(..)
+            | Motion::ProbeOn(_) => at = None,
             Motion::ProbeProtected(p, _) => at = Some(*p),
             _ => {}
         }

@@ -71,7 +71,7 @@ prog  = program(op1, post: "fanuc", number: 1001)
 | `part(FILE, group:)` | a part file beside the document; `group` (default `N`) picks the cutting data |
 | `machine(NAME)` | from the library (`generic-vmc3`, `generic-router`, or the project's) |
 | `tool(ID, t:, stickout:, holder:)` | a library tool, its T number, stick-out (tip to holder nose), holder |
-| `setup(PART, machine:, stock:, origin:, wcs:, at:, tol:, clearance:, clear:, retract:, fixture:, from:, up:, spin:)` | `up: "-y"` sets the part on its side: the part's axis named (`"+x"`, `"-x"`, `"+y"`, `"-y"`, `"+z"`, `"-z"`) points up the spindle, and `spin: 90` turns it a quarter turn about that axis (counter-clockwise from above; multiples of 90). The part's body is rotated exactly (each coordinate moved or negated, never rounded) and checked as before, its holes and box with it, so the origin keywords, `stock: box(..)` margins and `at:` are taken in the posed frame. A model height or a chain must be horizontal there. After `from:`, the stock the earlier setup left is carried exactly when the pose keeps the up axis or reverses it; after a side turn only its box is carried (more material than is there, never less: verify/forge-cam Pose.lean). `from:` a posed setup needs its own `up:`. What is left (G4) is not computed for a part that is not 2.5D in the posed frame, and the certification says so. `stock: box(margin: (x, y, z), below: b)` (b mm of stock under the part, default 0) or `box(min:, max:)`, a bar `cylinder(d:, margin: (radial, above), below:)` or a tube `tube(d:, id:, margin:, below:)` along z about the part's centre (no `d:`: the part's farthest reach plus the radial margin), or the stock as its own part file `solid("blank.fg")` (a prism along z, in the part's frame); a shaped stock must hold the part, shown band by band between its flat faces (exact booleans), or the setup is refused; `origin: "top-center"`, `"top-corner"` or `(x, y, z)` in the part's frame; heights above the stock top; `from: SETUP`: the part turned over about x, starting from the stock that setup provably left (turned) |
+| `setup(PART, machine:, stock:, origin:, wcs:, at:, tol:, clearance:, clear:, retract:, fixture:, from:, up:, spin:, rotary:)` | `up: "-y"` sets the part on its side: the part's axis named (`"+x"`, `"-x"`, `"+y"`, `"-y"`, `"+z"`, `"-z"`) points up the spindle, and `spin: 90` turns it a quarter turn about that axis (counter-clockwise from above; multiples of 90). On a machine with rotary axes, `up:` (an axis word, a direction or a hole's axis) and `rotary:` index the setup instead (see Indexed setups). The part's body is rotated exactly (each coordinate moved or negated, never rounded) and checked as before, its holes and box with it, so the origin keywords, `stock: box(..)` margins and `at:` are taken in the posed frame. A model height or a chain must be horizontal there. After `from:`, the stock the earlier setup left is carried exactly when the pose keeps the up axis or reverses it; after a side turn only its box is carried (more material than is there, never less: verify/forge-cam Pose.lean). `from:` a posed setup needs its own `up:`. What is left (G4) is not computed for a part that is not 2.5D in the posed frame, and the certification says so. `stock: box(margin: (x, y, z), below: b)` (b mm of stock under the part, default 0) or `box(min:, max:)`, a bar `cylinder(d:, margin: (radial, above), below:)` or a tube `tube(d:, id:, margin:, below:)` along z about the part's centre (no `d:`: the part's farthest reach plus the radial margin), or the stock as its own part file `solid("blank.fg")` (a prism along z, in the part's frame); a shaped stock must hold the part, shown band by band between its flat faces (exact booleans), or the setup is refused; `origin: "top-center"`, `"top-corner"` or `(x, y, z)` in the part's frame; heights above the stock top; `from: SETUP`: the part turned over about x, starting from the stock that setup provably left (turned) |
 | `vise(NAME, across:, clamp:, parallel:, clearance:)` | a library vise (`generic-vise-150`, `generic-vise-100`) closed on the stock along `across` (`"x"` or `"y"`), gripping `clamp` mm of it, on parallels `parallel` wide (default 6); `clearance` default 1. Each milling op in it is checked held (G8): the vise's friction at both jaws, 2 × μ × its record's `clamp_force` with μ = 0.1 (half of dry steel's on aluminium or steel), must be at least twice the op's peak tangential cutting force (2 M / D at its resolved torque M and tool diameter D); not held refuses the op, with the fix, and a record with no clamp force says "not checked" (the op's `held` in the reply) |
 | `soft_jaw(vise(NAME, across:), blank:, from: SETUP, grip:, fit:, tool:, relief: "corners", min_contact:)` | soft jaws cut to what `from:` left, turned over, `grip` deep: the pocket is the opening of that outline by `tool`'s radius, grown by `fit` (default 0.02), with a relief of radius r + fit at each corner if asked. Refused unless what `from:` left seats in the pocket (exactly), the seat is at least `min_contact` mm² (default a quarter of the largest section), the blank keeps 3 mm of wall and the part stands more than the fixture clearance above the jaws. The value is a part (the jaws closed, pocketed: `setup(jaws, ..)` cuts them, held by the vise) and a fixture (`setup(f, from: op1, fixture: jaws)`) |
 | `facing(SETUP, tool:, to:, step:, leave_axial:)` | zig-zag over the stock down to `to` |
@@ -347,6 +347,61 @@ blocks one-way and 776 two-way (mean move 14.0 and 9.9 mm) against clear's 1,164
 deep_open_slot 85 against 488. These are simulations, not machine trials; the planner has no
 block-rate limit. The feeds are the analysis branch's (before train 5's feed model); the paths are
 the same.
+
+## Indexed setups (3+2 and a 4th axis)
+
+On a machine whose record has rotary axes (a trunnion such as the `haas-umc-750` or
+`spinner-u5-620`, or a 4th axis such as the `makino-a51nx`), `setup(.., up:)` is an **indexed
+setup**: the machine turns the part so the tool points along `up:`, holds the rotaries there, and
+the setup's ops run as on a 3-axis machine in the turned frame (research/cam/5axis.md §2).
+
+- `up:` is an axis word (`"+x"`), a direction in the part's frame (`(0.5, 0, 0.866)`), or a hole
+  of the part (`up: f.bore`: the direction its axis opens toward, exactly the part's).
+- The rotary values come from forge-machine's orient solver (two rotaries: Paden–Kahan
+  subproblem 2; one: subproblem 1), rounded to 0.001°. The setup's reply gives them as
+  `rotary.words` ("B 30° · C 0°"), the other solutions (`rotary.alternatives`), and
+  `rotary: (-30, -180)` picks one; a value that is not a solution is refused with the solutions
+  as the fix. A normal out of the rotaries' travel is refused naming the joint and its travel
+  ("up: (0, 0, -1) needs B 180°: outside `haas-umc-750`'s travel (B -35° to 120°)"); one a 4th
+  axis cannot turn to is refused as out of its reach.
+- The setup's frame is the machine's own X, Y and Z at those values (checked from the record's
+  kinematics), so `spin:` is the rotaries' (refused on an indexed setup) and the program's words
+  are the machine's. Its work offset is computed from the record's pivots, the stock centred on
+  the part mount with its bottom (or the workholding's base) on it: `rotary.at` (as G54 holds it
+  with the rotaries indexed) and `rotary.at_traori` (read with the rotaries at 0, as under
+  TRAORI). `at:` is refused on an indexed setup.
+- The **stock** (`box(margin: ..)` or `box(min:, max:)`) and the **fixture** are given as they
+  sit on the table, in the part's frame. The setup sees them turned: the stock's box turned and
+  boxed again (more than is there, never less); each fixture piece's faces turned exactly as the
+  part's are.
+- The **part** is tilted in floating point. The rotation's rounding is bounded per point (ε, about
+  1e-13 mm for a 100 mm part) and every face's mu grows by it, so a clearance proven against the
+  computed part holds against the true one (verify/forge-cam Rotated.lean; tested: a clearance of
+  exactly c is refused, c + 2ε passes). A direction within 1e-12 of an axis is snapped to it (a hole
+  turned up the spindle is drilled as vertical), its face's mu grown by how far that moves it.
+- Every setup of a program is indexed (`up: "+z"` for the top: B 0° · C 0°), each in its own
+  work offset (`wcs:`); one left out is refused (`NotIndexed`). Between two indexed setups of the
+  part as it sits on one fixture there is no program stop: the tool retracts to Z home and the
+  rotaries index.
+- What is left (G4) is not computed after a rotated pose; the certification says "full except G4
+  (leftover not computed)". A model height or a chain is refused in a tilted frame: give heights
+  as numbers there.
+
+**Posts.** Two ways to reach the tilted frame are posted, each cited and read back:
+
+| Post | The program | Work offset |
+|---|---|---|
+| `linuxcnc` | `G53 G0 Z0`, then `G0 B30 C0` (RS274/NGC's rotary words: LinuxCNC's word table and G0), then the setup's moves in the machine's X, Y, Z | `rotary.at` |
+| `sinumerik-840d` | native 840D: `SUPA G0 Z0 D0`, `G0 B30. C=DC(0.)` (a modulo axis on its shortest path, PGsl 8.3.4), the tool change, then `TRAORI` and `AROT Y30.` (one block per rotary, PGsl 12.4; PGAsl 6.1-6.2), `TRAFOOF` before each retract | `rotary.at_traori` |
+
+`sinumerik-840d` writes no coolant (its M codes are the machine maker's): give the program
+`coolant: "off"`. Fanuc's `G68.2`, Haas's `G254`, SINUMERIK's `CYCLE800` (on `siemens`, ISO mode)
+and Heidenhain's `PLANE SPATIAL` are refused, named: no source for their motion has been read
+(`NoRotaryIndex`). The machine run plays the index (the swing), the tool at Z home: a contact on
+an index block is a refusal, never left to G2/G3 ("retract further before the index").
+examples/machined/tilted_cam.fg: a top setup at B 0° and the slope's hole at B 30° on the UMC-750,
+one program, certified (tests/indexed.rs plays both posts and checks the machine's tip lands on
+the certified path).
 
 ## Probing
 

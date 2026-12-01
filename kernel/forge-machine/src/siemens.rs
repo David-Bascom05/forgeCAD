@@ -193,6 +193,8 @@ pub fn block(
         return Ok(());
     }
     let k = c.decimals;
+    // where each axis stands (a DC position's shortest path is from there)
+    let pos_now = st.core.pos.clone();
     let s = &mut st.s840;
     // DEF REAL a, b, …
     if toks[0] == "DEF" {
@@ -506,6 +508,32 @@ pub fn block(
             {
                 if v.starts_with("AC(") || v.starts_with("IC(") {
                     return Err(err(ln, format!("`{t}`: AC/IC are not read")));
+                }
+                // a rotary axis by DC (PGsl 8.3.4): to the position (0 to 360) on the shortest
+                // path, at most 180° from where it stands
+                if let Some(inner) = v.strip_prefix("DC(").and_then(|r| r.strip_suffix(')')) {
+                    let i = c.idx(l).expect("a letter of the control");
+                    if !c.rotary.get(i).copied().unwrap_or(false) {
+                        return Err(err(ln, format!("`{t}`: DC positions a rotary axis")));
+                    }
+                    let val = s.value(inner, ln)?;
+                    let target = q(&val, k, ln)?;
+                    let turn = 360 * 10i64.pow(k);
+                    if !(0..=turn).contains(&target) {
+                        return Err(err(ln, format!("`{t}`: DC takes 0 to 360 degrees")));
+                    }
+                    // from a position the program has not yet stated (its first index): the
+                    // position itself, from where the machine stands (the simulation's start)
+                    let Some(now) = pos_now.get(i).copied().flatten() else {
+                        words.push(format!("{l}{val}"));
+                        continue;
+                    };
+                    let mut d = (target - now).rem_euclid(turn);
+                    if d > turn / 2 {
+                        d -= turn;
+                    }
+                    words.push(format!("{l}{}", crate::gcode::q_text(now + d, k)));
+                    continue;
                 }
                 let val = s.value(v, ln)?;
                 words.push(format!("{l}{val}"));

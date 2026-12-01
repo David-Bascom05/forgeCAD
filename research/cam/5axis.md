@@ -52,6 +52,15 @@ Where a step cannot meet these rules, it is refused with the reason, as probing 
 
 ## 2. Step 1: 3+2 and 4th-axis indexing (size L, after batch B)
 
+**Built (batch C, 2026-12-01).** As designed, with these differences: `up:` takes an axis word, a
+direction or a hole's axis (`f.bore`, exact from the part); a face picked in the view is not yet
+taken. The setup's frame is the machine's own X, Y, Z at the rotary values, so `spin:` is the
+rotaries' and refused on an indexed setup (the post-side rotation then needs no rotation of the
+program's words); `at:` is computed (`rotary.at`, `rotary.at_traori`). SINUMERIK frames are posted
+by a new native dialect, `sinumerik-840d`, not the ISO-mode `siemens` (which keeps `CYCLE800`
+refused); its modulo C is indexed by DC (PGsl 8.3.4), which forge-machine's reader now reads. The
+step-2 parts (simultaneous) stay design only. docs/cam.md "Indexed setups" is the user's view.
+
 ### 2.1 The language
 
 A tilted setup is a setup, and its frame is the work plane. `up:` takes three forms:

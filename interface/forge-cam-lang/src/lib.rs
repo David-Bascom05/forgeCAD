@@ -342,6 +342,14 @@ pub struct IndexIn {
     pub part_fixture: Option<forge_cam::fixture::Fixture>,
     /// The part's frame to the part mount's (the placement on the table): a shift.
     pub shift: [f64; 3],
+    /// The programmable frame that turns the part's frame on the table into the setup's, as
+    /// SINUMERIK's AROT blocks (each about the frame's own axis as it stands), when the
+    /// machine's rotaries all turn the table about X, Y or Z; else why not.
+    pub arot: Result<Vec<(char, f64)>, String>,
+    /// The work offset under TRAORI (the WCS zero in the table's frame with the rotaries at 0):
+    /// the X, Y, Z (gauge point, as G54 holds them) over the setup's origin as it sits on the
+    /// table at home.
+    pub at_traori: [f64; 3],
 }
 
 struct SetupIn {
@@ -1838,6 +1846,9 @@ fn turned_fixture(
     Ok(out)
 }
 
+/// The placement's shift, the work offset at the rotaries, the work offset at 0 (TRAORI's).
+type Placed3 = ([f64; 3], [f64; 3], [f64; 3]);
+
 /// An indexed setup's placement on the table and its work offset: the stock (as given, in the
 /// part's frame) centred on the part mount, its lowest (or the workholding's base) on it, as
 /// an unplaced setup is placed for the machine check; and the X, Y, Z (as G54 holds them: the
@@ -1847,7 +1858,7 @@ fn index_place(
     d: &forge_machine::def::MachineDef,
     ix: &IndexIn,
     origin: [f64; 3],
-) -> Result<([f64; 3], [f64; 3]), String> {
+) -> Result<Placed3, String> {
     use forge_machine::def::MountKind;
     use forge_machine::kin;
     let mut lo = ix.part_stock.min;
@@ -1868,32 +1879,115 @@ fn index_place(
     let mount = |k: MountKind| d.mounts.iter().find(|m| m.kind == k).map(|m| m.name.clone());
     let pm = mount(MountKind::Part).ok_or("no part mount")?;
     let tm = mount(MountKind::Tool).ok_or("no tool mount")?;
-    let mut q: Vec<f64> = d.joints.iter().map(|j| j.home).collect();
-    for (n, v) in &ix.joints {
-        q[d.joint_index(n).ok_or("no such joint")?] = *v;
-    }
-    let tip = |q: &[f64]| kin::tip_in_part(d, q, &tm, &pm, 0.0).map(|t| t.0);
-    let base = tip(&q).ok_or("no tool tip")?;
     let js: Vec<usize> = ["X", "Y", "Z"]
         .iter()
         .map(|l| d.joint_index(l).ok_or("indexing needs X, Y and Z"))
         .collect::<Result<_, _>>()?;
-    let mut m = [[0.0; 3]; 3];
-    for (c, &j) in js.iter().enumerate() {
-        let mut q1 = q.clone();
-        q1[j] += 1.0;
-        let p = tip(&q1).ok_or("no tool tip")?;
-        for r in 0..3 {
-            m[r][c] = p[r] - base[r];
+    // the X, Y, Z putting the gauge point on the target with the rotaries at `rot` (the indexed
+    // values, or 0 as TRAORI's work offset is read)
+    let offset = |rot: &[(String, f64)]| -> Result<[f64; 3], String> {
+        let mut q: Vec<f64> = d.joints.iter().map(|j| j.home).collect();
+        for (n, v) in rot {
+            q[d.joint_index(n).ok_or("no such joint")?] = *v;
+        }
+        let tip = |q: &[f64]| kin::tip_in_part(d, q, &tm, &pm, 0.0).map(|t| t.0);
+        let base = tip(&q).ok_or("no tool tip")?;
+        let mut m = [[0.0; 3]; 3];
+        for (c, &j) in js.iter().enumerate() {
+            let mut q1 = q.clone();
+            q1[j] += 1.0;
+            let p = tip(&q1).ok_or("no tool tip")?;
+            for r in 0..3 {
+                m[r][c] = p[r] - base[r];
+            }
+        }
+        let x = solve3x3(m, [target[0] - base[0], target[1] - base[1], target[2] - base[2]])
+            .ok_or("the machine's X, Y and Z do not span space")?;
+        Ok([0, 1, 2].map(|c| {
+            let v = q[js[c]] + x[c];
+            (v * 1e6).round() / 1e6
+        }))
+    };
+    let at = offset(&ix.joints)?;
+    let zero: Vec<(String, f64)> = ix.joints.iter().map(|(n, _)| (n.clone(), 0.0)).collect();
+    let at_traori = offset(&zero)?;
+    Ok((shift, at, at_traori))
+}
+
+/// The AROT blocks that turn the table's frame (the part's, on the table at home) into an
+/// indexed setup's: the inverse of the part mount's rotation at the rotary values, one block
+/// per rotary joint on the part's chain, last joint first, each about the frame's own axis
+/// (PGsl 12.4: additive, about the geometry axis). Exact where every such joint turns about X, Y
+/// or Z and the mount is square: checked against the turn, as the reader composes them. Else
+/// why not (a head's rotary, an inclined axis).
+fn frame_rots(
+    d: &forge_machine::def::MachineDef,
+    part_mount: &str,
+    joints: &[(String, f64)],
+    turn: &forge_cam::pose::Turn,
+) -> Result<Vec<(char, f64)>, String> {
+    use forge_machine::def::JointType;
+    let m = d.mount(part_mount).ok_or("no part mount")?;
+    if m.dir != [0.0, 0.0, 1.0] || m.xdir != [1.0, 0.0, 0.0] {
+        return Err(format!("`{}`'s part mount is not square to its base", d.name));
+    }
+    let chain = d.chain(&m.link).unwrap_or_default();
+    for (n, _) in joints {
+        let j = d.joint_index(n).ok_or("no such joint")?;
+        if !chain.contains(&j) {
+            return Err(format!(
+                "`{}`'s {n} turns the head, not the table: TRAORI's frames are posted for a table's rotaries",
+                d.name
+            ));
         }
     }
-    let x = solve3x3(m, [target[0] - base[0], target[1] - base[1], target[2] - base[2]])
-        .ok_or("the machine's X, Y and Z do not span space")?;
-    let at = [0, 1, 2].map(|c| {
-        let v = q[js[c]] + x[c];
-        (v * 1e6).round() / 1e6
-    });
-    Ok((shift, at))
+    let mut out = vec![];
+    for &j in chain.iter().rev() {
+        let jt = &d.joints[j];
+        if jt.ty != JointType::Rotary {
+            continue;
+        }
+        let v = joints.iter().find(|(n, _)| *n == jt.name).map_or(0.0, |x| x.1);
+        let k = (0..3)
+            .find(|&k| jt.axis[k].abs() == 1.0 && (0..3).all(|i| i == k || jt.axis[i] == 0.0))
+            .ok_or_else(|| format!("`{}`'s {} is not about X, Y or Z", d.name, jt.name))?;
+        let a = -jt.axis[k] * v;
+        if a != 0.0 {
+            out.push((['X', 'Y', 'Z'][k], if a == 0.0 { 0.0 } else { a }));
+        }
+    }
+    // the frame as the reader composes it (each AROT on the right), against the turn's inverse
+    let rot = |ax: char, deg: f64| -> [[f64; 3]; 3] {
+        let (s, c) = forge_machine::kin::sin_cos_deg(deg);
+        match ax {
+            'X' => [[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]],
+            'Y' => [[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]],
+            _ => [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]],
+        }
+    };
+    let mut f = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    for (ax, deg) in &out {
+        let r = rot(*ax, *deg);
+        let mut g = [[0.0; 3]; 3];
+        for i in 0..3 {
+            for j in 0..3 {
+                g[i][j] = (0..3).map(|k| f[i][k] * r[k][j]).sum();
+            }
+        }
+        f = g;
+    }
+    let inv = turn.inverse();
+    let off = (0..3)
+        .flat_map(|i| (0..3).map(move |j| (i, j)))
+        .map(|(i, j)| (f[i][j] - inv.m[i][j]).abs())
+        .fold(0.0f64, f64::max);
+    if off > 1e-12 {
+        return Err(format!(
+            "the AROT frame of `{}`'s rotaries is {off:e} off the setup's turn",
+            d.name
+        ));
+    }
+    Ok(out)
 }
 
 fn solve3x3(m: [[f64; 3]; 3], b: [f64; 3]) -> Option<[f64; 3]> {
@@ -2620,6 +2714,7 @@ impl Cam {
                 ));
             }
         }
+        let arot = frame_rots(d, &pm, &joints, &turn);
         Ok(IndexIn {
             joints,
             alternatives,
@@ -2630,6 +2725,8 @@ impl Cam {
             },
             part_fixture: None,
             shift: [0.0; 3],
+            arot,
+            at_traori: [0.0; 3],
         })
     }
 
@@ -3864,8 +3961,15 @@ impl Cam {
 fn setup_records(
     recs: &[forge_post::QRec],
     spans: &[(usize, usize, usize, usize)],
-    of: impl Fn(usize) -> (usize, u32, Option<Vec<(char, i64)>>),
+    of: impl Fn(usize) -> (usize, u32, Option<Vec<(char, i64, bool)>>),
+    turn: i64,
 ) -> Result<(), String> {
+    // a modulo axis's position within one turn (as a dialect with `rotary_modulo` writes it)
+    let norm = |v: &[(char, i64, bool)]| -> Vec<(char, i64)> {
+        v.iter()
+            .map(|(c, q, cyc)| (*c, if *cyc { q.rem_euclid(turn) } else { *q }))
+            .collect()
+    };
     use forge_post::QRec;
     let mut order: Vec<&(usize, usize, usize, usize)> = spans.iter().collect();
     order.sort_by_key(|s| s.2);
@@ -3883,13 +3987,14 @@ fn setup_records(
                 QRec::Wcs(n) => wcs = Some(*n),
                 QRec::Stop => stopped = true,
                 QRec::Index(v) => {
-                    indexed = Some(v.clone());
+                    indexed = Some(norm(v));
                     new_index = true;
                 }
                 _ => {}
             }
         }
         let (su, n, want) = of(oi);
+        let want = want.map(|w| norm(&w));
         // an indexed setup runs at its own rotaries, indexed at its start (the index then
         // parts it from the setup before, as a stop does)
         if let Some(w) = &want {
@@ -4712,8 +4817,10 @@ impl Cam {
                 };
                 let (at, index) = match index {
                     Some(mut ix) => {
-                        let (shift, at) = index_place(rdef.expect("indexed on a record"), &ix, origin)?;
+                        let (shift, at, at_traori) =
+                            index_place(rdef.expect("indexed on a record"), &ix, origin)?;
                         ix.shift = shift;
+                        ix.at_traori = at_traori;
                         (Some(at), Some(ix))
                     }
                     None => (
@@ -12277,7 +12384,7 @@ impl Cam {
                 return Err((
                     "NoRotaryIndex",
                     format!(
-                        "Setup `{}` is indexed ({}), and the `{post}` post does not write it: {}. Post it on `linuxcnc` (RS274/NGC's A, B, C words) or `siemens-840d`",
+                        "Setup `{}` is indexed ({}), and the `{post}` post does not write it: {}. Post it on `linuxcnc` (RS274/NGC's A, B, C words) or `sinumerik-840d`",
                         self.setups[ix].name,
                         rotary_words(&self.setups[ix].index.as_ref().expect("indexed").joints),
                         forge_post::work_plane_why(d)
@@ -12458,6 +12565,8 @@ impl Cam {
         let mut last: Option<(usize, [f64; 3])> = None;
         // each op's records, and which records are whose
         let mut spans: Vec<(usize, usize, usize, usize)> = vec![];
+        // each index record and its setup (a frames dialect's frames follow from them)
+        let mut index_recs: Vec<(usize, usize)> = vec![];
         let op_ids: Vec<usize> = (0..self.ops.len())
             .filter(|&i| {
                 setups.contains(&self.ops[i].setup)
@@ -12532,10 +12641,16 @@ impl Cam {
                     s.name,
                     rotary_words(&ix.joints)
                 )));
+                let cyclic = |n: &str| {
+                    crate::machines::record(&s.machine)
+                        .and_then(|d| d.joint_index(n).map(|j| d.joints[j].cyclic))
+                        .unwrap_or(false)
+                };
+                index_recs.push((recs.len(), op.setup));
                 recs.push(Rec::Index(
                     ix.joints
                         .iter()
-                        .map(|(n, v)| (n.chars().next().unwrap_or('?'), *v))
+                        .map(|(n, v)| (n.chars().next().unwrap_or('?'), *v, cyclic(n)))
                         .collect(),
                 ));
             }
@@ -12852,6 +12967,91 @@ impl Cam {
         if post != "grbl" {
             recs.push(Rec::Home);
         }
+        // a dialect that states no coolant code (SINUMERIK's are the machine maker's M codes):
+        // no coolant record is written; one the program asks for is refused, with the fix
+        if d.template("coolant_off").is_empty()
+            && let Some(c) = recs.iter().find_map(|r| match r {
+                Rec::Coolant(c) if *c != forge_post::Coolant::Off => Some(*c),
+                _ => None,
+            })
+        {
+            po.code = Some("NoCoolant".into());
+            po.error = Some(format!(
+                "The `{post}` post writes no coolant code (its control's coolant M codes are the machine maker's), and the program asks for {c:?} coolant: SetArg coolant: \"off\" on the program (and switch the coolant at the machine), or post on a dialect that writes it"
+            ));
+            return po;
+        }
+        let drop_coolant = d.template("coolant_off").is_empty();
+        // a dialect that turns the program into the indexed setup's frame (SINUMERIK TRAORI and
+        // AROT): the frame on before the first move after each index, tool change or home
+        // retract, and off before each home retract (neither a retract nor a tool change is
+        // read under TRAORI); the spans moved to match
+        let frames = !d.template("frame_rot").is_empty() && !index_recs.is_empty();
+        if frames || drop_coolant {
+            let mut out: Vec<Rec> = Vec::with_capacity(recs.len() + 8);
+            // where each old record went
+            let mut at: Vec<usize> = Vec::with_capacity(recs.len() + 1);
+            let mut cur: Option<&IndexIn> = None;
+            let mut on = false;
+            let mut want = false;
+            for (i, r) in recs.iter().enumerate() {
+                if let Some((_, su)) = index_recs.iter().find(|(k, _)| *k == i) {
+                    cur = self.setups[*su].index.as_ref();
+                    want = true;
+                }
+                let motion = matches!(
+                    r,
+                    Rec::Rapid(_) | Rec::Line(..) | Rec::Arc { .. } | Rec::Cycle { .. } | Rec::Probe { .. }
+                );
+                if drop_coolant && matches!(r, Rec::Coolant(_)) {
+                    at.push(out.len());
+                    continue;
+                }
+                match r {
+                    _ if !frames => {}
+                    Rec::Home if on => {
+                        out.push(Rec::Frame(None));
+                        on = false;
+                        want = true;
+                    }
+                    Rec::ToolChange { .. } => want = true,
+                    _ if motion && want && !on => {
+                        if let Some(ix) = cur {
+                            match &ix.arot {
+                                Ok(v) => out.push(Rec::Frame(Some(v.clone()))),
+                                Err(e) => {
+                                    po.code = Some("NoFrames".into());
+                                    po.error = Some(format!(
+                                        "The `{post}` post turns the program into the setup's frame (TRAORI, AROT), and it cannot here: {e}. Post it on `linuxcnc` (the rotary words alone)"
+                                    ));
+                                    return po;
+                                }
+                            }
+                            on = true;
+                        }
+                        want = false;
+                    }
+                    _ => {}
+                }
+                at.push(out.len());
+                out.push(r.clone());
+            }
+            at.push(out.len());
+            // a span's records stay its own: its end before whatever was put before the next
+            for sp in spans.iter_mut() {
+                let (a, b) = (sp.2, sp.3);
+                let end = if b < recs.len() { at[b] } else { out.len() };
+                // (a frame-off put before record b belongs before it, outside the span)
+                let end = if b < recs.len() && matches!(out.get(end.wrapping_sub(1)), Some(Rec::Frame(None)))
+                {
+                    end - 1
+                } else {
+                    end
+                };
+                *sp = (sp.0, sp.1, at[a], end.max(at[a]));
+            }
+            recs = out;
+        }
         let program = forge_post::Program {
             number,
             title: name.into(),
@@ -12908,21 +13108,30 @@ impl Cam {
         }
         // the text read back runs each op in its setup's work offset, and stops before each
         // setup but the first (the round trip has made the text these records)
-        if let Err(e) = setup_records(&q.recs, &spans, |oi| {
-            let s = &self.setups[self.ops[oi].setup];
-            let want = s.index.as_ref().map(|ix| {
-                ix.joints
-                    .iter()
-                    .map(|(n, v)| {
-                        (
-                            n.chars().next().unwrap_or('?'),
-                            forge_post::quant(*v, d.decimals).unwrap_or(i64::MIN),
-                        )
-                    })
-                    .collect()
-            });
-            (self.ops[oi].setup, s.wcs, want)
-        }) {
+        if let Err(e) = setup_records(
+            &q.recs,
+            &spans,
+            |oi| {
+                let s = &self.setups[self.ops[oi].setup];
+                let want = s.index.as_ref().map(|ix| {
+                    ix.joints
+                        .iter()
+                        .map(|(n, v)| {
+                            let cyc = crate::machines::record(&s.machine)
+                                .and_then(|m| m.joint_index(n).map(|j| m.joints[j].cyclic))
+                                .unwrap_or(false);
+                            (
+                                n.chars().next().unwrap_or('?'),
+                                forge_post::quant(*v, d.decimals).unwrap_or(i64::MIN),
+                                cyc,
+                            )
+                        })
+                        .collect()
+                });
+                (self.ops[oi].setup, s.wcs, want)
+            },
+            forge_post::quant(360.0, d.decimals).unwrap_or(360),
+        ) {
             po.code = Some("SetupSequence".into());
             po.error = Some(format!(
                 "The posted text does not run its setups apart ({e}): a fault in the `{post}` post, not in the document; please report it."
@@ -13500,6 +13709,19 @@ impl Cam {
                                         Json::Arr(ix.alternatives.iter().map(|a| js(a)).collect()),
                                     ),
                                     ("at", s.at.map_or(Json::Null, v3)),
+                                    ("at_traori", v3(ix.at_traori)),
+                                    (
+                                        "frame",
+                                        match &ix.arot {
+                                            Ok(v) => Json::Str(
+                                                v.iter()
+                                                    .map(|(a, x)| format!("AROT {a}{}", mm(*x)))
+                                                    .collect::<Vec<_>>()
+                                                    .join("; "),
+                                            ),
+                                            Err(e) => Json::Str(format!("not posted: {e}")),
+                                        },
+                                    ),
                                     ("up", v3([ix.turn.m[2][0], ix.turn.m[2][1], ix.turn.m[2][2]])),
                                 ])
                             }

@@ -1645,6 +1645,22 @@ A setup takes `up: "-y"` (the part's axis that points up the spindle) and `spin:
 turns about it) to machine a side: the part rotated exactly and checked as any setup; after
 `from:` the stock is carried, as its box alone after a side turn.
 
+On a machine with rotary axes (a trunnion, a 4th axis) `up:` indexes the setup (3+2): an axis
+word, a direction `(0.5, 0, 0.866)` or a hole's axis `f.bore`, solved to the rotaries (the
+setup's `rotary`: "B 30° · C 0°", its alternatives, its computed work offset `at`); `rotary:
+(-30, -180)` picks another solution. Stock and fixture are given as they sit on the table; the
+part is tilted in floating point, its faces' mu grown by the rotation's eps. Every setup of the
+program is indexed (`up: "+z"` for the top), each in its own `wcs:`:
+```
+top  = setup(f, machine: m, up: "+z", stock: box(margin: (2, 2, 1), below: 20), origin: "top-corner", fixture: vise(..))
+side = setup(f, machine: m, up: f.bore, stock: box(margin: (2, 2, 1), below: 20), wcs: 1, fixture: vise(..))
+prog = program([top, side], post: "linuxcnc", number: 1)
+```
+Posted on `linuxcnc` (`G0 B30 C0` after a retract) or `sinumerik-840d` (TRAORI and AROT frames,
+`program(.., coolant: "off")`); fanuc's G68.2, haas's G254, siemens's CYCLE800 and heidenhain's
+PLANE SPATIAL are refused, named (no source read). A direction on a 3-axis machine, a normal out
+of the rotaries' travel or reach, and `spin:` or `at:` on an indexed setup are refused, said why.
+
 A `lathe_setup(f, chuck: .., from: op1)` is a second operation: the parted-off piece turned end
 for end, gripped on a diameter the first turned, its stock what the first left (certified
 against it).

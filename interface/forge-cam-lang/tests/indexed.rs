@@ -149,3 +149,125 @@ fn an_index_block_is_known_and_a_contact_on_it_is_never_left_to_g2_g3() {
     assert!(!is_index_block("G1 B30"));
     assert!(!is_index_block("G0 Z5"));
 }
+
+/// The machine plays the posted text, and the tool's tip it reaches, in the setup's frame, is the
+/// certified path's: every end of a move of the tilted setup's ops is where the machine's tip
+/// stops, to the post's 0.001 mm. Both ways to the tilted frame: post-side rotation (the UMC-750
+/// on linuxcnc, the program in the machine's own X, Y, Z at B 30°, its work offset G55 computed
+/// there) and SINUMERIK's frames (the U5-620 on sinumerik-840d: TRAORI, AROT Y30, G55 read with
+/// the rotaries at 0).
+fn plays_on_the_path(src: &str) {
+    let cam = forge_cam_lang::run(src, &dir());
+    assert!(cam.errors.is_empty(), "{:?}", cam.errors);
+    let p = &cam.programs[0];
+    assert!(p.round_trip, "{:?} {:?}", p.code, p.error);
+    let run = cam.machine_run(1).expect("machine run");
+    assert!(run.tl.violations.is_empty(), "{:?}", run.tl.violations);
+    // no contact but a tool's body near the stock as first given (a superset, left to G2/G3:
+    // certified against the in-process stock), and none on an index's swing
+    let swing: Vec<usize> = run
+        .text
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| forge_cam_lang::release::is_index_block(l))
+        .map(|(i, _)| i + 1)
+        .collect();
+    assert_eq!(swing.len(), 2, "{}", run.text);
+    for c in &run.contacts.contacts {
+        assert!(
+            c.b == "stock (as given)" && c.a.contains(" body ") && !swing.contains(&c.line),
+            "{c:?}"
+        );
+    }
+    // the side setup's ops' move ends, in its frame
+    use forge_cam::ops::PMove;
+    let mut ends: Vec<[f64; 3]> = vec![];
+    for pp in cam
+        .ops
+        .iter()
+        .filter(|o| o.setup == 1)
+        .flat_map(|o| o.posted.iter())
+    {
+        ends.push(pp.start);
+        for m in &pp.moves {
+            match *m {
+                PMove::Rapid { to }
+                | PMove::Line { to, .. }
+                | PMove::Arc { to, .. }
+                | PMove::Probe { to, .. } => ends.push(to),
+                // a canned cycle's stops: over the hole at its clearance, its R plane, its depth
+                PMove::Cycle {
+                    holes, z, r, clear, ..
+                } => {
+                    for h in [clear, r, z] {
+                        ends.push([holes[0], holes[1], h]);
+                    }
+                }
+            }
+        }
+    }
+    assert!(ends.len() > 20);
+    let text = p.text.as_deref().unwrap();
+    let start = text.lines().position(|l| l.contains("G55")).unwrap() + 1;
+    let mut checked = 0;
+    for sg in run
+        .tl
+        .segments
+        .iter()
+        .filter(|g| g.line > start && g.tool.is_some())
+    {
+        let Some(tip) = run.tip(&sg.q1, sg.tool.unwrap()) else {
+            continue;
+        };
+        // a move that stays above the part (the retract) need not be a path's end
+        if tip[2] > 60.0 {
+            continue;
+        }
+        let near = ends.iter().any(|e| (0..3).all(|k| (e[k] - tip[k]).abs() < 2e-3));
+        assert!(
+            near,
+            "line {}: the machine's tip {tip:?} is no end of the certified path",
+            sg.line
+        );
+        checked += 1;
+    }
+    assert!(checked > 20, "{checked}");
+}
+
+#[test]
+fn corpus_guard_post_side_rotation_plays_the_certified_path() {
+    plays_on_the_path(&tilted());
+}
+
+#[test]
+fn corpus_guard_sinumerik_frames_play_the_certified_path() {
+    let src = tilted()
+        .replace("machine(\"haas-umc-750\")", "machine(\"spinner-u5-620\")")
+        .replace(
+            "post: \"linuxcnc\", number: 1)",
+            "post: \"sinumerik-840d\", number: 1, coolant: \"off\")",
+        );
+    let cam = forge_cam_lang::run(&src, &dir());
+    let t = cam.programs[0].text.as_deref().unwrap_or("");
+    for w in [
+        "TRAORI\nAROT Y30.\n",
+        "G0 B30. C=DC(0.)",
+        "TRAFOOF\nSUPA G0 Z0 D0",
+        "T=\"T1\"\nM6\nD1",
+    ] {
+        assert!(t.contains(w), "{w}: {t}");
+    }
+    assert!(cam.json().to_string().contains("\"frame\":\"AROT Y30\""));
+    plays_on_the_path(&src);
+}
+
+#[test]
+fn sinumerik_frames_ask_no_coolant_they_cannot_write() {
+    let src = tilted()
+        .replace("machine(\"haas-umc-750\")", "machine(\"spinner-u5-620\")")
+        .replace("post: \"linuxcnc\"", "post: \"sinumerik-840d\"");
+    let cam = forge_cam_lang::run(&src, &dir());
+    let p = &cam.programs[0];
+    assert_eq!(p.code.as_deref(), Some("NoCoolant"), "{:?}", p.error);
+    assert!(p.error.as_deref().unwrap().contains("SetArg coolant: \"off\""));
+}

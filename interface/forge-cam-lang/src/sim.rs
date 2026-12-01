@@ -219,7 +219,21 @@ impl Cam {
             None => gcode::Control::for_dialect(&def, &prog.post, 1)?,
         };
         // an inch program is read by the control in inches (its inch decimals)
-        let control = if prog.inch { control.in_inches()? } else { control };
+        let mut control = if prog.inch { control.in_inches()? } else { control };
+        // a post that turns the program into an indexed setup's frame (TRAORI): its work
+        // offsets are read with the rotaries at 0 (`IndexIn::at_traori`); its tools by name,
+        // T="T<n>", as it names them
+        let frames = prog.post_file.is_none()
+            && forge_post::Dialect::get(&prog.post).is_ok_and(|d| !d.template("frame_rot").is_empty());
+        if frames {
+            control.tool_names = self.tools.iter().map(|t| (format!("T{}", t.t), t.t)).collect();
+        }
+        let at_of = |so: &crate::SetupIn| -> Option<[f64; 3]> {
+            match (&so.index, frames) {
+                (Some(ix), true) => Some(ix.at_traori),
+                _ => so.at,
+            }
+        };
         // the tools, as stacked cylinders from the tip; their gauge length is the assembly's top
         let mut tools = vec![];
         let mut h = vec![];
@@ -287,8 +301,9 @@ impl Cam {
         setup.radius = tools.iter().map(|t| (t.t, 0.0)).collect();
         // the work offset: the setup's own, else the joint values that put the first tool's tip
         // on the WCS origin, less its length register (the linear X, Y, Z of a 3-axis head)
-        let (wcs, given) = match s.at {
+        let (wcs, given) = match at_of(s) {
             // indexed: placed by the record (index_place), each setup's offset at its rotaries
+            // (or at 0, under TRAORI)
             Some(a) if s.index.is_some() => {
                 shift = s.index.as_ref().expect("indexed").shift;
                 let mut w = vec![0.0; control.letters.len()];
@@ -379,7 +394,7 @@ impl Cam {
             if o == si || so.index.is_none() {
                 continue;
             }
-            if let Some(a) = so.at {
+            if let Some(a) = at_of(so) {
                 let mut w = vec![0.0; control.letters.len()];
                 for (k, l) in control.letters.iter().enumerate() {
                     if let Some(i) = "XYZ".find(*l) {
