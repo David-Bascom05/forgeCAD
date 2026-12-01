@@ -29,11 +29,13 @@ pub mod dwgdoc;
 mod dwgdoc_edit_ui;
 mod dwgdoc_ui;
 pub mod dwgprops;
+pub mod eda;
 pub mod electronics;
 pub(crate) mod empty;
 pub mod env;
 pub mod fg;
 pub mod fgasm;
+pub mod fgdecal;
 pub mod fgdialog;
 pub mod fgdim;
 mod fgedit;
@@ -45,6 +47,7 @@ pub mod harness_look;
 pub mod harness_ui;
 pub mod icons;
 pub mod incontext_ui;
+pub mod import_ui;
 pub mod inspect;
 pub mod lib_form;
 pub mod machine;
@@ -162,9 +165,16 @@ pub enum Action {
     NewElectronics(bool),
     NewPcb,
     Pcb(pcb::Command),
+    /// An electronics document's Manage / File asks: exports and links.
+    Eda(eda::Cmd),
     AttachDatasheet,
     Electronics(electronics::Tool),
     Open,
+    /// File > Import…: a FreeCAD, STEP, IGES, .brep or Parasolid file picked (the host's picker),
+    /// then the Import dialog.
+    Import,
+    /// The Import dialog's Choose…: the folder its part files go to (the host's picker).
+    ImportFolder,
     Undo,
     Redo,
     FitAll,
@@ -445,6 +455,8 @@ pub struct Shell {
     pub fg: Option<fg::FgPanel>,
     /// The selected feature's number on the model, on a Forge part (`fgdim.rs`).
     pub fg_dim: Option<fgdim::FgDim>,
+    /// The selected decal's grips on the model (`fgdecal.rs`).
+    pub fg_decal: Option<fgdecal::DecalHandles>,
     /// The view's switches for parts and for assemblies: kept for the session, each kind its own.
     pub overlays: [Overlays; 2],
     pub file_menu: bool,
@@ -469,6 +481,8 @@ pub struct Shell {
     pub drawing: Option<drawing::DrawingEnv>,
     /// File > New Drawing's dialog.
     pub new_drawing: Option<drawing::NewDrawing>,
+    /// File > Import's dialog: the file's bodies, then its loading state, then its report.
+    pub import: Option<import_ui::ImportDlg>,
     /// A DWG file is open: AutoCAD's layout instead of the model's (`dwgdoc.rs`).
     pub dwgdoc: Option<dwgdoc::DwgDoc>,
     pub pcb: Option<pcb::Editor>,
@@ -548,6 +562,7 @@ impl Default for Shell {
             content: Default::default(),
             fg: None,
             fg_dim: None,
+            fg_decal: None,
             overlays: [PART_OVERLAYS, ASM_OVERLAYS],
             file_menu: false,
             sheet: sheet::SheetUi::new(),
@@ -560,6 +575,7 @@ impl Default for Shell {
             mode_views: Default::default(),
             drawing: None,
             new_drawing: None,
+            import: None,
             dwgdoc: None,
             pcb: None,
             electronics: None,
@@ -883,6 +899,7 @@ impl Shell {
             self.shortcuts(&ctx);
             self.drawing_ui(ui);
             self.new_drawing_window(&ctx);
+            self.import_window(&ctx);
             self.settings_window(&ctx);
             self.markup_ui(ui);
             return;
@@ -964,6 +981,7 @@ impl Shell {
         // a dialog holds its numbers while it's up; a sketch has its own
         if self.fg.as_ref().is_some_and(|p| p.tool.is_none()) && self.sketch.is_none() {
             self.fg_dim_ui(&ctx);
+            self.fg_decal_ui(&ctx);
         }
         self.thermo_probes(&ctx);
         self.thermo_ui(&ctx);
@@ -981,6 +999,7 @@ impl Shell {
         self.fg_in_context_window(&ctx);
         self.fg_issues_window(&ctx);
         self.cutlist_window(&ctx);
+        self.weld_edit_window(&ctx);
         self.sheet_ui(&ctx);
         self.machine_ui(&ctx);
         self.build_banner(ui);
@@ -993,6 +1012,7 @@ impl Shell {
         self.menus(&ctx);
         self.settings_window(&ctx);
         self.new_drawing_window(&ctx);
+        self.import_window(&ctx);
         self.markup_ui(ui);
     }
 
@@ -1225,7 +1245,13 @@ impl Shell {
                 continue;
             }
             let name: String = match k {
-                k if self.pcb.is_some() => ["PCB Layout", "Inspect", "View"][k].into(),
+                k if self.pcb.is_some() => match k {
+                    0 => "PCB Layout",
+                    1 => "Inspect",
+                    2 => "View",
+                    _ => "Manage",
+                }
+                .into(),
                 k if self.electronics.is_some() => {
                     electronics::tab_name(self.electronics.as_ref().unwrap().library(), k).to_owned()
                 }
@@ -1381,14 +1407,15 @@ impl Shell {
     /// In an environment, its own tabs then Inspect, View and Manage; else the design's, then
     /// Environments (Thermoform, Flat Pattern and the rest are entered from there).
     pub fn tab_order(&self) -> Vec<usize> {
+        // the same tabs as a part's where they apply: Manage (Save, Open, exports, Settings) too
         if self.pcb.is_some() {
-            return vec![0, 1, 2];
+            return vec![0, 1, 2, eda::MANAGE_TAB];
         }
         if let Some(e) = &self.electronics {
             return if e.library() {
-                vec![0, 1, 2]
+                vec![0, 1, 2, eda::MANAGE_TAB]
             } else {
-                vec![0, 3, 1, 2]
+                vec![0, 3, 1, 2, eda::MANAGE_TAB]
             };
         }
         if let Some(v) = self.env_tabs() {
@@ -1717,6 +1744,68 @@ impl Shell {
             }
             return;
         }
+        // a board's design rules or a schematic's electrical checks: the same chip, its click
+        // showing them in the properties column
+        let counts = self
+            .pcb
+            .as_ref()
+            .map(|e| e.issue_counts())
+            .or_else(|| self.electronics.as_ref().map(|e| e.issue_counts()));
+        if let Some((errors, warnings)) = counts {
+            let text = format!(
+                "{} · {}",
+                fg::plural(errors, "error"),
+                fg::plural(warnings, "warning")
+            );
+            let g = ui.fonts_mut(|f| f.layout_no_wrap(text, sans(12.0), Color32::WHITE));
+            let right = Self::units_chip(&units, &units_hover, ui, &p, st) - theme::S2;
+            let r = Rect::from_min_max(
+                pos2(right - g.size().x - 22.0, st.top() + 2.0),
+                pos2(right, st.bottom() - 2.0),
+            );
+            let what = if self.pcb.is_some() {
+                "Show the design-rule findings"
+            } else {
+                "Show the electrical checks"
+            };
+            let resp = ui
+                .interact(r, ui.scope_id().with("status-issues"), Sense::click())
+                .on_hover_text(what);
+            p.rect_filled(
+                r,
+                theme::R1,
+                Color32::from_white_alpha(if resp.hovered() { 32 } else { 14 }),
+            );
+            let ink = if errors > 0 {
+                t.error
+            } else if warnings > 0 {
+                fg::WARN
+            } else {
+                Color32::WHITE
+            };
+            icons::draw(
+                &p,
+                pos2(r.left() + 3.0, r.center().y - 7.0),
+                14.0,
+                "warning",
+                1.5,
+                ink,
+            );
+            p.galley(
+                pos2(r.left() + 20.0, r.center().y - g.size().y * 0.5),
+                g,
+                Color32::WHITE,
+            );
+            self.places.push(("eda:issues".into(), r));
+            if resp.clicked() {
+                if let Some(e) = &mut self.pcb {
+                    e.show_checks();
+                } else if let Some(e) = &mut self.electronics {
+                    e.show_checks();
+                }
+            }
+            return;
+        }
         Self::units_chip(&units, &units_hover, ui, &p, st);
     }
 
@@ -1758,6 +1847,8 @@ impl Shell {
         // Settings, the modal over everything (not while it takes a key for a command)
         } else if self.prefs.open && self.prefs.capture.is_none() {
             self.prefs.open = false;
+        } else if self.import_escape() {
+            // File > Import's dialog: as its ×
         } else if let Some(b) = self.sheet.bend_sim.as_mut().filter(|b| b.pending_replace.is_some()) {
             // the bend simulation's re-plan question: Esc is Keep mine (UX-LEAD)
             b.pending_replace = None;
@@ -1790,7 +1881,9 @@ impl Shell {
         } else if self.inspect.section_open {
             self.inspect.section_open = false;
         } else if let Some(a) = self.fg.as_mut().and_then(|p| p.asm.as_mut()).filter(|a| a.explode_open) {
+            // as its own close: the parts go back with the dialog (its button reads the dialog)
             a.explode_open = false;
+            a.explode = 0.0;
         } else if self.versions.dialog.is_some() {
             self.versions.dialog = None;
         } else if self.versions.release.is_some() {
@@ -1804,6 +1897,8 @@ impl Shell {
             self.sheet.vendor.open = false;
         } else if let Some(p) = self.fg.as_mut().filter(|p| p.params_open) {
             p.params_open = false;
+        } else if let Some(p) = self.fg.as_mut().filter(|p| p.weld_edit.is_some()) {
+            p.weld_edit = None;
         } else if let Some(p) = self.fg.as_mut().filter(|p| p.cutlist_open) {
             p.cutlist_open = false;
         } else if let Some(a) = self.fg.as_mut().and_then(|p| p.asm.as_mut()).filter(|a| a.bom_open) {
@@ -2051,6 +2146,7 @@ impl Shell {
                 ("New Symbol Library", Some(Action::NewElectronics(true))),
                 ("New Sheet Metal", Some(Action::Sheet(sheet::SheetCmd::NewPart))),
                 ("Open…", Some(Action::Open)),
+                ("Import…", Some(Action::Import)),
             ];
             // a Forge file is written when asked (Ctrl+S too)
             items.push((
@@ -2061,7 +2157,13 @@ impl Shell {
             if self.electronics.is_some() || self.pcb.is_some() {
                 items.push(("Save As…", Some(Action::SaveAs)));
             }
-            items.push(("New Drawing…", model_open.then_some(Action::NewDrawing)));
+            // a board's or schematic's own exports, in place of the part's drawing and meshes,
+            // which don't apply to it (they were drawn off "for want of a part" while one was open)
+            let eda = eda::active(self);
+            items.extend(eda::file_items(self));
+            if !eda {
+                items.push(("New Drawing…", model_open.then_some(Action::NewDrawing)));
+            }
             // the part's mesh for printing and viewers: natively where the file dialog says, in a
             // page to the browser's downloads
             {
@@ -2072,7 +2174,10 @@ impl Shell {
                     (if page { "Export STL" } else { "Export STL…" }, Format::Stl),
                     (if page { "Export 3MF" } else { "Export 3MF…" }, Format::ThreeMf),
                     (if page { "Export OBJ" } else { "Export OBJ…" }, Format::Obj),
-                ] {
+                ]
+                .into_iter()
+                .filter(|_| !eda)
+                {
                     items.push((label, model_open.then_some(Action::ExportMesh(f))));
                 }
             }

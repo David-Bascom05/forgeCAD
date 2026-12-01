@@ -136,30 +136,37 @@ impl Gui {
         &self.adapter
     }
 
+    /// The Studio's host let go: its pictures freed, the design's colours put back in the view
+    /// it tinted. As the Studio is left, and before its document is switched away from (the
+    /// view tinted is that document's; the host is made again when it comes back).
+    pub(super) fn studio_close(&mut self) {
+        if let Some(h) = self.studio.take() {
+            self.egui.free_texture(&h.tex);
+            self.egui.free_texture(&h.cube_tex);
+            self.shell.view_over_tex = None;
+            self.shell.view_over_alpha = 1.0;
+            if let Some(v) = &mut self.view {
+                self.shell.view_tex = Some(v.tex);
+                // the design's colours again, where the Studio's looks were
+                if let Some((geo, tints)) = h.saved_tints
+                    && geo == v.renderer.geometry()
+                    && tints.len() == v.scene.placements.len()
+                {
+                    for (p, t) in v.scene.placements.iter_mut().zip(tints) {
+                        p.tint = t;
+                    }
+                    v.renderer.set_tints(&v.scene);
+                    v.dirty = true;
+                }
+            }
+        }
+    }
+
     /// One frame of the Studio; true while it has more to do (the window should draw again).
     pub(super) fn studio_frame(&mut self) -> bool {
         let active = self.shell.env == Some(EnvId::RenderStudio);
         if !active {
-            if let Some(h) = self.studio.take() {
-                self.egui.free_texture(&h.tex);
-                self.egui.free_texture(&h.cube_tex);
-                self.shell.view_over_tex = None;
-                self.shell.view_over_alpha = 1.0;
-                if let Some(v) = &mut self.view {
-                    self.shell.view_tex = Some(v.tex);
-                    // the design's colours again, where the Studio's looks were
-                    if let Some((geo, tints)) = h.saved_tints
-                        && geo == v.renderer.geometry()
-                        && tints.len() == v.scene.placements.len()
-                    {
-                        for (p, t) in v.scene.placements.iter_mut().zip(tints) {
-                            p.tint = t;
-                        }
-                        v.renderer.set_tints(&v.scene);
-                        v.dirty = true;
-                    }
-                }
-            }
+            self.studio_close();
             return false;
         }
         // where Render Image and Turntable write when no file is named
@@ -272,8 +279,11 @@ impl Gui {
                 .find(n)
                 .map(|m| m.1.clone())
         });
+        // the part's decals, as the view draws them (none on an assembly's or a flat pattern)
+        let flat = self.shell.fg.as_ref().is_some_and(|p| p.flat);
+        let decals = (self.fg_asm.is_none() && !flat).then_some(&self.fg_decals);
         let key = (
-            v.renderer.geometry(),
+            v.renderer.geometry() ^ decals.map_or(0, |d| d.key),
             poses_key(&v.scene)
                 ^ material_name
                     .as_deref()
@@ -400,7 +410,11 @@ impl Gui {
                 lib.find("Studio floor")
                     .map_or_else(Bsdf::default, |a: &Appearance| a.bsdf),
             );
-            let built = Built::new(&parts, &inst);
+            let mut built = Built::new(&parts, &inst);
+            if let Some(d) = decals {
+                let part = v.scene.placements.first().map_or(0, |p| p.part);
+                built.set_decals(&[(part, d)]);
+            }
             if let Err(why) = host.live.set_built(&built, &mats) {
                 status = Some(format!("Render Studio: {why}"));
             }

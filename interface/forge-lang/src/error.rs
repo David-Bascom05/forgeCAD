@@ -181,8 +181,9 @@ pub enum Scope {
 pub enum Op {
     /// The param's whole right-hand side becomes this literal.
     SetParam { param: ParamKey, value: Literal },
-    /// A param's definition set to an expression (`w / 2 + 1in`): checked to parse and to
-    /// read only what its place can.
+    /// The param's whole right-hand side becomes this expression, as written: an equation
+    /// (`w / 2 + 1in`, checked to parse and to read only what is bound above it), or what isn't
+    /// one number (a section's designation `"SHS 50x50x3"`, a list). SetParam's for a number.
     SetParamText { param: ParamKey, text: String },
     /// `param FEATURE.name = value`, put in above the feature's statement.
     AddLocalParam {
@@ -1670,6 +1671,8 @@ pub enum Warning {
     Thermo(Box<crate::thermo::ThermoNote>),
     /// An assembly's warning (redundancy, interference) or information (intended contact).
     Asm(Box<crate::asm::AsmNote>),
+    /// A decal's faces gone, its centre off them, its map wrong for them (`decal.rs`).
+    Decal(Box<crate::decal::DecalNote>),
 }
 
 impl Warning {
@@ -1690,8 +1693,24 @@ impl Warning {
         if let Warning::Thermo(n) = self {
             return n.json(src);
         }
+        if let Warning::Decal(n) = self {
+            let (l, c, ..) = n.span.lines(src);
+            return Json::obj(vec![
+                ("kind", n.issue.kind().into()),
+                ("severity", "warning".into()),
+                ("id", n.id.as_str().into()),
+                ("message", n.issue.words().into()),
+                ("line", (l as f64).into()),
+                ("col", (c as f64).into()),
+                ("fixes", Json::Arr(n.fixes.iter().map(Op::json).collect())),
+            ]);
+        }
         let (kind, span, mut data): (&str, Span, Vec<(&str, Json)>) = match self {
-            Warning::Lint(_) | Warning::Sheet(_) | Warning::Asm(_) | Warning::Thermo(_) => {
+            Warning::Lint(_)
+            | Warning::Sheet(_)
+            | Warning::Asm(_)
+            | Warning::Thermo(_)
+            | Warning::Decal(_) => {
                 unreachable!("above")
             }
             Warning::UnderConstrained { span, sketch, dof } => (

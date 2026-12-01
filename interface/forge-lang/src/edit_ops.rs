@@ -21,8 +21,10 @@ fn call_of(prog: &[Stmt], id: &str) -> R<usize> {
 /// `text` as an expression.
 fn expr_of(text: &str) -> R<Expr> {
     let prog = syntax::parse(&format!("x_ = {text}"))?;
+    // one expression: never a second statement spliced in after it
+    let one = prog.len() == 1;
     match prog.into_iter().next().map(|s| s.kind) {
-        Some(StmtKind::Assign { value, .. }) => Ok(value),
+        Some(StmtKind::Assign { value, .. }) if one => Ok(value),
         _ => Err(Error::Syntax(crate::error::SyntaxError::Expected {
             span: Span::default(),
             what: "an expression",
@@ -54,6 +56,33 @@ pub fn precheck_set_arg(prog: &[Stmt], id: &str, arg: &str, text: &str) -> R<()>
         return Err(Error::StillRead {
             name: n.clone(),
             reader: id.into(),
+            span: prog[k].span,
+        });
+    }
+    Ok(())
+}
+
+/// `SetParamText`: the text is one expression, and what it reads is bound above the param (or
+/// built in).
+pub fn precheck_param_text(prog: &[Stmt], param: &crate::error::ParamKey, text: &str) -> R<()> {
+    let e = expr_of(text)?;
+    let Some(at) = crate::edit::param_stmt(prog, param) else {
+        return Ok(());
+    };
+    let k = prog.iter().position(|s| std::ptr::eq(s, at)).unwrap_or(0);
+    let probe = Stmt {
+        kind: StmtKind::Expr(e),
+        span: Span::default(),
+        full: Span::default(),
+    };
+    let later = bound(&prog[k..]);
+    if let Some(n) = mentions_in(&probe, calls_closed(prog))
+        .iter()
+        .find(|n| later.contains(*n))
+    {
+        return Err(Error::StillRead {
+            name: n.clone(),
+            reader: param.to_string(),
             span: prog[k].span,
         });
     }

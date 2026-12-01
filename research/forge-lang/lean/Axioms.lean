@@ -181,6 +181,8 @@ open ForgeLang ForgeLang.Counter
 #print axioms Builtins.extend_conservative
 #print axioms Builtins.weld_conservative
 #print axioms Builtins.weld_not_keywords
+#print axioms Builtins.decal_conservative
+#print axioms Builtins.decal_not_keywords
 #print axioms Families.lookup_kept
 #print axioms Families.eval_ext_ok
 #print axioms Families.stmt_ext_ok
@@ -199,6 +201,7 @@ open ForgeLang ForgeLang.Counter
 #print axioms LL1.Documents.header_glued_refused
 #print axioms closure_runs
 #print axioms edit_closure
+#print axioms setParamText_closure
 #print axioms Families.rename_run
 #print axioms Families.rename_accepted
 #print axioms Families.exec_new_refused

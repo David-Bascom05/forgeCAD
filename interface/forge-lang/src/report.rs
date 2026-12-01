@@ -62,6 +62,14 @@ pub fn uses(run: &Run) -> BTreeMap<ParamKey, Vec<String>> {
             }
         }
     }
+    for d in &run.decals {
+        for p in &d.reads {
+            let v = out.entry(p.clone()).or_default();
+            if !v.contains(&d.id) {
+                v.push(d.id.clone());
+            }
+        }
+    }
     out
 }
 
@@ -247,6 +255,12 @@ pub fn json(run: &Run, src: &str) -> Json {
     }
     if !run.welds.is_empty() {
         f.push(("cutlist", crate::weld::json(&run.welds)));
+    }
+    if !run.decals.is_empty() {
+        f.push((
+            "decals",
+            Json::Arr(run.decals.iter().map(crate::decal::DecalOut::json).collect()),
+        ));
     }
     if !run.thermos.is_empty() {
         f.push((

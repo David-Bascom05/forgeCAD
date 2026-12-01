@@ -20,7 +20,15 @@ use std::sync::{Arc, Mutex};
 type Cache<T> = Mutex<Option<HashMap<PathBuf, (Arc<[u8]>, Arc<T>)>>>;
 
 static FONTS: Cache<forge_font::Font> = Mutex::new(None);
-static SOLIDS: Cache<Body> = Mutex::new(None);
+static SOLIDS: Cache<Model> = Mutex::new(None);
+
+/// A model file as read: the body its whole makes, and each solid by its entity, for `import(..,
+/// solids: [..])`; each selection's body made once, so a rebuild finds the same one.
+pub(crate) struct Model {
+    whole: Arc<Body>,
+    solids: Vec<(u32, Body)>,
+    chosen: Mutex<HashMap<Vec<u32>, Arc<Body>>>,
+}
 
 const FONT_KINDS: &[&str] = &["ttf", "otf"];
 pub(crate) const SOLID_KINDS: &[&str] = &[
@@ -32,7 +40,13 @@ pub const MAX_ASSET_BYTES: u64 = 64 << 20;
 
 /// A file beside the part file. Under a session root (`root`, canonical), nothing outside it is
 /// found: every such refusal is the same `Missing`.
-fn find(dir: Option<&Path>, root: Option<&Path>, file: &str, kinds: &[&str], span: Span) -> R<PathBuf> {
+pub(crate) fn find(
+    dir: Option<&Path>,
+    root: Option<&Path>,
+    file: &str,
+    kinds: &[&str],
+    span: Span,
+) -> R<PathBuf> {
     let err = |problem| -> Error {
         FeatError::File {
             span,
@@ -252,6 +266,47 @@ pub fn font_for(
 }
 
 pub fn solid(dir: Option<&Path>, root: Option<&Path>, file: &str, span: Span) -> R<Arc<Body>> {
+    Ok(model(dir, root, file, span)?.whole.clone())
+}
+
+/// The file's solids `want` (entities, as `entity(of:, solid:)` names them) together, as they stand
+/// in the file's own coordinates: one part of an assembly, as `forgecad import` writes it.
+pub fn solids(dir: Option<&Path>, root: Option<&Path>, file: &str, want: &[u32], span: Span) -> R<Arc<Body>> {
+    let m = model(dir, root, file, span)?;
+    let mut key = want.to_vec();
+    key.sort_unstable();
+    key.dedup();
+    if let Some(b) = m.chosen.lock().ok().and_then(|c| c.get(&key).cloned()) {
+        return Ok(b);
+    }
+    let mut body = Body::new();
+    for &k in &key {
+        let Some((_, s)) = m.solids.iter().find(|(e, _)| *e == k) else {
+            let held: Vec<String> = m.solids.iter().map(|(e, _)| format!("#{e}")).collect();
+            return Err(FeatError::File {
+                span,
+                file: file.into(),
+                problem: FileProblem::Unreadable(format!(
+                    "no solid #{k} it reads (it reads {})",
+                    if held.is_empty() {
+                        "none".into()
+                    } else {
+                        held.join(", ")
+                    }
+                )),
+            }
+            .into());
+        };
+        body.append(s);
+    }
+    let body = Arc::new(body);
+    if let Ok(mut c) = m.chosen.lock() {
+        return Ok(c.entry(key).or_insert(body).clone());
+    }
+    Ok(body)
+}
+
+fn model(dir: Option<&Path>, root: Option<&Path>, file: &str, span: Span) -> R<Arc<Model>> {
     let p = find(dir, root, file, SOLID_KINDS, span)?;
     let ext = ext_of(file);
     cached(&SOLIDS, p, |data| {
@@ -272,11 +327,12 @@ pub fn solid(dir: Option<&Path>, root: Option<&Path>, file: &str, span: Span) ->
         if imp.solids.is_empty() {
             return Err(FileProblem::Unreadable("no solid this reads".into()));
         }
-        let mut body = Body::new();
-        for s in &imp.solids {
-            body.append(&s.body);
-        }
-        Ok(body)
+        let whole = whole(&imp)?;
+        Ok(Model {
+            whole: Arc::new(whole),
+            solids: imp.solids.into_iter().map(|s| (s.entity, s.body)).collect(),
+            chosen: Mutex::new(HashMap::new()),
+        })
     })
     .map_err(|problem| {
         FeatError::File {
@@ -286,6 +342,52 @@ pub fn solid(dir: Option<&Path>, root: Option<&Path>, file: &str, span: Span) ->
         }
         .into()
     })
+}
+
+/// A file's solids as one body. Where its assembly moves a part or uses one more than once, each
+/// use placed where the assembly puts it (a solid no use names, where it stands), never the parts
+/// laid over each other as they stand in their own coordinates; an assembly whose placements
+/// cannot all be read is refused, not guessed at.
+pub fn whole(imp: &forge_step::Imported) -> Result<Body, FileProblem> {
+    let mut body = Body::new();
+    if imp.stats.assembly == 0 || imp.occurrences.is_empty() {
+        for s in &imp.solids {
+            body.append(&s.body);
+        }
+        return Ok(body);
+    }
+    if imp.stats.incomplete_placements {
+        return Err(FileProblem::Unreadable(
+            "its assembly's placements could not all be read: not placed, rather than placed wrongly".into(),
+        ));
+    }
+    let named: std::collections::BTreeSet<u32> = imp.occurrences.iter().map(|o| o.solid).collect();
+    for s in &imp.solids {
+        if !named.contains(&s.entity) {
+            body.append(&s.body);
+        }
+    }
+    // a solid's first use keeps its names (what `entity()` finds); each later one is salted by
+    // its place in the walk, so no two copies share a name
+    let mut seen = std::collections::BTreeSet::new();
+    for (k, o) in imp.occurrences.iter().enumerate() {
+        if let Some(s) = imp.solids.iter().find(|s| s.entity == o.solid) {
+            let mut placed = forge_asm::check::rigid_copy(&s.body, &o.frame);
+            // placed now: what the assembly asked is done
+            placed.unplaced = false;
+            if !seen.insert(o.solid) {
+                let salt = Name::feature(k as u64).with_str("use");
+                placed
+                    .vertices
+                    .iter_mut()
+                    .for_each(|v| v.name = v.name.salted(salt));
+                placed.edges.iter_mut().for_each(|e| e.name = e.name.salted(salt));
+                placed.faces.iter_mut().for_each(|f| f.name = f.name.salted(salt));
+            }
+            body.append(&placed);
+        }
+    }
+    Ok(body)
 }
 
 pub(crate) fn string(a: &Args, k: &'static str) -> R<String> {
@@ -432,14 +534,39 @@ pub fn text_member(ev: &mut Eval, f: &std::rc::Rc<Feat>, name: &str, span: Span)
 pub fn import(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
     not_in_sketch(ev, "import", span)?;
     let id = ev.take_id("import", span)?;
-    let a = Args::bind(ev, "import", &["file", "op", "bodies"], args, span)?;
+    let a = Args::bind(ev, "import", &["file", "op", "bodies", "solids"], args, span)?;
     if a.poisoned() {
         return Ok(Value::Unresolved);
     }
     let file = string(&a, "file")?;
-    let body = match (ev.dir.is_some() || ev.b.building)
-        .then(|| solid(ev.dir.as_deref(), ev.root.as_deref(), &file, a.span("file")))
-    {
+    let want = match a.opt("solids") {
+        None => None,
+        Some(v) => {
+            let items: Vec<Value> = match v {
+                Value::List(xs) => xs.iter().cloned().collect(),
+                Value::Tuple(xs) => xs.iter().cloned().collect(),
+                one => vec![one],
+            };
+            let mut ids = Vec::new();
+            for x in &items {
+                let n = crate::builtins::num_of(x.clone(), &[Dim::Count], a.span("solids"), "solids")?;
+                if !(n.v >= 1.0 && n.v <= f64::from(u32::MAX) && n.v.fract() == 0.0) {
+                    return Err(Error::WrongType {
+                        span: a.span("solids"),
+                        what: "a STEP entity number",
+                        want: Ty::Num,
+                        found: x.ty(),
+                    });
+                }
+                ids.push(n.v as u32);
+            }
+            Some(ids)
+        }
+    };
+    let body = match (ev.dir.is_some() || ev.b.building).then(|| match &want {
+        None => solid(ev.dir.as_deref(), ev.root.as_deref(), &file, a.span("file")),
+        Some(w) => solids(ev.dir.as_deref(), ev.root.as_deref(), &file, w, a.span("file")),
+    }) {
         Some(b) => Some(b?),
         None => None,
     };

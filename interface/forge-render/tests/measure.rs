@@ -1030,13 +1030,20 @@ fn the_two_selections_are_marked_each_in_its_own_colour() {
     measure(&mut h);
     let (a, _) = hover(&mut h, [30.0, 22.0, 12.0]);
     click(&mut h, TOP);
-    let (b, _) = hover(&mut h, BOSS_TOP);
+    let _ = hover(&mut h, BOSS_TOP);
     click(&mut h, BOSS_TOP);
     let _ = reading(&mut h);
     h.move_to(5.0, 5.0);
     for _ in 0..10 {
         h.step();
     }
+    // the second is looked at toward the back of the boss's top: BOSS_TOP itself, at the front,
+    // lies a pixel from the first's outline (the boss's foot, which a selection draws over
+    // everything), and which side of it the pixel falls on depends on the circle's segments
+    let (cam, size) = h.gui.shell.camera.unwrap();
+    let on = cam.pixel_of([-3.0, 6.0, 20.0], size.0, size.1).unwrap();
+    let r = h.gui.shell.view_rect;
+    let b = (r.min.x + on.0, r.min.y + on.1);
     let px = h.gui_pixels();
     let [r1, g1, b1] = px.at(a.0 as usize, a.1 as usize).map(i32::from);
     let [r2, g2, b2] = px.at(b.0 as usize, b.1 as usize).map(i32::from);

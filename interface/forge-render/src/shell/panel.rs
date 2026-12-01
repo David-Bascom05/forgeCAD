@@ -58,6 +58,7 @@ pub fn icon(kind: &str) -> &'static str {
         "move" | "movebody" | "copybody" => "move",
         "scale" => "scale",
         "text" => "text",
+        "decal" => "decal",
         "split" | "splitface" => "split",
         "member" | "members" => "member",
         "endtrim" | "end_trim" => "endtrim",

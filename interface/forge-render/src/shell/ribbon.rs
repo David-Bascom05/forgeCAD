@@ -253,6 +253,9 @@ fn groups(s: &Shell) -> Vec<Group> {
         small,
         icons: vec![],
     };
+    if super::eda::active(s) && s.tab == super::eda::MANAGE_TAB {
+        return super::eda::manage_groups(s);
+    }
     if let Some(editor) = &s.pcb {
         return editor.groups(s.tab);
     }
@@ -412,7 +415,7 @@ fn groups(s: &Shell) -> Vec<Group> {
                     new("Rib", "rib", "rib"),
                     fg_new("Emboss", "emboss", "emboss"),
                     fg_new("Import", "import", "import"),
-                    off("Decal", "decal"),
+                    fg_new("Decal", "decal", "decal"),
                 ],
             ),
             g(
@@ -639,7 +642,6 @@ fn groups(s: &Shell) -> Vec<Group> {
 /// Why a tool Inventor has is greyed here, said in its tooltip.
 fn why_off(name: &str) -> Option<&'static str> {
     Some(match name {
-        "Decal" => "not yet: the kernel has no image projection onto faces",
         "Flat Pattern" => "the drawing has no sheet metal model to flatten",
         "Bend Table" => "the drawing has no sheet metal model: no bends to table",
         "Smooth (G2)" => {

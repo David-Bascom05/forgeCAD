@@ -9,12 +9,16 @@ pub(super) fn pairs(items: &[Mark<'_>], gap: i64, mut visit: impl FnMut(usize, u
         .map(|(i, m)| (m.shape.bounds2(), i))
         .collect();
     bounds.sort_by_key(|(b, _)| b[0][0]);
+    // each box's reach worked out once, not per candidate: the same tests (integer nm, far from
+    // overflow), in the same order
+    let g2 = 2 * gap;
     for (k, (a, i)) in bounds.iter().enumerate() {
+        let (reach, low, high) = (a[1][0] + g2, a[0][1] - g2, a[1][1] + g2);
         for (b, j) in &bounds[k + 1..] {
-            if b[0][0] > a[1][0] + 2 * gap {
+            if b[0][0] > reach {
                 break;
             }
-            if a[0][1] <= b[1][1] + 2 * gap && b[0][1] <= a[1][1] + 2 * gap {
+            if low <= b[1][1] && b[0][1] <= high {
                 visit(*i, *j);
             }
         }
@@ -41,6 +45,34 @@ pub(super) fn inspect<'a>(board: &'a Board, report: &mut Check<'a>) -> Islands<'
     let mut ids = BTreeMap::new();
     let mut parents = Vec::new();
     let mut nets = BTreeMap::new();
+    // what every copper item is held against, made once for the board (not per item): the
+    // outline's sides, cutouts, holes and keep-out areas as shapes, and their gaps
+    let edge_gap = board.process.as_ref().and_then(|p| p.min_edge_nm);
+    let edges: Vec<Shape> = geometry::sides(&board.outline)
+        .map(|axis| Shape::Stroke { axis, width: 0 })
+        .collect();
+    let cuts: Vec<(&String, Shape)> = board
+        .layout
+        .cutouts
+        .iter()
+        .map(|(id, cut)| (id, Shape::Region(cut.clone())))
+        .collect();
+    let hole_gap = board.process.as_ref().and_then(|p| p.hole_clearance_nm);
+    let holes: Vec<(&String, Shape)> = board
+        .layout
+        .holes
+        .iter()
+        .map(|(id, h)| {
+            let axis = [h.at, h.to.unwrap_or(h.at)];
+            (id, Shape::Stroke { axis, width: h.drill })
+        })
+        .collect();
+    let keepouts: Vec<(&String, &_, Shape)> = board
+        .layout
+        .areas
+        .iter()
+        .map(|(id, area)| (id, area, Shape::Region(area.polygon.clone())))
+        .collect();
     for layer in board
         .layers
         .iter()
@@ -59,44 +91,28 @@ pub(super) fn inspect<'a>(board: &'a Board, report: &mut Check<'a>) -> Islands<'
             {
                 report.outside(a.id, a.span, a.segment);
             }
-            if let Some(gap) = board.process.as_ref().and_then(|p| p.min_edge_nm)
-                && geometry::sides(&board.outline)
-                    .any(|axis| a.shape.near(&Shape::Stroke { axis, width: 0 }, gap, false))
+            if let Some(gap) = edge_gap
+                && edges.iter().any(|e| a.shape.near(e, gap, false))
             {
                 report.pair(Rule::MinEdgeClearance, a, "perimeter", &layer.id);
             }
             for (id, g) in &board.layout.layer_graphics {
                 if g.layer == PlotLayer::Drawing(DrawingRole::Margin)
                     && g.shapes.iter().any(|s| {
-                        let gap = board.process.as_ref().and_then(|p| p.min_edge_nm).unwrap_or(0);
+                        let gap = edge_gap.unwrap_or(0);
                         a.shape.near(s, gap, gap == 0)
                     })
                 {
                     report.pair(Rule::MinEdgeClearance, a, id, &layer.id);
                 }
             }
-            for (id, cut) in &board.layout.cutouts {
-                if a.shape.near(
-                    &Shape::Region(cut.clone()),
-                    board.process.as_ref().and_then(|p| p.min_edge_nm).unwrap_or(0),
-                    board.process.as_ref().and_then(|p| p.min_edge_nm).is_none(),
-                ) {
+            for (id, cut) in &cuts {
+                if a.shape.near(cut, edge_gap.unwrap_or(0), edge_gap.is_none()) {
                     report.pair(Rule::CopperInCutout, a, id, &layer.id);
                 }
             }
-            for (id, h) in &board.layout.holes {
-                if a.shape.near(
-                    &Shape::Stroke {
-                        axis: [h.at, h.to.unwrap_or(h.at)],
-                        width: h.drill,
-                    },
-                    board
-                        .process
-                        .as_ref()
-                        .and_then(|p| p.hole_clearance_nm)
-                        .unwrap_or(0),
-                    board.process.as_ref().and_then(|p| p.hole_clearance_nm).is_none(),
-                ) {
+            for (id, hole) in &holes {
+                if a.shape.near(hole, hole_gap.unwrap_or(0), hole_gap.is_none()) {
                     report.pair(Rule::CopperAtHole, a, id, &layer.id);
                 }
             }
@@ -115,11 +131,11 @@ pub(super) fn inspect<'a>(board: &'a Board, report: &mut Check<'a>) -> Islands<'
             } else {
                 CopperObject::Region
             };
-            for (id, area) in &board.layout.areas {
+            for (id, area, region) in &keepouts {
                 if (area.layer == layer.id || area.layer == "*")
                     && (area.restrict.is_empty() || area.restrict.contains(&object))
                     && area.net.is_none()
-                    && a.shape.near(&Shape::Region(area.polygon.clone()), 0, true)
+                    && a.shape.near(region, 0, true)
                 {
                     report.pair(Rule::CopperInKeepout, a, id, &layer.id);
                 }
@@ -130,17 +146,20 @@ pub(super) fn inspect<'a>(board: &'a Board, report: &mut Check<'a>) -> Islands<'
             if a.id == b.id {
                 return;
             }
+            if a.net == b.net {
+                // (already joined: contact would join them again, and nothing else of it is used)
+                let left = root(&mut parents, ids[a.id]);
+                let right = root(&mut parents, ids[b.id]);
+                if left != right && a.shape.near(&b.shape, 0, true) {
+                    parents[right] = left;
+                }
+                return;
+            }
             let gap = process_gap
                 .max(board.class_spacing(a.net.unwrap()))
                 .max(board.class_spacing(b.net.unwrap()));
             let contact = a.shape.near(&b.shape, 0, true);
-            if a.net == b.net {
-                if contact {
-                    let left = root(&mut parents, ids[a.id]);
-                    let right = root(&mut parents, ids[b.id]);
-                    parents[right] = left;
-                }
-            } else if contact || (gap > 0 && a.shape.near(&b.shape, gap, false)) {
+            if contact || (gap > 0 && a.shape.near(&b.shape, gap, false)) {
                 if contact {
                     report.pair(Rule::ShortCircuit, a, b.id, &layer.id);
                 }

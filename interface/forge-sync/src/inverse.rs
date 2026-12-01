@@ -6,39 +6,54 @@
 //! it is exact: `apply(after, inverse) == before`, byte for byte. An op with no exact inverse has
 //! none (undo says so) rather than an approximate one.
 
-use forge_lang::edit::{apply, bound};
-use forge_lang::error::{Op, ParamKey};
+use forge_lang::edit::{apply_with, bound};
+use forge_lang::error::{Literal, Op, ParamKey};
 use forge_lang::syntax;
 
 /// The exact inverse of `op`, which took `before` to `after`, or None.
 pub fn inverse(before: &str, op: &Op, after: &str) -> Option<Op> {
-    let cand = candidate(before, op, after)?;
-    (apply(after, &cand).ok()? == before).then_some(cand)
+    inverse_known(before, op, after, None)
 }
 
-fn candidate(before: &str, op: &Op, after: &str) -> Option<Op> {
+/// [`inverse`], `before`'s params read from `known` ([`forge_lang::edit::param_values`] of an
+/// evaluation of it already made) instead of evaluating it again.
+pub fn inverse_known(
+    before: &str,
+    op: &Op,
+    after: &str,
+    known: Option<&[(ParamKey, Option<Literal>)]>,
+) -> Option<Op> {
+    let cand = candidate(before, op, after, known)?;
+    // exact is the same text: no dimension asked of an evaluation of `after` (a SetParam's
+    // would cost one; the inverse is checked like any op when it is used)
+    (apply_with(after, &cand, &|_| None).ok()? == before).then_some(cand)
+}
+
+fn candidate(
+    before: &str,
+    op: &Op,
+    after: &str,
+    known: Option<&[(ParamKey, Option<Literal>)]>,
+) -> Option<Op> {
     Some(match op {
-        Op::SetParam { param, .. } => match literal(before, param) {
-            Some(value) => Op::SetParam {
-                param: param.clone(),
-                value,
-            },
-            // it was an equation: written back as it was
-            None => Op::SetParamText {
-                param: param.clone(),
-                text: rhs_text(before, param)?,
-            },
-        },
-        Op::SetParamText { param, .. } => match literal(before, param) {
-            Some(value) => Op::SetParam {
-                param: param.clone(),
-                value,
-            },
-            None => Op::SetParamText {
-                param: param.clone(),
-                text: rhs_text(before, param)?,
-            },
-        },
+        // a number back as it was (from `known` where given: a component's evaluated value);
+        // an equation written back as its text
+        Op::SetParam { param, .. } | Op::SetParamText { param, .. } => {
+            let value = match known {
+                Some(k) => k.iter().find(|(p, _)| p == param)?.1,
+                None => literal(before, param),
+            };
+            match value {
+                Some(value) => Op::SetParam {
+                    param: param.clone(),
+                    value,
+                },
+                None => Op::SetParamText {
+                    param: param.clone(),
+                    text: rhs_text(before, param)?,
+                },
+            }
+        }
         Op::Rename { from, to } => Op::Rename {
             from: to.clone(),
             to: from.clone(),
@@ -167,6 +182,7 @@ fn next_id(src: &str, at: usize) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use forge_lang::edit::apply;
     use forge_lang::edit::apply_checked;
 
     const DOC: &str = "shared w = 40
@@ -238,6 +254,18 @@ post = extrude(tab, 9, new: true)
                 text: "peg = extrude(plan, 1, new: true)".into(),
             },
         ];
+        let run = |src: &str| {
+            forge_lang::run(
+                src,
+                forge_lang::Options {
+                    build: false,
+                    ..Default::default()
+                },
+                Default::default(),
+            )
+            .0
+        };
+        let known = forge_lang::edit::param_values(&run(DOC));
         for op in ops {
             assert!(
                 forge_lang::run(
@@ -254,11 +282,47 @@ post = extrude(tab, 9, new: true)
             );
             let (after, _) = apply_checked(DOC, &op).unwrap_or_else(|e| panic!("{op:?}: {e:?}"));
             let inv = inverse(DOC, &op, &after).unwrap_or_else(|| {
-                let c = candidate(DOC, &op, &after);
+                let c = candidate(DOC, &op, &after, None);
                 let back = c.as_ref().map(|c| apply(&after, c));
                 panic!("no inverse for {op:?}: candidate {c:?} gives {back:?}")
             });
             assert_eq!(apply(&after, &inv).unwrap(), DOC, "{op:?} / {inv:?}");
+            // the head's params from its last evaluation: the same inverse, none made
+            assert_eq!(inverse_known(DOC, &op, &after, Some(&known)), Some(inv), "{op:?}");
         }
+    }
+
+    /// Applying an op, and inverting it, with the head's params known asks no evaluation of the
+    /// head: a `SetParam`'s dimension and old value are read from them. (Told a dimension the
+    /// text does not have, the apply believes it: proof it did not evaluate.)
+    #[test]
+    fn known_params_are_read_not_evaluated() {
+        let op = Op::SetParam {
+            param: ParamKey::parse("w").unwrap(),
+            value: forge_lang::error::Literal {
+                value: 12.5,
+                dim: forge_lang::values::Dim::Length,
+            },
+        };
+        let at = forge_lang::edit::At::default();
+        let told = |dim, value| {
+            vec![(
+                ParamKey::parse("w").unwrap(),
+                Some(forge_lang::error::Literal { value, dim }),
+            )]
+        };
+        let angle = told(forge_lang::values::Dim::Angle, 40.0);
+        assert!(matches!(
+            forge_lang::edit::apply_known(DOC, &op, &at, &angle),
+            Err(forge_lang::error::Error::EditDim { .. })
+        ));
+        let length = told(forge_lang::values::Dim::Length, 40.0);
+        let after = forge_lang::edit::apply_known(DOC, &op, &at, &length).unwrap();
+        assert_eq!(after, apply(DOC, &op).unwrap());
+        // the old value as told (an evaluation says 40): the candidate is the told one, and not
+        // exact, so no inverse
+        let wrong = told(forge_lang::values::Dim::Length, 39.0);
+        assert_eq!(inverse_known(DOC, &op, &after, Some(&wrong)), None);
+        assert!(inverse_known(DOC, &op, &after, Some(&length)).is_some());
     }
 }

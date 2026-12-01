@@ -377,13 +377,15 @@ pub struct Eval<'s> {
     pub shared: Vec<ParamInfo>,
     pub locals: Vec<ParamInfo>,
     params_ix: ParamIx,
-    pub fns: HashMap<String, Rc<FnDef>>,
+    pub(crate) fns: HashMap<String, Rc<FnDef>, std::hash::BuildHasherDefault<NameHasher>>,
     scopes: Vec<Scope>,
     pub b: Builder,
     pub feats: Vec<FeatInfo>,
     /// Each plain hole's ISO 286 hole class (`hole(.., d:, fit: "H7")`), by the hole's id: what
     /// CAM reams to. Not part of the kernel's hole (it changes no geometry).
     pub hole_fits: Vec<(String, &'static str)>,
+    /// The decals (`decal.rs`): appearance only, never in the kernel's history.
+    pub decals: Vec<crate::decal::DecalSpec>,
     /// Each id made so far and where: a second is DuplicateId. FNV like `Scope`; nothing
     /// iterates it.
     ids: HashMap<String, Span, std::hash::BuildHasherDefault<NameHasher>>,
@@ -540,11 +542,12 @@ impl<'s> Eval<'s> {
             shared: vec![],
             locals: vec![],
             params_ix: ParamIx::default(),
-            fns: HashMap::new(),
+            fns: HashMap::default(),
             scopes: vec![Scope::default()],
             b: Builder::new(building, cache),
             feats: vec![],
             hole_fits: Vec::new(),
+            decals: Vec::new(),
             ids: HashMap::default(),
             hids: HashMap::default(),
             errors: vec![],

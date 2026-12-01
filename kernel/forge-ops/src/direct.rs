@@ -10,9 +10,9 @@ use crate::shell::offset;
 use forge_geom::blend::Pipe;
 use forge_geom::varblend::VarBlend;
 use forge_geom::{CurveGeom, Surface, SurfaceGeom};
+use forge_math::hash::{MixMap as HashMap, MixSet as HashSet};
 use forge_math::{Frame, Point3, Vec3, tol};
 use forge_topo::{Body, EdgeId, FaceId, LoopId, Name, Problem, VertexId, check_against};
-use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DirectError {
@@ -467,7 +467,7 @@ fn carry_names(base: &Body, gone: &[bool], sharp: &Body, out: &mut Body) {
     }
     // old name -> new entity, for keys held by exactly one of each
     fn pair<T: Copy>(old: Vec<(Vec<Name>, Name)>, new: Vec<(Vec<Name>, T)>) -> Vec<(T, Name)> {
-        let mut count: HashMap<&Vec<Name>, (usize, usize, Option<Name>)> = HashMap::new();
+        let mut count: HashMap<&Vec<Name>, (usize, usize, Option<Name>)> = HashMap::default();
         for (k, n) in &old {
             let c = count.entry(k).or_default();
             c.0 += 1;
@@ -700,7 +700,7 @@ struct Healed {
 fn heal(base: &Body, gone: &[bool], dropped: &[LoopId], strips: &[Strip]) -> R<Healed> {
     let mut vmap: Vec<VertexId> = (0..base.vertices.len() as u32).map(VertexId).collect();
     // an edge dropped (None), or replaced by another, run the same way or not
-    let mut sub: HashMap<EdgeId, Option<(EdgeId, bool)>> = HashMap::new();
+    let mut sub: HashMap<EdgeId, Option<(EdgeId, bool)>> = HashMap::default();
     let mut merged: Vec<VertexId> = Vec::new();
     let mut joined: Vec<EdgeId> = Vec::new();
     fn root(vmap: &[VertexId], mut v: VertexId) -> VertexId {

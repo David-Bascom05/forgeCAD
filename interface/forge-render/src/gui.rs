@@ -32,12 +32,16 @@ mod gui_cam;
 pub mod gui_camsim;
 #[path = "gui_docs.rs"]
 pub mod gui_docs;
+#[path = "gui_eda.rs"]
+mod gui_eda;
 #[path = "gui_env.rs"]
 mod gui_env;
 #[path = "gui_explode.rs"]
 mod gui_explode;
 #[path = "gui_fgmarks.rs"]
 mod gui_fgmarks;
+#[path = "gui_import.rs"]
+mod gui_import;
 #[path = "gui_inspect.rs"]
 pub mod gui_inspect;
 #[path = "gui_machine.rs"]
@@ -241,6 +245,8 @@ pub struct Gui {
     window_out: Option<WindowAsk>,
     /// A message with marks, sent once the frame showing them is drawn.
     markup_job: Option<(String, Vec<String>, Vec<crate::agent::Picture>)>,
+    /// File > Import's job, out (`gui_import.rs`).
+    import_job: Option<Receiver<Result<crate::import::Report, String>>>,
     /// A message with marks taken, waiting on its names; an assembly's occurrences' own names,
     /// by the text they were found for, and the thread finding them.
     markup_wait: Option<Box<gui_markup::Waiting>>,
@@ -258,6 +264,8 @@ pub struct Gui {
     /// The Forge part's last meshes, folded and (a sheet's) flat, and its sheets' DXF.
     fg_folded: Option<crate::mesh::PartMesh>,
     fg_flat: Option<crate::mesh::PartMesh>,
+    /// The Forge part's decals, set on whichever view draws it (`decal.rs`).
+    pub fg_decals: crate::decal::Decals,
     /// The Forge sketch block being edited in the Sketch tab, and the way back into the file.
     fg_sketch: Option<crate::shell::fgsketch::Opened>,
     pub fg_sheets: Vec<crate::fg::SheetInfo>,
@@ -265,6 +273,9 @@ pub struct Gui {
     pub fg_walls: Vec<crate::thermo_view::Gfx>,
     /// What Forge names each face and edge of the part: what a pick becomes.
     pub fg_anchors: Option<Arc<crate::fg::AnchorView>>,
+    /// The last click on the part in the view with no tool waiting: when, and what Forge names
+    /// it. A second on the same within half a second is a double click.
+    pub view_click_last: Option<(f64, String)>,
     /// An assembly's occurrences and their placements' poses as solved.
     pub fg_asm: Option<AsmPlaced>,
     /// A part's anchors being found, for the instance chosen.
@@ -299,6 +310,9 @@ pub struct Gui {
     /// A tool to open on the sketch being drawn once it's finished (New Extrude with no sketch
     /// free to extrude starts one, as Inventor's does).
     fg_then: Option<&'static str>,
+    /// The Pastel setting this document's parts were last coloured by: a document switched to
+    /// after the setting changed is coloured again.
+    tinted_pastel: Option<bool>,
     /// The faces the browser lit and tinted when the view was last drawn.
     fg_marks_was: (Vec<u32>, Vec<crate::render::FaceColour>),
     /// The documents open, in their tabs; which is in the window.
@@ -399,6 +413,7 @@ impl Gui {
             mark_held: None,
             window_out: None,
             markup_job: None,
+            import_job: None,
             markup_wait: None,
             markup_occ: None,
             markup_occ_rx: None,
@@ -409,10 +424,12 @@ impl Gui {
             fg_restage: None,
             fg_folded: None,
             fg_flat: None,
+            fg_decals: Default::default(),
             fg_sketch: None,
             fg_sheets: Vec::new(),
             fg_walls: Vec::new(),
             fg_anchors: None,
+            view_click_last: None,
             fg_asm: None,
             fg_asm_anchors: None,
             fg_asm_located: None,
@@ -431,6 +448,7 @@ impl Gui {
             fg_previewed: None,
             fg_marks_was: Default::default(),
             fg_then: None,
+            tinted_pastel: None,
             docs: Vec::new(),
             active: 0,
             watch: Default::default(),
@@ -474,6 +492,11 @@ impl Gui {
 
     /// Opens a part in a tab of its own, or brings up the tab it's in.
     pub fn open(&mut self, path: &str) {
+        // a FreeCAD document is imported, not opened: its Import dialog (as File > Import)
+        if crate::import::kind_of(path) == Some(crate::import::Kind::FreeCad) {
+            self.import_file(path);
+            return;
+        }
         self.open_document(path, true);
     }
 
@@ -495,6 +518,14 @@ impl Gui {
         if path.ends_with(".fg")
             && let Ok(src) = forge_dirs::fs::read_to_string(path)
         {
+            // a footprint library has no editor yet: said, not opened as an empty part
+            if forge_lang::pcb::is_document(&src) && !forge_lang::pcb::is_board(&src) {
+                self.shell.status = format!(
+                    "{} is a footprint library: the app can't show or edit one yet. Open a board that uses it, or edit its text",
+                    name_of(path)
+                );
+                return false;
+            }
             if forge_lang::pcb::is_board(&src) {
                 return match crate::shell::pcb::Editor::open(Some(path), src) {
                     Ok(e) => {
@@ -629,6 +660,7 @@ impl Gui {
     /// The parts' colours as the setting has them: an assembly's per occurrence's file, a part's
     /// by its own name.
     pub fn part_colours(&mut self) {
+        self.tinted_pastel = Some(self.shell.view.pastel);
         if self.fg_asm.is_some() {
             self.asm_show();
             return;
@@ -961,7 +993,7 @@ impl Gui {
     }
 
     /// A shortcut's command: one the chrome has an action for, or done here on the view.
-    fn key_command(&mut self, k: KeyCmd) -> Option<Action> {
+    pub fn key_command(&mut self, k: KeyCmd) -> Option<Action> {
         use winit::keyboard::KeyCode as K;
         let code = match k {
             KeyCmd::Undo => return Some(Action::Undo),
@@ -983,6 +1015,10 @@ impl Gui {
             KeyCmd::Rename | KeyCmd::Delete | KeyCmd::Markup | KeyCmd::Photo | KeyCmd::Record => return None,
             KeyCmd::FitSelected => K::KeyF,
             KeyCmd::Section => K::KeyS,
+            // an assembly's E is its Explode button: one command, one state, the button saying it
+            KeyCmd::Explode if self.shell.fg.as_ref().is_some_and(|p| p.asm.is_some()) => {
+                return Some(Action::Fg(crate::shell::FgCmd::Explode));
+            }
             KeyCmd::Explode => K::KeyE,
             KeyCmd::Lines | KeyCmd::Ao => K::KeyL,
         };
@@ -995,7 +1031,10 @@ impl Gui {
                 true
             }
             KeyCmd::Ao => {
-                v.renderer.ao = !v.renderer.ao;
+                // the setting Settings' "Ambient shadows" shows, for every view (it was this
+                // view's own flag, the checkbox left saying on)
+                let s = &mut self.shell.settings;
+                s.ambient_shadows = !s.ambient_shadows;
                 true
             }
             _ => v.nav.key(code, &v.scene),
@@ -1162,6 +1201,8 @@ impl Gui {
                     self.new_typed_document(crate::shell::docs::DocKind::Pcb);
                     continue;
                 }
+                // Manage's links; the exports go on to the host's file dialog or download
+                Action::Eda(c) if self.eda(c) => continue,
                 Action::Undo | Action::Redo if self.shell.pcb.is_some() => {
                     self.shell.pcb.as_mut().unwrap().step(a == Action::Redo);
                     self.sync_tab();
@@ -1519,6 +1560,7 @@ impl Gui {
         self.take_agent();
         self.take_speech();
         self.take_extras(false);
+        self.import_frame();
         times.events = now_ms() - t0;
         let mut animating = self.camsim_tick();
         if let Some(v) = &mut self.view {
@@ -1595,6 +1637,7 @@ impl Gui {
 
         self.ask_extras();
         self.fg_dim_sync();
+        self.fg_decal_sync();
         // a sketch for a tool to take, given up (Esc): no tool after the next one
         if self.fg_then.is_some() && !self.shell.sketch_pick && self.shell.sketch.is_none() {
             self.fg_then = None;
@@ -1659,6 +1702,10 @@ impl Gui {
                 v.dirty = true;
             }
             v.nav.scale = self.pixels_per_point;
+            if v.renderer.line_scale != self.pixels_per_point {
+                v.renderer.line_scale = self.pixels_per_point;
+                v.dirty = true;
+            }
         }
         if let Some(mut v) = self.view.take() {
             let was = (
@@ -1862,6 +1909,17 @@ impl Gui {
             }
             let (key, map) = gui_overlay::map_of(&self.fg_walls, self.shell.fg.as_ref());
             v.renderer.set_map(key, map);
+            // the part's decals (the same again costs a compare): none on its flat pattern, an
+            // assembly's view or the bend simulation's bodies
+            let no_decals = crate::decal::Decals::default();
+            let flat = self.shell.fg.as_ref().is_some_and(|p| p.flat);
+            let decals = if flat || self.fg_asm.is_some() || self.bend.showing() {
+                &no_decals
+            } else {
+                &self.fg_decals
+            };
+            let part = v.scene.placements.first().map_or(0, |p| p.part);
+            v.renderer.set_decals(part, decals);
             v.renderer
                 .frame(&v.target.view, &mut v.scene, &v.nav.camera, overlay);
             v.renderer.ao = ao;
@@ -2100,8 +2158,17 @@ pub struct Headless {
 #[cfg(not(target_arch = "wasm32"))]
 impl Headless {
     pub fn new(size: (f32, f32), scale: f32) -> Result<Headless, String> {
+        // One headless GPU set-up at a time in a process: the instance, adapter and device
+        // together. Tests make one each, at once. On lavapipe (CI's software Vulkan),
+        // forge-render's test binaries died of SIGSEGV within 2 s of start, before any test
+        // reported: fg_gaps (#79's gpu job), asm_tools (#80), fg (#87). Only the instance was
+        // made one at a time then (`render::native_instance`), while adapters and devices were
+        // made at once. It costs a test the few ms of its own set-up.
+        static SETUP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let held = SETUP.lock().unwrap_or_else(|e| e.into_inner());
         let instance = render::native_instance();
         let (device, queue, adapter) = render::block_on(render::open_device(&instance, None))?;
+        drop(held);
         let px = ((size.0 * scale).round() as u32, (size.1 * scale).round() as u32);
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("window"),
@@ -2603,6 +2670,7 @@ impl Gui {
         let mut asm_moved = false;
         let Some(s) = &mut self.fg else { return };
         let mut changed = false;
+        let mut decals_new = false;
         let flat_shown = self.shell.fg.as_ref().is_some_and(|p| p.flat);
         let mut inspect = None;
         let mut posed = None;
@@ -2912,6 +2980,11 @@ impl Gui {
                     v.dirty = true;
                 }
             }
+            if let Some(d) = b.decals {
+                // set on the view, which draws again: the mesh may be the one shown
+                decals_new |= d.key != self.fg_decals.key;
+                self.fg_decals = d;
+            }
             if let Some(m) = b.mesh {
                 self.fg_folded = Some(m);
                 self.fg_flat = b.flat;
@@ -2929,6 +3002,8 @@ impl Gui {
         }
         if changed {
             self.fg_show();
+        } else if decals_new {
+            self.fg_decals_apply();
         }
         self.fg_text();
         // the view takes its size from the layout
@@ -3495,6 +3570,20 @@ impl Gui {
             p.occ_edit = Some(e);
             return;
         }
+        // a weldment's members statement or one member: its own editor (section, corners, cut,
+        // end treatments)
+        if let Some(w) = crate::shell::weld_ui::WeldEdit::open(&p.feats, id) {
+            if p.tool.is_some() {
+                self.shell.status = "Finish or cancel the dialog that's open first".into();
+                return;
+            }
+            self.shell.status = format!(
+                "Edit Structural Members {}",
+                w.member_id().unwrap_or(w.frame.clone())
+            );
+            p.weld_edit = Some(w);
+            return;
+        }
         let Some(kind) = p.feats.iter().find(|f| f.id == id).map(|f| f.kind.clone()) else {
             return;
         };
@@ -3603,6 +3692,13 @@ impl Gui {
         {
             s.1 = f;
         }
+        // the weldment item a new click is on (a member, an end cap..), by the face it hit or
+        // the face nearest it of the edge it hit: a double click on one opens its editor
+        let weld_hit = if self.view.as_ref().is_some_and(|v| v.nav.clicks != v.clicks) {
+            self.weld_item_clicked()
+        } else {
+            None
+        };
         let Some(v) = &mut self.view else { return };
         if v.nav.clicks == v.clicks {
             return;
@@ -3767,6 +3863,18 @@ impl Gui {
                 Err(e) => format!("Picked: {}", e.text()),
             };
             p.picked = Some(text);
+            // a double click on a weldment's member, end cap, corner plate or end trim opens its
+            // editor, as a double click on its row in the browser does
+            let now = self.ctx.input(|i| i.time);
+            let double = matches!((&self.view_click_last, &weld_hit), (Some((t0, n0)), Some(n)) if now - t0 < 0.5 && n0 == n);
+            self.view_click_last = if double {
+                None
+            } else {
+                weld_hit.clone().map(|n| (now, n))
+            };
+            if double && let Some(id) = weld_hit {
+                self.fg_edit_feature(&id);
+            }
             return;
         };
         let Some(slot) = tool.slots.get(tool.active) else {
@@ -3809,6 +3917,27 @@ impl Gui {
         v.nav.selected.clear();
         v.clicked.clear();
         v.dirty = true;
+    }
+
+    /// The weldment item (`fr[2]`, `foot`) the last click in the view was on: the feature whose
+    /// faces hold the face it hit, or of an edge's faces the one nearest the click.
+    fn weld_item_clicked(&self) -> Option<String> {
+        let v = self.view.as_ref()?;
+        let &(pl, e) = v.nav.selected.last()?;
+        let Some(Entity::Face(f)) = self.face_at(pl, e, v.nav.last_click_at, |_| true) else {
+            return None;
+        };
+        let a = self.fg_anchors.as_deref()?;
+        let feats = &self.shell.fg.as_ref()?.feats;
+        let mut on: Vec<&String> = a
+            .role_faces
+            .iter()
+            .filter(|(k, faces)| k.ends_with(".faces") && faces.contains(&f))
+            .map(|(k, _)| k)
+            .collect();
+        on.sort();
+        on.into_iter()
+            .find_map(|k| crate::shell::weld_ui::weld_item(feats, k))
     }
 
     /// A Forge sketch block opened in the Sketch tab: its rows on its own plane, the part kept in
@@ -3962,6 +4091,26 @@ impl Gui {
         }
     }
 
+    /// The Forge part's decals on the view that draws it: none on its flat pattern, or on an
+    /// assembly's view (its parts' decals are their own documents').
+    pub(crate) fn fg_decals_apply(&mut self) {
+        let flat = self.shell.fg.as_ref().is_some_and(|p| p.flat);
+        let none = crate::decal::Decals::default();
+        let d = if flat || self.fg_asm.is_some() {
+            &none
+        } else {
+            &self.fg_decals
+        };
+        if let Some(l) = &mut self.fg_view {
+            l.renderer.set_decals(0, d);
+        }
+        if let Some(v) = &mut self.view {
+            let part = v.scene.placements.first().map_or(0, |p| p.part);
+            v.renderer.set_decals(part, d);
+            v.dirty = true;
+        }
+    }
+
     /// The Forge part's folded mesh, or its sheet's flat one when that's asked for.
     fn fg_show(&mut self) {
         let flat = self.shell.fg.as_ref().is_some_and(|p| p.flat);
@@ -3986,6 +4135,7 @@ impl Gui {
             v.scene.set_part_box(part, crate::explode::mesh_box(m));
             v.dirty = true;
         }
+        self.fg_decals_apply();
     }
 
     /// Writes the Forge part's text to its file.
