@@ -888,7 +888,12 @@ impl Shell {
         self.env_sync();
         // Home's status line is its own: a document's ("valid · 14 cm³ ..") waits for it
         let home_on = self.home_active();
-        if home_on != self.home.was_on {
+        // the first frame only notes where it starts: a status set before it (a refusal of the
+        // file the app was opened with) is the screen's own, not one to swap away
+        if !self.home.started {
+            self.home.started = true;
+            self.home.was_on = home_on;
+        } else if home_on != self.home.was_on {
             self.home.was_on = home_on;
             std::mem::swap(&mut self.status, &mut self.home.other_status);
         }

@@ -135,6 +135,8 @@ pub struct Home {
     /// is up, Home's own while a document is), swapped back when it is shown again.
     pub was_on: bool,
     pub other_status: String,
+    /// A frame has been drawn: `was_on` holds where the last one was.
+    pub started: bool,
     /// `[home]` read from the settings once.
     loaded: bool,
     /// `[home]` as last written: written again only when it changed.

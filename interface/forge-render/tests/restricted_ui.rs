@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const ROBOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/robot");
+const ROBOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/urdf");
 const PW: &str = "correct horse battery staple";
 
 fn dir(tag: &str) -> PathBuf {

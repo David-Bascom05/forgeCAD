@@ -65,11 +65,12 @@ fn new_pcb_place_route_check_save_reopen() {
         dir.join("footprints/filter-bank.fg"),
     )
     .unwrap();
-    // File > New PCB: the board in its own document tab, the File menu its exports
-    assert!(h.click("file"));
-    assert!(h.placed("file-menu:New PCB").is_some());
-    assert!(h.placed("file-menu:New Schematic").is_some());
-    assert!(h.click("file-menu:New PCB"));
+    // nothing open is Home (HOME.md §2): its New > PCB, the board in its own document tab, then
+    // the File menu its exports
+    assert!(h.click("docs:new"));
+    assert!(h.placed("docs:new:pcb").is_some());
+    assert!(h.placed("docs:new:schematic").is_some());
+    assert!(h.click("docs:new:pcb"));
     assert!(h.until(|g| g.shell.pcb.is_some()));
     assert!(h.click("file"));
     assert!(
