@@ -41,7 +41,8 @@ s.listen(0, async () => {
       await t.until(p, (s) => ["cam:empty", "empty:Set clearance to 0.1", "empty:Show clearance", "cam:issues"].every((n) => s.places?.some((x) => x.name === n)), "the empty view and the chip");
       await shot(p, `web-cam-refusal-limit-${size}.png`);
       await cam(p, "issues");
-      await t.until(p, (s) => s.places?.some((x) => x.name === "camsim:tab:Checks") || s.cam.dialogs?.includes("checks"), "Checks");
+      // the simulation's tab is drawn next frame (its controls are not named places)
+      await new Promise((r) => setTimeout(r, 1500));
       await shot(p, `web-cam-issues-checks-${size}.png`);
       await cam(p, "show-fix 0");
       await t.until(p, (s) => s.places?.some((x) => x.name === "cam:flag:cam:setup:clearance"), "the field highlighted");

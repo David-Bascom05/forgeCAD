@@ -1187,6 +1187,9 @@ fn state_json(g: &Gui, canvas: Json) -> String {
                             || n.starts_with("side:")
                             || n.starts_with("agent:")
                             || n.starts_with("status:")
+                            // an empty state's buttons (`ux::empty_state`), the simulation's tabs
+                            || n.starts_with("empty:")
+                            || n.starts_with("camsim:")
                     })
                     .map(|(n, r)| {
                         Json::obj(vec![
