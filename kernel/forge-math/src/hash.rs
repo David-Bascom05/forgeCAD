@@ -139,6 +139,11 @@ impl std::hash::Hasher for Mix {
         self.write_u64(x as u64);
     }
     #[inline]
+    fn write_u128(&mut self, x: u128) {
+        self.write_u64(x as u64);
+        self.write_u64((x >> 64) as u64);
+    }
+    #[inline]
     fn finish(&self) -> u64 {
         self.0
     }

@@ -282,7 +282,7 @@ type Entry = (Rc<Step>, Rc<Stage>, u64);
 #[derive(Default)]
 struct Kept {
     /// By a hash of the key (`bucket`), each entry the full key and its stage.
-    stages: HashMap<u128, Vec<Entry>>,
+    stages: forge_math::hash::MixMap<u128, Vec<Entry>>,
     len: usize,
     tick: u64,
 }

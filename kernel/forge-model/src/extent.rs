@@ -163,13 +163,14 @@ pub fn surface(features: History<'_>, i: usize, t: &Target) -> Result<Surface, R
     if k >= i || crate::modifies(&features[k]) {
         return Err(bad(i)(ExtentError::NoFace));
     }
-    // from the feature's definition where it can be, else from its built tool
-    let plain = match &features[k] {
+    // from the feature's definition where it can be (read where it is: not copied), else from its
+    // built tool
+    let plain: Option<Cow<'_, Feature>> = match &features[k] {
         Feature::Extrude { .. } | Feature::Revolve { .. } => match resolve(features, k)? {
-            Resolved::Plain(f, _) => Some(f.into_owned()),
+            Resolved::Plain(f, _) => Some(f),
             Resolved::UpTo(..) => None,
         },
-        Feature::Ball { .. } => Some(features[k].clone()),
+        Feature::Ball { .. } => Some(Cow::Borrowed(&features[k])),
         _ => None,
     };
     if let Some(s) = plain.and_then(|f| crate::upto::named_surface(&f, features.id(k), name)) {
