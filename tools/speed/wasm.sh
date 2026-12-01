@@ -27,8 +27,13 @@ if [ "$1" = --save ]; then
   exit 0
 fi
 echo "part      path     wasm instr       base   change   native instr  instr x  cycles x"
-awk 'NR==FNR{b[$1" "$2]=$3;next}{o=b[$1" "$2]; d=o>0?($3-o)*100/o:0; f=($3=="FAIL"||d>5)?"  REGRESSED":""; if(f!="")bad=1
-  printf "%-9s %-6s %12d %12d %+6.2f%%  %12d  %6.2f  %6.2f%s\n",$1,$2,$3,o,d,$5,$3/$5,$4/$6,f}END{exit bad}' \
+# a line the baseline lacks is a new benchmark (NEW, not judged unless it failed); a baseline line
+# missing now fails (the owner, 2026-11-30: new benchmarks must be addable, none dropped quietly)
+awk 'NR==FNR{b[$1" "$2]=$3;next}{k=$1" "$2; seen[k]=1
+  if(!(k in b)){f=($3=="FAIL")?"  FAIL":""; if($3=="FAIL")bad=1; printf "%-9s %-6s %12s  NEW (candidate, not judged)%s\n",$1,$2,$3,f; next}
+  o=b[k]; d=o>0?($3-o)*100/o:0; f=($3=="FAIL"||d>5)?"  REGRESSED":""; if(f!="")bad=1
+  printf "%-9s %-6s %12d %12d %+6.2f%%  %12d  %6.2f  %6.2f%s\n",$1,$2,$3,o,d,$5,$3/$5,$4/$6,f}
+  END{for(k in b)if(!(k in seen)){printf "%s MISSING  base %s  REMOVED\n",k,b[k]; bad=1}; exit bad}' \
   "${1:-$dir/wasm-baseline.txt}" "$now" || status=1
 rm -f "$now"
 status=${status:-0}

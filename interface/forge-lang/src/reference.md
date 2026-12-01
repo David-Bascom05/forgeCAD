@@ -519,20 +519,53 @@ seats = subtract(lower, tools: [bolt, bolt2], keep: true)
 
 ```
 text(STRING, font: FILE, size: d, depth: d, on: PLANE, at: POINT, cut: false, wrap: R)
-import(FILE, op: "new"|"add"|"cut")
+import(FILE, op: "new"|"add"|"cut", solids: [N, ..])
 entity(of: IMPORT, solid: N, id: N)   the face (or edges) a STEP file's entity #id (a Parasolid
                                       file's node index) of solid #solid became
 ```
 
 Files (.ttf/.otf fonts; .step/.stp/.brep/.igs/.iges and Parasolid .x_t/.x_b solids) are found
 beside the part file;
-a missing, wrong-kind or unreadable one is `File`. Text: the baseline from the point along the
+a missing, wrong-kind or unreadable one is `File`. A STEP assembly imported whole is every use of
+each part placed where the file puts it (a part used 30 times is 30 solids), never the parts laid
+over each other where each stands in its own coordinates; one whose placements cannot all be read
+is `File`, not guessed at. `solids: [N, ..]` takes only those solids (entities `#N`), where their
+product has them: `forgecad import ASM.step` writes one part file per product so, an assembly file
+per product using others, and each use an occurrence at its placement (`part(.., ground: true,
+at: pose(..))`, `subassembly(..)` for a nested one); a product none of whose solids reads is left
+out and named. Text: the baseline from the point along the
 plane's x, the letters up its y, `depth` along its normal (cut: into the part); `wrap: R` sets
 it round a cylinder about the plane's normal. Members: `T.top` (embossed letter tops),
 `T.floor` (engraved floors).
 
 ```
 mark = text("FORGE-40W", font: "block.ttf", size: size, depth: depth, on: base.end, at: plate.mark_at, cut: true)
+```
+
+## Decals
+
+```
+decal(IMAGE, on: FACES, map: "planar"|"cylinder", along: DIR, at: (x, y) | (A, h) | POINT,
+      width: d | height: d, rotate: A, mirror: false, opacity: ratio(1))
+```
+
+An image (`.png`, `.jpg`, `.jpeg`, beside the part, found as fonts are: `File`) laid on faces:
+appearance only. Nothing of it enters the kernel's history, so the part's geometry, mass and every
+export (STEP, STL) are what they are without it; the view, Render Studio and screenshots draw it.
+`on:` one or more faces (an anchor, `faces(..)`, a list); they are kept by name, so it follows them
+through edits. `map:` planar (default; projected along `along:`, else the face's normal) or
+cylinder (default on a cylinder; wrapped round the axis, arc length true). `at:` its centre:
+planar `(x, y)` in the face's plane (a sketch on that face has the same frame) or a POINT;
+cylinder `(angle, height)` from the cylinder's own frame, or a POINT; default the faces' middle.
+One of `width:`/`height:`, the image's aspect the other (default 0.1 mm a pixel). `rotate:`
+counter-clockwise as seen; `mirror:` left to right; `opacity:` times the image's alpha. A later
+decal lies over an earlier. Warnings (the part builds): `DecalFacesGone` (none of its faces left),
+`DecalOffFace` (its centre on none of them), `DecalMap` (cylinder on faces that are not one; fix
+SetArg map "planar"). `fg build --json` lists them (`decals`). research/render/decal.md.
+
+```
+logo = decal("logo.png", on: base.end, at: (44, W / 2), width: 16)
+label = decal("label.png", on: can.side(plan.rim), map: "cylinder", at: (90deg, 32), height: 24)
 ```
 
 ## Anchors
@@ -1489,6 +1522,8 @@ other byte stays. `fg edit F.fg '{"op":"SetParam","param":"base.t","value":{"val
 
 ```
 SetParam {param, value}             the param's right side becomes the literal (all it drives)
+SetParamText {param, text}          the param's right side becomes text, one expression: what isn't
+                                    a number (`"SHS 50x50x3"`, a section's designation)
 AddLocalParam {feature, name, value}   param FEATURE.name = value, above the feature
 MakeShared {param}                  param F.x = v  becomes  shared x = v
 SplitInstance {id, param}           param ID.x = <param's right side>: that instance's own

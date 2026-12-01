@@ -159,8 +159,16 @@ fn run(name: &str, docs: usize, per_doc: usize, secs: f64, kill_every: f64, resu
         for a in apps.iter_mut() {
             if a.s.ready() && a.s.pending() < 8 {
                 v += 1.0;
-                if a.s.edit(set(a.param, v)).is_ok() {
-                    a.last = v;
+                // every 4th edit an apply-all group (M5): two values of the param, the second
+                // the one that stays
+                let r = if a.edits % 4 == 3 {
+                    a.s.edit_group(vec![set(a.param, v), set(a.param, v + 0.5)])
+                        .map(|_| v + 0.5)
+                } else {
+                    a.s.edit(set(a.param, v)).map(|_| v)
+                };
+                if let Ok(last) = r {
+                    a.last = last;
                     a.edits += 1;
                 }
             }
@@ -191,6 +199,10 @@ fn run(name: &str, docs: usize, per_doc: usize, secs: f64, kill_every: f64, resu
             a.s = s; // the old one dropped: its connection closed
             resumes += 1;
         }
+        // the sketches of this thread's forge-lang checks (each edit is checked here, as the app
+        // checks it on its UI thread), freed as the app frees them every frame: kept, they were
+        // ~24 KB an edit and ended a multi-hour soak at 12 GB in this process, not the server
+        forge_sync::release_sketches();
         std::thread::sleep(Duration::from_millis(5));
     }
     // quiet: everything lands
@@ -288,13 +300,19 @@ fn recovered_close(renamed: bool) {
     std::fs::create_dir_all(&root).unwrap();
     let path = root.join("part.fg");
     std::fs::write(&path, doc_text(1)).unwrap();
-    let mut server = Server { root: root.clone(), port: free_port(), child: None };
+    let mut server = Server {
+        root: root.clone(),
+        port: free_port(),
+        child: None,
+    };
     server.start();
     let connection = remote(server.port, 0);
     let session = Session::start(&connection, "part.fg", None).unwrap();
     wait("initial snapshot", 10, || session.ready());
     session.edit(set(0, 42.0)).unwrap();
-    wait("acknowledged edit", 10, || session.pending() == 0 && session.seq() == 1);
+    wait("acknowledged edit", 10, || {
+        session.pending() == 0 && session.seq() == 1
+    });
     let expected = session.text();
     server.kill();
     drop(session);
@@ -305,12 +323,20 @@ fn recovered_close(renamed: bool) {
     }
     server.start();
     let reopened = Session::start(&connection, "part.fg", None).unwrap();
-    wait("replayed head", 10, || reopened.ready() && reopened.text() == expected);
+    wait("replayed head", 10, || {
+        reopened.ready() && reopened.text() == expected
+    });
     drop(reopened);
-    wait("checkpoint of recovered edit", 10, || std::fs::read_to_string(&path).unwrap() == expected);
+    wait("checkpoint of recovered edit", 10, || {
+        std::fs::read_to_string(&path).unwrap() == expected
+    });
     wait("git checkpoint of recovered edit", 10, || {
-        let Some(history) = forge_history::History::open(&path) else { return false };
-        let Ok(Some(head)) = history.head() else { return false };
+        let Some(history) = forge_history::History::open(&path) else {
+            return false;
+        };
+        let Ok(Some(head)) = history.head() else {
+            return false;
+        };
         history.content("part.fg", Some(&head)).ok().flatten().as_deref() == Some(expected.as_bytes())
     });
     drop(server);
