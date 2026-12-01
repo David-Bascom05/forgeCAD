@@ -2263,10 +2263,16 @@ pub fn duration(secs: f64) -> String {
 /// the table (applied to the document), the setup's dialog.
 fn machine_lines(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::Theme) {
     let notes = st.sim.cam.machines.clone();
+    // what it was checked against, once: setups on one machine checked alike say it once
+    let mut said: Vec<(String, String)> = vec![];
     for (k, n) in notes.iter().enumerate() {
         let words = machine_chip(n);
         let c = if n.gaps.is_empty() { t.ink2 } else { t.warn };
-        ui.label(egui::RichText::new(&words).size(11.0).color(c)).on_hover_text(n.words());
+        let hover = n.words();
+        if !said.iter().any(|(w, h)| *w == words && *h == hover) {
+            ui.label(egui::RichText::new(&words).size(11.0).color(c)).on_hover_text(&hover);
+            said.push((words, hover));
+        }
         if !n.contacts.is_empty() {
             let hit: Vec<String> = n.contacts.iter().map(|(b, w)| format!("{w} into the {b}")).collect();
             ui.label(egui::RichText::new(format!("Machine collision: {}", hit.join("; "))).size(11.0).color(t.error));
