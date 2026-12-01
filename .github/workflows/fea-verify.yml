@@ -13,6 +13,10 @@
 #              the default, and native vs wasm32-wasip1 on the quick meshes
 #   cli        the forgecad fea CLI's exported decks solved in CalculiX, plus its native = WASI
 #              mesh signatures, decks and fields (research/fea/*_parity.py, solid_ccx.py)
+#   slow       forge-cli's whole-study FEA tests, #[ignore]d from the per-PR suite for its 2 s
+#              budget (native and STEP solves of the housing, bracket, collar and hub), in release
+#
+# Full tier (research/ci/tiers.md): on a single pull request's pushes these jobs are skipped.
 name: fea verify
 
 on:
@@ -45,6 +49,7 @@ env:
 
 jobs:
   cases:
+    if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-')
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -104,6 +109,7 @@ jobs:
           retention-days: 30
 
   cli:
+    if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-')
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -133,3 +139,18 @@ jobs:
             --wasm target/wasm32-wasip1/release/forgecad.wasm --ccx ccx
       - name: shell membrane patch test in CalculiX
         run: python3 research/fea/shell_patch.py --ccx ccx
+
+  slow:
+    if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: toolchain (rust-toolchain.toml)
+        run: rustup show
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: fea-verify-slow
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
+      - name: whole-study FEA tests (the #[ignore]d slow tier)
+        run: cargo test --release --locked -p forge-cli --test fea --test general_solid -- --ignored
