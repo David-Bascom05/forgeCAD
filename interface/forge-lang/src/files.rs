@@ -768,6 +768,57 @@ pub fn plan_write(t: &dyn Tree, files: Vec<(String, Vec<u8>)>) -> Result<Plan, F
     Ok(plan)
 }
 
+/// What a plan does to files, one by one (a folder's files each): to see before it's applied, for
+/// a history to record and for open documents to follow.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Effects {
+    /// Files there after, new or with new text.
+    pub written: Vec<String>,
+    /// Files gone after (moved away or removed).
+    pub gone: Vec<String>,
+    /// Each moved file, from and to.
+    pub moved: Vec<(String, String)>,
+}
+
+/// `plan`'s effects on `t` as it is before the plan is applied.
+pub fn effects(t: &dyn Tree, plan: &Plan) -> Effects {
+    let files = all_files(t);
+    let each = |p: &str| -> Vec<(String, String)> {
+        match t.kind(p) {
+            Some(true) => files
+                .iter()
+                .filter(|f| under(f, p))
+                .map(|f| (f.clone(), f[p.len()..].to_string()))
+                .collect(),
+            _ => vec![(p.to_string(), String::new())],
+        }
+    };
+    let mut e = Effects::default();
+    for (a, b) in &plan.copies {
+        e.written
+            .extend(each(a).into_iter().map(|(_, rest)| format!("{b}{rest}")));
+    }
+    for (a, b) in &plan.moves {
+        for (f, rest) in each(a) {
+            let to = format!("{b}{rest}");
+            e.gone.push(f.clone());
+            e.written.push(to.clone());
+            e.moved.push((f, to));
+        }
+    }
+    e.written.extend(plan.writes.iter().map(|w| w.0.clone()));
+    e.written.extend(plan.edits.iter().map(|x| x.file.clone()));
+    for r in &plan.removes {
+        e.gone.extend(each(r).into_iter().map(|(f, _)| f));
+    }
+    e.written.sort();
+    e.written.dedup();
+    e.gone.retain(|g| !e.written.contains(g));
+    e.gone.sort();
+    e.gone.dedup();
+    e
+}
+
 // ---- applying ----
 
 /// One step done, to be undone if a later one fails.
@@ -1015,6 +1066,298 @@ pub fn pack_zip(p: &Pack) -> Result<Vec<u8>, FileError> {
         path: "pack.zip".into(),
         why: format!("{e:?}"),
     })
+}
+
+// ---- the command ----
+
+use forge_agent::json::Json;
+
+impl Use {
+    pub fn json(&self) -> Json {
+        Json::obj(vec![
+            ("file", self.file.as_str().into()),
+            ("kind", self.kind.word().into()),
+            ("call", self.call.as_str().into()),
+            ("target", self.target.as_str().into()),
+            ("line", (self.line as usize).into()),
+            ("col", (self.col as usize).into()),
+            (
+                "span",
+                Json::Arr(vec![(self.span.0 as usize).into(), (self.span.1 as usize).into()]),
+            ),
+            ("text", self.text.as_str().into()),
+        ])
+    }
+
+    /// `top.fg:3: base = part("plate.fg")`.
+    pub fn line_text(&self) -> String {
+        format!("{}:{}: {}", self.file, self.line, self.text)
+    }
+}
+
+impl FileError {
+    pub fn json(&self) -> Json {
+        Json::obj(vec![
+            ("ok", false.into()),
+            ("error", self.kind().into()),
+            ("path", self.path().into()),
+            ("why", self.text().into()),
+        ])
+    }
+}
+
+impl Plan {
+    pub fn json(&self) -> Json {
+        let strs = |v: &[String]| Json::Arr(v.iter().map(|s| s.as_str().into()).collect());
+        let pairs = |v: &[(String, String)]| {
+            Json::Arr(
+                v.iter()
+                    .map(|(a, b)| Json::obj(vec![("from", a.as_str().into()), ("to", b.as_str().into())]))
+                    .collect(),
+            )
+        };
+        Json::obj(vec![
+            ("dirs", strs(&self.dirs)),
+            ("copies", pairs(&self.copies)),
+            ("moves", pairs(&self.moves)),
+            (
+                "writes",
+                Json::Arr(self.writes.iter().map(|w| w.0.as_str().into()).collect()),
+            ),
+            (
+                "edits",
+                Json::Arr(
+                    self.edits
+                        .iter()
+                        .map(|e| {
+                            Json::obj(vec![
+                                ("file", e.file.as_str().into()),
+                                ("from", e.from.as_str().into()),
+                                (
+                                    "changes",
+                                    Json::Arr(
+                                        e.changes
+                                            .iter()
+                                            .map(|c| {
+                                                Json::obj(vec![
+                                                    ("old", c.old.as_str().into()),
+                                                    ("new", c.new.as_str().into()),
+                                                ])
+                                            })
+                                            .collect(),
+                                    ),
+                                ),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
+            ("removes", strs(&self.removes)),
+            (
+                "warnings",
+                Json::Arr(self.warnings.iter().map(Use::json).collect()),
+            ),
+        ])
+    }
+
+    /// What it will do, a line each: the preview a person reads.
+    pub fn text(&self) -> String {
+        let mut t = String::new();
+        for d in &self.dirs {
+            t.push_str(&format!("new folder  {d}\n"));
+        }
+        for (a, b) in &self.copies {
+            t.push_str(&format!("copy        {a} -> {b}\n"));
+        }
+        for (a, b) in &self.moves {
+            t.push_str(&format!("move        {a} -> {b}\n"));
+        }
+        for w in &self.writes {
+            t.push_str(&format!("write       {}\n", w.0));
+        }
+        for e in &self.edits {
+            for c in &e.changes {
+                t.push_str(&format!("rewrite     {}: {} -> {}\n", e.file, c.old, c.new));
+            }
+        }
+        for r in &self.removes {
+            t.push_str(&format!("remove      {r}\n"));
+        }
+        for w in &self.warnings {
+            t.push_str(&format!("still used  {}\n", w.line_text()));
+        }
+        t
+    }
+}
+
+/// `forgecad files ..`, run in `here`: `used ROOT PATH`, `uses ROOT FILE`, `move ROOT FROM TO`,
+/// `copy ROOT FROM TO [--retarget F]..`, `rm ROOT PATH [--force]`, `mkdir ROOT PATH`, each with
+/// `--dry-run` to plan only, and `pack ROOT DOC [-o OUT.zip|DIR] [--flatten] [--drawings]
+/// [--prefix P] [--suffix S]`. The reply as JSON, and as text.
+pub fn tool(args: &[String], here: &std::path::Path) -> Result<(Json, String), (Json, String)> {
+    let usage = "files used|uses|move|copy|rm|mkdir|pack ROOT ..";
+    let fail = |why: String| {
+        (
+            Json::obj(vec![
+                ("ok", false.into()),
+                ("error", "Usage".into()),
+                ("why", why.as_str().into()),
+            ]),
+            why,
+        )
+    };
+    let flag = |k: &str| {
+        args.iter()
+            .position(|a| a == k)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
+    let flags = |k: &str| -> Vec<String> {
+        args.iter()
+            .enumerate()
+            .filter(|(_, a)| *a == k)
+            .filter_map(|(i, _)| args.get(i + 1).cloned())
+            .collect()
+    };
+    let has = |k: &str| args.iter().any(|a| a == k);
+    // the words, without the flags and their values
+    let mut words: Vec<&str> = Vec::new();
+    let mut skip = false;
+    for a in args {
+        if skip {
+            skip = false;
+            continue;
+        }
+        if matches!(a.as_str(), "--retarget" | "-o" | "--prefix" | "--suffix") {
+            skip = true;
+            continue;
+        }
+        if !a.starts_with("--") {
+            words.push(a);
+        }
+    }
+    let [cmd, root, rest @ ..] = words.as_slice() else {
+        return Err(fail(usage.into()));
+    };
+    let root = here.join(root);
+    if !forge_dirs::fs::is_dir(&root) {
+        return Err(fail(format!("{} is no folder", root.display())));
+    }
+    let mut t = DiskTree::new(&root);
+    let err = |e: FileError| (e.json(), e.text());
+    let one = |n: usize| -> Result<Vec<&str>, (Json, String)> {
+        (rest.len() == n)
+            .then(|| rest.to_vec())
+            .ok_or_else(|| fail(format!("{cmd} takes {n} path(s) after the root: {usage}")))
+    };
+    let uses = |u: Vec<Use>| {
+        let text: String = u.iter().map(|u| format!("{}\n", u.line_text())).collect();
+        (
+            Json::obj(vec![
+                ("ok", true.into()),
+                ("uses", Json::Arr(u.iter().map(Use::json).collect())),
+            ]),
+            text,
+        )
+    };
+    let plan = match *cmd {
+        "used" => return Ok(uses(where_used(&t, one(1)?[0]))),
+        "uses" => return Ok(uses(uses_of(&t, one(1)?[0]))),
+        "move" => {
+            let p = one(2)?;
+            plan_move(&t, p[0], p[1]).map_err(err)?
+        }
+        "copy" => {
+            let p = one(2)?;
+            plan_copy(&t, p[0], p[1], &flags("--retarget")).map_err(err)?
+        }
+        "rm" => {
+            let plan = plan_remove(&t, one(1)?[0]).map_err(err)?;
+            if !plan.warnings.is_empty() && !has("--force") && !has("--dry-run") {
+                let why = format!(
+                    "{} is still used (--force to remove it anyway):\n{}",
+                    plan.removes[0],
+                    plan.text()
+                );
+                return Err((
+                    Json::obj(vec![
+                        ("ok", false.into()),
+                        ("error", "StillUsed".into()),
+                        ("plan", plan.json()),
+                    ]),
+                    why,
+                ));
+            }
+            plan
+        }
+        "mkdir" => plan_new_folder(&t, one(1)?[0]).map_err(err)?,
+        "pack" => {
+            let doc = one(1)?[0];
+            let opts = PackOpts {
+                flatten: has("--flatten"),
+                with_drawings: has("--drawings"),
+                prefix: flag("--prefix").unwrap_or_default(),
+                suffix: flag("--suffix").unwrap_or_default(),
+            };
+            let p = pack(&t, doc, &opts).map_err(err)?;
+            let stem = split(doc).1.trim_end_matches(".fg").to_string();
+            let out = here.join(flag("-o").unwrap_or_else(|| format!("{stem}-pack.zip")));
+            let io = |e: std::io::Error| fail(format!("{}: {e}", out.display()));
+            if out.extension().is_some_and(|x| x == "zip") {
+                forge_dirs::fs::write(&out, pack_zip(&p).map_err(err)?).map_err(io)?;
+            } else {
+                if forge_dirs::fs::exists(&out) {
+                    return Err(err(FileError::Exists {
+                        path: out.display().to_string(),
+                        with: None,
+                    }));
+                }
+                for (n, b) in &p.files {
+                    let f = out.join(n);
+                    if let Some(d) = f.parent() {
+                        forge_dirs::fs::create_dir_all(d).map_err(io)?;
+                    }
+                    forge_dirs::fs::write(&f, b).map_err(io)?;
+                }
+            }
+            let mut text = format!("packed {} files into {}\n", p.files.len(), out.display());
+            for m in &p.missing {
+                text.push_str(&format!("missing     {} (from {})\n", m.target, m.line_text()));
+            }
+            let j = Json::obj(vec![
+                ("ok", true.into()),
+                ("out", out.display().to_string().into()),
+                (
+                    "files",
+                    Json::Arr(p.files.iter().map(|f| f.0.as_str().into()).collect()),
+                ),
+                (
+                    "rewritten",
+                    Json::Arr(p.rewritten.iter().map(|f| f.as_str().into()).collect()),
+                ),
+                ("missing", Json::Arr(p.missing.iter().map(Use::json).collect())),
+            ]);
+            return Ok((j, text));
+        }
+        other => return Err(fail(format!("no files command {other:?}: {usage}"))),
+    };
+    let dry = has("--dry-run");
+    if !dry {
+        apply(&mut t, &plan).map_err(err)?;
+    }
+    let text = format!(
+        "{}{}",
+        plan.text(),
+        if dry { "(dry run: nothing changed)\n" } else { "" }
+    );
+    Ok((
+        Json::obj(vec![
+            ("ok", true.into()),
+            ("applied", (!dry).into()),
+            ("plan", plan.json()),
+        ]),
+        text,
+    ))
 }
 
 // ---- the disk ----
