@@ -8,7 +8,9 @@
 //! the face) and for the drop-cutter's upper bound; it is stricter: a concave face lowered whole
 //! blocks the tool where the true face does not, and the op is then refused, never wrong. A
 //! `Hit` found on the superset's extra part is not a real violation, so a refusal on such a part
-//! names the face as lowered whole. Procedural faces are refused by kind.
+//! names the face as lowered whole. A procedural face is taken as a patch over its surface's whole
+//! domain (crate::patch): enclosed by the kernel's guaranteed boxes, decided by the branch and
+//! bound alone.
 use crate::lower::{LowerError, edges, lower_face, mu};
 use forge_cam_geom::check::{Face, Surf, V3};
 use forge_cam_geom::ival::Ival;
@@ -26,7 +28,7 @@ pub fn lower_surfacing(body: &Body) -> Result<(Vec<Face>, Vec<usize>), LowerErro
         match lower_face(body, fid, k, &mut one) {
             Ok(()) => out.extend(one),
             Err(e) => {
-                if superset(body, fid, k, &mut out)? {
+                if superset(body, fid, k, &mut out)? || patch(body, fid, k, &mut out) {
                     whole.push(k);
                 } else {
                     return Err(e);
@@ -56,6 +58,33 @@ fn quarters(x: V3, y: V3) -> ([(V3, V3); 4], f64) {
     let th =
         dmath::sin(std::f64::consts::FRAC_PI_8) / dmath::cos(std::f64::consts::FRAC_PI_8) * (1.0 + 1e-12);
     (fr, th)
+}
+
+/// A procedural face (a blend, a loft's wall, a pipe, a NURBS) as a patch over its surface's
+/// whole domain: a superset of the face, enclosed by the kernel's `bbox` (crate::patch). False
+/// when the domain is not bounded.
+fn patch(body: &Body, fid: forge_topo::FaceId, k: usize, out: &mut Vec<Face>) -> bool {
+    let f = body.face(fid);
+    let Surface::Procedural(p) = &f.surface else {
+        return false;
+    };
+    let d = p.domain();
+    if ![d.u.lo, d.u.hi, d.v.lo, d.v.hi].iter().all(|x| x.is_finite()) || d.u.lo > d.u.hi || d.v.lo > d.v.hi {
+        return false;
+    }
+    let bb = body.face_box(fid);
+    let scale = [bb.x.lo, bb.y.lo, bb.z.lo, bb.x.hi, bb.y.hi, bb.z.hi]
+        .iter()
+        .fold(0.0f64, |m, x| m.max(x.abs()));
+    let pr = forge_cam_geom::check::PatchRef(std::sync::Arc::new(crate::patch::ProcPatch::new(p.clone())));
+    out.push(Face::new_patch(
+        pr,
+        Ival::new(d.u.lo, d.u.hi),
+        Ival::new(d.v.lo, d.v.hi),
+        mu(scale),
+        k as u32,
+    ));
+    true
 }
 
 fn superset(body: &Body, fid: forge_topo::FaceId, k: usize, out: &mut Vec<Face>) -> Result<bool, LowerError> {

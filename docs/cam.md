@@ -456,6 +456,23 @@ horizontal axis and tori about a vertical axis, else by branch and bound. G4 (le
 computed for such parts (`leftover.computed: false`). examples/machined/mold_core_cam.fg: z-level
 roughing, parallel, waterline, pencil and rest on a filleted core, every move certified.
 
+Freeform faces (research/cam/gaps-plan.md 1c): a procedural face (a loft's walls, a blend, a pipe,
+a NURBS) is lowered as a *patch* over its surface's whole parameter domain, a superset of the
+face. The checker knows a patch only by what the kernel guarantees of it: a box holding the
+surface over every parameter box (`Procedural::bbox`), and an implicit that is zero on it and
+1-Lipschitz, so |implicit(x)| is at most x's distance to it. A ball's moves against a patch are
+proven by cells of its capsule's swept core (each at least |implicit| at its centre less half its
+diagonal from the surface; a cell the surface's extension comes near is taken against the face's
+own boxes); everything else by the branch and bound on the boxes. A patch is never claimed hit
+without a witness the boxes prove, and an undecided move is refused (verify/forge-cam
+`Patch.lean`). Paths over patches are made by the ball's contact with each face's nearest point
+(not a proof: a face the projection calls away must be shown away by its distance bound or boxes,
+else it is taken as met, so the path goes higher, never lower), and are not fitted into longer
+pieces; the certifier decides them as posted. examples/machined/loft_core_cam.fg: a parallel
+finish over a loft's walls, certified (parallel, waterline and scallop each certify on the whole
+core). Measured (release, 4 cores): the example, 810 moves, 10.7 s; most of it the boxes near
+where a wall's extension passes under the ball (its foot on the floor, its rim at the top).
+
 ## What this phase covers
 
 2.5D on parts whose faces are planes, and cylinders, cones and tori about z (others are refused by kind, typed):

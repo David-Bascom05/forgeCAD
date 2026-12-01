@@ -1668,6 +1668,10 @@ their handles (`@e1f2 @e3a4`, picked in the viewport or listed by `forgecad quer
 Lines and arcs in one horizontal plane, one closed loop; its height is the contour's default `to:`.
 An open, branching or tilted chain is refused, said where.
 
+A part's freeform faces (a loft's walls, blends, pipes, NURBS) are finished as patches: known by
+the kernel's guaranteed boxes and its 1-Lipschitz implicit, each move certified on them
+(examples/machined/loft_core_cam.fg); an undecided move is refused.
+
 Any milling op takes `stop: "message"` (M00 before it) or `optional_stop: "message"` (M01).
 
 Any op takes its own `coolant:` (`"flood"`, `"mist"`, `"through"`, `"off"`), over the program's;

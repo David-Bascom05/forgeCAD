@@ -58,6 +58,56 @@ pub enum Surf {
         cm: f64,
         sm: f64,
     },
+    /// A surface known by enclosures only (`Face::patch`): a procedural face (a blend, a loft's
+    /// wall, a pipe, a NURBS). Every evaluation goes through its face; alone it encloses all
+    /// of space.
+    Patch,
+}
+
+/// A surface the checker knows only by enclosures: every point of it over a parameter box lies
+/// in the box `enclose` gives (the kernel's guarantee for its procedural surfaces), and `point`
+/// is a point of it for making paths, never for a verdict. The branch and bound needs nothing
+/// more: a cell's image is its enclosure, so a clearance is proven over it, and a witness's
+/// distance bound holds of the true point inside it.
+pub trait Patch: Send + Sync + std::fmt::Debug {
+    /// What kind of surface, in a word.
+    fn kind(&self) -> &'static str;
+    fn enclose(&self, p: Ival, q: Ival) -> [Ival; 3];
+    fn point(&self, p: f64, q: f64) -> V3;
+    /// A digest of the surface's content (the same surface gives the same), for whatever keys on
+    /// faces.
+    fn digest(&self) -> u64;
+    /// A lower bound on the distance from `x` to the surface (all of it, so to any face of it),
+    /// where the surface has a 1-Lipschitz implicit that is zero on it: |implicit(x)| (for any
+    /// surface point s, |implicit(x)| = |implicit(x) − implicit(s)| ≤ |x − s|). None where it has
+    /// none.
+    fn dist_lower(&self, x: V3) -> Option<f64> {
+        let _ = x;
+        None
+    }
+    /// A point of the face over (p, q) near `x` (its nearest, where the surface can say): for
+    /// making paths, never for a verdict. None where it has no way.
+    fn nearest(&self, x: V3, p: Ival, q: Ival) -> Option<V3> {
+        let _ = (x, p, q);
+        None
+    }
+}
+
+/// A shared `Patch`: equal when it is the same one, printed by kind and digest.
+#[derive(Clone)]
+pub struct PatchRef(pub std::sync::Arc<dyn Patch>);
+
+impl PartialEq for PatchRef {
+    fn eq(&self, o: &PatchRef) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &o.0)
+            || (self.0.kind() == o.0.kind() && self.0.digest() == o.0.digest())
+    }
+}
+
+impl std::fmt::Debug for PatchRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Patch({}, {:016x})", self.0.kind(), self.0.digest())
+    }
 }
 
 /// The domain: a box of (p, q), and for planes optionally a region of (p, q) in line/arc loops
@@ -81,6 +131,8 @@ pub struct Face {
     tgaps: (Vec<TSeg>, Vec<f64>),
     /// `holds`'s trim answers for boxes asked before (see `Held`).
     held: Held,
+    /// The surface of a `Surf::Patch` face.
+    pub patch: Option<PatchRef>,
 }
 
 /// The trim's answers (`TrimRef::classify`) for parameter boxes already asked, by the boxes'
@@ -221,6 +273,14 @@ impl Surf {
                 let kr = T::c(big).add(cf.mul(T::c(r)));
                 add3(add3(pt3(o), mul3(rad, kr)), scale3(ax, sf.mul(T::c(r))))
             }
+            // alone, a patch encloses all of space (its face evaluates it: `Face::eval_n`)
+            Surf::Patch => {
+                let all = Ival {
+                    lo: f64::NEG_INFINITY,
+                    hi: f64::INFINITY,
+                };
+                [T::enclosing(all); 3]
+            }
         }
     }
 }
@@ -239,6 +299,7 @@ impl Face {
             prism: None,
             tgaps: (vec![], vec![]),
             held: Held::default(),
+            patch: None,
         };
         f.prism = crate::slab::Prism::of(&f);
         if let Some(t) = &f.trim {
@@ -253,6 +314,41 @@ impl Face {
                 .collect();
         }
         f
+    }
+
+    /// A face of a `Patch` over the parameter box (p, q), with no trim: the patch over that box
+    /// (a superset of a trimmed face of it, which is sound and stricter), `mu` more.
+    pub fn new_patch(patch: PatchRef, p: Ival, q: Ival, mu: f64, id: u32) -> Face {
+        let bbox = patch.0.enclose(p, q);
+        Face {
+            surf: Surf::Patch,
+            p,
+            q,
+            trim: None,
+            mu,
+            bbox,
+            id,
+            prism: None,
+            tgaps: (vec![], vec![]),
+            held: Held::default(),
+            patch: Some(patch),
+        }
+    }
+
+    /// An enclosure of the face's surface over a box of parameters (its patch's, for a patch).
+    pub fn eval(&self, p: Ival, q: Ival) -> [Ival; 3] {
+        match &self.patch {
+            Some(pr) => pr.0.enclose(p, q),
+            None => self.surf.eval(p, q),
+        }
+    }
+
+    /// `Surf::eval_n` for this face: a patch's enclosure with its derivatives unknown.
+    pub fn eval_n<T: Num>(&self, p: T, q: T, pb: Ival, qb: Ival) -> [T; 3] {
+        match &self.patch {
+            Some(pr) => pr.0.enclose(pb, qb).map(T::enclosing),
+            None => self.surf.eval_n(p, q),
+        }
     }
 
     /// 1: every point of the parameter box is in the face; -1: none is; 0: unknown.
@@ -677,7 +773,7 @@ fn cell_eval(
     let x = [c.p, c.q, c.s];
     // at the centre
     let (pc, qc, sc) = (Ival::pt(c.p.mid()), Ival::pt(c.q.mid()), Ival::pt(c.s.mid()));
-    let yc = f.surf.eval(pc, qc);
+    let yc = f.eval(pc, qc);
     // a helix: its arc at the instant, at every height of its range (a superset of the helix,
     // whose height at an instant is somewhere in that range); the height is a constant of the
     // cell, so the mean-value form below holds for each height and so over all of them
@@ -688,7 +784,7 @@ fn cell_eval(
         return (body.sd_rz(r2c.sqrt(), rc[2]), [0.0; 3]);
     }
     // over the box, with derivatives
-    let y: [D; 3] = f.surf.eval_n(D::var(c.p, 0), D::var(c.q, 1));
+    let y: [D; 3] = f.eval_n(D::var(c.p, 0), D::var(c.q, 1), c.p, c.q);
     let mut g: [D; 3] = mv.at_n(D::var(c.s, 2));
     if let Some(z) = mv.helix_heights() {
         g[2] = D {
@@ -931,12 +1027,12 @@ impl Move {
 fn cell_eval_planar(body: &Body, f: &Face, pl: &Planar, c: &Cell, pg: f64) -> Ival {
     let x = [c.p, c.q, Ival::pt(0.0)];
     let (pc, qc) = (Ival::pt(c.p.mid()), Ival::pt(c.q.mid()));
-    let yc = f.surf.eval(pc, qc);
+    let yc = f.eval(pc, qc);
     let point = c.p.width() == 0.0 && c.q.width() == 0.0;
     let y: [D; 3] = if point {
         [D::c(0.0); 3]
     } else {
-        f.surf.eval_n(D::var(c.p, 0), D::var(c.q, 1))
+        f.eval_n(D::var(c.p, 0), D::var(c.q, 1), c.p, c.q)
     };
     // a quantity f(y) by the mean-value form from its value at the centre
     let mv = |d: D, at: Ival| if point { at } else { mean_value(&d, at, x) };
@@ -1075,8 +1171,8 @@ fn planar_smear(body: &Body, f: &Face, pl: &Planar, c: &Cell, pg: f64) -> [f64; 
     let dp = (pp - pn).abs() + (pp + pn - 2.0 * m).abs();
     let dq = (qp - qn).abs() + (qp + qn - 2.0 * m).abs();
     [
-        dp + 1e-4 * diam(&f.surf.eval(c.p, qc)),
-        dq + 1e-4 * diam(&f.surf.eval(pc, c.q)),
+        dp + 1e-4 * diam(&f.eval(c.p, qc)),
+        dq + 1e-4 * diam(&f.eval(pc, c.q)),
         0.0,
     ]
 }
@@ -1160,6 +1256,12 @@ pub fn closed_form(body: &Body, f: &Face, mv: &Move, limit: f64) -> Option<Verdi
         Surf::Cyl { .. } => f.prism.is_none(),
         Surf::Plane { .. } => f.prism.is_none() && mv.planar().is_none(),
         Surf::Torus { .. } | Surf::Cone { .. } => f.prism.is_none(),
+        // a patch with a distance bound: a ball's capsule by Lipschitz cells (contact.rs); the
+        // branch and bound decides the rest
+        Surf::Patch => f
+            .patch
+            .as_ref()
+            .is_some_and(|p| p.0.dist_lower([0.0; 3]).is_some()),
     };
     if !fast {
         return None;
@@ -1363,7 +1465,7 @@ pub fn certify_bb(body: &Body, f: &Face, mv: &Move, limit: f64, res: f64, budget
                     },
                     pg,
                 );
-                let img = f.surf.eval(c.p, c.q);
+                let img = f.eval(c.p, c.q);
                 let mvd = if line_or_arc { 0.0 } else { diam(&mv.enclose(c.s)) };
                 let lip = Ival::pt(w.lo).sub(Ival::pt(diam(&img))).sub(Ival::pt(mvd)).lo;
                 if lip > sd.lo {
@@ -1393,7 +1495,7 @@ pub fn certify_bb(body: &Body, f: &Face, mv: &Move, limit: f64, res: f64, budget
                 pg,
             );
             if w.hi < lim_hit {
-                let y = f.surf.eval(Ival::pt(pm), Ival::pt(qm));
+                let y = f.eval(Ival::pt(pm), Ival::pt(qm));
                 let sm = if line_or_arc {
                     mv.nearest_s([y[0].mid(), y[1].mid()])
                 } else {
@@ -1412,7 +1514,7 @@ pub fn certify_bb(body: &Body, f: &Face, mv: &Move, limit: f64, res: f64, budget
             }
         }
         // split the parameter that moves the image most
-        let img = f.surf.eval(c.p, c.q);
+        let img = f.eval(c.p, c.q);
         let mvb = mv.at(c.s);
         let size = diam(&[img[0].add(mvb[0]), img[1].add(mvb[1]), img[2].add(mvb[2])]);
         if size <= res {
@@ -1518,12 +1620,12 @@ fn best_split(body: &Body, f: &Face, mv: &Move, c: &Cell) -> (Cell, Cell) {
 fn split_dim(f: &Face, mv: &Move, c: &Cell) -> usize {
     let (pm, qm, sm) = (Ival::pt(c.p.mid()), Ival::pt(c.q.mid()), Ival::pt(c.s.mid()));
     let wp = if c.p.width() > 0.0 {
-        diam(&f.surf.eval(c.p, qm))
+        diam(&f.eval(c.p, qm))
     } else {
         0.0
     };
     let wq = if c.q.width() > 0.0 {
-        diam(&f.surf.eval(pm, c.q))
+        diam(&f.eval(pm, c.q))
     } else {
         0.0
     };

@@ -846,7 +846,7 @@ pub fn certify_with(
                                     forge_cam_geom::ival::Ival::pt(p),
                                     forge_cam_geom::ival::Ival::pt(q),
                                 );
-                                let y = f.surf.eval(pi, qi);
+                                let y = f.eval(pi, qi);
                                 let t = m.at(forge_cam_geom::ival::Ival::pt(s));
                                 let sd = b.sd(y[0].sub(t[0]), y[1].sub(t[1]), y[2].sub(t[2]));
                                 let d = sd.add(forge_cam_geom::ival::Ival::pt(f.mu)).hi;

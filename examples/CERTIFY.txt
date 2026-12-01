@@ -14,6 +14,7 @@
 1  examples/machined/manifold_cam.fg            open fault on main: rough's 2.5D height on a non-straight wall, the thread mill's pitch, two holders into the stock (research/cam/gaps-plan.md)
 3  examples/machined/mold_core_cam.fg           leftover (G4) not computed
 3  examples/machined/mold_core_finish_cam.fg    leftover (G4) not computed
+3  examples/machined/loft_core_cam.fg           leftover (G4) not computed; the loft's walls as patches
 0  examples/machined/plate_break_cam.fg
 0  examples/machined/plate_mark_cam.fg
 0  examples/machined/slot_plate_cam.fg

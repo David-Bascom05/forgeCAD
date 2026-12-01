@@ -366,10 +366,7 @@ type Strip = (f64, f64, Option<(f64, f64)>);
 /// the circles covering the slab, so their heights, sorted, pair into the face's height
 /// intervals there (inside between the first and second, the third and fourth, ...). Exact: the
 /// strips' union is the face. None when the heights do not pair (not such a face).
-fn notched(
-    seams: &[f64],
-    arcs: &[(f64, f64, f64, f64, bool)],
-) -> Option<Vec<Strip>> {
+fn notched(seams: &[f64], arcs: &[(f64, f64, f64, f64, bool)]) -> Option<Vec<Strip>> {
     let tau = std::f64::consts::TAU;
     let covers = |a: &(f64, f64, f64, f64, bool), u: f64| -> bool {
         let (_, a0, a1, am, whole) = *a;
@@ -424,7 +421,15 @@ pub fn turned(faces: &[Face], h: f64) -> Result<Vec<Face>, LowerError> {
     let neg = |i: Ival| Ival::new(-i.hi, -i.lo);
     let mut out = Vec::with_capacity(faces.len());
     for (k, f) in faces.iter().enumerate() {
+        if f.patch.is_some() {
+            // a patch keeps its parameters; its boxes turned over (x, −y, h − z)
+            let mu = f.mu + 4.0 * f64::EPSILON * (h.abs() + f.bbox[2].lo.abs().max(f.bbox[2].hi.abs()));
+            let perm = [(0, 1.0), (1, -1.0), (2, -1.0)];
+            out.extend(crate::patch::mapped(f, perm, [0.0, 0.0, h], mu, f.id));
+            continue;
+        }
         let surf = match f.surf {
+            Surf::Patch => unreachable!("a patch face is turned above"),
             Surf::Plane { o, u, v } => Surf::Plane {
                 o: t(o),
                 u: n(u),
