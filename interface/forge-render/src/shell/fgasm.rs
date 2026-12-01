@@ -98,6 +98,9 @@ pub enum NodeKind {
     /// (with the wires through each), wires. Keys `h:<harness>`, `h:<harness>:s:<segment>`, ..
     Harness,
     HarnessItem,
+    /// One of the assembly's URDF setups (`arm.urdf.fg` beside it, research/export/urdf-editor.md),
+    /// under the top: its key `u:<file>`. Opening one enters the URDF environment on it.
+    UrdfSetup,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -994,6 +997,10 @@ fn join(owner: &str, id: &str) -> String {
 
 #[derive(Default)]
 pub struct AsmPanel {
+    /// The assembly's URDF setups as last listed (the default first), and the file they were
+    /// listed for (empty: list again, as after a setup is made or renamed).
+    pub urdf_setups: Vec<String>,
+    pub urdf_for: String,
     /// The document's wire harnesses, routed; each tube's placement (harness, segment,
     /// placement); the harnesses whose tubes are hidden; what the problems flag, by row key.
     pub harnesses: Vec<forge_lang::harness::HarnessOut>,
@@ -1162,6 +1169,7 @@ impl AsmPanel {
         {
             self.tree = AsmTree::build_full(&occ, dir.as_deref(), &insts, &links, &flags, &self.part_feats);
             self.tree.harness_rows(&self.harnesses, &self.harness_flags);
+            self.tree.urdf_rows(&self.urdf_setups);
             self.occ = occ;
             self.dir = dir;
             self.insts = insts;
@@ -1290,7 +1298,18 @@ impl AsmPanel {
             &self.part_feats,
         );
         self.tree.harness_rows(&self.harnesses, &self.harness_flags);
+        self.tree.urdf_rows(&self.urdf_setups);
         self.kept = None;
+    }
+
+    /// The assembly's URDF setups (`shell::urdf::setups_of`), listed for the assembly at `file`:
+    /// the browser's rows for them made again when they changed. `urdf_for` empty lists again.
+    pub fn set_urdf_setups(&mut self, file: &str, setups: Vec<String>) {
+        self.urdf_for = file.to_string();
+        if setups != self.urdf_setups {
+            self.urdf_setups = setups;
+            self.remake_tree();
+        }
     }
 
     /// The routed harnesses and their problems: the browser's Harness branch made again when
@@ -1707,6 +1726,31 @@ pub fn harness_flags(
 impl AsmTree {
     /// The Harness branch under the top: each harness, its connectors, its segments (the wires
     /// through each beneath it) and its wires.
+    /// The assembly's URDF setups, under the top, after its own rows: each its file's name, and
+    /// "URDF" (the default's "URDF · default").
+    pub fn urdf_rows(&mut self, setups: &[String]) {
+        let Some(&top) = self.roots.first() else { return };
+        for (k, f) in setups.iter().enumerate() {
+            let name = Path::new(f)
+                .file_name()
+                .map_or_else(|| f.clone(), |n| n.to_string_lossy().into_owned());
+            let detail = if k == 0 && name.ends_with(forge_lang::urdf::SETUP_SUFFIX) {
+                "URDF · default"
+            } else {
+                "URDF"
+            };
+            self.push(
+                Some(top),
+                format!("u:{f}"),
+                name,
+                detail.into(),
+                NodeKind::UrdfSetup,
+                "urdf",
+                "",
+            );
+        }
+    }
+
     pub fn harness_rows(&mut self, hs: &[forge_lang::harness::HarnessOut], flags: &HashMap<String, Flag>) {
         let Some(&top) = self.roots.first() else { return };
         let mm = |x: f64| super::fg::short((x * 10.0).round() / 10.0);
@@ -1891,6 +1935,9 @@ enum MenuAct {
     Occurrence(String),
     /// Move to Own File, Bring Into This File, Make Component.
     Refactor(forge_lang::refactor::Refactor),
+    /// A URDF setup of the assembly: one by its file (opened, the URDF environment on it), or a
+    /// new one (None).
+    Urdf(Option<String>),
 }
 
 const TOOLBAR_H: f32 = 34.0;
@@ -1972,6 +2019,11 @@ impl Shell {
             self.fg = Some(fg);
             return;
         };
+        // its URDF setups, listed again when the file is another or they changed
+        if !fg.path.is_empty() && a.urdf_for != fg.path {
+            let setups = super::urdf::setups_of(&fg.path);
+            a.set_urdf_setups(&fg.path, setups);
+        }
         let t = self.theme;
         let mut places: Vec<(String, Rect)> = Vec::new();
         let mut changed = false;
@@ -2272,6 +2324,19 @@ impl Shell {
                         b.clicked()
                     };
                     match n.kind {
+                        // the assembly's own: a URDF setup of it (research/export/urdf-editor.md)
+                        NodeKind::Top => {
+                            if item(ui, "New URDF Setup", "urdf-new") {
+                                menu = Some(MenuAct::Urdf(None));
+                                ui.close();
+                            }
+                        }
+                        NodeKind::UrdfSetup => {
+                            if item(ui, "Open in URDF", "urdf-open") {
+                                menu = Some(MenuAct::Urdf(n.key.strip_prefix("u:").map(String::from)));
+                                ui.close();
+                            }
+                        }
                         NodeKind::HarnessItem if n.kids.is_empty() => {
                             if item(ui, "Properties…", "props") {
                                 menu = Some(MenuAct::Props(n.key.clone()));
@@ -2457,6 +2522,9 @@ impl Shell {
                             menu = Some(MenuAct::Edit(a.links[l].id.clone()))
                         }
                         NodeKind::Link(l) => menu = Some(MenuAct::Drive(l)),
+                        NodeKind::UrdfSetup => {
+                            menu = Some(MenuAct::Urdf(n.key.strip_prefix("u:").map(String::from)))
+                        }
                         NodeKind::Occ => menu = Some(MenuAct::Props(n.key.clone())),
                         NodeKind::HarnessItem if n.kids.is_empty() => {
                             menu = Some(MenuAct::Props(n.key.clone()))
@@ -2578,6 +2646,8 @@ impl Shell {
             Some(MenuAct::Ops(ops)) => pending.push(FgAct::AsmOps(ops)),
             Some(MenuAct::Occurrence(id)) => pending.push(FgAct::EditFeature(id)),
             Some(MenuAct::Refactor(r)) => pending.push(FgAct::Refactor(r)),
+            Some(MenuAct::Urdf(None)) => self.out.push(super::Action::NewUrdfSetup),
+            Some(MenuAct::Urdf(Some(f))) => pending.push(FgAct::OpenFile(f)),
             Some(MenuAct::Again(id)) => {
                 let file = a
                     .insts

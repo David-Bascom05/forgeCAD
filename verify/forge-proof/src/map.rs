@@ -236,10 +236,12 @@ impl Map {
                 thickness,
                 outward,
                 open,
+                walls,
             } => Feature::Shell {
                 thickness: self.len(*thickness),
                 outward: *outward,
                 open: open.clone(),
+                walls: walls.iter().map(|w| (w.0, self.len(w.1))).collect(),
             },
             Feature::Hole(h) if h.thread.is_none() || !matches!(self, Map::Scale(_)) => {
                 let mut h = h.clone();

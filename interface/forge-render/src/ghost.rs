@@ -23,7 +23,18 @@ pub struct Label {
 /// A ghost box: its faces at `FILL`, its twelve edges dashed at `LINE`, each dash about 8 px.
 /// Returns the label anchor: the box's top front-right corner as the camera sees it.
 pub fn ghost_box(b: Bounds, camera: &Camera, size: (u32, u32), out: &mut Vec<WorldVert>) -> [f32; 3] {
-    let c = b.corners();
+    ghost_corners(b.corners(), camera, size, out)
+}
+
+/// A ghost box given by its eight corners (bit 0 along its x, bit 1 y, bit 2 z, as
+/// `Bounds::corners`): a box turned with the part it encloses (Simplify's envelope of an
+/// occurrence). Returns the corner nearest the eye, for a label.
+pub fn ghost_corners(
+    c: [[f32; 3]; 8],
+    camera: &Camera,
+    size: (u32, u32),
+    out: &mut Vec<WorldVert>,
+) -> [f32; 3] {
     // faces: -x +x -y +y -z +z, as corner indices (bit 0 x, bit 1 y, bit 2 z)
     const FACES: [[usize; 4]; 6] = [
         [0, 2, 6, 4],
@@ -64,7 +75,7 @@ pub fn ghost_box(b: Bounds, camera: &Camera, size: (u32, u32), out: &mut Vec<Wor
         .iter()
         .copied()
         .min_by(|p, q| dist2(*p, eye).total_cmp(&dist2(*q, eye)))
-        .unwrap_or(b.max)
+        .unwrap_or(c[7])
 }
 
 fn dist2(a: [f32; 3], b: [f32; 3]) -> f32 {

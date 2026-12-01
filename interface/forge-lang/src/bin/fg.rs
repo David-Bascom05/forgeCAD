@@ -87,7 +87,8 @@ impl Output {
         let mut stderr = self.stderr;
         let mut code = self.code;
         for (path, bytes, must) in &self.files {
-            if let Err(e) = forge_dirs::fs::write(path, bytes) {
+            // whole or not at all: an export is never left half written
+            if let Err(e) = forge_dirs::fs::write_atomic(path, bytes) {
                 stderr.push_str(&format!("{path}: {e}\n"));
                 if *must {
                     code = code.max(1);
@@ -137,6 +138,12 @@ fn write_dxf(run: &forge_lang::Run, out: &str, o: &mut Output) {
 
 fn write_flat(run: &forge_lang::Run, out: &str, o: &mut Output, dwg: bool) {
     let flag = if dwg { "--dwg" } else { "--dxf" };
+    // a failed build's or an invalid solid's sheets make no flat pattern
+    if let Err(e) = forge_lang::export::gate(run) {
+        o.err(format!("{flag}: {e}"));
+        o.code = 1;
+        return;
+    }
     let many = run.sheets.len() > 1;
     if run.sheets.is_empty() {
         o.err(format!("{flag}: the part has no sheet"));
@@ -213,7 +220,16 @@ fn run_drawing(file: &str, src: &str, args: &[String], o: &mut Output) {
         }
         None => forge_lang::drawing::regen::make(src, &dir),
     };
-    if let Some(out) = opt(args, "--pdf") {
+    // a drawing with errors (a model that failed to build or is no valid solid) writes no sheet
+    let write = d.ok();
+    if !write
+        && ["--pdf", "--svg", "--dxf", "--dwg"]
+            .iter()
+            .any(|f| opt(args, f).is_some())
+    {
+        o.err("the drawing has errors: no sheet written");
+    }
+    if let Some(out) = opt(args, "--pdf").filter(|_| write) {
         o.write(out.to_string(), forge_draw::pdf::pdf(&d.pages));
     }
     let per_sheet = |out: &str, k: usize| match (d.pages.len() > 1, out.rsplit_once('.')) {
@@ -222,14 +238,27 @@ fn run_drawing(file: &str, src: &str, args: &[String], o: &mut Output) {
         (true, None) => format!("{out}-{}", k + 1),
     };
     for (k, p) in d.pages.iter().enumerate() {
-        if let Some(out) = opt(args, "--svg") {
+        if let Some(out) = opt(args, "--svg").filter(|_| write) {
             o.write(per_sheet(out, k), forge_draw::svg::svg(p));
         }
-        if let Some(out) = opt(args, "--dxf") {
+        if let Some(out) = opt(args, "--dxf").filter(|_| write) {
             o.write(per_sheet(out, k), forge_draw::dxf::dxf(p));
         }
-        if let Some(out) = opt(args, "--dwg") {
+        if let Some(out) = opt(args, "--dwg").filter(|_| write) {
             o.write(per_sheet(out, k), forge_draw::dwg::dwg(p));
+        }
+    }
+    // a model's failed expects: the drawing is made with them off, and says so when it writes
+    let mut note = String::new();
+    if write
+        && ["--pdf", "--svg", "--dxf", "--dwg"]
+            .iter()
+            .any(|f| opt(args, f).is_some())
+    {
+        use forge_lang::drawing::regen::{expects_note, failed_expects};
+        note = expects_note(&failed_expects(&d, &dir, None));
+        if !note.is_empty() {
+            o.err(format!("note: {note}"));
         }
     }
     if let Some(view) = opt(args, "--refs") {
@@ -238,7 +267,13 @@ fn run_drawing(file: &str, src: &str, args: &[String], o: &mut Output) {
             None => o.err(format!("no view {view}")),
         }
     } else {
-        o.json(&forge_lang::drawing::regen::json(&d, src));
+        let mut j = forge_lang::drawing::regen::json(&d, src);
+        if let Json::Obj(f) = &mut j
+            && !note.is_empty()
+        {
+            f.push(("note".into(), note.into()));
+        }
+        o.json(&j);
     }
     o.code = if d.ok() { 0 } else { 1 };
 }
@@ -250,6 +285,17 @@ fn run_file(file: &str, args: &[String], build: bool) -> ExitCode {
             eprintln!("{e}");
             return ExitCode::from(2);
         }
+    };
+    // a configuration of a part family: its table's default set to it
+    let src = match opt(args, "--config").or(opt(args, "--state")) {
+        None => src,
+        Some(row) => match forge_lang::configs::choose(&src, row) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("{file}: {e}");
+                return ExitCode::from(2);
+            }
+        },
     };
     if !build {
         let mut o = Output::default();
@@ -320,7 +366,11 @@ fn run_src(file: &str, src: &str, args: &[String], build: bool, o: &mut Output) 
     } else {
         o.stdout.push_str(&report::text(&run, src));
     }
-    o.code = if run.ok() && wrote { 0 } else { 1 };
+    o.code = if run.succeeded() && wrote && o.code == 0 {
+        0
+    } else {
+        1
+    };
 }
 
 /// Each thermoform's distortion print of the artwork `art` (a PPM spanning the trim's box, seen

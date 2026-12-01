@@ -8,17 +8,38 @@
 //! the drawn view and the buttons read one value.
 
 use super::env::EnvId;
-use super::inspect::Section;
+use super::inspect::{MeasurePanel, Section};
 use std::collections::HashMap;
 
 /// What a mode set on the view and takes with it when another is shown.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct ModeView {
     /// The View tab's axis cut (`Nav::section`): the axis and where along it.
     pub axis: Option<(usize, f32)>,
     /// The Inspect tab's section view, and whether its dialog was up.
     pub cut: Option<Section>,
     pub section_open: bool,
+    /// The E key's explode (`Nav::explode_to`): a mode entered exploded would show its subject
+    /// pulled apart with no button saying so.
+    pub explode: f32,
+    /// Measure, with what it had picked: its picks are the mode's geometry, and in another mode
+    /// its clicks would land on what that mode shows.
+    pub measure: Option<MeasurePanel>,
+    /// Where the view looked from. Given back only to the design: an environment frames its
+    /// subject as it opens (docs/ux/STANDARD.md §2), so Finish puts the design's camera back.
+    pub camera: Option<crate::camera::Camera>,
+}
+
+impl ModeView {
+    /// Nothing set: what a mode never entered has.
+    pub fn is_empty(&self) -> bool {
+        self.axis.is_none()
+            && self.cut.is_none()
+            && !self.section_open
+            && self.explode == 0.0
+            && self.measure.is_none()
+            && self.camera.is_none()
+    }
 }
 
 /// A document's modes' views: the one shown (`mode`), and those put away.
@@ -27,6 +48,9 @@ pub struct ModeViews {
     /// The mode whose state is in the view now (None: the design).
     pub mode: Option<EnvId>,
     kept: HashMap<Option<EnvId>, ModeView>,
+    /// The view's camera as it was last seen in the mode shown: what is put away on a switch
+    /// (an environment may move the camera in the very frame it is entered).
+    pub last_camera: Option<crate::camera::Camera>,
 }
 
 impl ModeViews {
@@ -38,7 +62,7 @@ impl ModeViews {
         }
         let was = std::mem::replace(&mut self.mode, now);
         let left = shown();
-        if left != ModeView::default() {
+        if !left.is_empty() {
             self.kept.insert(was, left);
         } else {
             self.kept.remove(&was);
@@ -63,28 +87,29 @@ mod tests {
         }
     }
 
+    fn ax(m: Option<ModeView>) -> Option<Option<(usize, f32)>> {
+        m.map(|v| v.axis)
+    }
+
     #[test]
     fn each_mode_gets_its_own_back() {
         let mut m = ModeViews::default();
-        assert_eq!(m.switch(None, || unreachable!()), None);
+        assert!(m.switch(None, || unreachable!()).is_none());
         // the design's cut is put away; the environment has none
-        assert_eq!(
-            m.switch(Some(EnvId::Thermoform), || axis(0)),
-            Some(ModeView::default())
-        );
+        assert_eq!(ax(m.switch(Some(EnvId::Thermoform), || axis(0))), Some(None));
         // one set in Thermoform, then straight into Render Studio
-        assert_eq!(
-            m.switch(Some(EnvId::RenderStudio), || axis(2)),
-            Some(ModeView::default())
-        );
+        assert_eq!(ax(m.switch(Some(EnvId::RenderStudio), || axis(2))), Some(None));
         // Finish: the design's, as it was
-        assert_eq!(m.switch(None, ModeView::default), Some(axis(0)));
-        assert_eq!(m.kept(Some(EnvId::Thermoform)), Some(&axis(2)));
+        assert_eq!(ax(m.switch(None, ModeView::default)), Some(axis(0).axis));
         assert_eq!(
-            m.switch(Some(EnvId::Thermoform), ModeView::default),
-            Some(axis(2))
+            m.kept(Some(EnvId::Thermoform)).map(|v| v.axis),
+            Some(axis(2).axis)
+        );
+        assert_eq!(
+            ax(m.switch(Some(EnvId::Thermoform), ModeView::default)),
+            Some(axis(2).axis)
         );
         // a design with none keeps none
-        assert_eq!(m.kept(None), None);
+        assert!(m.kept(None).is_none());
     }
 }

@@ -1,0 +1,121 @@
+== fan-board open: self Ir main 2,935,819,066, #111 2,939,605,832
+called functions: main 1007, #111 1017, same count 995
+call count differs:
+      14,169 ->      8,961  <std::hash::random::DefaultHasher as core::hash::Hasher>::write
+       2,308 ->      7,516  <core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write
+         710 ->      1,307  <alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>>::get::<alloc::string::String>
+       9,639 ->     10,181  <forge_lang::electronics::Call>::req
+   1,360,034 ->  1,360,042  memcpy
+   7,222,284 ->  7,222,288  cmp
+   1,403,937 ->  1,403,941  bcmp
+called on main only:
+         243  alloc::vec::in_place_collect::from_iter_in_place::<core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<alloc::vec::into_iter::
+          23  core::slice::sort::shared::smallsort::insertion_sort_shift_left::<(alloc::string::String, alloc::string::String), <[(alloc::string::String, 
+          11  forge_lang::schematic::drawing::visit_rows::<forge_lang::schematic::drawing::checks::readability::{closure#0}>
+           1  core::slice::sort::shared::smallsort::insertion_sort_shift_left::<(alloc::string::String, forge_lang::schematic::AttributeType), <[(alloc::s
+           1  forge_lang::electronics_library::evidence::capture::<(), <forge_lang::schematic::graph::Circuit>::build_fitted::{closure#3}>
+called on #111 only:
+         432  <forge_lang::pcb::geometry::Shape as core::hash::Hash>::hash::<std::hash::random::DefaultHasher>
+         243  core::iter::adapters::try_process::<core::iter::adapters::map::Map<alloc::vec::into_iter::IntoIter<[f64; 2]>, forge_lang::pcb::parts::legend
+         183  <alloc::collections::btree::map::Values<alloc::string::String, forge_lang::pcb::parts::Placement> as core::iter::traits::iterator::Iterator>
+         183  <alloc::collections::btree::set::BTreeSet<&alloc::string::String> as core::iter::traits::collect::FromIterator<&alloc::string::String>>::fro
+         147  <alloc::collections::btree::set::BTreeSet<&alloc::string::String> as core::iter::traits::collect::FromIterator<&alloc::string::String>>::fro
+          23  core::slice::sort::shared::smallsort::insertion_sort_shift_left::<(alloc::string::String, alloc::string::String), <[(alloc::string::String, 
+          11  forge_lang::schematic::drawing::checks::readability
+           6  <alloc::collections::btree::set::BTreeSet<&str> as core::iter::traits::collect::FromIterator<&str>>::from_iter::<core::iter::adapters::map::
+           4  <core::str::iter::Lines as core::iter::traits::iterator::Iterator>::next
+           1  <[(&str, u32, &str, usize); 3]>::try_map::<core::ops::try_trait::NeverShortCircuit<forge_lang::schematic::attribute_units::AttributeUnit>, <
+           1  <forge_lang::schematic::attribute_units::AttributeUnit as <[_]>::to_vec_in::ConvertVec>::to_vec::<alloc::alloc::Global>
+           1  <[(&str, &str, &str); 2]>::try_map::<core::ops::try_trait::NeverShortCircuit<forge_lang::schematic::conversions::ConversionTable>, <core::op
+           1  core::slice::sort::shared::smallsort::insertion_sort_shift_left::<(alloc::string::String, forge_lang::schematic::AttributeType), <[(alloc::s
+           1  <alloc::vec::into_iter::IntoIter<forge_lang::electronics_library::evidence::NotRun> as core::iter::traits::iterator::Iterator>::try_fold::<a
+           1  <alloc::vec::into_iter::IntoIter<forge_lang::electronics_library::evidence::NotRun> as core::ops::drop::Drop>::drop
+totals (main, #111):
+     2,268,269    2,268,269  malloc
+     1,759,070    1,759,070  _int_free
+     1,598,387    1,598,387  __rust_alloc
+     1,572,704    1,572,704  __rust_dealloc
+        60,480       60,480  __rust_realloc
+     5,818,347    5,818,347  memcmp
+        53,038       53,038  Expr>>::remove
+        16,477       16,477  Hasher>::write
+       219,581      219,581  Shape>::near
+         2,707        2,707  Shape>::within
+           161          161  Board>::copper
+            49           49  driftsort_main
+pcb::spacing::inspect: callees and counts identical: True; self Ir 243895923
+largest self-cost moves:
+    +3,933,082    243,895,923 ->   247,829,005  forge_lang::pcb::spacing::inspect
+    -2,193,540      2,193,540 ->             0  forge_lang::schematic::drawing::visit_rows::<forge_lang::schematic::drawing::checks::readability::{closure#0}>
+    +2,179,477              0 ->     2,179,477  forge_lang::schematic::drawing::checks::readability
+      +338,520        126,940 ->       465,460  <core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write
+      -338,520        784,340 ->       445,820  <std::hash::random::DefaultHasher as core::hash::Hasher>::write
+      -273,519      2,129,131 ->     1,855,612  forge_lang::pcb::reader_layout::place
+      +256,661              0 ->       256,661  <alloc::collections::btree::map::Values<alloc::string::String, forge_lang::pcb::parts::Placement> as core::ite
+      -103,993      1,960,311 ->     1,856,318  <forge_lang::syntax::fast::Fast>::args
+       -87,204      8,051,489 ->     7,964,285  <forge_lang::pcb::geometry::Shape>::within
+       -85,419         85,471 ->            52  alloc::vec::in_place_collect::from_iter_in_place::<core::iter::adapters::filter::Filter<alloc::vec::into_iter:
+       +83,047              0 ->        83,047  <alloc::vec::into_iter::IntoIter<forge_lang::electronics_library::evidence::NotRun> as core::iter::traits::ite
+       +64,966      7,515,869 ->     7,580,835  <forge_lang::syntax::fast::Fast>::postfix_picked'2
+
+== density open: self Ir main 653,960,995, #111 654,536,085
+called functions: main 1079, #111 1091, same count 1067
+call count differs:
+         738 ->      1,362  <alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>>::get::<alloc::string::String>
+       4,618 ->      5,155  <forge_lang::electronics::Call>::req
+       5,058 ->      4,890  <std::hash::random::DefaultHasher as core::hash::Hasher>::write
+         148 ->        316  <core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write
+          24 ->         12  <alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Mut, forge_lang::schematic::RoleId, forge_lang::schematic
+     398,398 ->    398,406  memcpy
+   1,405,056 ->  1,405,060  cmp
+     349,906 ->    349,910  bcmp
+called on main only:
+          24  core::slice::sort::shared::smallsort::insertion_sort_shift_left::<(alloc::string::String, alloc::string::String), <[(alloc::string::String, 
+          11  forge_lang::schematic::drawing::visit_rows::<forge_lang::schematic::drawing::checks::readability::{closure#0}>
+           1  core::slice::sort::shared::smallsort::insertion_sort_shift_left::<(alloc::string::String, forge_lang::schematic::AttributeType), <[(alloc::s
+           1  forge_lang::electronics_library::evidence::capture::<(), <forge_lang::schematic::graph::Circuit>::build_fitted::{closure#3}>
+called on #111 only:
+         192  <alloc::collections::btree::set::BTreeSet<&alloc::string::String> as core::iter::traits::collect::FromIterator<&alloc::string::String>>::fro
+         192  <alloc::collections::btree::map::Values<alloc::string::String, forge_lang::pcb::parts::Placement> as core::iter::traits::iterator::Iterator>
+         149  <alloc::collections::btree::set::BTreeSet<&alloc::string::String> as core::iter::traits::collect::FromIterator<&alloc::string::String>>::fro
+          36  <forge_lang::pcb::geometry::Shape as core::hash::Hash>::hash::<std::hash::random::DefaultHasher>
+          24  core::slice::sort::shared::smallsort::insertion_sort_shift_left::<(alloc::string::String, alloc::string::String), <[(alloc::string::String, 
+          11  forge_lang::schematic::drawing::checks::readability
+           6  <alloc::collections::btree::set::BTreeSet<&str> as core::iter::traits::collect::FromIterator<&str>>::from_iter::<core::iter::adapters::map::
+           4  <core::str::iter::Lines as core::iter::traits::iterator::Iterator>::next
+           1  <alloc::collections::btree::set::BTreeSet<&forge_lang::schematic::connection::PartType> as core::iter::traits::collect::FromIterator<&forge_
+           1  <alloc::collections::btree::set::BTreeSet<&alloc::string::String> as core::iter::traits::collect::FromIterator<&alloc::string::String>>::fro
+           1  core::slice::sort::shared::smallsort::insertion_sort_shift_left::<(alloc::string::String, forge_lang::schematic::AttributeType), <[(alloc::s
+           1  <alloc::vec::into_iter::IntoIter<forge_lang::electronics_library::evidence::NotRun> as core::iter::traits::iterator::Iterator>::try_fold::<a
+           1  <alloc::vec::into_iter::IntoIter<forge_lang::electronics_library::evidence::NotRun> as core::ops::drop::Drop>::drop
+           1  <[(&str, u32, &str, usize); 3]>::try_map::<core::ops::try_trait::NeverShortCircuit<forge_lang::schematic::attribute_units::AttributeUnit>, <
+           1  <forge_lang::schematic::attribute_units::AttributeUnit as <[_]>::to_vec_in::ConvertVec>::to_vec::<alloc::alloc::Global>
+           1  <[(&str, &str, &str); 2]>::try_map::<core::ops::try_trait::NeverShortCircuit<forge_lang::schematic::conversions::ConversionTable>, <core::op
+totals (main, #111):
+       606,345      606,345  malloc
+       493,758      493,758  _int_free
+       425,741      425,741  __rust_alloc
+       422,182      422,182  __rust_dealloc
+        22,660       22,660  __rust_realloc
+     1,055,150    1,055,150  memcmp
+        37,329       37,329  Expr>>::remove
+         5,206        5,206  Hasher>::write
+        52,221       52,221  Shape>::near
+         1,990        1,990  Shape>::within
+             9            9  Board>::copper
+            65           65  driftsort_main
+pcb::spacing::inspect: callees and counts identical: True; self Ir 23466271
+largest self-cost moves:
+    -2,235,388      2,235,388 ->             0  forge_lang::schematic::drawing::visit_rows::<forge_lang::schematic::drawing::checks::readability::{closure#0}>
+    +2,219,942              0 ->     2,219,942  forge_lang::schematic::drawing::checks::readability
+      +637,276     23,466,271 ->    24,103,547  forge_lang::pcb::spacing::inspect
+      -295,439      2,264,625 ->     1,969,186  forge_lang::pcb::reader_layout::place
+      +280,322              0 ->       280,322  <alloc::collections::btree::map::Values<alloc::string::String, forge_lang::pcb::parts::Placement> as core::ite
+       -92,855         92,907 ->            52  alloc::vec::in_place_collect::from_iter_in_place::<core::iter::adapters::filter::Filter<alloc::vec::into_iter:
+       -91,416      8,420,882 ->     8,329,466  <forge_lang::pcb::geometry::Shape>::within
+       +90,291              0 ->        90,291  <alloc::vec::into_iter::IntoIter<forge_lang::electronics_library::evidence::NotRun> as core::iter::traits::ite
+       -65,497      1,235,993 ->     1,170,496  <forge_lang::syntax::fast::Fast>::args
+       +60,298        100,277 ->       160,575  <alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>>::get::<alloc::string:
+       +44,687      4,081,961 ->     4,126,648  <forge_lang::syntax::fast::Fast>::postfix_picked'2
+       +22,262        175,921 ->       198,183  forge_lang::standard_library::spec_limits::check
+
