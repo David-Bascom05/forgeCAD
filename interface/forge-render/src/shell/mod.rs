@@ -965,6 +965,7 @@ impl Shell {
         self.fg_params_window(&ctx);
         self.fg_issues_window(&ctx);
         self.cutlist_window(&ctx);
+        self.weld_edit_window(&ctx);
         self.sheet_ui(&ctx);
         self.machine_ui(&ctx);
         self.build_banner(ui);
@@ -1806,6 +1807,8 @@ impl Shell {
             self.sheet.vendor.open = false;
         } else if let Some(p) = self.fg.as_mut().filter(|p| p.params_open) {
             p.params_open = false;
+        } else if let Some(p) = self.fg.as_mut().filter(|p| p.weld_edit.is_some()) {
+            p.weld_edit = None;
         } else if let Some(p) = self.fg.as_mut().filter(|p| p.cutlist_open) {
             p.cutlist_open = false;
         } else if let Some(a) = self.fg.as_mut().and_then(|p| p.asm.as_mut()).filter(|a| a.bom_open) {

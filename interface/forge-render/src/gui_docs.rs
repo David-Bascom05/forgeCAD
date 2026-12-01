@@ -43,6 +43,7 @@ per_doc!(
         fg_marks_was: (Vec<u32>, Vec<crate::render::FaceColour>),
         cam_chain_marks: (String, Vec<u32>),
         fg_then: Option<&'static str>,
+        view_click_last: Option<(f64, String)>,
     ],
     app [
         ctx, egui, shell, device, queue, adapter, waker, captured, over_view, pointer_px,
