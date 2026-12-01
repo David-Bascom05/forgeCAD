@@ -56,9 +56,11 @@ fn shot(h: &mut Headless, name: &str) {
     let Ok(dir) = std::env::var("FORGE_SHOTS") else {
         return;
     };
-    // a drawn frame of what is there now, then its picture
-    h.step();
-    h.step();
+    // what is there now, drawn once a window's fade-in is over (a third of a second), then its
+    // picture
+    for _ in 0..20 {
+        h.step();
+    }
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(Path::new(&dir).join(format!("{name}.png")), h.png().unwrap()).unwrap();
 }
@@ -574,6 +576,10 @@ fn account_and_a_server_place() {
     assert!(frame.thumb.is_some(), "the thumbnail the save sent");
     let purchased = docs.entries.iter().find(|e| e.name == "purchased").unwrap();
     assert_eq!(purchased.badges.restricted_at.as_deref(), Some("pump/purchased"));
+    assert_eq!(
+        forge_render::shell::home::documents::lock_tip(&purchased.badges, "pump/purchased"),
+        "Restricted at acme/pump/purchased/: you see shapes only"
+    );
     h.step();
     assert!(h.placed("docs:lock:purchased").is_some(), "the lock badge");
     // the server once, then the folders: acme › pump
@@ -671,6 +677,8 @@ fn account_and_a_server_place() {
     // a folder ana only views: the drop highlight refuses, and the drop isn't taken
     h.gui.shell.home.docs.dir = Some("shared".into());
     wait(&mut h, "shared listed", |g| listed(g, "spec.fg"));
+    // another folder: the last word, about the one before, is gone
+    assert_eq!(h.gui.shell.status, "", "a stale status after moving");
     let rows = h.gui.shell.home.docs.import.rows.len();
     h.hover_files(&[&src.join("jig.fg")]);
     h.step();
@@ -731,6 +739,22 @@ fn account_and_a_server_place() {
     let minted = h.gui.shell.home.account.minted.clone().unwrap();
     assert!(minted.starts_with("fgd_"), "{minted}");
     assert!(h.placed("account:token:copy").is_some());
+    // listed under it as soon as it is made: never "No device tokens." beside a new one
+    let labels: Vec<String> = h
+        .gui
+        .shell
+        .home
+        .account
+        .devices()
+        .map(|t| t.label.clone())
+        .collect();
+    assert_eq!(labels, ["build server"]);
+    let id = h.gui.shell.home.account.devices().next().unwrap().id;
+    h.step();
+    assert!(
+        h.placed(&format!("account:token:revoke:{id}")).is_some(),
+        "its row, with Revoke"
+    );
     shot(&mut h, "home-account-token");
     assert!(h.click("account:token:done"));
     h.step();
@@ -789,6 +813,13 @@ fn account_and_a_server_place() {
         g.shell.home.docs.offline.is_some() && !g.shell.home.docs.scanning
     });
     h.step();
+    // the where row says so too: not a green dot with "Signed in"
+    assert!(h.gui.shell.home.docs.unreachable.contains("acme"));
+    h.step();
+    assert!(
+        h.placed("home:where:offline:acme").is_some(),
+        "the where row reads Offline"
+    );
     shot(&mut h, "home-server-offline");
     assert!(
         h.gui
@@ -798,7 +829,7 @@ fn account_and_a_server_place() {
             .offline
             .as_deref()
             .unwrap()
-            .contains("offline")
+            .contains("could not be reached")
     );
 
     // sign out here: the token forgotten even with the server gone
@@ -1017,7 +1048,13 @@ fn import_picks_drops_keeps_both_cancels_and_refuses_in_words() {
     );
     assert_eq!(
         h.gui.shell.home.docs.import.summary(),
-        "2 parts made, originals kept beside them"
+        "1 part made, the original kept beside it; 1 file copied"
+    );
+    // a .fg comes in as it is: its row says so, as the summary counts it
+    let jig = state(&h, "jig.fg");
+    assert_eq!(
+        forge_render::shell::home::import::row_words(&jig, "here").0,
+        "Copied to here"
     );
     h.step();
     assert!(h.placed("import:open:frame.fg").is_some(), "Open beside it");
@@ -1266,8 +1303,11 @@ fn new_folder_copy_and_delete_with_its_users_named() {
     h.step();
     let c = h.gui.shell.home.docs.confirm.as_ref().expect("the confirmation");
     assert_eq!(c.users(), ["frame.fg"]);
-    assert!(c.lines[0].starts_with("frame.fg line 3: "), "{:?}", c.lines);
+    // in Where used's words: the kind, then file:line: the line
+    assert_eq!(c.lines[0].0, "part", "{:?}", c.lines);
+    assert!(c.lines[0].1.starts_with("frame.fg:3: "), "{:?}", c.lines);
     assert!(h.placed("docs:confirm:delete").is_some());
+    assert!(h.placed("docs:confirm:use:0").is_some());
     shot(&mut h, "home-delete-users");
     assert!(h.click("docs:confirm:delete"));
     h.step();

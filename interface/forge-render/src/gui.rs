@@ -2210,7 +2210,8 @@ impl Headless {
             time: Some(self.time),
             focused: true,
             events: std::mem::take(&mut self.pending),
-            hovered_files: std::mem::take(&mut self.hovering),
+            // held over the window every frame until dropped (as a drag is)
+            hovered_files: self.hovering.clone(),
             dropped_files: std::mem::take(&mut self.dropping),
             ..Default::default()
         };
@@ -2383,7 +2384,8 @@ impl Headless {
         self.pending.push(egui::Event::Copy);
     }
 
-    /// Files held over the window at the pointer, for the next frame (as a drag from outside).
+    /// Files held over the window at the pointer from the next frame until dropped (as a drag
+    /// from outside); none: `hover_files(&[])`.
     pub fn hover_files(&mut self, paths: &[&std::path::Path]) {
         self.hovering = paths
             .iter()
@@ -2396,6 +2398,7 @@ impl Headless {
 
     /// Files dropped on the window at the pointer, in the next frame.
     pub fn drop_files(&mut self, paths: &[&std::path::Path]) {
+        self.hovering.clear();
         self.dropping = paths
             .iter()
             .map(|p| -> egui::DroppedFileHandle { Arc::new(PathDrop(p.to_path_buf())) })

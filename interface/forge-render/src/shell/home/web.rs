@@ -23,6 +23,8 @@ pub struct Web {
     pub picked: Vec<Vec<String>>,
     /// Files held over the page, at this point (None: none).
     pub hover: Option<(f32, f32)>,
+    /// Upload rows cancelled: the page stops after the chunk it is sending.
+    pub cancelled: Vec<u64>,
 }
 
 pub static WEB: Mutex<Option<Web>> = Mutex::new(None);

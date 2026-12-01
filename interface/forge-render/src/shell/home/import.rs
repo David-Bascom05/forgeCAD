@@ -64,6 +64,8 @@ pub enum State {
     /// (a FreeCAD file's bodies), and whether anything was converted (its original kept beside).
     Made {
         made: Vec<(String, DocKind)>,
+        /// Documents copied as they are (a `.fg`): counted in `copied`, and opened from the row.
+        kept: Vec<String>,
         copied: usize,
         fold: Vec<String>,
         converted: bool,
@@ -156,8 +158,17 @@ impl Import {
 
     /// A page's uploads: how far each got, and how it ended.
     pub fn take_web(&mut self) {
-        let (progress, done) =
-            super::web::with(|w| (std::mem::take(&mut w.progress), std::mem::take(&mut w.done)));
+        let cancelled: Vec<u64> = self
+            .rows
+            .iter()
+            .filter(|r| r.cancel.load(Ordering::Relaxed))
+            .map(|r| r.id)
+            .collect();
+        let (progress, done) = super::web::with(|w| {
+            // the page asks between chunks (`app_import_cancelled`)
+            w.cancelled = cancelled;
+            (std::mem::take(&mut w.progress), std::mem::take(&mut w.done))
+        });
         for r in &self.rows {
             if let Some(n) = progress.get(&r.id) {
                 r.done.store(*n, Ordering::Relaxed);
@@ -202,6 +213,11 @@ impl Import {
         *r.state.lock().unwrap_or_else(|e| e.into_inner()) = State::Waiting;
         self.queued.push(k);
         self.unread = true;
+    }
+
+    /// Files added and not yet started (they start at the next frame: one is asked for).
+    pub fn waiting(&self) -> bool {
+        !self.queued.is_empty()
     }
 
     /// The queued rows started, on one worker thread, in turn.
@@ -251,7 +267,7 @@ impl Import {
     /// them; 1 refused".
     pub fn summary(&self) -> String {
         let mut c = Counts::default();
-        let (mut refused, mut cancelled, mut converted) = (0, 0, false);
+        let (mut refused, mut cancelled, mut converted) = (0, 0, 0);
         for r in &self.rows {
             let st = r.state();
             let k = counts(&st);
@@ -261,7 +277,7 @@ impl Import {
             c.docs += k.docs;
             c.copied += k.copied;
             match st {
-                State::Made { converted: v, .. } => converted |= v,
+                State::Made { converted: true, .. } => converted += 1,
                 State::Refused { .. } => refused += 1,
                 State::Cancelled => cancelled += 1,
                 _ => {}
@@ -269,7 +285,9 @@ impl Import {
         }
         let mut out: Vec<String> = vec![];
         if let Some(list) = made_list(&c) {
-            out.push(if converted {
+            out.push(if converted == 1 {
+                format!("{list} made, the original kept beside it")
+            } else if converted > 1 {
                 format!("{list} made, originals kept beside them")
             } else {
                 format!("{list} made")
@@ -335,6 +353,24 @@ fn made_list(c: &Counts) -> Option<String> {
         1 => Some(made[0].clone()),
         n => Some(format!("{} and {}", made[..n - 1].join(", "), made[n - 1])),
     }
+}
+
+/// A finished row's words where its files went: "1 part made in fixtures", "Copied to fixtures"
+/// (a `.fg` brought in as it is), and whether part of it failed (the warning colour).
+pub fn row_words(st: &State, into: &str) -> (String, bool) {
+    let (words, warn) = made_words(st);
+    let c = counts(st);
+    if made_list(&c).is_none() && c.copied > 0 && !warn {
+        return if c.copied == 1 {
+            (format!("Copied to {into}"), false)
+        } else {
+            (
+                format!("{} copied to {into}", count(c.copied, "file", "files")),
+                false,
+            )
+        };
+    }
+    (format!("{words} in {into}"), warn)
 }
 
 /// A finished row's words, and whether part of it failed (the warning colour): "1 part made",
@@ -452,6 +488,7 @@ impl Job {
         self.done.store(self.size / 3, Ordering::Relaxed);
         let mut writes: Vec<(String, Vec<u8>)> = vec![];
         let mut made: Vec<(String, DocKind)> = vec![];
+        let mut kept: Vec<String> = vec![];
         let mut fold: Vec<String> = vec![];
         let mut copied = 0;
         let converted = how != How::Copy;
@@ -531,14 +568,11 @@ impl Job {
                 writes.extend(entries);
             }
             How::Copy => {
+                // as it is: copied, not made (a `.fg` opens from its row all the same)
                 if name.to_ascii_lowercase().ends_with(".fg") {
-                    made.push((
-                        name.clone(),
-                        forge_lang::doc_kind::doc_kind(&String::from_utf8_lossy(&data)),
-                    ));
-                } else {
-                    copied = 1;
+                    kept.push(name.clone());
                 }
+                copied = 1;
                 writes.push((name.clone(), data));
             }
         }
@@ -548,9 +582,16 @@ impl Job {
             return State::Cancelled;
         }
         if let Some(server) = &self.server {
-            return match self.upload(server, &name, writes, &derived) {
+            return match self.upload(
+                server,
+                &name,
+                writes,
+                &derived,
+                (&made, &kept, copied, &fold, converted),
+            ) {
                 Ok(()) => State::Made {
                     made,
+                    kept,
                     copied,
                     fold,
                     converted,
@@ -577,6 +618,10 @@ impl Job {
                 .into_iter()
                 .map(|(p, k)| (dest.join(p).to_string_lossy().into_owned(), k))
                 .collect(),
+            kept: kept
+                .into_iter()
+                .map(|p| dest.join(p).to_string_lossy().into_owned())
+                .collect(),
             copied,
             fold,
             converted,
@@ -595,6 +640,7 @@ impl Job {
         name: &str,
         writes: Vec<(String, Vec<u8>)>,
         derived: &dyn Fn(&str) -> Vec<String>,
+        _result: Result_<'_>,
     ) -> Result<(), State> {
         use super::fileops::{json_text, server_post};
         use forge_agent::json::Json;
@@ -756,6 +802,7 @@ impl Job {
         name: &str,
         writes: Vec<(String, Vec<u8>)>,
         derived: &dyn Fn(&str) -> Vec<String>,
+        result: Result_<'_>,
     ) -> Result<(), State> {
         use forge_agent::json::Json;
         let Some(base) = super::web::base_of(server) else {
@@ -796,6 +843,26 @@ impl Job {
             ("size", (self.size as f64).into()),
             ("files", Json::Arr(files)),
             ("keep_both", Json::Arr(tries)),
+            // what the row says once the page has written it (its paths there)
+            ("result", {
+                let (made, kept, copied, fold, converted) = result;
+                let dir = self.dest.to_string_lossy().replace('\\', "/");
+                let at = |p: &str| {
+                    if dir.is_empty() {
+                        p.to_string()
+                    } else {
+                        format!("{dir}/{p}")
+                    }
+                };
+                let strs = |v: Vec<String>| Json::Arr(v.into_iter().map(Json::from).collect());
+                Json::obj(vec![
+                    ("made", strs(made.iter().map(|(p, _)| at(p)).collect())),
+                    ("kept", strs(kept.iter().map(|p| at(p)).collect())),
+                    ("copied", (copied as f64).into()),
+                    ("fold", strs(fold.to_vec())),
+                    ("converted", converted.into()),
+                ])
+            }),
         ]);
         let mut text = String::new();
         job.write(&mut text);
@@ -803,6 +870,9 @@ impl Job {
         Err(State::Working)
     }
 }
+
+/// What a row says once its files are written: made, kept, copied, fold, converted.
+type Result_<'a> = (&'a [(String, DocKind)], &'a [String], usize, &'a [String], bool);
 
 /// Where Import puts files now, and why it can't if it can't.
 pub enum Dest {
@@ -911,6 +981,14 @@ impl Shell {
         let done: u64 = im.rows.iter().map(|r| r.done.load(Ordering::Relaxed)).sum();
         let mut asks: Vec<(usize, &'static str)> = vec![];
         let mut open_now: Option<String> = None;
+        let narrow = ui.available_width() < 700.0;
+        let limits = RichText::new(format!(
+            "Up to {} a file, {} an import",
+            size(FILE_MAX),
+            size(TOTAL_MAX)
+        ))
+        .font(theme::small())
+        .color(t.ink2);
         ui.horizontal(|ui| {
             ui.label(RichText::new("Import").strong());
             let h = ui.add(egui::Button::new(if im.open { "Hide" } else { "Show" }).frame(false));
@@ -928,15 +1006,18 @@ impl Shell {
             } else {
                 im.summary()
             };
-            ui.label(RichText::new(line).color(t.ink2));
-            ui.label(
-                RichText::new(format!(
-                    "Up to {} a file, {} an import",
-                    size(FILE_MAX),
-                    size(TOTAL_MAX)
-                ))
-                .font(theme::small())
-                .color(t.ink2),
+            // the words in the room left of the button (cut, the whole on hover); the limits
+            // under them when narrow
+            let room = (ui.available_width() - 100.0).max(0.0);
+            ui.allocate_ui_with_layout(
+                vec2(room, 20.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.add(egui::Label::new(RichText::new(line).color(t.ink2)).truncate());
+                    if !narrow {
+                        ui.add(egui::Label::new(limits.clone()).truncate());
+                    }
+                },
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if im.running() {
@@ -954,14 +1035,22 @@ impl Shell {
                 }
             });
         });
+        if narrow {
+            ui.label(limits);
+        }
         if im.open {
             egui::ScrollArea::vertical()
                 .id_salt("home-import")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    // the tray's width, so a row's words and buttons wrap inside it (never cut,
+                    // and a button goes under its words when narrow)
+                    let w = ui.available_width();
                     for (k, row) in im.rows.iter_mut().enumerate() {
                         let st = row.state();
-                        ui.horizontal(|ui| {
+                        ui.set_max_width(w);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.set_max_width(w);
                             ui.allocate_ui_with_layout(
                                 vec2(180.0, 18.0),
                                 egui::Layout::left_to_right(egui::Align::Center),
@@ -984,23 +1073,37 @@ impl Shell {
                                             .color(t.ink2),
                                     );
                                     ui.add(egui::ProgressBar::new(frac).desired_width(160.0));
-                                    let c = ui.button("Cancel");
-                                    places.push((format!("import:cancel:{}", row.target), c.rect));
-                                    if c.clicked() {
-                                        asks.push((k, "cancel"));
+                                    if row.cancel.load(Ordering::Relaxed) {
+                                        // a server's upload stops between chunks, not inside one
+                                        let w = if row.server.is_some() && st == State::Working {
+                                            "Cancelling after the current 1 MB\u{2026}"
+                                        } else {
+                                            "Cancelling\u{2026}"
+                                        };
+                                        let l = ui.label(RichText::new(w).color(t.ink2));
+                                        places.push((format!("import:cancelling:{}", row.target), l.rect));
+                                    } else {
+                                        let c = ui.button("Cancel");
+                                        places.push((format!("import:cancel:{}", row.target), c.rect));
+                                        if c.clicked() {
+                                            asks.push((k, "cancel"));
+                                        }
                                     }
                                 }
-                                State::Made { made, fold, .. } => {
-                                    let (words, warn) = made_words(&st);
+                                State::Made { made, kept, fold, .. } => {
                                     let into = row
                                         .dest
                                         .file_name()
                                         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                                    ui.label(RichText::new(format!("{words} in {into}")).color(if warn {
-                                        t.warn
-                                    } else {
-                                        t.success
-                                    }));
+                                    let (words, warn) = row_words(&st, &into);
+                                    ui.add(
+                                        egui::Label::new(RichText::new(words).color(if warn {
+                                            t.warn
+                                        } else {
+                                            t.success
+                                        }))
+                                        .wrap(),
+                                    );
                                     if !fold.is_empty() {
                                         let f = ui.add(
                                             egui::Button::new(if row.fold_open { "Less" } else { "More" })
@@ -1012,7 +1115,8 @@ impl Shell {
                                         }
                                     }
                                     // a server's files open from its project folder on this computer
-                                    for (path, _) in made.iter().filter(|_| row.server.is_none()).take(3) {
+                                    let opens = made.iter().map(|(p, _)| p).chain(kept.iter());
+                                    for path in opens.filter(|_| row.server.is_none()).take(3) {
                                         let n = Path::new(path)
                                             .file_name()
                                             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
@@ -1033,7 +1137,10 @@ impl Shell {
                             }
                         });
                         if let State::Refused { why, keep_both } = &st {
-                            ui.add(egui::Label::new(RichText::new(why).color(t.error)).wrap());
+                            ui.scope(|ui| {
+                                ui.set_max_width(w);
+                                ui.add(egui::Label::new(RichText::new(why).color(t.error)).wrap());
+                            });
                             if let Some(n) = keep_both {
                                 let b = ui.button(format!("Keep both ({n})"));
                                 places.push((format!("import:keep_both:{}", row.target), b.rect));

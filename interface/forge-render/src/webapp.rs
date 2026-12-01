@@ -1003,6 +1003,25 @@ fn home_json(g: &Gui) -> Json {
         ("dir", d.dir.clone().map_or(Json::Null, Json::from)),
         ("dir_role", d.dir_role.clone().map_or(Json::Null, Json::from)),
         ("offline", d.offline.clone().map_or(Json::Null, Json::from)),
+        ("section", format!("{:?}", h.section).into()),
+        ("grid", d.grid.into()),
+        ("new_folder", d.new_folder.is_some().into()),
+        (
+            "confirm",
+            d.confirm.as_ref().map_or(Json::Null, |c| {
+                Json::obj(vec![
+                    ("path", c.path.as_str().into()),
+                    (
+                        "users",
+                        Json::Arr(c.users.iter().map(|u| u.as_str().into()).collect()),
+                    ),
+                    (
+                        "lines",
+                        Json::Arr(c.lines.iter().map(|(_, l)| l.as_str().into()).collect()),
+                    ),
+                ])
+            }),
+        ),
         (
             "entries",
             Json::Arr(d.entries.iter().map(|e| e.name.as_str().into()).collect()),
@@ -1754,7 +1773,7 @@ pub fn app_import_progress(id: f64, done: f64) {
     wake();
 }
 
-/// How an upload ended: `{made: [path], copied, converted, fold: [..]}`, `{refused, keep_both}`,
+/// How an upload ended: `{made: [path], kept: [path], copied, converted, fold: [..]}`, `{refused, keep_both}`,
 /// or `{cancelled: true}`.
 #[wasm_bindgen]
 pub fn app_import_done(id: f64, json: String) {
@@ -1782,6 +1801,7 @@ pub fn app_import_done(id: f64, json: String) {
                     (p, k)
                 })
                 .collect(),
+            kept: strs("kept"),
             copied: j.get("copied").and_then(Json::num).unwrap_or(0.0) as usize,
             fold: strs("fold"),
             converted: matches!(j.get("converted"), Some(Json::Bool(true))),
@@ -1789,6 +1809,12 @@ pub fn app_import_done(id: f64, json: String) {
     };
     crate::shell::home::web::with(|w| w.done.insert(id as u64, st));
     wake();
+}
+
+/// Whether an upload's row was cancelled: the page asks between chunks, and stops there.
+#[wasm_bindgen]
+pub fn app_import_cancelled(id: f64) -> bool {
+    crate::shell::home::web::with(|w| w.cancelled.contains(&(id as u64)))
 }
 
 fn paths_of(json: &str) -> Vec<String> {

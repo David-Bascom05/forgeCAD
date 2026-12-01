@@ -547,7 +547,7 @@ window.forge_home_list = async (server, base, dir) => {
       ? `Your sign-in to ${server} has ended. Sign in again to see its documents.`
       : `${server} did not list ${dir || "its projects"}: it answered ${r.status}.`);
   } catch {
-    fc.app_home_listing(server, dir, false, `${server} is offline: it could not be reached. Its documents show again when it is back.`);
+    fc.app_home_listing(server, dir, false, `${server} could not be reached. Its documents show again when it is back.`);
   }
 };
 // an import's upload: the server's pre-check before any byte, 1 MiB chunks (Cancel between
@@ -598,8 +598,16 @@ window.forge_upload = async (text) => {
     }
     const total = Math.max(1, files.reduce((a, f) => a + f.bytes.length, 0));
     let sent = 0;
+    // Cancel waits for the chunk being sent, then drops everything staged: nothing is left
+    const cancelled = async () => {
+      if (!fc.app_import_cancelled(job.id)) return false;
+      for (const g of files) await api(`/api/files/upload?path=${encodeURIComponent(g.path)}`, { method: "DELETE" });
+      end({ cancelled: true });
+      return true;
+    };
     for (const f of files) {
       for (let off = 0; off < f.bytes.length || off === 0; ) {
+        if (await cancelled()) return;
         const chunk = f.bytes.subarray(off, Math.min(off + (1 << 20), f.bytes.length));
         const r = await api(`/api/files/upload?path=${encodeURIComponent(f.path)}&offset=${off}`, {
           method: "POST",
@@ -617,11 +625,12 @@ window.forge_upload = async (text) => {
         if (chunk.length === 0) break;
       }
     }
+    if (await cancelled()) return;
     const plan = await json("/api/files/plan", { op: "write", files: files.map((f) => ({ path: f.path })) });
     if (!plan.ok) return end({ refused: await errorOf(plan) });
     const done = await json("/api/files/apply", { plan: await plan.json() });
     if (!done.ok) return end({ refused: await errorOf(done) });
-    end({ made: job.files.filter((f) => /\.fg$/i.test(f.path)).map((f) => at(f.path)), copied: job.files.filter((f) => !/\.fg$/i.test(f.path)).length, converted: job.files.length > 1 });
+    end(job.result);
   } catch (e) {
     end({ refused: `${job.server} could not be reached mid-upload (${e.message ?? e}). Import ${job.name} again when it is back.` });
   } finally {

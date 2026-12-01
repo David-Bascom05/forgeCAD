@@ -3,8 +3,7 @@
 // (the server's pre-check, chunks, one write), the result list and the files on the server; a drop
 // into the page's own project folder ("This browser", or the folder `forgecad web` serves).
 //   node web/tests/home_import.cjs OUT   (OUT: web/build.sh's output; forge-server and forgecad
-//   built release, or FORGE_SERVER / FORGECAD naming them). FORGE_WEB_SHOTS=DIR keeps pictures at
-//   1400x860 and 480x800.
+//   built release, or FORGE_SERVER / FORGECAD naming them). Its pictures are home_web.cjs's.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -55,33 +54,6 @@ const drop = (p, files, x, y) =>
     },
     [files, x, y],
   );
-
-async function shots(b, url, signedIn, tag) {
-  if (!process.env.FORGE_WEB_SHOTS) return;
-  for (const [w, h] of [[1400, 860], [480, 800]]) {
-    const p = await t.page(b, url.replace(/offscreen=\d+x\d+/, `offscreen=${w}x${h}`), signedIn);
-    // the project's part opens first: Home by its tab
-    await p.waitForFunction(() => window.forgecad?.loaded);
-    await p.evaluate(() => window.forgecad.loaded);
-    await new Promise((r) => setTimeout(r, 500));
-    await click(p, "home:tab");
-    await wait(p, (s) => s.active, "Home");
-    // (the server's place shows once the page has asked who is signed in: clicked until it is in)
-    for (let k = 0; k < 100 && !(await home(p)).place.startsWith("Server"); k++) {
-      // narrow: the places are behind the Places chip
-      if (w <= 850) await click(p, "docs:places");
-      await new Promise((r) => setTimeout(r, 100));
-      await click(p, "docs:place:server:localhost");
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    await wait(p, (s) => s.entries.includes("pump"), "the server's projects");
-    await into(p, "pump");
-    await wait(p, (s) => s.entries.includes("jig.fg"), "pump listed");
-    await new Promise((r) => setTimeout(r, 300));
-    console.log(`  ${t.shot(`home-web-${tag}-${w}x${h}.png`, await t.pixels(p))}`);
-    await p.close();
-  }
-}
 
 (async () => {
   const app = path.resolve(process.argv[2] ?? "web/out");
@@ -159,6 +131,41 @@ async function shots(b, url, signedIn, tag) {
     const left = fs.existsSync(stage) ? fs.readdirSync(stage).flatMap((a) => fs.readdirSync(path.join(stage, a))) : [];
     assert.deepEqual(left, [], "nothing left staged");
     console.log(`ok - dropped: ${h.import.summary}`);
+
+    // Cancel while a chunk is on its way: the row says it stops after that chunk, then nothing is
+    // left (no file, nothing staged). Each chunk is held back a little, so there is a "during".
+    await p.evaluate(() => window.forgecad.fc.app_audit(true));
+    await p.route("**/api/files/upload?**", async (r) => {
+      await new Promise((res) => setTimeout(res, 400));
+      await r.continue();
+    });
+    const big = "0\n".repeat(3 << 20);
+    const rowsBefore = (await home(p)).import.rows.length;
+    await drop(p, [["big.dxf", big]], 900, 520);
+    const started = Date.now();
+    let cancelAt = null;
+    while (!cancelAt && Date.now() - started < 30000) {
+      const st = await p.evaluate(() => window.forgecad.state());
+      const row = st.home.import.rows.find((r) => r.name === "big.dxf");
+      if (row?.state === "working") cancelAt = st.audit?.places?.find(([k]) => k === "import:cancel:big.dxf");
+      if (!cancelAt) await new Promise((r) => setTimeout(r, 30));
+    }
+    assert.ok(cancelAt, "the row's Cancel while it uploads");
+    await new Promise((r) => setTimeout(r, 500));
+    await click(p, "import:cancel:big.dxf");
+    let saying = false;
+    for (let k = 0; k < 40 && !saying; k++) {
+      const st = await p.evaluate(() => window.forgecad.state());
+      saying = !!st.audit?.places?.some(([k]) => k === "import:cancelling:big.dxf");
+      if (!saying) await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.ok(saying, "Cancelling after the current 1 MB…");
+    h = await wait(p, (h) => h.import.rows.length > rowsBefore && h.import.rows.find((r) => r.name === "big.dxf").state === "cancelled", "the upload cancelled");
+    await p.unroute("**/api/files/upload?**");
+    assert.ok(!fs.existsSync(path.join(srvDir, "pump/big.dxf")), "nothing written");
+    const left2 = fs.existsSync(stage) ? fs.readdirSync(stage).flatMap((a) => fs.readdirSync(path.join(stage, a))) : [];
+    assert.deepEqual(left2, [], "nothing left staged after a cancel");
+    console.log("ok - Cancel mid-chunk: said, then nothing left behind");
     t.check(p);
 
     // the page's own project ("This browser", here forgecad web's folder): a drop goes there
@@ -172,7 +179,6 @@ async function shots(b, url, signedIn, tag) {
     assert.equal(fs.readFileSync(path.join(dir, "bracket.fg"), "utf8"), PART);
     console.log("ok - a drop into the page's own project is kept there");
     await p.close();
-    await shots(b, url, signedIn, "server");
     console.log("home_import: all ok");
   } finally {
     await b?.close();

@@ -40,6 +40,8 @@ node web/tests/decal.cjs "$out"
 node web/tests/served.cjs "$out"
 # Home's Import into a server folder (the picker and a drop, uploaded with the session cookie)
 node web/tests/home_import.cjs "$out"
+# Home in the page, state by state (This browser's documents, file operations, Import, a viewer, Account)
+node web/tests/home_web.cjs "$out"
 # hosted end to end: two desktop sessions and a tab on one forge-server (research/hosted/STATUS.md)
 cargo build --release --locked --example hosted_peer
 node web/tests/hosted_e2e.cjs "$out"

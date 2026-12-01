@@ -856,10 +856,21 @@ impl Shell {
         self.places.clear();
         self.view_blocks.clear();
         self.env_sync();
+        // Home's status line is its own: a document's ("valid · 14 cm³ ..") waits for it
+        let home_on = self.home_active();
+        if home_on != self.home.was_on {
+            self.home.was_on = home_on;
+            std::mem::swap(&mut self.status, &mut self.home.other_status);
+        }
         // Home over everything but the title bar, the document strip and the status bar
-        if self.home_active() {
+        if home_on {
             ui.painter().rect_filled(ctx.content_rect(), 0.0, t.bg);
             self.home_ui(ui);
+            // files added this frame (a drop, the picker) start at the next: drawn without waiting
+            // for another event
+            if self.home.docs.import.waiting() {
+                ctx.request_repaint();
+            }
             // File > Import's dialog over Home too: a FreeCAD file opened from Home, or a page's
             self.import_window(&ctx);
             return;
@@ -1477,7 +1488,11 @@ impl Shell {
         p.rect_filled(st, 0.0, t.bar);
         let x = self.voice_status(ui, 6.0, st);
         // an environment owns the status bar too
-        let env_line = self.env_status();
+        let env_line = if self.home_active() {
+            None
+        } else {
+            self.env_status()
+        };
         let status = shown(&self.status).to_string();
         // markup for the agent, on or off
         let mr = Rect::from_min_size(
@@ -1488,7 +1503,7 @@ impl Shell {
         let mr_left = self.import_chip(ui, mr.left(), st);
         let full = if let Some(l) = &env_line {
             l.as_str()
-        } else if self.status.is_empty() && self.unshown {
+        } else if self.status.is_empty() && self.unshown && !self.home_active() {
             "This part built but some of it can't be drawn: fix or delete what the tree marks"
         } else {
             &*status
@@ -1643,6 +1658,10 @@ impl Shell {
         self.note("status:markup", mr);
         if m_resp.clicked() {
             self.agent.markup.toggle();
+        }
+        // Home: none of a document's chips (its issues, a comparison)
+        if self.home_active() {
+            return;
         }
         if self.versions.comparing.is_some() {
             self.compare_status(ui, st);

@@ -131,6 +131,10 @@ pub struct Home {
     pub servers: Option<Vec<Server>>,
     /// Drawn narrow last frame (≤ `NARROW_W`): the nav as chips.
     pub narrow: bool,
+    /// Home was up last frame; the status line of the side not shown (a document's while Home
+    /// is up, Home's own while a document is), swapped back when it is shown again.
+    pub was_on: bool,
+    pub other_status: String,
     /// `[home]` read from the settings once.
     loaded: bool,
     /// `[home]` as last written: written again only when it changed.
@@ -497,6 +501,10 @@ impl Shell {
         if sec == Section::Account && self.home.section != Section::Account {
             self.home.account.reload();
         }
+        if sec != self.home.section {
+            // the last word was about the other section
+            self.status.clear();
+        }
         self.home.section = sec;
     }
 
@@ -558,7 +566,11 @@ impl Shell {
             p.text(
                 pos2(r.left(), y + 2.0),
                 Align2::LEFT_TOP,
-                "This computer only",
+                if cfg!(target_arch = "wasm32") {
+                    "This browser only"
+                } else {
+                    "This computer only"
+                },
                 theme::small(),
                 t.ink,
             );
@@ -576,9 +588,17 @@ impl Shell {
         for sv in &servers {
             let row = Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), 26.0));
             let dot = pos2(row.left() + 6.0, row.center().y);
-            // a dot of 10 px and a word beside it: never colour alone
-            p.circle_filled(dot, 5.0, if sv.signed_in { t.success } else { t.ink2 });
-            let state = if sv.signed_in { "Signed in" } else { "Signed out" };
+            // a dot of 10 px and a word beside it: never colour alone. Offline (its last listing
+            // could not reach it) wins over signed in: a green dot there would say it works
+            let offline = sv.signed_in && self.home.docs.unreachable.contains(&sv.name);
+            let (colour, state) = if offline {
+                (t.warn, "Offline")
+            } else if sv.signed_in {
+                (t.success, "Signed in")
+            } else {
+                (t.ink2, "Signed out")
+            };
+            p.circle_filled(dot, 5.0, colour);
             let g = ui.fonts_mut(|f| f.layout_no_wrap(sv.name.clone(), theme::small(), t.ink));
             p.galley(
                 pos2(row.left() + 16.0, row.center().y - g.size().y * 0.5),
@@ -597,6 +617,9 @@ impl Shell {
                     t.ink2,
                 );
                 self.note(format!("home:where:{}", sv.name), row);
+                if offline {
+                    self.note(format!("home:where:offline:{}", sv.name), row);
+                }
                 if resp.clicked() {
                     asks.push((sv.name.clone(), true));
                 }

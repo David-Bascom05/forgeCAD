@@ -60,6 +60,8 @@ pub enum Reply {
     Done {
         said: String,
         minted: Option<String>,
+        /// The tokens as they are after it (a mint: the new one listed at once).
+        tokens: Option<Vec<Token>>,
     },
     SignedOut(String),
     Failed(String),
@@ -190,6 +192,24 @@ pub fn run(server: &str, ask: &Ask) -> Reply {
             _ => vec![],
         }
     };
+    let tokens_of = |tk: &Json| -> Vec<Token> {
+        list(tk, "tokens")
+            .iter()
+            .map(|t| Token {
+                id: num(t, "id"),
+                kind: text(t, "kind"),
+                label: text(t, "label"),
+                created: num(t, "created"),
+                last_seen: t
+                    .get("last_used")
+                    .and_then(Json::num)
+                    .map_or_else(|| num(t, "last_seen"), |v| v as u64),
+                client: t.get("client").and_then(Json::str).map(str::to_string),
+                address: t.get("address").and_then(Json::str).map(str::to_string),
+                this: matches!(t.get("this"), Some(Json::Bool(true))),
+            })
+            .collect()
+    };
     let res = (|| -> Result<Reply, String> {
         match ask {
             Ask::Load => {
@@ -210,22 +230,7 @@ pub fn run(server: &str, ask: &Ask) -> Reply {
                             created: num(p, "created"),
                         })
                         .collect(),
-                    tokens: list(&tk, "tokens")
-                        .iter()
-                        .map(|t| Token {
-                            id: num(t, "id"),
-                            kind: text(t, "kind"),
-                            label: text(t, "label"),
-                            created: num(t, "created"),
-                            last_seen: t
-                                .get("last_used")
-                                .and_then(Json::num)
-                                .map_or_else(|| num(t, "last_seen"), |v| v as u64),
-                            client: t.get("client").and_then(Json::str).map(str::to_string),
-                            address: t.get("address").and_then(Json::str).map(str::to_string),
-                            this: matches!(t.get("this"), Some(Json::Bool(true))),
-                        })
-                        .collect(),
+                    tokens: tokens_of(&tk),
                     name,
                 })
             }
@@ -241,6 +246,7 @@ pub fn run(server: &str, ask: &Ask) -> Reply {
                 Ok(Reply::Done {
                     said: format!("Your password on {server} is changed."),
                     minted: None,
+                    tokens: None,
                 })
             }
             Ask::Display { display } => {
@@ -257,6 +263,7 @@ pub fn run(server: &str, ask: &Ask) -> Reply {
                         format!("Your display name on {server} is now \u{201c}{d}\u{201d}.")
                     },
                     minted: None,
+                    tokens: None,
                 })
             }
             Ask::Mint { label } => {
@@ -266,9 +273,17 @@ pub fn run(server: &str, ask: &Ask) -> Reply {
                     &format!("/api/accounts/{}/tokens", text(&me, "name")),
                     Some(Json::obj(vec![("label", label.as_str().into())])),
                 )?;
+                // listed at once, under the token shown (not "No device tokens." until a reload)
+                let tk = call(
+                    "GET",
+                    &format!("/api/accounts/{}/tokens", text(&me, "name")),
+                    None,
+                )
+                .ok();
                 Ok(Reply::Done {
                     said: format!("A device token \u{201c}{label}\u{201d} was made on {server}."),
                     minted: Some(text(&got, "token")),
+                    tokens: tk.as_ref().map(tokens_of),
                 })
             }
             Ask::Revoke { id, session } => {
@@ -285,6 +300,7 @@ pub fn run(server: &str, ask: &Ask) -> Reply {
                         "The device token is revoked: it no longer signs in.".into()
                     },
                     minted: None,
+                    tokens: None,
                 })
             }
             Ask::RemovePasskey { id } => {
@@ -296,6 +312,7 @@ pub fn run(server: &str, ask: &Ask) -> Reply {
                 Ok(Reply::Done {
                     said: "The passkey is removed.".into(),
                     minted: None,
+                    tokens: None,
                 })
             }
             Ask::SignOut => {
@@ -398,8 +415,11 @@ impl Shell {
                             a.tokens = tokens;
                             a.loaded = true;
                         }
-                        Reply::Done { said, minted } => {
+                        Reply::Done { said, minted, tokens } => {
                             a.said = Some(said);
+                            if let Some(t) = tokens {
+                                a.tokens = t;
+                            }
                             if minted.is_some() {
                                 a.minted = minted;
                                 a.label.clear();
@@ -476,6 +496,36 @@ impl Shell {
             }
             return;
         };
+        // in a page, until Home's Account is there too (H2): the server's own account page
+        if cfg!(target_arch = "wasm32") {
+            ui.label(
+                RichText::new(format!("Your account on {}", sv.name))
+                    .font(theme::heading())
+                    .color(t.ink),
+            );
+            ui.label(RichText::new(&sv.web).font(theme::small()).color(t.ink2));
+            ui.add_space(S2);
+            ui.label(
+                RichText::new(format!(
+                    "Your profile, password, passkeys, device tokens and sessions are on {}'s own page for now.",
+                    sv.name
+                ))
+                .color(t.ink2),
+            );
+            ui.add_space(S1);
+            let b = ui.add(
+                egui::Button::new(
+                    RichText::new(format!("Manage your account on {}'s page", sv.name)).color(Color32::WHITE),
+                )
+                .fill(t.accent),
+            );
+            let b = b.on_hover_text(format!("Opens {}/console/ in a new tab", sv.web));
+            self.places.push(("account:server_page".into(), b.rect));
+            if b.clicked() {
+                crate::plat::open_url(&format!("{}/console/#/me", sv.web));
+            }
+            return;
+        }
         self.account_poll(&ctx, &sv.name);
         let mut ask: Option<Ask> = None;
         let mut places: Vec<(String, Rect)> = vec![];

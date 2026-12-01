@@ -14,8 +14,9 @@ use forge_lang::files::{self, DiskTree, Plan};
 /// Delete's confirmation: what goes, the documents that use it, and how it is done.
 pub struct Confirm {
     pub path: String,
-    /// "frame.fg line 3: base = part(\"plate.fg\", ..)", one per use.
-    pub lines: Vec<String>,
+    /// Each use as Where used (Files) words it: its kind ("part", "use", ..) and
+    /// `frame.fg:3: base = part("plate.fg")`.
+    pub lines: Vec<(String, String)>,
     /// The files that use it, each once.
     pub users: Vec<String>,
     /// Why it can't be deleted, if it can't.
@@ -50,7 +51,7 @@ impl Confirm {
                 let lines = p
                     .warnings
                     .iter()
-                    .map(|u| format!("{} line {}: {}", u.file, u.line, u.text))
+                    .map(|u| (u.kind.word().to_string(), u.line_text()))
                     .collect();
                 let mut users: Vec<String> = p.warnings.iter().map(|u| u.file.clone()).collect();
                 users.dedup();
@@ -245,8 +246,12 @@ impl Shell {
                 },
             };
         }
-        if chosen.as_ref().is_some_and(|e| e.badges.server.is_some()) {
-            return Some(SERVER_OPS_WHY.into());
+        if let Some(server) = chosen.as_ref().and_then(|e| e.badges.server.clone()) {
+            return Some(if cfg!(target_arch = "wasm32") {
+                SERVER_OPS_WHY.into()
+            } else {
+                format!("It is on {server}: change it from {server}'s place.")
+            });
         }
 
         match op {
@@ -338,11 +343,14 @@ impl Shell {
                     let lines = ws
                         .iter()
                         .map(|w| {
-                            format!(
-                                "{} line {}: {}",
-                                f(w, "file"),
-                                w.get("line").and_then(Json::num).unwrap_or(0.0),
-                                f(w, "text")
+                            (
+                                f(w, "kind"),
+                                format!(
+                                    "{}:{}: {}",
+                                    f(w, "file"),
+                                    w.get("line").and_then(Json::num).unwrap_or(0.0),
+                                    f(w, "text")
+                                ),
                             )
                         })
                         .collect();
@@ -454,8 +462,17 @@ impl Shell {
                         .font(theme::body()),
                     );
                     ui.add_space(S1);
-                    for l in &lines {
-                        ui.label(RichText::new(l).font(theme::code()).color(t.ink2));
+                    // as Files' Where used says them: the kind, then file:line: the line
+                    for (k, (kind, l)) in lines.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            super::super::fgdialog::chip(ui, &t, kind, false);
+                            let r = ui.add(
+                                egui::Label::new(RichText::new(l).font(theme::code()).color(t.ink))
+                                    .truncate(),
+                            );
+                            places.push((format!("docs:confirm:use:{k}"), r.rect));
+                            r.on_hover_text(l);
+                        });
                     }
                 }
                 ui.add_space(S2);

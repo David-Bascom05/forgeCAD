@@ -103,8 +103,10 @@ pub fn why_off(name: &str) -> Option<&'static str> {
     OFF.iter().find(|o| o.0 == name).map(|o| o.2)
 }
 
-/// A server's files are changed by the server's own plan and apply (§3.6), not here yet.
-pub const SERVER_OPS_WHY: &str = "Not in this version yet for a server's files: the server makes, copies and deletes them itself soon. Do it in its project folder on this computer for now.";
+/// In a page, a server's files are not yet changed from here (the desktop uses the server's plan
+/// and apply routes, §3.6).
+pub const SERVER_OPS_WHY: &str =
+    "Not in this version of the page yet: use the desktop app or the server's page.";
 
 /// New's kinds: today's File menu.
 const NEW: [(&str, &str, Action); 5] = [
@@ -139,8 +141,12 @@ pub struct Docs {
     pub confirm: Option<super::fileops::Confirm>,
     /// New folder's name being typed (its dialog is up while Some).
     pub new_folder: Option<(String, Option<String>)>,
-    /// A server place that could not be reached: why, in words.
+    /// Another place or folder was asked for: Home's last word is about where it was (cleared).
+    pub moved: bool,
+    /// A server place that can't be listed: why, in words.
     pub offline: Option<String>,
+    /// The servers last found unreachable (their where row reads Offline until one answers).
+    pub unreachable: std::collections::BTreeSet<String>,
     /// The caller's role on the server folder shown ("editor", "viewer"; None: seen only for what
     /// is inside, or not a server's).
     pub dir_role: Option<String>,
@@ -264,6 +270,13 @@ impl Docs {
                     return;
                 }
                 Ok((w, (entries, offline, role))) => {
+                    if let Place::Server(n) = &w.place {
+                        if offline.as_deref() == Some(unreachable_words(n).as_str()) {
+                            self.unreachable.insert(n.clone());
+                        } else {
+                            self.unreachable.remove(n);
+                        }
+                    }
                     self.offline = offline;
                     self.dir_role = role;
                     self.job = None;
@@ -295,6 +308,10 @@ impl Docs {
             return;
         }
         let w = self.want.clone();
+        self.moved |= self
+            .asked
+            .as_ref()
+            .is_some_and(|a| a.place != w.place || a.dir != w.dir);
         self.scanning = true;
         self.asked = Some(w.clone());
         let (tx, rx) = std::sync::mpsc::channel();
@@ -381,10 +398,16 @@ pub fn place_of(path: &str) -> String {
             return format!("{remote} \u{203a} {project}");
         }
     }
-    if folder.is_empty() {
-        "This computer".into()
+    // a page's files are this browser's
+    let here = if cfg!(target_arch = "wasm32") {
+        "This browser"
     } else {
-        format!("This computer \u{203a} {folder}")
+        "This computer"
+    };
+    if folder.is_empty() {
+        here.into()
+    } else {
+        format!("{here} \u{203a} {folder}")
     }
 }
 
@@ -411,7 +434,9 @@ fn entry(path: &str, with_place: bool) -> Entry {
         .modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs());
+        .map(|d| d.as_secs())
+        // a page's files carry no time (the epoch): none shown, not "1 Jan 1970"
+        .filter(|s| *s > 0);
     if m.is_dir() {
         return Entry {
             name,
@@ -552,6 +577,12 @@ fn scan(w: &Want) -> Scanned {
     }
 }
 
+/// Why a server place shows nothing when its server could not be reached (the page's script says
+/// the same words): the title says it is offline.
+pub fn unreachable_words(name: &str) -> String {
+    format!("{name} could not be reached. Its documents show again when it is back.")
+}
+
 /// A server folder's listing (`GET /api/files?dir=`): what the account sees, with its badges and
 /// thumbnails. Err: why it can't be listed now, in words (it is offline, or signed out).
 #[cfg(not(target_arch = "wasm32"))]
@@ -570,9 +601,7 @@ fn server_list(name: &str, dir: &str) -> Result<(Vec<Entry>, Option<String>), St
     let remote = r.remote();
     let q = forge_remote::query_value(dir);
     let (status, body) = forge_remote::http_send(&remote, "GET", &format!("/api/files?dir={q}"), None)
-        .map_err(|_| {
-            format!("{name} is offline: it could not be reached. Its documents show again when it is back.")
-        })?;
+        .map_err(|_| unreachable_words(name))?;
     if status == 401 {
         return Err(format!(
             "Your sign-in to {name} has ended. Sign in again to see its documents."
@@ -698,6 +727,10 @@ impl Shell {
     pub(super) fn documents_ui(&mut self, ui: &mut egui::Ui, r: Rect) {
         let ctx = ui.ctx().clone();
         self.home.docs.poll(&ctx);
+        // somewhere else now: the last word was about where it was ("Deleted frame-copy.fg.")
+        if std::mem::take(&mut self.home.docs.moved) {
+            self.status.clear();
+        }
         self.docs_server_poll(&ctx);
         // files the page's picker read: into the folder Import names now
         for files in super::web::with(|w| std::mem::take(&mut w.picked)) {
@@ -817,16 +850,28 @@ impl Shell {
                     d.selected = None;
                 } else if let Some(server) = &e.badges.server {
                     // a served document opens from its project's folder on this computer
-                    match super::servers()
+                    // (in a page synced with the server, its project is the page's own)
+                    let page = cfg!(target_arch = "wasm32");
+                    let mut projects: Vec<String> = super::servers()
                         .into_iter()
                         .find(|s| s.name == *server)
-                        .and_then(|s| {
-                            s.projects
-                                .iter()
-                                .map(|p| std::path::Path::new(p).join(&e.path))
-                                .find(|p| p.is_file())
-                        }) {
+                        .map(|s| s.projects)
+                        .unwrap_or_default();
+                    if page {
+                        projects.push("/project".into());
+                    }
+                    match projects
+                        .iter()
+                        .map(|p| std::path::Path::new(p).join(&e.path))
+                        .find(|p| forge_dirs::fs::is_file(p))
+                    {
                         Some(local) => self.open_paths.push(local.to_string_lossy().into_owned()),
+                        None if page => {
+                            self.status = format!(
+                                "{} is on {server} but not in this page's project. Open it from {server}'s page.",
+                                e.name
+                            )
+                        }
                         None => {
                             self.status = format!(
                                 "{} is on {server} but not in its project folder on this computer. Get the project there first, then open it.",
@@ -1323,14 +1368,13 @@ impl Shell {
                 _ => String::new(),
             };
             let mut places = vec![];
-            let hit = crate::shell::ux::empty_state(
-                ui,
-                &t,
-                &format!("{name} is offline"),
-                &why,
-                &["Try again"],
-                &mut places,
-            );
+            // one title, one reason
+            let title = if self.home.docs.unreachable.contains(&name) {
+                format!("{name} is offline")
+            } else {
+                format!("{name} can't be listed now")
+            };
+            let hit = crate::shell::ux::empty_state(ui, &t, &title, &why, &["Try again"], &mut places);
             self.places.extend(places);
             if hit.is_some() {
                 self.home.docs.rescan();
@@ -1628,6 +1672,16 @@ fn row(
     resp.on_hover_text(tip)
 }
 
+/// The lock's hover: where the restriction is set, from the server down. "Restricted at
+/// acme/pump/purchased/: you see shapes only".
+pub fn lock_tip(b: &Badges, at: &str) -> String {
+    let srv = b.server.as_deref().map_or(String::new(), |s| format!("{s}/"));
+    format!(
+        "Restricted at {srv}{}/: you see shapes only",
+        at.trim_end_matches('/')
+    )
+}
+
 /// A server entry's badges after its name, left to right from `at` (its middle): a lock on a
 /// restricted one (its hover says where), Shared, and who has it open ("2 here"). Each is a word or
 /// carries one; the lock's place key is `docs:lock:NAME`.
@@ -1638,7 +1692,7 @@ fn badges(ui: &mut egui::Ui, t: &theme::Theme, b: &Badges, at: egui::Pos2, name:
         let rr = Rect::from_center_size(pos2(x + 8.0, at.y), vec2(16.0, 16.0));
         super::super::icons::draw(&p, rr.min, 16.0, "lock", 1.4, t.warn);
         let resp = ui.interact(rr, ui.scope_id().with(("lock", name)), Sense::hover());
-        resp.on_hover_text(format!("Restricted at {r}: geometry only"));
+        resp.on_hover_text(lock_tip(b, r));
         ui.ctx()
             .data_mut(|d| d.insert_temp(egui::Id::unique(("home-lock", name.to_string())), rr));
         x += 16.0 + S1;

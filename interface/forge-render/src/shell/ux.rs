@@ -498,15 +498,24 @@ pub fn empty_state(
             ui.label(RichText::new(hint).font(theme::small()).color(t.ink2));
         }
         ui.add_space(theme::S2);
-        ui.horizontal_wrapped(|ui| {
-            for (k, a) in actions.iter().enumerate() {
-                let b = ui.button(*a);
-                places.push((format!("empty:{a}"), b.rect));
-                if b.clicked() {
-                    hit = Some(k);
-                }
+        // one action under the words, centred as they are; more wrap from the left
+        if let [a] = actions {
+            let b = ui.button(*a);
+            places.push((format!("empty:{a}"), b.rect));
+            if b.clicked() {
+                hit = Some(0);
             }
-        });
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                for (k, a) in actions.iter().enumerate() {
+                    let b = ui.button(*a);
+                    places.push((format!("empty:{a}"), b.rect));
+                    if b.clicked() {
+                        hit = Some(k);
+                    }
+                }
+            });
+        }
         ui.add_space(theme::S3);
     });
     hit
