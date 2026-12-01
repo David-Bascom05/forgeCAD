@@ -134,12 +134,29 @@ theorem weld_conservative {α : Type} (B : List Name) (binds : List Name) (ρ : 
       (∀ x, x ∉ weld → resolve (B ++ weld) ρ x = resolve B ρ x) :=
   extend_conservative B weld binds ρ h
 
+/-- The decal built-in (`decal.rs`): a named statement that adds nothing to the kernel's history
+(appearance only), resolved in the part's one namespace as the other wired built-ins. -/
+def decal : List Name := ["decal"]
+
+/-- `extend_conservative` for the decal built-in added to any list of built-ins: a document that
+binds no `decal` refuses, and resolves every name, as before. -/
+theorem decal_conservative {α : Type} (B : List Name) (binds : List Name) (ρ : List (Name × α))
+    (h : ∀ x ∈ binds, x ∉ decal) :
+    shadows (B ++ decal) binds = shadows B binds ∧
+      (∀ x v, ρ.lookup x = some v → resolve (B ++ decal) ρ x = resolve B ρ x) ∧
+      (∀ x, x ∉ decal → resolve (B ++ decal) ρ x = resolve B ρ x) :=
+  extend_conservative B decal binds ρ h
+
 /-- A name as the lexer's keyword lists spell it: its characters' codes. -/
 def codes (s : Name) : List Nat := s.toList.map Char.toNat
 
 /-- None of the new names is a keyword: each lexes as an identifier, so the grammar and the proven
 parser are unchanged. -/
 theorem weld_not_keywords : ∀ n ∈ weld ++ memberAnchors, codes n ∉ LL1.Impl.keywords := by
+  decide
+
+/-- `decal` is no keyword: it lexes as an identifier, so the grammar and the parser are unchanged. -/
+theorem decal_not_keywords : ∀ n ∈ decal, codes n ∉ LL1.Impl.keywords := by
   decide
 
 end Builtins

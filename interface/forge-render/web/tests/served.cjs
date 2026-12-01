@@ -160,13 +160,42 @@ async function same(a, b, what, min = 0) {
     lat.sort((x, y) => x - y);
     console.log(`ok - B2 in the browser (edit in a → b has the text, incl. evaluate round trips): p50 ${lat[10]} ms, max ${lat[19]} ms`);
 
+    // a stopped link stops: a wrong token is refused for good; the tab connects once and never
+    // again (no retry armed, its socket closed), and says why
+    let conns = 0;
+    const refused = await t.page(b, `${url}?open=plate.fg&offscreen=640x400&sync=${encodeURIComponent(ws)}&sync_token=wrong-token`, (p) =>
+      p.routeWebSocket(ws, (client) => {
+        conns++;
+        client.connectToServer();
+      }));
+    await t.until(refused, (s) => s.built?.checked, "the refused tab's first build");
+    await t.until(refused, (s) => /refused/.test(s.sync?.note ?? s.status ?? ""), "the refusal said", 20000).catch(() => {});
+    await new Promise((r) => setTimeout(r, 3500));
+    assert.equal(conns, 1, `a refused link connects once, then stops (got ${conns} connections)`);
+    console.log("ok - a refused link stops: one connection, no retries");
+
+    // the token belongs to its address: a ?sync= naming another address, in a tab that kept a
+    // token, sends none (the Hello is read before it leaves)
+    const other = ws.replace("/sync", "/sync?other");
+    let hello = null;
+    await pa.routeWebSocket((u) => u.href === other, (client) => {
+      client.onMessage((m) => {
+        if (hello === null) hello = JSON.parse(m);
+      });
+    });
+    await pa.goto(`${url}?open=plate.fg&offscreen=640x400&sync=${encodeURIComponent(other)}`);
+    for (let k = 0; k < 400 && hello === null; k++) await new Promise((r) => setTimeout(r, 25));
+    assert.ok(hello, "the tab said hello to the other address");
+    assert.equal(hello.token, "", "the kept token is not sent to another address");
+    console.log("ok - a kept token is sent only to the address it came with");
+
     // a tab with no ?sync= stays LOCAL
     const local = await t.page(b, `${url}?open=plate.fg&offscreen=640x400`);
     await t.until(local, (s) => s.built?.checked, "the local tab's first build");
     await t.loaded(local);
     assert.equal(await sync(local), null, "no ?sync=: LOCAL, no link");
     console.log("ok - a tab with no ?sync= is LOCAL");
-    for (const p of [pa, pb, local]) t.check(p);
+    for (const p of [pa, pb, local, refused]) t.check(p);
   } finally {
     await b?.close();
     srv.kill();

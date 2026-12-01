@@ -1,0 +1,26 @@
+# A plate with a boss and holes: the owner's report of sketch mode in perspective
+shared L = 120
+shared W = 80
+shared t = 12
+param top.r = 14
+param top.hx = 12
+param top.hy = 12
+param bolt.d = 8
+param bolts.step = 96
+param bolts2.step = 56
+param bore.d = 12
+
+sketch plan(on: xy) {
+  outline = rect(corner: (0, 0), size: (L, W))
+}
+base = extrude(plan, t)
+sketch top(on: base.end) {
+  c = circle((L / 2, W / 2), r)
+  h = pt(hx, hy)
+  m = pt(L / 2, W / 2)
+}
+boss = extrude(top.c, t)
+bolt = hole(at: top.h, d: d, depth: thru)
+bolts = pattern(of: bolt, layout: lin(along: plan.outline[0].dir, n: count(2), step: step))
+bolts2 = pattern(of: bolts, layout: lin(along: plan.outline[1].dir, n: count(2), step: step))
+bore = hole(at: top.m, d: d, depth: thru)

@@ -11,9 +11,11 @@
 //!
 //! Lines (stdout), all with paths relative to the root, '/'-separated (a stream's lines name its
 //! document DOC+ops):
-//!   DOC OP BODY MESH ERRS          OP 0 = the document as written, k = after the k-th op of its
-//!                                  stream; BODY/MESH are 16 hex digits; ERRS the error kinds
-//!                                  joined by '+' ('-' for none)
+//!   DOC OP BODY MESH ERRS SYNC TEXT  OP 0 = the document as written, k = after the k-th op of
+//!                                  its stream; BODY/MESH are 16 hex digits; ERRS the error kinds
+//!                                  joined by '+' ('-' for none); SYNC and TEXT hosted's own
+//!                                  hashes, the ones clients compare (`forge_sync::run_hash`, '-'
+//!                                  if nothing was built, and `forge_sync::text_hash`)
 //!   DOC OP REFUSED KIND            the k-th op was refused (its typed error's kind)
 //!   DOC OP WARM_DIFFERS BODY MESH  the warm rebuild (the Cache of the previous run, as an editing
 //!                                  app keeps it) gave other bits than a cold build: a divergence
@@ -219,7 +221,7 @@ fn replay(root: &Path, doc: &str, ops: &[Option<Op>], label: &str) {
         return;
     };
     let (run, mut cache) = forge_lang::run(&src, opts(&path), Default::default());
-    println!("{label} 0 {}", hash_run(&run).line());
+    println!("{label} 0 {}", hash_run(&run, &src).line());
     let dir = path.parent().map(Path::to_path_buf);
     let mut text = src;
     for (k, op) in ops.iter().enumerate() {
@@ -238,7 +240,7 @@ fn replay(root: &Path, doc: &str, ops: &[Option<Op>], label: &str) {
         let (warm, c2) = forge_lang::run(&next, opts(&path), cache);
         cache = c2;
         let (cold, _) = forge_lang::run(&next, opts(&path), Default::default());
-        let (hw, hc) = (hash_run(&warm), hash_run(&cold));
+        let (hw, hc) = (hash_run(&warm, &next), hash_run(&cold, &next));
         println!("{label} {k} {}", hc.line());
         if hw != hc {
             println!("{label} {k} WARM_DIFFERS {:016x} {:016x}", hw.body, hw.mesh);
@@ -252,11 +254,20 @@ struct Hashes {
     body: u64,
     mesh: u64,
     errs: String,
+    /// Hosted's own: the hash a client reports for this build (`forge_sync::run_hash`, the
+    /// server's divergence check compares it across clients) and the text's
+    /// (`forge_sync::text_hash`, checked on every Ack and Applied).
+    sync: Option<u64>,
+    text: u64,
 }
 
 impl Hashes {
     fn line(&self) -> String {
-        format!("{:016x} {:016x} {}", self.body, self.mesh, self.errs)
+        let sync = self.sync.map_or_else(|| "-".to_string(), |h| format!("{h:016x}"));
+        format!(
+            "{:016x} {:016x} {} {sync} {:016x}",
+            self.body, self.mesh, self.errs, self.text
+        )
     }
 }
 
@@ -296,7 +307,7 @@ fn mesh_bits(m: &mut BitHasher, b: &forge_topo::Body) {
 /// vertex's point and edge's range, the face count, the error kinds; the mesh at the default
 /// quality. An assembly: each drawn occurrence's body bits and pose, its mobility and
 /// interference count (its parts' meshes are not hashed: the part documents are, on their own).
-fn hash_run(run: &forge_lang::Run) -> Hashes {
+fn hash_run(run: &forge_lang::Run, text: &str) -> Hashes {
     let mut h = BitHasher::new();
     let mut m = BitHasher::new();
     let kinds: Vec<&str> = run.errors.iter().map(|e| e.kind()).collect();
@@ -331,6 +342,8 @@ fn hash_run(run: &forge_lang::Run) -> Hashes {
         } else {
             kinds.join("+")
         },
+        sync: forge_sync::run_hash(run),
+        text: forge_sync::text_hash(text),
     }
 }
 
