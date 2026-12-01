@@ -12,7 +12,7 @@
 mod bendsim;
 mod builtin;
 mod render;
-mod robot;
+mod urdf;
 mod workspaces;
 
 use super::ribbon::{Group, Tool};
@@ -26,8 +26,8 @@ pub const BENDSIM_TAB: usize = 21;
 /// The Machine Builder's (Manufacture's is `CAM_TAB`, 11).
 pub const MACHINE_TAB: usize = 12;
 pub const RENDER_TAB: usize = 22;
-/// The Robot environment's (`robot.rs`), in the slot kept for it.
-pub const ROBOT_TAB: usize = 13;
+/// The URDF environment's (`urdf.rs`), in the slot kept for it.
+pub const URDF_TAB: usize = 13;
 
 /// Every environment, known or still to land.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -37,7 +37,8 @@ pub enum EnvId {
     Thermoform,
     FlatPattern,
     BendSim,
-    Robot,
+    /// URDF: a URDF setup of an assembly (`urdf.rs` here, content `shell/urdf/`).
+    Urdf,
     RenderStudio,
     Drawing,
     Simulation,
@@ -51,7 +52,7 @@ impl EnvId {
         EnvId::Thermoform,
         EnvId::FlatPattern,
         EnvId::BendSim,
-        EnvId::Robot,
+        EnvId::Urdf,
         EnvId::RenderStudio,
         EnvId::Drawing,
         EnvId::Simulation,
@@ -65,7 +66,7 @@ impl EnvId {
             EnvId::Thermoform => "Thermoform",
             EnvId::FlatPattern => "Flat Pattern",
             EnvId::BendSim => "Bend Simulation",
-            EnvId::Robot => "Robot",
+            EnvId::Urdf => "URDF",
             EnvId::RenderStudio => "Render Studio",
             EnvId::Drawing => "Drawing",
             EnvId::Simulation => "Simulation",
@@ -80,7 +81,7 @@ impl EnvId {
             EnvId::Thermoform => "thermoform",
             EnvId::FlatPattern => "flat-pattern",
             EnvId::BendSim => "bendsim",
-            EnvId::Robot => "robot",
+            EnvId::Urdf => "urdf",
             EnvId::RenderStudio => "render",
             EnvId::Drawing => "drawing",
             EnvId::Simulation => "simulation",
@@ -98,7 +99,6 @@ impl EnvId {
         let want = norm(s);
         let alias = match want.as_str() {
             "cam" => Some(EnvId::Manufacture),
-            "urdf" => Some(EnvId::Robot),
             "thermoforming" => Some(EnvId::Thermoform),
             "flat" => Some(EnvId::FlatPattern),
             "bendsimulation" => Some(EnvId::BendSim),
@@ -119,7 +119,7 @@ impl EnvId {
             EnvId::Thermoform => "thicken",
             EnvId::FlatPattern => "flatpattern",
             EnvId::BendSim => "bendtable",
-            EnvId::Robot => "jrevolute",
+            EnvId::Urdf => "urdf",
             EnvId::RenderStudio => "sun",
             EnvId::Drawing => "file",
             EnvId::Simulation => "measure",
@@ -131,7 +131,7 @@ impl EnvId {
         match self {
             EnvId::Manufacture | EnvId::MachineBuilder => "Manufacture",
             EnvId::Thermoform | EnvId::FlatPattern | EnvId::BendSim => "Forming",
-            EnvId::Robot => "Robotics",
+            EnvId::Urdf => "URDF",
             EnvId::RenderStudio => "Visualize",
             EnvId::Drawing => "Document",
             EnvId::Simulation => "Analysis",
@@ -479,6 +479,11 @@ impl Shell {
         {
             return Some(w);
         }
+        if self.env == Some(EnvId::Urdf)
+            && let Some(w) = super::urdf::why_off(self, name)
+        {
+            return Some(w);
+        }
         let id = EnvId::ALL.into_iter().find(|e| e.name() == name)?;
         id.imp().available(self).err().or_else(|| self.env_blocked())
     }
@@ -523,7 +528,7 @@ fn finish_word(id: EnvId) -> &'static str {
         EnvId::Thermoform => "Finish Thermoform",
         EnvId::FlatPattern => "Finish Flat Pattern",
         EnvId::BendSim => "Finish Bend Simulation",
-        EnvId::Robot => "Finish Robot",
+        EnvId::Urdf => "Finish URDF",
         EnvId::RenderStudio => "Finish Render Studio",
         EnvId::Drawing => "Finish Drawing",
         EnvId::Simulation => "Finish Simulation",
@@ -570,6 +575,10 @@ mod tests {
         assert_eq!(EnvId::parse("CAM"), Some(EnvId::Manufacture));
         assert_eq!(EnvId::parse("bend_sim"), Some(EnvId::BendSim));
         assert_eq!(EnvId::parse("nope"), None);
+        // the URDF environment: by its name alone
+        assert_eq!(EnvId::Urdf.key(), "urdf");
+        assert_eq!(EnvId::Urdf.name(), "URDF");
+        assert_eq!(EnvId::parse("robot"), None);
     }
 
     #[test]

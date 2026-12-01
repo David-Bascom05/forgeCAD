@@ -1283,6 +1283,12 @@ impl Error {
             SplinePointsMeet { index, .. } => {
                 format!("the spline's points {index} and {} are one point", index + 1)
             }
+            // the header URDF setups had before: what to write instead
+            UnknownName { name, .. } if name == crate::urdf::RETIRED_HEADER => format!(
+                "unknown name {name}: `{name}` is not a document header; a URDF setup starts with `{}` (name the file ASSEMBLY{})",
+                crate::urdf::HEADER,
+                crate::urdf::SETUP_SUFFIX
+            ),
             UnknownName { name, .. } => format!("unknown name {name}"),
             UnknownMember { ty, member, .. } => format!("{ty:?} has no member {member}"),
             UnknownArg { func, arg, .. } => format!("{func} takes no argument {arg}"),

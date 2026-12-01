@@ -1,0 +1,25 @@
+# The desk arm's wrist knuckle: a barrel turning in the wrist's fork (`a`, the pitch axis this
+# part's z) and a neck to the tool flange (`b`, the tool's roll axis along it).
+shared r_barrel = 15
+shared l_barrel = 32
+shared r_neck = 13
+shared l_neck = 34
+shared round = 2
+properties(part_number: "DA6-06", description: "desk arm wrist knuckle", material: "6061-T6 anodised orange")
+
+sketch plan(on: xy) {
+  c = circle((0, 0), r_barrel)
+  o = pt(0, 0)
+  xl = line((0, 0), (l_neck, 0), construction: true)
+}
+barrel = extrude(plan.c, sym(l_barrel))
+sketch neck_end(on: plane(at: plan.o, normal: plan.xl.dir, x: plan.plane.normal)) {
+  c = circle((0, 0), r_neck)
+}
+neck = extrude(neck_end.c, l_neck)
+sketch tip(on: neck.end) {
+  o = pt(0, 0)
+}
+edge = fillet(edges(of: neck, crease: "convex", shape: "circle"), round)
+a = anchor(plane(at: plan.o, normal: plan.plane.normal, x: plan.xl.dir))
+b = anchor(plane(at: tip.o, normal: plan.xl.dir, x: plan.plane.normal))

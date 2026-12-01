@@ -33,8 +33,8 @@ A **mode of the window over the active document**, for a job that is not modelli
   closes.
 - **Text stays the source of truth.** An environment never holds model data of its own: what it
   makes goes into the document as edit ops (thermoform features, sheet flats) or into a
-  **companion document** linked to it — CAM's `machining` document and the URDF editor's `robot`
-  document are already designed that way. An environment backed by a companion document opens or
+  **companion document** linked to it — CAM's `machining` document and the URDF environment's URDF
+  setup (`arm.urdf.fg`) are designed that way. An environment backed by a companion document opens or
   creates it (linked to the active part) and its Finish returns to the source document's tab.
 
 ## 3. The API
@@ -83,7 +83,7 @@ with its reason, as the ribbon does — no buttons that pretend):
 | **Flat Pattern** | part's sheet | on main: migrate (today's flat_env) |
 | **Bend Simulation** (press brake) | part's sheet, `query bendsim` | on main: migrate (window → env, sim drawn in the view) |
 | **Machine Builder** (+ the shared tool / workholding library builder) | machine definition files | MACHINE-BUILDER branch; adapter spec §5 |
-| **Robot (URDF)** | `robot` document | URDF worker, planned; adapter spec §5 |
+| **URDF** (key `urdf`) | its assembly's URDF setup (`arm.urdf.fg`, `urdf` first) | on main (research/export/urdf-editor.md §0, §6) |
 | **Render Studio** | the document's look (+ a scene file later) | new: shell slot + the existing look/ground/shadow switches and Capture; content by another worker |
 | **Drawing** | `.fgdwg` document | stays a document kind (own tab in the strip, own File > New Drawing); its tile = New Drawing from this part |
 | **Simulation** (FEA / motion) | — | drawn off: "not yet: no structural or motion solver in the kernel" |
@@ -109,8 +109,8 @@ Each owner keeps its own module; the integration (by ENVIRONMENTS, after their b
   groups as a fn `machine::groups(s)` (today the ribbon has only the Manage button) and its
   browser as `machine_side(ui, r)` if it has one. `Action::MachineBuilder` becomes
   `EnterEnv(MachineBuilder)`; the Manage button goes.
-- **URDF editor**: build the robot UI as `shell/robot/` with `groups(s)`, `robot_side(ui, r)`,
-  `robot_ui(ctx)` and `open_for(source) -> Result<RobotWs, String>` (the companion `robot`
-  document, as CAM's). No tab constants.
+- **URDF editor**: built as `shell/urdf/` with `groups(s)`, `urdf_browser(ui, r)`,
+  `urdf_properties(ui, r)` and `open_for(source) -> Result<UrdfWs, String>` (the assembly's URDF
+  setup, as CAM's). No tab constants.
 - **Render Studio worker**: own `shell/env/render.rs`'s content; the slot, tile, enter/exit and a
   first ribbon (Visual Style, Ground, Shadows, Capture) land with the framework.

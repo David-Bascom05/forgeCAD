@@ -37,6 +37,7 @@ node web/tests/import.cjs "$out"
 node web/tests/import_fcstd.cjs "$out"
 node web/tests/clipboard.cjs "$out"
 node web/tests/decal.cjs "$out"
+node web/tests/urdf.cjs "$out"
 # hosted collaboration: two tabs on one part served by forge-server
 node web/tests/served.cjs "$out"
 # hosted end to end: two desktop sessions and a tab on one forge-server (research/hosted/STATUS.md)

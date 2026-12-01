@@ -48,7 +48,7 @@ pub mod query;
 pub mod refactor;
 pub mod release;
 pub mod report;
-pub mod robot;
+pub mod urdf;
 pub mod schematic;
 pub mod shapes;
 pub mod sheet;

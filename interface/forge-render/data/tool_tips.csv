@@ -244,7 +244,7 @@ env,Machine Builder,"Machines as real parts: axes, kinematics and limits, and th
 env,Thermoform,"Thermoforming: convert the shape, simulate the forming, check the wall, make the mould",
 env,Flat Pattern,"The sheet metal part flattened: bend lines, the bend table, DXF out",
 env,Bend Simulation,"The part bent on a press brake, bend by bend: the tools, the order, every clearance through the motion",
-env,Robot,"The robot (URDF) made from the assembly: links, joints, limits, collision shapes",
+env,URDF,"The assembly's URDF setup: links, joints, limits and collision shapes for a robot description; opens its setup, or makes one on the first save",
 env,Render Studio,"The picture of the model: style, ground, shadows and camera",
 env,Drawing,"A drawing of the part: views, dimensions and the title block, in a tab of its own",
 env,Simulation,"Structural and motion analysis of the part",

@@ -23,13 +23,14 @@ if [ "$THREADS" != only ]; then
   wasm-bindgen --target web --no-typescript --out-dir "$out" "$target/wasm32-unknown-unknown/release/forge_render.wasm"
 fi
 cp web/index.html web/boot.js web/app.js web/storage.js web/zip.js "$out/"
-# the examples, for a new browser project: the files a part reads, not the pictures and notes; of
-# the pictures, only the images a part's decal names (`decal("logo.png", ..)`, beside it)
+# the examples, for a new browser project: the files a part reads (a project's materials/*.toml
+# too), not the pictures and notes; of the pictures, only the images a part's decal names
+# (`decal("logo.png", ..)`, beside it)
 rm -rf "$out/examples"
 mkdir -p "$out/examples"
 (cd ../../examples && {
   find . -type f \( -name '*.fg' -o -name '*.step' -o -name '*.stp' -o -name '*.ttf' \
-    -o -name '*.otf' -o -name '*.csv' -o -name '*.dwg' -o -name '*.dxf' \)
+    -o -name '*.otf' -o -name '*.csv' -o -name '*.dwg' -o -name '*.dxf' -o -path '*/materials/*.toml' \)
   grep -rlE --include='*.fg' 'decal\("' . | while read -r f; do
     grep -oE 'decal\("[^"]+"' "$f" | sed 's|^decal("||; s|"$||' | while read -r i; do
       if [ -f "$(dirname "$f")/$i" ]; then echo "$(dirname "$f")/$i"; fi
