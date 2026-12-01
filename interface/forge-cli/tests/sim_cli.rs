@@ -75,12 +75,15 @@ fn simcheck(kind: &str, file: &Path) {
     );
 }
 
+/// A URDF setup exports for both simulators: the folder (model and meshes) and the ZIP, each
+/// model passing its schema. (The two-joint arm: the desk arm's own exports are forge-render's
+/// tests/urdf_reach.rs and forge-urdf's tests/sim.rs, in the library, with no process to start.)
 #[test]
-fn the_desk_arm_exports_for_both_simulators() {
-    let arm = repo("examples/urdf/desk_arm/desk_arm.urdf.fg");
+fn a_robot_exports_for_both_simulators() {
+    let arm = repo("examples/urdf/arm2.urdf.fg");
     let arm = arm.to_str().unwrap();
-    let d = scratch("desk");
-    for (fmt, file) in [("sdf", "desk_arm.sdf"), ("mjcf", "desk_arm.xml")] {
+    let d = scratch("arm2");
+    for (fmt, file) in [("sdf", "arm2.sdf"), ("mjcf", "arm2.xml")] {
         let out = d.join(fmt);
         let (ok, text) = forgecad(&["export", arm, fmt, "-o", out.to_str().unwrap()]);
         assert!(ok, "{text}");
@@ -95,6 +98,17 @@ fn the_desk_arm_exports_for_both_simulators() {
         let members = forge_mesh::zip::read(&std::fs::read(&zip).unwrap(), 1 << 30).unwrap();
         assert_eq!(members[0].0, file);
         assert!(members.len() > 1, "meshes");
+        // the reply names this export's files (not the URDF's it was made from), once
+        let reply = forge_agent::json::Json::parse(text.trim()).unwrap();
+        let files: Vec<String> = match reply.get("files") {
+            Some(forge_agent::json::Json::Arr(xs)) => {
+                xs.iter().filter_map(|x| x.str().map(String::from)).collect()
+            }
+            _ => panic!("{text}"),
+        };
+        let zipped: Vec<String> = members.iter().map(|m| m.0.clone()).collect();
+        assert_eq!(files, zipped, "{text}");
+        assert_eq!(text.matches("\"format\":").count(), 1, "{text}");
     }
 }
 
@@ -128,9 +142,11 @@ fn urdfs_refusals_come_first_and_nothing_is_written() {
 
 #[test]
 fn the_ik_query_answers_typed() {
-    let arm = repo("examples/urdf/desk_arm/desk_arm.urdf.fg");
+    // the two-joint arm: the CLI's typed answers and refusals (the solver itself, on the desk arm
+    // and on closed forms, is forge-urdf's tests/ik.rs and ik_view.rs)
+    let arm = repo("examples/urdf/arm2.urdf.fg");
     let arm = arm.to_str().unwrap();
-    let (ok, text) = forgecad(&["query", arm, "ik", "tool0", "to", "200", "100", "250", "--json"]);
+    let (ok, text) = forgecad(&["query", arm, "ik", "tool0", "to", "200", "50", "35", "--json"]);
     assert!(ok, "{text}");
     assert!(
         text.contains("\"schema\":\"forgecad.ik/1\"") && text.contains("\"reachable\":true"),

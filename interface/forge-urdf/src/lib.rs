@@ -2949,10 +2949,14 @@ fn hull(pts: &[Point3]) -> Option<(Vec<Point3>, Vec<[u32; 3]>)> {
             .total_cmp(&(p[a] - mid).length())
             .then(a.cmp(&b))
     });
+    // (one buffer for every point's visible faces, and the faces it sees taken out in place, in
+    // order: no vectors rebuilt per point, which cost the desk arm's export ~3 s in reallocation)
+    let mut visible: Vec<bool> = Vec::with_capacity(faces.len());
     for k in order {
         let q = &p[k];
-        let visible: Vec<bool> = planes.iter().map(|(n, a)| n.dot(*q - p[*a]) > eps).collect();
-        if !visible.iter().any(|&v| v) {
+        visible.clear();
+        visible.extend(planes.iter().map(|(n, a)| n.dot(*q - p[*a]) > eps));
+        if !visible.contains(&true) {
             continue;
         }
         let mut edges: BTreeSet<(usize, usize)> = BTreeSet::new();
@@ -2968,16 +2972,11 @@ fn hull(pts: &[Point3]) -> Option<(Vec<Point3>, Vec<[u32; 3]>)> {
             .flat_map(|(f, _)| [(f[0], f[1]), (f[1], f[2]), (f[2], f[0])])
             .filter(|&(a, b)| !edges.contains(&(b, a)))
             .collect();
-        let mut keep_f = vec![];
-        let mut keep_p = vec![];
-        for ((f, pl), v) in faces.iter().zip(&planes).zip(&visible) {
-            if !v {
-                keep_f.push(*f);
-                keep_p.push(*pl);
-            }
-        }
-        faces = keep_f;
-        planes = keep_p;
+        // (retain visits each in order, once: the faces kept, in order, as before)
+        let mut seen = visible.iter();
+        faces.retain(|_| !seen.next().copied().unwrap_or(false));
+        let mut seen = visible.iter();
+        planes.retain(|_| !seen.next().copied().unwrap_or(false));
         for (a, b) in horizon {
             let f = [a, b, k];
             planes.push(plane(&f));
