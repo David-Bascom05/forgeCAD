@@ -659,9 +659,10 @@ fn look(p: &Path) -> Seen {
     Some((m.len(), m.modified().ok()?, hash))
 }
 
-/// What `import()` reads beside a part: another system's model file, by its extension.
+/// What `import()` reads beside a part: another system's model file, or a closed mesh, by its
+/// extension.
 pub const MODEL_EXTS: &[&str] = &[
-    "step", "stp", "brep", "igs", "iges", "x_t", "x_b", "xmt_txt", "xmt_bin",
+    "step", "stp", "brep", "igs", "iges", "x_t", "x_b", "xmt_txt", "xmt_bin", "stl", "3mf", "obj",
 ];
 
 pub(crate) fn is_model_file(path: &str) -> bool {

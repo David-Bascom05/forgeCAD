@@ -24,8 +24,10 @@ static SOLIDS: Cache<Body> = Mutex::new(None);
 
 const FONT_KINDS: &[&str] = &["ttf", "otf"];
 pub(crate) const SOLID_KINDS: &[&str] = &[
-    "step", "stp", "brep", "igs", "iges", "x_t", "x_b", "xmt_txt", "xmt_bin",
+    "step", "stp", "brep", "igs", "iges", "x_t", "x_b", "xmt_txt", "xmt_bin", "stl", "3mf", "obj",
 ];
+/// Meshes among them: a closed one is made a faceted solid (`forge_step::mesh`).
+const MESH_KINDS: &[&str] = &["stl", "3mf", "obj"];
 /// The most a file may be: larger ones are refused unread.
 /// Largest media asset that a Forge document can reopen.
 pub const MAX_ASSET_BYTES: u64 = 64 << 20;
@@ -152,6 +154,33 @@ fn is_font(head: &[u8], len: u64) -> bool {
 
 /// Whether a file is a model of the kind its extension says: STEP's header, an
 /// IGES start line, an OpenCascade BREP's banner, a Parasolid transmit file's header or flag.
+/// An STL, 3MF or OBJ as one body: each object a faceted solid.
+fn mesh_solid(ext: &str, data: &[u8]) -> Result<Body, FileProblem> {
+    let bad = |why: String| FileProblem::Unreadable(why);
+    let objects = match ext {
+        "stl" => forge_mesh::read_stl(data)
+            .map(|o| o.0)
+            .map_err(|e| bad(format!("couldn't be read as an STL: {e:?}")))?,
+        "3mf" => forge_mesh::read_3mf(data)
+            .map(|s| s.objects)
+            .map_err(|e| bad(format!("couldn't be read as a 3MF: {e:?}")))?,
+        _ => {
+            let text = std::str::from_utf8(data).map_err(|_| bad("an OBJ is text".into()))?;
+            forge_mesh::read_obj(text).map_err(|e| bad(format!("couldn't be read as an OBJ: {e:?}")))?
+        }
+    };
+    if objects.is_empty() {
+        return Err(bad("no mesh in it".into()));
+    }
+    let mut body = Body::new();
+    for (k, o) in objects.iter().enumerate() {
+        let s = forge_step::mesh::solid(&o.positions, &o.triangles, &forge_step::Limits::default())
+            .map_err(|why| bad(format!("its mesh {} is no solid: {why}", k + 1)))?;
+        body.append(&s);
+    }
+    Ok(body)
+}
+
 fn is_model(ext: &str, head: &[u8]) -> bool {
     match ext {
         "step" | "stp" => {
@@ -255,6 +284,10 @@ pub fn solid(dir: Option<&Path>, root: Option<&Path>, file: &str, span: Span) ->
     let p = find(dir, root, file, SOLID_KINDS, span)?;
     let ext = ext_of(file);
     cached(&SOLIDS, p, |data| {
+        // a mesh: each of its objects a faceted solid, refused unless closed and oriented
+        if MESH_KINDS.contains(&ext.as_str()) {
+            return mesh_solid(&ext, data);
+        }
         // its kind by what it holds (the format's header), else never parsed
         if !is_model(&ext, data) {
             return Err(FileProblem::WrongKind);

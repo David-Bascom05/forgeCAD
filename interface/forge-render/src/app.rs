@@ -436,13 +436,13 @@ fn open_dialog() -> Option<String> {
         .add_filter(
             "Parts, drawings and models",
             &[
-                "fg", "dwg", "DWG", "step", "stp", "STEP", "STP", "igs", "iges", "x_t", "x_b", "brep",
+                "fg", "dwg", "DWG", "step", "stp", "STEP", "STP", "igs", "iges", "x_t", "x_b", "brep", "stl", "3mf", "obj",
             ],
         )
         .add_filter("Forge parts", &["fg"])
         .add_filter("DWG drawings", &["dwg", "DWG"])
         .add_filter(
-            "Models: STEP, IGES, Parasolid, BREP",
+            "Models: STEP, IGES, Parasolid, BREP, STL, 3MF, OBJ",
             crate::gui::gui_docs::MODEL_EXTS,
         )
         .pick_file()?;

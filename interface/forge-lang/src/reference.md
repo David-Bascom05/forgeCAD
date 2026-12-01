@@ -630,8 +630,10 @@ entity(of: IMPORT, solid: N, id: N)   the face (or edges) a STEP file's entity #
                                       file's node index) of solid #solid became
 ```
 
-Files (.ttf/.otf fonts; .step/.stp/.brep/.igs/.iges and Parasolid .x_t/.x_b solids) are found
-beside the part file;
+Files (.ttf/.otf fonts; .step/.stp/.brep/.igs/.iges and Parasolid .x_t/.x_b solids; .stl/.3mf/.obj
+meshes) are found beside the part file. A mesh must be closed and oriented: each object becomes a
+faceted solid, its coplanar triangles merged into planar faces, to model on like any import (an
+open one is `File`, "is no solid: not closed");
 a missing, wrong-kind or unreadable one is `File`. Text: the baseline from the point along the
 plane's x, the letters up its y, `depth` along its normal (cut: into the part); `wrap: R` sets
 it round a cylinder about the plane's normal. Members: `T.top` (embossed letter tops),

@@ -323,6 +323,7 @@ scope).
 | not-names | `interface/forge-lang/src/media.rs::FONT_KINDS` | | file extensions | not a namespace |
 | not-names | `interface/forge-lang/src/media.rs::SOLID_KINDS` | | file extensions | not a namespace |
 | not-names | `interface/forge-lang/src/media.rs::DXF_KINDS` | | file extensions | not a namespace |
+| not-names | `interface/forge-lang/src/media.rs::MESH_KINDS` | | file extensions | not a namespace |
 | not-names | `interface/forge-lang/src/props.rs::STATES` | | values of the `state` property (strings) | not a namespace |
 | not-names | `interface/forge-lang/src/shapes.rs::SOLID` | | feature kinds that make solid, a subset of the `shapes` family | not a namespace |
 | not-names | `interface/forge-lang/src/sheet.rs::METHODS` | | methods of sheet values (`S.edge(..)`, `U.of(..)`), read after `.`, not names in scope | not a namespace |

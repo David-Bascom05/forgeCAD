@@ -69,4 +69,21 @@ fn a_step_file_opens_as_a_part_that_imports_it() {
             .unwrap()
             .contains("import(\"block.step\")")
     );
+    // a closed mesh opens the same way, a faceted solid: the plate as ForgeCAD writes its STL
+    let (run, _) = forge_lang::run(PLATE, forge_lang::Options::default(), Default::default());
+    let stl = forge_lang::meshfile::export(
+        &run,
+        "plate",
+        None,
+        &forge_lang::meshfile::Options::new(forge_lang::meshfile::Format::Stl),
+    )
+    .unwrap();
+    std::fs::write(d.join("plate.stl"), &stl.bytes).unwrap();
+    h.gui.open(d.join("plate.stl").to_str().unwrap());
+    assert!(h.until(built), "{}", h.gui.shell.status);
+    for _ in 0..3 {
+        h.step();
+    }
+    let said = h.gui.shell.fg.as_ref().unwrap().summary.clone();
+    assert!(said.starts_with("valid") && said.contains("10.8"), "{said}");
 }
