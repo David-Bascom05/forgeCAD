@@ -117,10 +117,17 @@ async function local(b, app, [w, h]) {
     await place(p, "docs:place:folder:project", (s) => s.dir === "/project");
     await wait(p, (s) => ["frame.fg", "jig.fg", "plate.fg"].every((n) => s.entries.includes(n)), "the folder listed");
     await shoot(p, "folder-list", w, h);
-    await click(p, "docs:view:grid");
+    // (clicked until it takes: the Places chip's list, when narrow, may still be closing)
+    for (let k = 0; k < 20 && !(await home(p)).grid; k++) {
+      await click(p, "docs:view:grid");
+      await pause(150);
+    }
     await wait(p, (s) => s.grid, "the grid");
     await shoot(p, "folder-grid", w, h);
-    await click(p, "docs:view:list");
+    for (let k = 0; k < 20 && (await home(p)).grid; k++) {
+      await click(p, "docs:view:list");
+      await pause(150);
+    }
     await wait(p, (s) => !s.grid, "the list again");
 
     // New folder: its dialog, a name, Make
@@ -154,7 +161,7 @@ async function local(b, app, [w, h]) {
     await click(p, "docs:delete");
     const c = (await wait(p, (s) => s.confirm, "Delete's confirmation")).confirm;
     assert.deepEqual(c.users, ["frame.fg"]);
-    assert.match(c.lines[0], /^frame\.fg:3: base = part\("plate\.fg"/);
+    assert.equal(c.lines[0], "frame.fg, line 3: placed as base");
     await waitPlaced(p, "docs:confirm:use:0", "its user's row");
     await shoot(p, "delete-users", w, h);
     await click(p, "docs:confirm:cancel");

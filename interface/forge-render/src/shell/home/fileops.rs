@@ -14,8 +14,8 @@ use forge_lang::files::{self, DiskTree, Plan};
 /// Delete's confirmation: what goes, the documents that use it, and how it is done.
 pub struct Confirm {
     pub path: String,
-    /// Each use as Where used (Files) words it: its kind ("part", "use", ..) and
-    /// `frame.fg:3: base = part("plate.fg")`.
+    /// Each use as Where used (Files) words it: the sentence ("frame.fg, line 3: placed as
+    /// base") and the Forge text it is (`base = part("plate.fg", ..)`), shown under it.
     pub lines: Vec<(String, String)>,
     /// The files that use it, each once.
     pub users: Vec<String>,
@@ -39,6 +39,34 @@ pub enum How {
     None,
 }
 
+/// A use said as a sentence: the file, the line, and what it does with the file
+/// ("frame.fg, line 3: placed as base"). Ported from PR C's `use_sentence` in
+/// `interface/forge-render/src/shell/files_ui.rs` (claude/repo-review-mbdrlj-gaps-files,
+/// 602c355b), word for word, taking the use's fields (a server's plan sends them as JSON). Once C
+/// lands on main the two become one: Home calls C's.
+pub fn use_sentence(file: &str, line: u32, kind: &str, call: &str, text: &str) -> String {
+    // the name it is bound to, where the line binds one (`peg = part(..)`)
+    let name = text
+        .split_once('=')
+        .map(|(l, _)| l.trim())
+        .filter(|l| !l.is_empty() && l.chars().all(|c| c.is_alphanumeric() || c == '_'));
+    let what = match (kind, name) {
+        ("part", Some(n)) => format!("placed as {n}"),
+        ("part", None) => "placed".to_string(),
+        ("subassembly", Some(n)) => format!("placed as the subassembly {n}"),
+        ("subassembly", None) => "placed as a subassembly".to_string(),
+        ("use", Some(n)) => format!("its values and functions used as {n}"),
+        ("use", None) => "its values and functions used".to_string(),
+        ("drawing", _) => "drawn".to_string(),
+        ("in_context", _) => "a plane taken from it".to_string(),
+        ("source", _) => "the robot's source".to_string(),
+        (_, Some(n)) => format!("read by {call} as {n}"),
+        (_, None) if !call.is_empty() => format!("read by {call}"),
+        (_, None) => "read".to_string(),
+    };
+    format!("{file}, line {line}: {what}")
+}
+
 impl Confirm {
     /// The files that use what goes (each named once).
     pub fn users(&self) -> Vec<String> {
@@ -51,7 +79,12 @@ impl Confirm {
                 let lines = p
                     .warnings
                     .iter()
-                    .map(|u| (u.kind.word().to_string(), u.line_text()))
+                    .map(|u| {
+                        (
+                            use_sentence(&u.file, u.line, u.kind.word(), &u.call, &u.text),
+                            u.text.clone(),
+                        )
+                    })
                     .collect();
                 let mut users: Vec<String> = p.warnings.iter().map(|u| u.file.clone()).collect();
                 users.dedup();
@@ -344,13 +377,14 @@ impl Shell {
                         .iter()
                         .map(|w| {
                             (
-                                f(w, "kind"),
-                                format!(
-                                    "{}:{}: {}",
-                                    f(w, "file"),
-                                    w.get("line").and_then(Json::num).unwrap_or(0.0),
-                                    f(w, "text")
+                                use_sentence(
+                                    &f(w, "file"),
+                                    w.get("line").and_then(Json::num).unwrap_or(0.0) as u32,
+                                    &f(w, "kind"),
+                                    &f(w, "call"),
+                                    &f(w, "text"),
                                 ),
+                                f(w, "text"),
                             )
                         })
                         .collect();
@@ -462,17 +496,16 @@ impl Shell {
                         .font(theme::body()),
                     );
                     ui.add_space(S1);
-                    // as Files' Where used says them: the kind, then file:line: the line
-                    for (k, (kind, l)) in lines.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            super::super::fgdialog::chip(ui, &t, kind, false);
-                            let r = ui.add(
-                                egui::Label::new(RichText::new(l).font(theme::code()).color(t.ink))
-                                    .truncate(),
-                            );
-                            places.push((format!("docs:confirm:use:{k}"), r.rect));
-                            r.on_hover_text(l);
-                        });
+                    // as Files' Where used says them: the sentence, the Forge text under it
+                    for (k, (sentence, text)) in lines.iter().enumerate() {
+                        let r = ui.label(RichText::new(sentence).font(theme::body()).color(t.ink));
+                        places.push((format!("docs:confirm:use:{k}"), r.rect));
+                        let r = ui.add(
+                            egui::Label::new(RichText::new(text).font(theme::code()).color(t.ink2))
+                                .truncate(),
+                        );
+                        r.on_hover_text(text);
+                        ui.add_space(2.0);
                     }
                 }
                 ui.add_space(S2);

@@ -7,11 +7,11 @@ Native shots come from the GUI tests (`interface/forge-render/tests/home_ui.rs`,
 - `home-documents.png`, `home-recent.png`, `home-grid.png`: local Documents, Recent, and the grid with thumbnails.
 - `home-server.png`, `home-server-grid.png`: a server place (`acme › pump`) with the lock (its hover: "Restricted at acme/pump/purchased/: you see shapes only"), Shared and "1 here" badges.
 - `home-server-offline.png`: the server stopped. The where row reads Offline with an amber dot, and the place shows one title, one reason and Try again, centred.
-- `home-server-viewer-drop.png`: a viewer mid-drag over `shared`: the refusal highlight with "You can't add files to shared: you're a viewer." The drop is not taken. Moving folders cleared the last status.
-- `home-delete.png`, `home-delete-users.png`: Delete's confirmation, shot once its fade-in is over. Users are named as Files' Where used names them: the kind, then `frame.fg:3: base = part("plate.fg", …)`. "Delete anyway" is separate.
+- `home-server-viewer-drop.png`: a viewer mid-drag over `shared`: the refusal highlight with "You can't add files to shared: you're a viewer." centred in it, clear of the column headers. The drop is not taken. Moving folders cleared the last status.
+- `home-delete.png`, `home-delete-users.png`: Delete's confirmation, shot once its fade-in is over. Each user reads as Files' Where used reads it, "frame.fg, line 3: placed as base", with the Forge text under it in code style. "Delete anyway" is separate.
 - `home-import.png`, `home-import-chip.png`, `home-import-result.png`: Import's tray, the status chip, and the result rows. A `.fg` reads "Copied to …", matching the summary's "file copied". Refusals wrap inside the tray.
 - `home-account.png`, `home-account-token.png`: Account, and a device token shown once, already listed under it ("build server", with Revoke).
-- `home-narrow*.png`: the narrow layout. The nav is chips, and in the tray the import limits and Open buttons sit under the words.
+- `home-narrow*.png`: the narrow layout. The nav is chips, and in the tray the import limits and Open buttons sit under the words. The tray has room for a whole refusal and scrolls to the newest row.
 
 The status bar on Home carries Home's own line. A document's status and its Issues chip return with the document.
 

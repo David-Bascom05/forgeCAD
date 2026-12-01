@@ -1198,7 +1198,13 @@ fn import_picks_drops_keeps_both_cancels_and_refuses_in_words() {
         .map(|e| e.unwrap().file_name())
         .collect();
     assert_eq!(before.len(), after.len(), "nothing left behind");
-    // Open from the result opens the part
+    // Open from the result opens the part (the tray shows its newest row: scrolled up to it)
+    let tray = h.placed("import:tray").unwrap();
+    h.move_to(tray.center().x, tray.bottom() + 40.0);
+    for _ in 0..5 {
+        h.wheel(400.0);
+        h.step();
+    }
     assert!(h.click("import:open:frame.fg"));
     wait(&mut h, "frame.fg open", built);
     assert!(!h.gui.shell.home_active());
@@ -1303,9 +1309,30 @@ fn new_folder_copy_and_delete_with_its_users_named() {
     h.step();
     let c = h.gui.shell.home.docs.confirm.as_ref().expect("the confirmation");
     assert_eq!(c.users(), ["frame.fg"]);
-    // in Where used's words: the kind, then file:line: the line
-    assert_eq!(c.lines[0].0, "part", "{:?}", c.lines);
-    assert!(c.lines[0].1.starts_with("frame.fg:3: "), "{:?}", c.lines);
+    // in Where used's words (PR C's use_sentence): the sentence, the Forge text under it
+    assert_eq!(c.lines[0].0, "frame.fg, line 3: placed as base", "{:?}", c.lines);
+    assert!(
+        c.lines[0].1.starts_with("base = part(\"plate.fg\""),
+        "{:?}",
+        c.lines
+    );
+    use forge_render::shell::home::fileops::use_sentence;
+    assert_eq!(
+        use_sentence("top.fg", 4, "part", "part", "peg = part(\"peg.fg\")"),
+        "top.fg, line 4: placed as peg"
+    );
+    assert_eq!(
+        use_sentence("a.fg", 2, "use", "use", "lib = use(\"lib.fg\")"),
+        "a.fg, line 2: its values and functions used as lib"
+    );
+    assert_eq!(
+        use_sentence("d.fg", 1, "drawing", "", "view(\"x.fg\")"),
+        "d.fg, line 1: drawn"
+    );
+    assert_eq!(
+        use_sentence("p.fg", 7, "data", "import", "import(\"m.step\")"),
+        "p.fg, line 7: read by import"
+    );
     assert!(h.placed("docs:confirm:delete").is_some());
     assert!(h.placed("docs:confirm:use:0").is_some());
     shot(&mut h, "home-delete-users");
