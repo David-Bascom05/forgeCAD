@@ -829,3 +829,26 @@ far beyond that.
 7. Replica, managed failover drill, backups and the monthly restore drill (17.2–17.3). **S**
 Exit: two regions' B2/B3/B4 measured; a failover drill under load with 0 acked ops lost and every
 client converged; a restore drill matching every document's head hash.
+
+### 17.10 Decided by the owner, 2026-11-30 (supersedes 17.0 where they differ)
+
+The owner ruled on research/hosted/PHASE2-QUESTIONS.md. Where this list and the tables above
+disagree, this list holds.
+
+| question | decision |
+|---|---|
+| deployment (Q3, Q6) | **self-hosted only**, by the owner, on their own hardware, reachable over the open internet. No cloud provider, no managed services, no pricing, billing, metering or tiers (Q6 and Q9 dropped) |
+| TLS (Q3) | **HTTPS/WSS mandatory**, terminated by a reverse proxy in front (Caddy shipped: automatic Let's Encrypt; nginx also works). forge-server stays plain HTTP on loopback and **refuses a non-loopback bind**. No TLS inside forge-server. Shipped: a sample Caddyfile, systemd units, a one-page deploy doc |
+| dependencies (Q0) | server-only: a Postgres driver, argon2, p256 / ed25519 for passkeys, getrandom if needed; our own SHA-256; written into docs/dependencies.md. Nothing else without asking |
+| store (Q4) | **self-run Postgres on the same machine, no standby.** Shipped and documented backups: nightly `pg_dump` and WAL archiving to a second disk, with a restore script that is tested. The file-log store stays for development |
+| accounts (Q1) | our own accounts: passwords (Argon2id; OWASP length and a breached-password check), optional passkeys, owner-minted device tokens for scripts and CI. No OIDC for now. Sessions 12 h. Password reset by an admin or owner (no email service) |
+| sharing (Q2) | **orgs and teams in the first release.** Roles viewer, commenter, editor, admin, granted to a user or a team at org, project or folder scope, inherited downward; a folder can also restrict (only team X sees `purchased/`). Must ship: the effective-permissions view ("who can see this and why") and the audit log. Membership server-side only; no edit links. **Hidden parts** in a visible assembly: shown in full (render, measure, section), never editable in context, never opened, no file, history or params; the server serves their built geometry, never their source; selection on them is reference picks only (measure; mate to it if the assembly's own role allows) |
+| offline (Q7) | yes: edits from a cold open (the base kept on disk with the text), then the refusal list on reconnect |
+| presence (Q8) | a bubble per user with the username and the feature they have open. No cursors |
+| release (Q10) | anyone who can edit may release; no policy file, two-person rule or approver step. The signed-in account is recorded as the releaser, and the release tag is signed with the server's key |
+| compute workers (Q5) | shelved. Hidden parts get a narrow on-demand server build, cached by (content hash, kernel id) |
+| defaults approved with the plan | the breached-password list is bundled offline (SecLists, MIT), with an online k-anonymity check opt-in and off by default; full git clones only for members who can see the whole project (others are served-only); release tags are ed25519 SSH signatures; CI runs a Postgres service container |
+
+Every feature ships its app UI with GUI tests and the UX lead's OK, and every .fg or protocol change
+extends its Lean model. Work lands as P1 (server foundation: store, accounts, deploy), P2
+(sharing), P3 (offline, presence, release) and P4 (the app UI for all of them, with a checklist).

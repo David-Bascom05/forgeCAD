@@ -68,6 +68,8 @@ record F [--path NAME] [--seconds S] [--fps N] [--size WxH] [--frames] [--out F.
                             the app's view, no window: a camera_path, the environment's
                             timeline, or a turntable, to MP4 (ffmpeg) or PNG frames
 export F [ap214|ap242] [tol MM] [-o F.step] | dxf [SHEET] | dwg [SHEET]
+export F bom [csv|xlsx] [top|flat] [-o F-bom.xlsx]
+                            an assembly's bill of materials, its `bom(columns:, level:)`'s table
 export F stl|3mf|obj [tol MM] [angle DEG] [ascii] [normals] [faces] [flat] [-o F.3mf]
                             meshes: an object per solid (an assembly's: per part, a 3MF item
                             per occurrence; flat: one each), tol 0.01 mm, angle 15 deg by

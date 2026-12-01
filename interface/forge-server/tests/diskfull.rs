@@ -70,6 +70,7 @@ fn a_full_disk_refuses_edits_keeps_the_log_whole_and_recovers() {
         name: "full".into(),
         url: format!("ws://{at}/sync"),
         token: TOKEN.into(),
+        ca: None,
     };
     let s = Session::start(&remote, "part.fg", None).unwrap();
     wait("joined", || s.ready());

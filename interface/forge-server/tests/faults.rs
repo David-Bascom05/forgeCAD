@@ -93,6 +93,7 @@ fn remote(port: u16, u: usize) -> Remote {
         name: "faults".into(),
         url: format!("ws://127.0.0.1:{port}/sync"),
         token: token(u),
+        ca: None,
     }
 }
 
