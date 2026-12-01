@@ -21,6 +21,16 @@ fn step_of_plate() -> String {
     forge_lang::export::step(&run, "block").unwrap().remove(0).text
 }
 
+/// `FORGE_UI_SHOTS=DIR` keeps the picture.
+fn shot(h: &mut Headless, name: &str) {
+    if let Some(d) = std::env::var("FORGE_UI_SHOTS").ok().map(std::path::PathBuf::from) {
+        std::fs::create_dir_all(&d).unwrap();
+        if let Ok(png) = h.png() {
+            std::fs::write(d.join(format!("native-{name}.png")), png).unwrap();
+        }
+    }
+}
+
 fn active(h: &Headless) -> String {
     h.gui.documents()[h.gui.active_document()]
         .path
@@ -52,6 +62,7 @@ fn a_step_file_opens_as_a_part_that_imports_it() {
     }
     let said = h.gui.shell.fg.as_ref().unwrap().summary.clone();
     assert!(said.starts_with("valid") && said.contains("10.8"), "{said}");
+    shot(&mut h, "open-step");
     // again: the same part, nothing new written
     h.gui.open(step.to_str().unwrap());
     h.step();

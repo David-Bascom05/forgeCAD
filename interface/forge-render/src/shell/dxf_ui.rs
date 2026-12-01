@@ -199,11 +199,13 @@ impl super::Shell {
                     d.choose(&path, &f);
                 }
                 if !d.layers.is_empty() {
-                    ui.label(
-                        egui::RichText::new("Layers (none chosen: all)")
-                            .font(sans(12.0))
-                            .color(t.ink),
-                    );
+                    // what the sketch will take, said as it stands
+                    let took = if d.chosen.is_empty() {
+                        "Layers: all (choose to take only some)".to_string()
+                    } else {
+                        format!("Layers: {}", d.chosen.join(", "))
+                    };
+                    ui.label(egui::RichText::new(took).font(sans(12.0)).color(t.ink));
                     ui.horizontal_wrapped(|ui| {
                         for (l, n) in d.layers.clone() {
                             let on = d.chosen.contains(&l);

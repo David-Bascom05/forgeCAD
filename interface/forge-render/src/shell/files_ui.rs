@@ -429,10 +429,15 @@ impl super::Shell {
                             FilesMode::Move => "Move",
                             _ => "Pack and Go…",
                         };
+                        // the dialog's own action, in the primary accent while it can be done
+                        let on = why.is_none();
+                        let text = egui::RichText::new(label)
+                            .font(super::theme::medium(12.0))
+                            .color(if on { egui::Color32::WHITE } else { t.ink2 });
                         let r = ui
                             .add_enabled(
-                                why.is_none(),
-                                egui::Button::new(egui::RichText::new(label).font(sans(12.0))),
+                                on,
+                                egui::Button::new(text).fill(if on { t.accent } else { t.raised }),
                             )
                             .on_disabled_hover_text(why.clone().unwrap_or_default());
                         places.push(("files:ok".into(), r.rect));

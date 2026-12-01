@@ -116,20 +116,19 @@ fn a_door_made_flexible_turns_to_meet_its_guide() {
     assert!(errors(&h).is_empty(), "{:?}", errors(&h));
     let a = h.gui.shell.fg.as_ref().unwrap().asm.as_ref().unwrap();
     assert!(a.insts.iter().any(|i| i.path == "door" && i.flexible));
+    for _ in 0..10 {
+        h.step();
+    }
+    shot(&mut h, "asm-flexible-row");
     // the menu as it is now, kept as the shot: Make Rigid, which writes it back
     let r = h.placed("asm:row:s:door").unwrap();
     h.move_to(r.center().x, r.center().y);
     h.step();
     h.right_click_here();
-    for _ in 0..3 {
+    for _ in 0..20 {
         h.step();
     }
-    if let Some(dir) = std::env::var("FORGE_UI_SHOTS").ok().map(PathBuf::from) {
-        std::fs::create_dir_all(&dir).unwrap();
-        if let Ok(png) = h.png() {
-            std::fs::write(dir.join("native-asm-flexible.png"), png).unwrap();
-        }
-    }
+    shot(&mut h, "asm-flexible");
     assert!(h.click("asm:menu:jrevolute"));
     for _ in 0..4 {
         h.step();
@@ -137,4 +136,14 @@ fn a_door_made_flexible_turns_to_meet_its_guide() {
     assert!(h.until(built));
     let src = h.gui.fg.as_ref().unwrap().src.clone();
     assert!(src.contains("flexible: false"), "{src}");
+}
+
+/// `FORGE_UI_SHOTS=DIR` keeps the picture.
+fn shot(h: &mut Headless, name: &str) {
+    if let Some(dir) = std::env::var("FORGE_UI_SHOTS").ok().map(PathBuf::from) {
+        std::fs::create_dir_all(&dir).unwrap();
+        if let Ok(png) = h.png() {
+            std::fs::write(dir.join(format!("native-{name}.png")), png).unwrap();
+        }
+    }
 }

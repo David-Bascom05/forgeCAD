@@ -37,6 +37,16 @@ fn open(h: &mut Headless, d: &std::path::Path, name: &str, text: &str) {
     assert!(h.until(built), "{}", h.gui.shell.status);
 }
 
+/// `FORGE_UI_SHOTS=DIR` keeps the picture.
+fn shot(h: &mut Headless, name: &str) {
+    if let Some(d) = std::env::var("FORGE_UI_SHOTS").ok().map(std::path::PathBuf::from) {
+        std::fs::create_dir_all(&d).unwrap();
+        if let Ok(png) = h.png() {
+            std::fs::write(d.join(format!("native-{name}.png")), png).unwrap();
+        }
+    }
+}
+
 fn export(h: &mut Headless, ap242: bool) {
     h.gui.shell.offer = None;
     h.gui.shell.out.push(Action::ExportStep(ap242));
@@ -54,6 +64,15 @@ fn a_part_is_offered_as_step_and_a_broken_one_says_why() {
     std::fs::create_dir_all(&d).unwrap();
     h.step();
     open(&mut h, &d, "plate.fg", PLATE);
+    // File › Export STEP… and its AP242 twin, offered for the part
+    assert!(h.click("file"), "no File menu");
+    for _ in 0..20 {
+        h.step();
+    }
+    assert!(h.gui.shell.place("file-menu:Export STEP…").is_some());
+    shot(&mut h, "file-export-step");
+    h.gui.shell.file_menu = false;
+    h.step();
     export(&mut h, false);
     let o = h.gui.shell.offer.clone().expect("the STEP offered");
     assert_eq!((o.name.as_str(), o.ext), ("plate.step", "step"));
