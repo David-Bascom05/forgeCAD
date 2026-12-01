@@ -1180,6 +1180,31 @@ fn collapsing(
     places.push((format!("simplify:group:{key}"), r.header_response.rect));
 }
 
+/// What you picked, and Clear picks: under the details, so they stay in view above it.
+fn picks_line(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, places: &mut Places) {
+    let picked: usize = p.remove_faces.values().map(BTreeSet::len).sum();
+    let kept: usize = p.keep_faces.values().map(BTreeSet::len).sum();
+    if picked + kept > 0 {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "{} · {}",
+                    plural(picked, "face picked to remove", "faces picked to remove"),
+                    plural(kept, "kept", "kept")
+                ))
+                .font(theme::small())
+                .color(t.ink),
+            );
+            let b = ui.small_button("Clear picks");
+            places.push(("simplify:clear".into(), b.rect));
+            if b.clicked() {
+                p.remove_faces.clear();
+                p.keep_faces.clear();
+            }
+        });
+    }
+}
+
 fn features(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, sys: System, places: &mut Places) {
     section(ui, t, "Features to remove");
     // three groups, each open while one of its rules is on (holes, by default), so the details
@@ -1286,32 +1311,6 @@ fn features(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, sys: System, places: &
         },
     );
     ui.add_space(S1);
-    let picked: usize = p.remove_faces.values().map(BTreeSet::len).sum();
-    let kept: usize = p.keep_faces.values().map(BTreeSet::len).sum();
-    note(
-        ui,
-        t,
-        "Click a highlighted detail in the view to keep it; click any other face to remove it",
-    );
-    if picked + kept > 0 {
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(format!(
-                    "{} · {}",
-                    plural(picked, "face picked to remove", "faces picked to remove"),
-                    plural(kept, "kept", "kept")
-                ))
-                .font(theme::small())
-                .color(t.ink),
-            );
-            let b = ui.small_button("Clear picks");
-            places.push(("simplify:clear".into(), b.rect));
-            if b.clicked() {
-                p.remove_faces.clear();
-                p.keep_faces.clear();
-            }
-        });
-    }
     // the details found, each to hover (lit in the view) and click (kept or removed)
     let rows: Vec<(usize, Change)> = p
         .ready()
@@ -1324,7 +1323,11 @@ fn features(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, sys: System, places: &
                 .collect()
         })
         .unwrap_or_default();
+    // the hint under the details it is about (one line: the details stay in view)
+    let hint = "Click a detail, here or in the view, to keep or remove it";
     if rows.is_empty() {
+        note(ui, t, hint);
+        picks_line(ui, t, p, places);
         return;
     }
     ui.add_space(S1);
@@ -1422,10 +1425,12 @@ fn features(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, sys: System, places: &
             }
         }
     });
+    note(ui, t, hint);
     p.hover = hover;
     if let Some((part, face)) = click {
         p.toggle(&part, face);
     }
+    picks_line(ui, t, p, places);
 }
 
 fn capital(s: &str) -> String {

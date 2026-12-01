@@ -109,7 +109,7 @@ fn simplify_previews_keeps_a_click_writes_the_clis_document_and_updates_from_its
     let d = scratch("plate");
     let file = d.join("plate.fg");
     std::fs::write(&file, PLATE).unwrap();
-    let Some(mut h) = open((1400.0, 860.0), &file) else {
+    let Some(mut h) = open((1280.0, 800.0), &file) else {
         return;
     };
     shot(&mut h, "simplify-0-before");
