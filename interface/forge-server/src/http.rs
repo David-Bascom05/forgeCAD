@@ -803,8 +803,29 @@ fn same_origin(q: &forge_ws::Request, origins: &[String]) -> bool {
 
 /// Answers one API request; the connection closes after it.
 pub fn serve(mut r: std::io::BufReader<TcpStream>, mut w: TcpStream, q: forge_ws::Request, api: &Api) {
-    let reply = handle(&mut r, &q, api);
+    // a page of an origin the server was told to trust (`--origin`, the app served apart from
+    // it): its fetches may carry the session cookie and read the answer (CORS). Anyone else's
+    // get no such headers, so a browser keeps the answer from them.
     let mut headers: Vec<(&str, String)> = vec![];
+    if let Some(o) = q
+        .header("origin")
+        .filter(|o| api.origins.iter().any(|x| x.eq_ignore_ascii_case(o)))
+    {
+        headers.push(("Access-Control-Allow-Origin", o.to_string()));
+        headers.push(("Access-Control-Allow-Credentials", "true".into()));
+        headers.push(("Vary", "Origin".into()));
+        if q.method == "OPTIONS" {
+            headers.push(("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE".into()));
+            headers.push((
+                "Access-Control-Allow-Headers",
+                "Content-Type, Authorization".into(),
+            ));
+            headers.push(("Access-Control-Max-Age", "600".into()));
+            let _ = forge_ws::respond(&mut w, 204, "text/plain", &headers, b"");
+            return;
+        }
+    }
+    let reply = handle(&mut r, &q, api);
     if let Some(c) = reply.cookie {
         headers.push(("Set-Cookie", c));
     }

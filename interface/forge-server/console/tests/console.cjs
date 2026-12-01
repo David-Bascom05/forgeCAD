@@ -211,7 +211,8 @@ async function main() {
     await heading('My account');
     const links = await nav.getByRole('link').allTextContents();
     assert.deepStrictEqual(links, ['My account', 'Permissions', 'Release key'], 'bo sees ' + links);
-    assert.strictEqual(await page.getByRole('button', { name: /Mint a device token/ }).count(), 0, 'no minting for a member');
+    // a member mints their own device tokens (HOME.md §4), never another's
+    assert.ok((await page.getByRole('button', { name: /Mint a device token for me/ }).count()) > 0, 'a member mints their own');
     await page.goto(base + '#/accounts');
     await heading('My account'); // not a screen for bo: back to their own
     await page.goto(base + '#/audit');
