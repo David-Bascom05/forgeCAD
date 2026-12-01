@@ -4,7 +4,7 @@
 //   cargo build --release -p forge-server
 //   node interface/forge-server/console/tests/console.cjs
 //
-// FORGE_SERVER_BIN names the binary (default: $CARGO_TARGET_DIR or target/, release/forge-server).
+// FORGE_SERVER_BIN or FORGE_SERVER (as CI and web/tests name it) names the binary (default: $CARGO_TARGET_DIR or target/, release/forge-server).
 // Screenshots go to research/hosted/shots/console-*.png. Exits non-zero on the first failure.
 'use strict';
 
@@ -16,7 +16,7 @@ const path = require('path');
 const assert = require('assert');
 
 const REPO = path.resolve(__dirname, '../../../..');
-const BIN = process.env.FORGE_SERVER_BIN ||
+const BIN = process.env.FORGE_SERVER_BIN || process.env.FORGE_SERVER ||
   path.join(process.env.CARGO_TARGET_DIR || path.join(REPO, 'target'), 'release', 'forge-server');
 const SHOTS = path.join(REPO, 'research/hosted/shots');
 const ADMIN_PW = 'violet staircase under rain';
