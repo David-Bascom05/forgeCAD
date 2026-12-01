@@ -1451,6 +1451,7 @@ impl CamWs {
             "fixture",
             "up",
             "spin",
+            "rotary",
         ] {
             out.push((k, get(k)));
         }

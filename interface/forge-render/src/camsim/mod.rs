@@ -737,9 +737,10 @@ pub fn part_triangles(s: &SimSetup) -> Vec<[[f64; 3]; 3]> {
         return vec![];
     };
     let map = |p: forge_math::Point3| -> [f64; 3] {
-        match (s.turned, s.pose) {
-            (Some(h), _) => [p.x, -p.y, h - p.z],
-            (None, Some(r)) => forge_cam::pose::apply(&r, [p.x, p.y, p.z]),
+        match (s.turned, s.pose, &s.tilt) {
+            (Some(h), _, _) => [p.x, -p.y, h - p.z],
+            (None, Some(r), _) => forge_cam::pose::apply(&r, [p.x, p.y, p.z]),
+            (None, None, Some((t, _))) => t.apply([p.x, p.y, p.z]),
             _ => [p.x, p.y, p.z],
         }
     };
@@ -747,7 +748,7 @@ pub fn part_triangles(s: &SimSetup) -> Vec<[[f64; 3]; 3]> {
         .iter()
         .map(|t| {
             let v = t.map(|i| map(m.positions[i as usize]));
-            // turning over mirrors y and z, a pose is a rotation: the winding is kept
+            // turning over mirrors y and z, a pose or a tilt is a rotation: the winding is kept
             v
         })
         .collect()

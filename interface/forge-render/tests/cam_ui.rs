@@ -1702,3 +1702,73 @@ fn a_freeform_core_is_finished_and_certified() {
     w.command(forge_render::shell::cam::Cmd::Select("fin".into()));
     shot(&mut h, "cam-freeform-loft");
 }
+
+/// An indexed setup (examples/machined/tilted_cam.fg on the UMC-750): the setup sheet offers what
+/// points up the spindle on a machine with rotaries (a hole's axis, a direction), the rotaries
+/// the run solved and the other solution, and the computed work offset; the tilted setup's
+/// paths are drawn on the part as it is turned; the machine plays the program with the table
+/// indexed.
+#[test]
+fn an_indexed_setup_shows_its_rotaries_and_plays_on_the_trunnion() {
+    let ex = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/machined"));
+    let dir = std::env::temp_dir().join(format!("fg-cam-ui-{}-tilted", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["tilted.fg", "tilted_cam.fg"] {
+        std::fs::copy(ex.join(f), dir.join(f)).unwrap();
+    }
+    let mut h = match Headless::new((1500.0, 1000.0), 1.0) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("skipped: {e}");
+            return;
+        }
+    };
+    h.step();
+    h.gui.open(dir.join("tilted_cam.fg").to_str().unwrap());
+    let t = std::time::Instant::now();
+    while t.elapsed().as_secs() < 120 && !h.until(generated) {}
+    assert!(generated(&h.gui), "never generated: {}", h.gui.shell.status);
+    {
+        let w = h.gui.shell.cam.as_ref().unwrap();
+        for op in ["skim", "slope", "bore"] {
+            assert_eq!(w.status(op), "built", "{op}");
+        }
+        let side = w.run.as_ref().unwrap().setups.iter().find(|s| s.name == "side").unwrap();
+        assert_eq!(side.rotary.as_ref().unwrap().words, "B 30° · C 0°");
+    }
+    // the tilted setup's ops: the simulation at the slope's facing, the part drawn turned (the
+    // slope level in the setup's frame), the stock as its box, the passes over the slope
+    let w = h.gui.shell.cam.as_mut().unwrap();
+    w.command(forge_render::shell::cam::Cmd::Select("slope".into()));
+    let t0 = std::time::Instant::now();
+    while h.gui.shell.camsim.is_none() && t0.elapsed().as_secs() < 120 {
+        h.until(|g| g.shell.camsim.is_some());
+    }
+    assert!(h.gui.shell.camsim.is_some(), "no simulation");
+    h.gui.camsim_command("op=1;at=0.62;pause;part=solid").unwrap();
+    for _ in 0..8 {
+        h.step();
+    }
+    shot(&mut h, "cam-indexed-side");
+    // the side setup's sheet: up along the hole's axis, the rotaries solved and the other one
+    h.gui.shell.cam.as_mut().unwrap().command(forge_render::shell::cam::Cmd::Edit("side".into()));
+    for _ in 0..6 {
+        h.step();
+    }
+    assert!(h.placed("cam:setup:up").is_some());
+    assert!(h.placed("cam:setup:rotary").is_some(), "the rotaries row");
+    assert!(h.placed("cam:setup:spin").is_none(), "spin is the rotaries' here");
+    assert!(h.placed("cam:setup:at").is_none(), "the work offset is computed");
+    shot(&mut h, "cam-indexed-setup");
+    tap(&mut h, "cam:setup:rotary");
+    assert!(h.placed("cam:setup:rotary:1").is_some(), "the other solution offered");
+    shot(&mut h, "cam-indexed-rotaries");
+    tap(&mut h, "cam:setup:rotary");
+    h.gui.shell.cam.as_mut().unwrap().setup_dlg = None;
+    // the machine plays the posted program: the table at B 30° while the slope is faced
+    h.gui.camsim_command("tab=program;source=machine;machine=1;at=0.93;pause;fit=machine;eye=shop").unwrap();
+    for _ in 0..8 {
+        h.step();
+    }
+    shot(&mut h, "cam-indexed-machine");
+}

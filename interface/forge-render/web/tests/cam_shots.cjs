@@ -8,6 +8,7 @@ const TURN = "/project/examples/machined/shaft_turn.fg";
 const SHOP = "/project/examples/machined/flange_shop_cam.fg";
 const MOULD = "/project/examples/machined/mold_core_cam.fg";
 const LIVE = "/project/examples/machined/pin_turn.fg";
+const TILTED = "/project/examples/machined/tilted_cam.fg";
 const SHOTS = [
   ["cam-32-quality.png", ["quality"], (s) => s.cam.dialogs.includes("quality")],
   ["cam-33-op-quality.png", ["select top"], (s) => s.cam.selected === "top"],
@@ -48,6 +49,9 @@ const SHOTS = [
   ["cam-56-live-section.png", ["select fl"], (s) => s.cam.selected === "fl", LIVE],
   ["cam-57-live-cross-hole.png", ["new-op cross_hole"], (s) => s.cam.dialogs.includes("op"), LIVE],
   ["cam-58-live-tools.png", ["tools"], (s) => s.cam.dialogs.includes("tools"), LIVE],
+  // 3+2 on a trunnion: the tilted setup's hole on the slope, its sheet (up along the hole, the rotaries)
+  ["cam-59-indexed-side.png", ["select bore"], (s) => s.cam.selected === "bore" && s.cam.generated, TILTED],
+  ["cam-60-indexed-setup.png", ["edit side"], (s) => s.cam.dialogs.includes("setup") && s.cam.generated, TILTED],
   // a mould's 3D ops listed (zlevel, parallel, waterline, pencil, rest), the parallel's sheet
   ["cam-49-mould-3d.png", ["select fin", "edit fin"], (s) => s.cam.dialogs.includes("op") && s.cam.ops?.length >= 5, MOULD],
   // opt-in roughing: a small 2D button; its Passes tab (engagement, one/two way, direction)

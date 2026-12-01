@@ -558,6 +558,11 @@ document's run, the reply above.
   the ops not certified as warnings (amber); a click opens Simulation ▸ Checks at the first one.
 - **Setup ▸ Part orientation**: the axis that points up the spindle and the quarter turn about
   it (`up:`, `spin:`); a lathe setup's **Continue from** makes it a second operation (`from:`).
+  On a machine with rotary axes the setup is indexed: the spindle points along an axis, one of
+  the part's holes or a direction, **Rotaries** shows the solved values ("B 30° · C 0°
+  (solved)") with the other solutions to pick (`rotary:`), and the work offset computed from the
+  record's pivots; the browser names each indexed setup's rotaries, and the simulation plays the
+  posted code with the table indexed.
 - **The browser**: setups, their ops and programs, each certified, refused, not posted, stale
   (edited since it was generated) or suppressed; right-click to edit, move, suppress or delete.
   The selected op's tool, feeds, path and certificate show below it, and its failed checks:

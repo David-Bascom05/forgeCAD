@@ -20,6 +20,9 @@ pub struct SimSetup {
     /// The part posed by a quarter turn for this setup (`setup(.., up:, spin:)`): its frame maps
     /// the part's point p to `forge_cam::pose::apply(pose, p)`. None: not posed.
     pub pose: Option<forge_cam::pose::Rot>,
+    /// The part tilted for an indexed setup (3+2): its frame maps the part's point p to
+    /// `Turn::apply(p)`, and the rotaries in words ("B 30° · C 0°"). None: not indexed.
+    pub tilt: Option<(forge_cam::pose::Turn, String)>,
     /// The part's box in this setup's frame.
     pub part_box: ([f64; 3], [f64; 3]),
     pub stock: Stock,
@@ -76,9 +79,19 @@ impl Cam {
                 let p = &self.parts[s.part];
                 let (src_part, turned) = match p.turn_of {
                     Some(k) => (&self.parts[k], Some(self.parts[k].h())),
-                    None => (p.pose_of.map_or(p, |(k, _)| &self.parts[k]), None),
+                    None => (
+                        p.pose_of
+                            .map(|x| x.0)
+                            .or(p.tilt_of.map(|x| x.0))
+                            .map_or(p, |k| &self.parts[k]),
+                        None,
+                    ),
                 };
                 let pose = p.pose_of.map(|x| x.1);
+                let tilt = s
+                    .index
+                    .as_ref()
+                    .map(|ix| (ix.turn, crate::rotary_words(&ix.joints)));
                 SimSetup {
                     name: s.name.clone(),
                     part_src: src_part.src.clone(),
@@ -86,6 +99,7 @@ impl Cam {
                     part_file: src_part.file.clone(),
                     turned,
                     pose,
+                    tilt,
                     part_box: p.bbox,
                     stock: s.stock,
                     origin: s.origin,

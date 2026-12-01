@@ -252,8 +252,18 @@ impl MachineView {
             r: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             p: self.run.shift,
         };
-        // part (doc) → part (machine) → base, inverted
-        f.then(&shift).inverse()
+        // part (doc) → part (machine) → base, inverted; an indexed setup's doc frame is the
+        // part's turned (`MachineRun::turn`): setup → part as modelled first
+        match self.run.turn {
+            Some(t) => {
+                let back = Rigid {
+                    r: t.inverse().m,
+                    p: [0.0; 3],
+                };
+                f.then(&shift).then(&back).inverse()
+            }
+            None => f.then(&shift).inverse(),
+        }
     }
 
     /// The joints' values at t, by name, for the panel.
@@ -281,7 +291,30 @@ impl MachineView {
             let i = self.tl.seg_at(t)?;
             Some(self.tl.segs[i].op as usize)
         };
+        // a tool's body near the stock as first given (a superset of what is there) is decided
+        // by G2/G3 against the in-process stock, certified, as the release check takes it: not
+        // an issue here, but on an index's swing (no translation over the part) it is
+        let swing: Vec<usize> = self
+            .run
+            .text
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| forge_cam_lang::release::is_index_block(l))
+            .map(|(i, _)| i + 1)
+            .collect();
         for c in &self.run.contacts.contacts {
+            let tool_body = |n: &str| {
+                n.strip_prefix('T').is_some_and(|r| {
+                    r.starts_with(|ch: char| ch.is_ascii_digit())
+                        && (r.contains(" cutter") || r.contains(" body "))
+                })
+            };
+            let stock = |n: &str| n == "stock (as given)";
+            if !swing.contains(&c.line)
+                && ((tool_body(&c.a) && stock(&c.b)) || (stock(&c.a) && tool_body(&c.b)))
+            {
+                continue;
+            }
             let g = &segs[c.segment];
             let (s, word) = match c.verdict {
                 Verdict::Hit { s, .. } => (s, "hits"),

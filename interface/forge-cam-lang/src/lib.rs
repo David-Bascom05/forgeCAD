@@ -2011,7 +2011,7 @@ fn solve3x3(m: [[f64; 3]; 3], b: [f64; 3]) -> Option<[f64; 3]> {
 }
 
 /// Rotary values in words: "B 30° · C 90°".
-fn rotary_words(js: &[(String, f64)]) -> String {
+pub(crate) fn rotary_words(js: &[(String, f64)]) -> String {
     js.iter()
         .map(|(n, v)| format!("{n} {}°", mm(*v)))
         .collect::<Vec<_>>()

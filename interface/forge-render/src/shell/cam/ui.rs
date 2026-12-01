@@ -417,6 +417,10 @@ impl Shell {
                     let lathe = w.stmt(&su).is_some_and(|s| s.func == "lathe_setup");
                     let label = match w.run.as_ref().and_then(|r| r.setup(&su)) {
                         Some(_) if lathe => format!("{su}  ·  lathe"),
+                        // an indexed setup: its rotaries in place of the cycle time
+                        Some(s) if s.rotary.is_some() => {
+                            format!("{su}  ·  {}  ·  {}", wcs_word(s.offset), s.rotary.as_ref().map_or("", |r| r.words.as_str()))
+                        }
                         Some(s) => {
                             let tsum: f64 = w.run.as_ref().map_or(0.0, |r| r.ops.iter().filter(|o| o.setup == su).map(|o| o.time_s).sum());
                             if let Some(c) = w.run.as_ref().and_then(|r| r.setup_cycle(&su)) {
@@ -928,9 +932,31 @@ fn details(
             };
             fact(ui, t, "Machine", &machine_words(&su.machine), width, t.ink);
             fact(ui, t, "Work offset", &wcs_word(su.offset), width, t.ink);
-            // after another setup in one program: the stop before it, and its own offset
+            // an indexed setup: its rotaries, and the offset computed from the record's pivots
+            if let Some(rt) = &su.rotary {
+                fact(ui, t, "Rotaries", &rt.words, width, t.ink);
+                if let Some(p) = rt.at {
+                    fact(
+                        ui,
+                        t,
+                        "Offset (computed)",
+                        &format!("X {} · Y {} · Z {}", num(p[0]), num(p[1]), num(p[2])),
+                        width,
+                        t.ink,
+                    );
+                }
+            }
+            // after another setup in one program: the stop (or the index) before it
             if let Some(words) = stop_words(w, id) {
-                let r = fact_r(ui, t, "Program stop", "M00 before it", width, t.ink);
+                let indexed = words.contains("No stop.");
+                let r = fact_r(
+                    ui,
+                    t,
+                    if indexed { "Before it" } else { "Program stop" },
+                    if indexed { "retract, index" } else { "M00 before it" },
+                    width,
+                    t.ink,
+                );
                 places.push(("cam:setup:stop".into(), r.rect));
                 note(ui, &words, width, t.ink2);
             }
@@ -1449,10 +1475,21 @@ fn stop_words(w: &CamWs, setup: &str) -> Option<String> {
     run.programs.iter().find_map(|p| {
         let k = p.setups.iter().position(|s| s == setup)?;
         (k > 0).then(|| {
-            format!(
-                "In program {} it runs after {}: the program stops (M00, spindle and coolant off, Z home) for the part to be refixtured, then sets this setup's own work offset.",
-                p.name, p.setups[k - 1]
-            )
+            // two indexed setups of the part on one fixture: no stop, an index
+            let here = run.setup(setup);
+            let before = run.setup(&p.setups[k - 1]);
+            match (here, before) {
+                (Some(a), Some(b)) if a.rotary.is_some() && b.rotary.is_some() && a.fixture == b.fixture => format!(
+                    "In program {} it runs after {}, the part as it sits on the table: the tool retracts to Z home, the rotaries index to {}, then this setup's own work offset. No stop.",
+                    p.name,
+                    p.setups[k - 1],
+                    a.rotary.as_ref().map_or(String::new(), |r| r.words.clone())
+                ),
+                _ => format!(
+                    "In program {} it runs after {}: the program stops (M00, spindle and coolant off, Z home) for the part to be refixtured, then sets this setup's own work offset.",
+                    p.name, p.setups[k - 1]
+                ),
+            }
         })
     })
 }
@@ -1998,9 +2035,12 @@ fn setup_dialog(
                         let r = Rect::from_min_max(pos2(ui.min_rect().left(), y0), pos2(ui.min_rect().left() + DLG_W, ui.cursor().min.y));
                         places.push(("cam:setup:dialog:stop".into(), r));
                     }
-                    let mut at = get(d, "at");
-                    arg_field(ui, t, "Placed at (machine)", &mut at, "unplaced: G5 spans only", "", "cam:setup:at", places);
-                    set(d, "at", at);
+                    // (an indexed setup's work offset is computed from the record: shown below)
+                    if rotary_machine(w, &get(d, "machine")).is_none() {
+                        let mut at = get(d, "at");
+                        arg_field(ui, t, "Placed at (machine)", &mut at, "unplaced: G5 spans only", "", "cam:setup:at", places);
+                        set(d, "at", at);
+                    }
                     heading(ui, t, "Workholding", DLG_W);
                     let mut fx = get(d, "fixture");
                     arg_choice(ui, t, "Fixture", &mut fx, &fixtures, "cam:setup:fixture", places);
@@ -2009,6 +2049,12 @@ fn setup_dialog(
                     arg_choice(ui, t, "Continue from", &mut fr, &froms, "cam:setup:from", places);
                     set(d, "from", fr);
                     heading(ui, t, "Part orientation", DLG_W);
+                    // on a machine with rotary axes the setup is indexed: the machine turns the
+                    // part (any direction, a hole's axis), the rotaries solved
+                    if let Some(rm) = rotary_machine(w, &get(d, "machine")) {
+                        indexed_orientation(ui, t, w, d, rm, places);
+                        return;
+                    }
                     // which of the part's axes points up the spindle, and a quarter turn about it
                     let ups: Vec<(String, String)> = [
                         ("", "+z, as modelled (default)"),
@@ -5027,6 +5073,131 @@ pub fn check_project_post(doc: &str, name: &str) -> Result<usize, String> {
         return Err(format!("name = \"{}\": a post's name is its file's (`{name}`)", d.name));
     }
     forge_post::check_user(&d).map(|t| t.lines().count())
+}
+
+/// The machine record a setup's `machine:` names, when it has rotary axes to index (not a lathe).
+fn rotary_machine(w: &CamWs, expr: &str) -> Option<&'static forge_machine::MachineDef> {
+    let e = expr.trim();
+    let name = match e.strip_prefix("machine(") {
+        Some(r) => super::doc::unquote(r.trim_end_matches(')')),
+        None => w
+            .stmts
+            .iter()
+            .find(|s| s.role == super::doc::Role::Machine && s.name == e)
+            .and_then(|s| s.pos(0))
+            .map(super::doc::unquote)?,
+    };
+    forge_cam_lang::machines::record(&name).filter(|m| {
+        !m.kind.turns() && m.joints.iter().any(|j| j.ty == forge_machine::def::JointType::Rotary)
+    })
+}
+
+/// The setup dialog's orientation on a machine with rotary axes: what points up the spindle (an
+/// axis, a hole's axis, a direction), the rotaries the run solved for it and the other
+/// solutions, and the work offsets it computed. Spin and the placement are the rotaries' and
+/// the record's here, so they are not asked.
+fn indexed_orientation(
+    ui: &mut egui::Ui,
+    t: &Theme,
+    w: &CamWs,
+    d: &mut SetupDlg,
+    m: &forge_machine::MachineDef,
+    places: &mut Places,
+) {
+    let get = |d: &SetupDlg, k: &str| d.args.iter().find(|a| a.0 == k).map(|a| a.1.clone()).unwrap_or_default();
+    let set = |d: &mut SetupDlg, k: &str, v: String| match d.args.iter_mut().find(|a| a.0 == k) {
+        Some(a) => a.1 = v,
+        None => d.args.push((k.to_string(), v)),
+    };
+    let rot: Vec<&str> = m
+        .joints
+        .iter()
+        .filter(|j| j.ty == forge_machine::def::JointType::Rotary)
+        .map(|j| j.name.as_str())
+        .collect();
+    let mut ups: Vec<(String, String)> = [
+        ("", "+z, as modelled (default)"),
+        ("\"+z\"", "+z, indexed home"),
+        ("\"-z\"", "-z, upside down"),
+        ("\"+x\"", "+x"),
+        ("\"-x\"", "-x"),
+        ("\"+y\"", "+y"),
+        ("\"-y\"", "-y"),
+    ]
+    .iter()
+    .map(|(a, b)| (a.to_string(), b.to_string()))
+    .collect();
+    let part = w.parts.first().cloned().unwrap_or_default();
+    for h in &part.holes {
+        ups.push((format!("{}.{}", part.name, h.name), format!("hole {}: along its axis", h.name)));
+    }
+    let mut up = get(d, "up");
+    let is_dir = up.trim_start().starts_with('(');
+    ups.push((if is_dir { up.clone() } else { "(0, 0, 1)".into() }, "A direction (x, y, z)".into()));
+    arg_choice(ui, t, "Spindle points along", &mut up, &ups, "cam:setup:up", places);
+    if up.trim_start().starts_with('(') {
+        arg_field(ui, t, "Direction (x, y, z)", &mut up, "(0, 0, 1)", "", "cam:setup:up:text", places);
+    }
+    set(d, "up", up);
+    set(d, "spin", String::new());
+    set(d, "at", String::new());
+    // the rotaries as the last run solved them for this setup, and the other solutions
+    let res = d.id.as_ref().and_then(|id| {
+        w.run
+            .as_ref()?
+            .setups
+            .iter()
+            .find(|s| &s.name == id)?
+            .rotary
+            .clone()
+    });
+    let words = |js: &[(String, f64)]| -> String {
+        js.iter()
+            .map(|(n, v)| format!("{n} {}°", num(*v).replace('-', "\u{2212}")))
+            .collect::<Vec<_>>()
+            .join(" · ")
+    };
+    match &res {
+        Some(r) => {
+            let mut items: Vec<(String, String)> = vec![(String::new(), format!("{} (solved)", words(&r.joints)))];
+            for a in &r.alternatives {
+                let v = format!("({})", a.iter().map(|(_, x)| num(*x)).collect::<Vec<_>>().join(", "));
+                items.push((v, words(a)));
+            }
+            let mut rv = get(d, "rotary");
+            if !rv.is_empty() && !items.iter().any(|i| i.0 == rv) {
+                items.push((rv.clone(), format!("{} (as written)", rv)));
+            }
+            arg_choice(ui, t, &format!("Rotaries ({})", rot.join(", ")), &mut rv, &items, "cam:setup:rotary", places);
+            set(d, "rotary", rv);
+            let off = |p: Option<[f64; 3]>| {
+                p.map_or("?".into(), |p| format!("X {} · Y {} · Z {}", num(p[0]), num(p[1]), num(p[2])))
+            };
+            note(
+                ui,
+                &format!(
+                    "Work offset, computed from {}'s pivots with the stock centred on the table: {} indexed ({} under TRAORI).",
+                    m.name,
+                    off(r.at),
+                    off(r.at_traori)
+                ),
+                DLG_W,
+                t.ink2,
+            );
+        }
+        None => note(
+            ui,
+            &format!("{} turns the part on {}: the rotaries are solved when you press OK.", m.name, rot.join(" and ")),
+            DLG_W,
+            t.ink2,
+        ),
+    }
+    note(
+        ui,
+        "Indexed (3+2): the machine turns the part so the spindle points along it and holds the rotaries there. Stock and fixture are as they sit on the table; every setup of the program is indexed, each in its own work offset.",
+        DLG_W,
+        t.ink2,
+    );
 }
 
 #[cfg(test)]
