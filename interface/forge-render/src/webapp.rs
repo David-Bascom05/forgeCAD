@@ -1300,10 +1300,10 @@ fn state_json(g: &Gui, canvas: Json) -> String {
                             || n.starts_with("side:")
                             || n.starts_with("agent:")
                             || n.starts_with("status:")
+                            // a part's forms and its Parameters dialog's rows and fields
+                            || n.starts_with("fg:")
+                            // a weldment's Cut List and its buttons
                             || n.starts_with("weld:")
-                            || n.starts_with("fg:row:")
-                            || n.starts_with("fg:param:")
-                            || n.starts_with("fg:tool:")
                             || n.starts_with("pcb:")
                             || n.starts_with("eda:")
                             || n.starts_with("file")

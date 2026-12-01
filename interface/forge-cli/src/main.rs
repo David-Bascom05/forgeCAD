@@ -42,8 +42,8 @@ fn usage() -> ExitCode {
          forgecad agent list | send WINDOW MESSAGE | status WINDOW REQUEST\n       \
          forgecad update [INSTALL_ROOT]   (install latest main)\n       \
          forgecad photo F [--env E] [--out F.png] [--size WxH]   (the app's view as a PNG, no window)\n       \
-         forgecad record F [--env E] [--out F.mp4|DIR] [--fps N] [--size WxH] [--seconds S] [--frames]\n       \
-           (the environment's timeline, or a turntable, to MP4 by ffmpeg or PNG frames; no window)\n       \
+         forgecad record F [--env E] [--out F.mp4|DIR] [--fps N] [--size WxH] [--seconds S] [--path NAME] [--frames]\n       \
+           (the environment's timeline, a turntable, or the document's camera_path NAME, to MP4 by ffmpeg or PNG frames; no window)\n       \
          forgecad build|check|query|measure|render|export FILE.fg [ARGS] [--json] [--labels SEL] [--px N] [--at FEAT] [-o OUT]\n       \
          forgecad simplify preview|create SOURCE [--holes MM] [--pockets MM] [--bosses MM] [--components MM] [-o DERIVED.fg] [--json]\n       \
          forgecad simplify refresh|pause|resume|detach DERIVED.fg\n       \
@@ -173,7 +173,7 @@ fn capture(cmd: &str, args: &[String]) -> ExitCode {
         match a.as_str() {
             "--frames" if cmd == "record" => pass.push(a.clone()),
             f if !f.starts_with("--") && file.is_none() => file = Some(f.to_string()),
-            "--env" | "--out" | "--size" | "--fps" | "--seconds" => {
+            "--env" | "--out" | "--size" | "--fps" | "--seconds" | "--path" => {
                 let Some(v) = it.next().cloned() else {
                     return usage();
                 };
@@ -822,6 +822,7 @@ fn command(cmd: &str, argv: &[String]) -> ExitCode {
             "--px" => a.px = it.next().and_then(|p| p.parse().ok()),
             "--at" => a.at = it.next().cloned(),
             "--base" => a.base = it.next().cloned(),
+            "--config" | "--state" => a.config = it.next().cloned(),
             // `query F bendsim`'s: carried as its words
             flag @ ("--vendor" | "--tooling" | "--sequence" | "--sheet" | "--uts") => {
                 a.words.push(flag.trim_start_matches("--").to_string());

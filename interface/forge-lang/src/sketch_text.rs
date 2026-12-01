@@ -167,6 +167,7 @@ pub fn text(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
             id: segs[0],
             kind: EntKind::Loop,
             loop_segs: Rc::new(segs),
+            at: forge_math::Point2::ORIGIN,
         }));
     }
     Ok(Value::List(Rc::new(out)))

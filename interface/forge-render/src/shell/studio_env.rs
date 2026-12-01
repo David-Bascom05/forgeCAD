@@ -37,6 +37,59 @@ pub fn lights() -> Vec<String> {
     v
 }
 
+/// The index in `lights()` of a document's `studio:` word: the softbox, an HDRI by its key or
+/// name (any case), else a Radiance file's path (the last entry, its path set).
+pub fn light_index(word: &str) -> (usize, Option<String>) {
+    let list = crate::studio::hdri::list();
+    if word.eq_ignore_ascii_case(forge_lang::lights::SOFTBOX) {
+        return (0, None);
+    }
+    match list
+        .iter()
+        .position(|h| h.key.eq_ignore_ascii_case(word) || h.name.eq_ignore_ascii_case(word))
+    {
+        Some(k) => (k + 1, None),
+        None => (list.len() + 1, Some(word.to_string())),
+    }
+}
+
+/// The word a document's `studio:` writes for a choice of `lights()`.
+pub fn light_word(index: usize, hdri: &str) -> String {
+    let list = crate::studio::hdri::list();
+    match index {
+        0 => forge_lang::lights::SOFTBOX.to_string(),
+        k if k <= list.len() => list[k - 1].key.clone(),
+        _ => hdri.to_string(),
+    }
+}
+
+/// The document's lights into Render Studio's choices (what they give), once per change.
+fn take_doc_lights(st: &mut StudioUi, doc: Option<forge_lang::lights::DocLights>) {
+    if doc == st.doc_lights {
+        return;
+    }
+    if let Some(d) = &doc {
+        st.doc_style = d.style.to_string();
+        if let Some(w) = &d.studio {
+            let (k, file) = light_index(w);
+            st.light = k;
+            if let Some(f) = file {
+                st.hdri = f;
+            }
+        }
+        if let Some(t) = d.turn {
+            st.turn_deg = t.to_degrees() as f32;
+        }
+        if let Some(v) = d.strength {
+            st.strength = v as f32;
+        }
+        if let Some(v) = d.exposure {
+            st.exposure = v as f32;
+        }
+    }
+    st.doc_lights = doc;
+}
+
 /// A render the user asked for, for the GUI to queue; and what the result's card asks.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ask {
@@ -139,6 +192,15 @@ pub struct StudioUi {
     pub out: String,
     /// Bumped when anything the GUI must rebuild for changes (appearances, the light).
     pub version: u64,
+    /// The document's lights last taken into these choices (`lights(..)`), and the viewport
+    /// style Save Lights to Document writes.
+    pub doc_lights: Option<forge_lang::lights::DocLights>,
+    pub doc_style: String,
+    /// The brush paints faces (written as `look(..)` in the document), not whole parts.
+    pub paint_faces: bool,
+    /// The document's look chosen in Looks, and the edits its controls asked, for the shell.
+    pub look_sel: Option<String>,
+    pub look_ops: Vec<forge_lang::error::Op>,
     pub asks: Vec<Ask>,
     /// What the GUI says: samples in the view, the queue's state.
     pub samples: u32,
@@ -192,6 +254,11 @@ impl Default for StudioUi {
             frames: 36,
             out: String::new(),
             version: 0,
+            doc_lights: None,
+            doc_style: String::new(),
+            paint_faces: false,
+            look_sel: None,
+            look_ops: Vec::new(),
             asks: Vec::new(),
             samples: 0,
             traced: 0,
@@ -354,6 +421,12 @@ pub(super) fn browser(s: &mut Shell, ui: &mut Ui, r: Rect) -> bool {
     child.set_clip_rect(r);
     let mut st = std::mem::take(&mut s.studio);
     let before = (st.looks.clone(), st.light, st.hdri.clone());
+    take_doc_lights(&mut st, s.fg.as_ref().and_then(|f| f.lights.clone()));
+    if st.doc_style.is_empty() {
+        st.doc_style = s.settings.lighting.clone();
+    }
+    let doc_id = st.doc_lights.as_ref().map(|d| d.id.clone());
+    let mut save = false;
     // the folds' headers, for the tests' clicks (`studio:fold:light` ..)
     let mut heads: Vec<(String, Rect)> = Vec::new();
     egui::ScrollArea::vertical()
@@ -403,6 +476,40 @@ pub(super) fn browser(s: &mut Shell, ui: &mut Ui, r: Rect) -> bool {
                     row(ui, format!("Exposure {} EV", signed(st.exposure)), |ui| {
                         ui.add(egui::Slider::new(&mut st.exposure, -4.0..=4.0).show_value(false));
                     });
+                    ui.separator();
+                    let styles = crate::look::lightings();
+                    let shown = styles
+                        .iter()
+                        .find(|l| l.id == st.doc_style)
+                        .map_or(st.doc_style.clone(), |l| l.name.clone());
+                    row(ui, "Viewport".into(), |ui| {
+                        egui::ComboBox::from_id_salt("studio-doc-style")
+                            .selected_text(shown)
+                            .show_ui(ui, |ui| {
+                                for l in styles {
+                                    ui.selectable_value(&mut st.doc_style, l.id.clone(), &l.name);
+                                }
+                            })
+                            .response
+                            .on_hover_text("The view's lighting style the document's lights give it");
+                    });
+                    let words = match &doc_id {
+                        Some(id) => format!("Lit by the document's lights ({id})"),
+                        None => "Lit by the app's settings: these choices are not in the document".into(),
+                    };
+                    ui.label(RichText::new(words).small().color(s.theme.ink2));
+                    let label = if doc_id.is_some() {
+                        "Update Document Lights"
+                    } else {
+                        "Save Lights to Document"
+                    };
+                    save = ui
+                        .button(label)
+                        .on_hover_text(
+                            "Write this lighting into the document as lights(..): the view and Render \
+                             Studio light it so wherever it is opened",
+                        )
+                        .clicked();
                 },
             );
             heads.push(("studio:fold:light".into(), head));
@@ -476,6 +583,37 @@ pub(super) fn browser(s: &mut Shell, ui: &mut Ui, r: Rect) -> bool {
         });
     if (st.looks.clone(), st.light, st.hdri.clone()) != before {
         st.version += 1;
+    }
+    if let Some(f) = &mut s.fg {
+        for op in std::mem::take(&mut st.look_ops) {
+            f.out.push(super::fg::FgAct::Apply(op));
+        }
+    }
+    if save && let Some(f) = &mut s.fg {
+        let word = light_word(st.light, &st.hdri);
+        let id = doc_id.clone().unwrap_or_else(|| {
+            (1..)
+                .map(|k| {
+                    if k == 1 {
+                        "scene".to_string()
+                    } else {
+                        format!("scene{k}")
+                    }
+                })
+                .find(|n| !f.feats.iter().any(|r| r.id == *n))
+                .expect("a free name")
+        });
+        let text = forge_lang::lights::statement(
+            &id,
+            &st.doc_style,
+            Some((&word, st.turn_deg as f64, st.strength as f64, st.exposure as f64)),
+        );
+        let op = match &doc_id {
+            Some(id) => forge_lang::error::Op::ReplaceFeature { id: id.clone(), text },
+            None => forge_lang::error::Op::AddFeature { before: None, text },
+        };
+        f.out.push(super::fg::FgAct::Apply(op));
+        s.status = format!("Lights saved to the document ({id})");
     }
     s.studio = st;
     s.places.extend(heads);

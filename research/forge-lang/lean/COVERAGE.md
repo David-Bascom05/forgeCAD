@@ -48,12 +48,13 @@ no family extension changes where a document goes.
 | builtins | `sheet-constants` | `tear`, `no_relief`, `closed_corner`, `tear_corner`, `trim_to_bend` | `sheet.rs` `CONSTANTS`; part namespace (`builtins::NAMES`, ShadowsBuiltin) | `Builtins.extend_conservative` (with `N` the family; its hypothesis, no refusal-subject binding of the names, checked by lang_coverage::shadow_families_bound_nowhere), `Builtins.resolve_append_off`, `Builtins.shadows_new` |
 | builtins | `thermo` | `thermoform`, `thermo_material`, `thermo_shop` | `thermo.rs` `BUILTINS`; part namespace (`builtins::NAMES`, ShadowsBuiltin) | `Builtins.extend_conservative` (with `N` the family; its hypothesis, no refusal-subject binding of the names, checked by lang_coverage::shadow_families_bound_nowhere), `Builtins.resolve_append_off`, `Builtins.shadows_new` |
 | builtins | `weld` | `members`, `end_trim`, `end_cap`, `corner_plate` | `weld.rs` `BUILTINS`; part namespace (`builtins::NAMES`, ShadowsBuiltin) | `Builtins.weld_conservative`, `Builtins.weld_not_keywords`; hypothesis checked by weld::builtins_bound_nowhere and lang_coverage::shadow_families_bound_nowhere |
-| builtins | `wired` | `hole`, `thread`, `pattern`, `lin`, `circ`, `mirror`, `follow`, `places`, `workplane`, `workaxis`, `workpoint`, `ucs`, `union`, `subtract`, `combine`, `split`, `splitface`, `copybody`, `movebody`, `slide`, `spin`, `place`, `text`, `import`, `project`, `entity`, `vary`, `verts`, `decal` | `wired.rs` `NAMES`; part namespace (`builtins::NAMES`, ShadowsBuiltin) | `Builtins.decal_conservative` and `Builtins.decal_not_keywords` for `decal` (appearance only: nothing enters the kernel's history; tests/decals.rs `a_decal_changes_no_geometry`), `Builtins.extend_conservative` (with `N` the family; its hypothesis, no refusal-subject binding of the names, checked by lang_coverage::shadow_families_bound_nowhere), `Builtins.resolve_append_off`, `Builtins.shadows_new` |
+| builtins | `wired` | `hole`, `thread`, `pattern`, `lin`, `circ`, `mirror`, `follow`, `places`, `workplane`, `workaxis`, `workpoint`, `ucs`, `union`, `subtract`, `combine`, `split`, `splitface`, `copybody`, `movebody`, `slide`, `spin`, `place`, `text`, `import`, `project`, `entity`, `vary`, `verts`, `decal`, `configs`, `scale`, `look`, `camera_path`, `lights` | `wired.rs` `NAMES`; part namespace (`builtins::NAMES`, ShadowsBuiltin) | `Builtins.decal_conservative` and `Builtins.decal_not_keywords` for `decal` (appearance only: nothing enters the kernel's history; tests/decals.rs `a_decal_changes_no_geometry`), `Builtins.extend_conservative` (with `N` the family; its hypothesis, no refusal-subject binding of the names, checked by lang_coverage::shadow_families_bound_nowhere), `Builtins.resolve_append_off`, `Builtins.shadows_new`; `scale` (gaps/part-modelling): `Extension.scale_conservative`, `Extension.scale_not_keyword`; `configs` (gaps/part-modelling): `Extension.configs_conservative`, `Extension.configs_not_keyword`; `camera_path`, `lights` and `look` make no feature (presentation only, modelled as `let_`): `Presentation.let_no_feature` |
 | builtins | `assembly` | `part`, `subassembly`, `pose`, `fastened`, `revolute`, `slider`, `cylindrical`, `pin_slot`, `planar`, `ball`, `coincident`, `on_plane`, `on_line`, `mate`, `flush`, `concentric`, `insert`, `parallel`, `perpendicular`, `angle`, `distance`, `lock`, `gear`, `rack_pinion`, `screw`, `linear`, `fit`, `fit_rule`, `kind`, `std`, `ground` | `asm.rs` `NAMES`; own | `Builtins.extend_unrefused` (resolved after every binding, outside the refusal table: a binding may take the name and wins, so adding one changes no document, no hypothesis), `Builtins.unrefused_new`; the order among families: a name in two (a sketch constraint, `ball`) is dispatched by `asm::call` on its context, not modelled |
 | builtins | `assembly-part` | `anchor`, `anchor_kind` | `asm.rs` `PART_NAMES`; own | `Builtins.extend_unrefused` (resolved after every binding, outside the refusal table: a binding may take the name and wins, so adding one changes no document, no hypothesis), `Builtins.unrefused_new` |
 | builtins | `assembly-kinds` | `external_thread`, `internal_thread`, `shaft`, `bore` | `asm.rs` `KINDS`; own | `Builtins.extend_unrefused` (resolved after every binding, outside the refusal table: a binding may take the name and wins, so adding one changes no document, no hypothesis), `Builtins.unrefused_new` |
 | builtins | `harness` | `wire_type`, `cable_type`, `connector`, `node`, `segment`, `wire`, `cable`, `twist` | `harness.rs` `BUILTINS`; own | `Builtins.extend_unrefused` (resolved after every binding, outside the refusal table: a binding may take the name and wins, so adding one changes no document, no hypothesis), `Builtins.unrefused_new`, per context: inside a `harness` block the list has them, outside it does not (`harness::constant`) |
 | builtins | `drawing` | `part`, `assembly`, `sheet`, `base_view`, `projected`, `section`, `detail`, `flat_view`, `dim`, `angle`, `radius`, `diameter`, `hole_note`, `ordinate`, `baseline`, `chain`, `center_mark`, `center_marks`, `centerlines`, `centerline`, `leader`, `note`, `balloon`, `auto_balloons`, `fcf`, `datum`, `datum_target`, `surface`, `weld`, `edge`, `parts_list`, `e`, `f` | `drawing/doc.rs` `FUNCTIONS`; closed namespace (the drawing evaluator) | `Families.drawing_conservative` (closed: `x = f(..)` and a nested call from `FUNCTIONS` alone, reads from bindings alone), `Families.run_ext_accepted`, `Families.stmt_new_refused` |
+| builtins | `space` | `pt3`, `near3`, `line`, `arc`, `spline`, `along`, `on`, `coincident`, `parallel`, `perpendicular`, `distance`, `angle`, `equal`, `tangent`, `fix` | `space.rs` `NAMES`; inside a `sketch S(on: space)` block only, a call's head among them before the part's names (outside it they are nobody's, so a part's own `along` or `on` is untouched) | `Extension.space_unbound`, `Extension.space_bound` (the block is taken only where `space` is unbound and no built-in, where it failed before; a document binding `space` keeps its meaning), `Extension.extend_conservative`; GAP: the solve in space (forge-sketch `space`, its own tests) |
 | builtins | `cam` | `part`, `machine`, `tool`, `setup`, `facing`, `contour`, `pocket`, `clear`, `adaptive`, `drill`, `engrave`, `slot`, `thread_mill`, `edge_break`, `bore`, `soft_jaw`, `parallel`, `waterline`, `zlevel`, `pencil`, `scallop`, `rest`, `steep_shallow`, `spiral`, `radial`, `ramping`, `flat`, `probe`, `probe_wcs`, `inspect`, `program` | `interface/forge-cam-lang/src/lib.rs` `Cam::call` arms; closed namespace | `Families.cam_conservative`, `Families.run_ext_accepted`, `Families.run_ext_avoid`, `Families.stmt_new_refused`, `Families.families_not_keywords`; `LL1.Documents.milling_doc_accepted` |
 | builtins | `cam-expr` | `box`, `vise`, `workholding`, `cylinder`, `tube`, `solid` | `Cam::eval` (`fname == ..`); closed namespace | `Families.cam_conservative`, `Families.run_ext_accepted`, `Families.run_ext_avoid`, `Families.stmt_new_refused`, `Families.families_not_keywords` |
 | builtins | `turn` | `part`, `lathe_tool`, `lathe_setup`, `turn_face`, `turn_rough`, `bore_rough`, `turn_finish`, `turn_groove`, `turn_thread`, `part_off`, `turn_drill`, `lathe_program` | `interface/forge-turn-lang/src/lib.rs` `Turn::call` arms; closed namespace | `Families.turn_conservative`, `Families.run_ext_accepted`, `Families.run_ext_avoid`, `Families.stmt_new_refused`, `Families.families_not_keywords`; `LL1.Documents.turning_doc_accepted` |
@@ -106,6 +107,45 @@ extension so far:
   * `fit:` without `screw`: a screw's word (close, normal, loose, tap) is still `NotApplicable`;
     a class is taken; any other string is `UnknownWord`; a non-string is `WrongType`.
   Only documents refused before can change. GAP: no theorem (values are not in the model).
+* `construction: true` on `arc`, `circle`, `ellipse`, `earc`, `rect`, `slot`, `hull`, `poly`,
+  `spline` and a `path` block (gaps/sketcher; `line` had it). Before, the keyword was
+  `UnknownArg` on each: `Extension.construction_was_refused`. After, every call taken before is
+  taken (`Extension.construction_args`, the lists `Args::bind`'s), and with no `construction:` or
+  `false` the sketch is the one it was (the flag marks nothing).
+* `walls: [(FACES, t), ..]` on `shell` (gaps/part-modelling): before, `UnknownArg`
+  (`Extension.walls_was_refused`); after, every call taken before is taken
+  (`Extension.walls_args`), and with no `walls:` (or an empty list) the shell is the one it was
+  (the kernel's `shell` is `shell_by` with no walls).
+* `corners: "miter" | "round"` on `sweep`, and a sweep along a path that turns corners
+  (gaps/part-modelling): the keyword was `UnknownArg` (`Extension.corners_was_refused`); every
+  call taken before is taken (`Extension.corners_args`). A cornered path was the kernel's
+  `Kink` before, so only refused documents change; a tangent path takes the old code path
+  (`sweep_corners` empty). GAP: what the cornered sweep computes is not modelled.
+* A configuration row's model state (gaps/part-modelling): `suppress:` takes statements after the
+  table out of the build with every statement reading what they bind (`configs::skips`, the
+  Suppress op's closure as the evaluator goes), and `instances:` suppresses assembly occurrences.
+  It applies only where a `configs(..)` table was evaluated, and `configs` is a new name
+  (`Extension.configs_conservative`), so no document accepted before changes. GAP: the closure as
+  evaluated is not proved equal to `Suppress.suppress_text_closure`'s.
+* Measured members and methods on face, edge and vertex selections: `.area`, `.length`,
+  `.radius`, `.distance(B)`, `.angle(B)` (gaps/params). Before, `UnknownMember`; the member table
+  is extended after its own entries (`Extension.measured_members`, `method_extend`), so no
+  accepted document changes.
+* `tangent: true` on `loft`, and a face of the part among its profiles (gaps/part-modelling):
+  the keyword was `UnknownArg` (`Extension.tangent_was_refused`; every call taken before is
+  taken, `Extension.tangent_args`); a face was `WrongType` in `profile_of`, so the loft's profile
+  reading is extended only where it failed (`Extension.extend_conservative`).
+
+## Forms taken where the old evaluator refused
+
+Extensions that add no name to any namespace: each makes the evaluator take a call or a form it
+refused before. `Extension.Prog.run_extend` / `Extension.extend_conservative`: any evaluation
+built by binds over an oracle (built-ins, members, names) keeps every result when the oracle is
+extended only where it failed, so no accepted document changes.
+* `S.region(at: (x, y))` on a sketch (gaps/sketcher): before, `S.region` was an unknown member,
+  or an entity named `region`, which is not callable, so the call failed: `Extension.method_extend`.
+  `S.region` read without a call is untouched. GAP: the arrangement's faces (forge-sketch
+  `arrange`, its own tests).
 
 | Kind | Item | Names | Rust site | Lean |
 |---|---|---|---|---|
@@ -205,7 +245,7 @@ ops); the text-level theorems (`Print`, `Suppress.suppress_text_closure`) are th
 | Kind | Item | Names | Rust site | Lean |
 |---|---|---|---|---|
 | op | `SetParam` | | `edit.rs` `apply`; text: `syntax::reparse_number` | `Edits.setParam_roundtrip`, `Edits.setParam_ids`, `Edits.sole_driver`, `Print.setLit_text`, `LL1.Lex.num_literal`, `LL1.ReparseModel.reparse_number_correct`, `LL1.Reparse.reparse_parse`; observed literal: a re-run (`Loops.count_prefix`, `Loops.keyed_insert`) |
-| op | `SetParamText` | | `edit.rs` `apply` (the param's right side set to any text, one expression reading nothing bound at or below the param: `edit_ops::precheck_param_text`) | the binding `x = e` becomes `x = e'`, keeping its name: `EditClosure.setParamText_closure` (both documents evaluate: every statement before it, and after it outside the closure of `x`, keeps its fragment and log). GAP: that the edited document evaluates (a re-run of the closure: a designation not in the library is the reader's typed error); the text splice parsing back (checked by reparsing at run time, not proven); a component's param (refused as unknown) |
+| op | `SetParamText` | | `edit.rs` `apply` (the param's right side set to any text (an equation `w / 2 + 1in`, gaps/params, or a designation), one expression reading nothing bound at or below the param: `edit_ops::precheck_param_text`) | the binding `x = e` becomes `x = e'`, keeping its name: `EditClosure.setParamText_closure` (both documents evaluate: every statement before it, and after it outside the closure of `x`, keeps its fragment and log). GAP: that the edited document evaluates (a re-run of the closure: a designation not in the library is the reader's typed error); the text splice parsing back (checked by reparsing at run time, not proven); a component's param (refused as unknown) |
 | op | `AddLocalParam` | | `edit.rs` (`param F.name = v`) | a name nothing reads: adding its binding is `Complete.add_complete` (a literal binding adds no fragment: the same model; `Scoped.addParam_occ` for a component's). A name `F` already reads (a local param over a shared one of that name): `F` now reads `v`, a ReplaceFeature of `F` keeping its name, so `EditClosure.edit_closure` (everything outside the closure of `F`'s name unchanged). GAP: the local scope itself (one feature's params) is not in the core; that the edited document evaluates |
 | op | `MakeShared` | | `edit.rs` | `Shared.makeShared_complete`, `Shared.makeShared_sound`, `Shared.makeShared_nums` |
 | op | `SplitInstance` | | `edit.rs` | `Split.split_doc`, `Sites.split_independent`, `Sites.split_edit_one`; counterexample `Counter.ValueEdit.split_edit_one` |
@@ -243,6 +283,8 @@ scope).
 | Kind | Item | Names | Why | Lean |
 |---|---|---|---|---|
 | not-names | `interface/forge-cam-lang/src/lib.rs::GEN3D` | | the 3D generator op kinds `Cam::prefetch` makes ahead (a subset of the `cam` family's op names, which name them), not names in scope | not a namespace |
+| not-names | `interface/forge-lang/src/configs.rs::STATE_KEYS` | | the keys of a configuration row that are a model state (`suppress`, `instances`), not values: keys of a map literal, never names in scope | map keys |
+| not-names | `interface/forge-lang/src/measured.rs::WORDS` | | member and method names on face, edge and vertex selections that measure the part (`F.area`, `A.distance(B)`), read by `edit::names_a_measure`; never names in scope | members (`Extension.measured_members`) |
 | not-names | `interface/forge-cam-lang/src/lib.rs::POSITIVE` | | the numeric op arguments `check_op_numbers` refuses at zero or below (`BadValue`), keyword arguments of the `cam` family's ops, not names in scope | argument labels |
 | not-names | `interface/forge-lang/src/pcb/layers.rs::DOT` | | keyword arguments of `layer_dot` | argument labels |
 | not-names | `interface/forge-lang/src/pcb/layers.rs::LINE` | | keyword arguments of `layer_line` | argument labels |
@@ -256,6 +298,7 @@ scope).
 | not-names | `interface/forge-cam-lang/src/toollog.rs::VALUED` | | the `toollog` command's options that take a value (`--tool`, ..), command-line words, not .fg | not a namespace |
 | not-names | `interface/forge-lang/src/anchors.rs::FACE_ROLES` | | members a feature's faces are found by (read after `.`), not names in scope | not a namespace |
 | not-names | `interface/forge-lang/src/asm.rs::METRICS` | | an assembly's `expect` metrics: the word after `expect`, not a name in scope | not a namespace |
+| not-names | `interface/forge-lang/src/simplify/doc.rs::OPTIONAL_LIMITS` | | the limit keys a simplify rules document written before they existed may leave out (`fillet_radius`, ..): JSON keys of the document, never names in scope | map keys |
 | not-names | `interface/forge-lang/src/asm.rs::PLACES` | | calls that make a file an assembly (`has_components`), a subset of the assembly family | not a namespace |
 | not-names | `interface/forge-lang/src/bench.rs::NAMES` | | benchmark part files | not a namespace |
 | not-names | `interface/forge-bend-lang/src/lib.rs::FORMATS` | | press-brake program formats written: the string value of `program(format:)`, not a name in scope | not a namespace |
@@ -274,9 +317,19 @@ scope).
 | not-names | `interface/forge-lang/src/holes.rs::HOLE_ARGS` | | keyword arguments of `hole` | not a namespace |
 | not-names | `interface/forge-lang/src/holes.rs::HOLE_CLASSES` | | the ISO 286 hole classes `hole(.., fit:)` takes on a plain hole (string values, recorded for CAM's ream; no geometry) | not a namespace |
 | not-names | `interface/forge-lang/src/holes.rs::THREAD_FORMS` | | keyword arguments of `thread` | not a namespace |
+| not-names | `interface/forge-lang/src/campath.rs::KEYS` | | keyword arguments of `camera_path` | not a namespace |
+| not-names | `interface/forge-lang/src/campath.rs::KEY_FIELDS` | | the labels a camera key's keyed literal takes (`{t: .., view: ..}`) | not a namespace |
+| not-names | `interface/forge-lang/src/campath.rs::VIEW_WORDS` | | values of a camera key's `view:` (strings) | not a namespace |
+| not-names | `interface/forge-lang/src/campath.rs::EASES` | | values of `camera_path(.., ease:)` (strings) | not a namespace |
+| not-names | `interface/forge-lang/src/lights.rs::KEYS` | | keyword arguments of `lights` | not a namespace |
+| not-names | `interface/forge-lang/src/lights.rs::STYLES` | | values of `lights(.., style:)` (strings: the viewport's lighting styles) | not a namespace |
+| not-names | `interface/forge-lang/src/lights.rs::LIGHT_FIELDS` | | the labels a light's keyed literal takes (`{dir: .., frame: ..}`) | not a namespace |
+| not-names | `interface/forge-lang/src/lights.rs::FRAMES` | | values of a light's `frame:` (strings) | not a namespace |
 | not-names | `interface/forge-lang/src/decal.rs::IMAGE_KINDS` | | file extensions | not a namespace |
 | not-names | `interface/forge-lang/src/decal.rs::MAPS` | | values of `decal(.., map:)` (strings) | not a namespace |
 | not-names | `interface/forge-lang/src/decal.rs::KEYS` | | keyword arguments of `decal` | not a namespace |
+| not-names | `interface/forge-lang/src/look.rs::KEYS` | | keyword arguments of `look` | not a namespace |
+| not-names | `interface/forge-lang/src/look.rs::TEX_MAPS` | | values of `look(.., map:)` (strings) | not a namespace |
 | not-names | `interface/forge-lang/src/media.rs::FONT_KINDS` | | file extensions | not a namespace |
 | not-names | `interface/forge-lang/src/media.rs::SOLID_KINDS` | | file extensions | not a namespace |
 | not-names | `interface/forge-lang/src/props.rs::STATES` | | values of the `state` property (strings) | not a namespace |

@@ -62,11 +62,18 @@ pub fn uses(run: &Run) -> BTreeMap<ParamKey, Vec<String>> {
             }
         }
     }
-    for d in &run.decals {
-        for p in &d.reads {
+    for (id, reads) in run
+        .campaths
+        .iter()
+        .map(|c| (&c.id, &c.reads))
+        .chain(run.lights.iter().map(|l| (&l.id, &l.reads)))
+        .chain(run.decals.iter().map(|d| (&d.id, &d.reads)))
+        .chain(run.looks.iter().map(|l| (&l.id, &l.reads)))
+    {
+        for p in reads {
             let v = out.entry(p.clone()).or_default();
-            if !v.contains(&d.id) {
-                v.push(d.id.clone());
+            if !v.contains(id) {
+                v.push(id.clone());
             }
         }
     }
@@ -119,6 +126,7 @@ pub fn json(run: &Run, src: &str) -> Json {
                 ("shared", p.key.is_shared().into()),
                 ("structural", run.observed.contains(&p.key).into()),
                 ("line", line(p.span.lo).into()),
+                ("measured", run.measured.contains(&p.key).into()),
                 ("value", param_value(p)),
                 (
                     "links",
@@ -257,6 +265,21 @@ pub fn json(run: &Run, src: &str) -> Json {
     }
     if !run.welds.is_empty() {
         f.push(("cutlist", crate::weld::json(&run.welds)));
+    }
+    if let Some(l) = &run.lights {
+        f.push(("lights", l.json()));
+    }
+    if !run.campaths.is_empty() {
+        f.push((
+            "camera_paths",
+            Json::Arr(run.campaths.iter().map(crate::campath::CamPath::json).collect()),
+        ));
+    }
+    if !run.looks.is_empty() {
+        f.push((
+            "looks",
+            Json::Arr(run.looks.iter().map(crate::look::LookOut::json).collect()),
+        ));
     }
     if !run.decals.is_empty() {
         f.push((

@@ -39,6 +39,7 @@ pub mod fgdim;
 mod fgedit;
 pub mod fgsketch;
 pub mod fgsketch3d;
+pub mod fgspace;
 pub mod fgtool;
 pub mod harness_look;
 pub mod harness_ui;
@@ -202,6 +203,11 @@ pub enum Action {
     ResizeWindow(Edge),
     /// Start Sketch: on what's chosen, or wait for a plane or a planar face to be picked.
     StartSketch,
+    /// Start 3D Sketch: a chain of lines in space, drawn in the view.
+    StartSketch3d,
+    /// The 3D sketch drawn written as its block; or let go with nothing written.
+    FinishSketch3d,
+    CancelSketch3d,
     SketchTool(sketching::SkTool),
     FinishSketch,
     CancelSketch,
@@ -428,6 +434,8 @@ pub struct Shell {
     pub sketch: Option<sketching::SketchMode>,
     /// Waiting for a plane or a face to sketch on.
     pub sketch_pick: bool,
+    /// A sketch in space being drawn in the view.
+    pub space_draw: Option<fgspace::SpaceDraw>,
     /// What's on the model and takes the pointer from the view.
     pub view_blocks: Vec<Rect>,
     /// A window too narrow for the view beside an environment's properties column (the view
@@ -538,6 +546,7 @@ impl Default for Shell {
             camera: None,
             sketch: None,
             sketch_pick: false,
+            space_draw: None,
             unshown: false,
             units: "mm",
             part_middle: [0.0; 3],
@@ -980,6 +989,7 @@ impl Shell {
         self.fg_dialog(&ctx);
         self.simplify_ui(&ctx);
         self.fg_sketches_ui(&ctx);
+        self.space_ui(&ctx);
         self.occ_dialog(&ctx);
         self.asm_windows(&ctx);
         self.inspect_ui(&ctx);
@@ -1860,6 +1870,9 @@ impl Shell {
             } else {
                 self.inspect.browser = None;
             }
+        } else if self.capture.settings_open && self.capture.strip {
+            // the preview's strip steps back to the settings
+            (self.capture.strip, self.capture.preview_playing) = (false, false);
         } else if self.capture.settings_open {
             self.capture.settings_open = false;
         } else if self.inspect.props.is_some() {
@@ -1908,12 +1921,24 @@ impl Shell {
                 m.restart();
             }
         } else if let Some(m) = &mut self.sketch {
-            if m.has_tool() {
+            if m.drag.is_some() {
+                // a drag under way lets go, nothing kept
+                m.drag_cancel();
+            } else if m.has_tool() {
                 m.escape();
+            } else if !m.more.sel.is_empty() {
+                m.more.sel.clear();
             } else if m.has_changes() {
                 self.out.push(Action::FinishSketch);
             } else {
                 self.out.push(Action::CancelSketch);
+            }
+        } else if let Some(d) = &mut self.space_draw {
+            // a lock goes first, then the drawing, nothing written
+            if d.lock.is_some() {
+                d.lock = None;
+            } else {
+                self.out.push(Action::CancelSketch3d);
             }
         } else if self.sketch_pick {
             self.out.push(Action::CancelPick);
@@ -1924,7 +1949,13 @@ impl Shell {
 
     /// While a mode's waiting on something: what, and the way out, over the view.
     fn mode_bar(&mut self, ctx: &egui::Context) {
-        let (text, finish, cancel) = if self.sketch_pick {
+        let (text, finish, cancel) = if let Some(d) = &self.space_draw {
+            (
+                format!("New 3D sketch {}", d.id),
+                Some(Action::FinishSketch3d),
+                Action::CancelSketch3d,
+            )
+        } else if self.sketch_pick {
             (
                 "Pick a plane, a planar face, or a sketch to edit".to_string(),
                 None,

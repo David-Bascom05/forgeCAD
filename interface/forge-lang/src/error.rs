@@ -185,8 +185,9 @@ pub enum Scope {
 pub enum Op {
     /// The param's whole right-hand side becomes this literal.
     SetParam { param: ParamKey, value: Literal },
-    /// The param's whole right-hand side becomes this expression, as written: what isn't one
-    /// number (a section's designation `"SHS 50x50x3"`, a list). SetParam's for a number.
+    /// The param's whole right-hand side becomes this expression, as written: an equation
+    /// (`w / 2 + 1in`, checked to parse and to read only what is bound above it), or what isn't
+    /// one number (a section's designation `"SHS 50x50x3"`, a list). SetParam's for a number.
     SetParamText { param: ParamKey, text: String },
     /// `param FEATURE.name = value`, put in above the feature's statement.
     AddLocalParam {
@@ -495,6 +496,8 @@ pub enum EntKind {
     Arc,
     Spline,
     Loop,
+    /// A face of the sketch's arrangement, by a point in it (`S.region(at:)`).
+    Region,
 }
 
 /// What an expect line measures.
@@ -754,6 +757,12 @@ pub enum Error {
         sketch: String,
         error: forge_sketch::ExtractError,
     },
+    /// `S.region(at:)` found no region there, or the curves round it can't be cut.
+    SketchRegion {
+        span: Span,
+        sketch: String,
+        error: forge_sketch::RegionError,
+    },
     /// The kernel refused the feature.
     Build {
         span: Span,
@@ -787,6 +796,33 @@ pub enum Error {
         span: Span,
         id: String,
         role: Role,
+    },
+    /// A table of configurations that is not one (a row unnamed or twice, rows of different
+    /// keys, two tables).
+    Configs {
+        span: Span,
+        why: String,
+    },
+    /// A configuration chosen that the table has no row for.
+    UnknownConfig {
+        span: Span,
+        name: String,
+        rows: Vec<String>,
+    },
+    /// `SetParam` on a param that measures the part: its value follows the geometry.
+    MeasuredParam {
+        param: ParamKey,
+    },
+    /// A measured value (`A.distance(B)`, `F.area`, ..) that cannot be read off the part.
+    Measure {
+        span: Span,
+        what: &'static str,
+    },
+    /// A face taken as a loft's profile that cannot be one: not flat, bounded by curves other
+    /// than lines and arcs, or (tangent) with neighbours that lean off square to it.
+    FaceProfile {
+        span: Span,
+        why: &'static str,
     },
     /// A selection that picked nothing.
     EmptySelection {
@@ -983,10 +1019,15 @@ impl Error {
             | SketchNotSolved { span, .. }
             | SketchKernel { span, .. }
             | SketchProfile { span, .. }
+            | SketchRegion { span, .. }
             | Build { span, .. }
             | TaperCloses { span, .. }
             | NoFace { span, .. }
             | NotPlanar { span, .. }
+            | FaceProfile { span, .. }
+            | Measure { span, .. }
+            | Configs { span, .. }
+            | UnknownConfig { span, .. }
             | EmptySelection { span }
             | ExpectFailed { span, .. }
             | UnknownMetric { span, .. }
@@ -1011,7 +1052,8 @@ impl Error {
             | NameTaken { .. }
             | EditDim { .. }
             | StaleEdit
-            | NotFinite { .. } => None,
+            | NotFinite { .. }
+            | MeasuredParam { .. } => None,
             Sheet(e) => e.span(),
             Thermo(e) => e.span(),
             Weld(e) => e.span(),
@@ -1069,10 +1111,16 @@ impl Error {
             SketchNotSolved { .. } => "SketchNotSolved",
             SketchKernel { .. } => "SketchKernel",
             SketchProfile { .. } => "SketchProfile",
+            SketchRegion { .. } => "SketchRegion",
             Build { .. } => "Build",
             TaperCloses { .. } => "TaperCloses",
             NoFace { .. } => "NoFace",
             NotPlanar { .. } => "NotPlanar",
+            FaceProfile { .. } => "FaceProfile",
+            Measure { .. } => "Measure",
+            MeasuredParam { .. } => "MeasuredParam",
+            Configs { .. } => "Configs",
+            UnknownConfig { .. } => "UnknownConfig",
             EmptySelection { .. } => "EmptySelection",
             ExpectFailed { .. } => "ExpectFailed",
             UnknownMetric { .. } => "UnknownMetric",
@@ -1346,6 +1394,7 @@ impl Error {
             }
             SketchKernel { sketch, error, .. } => format!("sketch {sketch}: {}", words(error)),
             SketchProfile { sketch, error, .. } => format!("sketch {sketch}: {}", words(error)),
+            SketchRegion { sketch, error, .. } => format!("sketch {sketch}: {}", region_words(error)),
             Build { id, error, fit, at, .. } => {
                 let mut t = format!("{id}: the kernel refused it: {}", regen_text(error));
                 if let Some(at) = at {
@@ -1364,6 +1413,15 @@ impl Error {
             }
             NoFace { id, role, .. } => format!("{id}.{role:?}: no such face on the part here"),
             NotPlanar { id, role, .. } => format!("{id}.{role:?} is not planar"),
+            FaceProfile { why, .. } => format!("the face can't be a loft's profile: {why}"),
+            Measure { what, .. } => format!("can't measure it: {what}"),
+            MeasuredParam { param } => format!(
+                "{param} measures the part, so its value follows the geometry: edit what it measures, or replace its definition by hand"
+            ),
+            Configs { why, .. } => format!("configurations: {why}"),
+            UnknownConfig { name, rows, .. } => {
+                format!("no configuration {name:?}: the table has {}", rows.join(", "))
+            }
             EmptySelection { .. } => "the selection picks nothing".into(),
             ExpectFailed {
                 metric,
@@ -1688,6 +1746,23 @@ pub(crate) fn regen_text(e: &forge_model::RegenError) -> String {
             ..
         } => format!("{what} is not supported"),
         G::Extent { error, .. } => extent_text(error),
+        G::Sweep {
+            error: forge_ops::SweepError::RoundCorner { .. },
+            ..
+        } => "a round corner takes a profile that is one circle centred on the path: give corners: \"miter\""
+            .into(),
+        G::Sweep {
+            error: forge_ops::SweepError::Kink { .. },
+            ..
+        } => "the path has a gap, or turns straight back on itself, where one piece meets the next".into(),
+        G::Sweep {
+            error: forge_ops::SweepError::SelfIntersecting,
+            ..
+        } => "the path runs the sweep into itself".into(),
+        G::Pattern {
+            error: forge_model::PatternError::Unsupported(what),
+            ..
+        } => format!("{what} is not supported"),
         G::Fillet {
             error: forge_ops::FilletError::Tangency { .. },
             ..
@@ -1717,6 +1792,24 @@ fn extent_text(e: &forge_model::ExtentError) -> String {
         X::AlongSketch => "its direction lies in the sketch's plane".into(),
         X::BadSize => "its distance or angle must be above zero, and at most a whole turn".into(),
         X::Unsupported(w) => format!("{w} is not supported"),
+    }
+}
+
+/// What `S.region(at:)` couldn't do, in words with its place.
+fn region_words(e: &forge_sketch::RegionError) -> String {
+    use forge_sketch::RegionError as E;
+    match e {
+        E::Outside { at } => format!(
+            "({}, {}) lies in no closed region; put `at:` inside the curves that bound the one you mean",
+            forge_agent::short(at.x),
+            forge_agent::short(at.y)
+        ),
+        E::CrossesSpline { .. } => {
+            "a spline or ellipse crosses another curve: a region can't be cut from it yet; trim it to meet at its ends"
+                .into()
+        }
+        E::Overlap { .. } => "two curves lie along each other: delete or trim one".into(),
+        o => words(o),
     }
 }
 

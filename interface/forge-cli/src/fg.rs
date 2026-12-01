@@ -44,6 +44,8 @@ pub struct Args {
     /// `edit`: the version (`version` in a reply) the ops were written against; refused if the
     /// file has moved on.
     pub base: Option<String>,
+    /// `build`, `check`: the configuration of a part family to build (its `configs` row).
+    pub config: Option<String>,
 }
 
 /// A tool's answer: plain text, its typed JSON, and the bytes of a picture or a file.
@@ -298,6 +300,10 @@ impl Session {
         }
         let r = match cmd {
             "build" | "check" => self.read(&a.file).and_then(|(path, src)| {
+                let src = match &a.config {
+                    None => src,
+                    Some(row) => forge_lang::configs::choose(&src, row).map_err(|e| e.to_string())?,
+                };
                 if forge_lang::pcb::is_document(&src) {
                     return Ok(if cmd == "check" {
                         self.pcb_reply(&path, &src, &["drc".into()])
@@ -704,7 +710,7 @@ impl Session {
         if a.at.is_some()
             && matches!(
                 what,
-                "stat" | "check" | "file" | "handles" | "params" | "features"
+                "stat" | "check" | "file" | "handles" | "params" | "features" | "configs"
             )
         {
             return Err("--at goes with a selector, measure and render".into());
@@ -747,6 +753,50 @@ impl Session {
                         ("version", version(&src).into()),
                     ]),
                     text: src,
+                    png: None,
+                });
+            }
+            // a part family's table: its rows, each row's values, and the one built
+            "configs" => {
+                let (run, _) = self.built(&a.file)?;
+                let Some(t) = &run.props.configs else {
+                    return Ok(Reply {
+                        ok: true,
+                        text: "no configurations".into(),
+                        json: Json::obj(vec![("ok", true.into()), ("configs", Json::Arr(vec![]))]),
+                        png: None,
+                    });
+                };
+                let rows: Vec<Json> = t
+                    .rows
+                    .iter()
+                    .zip(&t.values)
+                    .map(|(r, vs)| {
+                        Json::obj(vec![
+                            ("name", r.as_str().into()),
+                            ("chosen", (*r == t.chosen).into()),
+                            (
+                                "values",
+                                Json::Obj(vs.iter().map(|(k, v)| (k.clone(), v.as_str().into())).collect()),
+                            ),
+                        ])
+                    })
+                    .collect();
+                let text = t
+                    .rows
+                    .iter()
+                    .zip(&t.values)
+                    .map(|(r, vs)| {
+                        let mark = if *r == t.chosen { "*" } else { " " };
+                        let vals: Vec<String> = vs.iter().map(|(k, v)| format!("{k}={v}")).collect();
+                        format!("{mark} {r}: {}", vals.join(" "))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                return Ok(Reply {
+                    ok: true,
+                    text,
+                    json: Json::obj(vec![("ok", true.into()), ("configs", Json::Arr(rows))]),
                     png: None,
                 });
             }
@@ -799,6 +849,7 @@ impl Session {
                 | "cutlist"
                 | "bendsim"
                 | "dfm"
+                | "campath"
         ) || (what == "faces"
             && !of_feature
             && a.words.get(1).map_or(a.at.is_none(), |w| w == "of" || w == "in"));

@@ -177,14 +177,14 @@ pub fn rename_in(op: &Op, from: &str, to: &str) -> Result<Op, Refusal> {
             param: key(param),
             value: *value,
         },
+        Op::SetParamText { param, text: t } => Op::SetParamText {
+            param: key(param),
+            text: text(t),
+        },
         Op::AddLocalParam { feature, name, value } => Op::AddLocalParam {
             feature: path(feature),
             name: name.clone(),
             value: *value,
-        },
-        Op::SetParamText { param, text: t } => Op::SetParamText {
-            param: key(param),
-            text: text(t),
         },
         Op::MakeShared { param } => Op::MakeShared { param: key(param) },
         Op::SplitInstance { id: p, param } => Op::SplitInstance {

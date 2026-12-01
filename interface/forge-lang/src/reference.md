@@ -88,6 +88,39 @@ A param's right side may be any expression of earlier params: shared ones, the s
 and another feature's by its full name (`param bore.r = hub.r - 1`): an explicit link, shown as a
 relation. List and tuple params hold data (`shared sae6 = [(1, 7.6), (2.6, 6.3)]`).
 
+**Measured values** follow the part: on a selection of the part as it stands where they are
+written, `A.distance(B)` and `A.angle(B)` (faces, edges or vertices, one each: parallel planes
+exactly, else the closest of dense samples; an angle needs two flat faces or straight edges),
+`.radius` (a round face or edge), `.area` (faces, summed, exact) and `.length` (edges, summed):
+`shared gap = base.end.distance(lid.start)`. A param defined so is **measured** (`fg run
+--json`'s `measured`): it changes when the geometry does, and `SetParam` on it is
+`MeasuredParam` (edit what it measures). What cannot be measured is `Measure`; checking without
+the kernel gives an unknown value.
+
+**Configurations** (a part family in one file): `configs(default: ROW, ROW: {K: v, ..}, ..)` is
+the part's one table, each row a keyed map of the same keys; it evaluates to the chosen row, so
+`shared L = size.L` reads its L:
+
+```
+shared size = configs(default: "small",
+  small: {L: 40, W: 20, t: 4},
+  large: {L: 80, W: 40, t: 6})
+shared L = size.L
+```
+
+`default:` names the row built. Another is chosen by writing its name there: `fg run F --config
+large` (`forgecad build F --config large`), or in an assembly `part(F, config: "large")`, a part
+of its own (`F|config:large`, its own BOM line; with `with:` too is `NotWith`). An unknown row is
+`UnknownConfig` (its rows listed); rows of different keys, a row named twice, or a second table
+are `Configs`. `query F configs` lists the rows, their values and the one built.
+
+A row is also a **model state** through two keys that are no values: `suppress: ["boss", ..]`
+takes those statements out of the build when the row is built, and every later statement that
+reads what they bind (the Suppress op's closure; only statements after the table); in an
+assembly, `instances: {occ: "suppressed" | "hidden"}` suppresses an occurrence (as
+`suppressed: true`) or hides it (listed for views and Simplify). `--state ROW` is `--config
+ROW`; a derived document names a state as `"F.fg#ROW"` (`configs::source`).
+
 Inside feature F's statement (its sketch rows, its call's body), a bare name finds F's own param
 first (an instance's own, `F[2].x`, before `F.x`), then names bound in scope, then shared params.
 
@@ -162,12 +195,57 @@ path o(start: P) {                  a chain: line(to: P, tangent: false), tarc(t
 }
 ```
 
+Every curve and shape takes `construction: true` (line, arc, circle, ellipse, earc, rect,
+slot, hull, poly, spline, and a `path` block's header: `path o(start: P, construction: true)`):
+it is solved with the rest, so constraints hold it and other geometry can lean on it, but it is
+no side of any region. A shape marks every segment it makes. Off by default.
+
 A sketch's regions are its loops, each hole inside its outline. Loops may touch, tangent or at a
 corner: what cannot exist is the solid, not the sketch, so the result decides (an extrude whose
 hole touches its outline is the kernel's `ZeroThickness`, saying where; a cut whose touch lies
 outside the part builds). A loop that crosses or touches itself, or two loops crossing or
 overlapping, is `SketchProfile` naming the two entities; a knife edge (a line leaving tangent
 along the arc it came on) is not a crossing.
+
+Curves that cross still bound regions: `S.region(at: (x, y))` is the face of the sketch's
+arrangement round that point (lines, arcs and circles cut exactly where they meet, an end landing
+on a curve cuts it there, dangling lines left out, islands inside it its holes), and it is a
+profile anywhere one is taken: `extrude(S.region(at: (10, 10)), 5)`, `cut(..)`, `revolve(..)`, or
+several in a list. The point is found afresh each run; one in no closed region is `SketchRegion`
+at the `at:` (an edit that moves the curves past it says so). A curve cut into pieces names its
+walls by its own name: `E.side(S.c)` is every piece of `c`'s wall. Construction takes no part. A
+spline or ellipse takes part whole (one that crosses another curve away from its ends is
+`SketchRegion`, as are two curves lying along each other). The app's profile pick writes this
+form for a click inside crossing curves.
+
+A sketch in space is the same block `on: space`: no plane, coordinates in the part's frame,
+held by constraints in three dimensions (for a pipe run, a rail, a space frame no plane holds):
+
+```
+sketch run(on: space) {
+  a = pt3(0, 0, 0)                    fixed point; pt3(P) a point of the part (base.end.center)
+  b = near3(90, 0, 0)                 free point (a starting guess)
+  o = near3(90, 0, 10)
+  d = near3(100, 0, 10)
+  l1 = line(a, b)                     points of this sketch, or (x, y, z)
+  bend = arc(center: o, from: b, to: d, normal: (0, -1, 0))   counter-clockwise about normal
+  l2 = line(d, near3(100, 0, 60))
+  s = spline([P, ..])                 through its points
+  along(l1, X)  along(l2, Z)          a line along a direction (X Y Z, a line's .dir, (x, y, z))
+  on(o, xz)                           a point on a plane (or face), or on a line of this sketch
+  tangent(l1, bend)  tangent(l2, bend)   the line along the arc's tangent at their shared end
+  distance(l1, 90)  distance(b, o, 10)  angle(l1, l2, 90deg)
+  coincident(p, q|line)  parallel(l, m)  perpendicular(l, m)  equal(l, m)  fix(p)
+}
+pipe = sweep(sec.c, along: [run.l1, run.bend, run.l2])
+```
+
+Its words (`pt3 near3 along on`, and `line arc spline` and the constraints in their 3D sense) are
+its own: outside one they are nobody's, so a part's own `along` or `on` stays its own. Members:
+`run.l1`, `l1.a`, `l1.b`, `l1.dir`, `bend.center`, a point's `.x .y .z`; a point of it is a
+point of the part. It makes no regions. A conflict is `SketchNotSolved`; freedom left is the
+warning `UnderConstrained` with the count. World planes and axes are its own frame's, never
+`WorldAfterFirst`.
 
 Text in a sketch:
 
@@ -257,6 +335,8 @@ chamfer(EDGES, d, d2: D | angle: A, face: FACE, corner: "patch"|"point")
                                     every edge (`OneFace`). corner: three chamfers meeting at a
                                     corner get a flat triangle (patch) or run on to a point
 shell(t, open: FACES, out: false) hollow to walls t thick (out: outside the skin), FACES open
+  walls: [(FACES, t2), ..]          those faces' walls t2 thick instead (a thick floor, a thin
+                                    side); each > 0
 ```
 
 A conic fillet (`conic: ratio(RHO)`, 0 < RHO < 1, one for the whole fillet) touches each face
@@ -292,19 +372,26 @@ extrude, cut or revolve act on those bodies, not the last made.
 ### Swept, wound and lofted shapes
 
 ```
-sweep(PROFILE, along: PATH, extend: (s, e) | upto: FACES | WORKPLANE | SKETCH, offset: d, cut|keep|new: true)
+sweep(PROFILE, along: PATH, extend: (s, e) | upto: FACES | WORKPLANE | SKETCH, offset: d,
+      corners: "miter" | "round", cut|keep|new: true)
 coil(PROFILE, axis: LINE, pitch: p, turns: n, height: h, upto: FACES | WORKPLANE | SKETCH, offset: d, taper: A,
      left: false, cut|keep|new: true)
-loft([PROFILE | POINT | dome(POINT, DIR, w), ..], smooth: false, start: w, end: w,
-     align: false, seams: [POINT, ..], rails: [(CORNER, PATH), ..] | centre: PATH,
+loft([PROFILE | FACE | POINT | dome(POINT, DIR, w), ..], smooth: false, start: w, end: w,
+     tangent: false, align: false, seams: [POINT, ..], rails: [(CORNER, PATH), ..] | centre: PATH,
      cut|keep|new: true)
 ```
 
 - PATH: a sketch line, arc or spline, a loop or `path` block, or a list of them in order (from
   any sketches: a path in 3D). Pieces are turned to run end to end; one that does not start
   where the one before ends is `PathGap`. A sweep's path starts on the profile's plane, square
-  to it, and is tangent-continuous (the kernel's `Kink`, `NotSquare` otherwise); the profile is
-  carried square to it without twist (the kernel has no twist or frame option). `extend` runs it
+  to it (`NotSquare` otherwise); the profile is carried square to it without twist (the kernel
+  has no twist or frame option). Where it turns a corner (a piece not tangent to the one
+  before), `corners` says how the walls meet: `"miter"` (the default) cuts each run at the plane
+  bisecting the corner, the profile turned round it, as a picture frame's mouldings meet;
+  `"round"`, for a profile that is one circle centred on the path, joins the runs with a ball.
+  A path turning straight back is refused; so is one that runs the sweep into itself. The
+  first run's faces keep the names a sweep of its pieces alone gives; the last run's end cap is
+  the sweep's end. `extend` runs it
   straight on before the start and after the end; `upto` cuts it off at a face's surface (or a
   work plane, or a sketch's plane: an edit moving it moves the end), `offset` on past it (one or the other: `NotWith`).
 - coil: winds PROFILE about LINE (a line of the same sketch); any two of `pitch`, `turns`,
@@ -321,7 +408,12 @@ loft([PROFILE | POINT | dome(POINT, DIR, w), ..], smooth: false, start: w, end: 
   walls arriving square to DIR. `align` starts each section nearest the one before's start;
   `seams` puts a profile's start at a point of its sketch. `rails`: (a corner of the first
   profile, a path of lines and arcs through the same corner of every profile); `centre`: a path
-  crossing each profile's plane (one or the other: `NotWith`).
+  crossing each profile's plane (one or the other: `NotWith`). A FACE (one flat face of the
+  part, `base.end`) is a profile too: its outer loop of lines and arcs, read from the part as it
+  stands where the loft is, so an edit upstream moves it (not flat, or other curves, is
+  `FaceProfile`). `tangent` (smooth only): each end that is a face leaves tangent to the faces
+  round it, at weight `start`/`end` (1 if not given); faces round it that lean off square to it
+  (a chamfered or drafted rim) are `FaceProfile` for now.
 - Ops: added (a new body for the first solid), or `cut`, `keep` (intersect), `new` (a body of its
   own); two of them is `NotWith`.
 
@@ -504,7 +596,14 @@ split(by: WORKPLANE | FACE | PLANE | LINE | ARC | CIRCLE, keep: "both"|"plus"|"m
 splitface(faces: FACES, by: ..)       faces split where the cutter crosses them
 copybody(of: BODY, moves: [MOTION..])    movebody(of: BODIES, moves: [MOTION..])
 MOTION: slide(along: DIR, by: d) | spin(about: AXIS, by: A) | place(on: PLANE)
+scale(of: BODIES, by: k | (kx, ky, kz), about: P)   about the origin unless P ((x, y, z) or a point)
 ```
+
+`scale` keeps every face its kind and its name, so later features find them. One factor scales
+everything. Factors along the part's x, y, z (a stretch) keep planes and lines, and a cylinder,
+cone or torus only about an axis it stretches along or scales evenly across. A stretch that would
+squash a round face is refused (`Build`, saying which), and every factor is more than 0
+(`BadValue`).
 
 `keep: true` leaves the tools. A split keeping both makes the cutter's normal side a new body; a
 sketch line, arc or circle cuts swept along its plane's normal. `intersect` with `tools:` joins
@@ -1229,6 +1328,154 @@ offset failed: a round tighter than t, or walls meeting), `ThermoSize` (a size n
 finite, or out of all proportion to the shape), `UnknownMaterial` (fixes: the shop's materials),
 `NotAWall` and `WallNotUniform` (fix: from "outer"), `WallNotT` (fix: the wall's t), `NotABody`.
 
+## Looks
+
+```
+red   = look(on: base.end, colour: "#B02020", rough: 0.4)
+brass = look("Brass", on: faces(of: boss))
+sides = look(on: faces(of: base, normal: X), texture: "checker.png", map: "box", scale: 8)
+```
+
+An appearance for faces of the part. It is a named top-level statement that makes no solid,
+appearance only like `decal`: the build, the measures and every export are unchanged by it, and
+its numbers are not linted.
+
+- **Faces.** `on:` takes faces, in the selection language. They are kept by their kernel names and
+  found again in the finished part, so a look follows its faces through every edit that keeps
+  them.
+- **Appearance.** The first argument (or `appearance:`) is a name in the appearance library: the
+  project's `materials/appearances.toml`, the user's, then ForgeCAD's. A name not there is drawn
+  as the part's, and Render Studio's Looks says so.
+- **Changes to it.** `colour: "#RRGGBB"`, `metal: true|false`, `rough:` 0 to 1, `coat:
+  true|false`.
+- **Texture.** `texture:` is a PNG or JPEG, found and fenced beside the part as a decal's image is.
+  It is referenced, never embedded, and its bytes are an input of the run. The image multiplies
+  the base colour and repeats every `scale:` mm (default 50), turned by `rotate:`.
+- **`map:`** is how the texture is laid on the faces:
+  - `"planar"`: projected along the first face's normal, or `along:`
+  - `"cylinder"`: wrapped round the faces' cylinder, arc length true
+  - `"box"`: triplanar, the part's x, y and z planes blended by the normal
+  - `"uv"` (the default): each face by its own surface: a plane's frame, a cylinder's angle and
+    height, a sphere's latitude and longitude, anything else boxed
+- **Stacking.** A later look is over an earlier one on a face they share, and decals are over
+  looks (a decal's ink blends into the look under it).
+
+Warnings, on the statement: `LookFacesGone` (none of its faces is left), `LookMap` (`map:
+"cylinder"` on faces that are not one cylinder; boxed instead; fix `SetArg map "box"`).
+Errors: `MissingArg` (no faces, or nothing to change), `BadValue`, `Conflict` (a texture's
+placement with no texture), `UnknownWord`, `File`, `WrongType`. `fg build --json` lists them
+(`looks`).
+
+In the app, Render Studio's Appearance brush has Paint › Faces: a face clicked is written as a
+look of the brush's appearance (that look's `on:` extended, else a new `lookN`). Looks lists the
+document's looks; the one chosen has Appearance, Colour, Roughness, Metal, Clear coat, Texture
+(Choose… copies an image picked elsewhere beside the part), Map and Repeat every, each one
+`SetArg`, and Remove look. The viewport and Render Studio's path tracer both draw them.
+
+## Lights
+
+```
+scene = lights(style: "studio")
+scene = lights(style: "warm_light", key: {dir: (1, -1, 2), frame: "world", strength: 0.7},
+               fill: {colour: "#D2E0FF"}, studio: "softbox", turn: 30deg, strength: 1.5,
+               exposure: 0.5)
+```
+
+A document's lights: how the app lights this part wherever it is opened. It is a named top-level
+statement that makes no solid, and a document has one (a second is `DuplicateId`). It is
+presentation only, like `camera_path`: the build, the measures and every export are unchanged by
+it, and its numbers are not linted. With none, the app's own settings light the part, as before.
+
+Arguments:
+
+- `style:` is the viewport's lighting style: `studio` (the default, and the studio set),
+  `two_lights`, `cool_light`, `warm_light`, `grid_light`, `sharp_highlights`, `soft_light`,
+  `dark_sky`. Each is a key light, a fill light, the room's light from below and above, and the
+  highlights.
+- `key:` and `fill:` change that style's light, each field given:
+  - `dir: (x, y, z)`: toward the light, made unit
+  - `frame: "eye"|"world"`: eye is right, up and back from the view; world is z up
+  - `colour: "#RRGGBB"`
+  - `strength:` 0 to 4
+- `studio:` is Render Studio's lighting: `"softbox"` (the drawn studio), an HDRI by its key or
+  name, or a Radiance `.hdr` file.
+  - `turn:` is its turn about z.
+  - `strength:` is 0.05 to 8 times.
+  - `exposure:` is -4 to 4 stops.
+
+Errors: `UnknownWord` (`style`, `frame`), `UnknownArg` (a light's field), `BadValue` (a zero
+direction, a colour that is not `#RRGGBB`, a value out of its range), `WrongType`, `WrongDim`.
+`fg build --json` lists them (`lights`).
+
+In the app, Render Studio's Lighting fold shows whether the document's lights or the app's
+settings light the part.
+
+- Its Viewport row chooses the style.
+- Save Lights to Document (or Update Document Lights) writes the statement with the Studio's
+  lighting. That is one `AddFeature`, or a `ReplaceFeature` of the one there.
+- The browser lists the statement, and a double click opens Render Studio.
+
+## Camera paths
+
+```
+tour = camera_path(seconds: 8, keys: [{t: 0, view: "iso"},
+                                      {t: 4, view: "front", dist: 300},
+                                      {t: 8, view: "iso", turns: 1}])
+orbit = camera_path(turntable: 1, seconds: 12)
+```
+
+A named top-level statement that makes no solid. It is presentation only, like `properties`:
+the build, its stages, the measures and every export are unchanged by it, and its numbers are not
+design numbers, so there is no loose-literal lint. The app's Capture plays and records it, and so
+does `forgecad record F --path tour`.
+
+The camera is the app's orbit camera, with z up.
+
+- `yaw` is measured from +x toward +y.
+- `pitch` is measured up from the xy plane, from -90deg to 90deg.
+- The eye lies along (cos p cos y, cos p sin y, sin p) from the target.
+
+Arguments:
+
+- `seconds:` is the path's length. Left out, it is the last key's time, or 12 for a turntable
+  with no keys.
+- `keys:` is a list of keyed literals.
+- `turntable: N` turns the whole path N times at a steady rate.
+- `ease: "smooth"|"linear"`. `"smooth"` is a monotone cubic that starts and ends at rest and
+  never overshoots a key.
+
+A key's fields:
+
+- `t` (seconds, required, rising).
+- `view:` (`iso front back right left top bottom`, the eye's direction), or `yaw:` and `pitch:`.
+- `roll:`, `dist:` (mm), `fov:` (the vertical field), `target:` (a POINT or `(x, y, z)`).
+- `turns:` adds whole turns to the yaw on the way into this key. The sign gives the direction.
+
+A value a key leaves out is held from the key before it. Before the first key that gives a value,
+that key's value applies. A value no key gives is the app's: the subject framed as a photo frames
+it (70 %), from the path's direction, and the view's field. Between keys the yaw takes the shorter
+way round.
+
+Errors, each on the statement:
+
+- `MissingArg` (no keys and no turntable; a key without `t`).
+- `BadValue` (times not rising, a time outside `seconds`, a pitch past 90deg, a distance of 0 or
+  less, a field outside 0 to 180deg, `view` with `yaw` or `pitch`).
+- `UnknownWord` (`view`, `ease`), `UnknownArg` (a key field), `WrongDim`, `WrongType`.
+
+`fg build --json` lists the paths (`camera_paths`). A param a key reads counts as used by the
+path.
+
+In the app, Capture Settings › Camera chooses Turntable or a path:
+
+- A path chosen (or its browser row double-clicked) is previewed in the view from a strip at the
+  view's foot: the transport, a scrubber, the time, its keys and Done (or Esc), which brings the
+  settings back. The settings window steps aside so the view is clear. Preview Path opens the
+  strip again.
+- Add Key Here writes the view's camera as a key at the preview's time (one `SetArg` of `keys`,
+  every other key kept as written). A key within 1 ms of that time is replaced.
+- New Path adds `cameraN = camera_path(..)` with the view as its first key.
+
 ## Functions and recursion
 
 Functions are pure: they see their arguments, shared params, other functions and built-ins. A
@@ -1288,7 +1535,8 @@ hinge = revolute(lid.hp, base.hp, turn: open)         # naming bodies makes them
   its references `OCC.NAME` evaluated inside it, as a file instance's are. Another occurrence's
   geometry given as an argument (`lid(rim: b1.wall.end)`) is made in context: its frame where
   that occurrence is written (never where the solve moves it), an input of the call.
-- **Other files:** `part(FILE, with: {p: v})` sets the file's shared params for that occurrence
+- **Other files:** `part(FILE, config: "ROW")` places one of a part family's configurations (see
+  Params); `part(FILE, with: {p: v})` sets the file's shared params for that occurrence
   (a part of its own, `mug.fg|with:p=v`; an unknown one `PartFile NoParam`); `t = use(FILE)`
   then `part(t.cup(d: 3))` places a used file's component.
 - **Bodies as components:** a joint or constraint end whose first name is a body of this
@@ -1525,8 +1773,11 @@ other byte stays. `fg edit F.fg '{"op":"SetParam","param":"base.t","value":{"val
 
 ```
 SetParam {param, value}             the param's right side becomes the literal (all it drives)
-SetParamText {param, text}          the param's right side becomes text, one expression: what isn't
-                                    a number (`"SHS 50x50x3"`, a section's designation)
+                                    (a measured param: MeasuredParam)
+SetParamText {param, text}          the param's right side becomes the expression text: an equation
+                                    (`w / 2 + 1in`) or what isn't a number (`"SHS 50x50x3"`); one
+                                    expression, reading only names bound above it; a new param is
+                                    AddFeature `shared n = ..`
 AddLocalParam {feature, name, value}   param FEATURE.name = value, above the feature
 MakeShared {param}                  param F.x = v  becomes  shared x = v
 SplitInstance {id, param}           param ID.x = <param's right side>: that instance's own
@@ -1595,6 +1846,10 @@ bendsim [tooling T] [vendor V] [sequence S] [sheet NAME] [uts MPA]
                                tool and place; infeasible: each bend's blocking checks; fixes
 dfm                            each sheet against its vendor or shop: every violation with its
                                rule, measured value, limit and location (Vendor profiles)
+campath [NAME] [at T] [step S] a camera path's keys and its camera at T, or every S seconds (1)
+                               and at each key: yaw, pitch, roll, field (deg), distance and
+                               target (mm, null where the app frames it), the turntable's spin;
+                               schema forgecad.campath/1; NoSuchPath, NotBuilt
 ik LINK to X Y Z [rpy R P Y] [tool X Y Z] [from J V]..
                                a robot's (a part, assembly or URDF setup, as its URDF) joint
                                values that put LINK's tool point at the target, mm and degrees,
@@ -1623,8 +1878,8 @@ assembly `OCC/NAME`. A name that resolves to nothing is a typed error (`NoSuchFa
 
 ```
 fg run FILE [--json] [--render OUT.png] [--view iso|front|top|right|back|left|bottom] [--px N]
-           [--dxf OUT.dxf] [--step OUT.step]
-fg check FILE [--json]
+           [--dxf OUT.dxf] [--step OUT.step] [--config ROW]
+fg check FILE [--json] [--config ROW]
 fg edit FILE 'OP' [--json]
 fg handles FILE
 fg serve                    JSON lines {"cmd":"run","file":F}: stages kept, so a rerun builds
