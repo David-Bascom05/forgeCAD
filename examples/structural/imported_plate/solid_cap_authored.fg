@@ -1,0 +1,12 @@
+# The same cap pressure uses the authored extrusion roles in a native CAD study.
+structural
+part = "plate.fg"
+domain = "solid"
+fixed = "plate.start"
+loaded = "plate.end"
+pressure_mpa = 4
+young_mpa = 210000
+poisson = 0.3
+size_mm = 8
+refine = "bore.wall"
+local_mm = 4

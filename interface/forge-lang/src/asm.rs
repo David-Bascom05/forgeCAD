@@ -22,6 +22,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod portable;
+pub use portable::PortableAssembly;
+
 /// Built-ins of an assembly document.
 pub const NAMES: &[&str] = &[
     "part",
@@ -2569,6 +2572,7 @@ fn issue_data(i: &Issue) -> Vec<(&'static str, Json)> {
 
 /// A part file, built, with the references assemblies asked of it.
 pub struct PartLoad {
+    inputs: LoadInputs,
     pub hash: fa::ContentHash,
     pub body: Option<forge_topo::Body>,
     pub refs: BTreeMap<String, Result<fa::Reference, fa::AnchorFault>>,
@@ -2692,6 +2696,39 @@ type PartKey = (
 /// A subassembly document evaluated, and its errors.
 type SubLoad = (Doc, Vec<Error>);
 
+#[derive(Default)]
+struct LoadInputs {
+    files: crate::deps::Deps,
+    libraries: crate::deps::Libraries,
+}
+
+impl LoadInputs {
+    fn capture<T>(make: impl FnOnce() -> T) -> (T, Self) {
+        let files = crate::deps::watch();
+        let libraries = crate::deps::libraries();
+        let value = make();
+        (
+            value,
+            Self {
+                files: files.done(),
+                libraries: libraries.done(),
+            },
+        )
+    }
+
+    fn replay(&self) {
+        crate::deps::merge(&self.files);
+        crate::deps::libraries_used(&self.libraries);
+    }
+}
+
+struct SubEntry {
+    doc: Arc<SubLoad>,
+    inputs: LoadInputs,
+}
+
+type SubEntries = BTreeMap<(String, u64, Option<std::path::PathBuf>), Arc<SubEntry>>;
+
 /// A subassembly file holding components of its own: its evaluation, built, and each call's
 /// document by its path, where its in-file parts are made (as this document's are here).
 struct FileEnv {
@@ -2767,7 +2804,7 @@ pub struct AsmCache {
     /// This document's own components, by file key: the stage they were read from (kept, so
     /// equal only while the build is), the text and questions, the load.
     infile: BTreeMap<String, InFile>,
-    subs: BTreeMap<(String, u64, Option<std::path::PathBuf>), Arc<SubLoad>>,
+    subs: SubEntries,
     last: Option<Live>,
     /// Parts runs on other threads build at once (`at` runs): each built by one of them only.
     pool: Option<Arc<PartPool>>,
@@ -2828,13 +2865,33 @@ impl AsmCache {
     }
 }
 
-/// A solve kept for the next run: when only drive values change, the solver re-solves only the
-/// partitions they reach and the checker re-tests only what moved.
+/// A solve and checker kept for compatible edits of the same built parts and subassemblies.
 struct Live {
-    key: Vec<usize>,
+    dir: Option<std::path::PathBuf>,
+    fence: Option<std::path::PathBuf>,
+    key: Vec<Arc<PartLoad>>,
+    subs: Vec<Arc<SubEntry>>,
+    /// The original file reads, before any per-occurrence variant edits. A
+    /// producer crossing a thread boundary validates each observation again.
+    sources: Vec<crate::deps::Deps>,
+    bindings: Option<DocBindings>,
     asm: fa::Assembly,
     solver: fa::Solver<Arc<fa::Catalog>>,
     checker: Checker<Arc<fa::Catalog>, Arc<BrepExact>>,
+}
+
+fn observed_source<T>(sources: &mut Vec<crate::deps::Deps>, read: impl FnOnce() -> T) -> T {
+    let watch = crate::deps::watching().then(crate::deps::watch);
+    let value = read();
+    if let Some(watch) = watch {
+        sources.push(watch.done());
+    }
+    value
+}
+
+fn frame_words(f: Frame) -> [u64; 12] {
+    let (o, x, y, z) = (f.origin, f.x().get(), f.y().get(), f.z().get());
+    [o.x, o.y, o.z, x.x, x.y, x.z, y.x, y.y, y.z, z.x, z.y, z.z].map(f64::to_bits)
 }
 
 fn text_hash(text: &str) -> u64 {
@@ -2905,36 +2962,83 @@ pub(crate) fn locate(
         if p.extension().is_none_or(|x| x != "fg") {
             return None;
         }
-        return crate::pins::locate(&p);
-    }
-    let key = (dir.clone(), fence.clone(), file.to_string());
-    let hit = LOCATED.with(|m| m.borrow().as_ref().and_then(|m| m.get(&key).cloned()));
-    let found = hit.unwrap_or_else(|| {
-        let found = locate_now(dir, fence, file);
-        LOCATED.with(|m| {
-            if let Some(m) = m.borrow_mut().as_mut() {
-                m.insert(key, found.clone());
+        LOCATED.with(|cache| {
+            if let Some(scope) = cache.borrow_mut().as_mut() {
+                scope.used_pin |= scope.collecting;
             }
         });
-        found
-    });
-    // read only once the fence, kind and size let it through; else only whether it is there
-    if !file.starts_with(crate::stdparts::KEY) {
-        match (&found, dir) {
-            (Some(p), _) => crate::deps::file(p),
-            (None, Some(d)) => crate::deps::looked(&d.join(file)),
-            (None, None) => {}
-        }
+        return crate::pins::locate(&p);
     }
-    found
+    LOCATED.with(|m| {
+        let mut cache = m.borrow_mut();
+        let mut once;
+        let resolution = if let Some(cache) = cache.as_mut() {
+            let key = (dir.clone(), fence.clone(), file.to_string());
+            let recording = cache.collecting;
+            let resolution = cache
+                .files
+                .entry(key)
+                .or_insert_with(|| LocatedFile::new(dir, fence, file));
+            resolution.in_document |= recording;
+            resolution
+        } else {
+            once = LocatedFile::new(dir, fence, file);
+            &mut once
+        };
+        if crate::deps::watching()
+            && !file.starts_with(crate::stdparts::KEY)
+            && let Some(dir) = dir
+        {
+            // A fresh nested watch must receive this dependency even when a
+            // previous watch (or unwatched lookup) already resolved the file.
+            if let Some(observed) = &resolution.observed {
+                crate::deps::replay(observed);
+            } else {
+                let watch = crate::deps::watch();
+                crate::deps::assembly_lookup(&dir.join(file), fence.as_deref(), resolution.target.as_deref());
+                resolution.observed = Some(watch.done());
+            }
+        }
+        resolution.target.clone()
+    })
 }
 
 type LocateKey = (Option<std::path::PathBuf>, Option<std::path::PathBuf>, String);
 
+struct LocatedFile {
+    target: Option<std::path::PathBuf>,
+    observed: Option<crate::deps::Deps>,
+    in_document: bool,
+}
+
+impl LocatedFile {
+    fn new(dir: &Option<std::path::PathBuf>, fence: &Option<std::path::PathBuf>, file: &str) -> Self {
+        let target = if file.starts_with(crate::stdparts::KEY) {
+            crate::stdparts::text_of(file).map(|_| std::path::PathBuf::from(file))
+        } else {
+            dir.as_ref()
+                .and_then(|d| locate_file(&d.join(file), fence.as_deref()))
+        };
+        Self {
+            target,
+            observed: None,
+            in_document: false,
+        }
+    }
+}
+
+type DocBindings = HashMap<LocateKey, Option<std::path::PathBuf>>;
+
+#[derive(Default)]
+struct LocatedFiles {
+    files: HashMap<LocateKey, LocatedFile>,
+    used_pin: bool,
+    collecting: bool,
+}
+
 thread_local! {
     /// Files located during one assembly's finish (its `at` runs too): each path resolved once.
-    static LOCATED: std::cell::RefCell<Option<HashMap<LocateKey, Option<std::path::PathBuf>>>> =
-        const { std::cell::RefCell::new(None) };
+    static LOCATED: std::cell::RefCell<Option<LocatedFiles>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Keeps `locate`'s answers while alive; the outermost one clears them.
@@ -2946,7 +3050,7 @@ impl LocateScope {
             let mut m = m.borrow_mut();
             let outer = m.is_none();
             if outer {
-                *m = Some(HashMap::new());
+                *m = Some(LocatedFiles::default());
             }
             outer
         }))
@@ -2961,26 +3065,58 @@ impl Drop for LocateScope {
     }
 }
 
-fn locate_now(
-    dir: &Option<std::path::PathBuf>,
-    fence: &Option<std::path::PathBuf>,
-    file: &str,
-) -> Option<std::path::PathBuf> {
-    // a standard part's key stands for its generated text, wherever the document is
-    if file.starts_with(crate::stdparts::KEY) {
-        return crate::stdparts::text_of(file).map(|_| std::path::PathBuf::from(file));
+#[cfg(test)]
+mod locate_tests {
+    use super::*;
+
+    #[test]
+    fn repeated_lookups_replay_one_observation_into_each_watch_and_expire_with_the_solve() {
+        let dir = forge_dirs::temp_dir().join(format!("forge-locate-scope-{}", forge_dirs::process_id()));
+        forge_dirs::fs::create_dir_all(&dir).unwrap();
+        let dir = forge_dirs::fs::canonicalize(dir).unwrap();
+        let part = dir.join("part.fg");
+        let root = Some(dir.clone());
+        forge_dirs::fs::write(&part, "old").unwrap();
+        {
+            let _scope = LocateScope::enter();
+            // Resolving before the first watch must not lose the dependency.
+            assert_eq!(locate(&root, &root, "part.fg").as_ref(), Some(&part));
+            let outer = crate::deps::watch();
+            let first = crate::deps::watch();
+            locate(&root, &root, "part.fg");
+            let original = first.done();
+            assert!(original.current() && !original.is_empty());
+            forge_dirs::fs::write(&part, "new").unwrap();
+            let inner = crate::deps::watch();
+            for _ in 0..50_000 {
+                locate(&root, &root, "part.fg");
+            }
+            assert_eq!(inner.done(), original);
+            assert!(!original.current());
+            // If a loader actually reads newer bytes, replay must preserve that read.
+            crate::deps::read(&part, Some(b"new"));
+            locate(&root, &root, "part.fg");
+            assert!(outer.done().current());
+        }
+        let _scope = LocateScope::enter();
+        let new = crate::deps::watch();
+        locate(&root, &root, "part.fg");
+        assert!(new.done().current());
+        let _ = forge_dirs::fs::remove_dir_all(dir);
     }
-    let p = forge_dirs::fs::canonicalize(dir.as_ref()?.join(file)).ok()?;
-    if p.extension().is_none_or(|x| x != "fg") {
+}
+
+/// Resolve only an admissible assembly input; this check never opens the file.
+pub(crate) fn locate_file(
+    path: &std::path::Path,
+    fence: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
+    let p = forge_dirs::fs::canonicalize(path).ok()?;
+    if fence.is_some_and(|f| !p.starts_with(f)) || p.extension().is_none_or(|x| x != "fg") {
         return None;
     }
     let meta = forge_dirs::fs::metadata(&p).ok()?;
     if !meta.is_file() || meta.len() > LIMIT {
-        return None;
-    }
-    if let Some(f) = fence
-        && !p.starts_with(f)
-    {
         return None;
     }
     Some(p)
@@ -3268,6 +3404,7 @@ fn load_part_with(
 ) -> PartLoad {
     let hash = content_hash(text);
     let mut out = PartLoad {
+        inputs: LoadInputs::default(),
         hash,
         body: None,
         refs: BTreeMap::new(),
@@ -3484,7 +3621,7 @@ fn make_load(
     (cosmetic, mesh, anchors): (bool, bool, bool),
 ) -> PartLoad {
     let parent = std::path::Path::new(path).parent().map(|p| p.to_path_buf());
-    match variant {
+    let (mut load, inputs) = LoadInputs::capture(|| match variant {
         Some(Variant::Component { name, args }) => {
             load_component(text, parent, fence.clone(), name, args, refs, (mesh, anchors))
         }
@@ -3497,7 +3634,9 @@ fn make_load(
             mesh,
             (cosmetic, anchors),
         ),
-    }
+    });
+    load.inputs = inputs;
+    load
 }
 
 /// One component of a part file, called with `args` (the rest its defaults), as a part: its
@@ -3626,8 +3765,10 @@ pub struct AsmTimings {
     pub solve_ms: f64,
     pub overlap_ms: f64,
     pub expects_ms: f64,
-    /// Whether the solve and the overlap check reused the last run's (an edit of drives only).
+    /// The existing solver and checker handled an unchanged document, drives or ground poses.
     pub incremental: bool,
+    /// A changed root placement was applied to the existing solved occurrence inventory.
+    pub ground_pose_update: bool,
     /// Runs made for `expect .. at`: one per distinct set of params.
     pub at_runs: usize,
     /// Part files built, these runs together: one per file or standard part key, however many
@@ -4010,6 +4151,7 @@ fn structure(
     depth: usize,
     insts: &mut Vec<InstOut>,
     links: &mut Vec<LinkOut>,
+    locals: &mut BTreeMap<(usize, usize), Frame>,
 ) {
     let join = |id: &str| {
         if owner.is_empty() {
@@ -4041,7 +4183,7 @@ fn structure(
             && depth < 16
             && let Some((s, sdir)) = sub_of(dir, &i.file)
         {
-            structure(&s.0, &path, &sdir, fence, subs, depth + 1, insts, links);
+            structure(&s.0, &path, &sdir, fence, subs, depth + 1, insts, links, locals);
         }
     }
     // an end's occurrence path through subassemblies, and the anchor left on it
@@ -4067,6 +4209,11 @@ fn structure(
         (join(&names.join(".")), path_text(segs))
     };
     for l in &d.links {
+        for (side, end) in [&l.a, &l.b].into_iter().enumerate() {
+            if let Some(reference) = end.local {
+                locals.insert((links.len(), side), reference.frame);
+            }
+        }
         let (family, kind) = match l.kind {
             LinkKind::Joint(k) => (LinkFamily::Joint, k.name()),
             LinkKind::Constraint(k) => (LinkFamily::Constraint, k.name()),
@@ -4171,6 +4318,8 @@ pub fn finish(
 
     // subassemblies, depth first, each document once; a cycle is refused
     let mut subs: BTreeMap<String, Arc<SubLoad>> = BTreeMap::new();
+    let mut sub_inputs = Vec::new();
+    let mut sources = Vec::new();
     let mut envs: BTreeMap<String, FileEnv> = BTreeMap::new();
     let mut stack: Vec<(Doc, Option<std::path::PathBuf>, Vec<String>)> =
         vec![(d.clone(), dir.clone(), vec![])];
@@ -4238,7 +4387,7 @@ pub fn finish(
             if subs.contains_key(&key) {
                 continue;
             }
-            let Some(text) = read_capped(&p) else {
+            let Some(text) = observed_source(&mut sources, || read_capped(&p)) else {
                 ev.errors.push(note(
                     i.span,
                     Issue::PartFile {
@@ -4250,8 +4399,11 @@ pub fn finish(
             };
             let parent = p.parent().map(|x| x.to_path_buf());
             let ck = (key.clone(), text_hash(&text), fence.clone());
-            let loaded = match cache.subs.get(&ck) {
-                Some(x) => x.clone(),
+            let entry = match cache.subs.get(&ck).filter(|x| x.inputs.files.current()) {
+                Some(x) => {
+                    x.inputs.replay();
+                    x.clone()
+                }
                 None => {
                     let is_asm = crate::syntax::parse(&text).is_ok_and(|p| has_components(&p));
                     if !is_asm {
@@ -4264,11 +4416,18 @@ pub fn finish(
                         ));
                         continue;
                     }
-                    let x = Arc::new(load_sub(&text, parent.clone(), fence.clone()));
+                    let (doc, inputs) =
+                        LoadInputs::capture(|| load_sub(&text, parent.clone(), fence.clone()));
+                    let x = Arc::new(SubEntry {
+                        doc: Arc::new(doc),
+                        inputs,
+                    });
                     cache.subs.insert(ck, x.clone());
                     x
                 }
             };
+            let loaded = Arc::clone(&entry.doc);
+            sub_inputs.push(entry);
             // components of its own: the file evaluated and built as a document, its parts made
             // there, named through it
             let own = |r: &RefDef| loaded.0.insts.iter().any(|x| x.id == r.inst);
@@ -4322,6 +4481,17 @@ pub fn finish(
             }
         }
     }
+    // Only build_doc's resolutions affect its output. A cold child may have
+    // located more files while evaluating its own program than a retained child.
+    LOCATED.with(|m| {
+        let mut m = m.borrow_mut();
+        let scope = m.as_mut().expect("assembly locate scope");
+        scope.collecting = true;
+        scope.used_pin = false;
+        for file in scope.files.values_mut() {
+            file.in_document = false;
+        }
+    });
     let top = build_doc(&d, &dir, &fence, &dir, &subs, &mut want, &mut names);
     let mut catalog = fa::Catalog::default();
     // each subassembly's fit and rule names, for what its fits say when used from here
@@ -4344,6 +4514,27 @@ pub fn finish(
         );
         catalog.assemblies.insert(doc, a);
     }
+
+    // build_doc uses the evaluated subdocuments, the root/fence and the
+    // resolved file names (including the descent through nested anchors).
+    // For ordinary external documents the distinct resolutions and retained
+    // document owners prove the entire catalog without revisiting each instance.
+    let bindings = LOCATED.with(|m| {
+        let mut m = m.borrow_mut();
+        let scope = m.as_mut().expect("assembly locate scope");
+        scope.collecting = false;
+        if subs.len() != sub_inputs.len() || !envs.is_empty() || scope.used_pin {
+            return None;
+        }
+        Some(
+            scope
+                .files
+                .iter()
+                .filter(|(_, f)| f.in_document)
+                .map(|(key, file)| (key.clone(), file.target.clone()))
+                .collect::<DocBindings>(),
+        )
+    });
 
     // what other runs sharing the pool ask of the same files: a first pass only says what it
     // would ask; a run then asks each of its files for everything any of them asks
@@ -4375,7 +4566,7 @@ pub fn finish(
 
     // parts: built once per text and question, by file
     let mut exact = BrepExact::default();
-    let mut loads: Vec<usize> = vec![];
+    let mut loads = Vec::new();
     let mut part_docs: BTreeMap<String, Arc<crate::props::PartSummary>> = BTreeMap::new();
     let mut tooling: BTreeMap<String, Arc<forge_topo::Body>> = BTreeMap::new();
     let mut anchors_of: BTreeMap<String, Arc<crate::anchors::Anchors>> = BTreeMap::new();
@@ -4436,6 +4627,9 @@ pub fn finish(
             mine = true;
             make()
         });
+        if !mine && !l.inputs.files.current() {
+            return (make(), true);
+        }
         (l.clone(), mine)
     });
     for ((ck, _), (l, mine)) in missing.into_iter().zip(built) {
@@ -4470,7 +4664,8 @@ pub fn finish(
                 None => Arc::new(empty_load(file)),
             }
         } else {
-            let (path, variant, text) = match variant_text(&d, &dir, &fence, file) {
+            let source = observed_source(&mut sources, || variant_text(&d, &dir, &fence, file));
+            let (path, variant, text) = match source {
                 Ok(x) => x,
                 Err(problem) => {
                     ev.errors.push(note(
@@ -4509,8 +4704,11 @@ pub fn finish(
                 fence.clone(),
                 (opts.cosmetic_threads, opts.meshes, opts.comp_anchors),
             );
-            match cache.parts.get(&ck) {
-                Some(l) => l.clone(),
+            match cache.parts.get(&ck).filter(|l| l.inputs.files.current()) {
+                Some(l) => {
+                    l.inputs.replay();
+                    l.clone()
+                }
                 None => {
                     let l = Arc::new(make_load(
                         &text,
@@ -4528,7 +4726,7 @@ pub fn finish(
             }
             }
         };
-        loads.push(Arc::as_ptr(&load) as usize);
+        loads.push(Arc::clone(&load));
         if load.declared {
             ev.errors.push(note(
                 span,
@@ -4598,13 +4796,17 @@ pub fn finish(
                 },
             );
             if let Some(b) = body {
-                exact.idents.insert(
-                    (doc.clone(), k),
-                    crate::store::key("body", |h| {
-                        h.u128(load.ident);
-                        h.word(k);
-                    }),
-                );
+                // A linked component call has no verified solid identity. Hashing its
+                // zero sentinel with a body name would alias unrelated exact volumes.
+                if load.ident != 0 {
+                    exact.idents.insert(
+                        (doc.clone(), k),
+                        crate::store::key("body", |h| {
+                            h.u128(load.ident);
+                            h.word(k);
+                        }),
+                    );
+                }
                 exact.bodies.insert((doc.clone(), k), b);
             }
         }
@@ -4636,7 +4838,15 @@ pub fn finish(
     let t2 = Instant::now();
     // the same document but for drive values: compared in place, nothing cloned
     let same_drives_only = |old: &fa::Assembly, new: &fa::Assembly| {
-        old.instances == new.instances
+        old.instances.len() == new.instances.len()
+            && old.instances.iter().zip(&new.instances).all(|(a, b)| {
+                a.id == b.id
+                    && a.of == b.of
+                    && a.ground == b.ground
+                    && a.suppressed == b.suppressed
+                    && a.reference == b.reference
+                    && frame_words(a.pose) == frame_words(b.pose)
+            })
             && old.constraints == new.constraints
             && old.relations == new.relations
             && old.fits == new.fits
@@ -4661,24 +4871,63 @@ pub fn finish(
         .step
         .as_ref()
         .map(|name| fa::step::export(&top, name, &catalog, &exact.bodies).map_err(|e| format!("{e:?}")));
-    let live = cache
-        .last
-        .take()
-        .filter(|l| l.key == loads && same_drives_only(&l.asm, &top));
-    let mut live = match live {
-        Some(mut l) => {
-            let mut changed = vec![];
+    let same_arcs = |old: &[Arc<PartLoad>]| {
+        old.len() == loads.len() && old.iter().zip(&loads).all(|(a, b)| Arc::ptr_eq(a, b))
+    };
+    let retained = cache.last.take().filter(|l| {
+        // Strong references prove each load is the one used by the checker. An
+        // allocator reusing the address of a replaced component proves nothing.
+        l.dir == dir
+            && l.fence == fence
+            && same_arcs(&l.key)
+            && l.subs.len() == sub_inputs.len()
+            && l.subs.iter().zip(&sub_inputs).all(|(a, b)| Arc::ptr_eq(a, b))
+            && l.checker.parts().parts.keys().eq(catalog.parts.keys())
+            && match (&l.bindings, &bindings) {
+                (Some(old), Some(new)) => old == new,
+                // Synthesized children lack independent source identities. For
+                // simple placements compare the actual resolved graph, including
+                // signed zero in every frame. More complex inline edits rebuild.
+                _ => {
+                    let old = &l.checker.parts().assemblies;
+                    old == &catalog.assemblies
+                        && old.values().zip(catalog.assemblies.values()).all(|(a, b)| {
+                            a.joints.is_empty()
+                                && a.constraints.is_empty()
+                                && a.relations.is_empty()
+                                && a.fit_rules.is_empty()
+                                && a.instances
+                                    .iter()
+                                    .zip(&b.instances)
+                                    .all(|(x, y)| frame_words(x.pose) == frame_words(y.pose))
+                        })
+                }
+            }
+    });
+    let retained = retained.and_then(|mut l| {
+        if !same_drives_only(&l.asm, &top) {
+            // In-file subassemblies have no independently retained source load.
+            // Rebuild for their placement edits unless all child inputs are proven.
+            if bindings.is_none() || !l.solver.try_ground_pose_update(&top) {
+                return None;
+            }
+            t.ground_pose_update = true;
+        } else {
             for (jo, jn) in l.asm.joints.iter().zip(&top.joints) {
                 for (a, b) in jo.drive.iter().zip(&jn.drive) {
                     if a.1.to_bits() != b.1.to_bits() {
-                        changed.push((jn.id, b.0, b.1));
+                        l.solver.set_drive(jn.id, b.0, b.1);
                     }
                 }
             }
-            for (j, f, v) in changed {
-                l.solver.set_drive(j, f, v);
-            }
+        }
+        Some(l)
+    });
+    let mut live = match retained {
+        Some(mut l) => {
             l.asm = top;
+            l.sources = sources;
+            l.bindings = bindings;
             t.incremental = true;
             l
         }
@@ -4686,7 +4935,12 @@ pub fn finish(
             let catalog = Arc::new(catalog);
             let exact = Arc::new(exact);
             Live {
+                dir: dir.clone(),
+                fence: fence.clone(),
                 key: loads,
+                subs: sub_inputs,
+                sources,
+                bindings,
                 solver: fa::Solver::new(top.clone(), catalog.clone(), fa::Options::default()),
                 asm: top,
                 checker: Checker::new(catalog, exact),
@@ -4790,7 +5044,18 @@ pub fn finish(
         part_docs,
         ..AsmOut::default()
     };
-    structure(&d, "", &dir, &fence, &subs, 0, &mut out.insts, &mut out.links);
+    let mut locals = BTreeMap::new();
+    structure(
+        &d,
+        "",
+        &dir,
+        &fence,
+        &subs,
+        0,
+        &mut out.insts,
+        &mut out.links,
+        &mut locals,
+    );
     out.sources = d.insts.iter().map(|i| (i.id.clone(), i.source)).collect();
     out.evals = d
         .insts
@@ -4915,8 +5180,11 @@ pub fn finish(
         .iter()
         .map(|o| (occ_name(&o.path), (o.pose, &o.part)))
         .collect();
-    let world = |end: &(String, String)| -> Option<Frame> {
+    let world = |end: &(String, String), key| -> Option<Frame> {
         let (pose, part) = placed.get(&end.0)?;
+        if let Some(local) = locals.get(&key) {
+            return Some(pose.compose(local));
+        }
         if end.1.is_empty() {
             return Some(*pose);
         }
@@ -4930,8 +5198,9 @@ pub fn finish(
     out.link_at = out
         .links
         .iter()
-        .map(|l| match l.family {
-            LinkFamily::Joint | LinkFamily::Constraint => [world(&l.a), world(&l.b)],
+        .enumerate()
+        .map(|(i, l)| match l.family {
+            LinkFamily::Joint | LinkFamily::Constraint => [world(&l.a, (i, 0)), world(&l.b, (i, 1))],
             _ => [None, None],
         })
         .collect();
@@ -6227,6 +6496,7 @@ pub fn json(out: &AsmOut) -> Json {
                 ("overlap", t.overlap_ms.into()),
                 ("expects", t.expects_ms.into()),
                 ("incremental", t.incremental.into()),
+                ("ground_pose_update", t.ground_pose_update.into()),
                 ("at_runs", t.at_runs.into()),
                 ("built", t.built.into()),
             ]),
@@ -7432,6 +7702,7 @@ fn infile_load_in(
 
 fn empty_load(key: &str) -> PartLoad {
     PartLoad {
+        inputs: LoadInputs::default(),
         hash: content_hash(key),
         body: None,
         refs: BTreeMap::new(),

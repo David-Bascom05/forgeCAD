@@ -1,5 +1,6 @@
 mod agent_bridge;
 mod certify;
+mod fea;
 mod fg;
 mod model;
 mod serve;
@@ -48,6 +49,12 @@ fn usage() -> ExitCode {
          forgecad simplify preview|create SOURCE [--holes MM] [--pockets MM] [--bosses MM] [--components MM] [-o DERIVED.fg] [--json]\n       \
          forgecad simplify refresh|pause|resume|detach DERIVED.fg\n       \
          forgecad edit FILE.fg 'OP'.. [--base VERSION]   (typed ops, as a part's fixes give them; export F.fg stl|3mf|obj|urdf|sdf|mjcf|dxf [SHEET]|bom [csv|xlsx])\n       \
+         forgecad fea PART.fg --inspect-boundary CHORD_MM | --inspect-volume CHORD_MM [--vtk MESH.vtk]\n       \
+         forgecad fea CASE.inp --check-deck\n       \
+         forgecad fea MANIFEST.fg --assembly-mesh [--list] | --assembly-case-deck NAME CASE.inp | --solid-assembly-case NAME [--vtk RESULT.vtk | --solid-deck MODEL.inp]\n       \
+         forgecad fea ASSEMBLY_OR_MANIFEST.fg --connections [--list | --compare BASELINE.fg]\n       \
+         forgecad fea SOLID.fg [--case NAME] [--inspect | --inspect-faces | --mesh-signature | --split-tet ELEMENT | --solid-deck MODEL.inp | --vtk RESULT.vtk]\n       \
+         forgecad fea STUDY.fg [--inspect | --compare BASELINE.fg | --preview VIEW.png | --vtk RESULT.vtk | --shell-deck MODEL.inp | --case-deck NAME CASE.inp | --refine displacement|stress LEVELS]   (structural study or assembly binding inspection)\n       \
          forgecad cam FILE.fg [sheet] [--json] [-o OUT]   (a machining document: certified toolpaths, the program or setup sheet)\n       \
          forgecad post list | show NAME | check cam/posts/NAME.toml [--json]   (milling posts; a project's own post checked)\n       \
          forgecad cam FILE.fg certify [--strict] [--json]   (the whole document as a release gate: exit 0 clean, 3 in part, 1 a violation)\n       \
@@ -372,6 +379,7 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Some("fea") => fea::command(&args[2..]),
         Some("merge") => merge_files(&args[2..]),
         Some("files") => {
             let json = args.iter().any(|a| a == "--json");

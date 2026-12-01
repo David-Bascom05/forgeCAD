@@ -1,0 +1,9 @@
+structural
+part = "insert.fg"
+sheet = "plate"
+size_mm = 2
+hole_size_mm = 0.4
+max_chord_mm = 0.0025
+hole_feature = "bore"
+young_mpa = 210000
+poisson = 0.3

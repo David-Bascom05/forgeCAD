@@ -1,0 +1,16 @@
+# Partial-width sloped relief. The remaining back wall runs the full stock height.
+shared length = 24
+shared width = 12
+shared height = 10
+shared start = 8
+shared end_z = 2
+shared cut_depth = 7
+sketch base(on: xy) {
+  outline = rect(corner: (0,0), size: (length,width))
+}
+blank = extrude(base,height)
+sketch ramp(on: blank.side(base.outline[0])) {
+  tool = poly([(start,height),(length,end_z),(length,height)])
+}
+relief = cut(ramp.tool,cut_depth)
+expect valid

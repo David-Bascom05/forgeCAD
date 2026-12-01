@@ -59,6 +59,8 @@ per_doc!(
         content: super::content::ContentCenter,
         simplify: super::simplify::Simplify,
         fg: Option<super::fg::FgPanel>,
+        fea_open: bool,
+        fea_tools: super::fea_ribbon::Tools,
         fg_dim: Option<super::fgdim::FgDim>,
         fg_decal: Option<super::fgdecal::DecalHandles>,
         sheet: super::sheet::SheetUi,
@@ -123,6 +125,8 @@ impl ShellDoc {
             content: Default::default(),
             simplify: Default::default(),
             fg: None,
+            fea_open: false,
+            fea_tools: super::fea_ribbon::Tools::default(),
             fg_dim: None,
             fg_decal: None,
             sheet: super::sheet::SheetUi::new(),
@@ -150,6 +154,7 @@ pub enum DocKind {
     #[default]
     Part,
     Assembly,
+    Structural,
     Drawing,
     Schematic,
     Pcb,
@@ -284,7 +289,7 @@ impl Shell {
                 );
             }
             let icon = match d.kind {
-                DocKind::Part => "part",
+                DocKind::Part | DocKind::Structural => "part",
                 DocKind::Assembly => "subasm",
                 DocKind::Drawing => "dwgbase",
                 DocKind::Pcb => "schchip",
