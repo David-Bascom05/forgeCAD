@@ -1,9 +1,10 @@
 # PR A and the speed gate
 
-**Now: green.** On fda2e2ee against main 7ab5488e: bits identical, strict total **-0.0586%**
-(19,982,292,272 against 19,994,009,217), no strict line over the band (worst: hole-grid nary1
-+0.0103%). The 12 lines below were brought back by real, bit-identical savings on their own
-paths (the section after this one); the record of how they stood before is kept below it.
+**Now: green.** On 38ba0752 against main dd11bbdc (after the merge of main): bits identical,
+strict total **-0.0873%** (23,687,893,313 against 23,708,583,955), no strict line over the band
+(worst: hole-grid nary1 +0.0103%). The 12 lines below were brought back by real, bit-identical
+savings on their own paths (the section after this one); the record of how they stood before is
+kept below it. (Against the old merge base 7ab5488e, on fda2e2ee: -0.0586%.)
 
 ## Savings that brought the 12 lines back (bit-identical)
 
@@ -21,7 +22,9 @@ iterators copied arrays.
 | up-to's target surface read through its `Cow`, not a cloned feature | `forge-model/src/extent.rs` | upto nary1 -0.69% |
 | a profile's bounding points in plain loops (`hole::each_point`), not `flat_map` over `[Point2; 4]` | `forge-model/src/hole.rs`, `extent.rs` | tour nary1 -0.060%, upto-flat nary1 -0.078% |
 
-The last one was found when the extent change moved `hole::tool_box`'s iterator fold out of
+| after the merge of main: DRC spacing's board shapes (outline sides, cutouts, holes, keep-outs) made once per board, not per copper item; the broad phase's reach once per box, not per candidate | `forge-lang/src/standard_library/drc/spacing.rs` | fan-board open -0.29%, density open -0.14% (main's lines, moved over the band by this branch's codegen) |
+
+The `hole::each_point` one was found when the extent change moved `hole::tool_box`'s iterator fold out of
 line (+16k memcpy on upto-flat): the loops cost less than either compilation of the iterator.
 
 ## Before (1cc39cef, recorded then)
