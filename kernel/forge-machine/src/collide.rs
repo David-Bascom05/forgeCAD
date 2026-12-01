@@ -113,6 +113,9 @@ pub struct Report {
 /// The joint-space cell of `cells_clear`: mm for a linear joint, degrees for a rotary.
 const OWN_CELL_MM: f64 = 25.0;
 const OWN_CELL_DEG: f64 = 5.0;
+/// How many times `cells_clear` doubles a cell to prove it whole before its own size (4: 16
+/// cells a side, 400 mm or 80°).
+const CELL_LEVELS: u32 = 4;
 
 /// Whether two bodies are proven clear through segment `seg` by the joint-space cells it passes
 /// through: the joints that move one against the other (the rest held at their home: they move
@@ -223,15 +226,19 @@ fn cells_clear(
         boxes.push((lo, hi));
     }
 
-    let mut cell_ok = |idx: &[i64]| -> bool {
-        let key: Key = (machine.clone(), sa, sb, clearance.to_bits(), idx.to_vec());
+    // a cell at `level` is 2^level cells a side (level 0: the cell itself), at index `idx` on
+    // that level's grid; proven, every cell inside it is
+    let mut cell_ok = |level: u32, idx: &[i64]| -> bool {
+        let mut k_idx = idx.to_vec();
+        k_idx.push(level as i64);
+        let key: Key = (machine.clone(), sa, sb, clearance.to_bits(), k_idx);
         if let Some(ok) = proven.lock().unwrap().get(&key).copied() {
             return ok;
         }
         let mut qb: Vec<Interval> = def.joints.iter().map(|j| Interval::new(j.home, j.home)).collect();
         let mut mid: Vec<f64> = def.joints.iter().map(|j| j.home).collect();
         for (k, &j) in js.iter().enumerate() {
-            let c = cell(j);
+            let c = cell(j) * (1i64 << level) as f64;
             qb[j] = Interval::new(idx[k] as f64 * c, (idx[k] + 1) as f64 * c);
             mid[j] = (idx[k] as f64 + 0.5) * c;
         }
@@ -243,7 +250,9 @@ fn cells_clear(
             tree: None,
             ..c.clone()
         };
-        let ok = pair_gap(&env(a), &ta, &env(b), &tb, clearance).0 >= clearance || {
+        // an enclosing cell on the primitives only (a wide pose on the trees costs more than
+        // the cells it would spare)
+        let ok = pair_gap(&env(a), &ta, &env(b), &tb, clearance).0 >= clearance || level == 0 && {
             let solid = |c: &CBody| c.tree.as_ref().is_none_or(|t| t.solid);
             let apart = (solid(a) && solid(b)) || not_nested(a, b, &kin::pose(def, &mid));
             apart && pair_gap(a, &ta, b, &tb, clearance).0 >= clearance
@@ -254,7 +263,13 @@ fn cells_clear(
     for (lo, hi) in boxes {
         let mut idx = lo.clone();
         loop {
-            if !cell_ok(&idx) {
+            // the cell, or the largest of its enclosing cells proven (each tried once a process,
+            // largest first: away from a contact a coarse cell proves many)
+            let ok = (0..=CELL_LEVELS).rev().any(|l| {
+                let up: Vec<i64> = idx.iter().map(|i| i.div_euclid(1 << l)).collect();
+                cell_ok(l, &up)
+            });
+            if !ok {
                 return false;
             }
             // the next cell of the piece
