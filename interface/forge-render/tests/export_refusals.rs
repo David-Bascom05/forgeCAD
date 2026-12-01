@@ -426,14 +426,14 @@ fn a_drawing_of_a_part_whose_expect_fails_says_it_was_made_with_expects_off() {
 fn robot_ready(g: &Gui) -> bool {
     g.view.is_some()
         && g.shell
-            .robot
+            .urdf
             .as_ref()
             .is_some_and(|r| r.view.is_some() && !r.stale)
 }
 
 #[test]
 fn a_robot_whose_part_failed_writes_no_urdf() {
-    let robot = Path::new(REPO).join("examples/robot");
+    let robot = Path::new(REPO).join("examples/urdf");
     let dir = scratch("robot");
     for e in std::fs::read_dir(&robot).unwrap().flatten() {
         if e.path().is_file() {
@@ -445,7 +445,7 @@ fn a_robot_whose_part_failed_writes_no_urdf() {
         return;
     };
     h.step();
-    let file = dir.join("arm2_robot.fg");
+    let file = dir.join("arm2.urdf.fg");
     h.gui.open(file.to_str().unwrap());
     let t = std::time::Instant::now();
     while t.elapsed().as_secs_f64() < 60.0 && !h.until(robot_ready) {}
@@ -461,15 +461,15 @@ fn a_robot_whose_part_failed_writes_no_urdf() {
     let before = names(&dir);
     h.gui
         .shell
-        .robot
+        .urdf
         .as_mut()
         .unwrap()
         .out
-        .push(forge_render::shell::robot::RobotAct::Export);
+        .push(forge_render::shell::urdf::UrdfAct::Export);
     for _ in 0..8 {
         h.step();
     }
-    let said = h.gui.shell.robot.as_ref().unwrap().said.clone();
+    let said = h.gui.shell.urdf.as_ref().unwrap().said.clone();
     assert!(said.starts_with("Not exported"), "{said}");
     assert_eq!(names(&dir), before, "a URDF folder was written");
     shot(&mut h, "5a-robot-refused");

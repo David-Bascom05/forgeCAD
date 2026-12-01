@@ -4552,97 +4552,6 @@ fn unchecked_words(g: &str) -> String {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{Cert, cert_of, choice_words, default_value, unchecked_chip, unchecked_words};
-
-    /// A run whose ops and programs all certify reads certified, naming what it leaves
-    /// unchecked (mold_core_cam: "full except G4 (leftover not computed)" read "refused"); only a
-    /// run that is not ok reads refused.
-    #[test]
-    fn a_certified_run_with_a_rule_unchecked_is_not_refused() {
-        assert_eq!(cert_of(true, "full"), Cert::Certified);
-        assert_eq!(cert_of(true, "full except G4 (leftover not computed)"), Cert::Unchecked("G4"));
-        assert_eq!(cert_of(true, "except G5"), Cert::Unchecked("G5"));
-        assert_eq!(
-            cert_of(true, "except G4 and G5 (leftover not computed; no `at:`)"),
-            Cert::Unchecked("G4 and G5")
-        );
-        assert_eq!(cert_of(false, "refused"), Cert::Refused);
-        assert_eq!(cert_of(false, "full"), Cert::Refused);
-        assert_eq!(cert_of(true, "refused"), Cert::Refused);
-        // the chip in words, the code first on the hover
-        assert_eq!(unchecked_chip("G4"), "leftover not checked");
-        assert_eq!(unchecked_chip("G5"), "travel checked by span");
-        assert_eq!(unchecked_chip("G4 and G5"), "2 checks partial");
-        assert!(unchecked_words("G4").starts_with("G4: "));
-        assert!(unchecked_words("G5").starts_with("G5: machine travel is checked"));
-    }
-
-    /// The simulation's header says a certified run as the chip does: no raw certification
-    /// string ("full except G4 (leftover not computed)"), the code on the hover's first line.
-    /// A file written or exported is said by its name, its folders on hover; a refusal stays whole.
-    #[test]
-    fn what_was_done_is_said_by_the_files_name() {
-        assert_eq!(super::said_words("Wrote /tmp/x/customer-acme/cam/bracket_cam-sheet.html"), ("Wrote bracket_cam-sheet.html".to_string(), true));
-        assert_eq!(super::said_words("Exported /home/u/out/prog.nc"), ("Exported prog.nc".to_string(), true));
-        assert_eq!(super::said_words("Exported 3 files to /home/u/nc"), ("Exported 3 files to nc".to_string(), true));
-        assert_eq!(super::said_words("Downloaded prog.nc"), ("Downloaded prog.nc".to_string(), true));
-        assert!(super::said_words("Export cancelled").1);
-        let r = "Program prog can't be released: setup op1 isn't placed on the machine.";
-        assert_eq!(super::said_words(r), (r.to_string(), false));
-    }
-
-    /// A lathe tool reads in words from its record, never its key (UX-LEAD).
-    #[test]
-    fn lathe_tools_read_in_words() {
-        let w = |id: &str| super::lathe_tool_words(&forge_turn::insert::builtin(id).unwrap());
-        assert_eq!(w("od-rough-cnmg"), "OD turning \u{b7} CNMG 12");
-        assert_eq!(w("thread-60"), "Thread 60\u{b0}");
-        assert_eq!(w("part-3"), "Part-off 3 mm");
-        assert_eq!(w("drill-8"), "Drill \u{d8}8");
-        assert_eq!(super::insert_short("not-iso"), "not-iso");
-    }
-
-    #[test]
-    fn the_simulations_header_reads_as_the_chip() {
-        assert_eq!(super::certified_words("full"), ("Certified".to_string(), None, false));
-        let (w, h, amber) = super::certified_words("full except G4 (leftover not computed)");
-        assert_eq!(w, "Certified \u{b7} leftover not checked");
-        assert!(h.is_some_and(|h| h.starts_with("G4:")) && !amber);
-        // G5 unchecked: not releasable, in amber, the span-only check on hover
-        let (w, h, amber) = super::certified_words("except G5");
-        assert_eq!(w, "Certified \u{b7} not releasable: setup not placed");
-        assert!(h.is_some_and(|h| h.contains("span only")) && amber);
-    }
-
-    /// mold_core_cam end to end: its five ops and its program certify, G4 is not computed: the
-    /// header reads "certified · G4 unchecked".
-    #[test]
-    fn mold_core_reads_certified_with_g4_unchecked() {
-        let dir =
-            std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/machined"));
-        let text = std::fs::read_to_string(dir.join("mold_core_cam.fg")).expect("the example");
-        let r = crate::shell::cam::run::run(&text, &dir);
-        assert!(r.ok, "{:?}", r.errors);
-        assert!(r.ops.iter().all(|o| o.status == "built"));
-        assert_eq!(cert_of(r.ok, &r.certification), Cert::Unchecked("G4"), "{}", r.certification);
-    }
-
-    #[test]
-    fn defaults_read_as_their_values() {
-        assert_eq!(default_value("half the tool's diameter", Some(10.0)), Some(5.0));
-        assert_eq!(default_value("0.4 × the tool's diameter", Some(10.0)), Some(4.0));
-        assert_eq!(default_value("half the tool's diameter", None), None);
-        assert_eq!(default_value("0 (walls)", None), Some(0.0));
-        assert_eq!(default_value("0 (from +x)", None), Some(0.0));
-        assert_eq!(default_value("60", None), Some(60.0));
-        assert_eq!(default_value("the stock's top", Some(10.0)), None);
-        assert_eq!(choice_words("passes", "two_way"), "Both directions");
-        assert_eq!(choice_words("side", "outside"), "Outside");
-    }
-}
-
 /// Release Check (`forgecad cam F certify`): the whole document as a release gate, every op,
 /// every program read back, each placed setup's program run on its machine.
 pub fn release_check(w: &mut CamWs) {
@@ -4763,4 +4672,95 @@ pub fn check_project_post(doc: &str, name: &str) -> Result<usize, String> {
         return Err(format!("name = \"{}\": a post's name is its file's (`{name}`)", d.name));
     }
     forge_post::check_user(&d).map(|t| t.lines().count())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Cert, cert_of, choice_words, default_value, unchecked_chip, unchecked_words};
+
+    /// A run whose ops and programs all certify reads certified, naming what it leaves
+    /// unchecked (mold_core_cam: "full except G4 (leftover not computed)" read "refused"); only a
+    /// run that is not ok reads refused.
+    #[test]
+    fn a_certified_run_with_a_rule_unchecked_is_not_refused() {
+        assert_eq!(cert_of(true, "full"), Cert::Certified);
+        assert_eq!(cert_of(true, "full except G4 (leftover not computed)"), Cert::Unchecked("G4"));
+        assert_eq!(cert_of(true, "except G5"), Cert::Unchecked("G5"));
+        assert_eq!(
+            cert_of(true, "except G4 and G5 (leftover not computed; no `at:`)"),
+            Cert::Unchecked("G4 and G5")
+        );
+        assert_eq!(cert_of(false, "refused"), Cert::Refused);
+        assert_eq!(cert_of(false, "full"), Cert::Refused);
+        assert_eq!(cert_of(true, "refused"), Cert::Refused);
+        // the chip in words, the code first on the hover
+        assert_eq!(unchecked_chip("G4"), "leftover not checked");
+        assert_eq!(unchecked_chip("G5"), "travel checked by span");
+        assert_eq!(unchecked_chip("G4 and G5"), "2 checks partial");
+        assert!(unchecked_words("G4").starts_with("G4: "));
+        assert!(unchecked_words("G5").starts_with("G5: machine travel is checked"));
+    }
+
+    /// The simulation's header says a certified run as the chip does: no raw certification
+    /// string ("full except G4 (leftover not computed)"), the code on the hover's first line.
+    /// A file written or exported is said by its name, its folders on hover; a refusal stays whole.
+    #[test]
+    fn what_was_done_is_said_by_the_files_name() {
+        assert_eq!(super::said_words("Wrote /tmp/x/customer-acme/cam/bracket_cam-sheet.html"), ("Wrote bracket_cam-sheet.html".to_string(), true));
+        assert_eq!(super::said_words("Exported /home/u/out/prog.nc"), ("Exported prog.nc".to_string(), true));
+        assert_eq!(super::said_words("Exported 3 files to /home/u/nc"), ("Exported 3 files to nc".to_string(), true));
+        assert_eq!(super::said_words("Downloaded prog.nc"), ("Downloaded prog.nc".to_string(), true));
+        assert!(super::said_words("Export cancelled").1);
+        let r = "Program prog can't be released: setup op1 isn't placed on the machine.";
+        assert_eq!(super::said_words(r), (r.to_string(), false));
+    }
+
+    /// A lathe tool reads in words from its record, never its key (UX-LEAD).
+    #[test]
+    fn lathe_tools_read_in_words() {
+        let w = |id: &str| super::lathe_tool_words(&forge_turn::insert::builtin(id).unwrap());
+        assert_eq!(w("od-rough-cnmg"), "OD turning \u{b7} CNMG 12");
+        assert_eq!(w("thread-60"), "Thread 60\u{b0}");
+        assert_eq!(w("part-3"), "Part-off 3 mm");
+        assert_eq!(w("drill-8"), "Drill \u{d8}8");
+        assert_eq!(super::insert_short("not-iso"), "not-iso");
+    }
+
+    #[test]
+    fn the_simulations_header_reads_as_the_chip() {
+        assert_eq!(super::certified_words("full"), ("Certified".to_string(), None, false));
+        let (w, h, amber) = super::certified_words("full except G4 (leftover not computed)");
+        assert_eq!(w, "Certified \u{b7} leftover not checked");
+        assert!(h.is_some_and(|h| h.starts_with("G4:")) && !amber);
+        // G5 unchecked: not releasable, in amber, the span-only check on hover
+        let (w, h, amber) = super::certified_words("except G5");
+        assert_eq!(w, "Certified \u{b7} not releasable: setup not placed");
+        assert!(h.is_some_and(|h| h.contains("span only")) && amber);
+    }
+
+    /// mold_core_cam end to end: its five ops and its program certify, G4 is not computed: the
+    /// header reads "certified · G4 unchecked".
+    #[test]
+    fn mold_core_reads_certified_with_g4_unchecked() {
+        let dir =
+            std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/machined"));
+        let text = std::fs::read_to_string(dir.join("mold_core_cam.fg")).expect("the example");
+        let r = crate::shell::cam::run::run(&text, &dir);
+        assert!(r.ok, "{:?}", r.errors);
+        assert!(r.ops.iter().all(|o| o.status == "built"));
+        assert_eq!(cert_of(r.ok, &r.certification), Cert::Unchecked("G4"), "{}", r.certification);
+    }
+
+    #[test]
+    fn defaults_read_as_their_values() {
+        assert_eq!(default_value("half the tool's diameter", Some(10.0)), Some(5.0));
+        assert_eq!(default_value("0.4 × the tool's diameter", Some(10.0)), Some(4.0));
+        assert_eq!(default_value("half the tool's diameter", None), None);
+        assert_eq!(default_value("0 (walls)", None), Some(0.0));
+        assert_eq!(default_value("0 (from +x)", None), Some(0.0));
+        assert_eq!(default_value("60", None), Some(60.0));
+        assert_eq!(default_value("the stock's top", Some(10.0)), None);
+        assert_eq!(choice_words("passes", "two_way"), "Both directions");
+        assert_eq!(choice_words("side", "outside"), "Outside");
+    }
 }
