@@ -20,6 +20,8 @@ pub struct Options {
     pub tol: f64,
     /// The product's name in the file.
     pub name: String,
+    /// Every solid's colour (0..1 each), as AP214's presentation styles it; `None` writes none.
+    pub colour: Option<[f64; 3]>,
 }
 
 impl Default for Options {
@@ -28,6 +30,7 @@ impl Default for Options {
             schema: Schema::Ap214,
             tol: DEFAULT_TOL,
             name: "part".into(),
+            colour: None,
         }
     }
 }
@@ -742,6 +745,44 @@ pub fn export(body: &Body, opt: &Options) -> Result<Export, ExportError> {
         .id(ctx)
         .s(")");
     w.end();
+    // its colour: each solid styled, the styles presented in the solids' context
+    if let Some([r, g, b]) = opt.colour {
+        let rgb = w.begin();
+        w.s("COLOUR_RGB('',").r(r).s(",").r(g).s(",").r(b).s(")");
+        w.end();
+        let fill_colour = w.begin();
+        w.s("FILL_AREA_STYLE_COLOUR('',").id(rgb).s(")");
+        w.end();
+        let fill = w.begin();
+        w.s("FILL_AREA_STYLE('',(").id(fill_colour).s("))");
+        w.end();
+        let area = w.begin();
+        w.s("SURFACE_STYLE_FILL_AREA(").id(fill).s(")");
+        w.end();
+        let side = w.begin();
+        w.s("SURFACE_SIDE_STYLE('',(").id(area).s("))");
+        w.end();
+        let usage = w.begin();
+        w.s("SURFACE_STYLE_USAGE(.BOTH.,").id(side).s(")");
+        w.end();
+        let assign = w.begin();
+        w.s("PRESENTATION_STYLE_ASSIGNMENT((").id(usage).s("))");
+        w.end();
+        let mut items = Vec::new();
+        for &solid in &solids {
+            let i = w.begin();
+            w.s("STYLED_ITEM('color',(").id(assign).s("),").id(solid).s(")");
+            w.end();
+            items.push(i);
+        }
+        w.begin();
+        w.s("MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',")
+            .ids(&items)
+            .s(",")
+            .id(ctx)
+            .s(")");
+        w.end();
+    }
 
     let (context, protocol, year) = match opt.schema {
         Schema::Ap214 => ("automotive design", "automotive_design", 2001),

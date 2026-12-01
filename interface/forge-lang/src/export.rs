@@ -30,9 +30,27 @@ pub fn folded(run: &Run) -> Option<Body> {
     out
 }
 
-fn part(body: &Body, name: &str, schema: forge_step::Schema) -> Result<forge_step::Export, String> {
+/// The part's colour for its STEP: its material's (the iProperty, else its sheet's), as
+/// ForgeCAD's material library colours it; none when it names none the library has.
+pub fn colour(run: &Run) -> Option<[f64; 3]> {
+    let name = run
+        .props
+        .material
+        .clone()
+        .or_else(|| run.sheets.iter().find_map(|s| s.material.clone()))?;
+    let m = forge_material::find(&name)?;
+    Some(m.colour.map(|c| f64::from(c) / 255.0))
+}
+
+fn part(
+    body: &Body,
+    name: &str,
+    schema: forge_step::Schema,
+    colour: Option<[f64; 3]>,
+) -> Result<forge_step::Export, String> {
     let opt = forge_step::Options {
         schema,
+        colour,
         name: name.into(),
         ..forge_step::Options::default()
     };
@@ -62,7 +80,8 @@ pub fn step_as(run: &Run, name: &str, schema: forge_step::Schema) -> Result<Vec<
         Some(e) => format!("the part did not build: {}: {}", e.kind(), e.text()),
         None => "the part has no solid".to_string(),
     })?;
-    let e = part(&body, name, schema)?;
+    let tint = colour(run);
+    let e = part(&body, name, schema, tint)?;
     let mut out = vec![StepFile {
         suffix: String::new(),
         text: e.text,
@@ -75,6 +94,7 @@ pub fn step_as(run: &Run, name: &str, schema: forge_step::Schema) -> Result<Vec<
                 &forge_model::finish(flat.clone()),
                 &format!("{name}-{id}"),
                 schema,
+                tint,
             )?;
             out.push(StepFile {
                 suffix: format!("-{id}"),
