@@ -3066,6 +3066,7 @@ impl Gui {
                 crate::shell::fg::FgAct::AsmLocate => self.asm_locate(),
                 crate::shell::fg::FgAct::AsmZoom(k) => self.asm_zoom(k),
                 a @ (crate::shell::fg::FgAct::AsmOps(_)
+                | crate::shell::fg::FgAct::Ops(_)
                 | crate::shell::fg::FgAct::AsmPreview(_)
                 | crate::shell::fg::FgAct::AsmPlace { .. }
                 | crate::shell::fg::FgAct::AsmBrowse

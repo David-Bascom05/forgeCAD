@@ -295,6 +295,13 @@ The app's Project Geometry writes this form: each edge or face clicked, by the a
 bound above the block (`sk1_src1 = edges(between: (base.end, base.side(s.r[0])))`), then
 `j1 = project(sk1_src1)` in it.
 
+`import("plate.dxf", layer: "CUT")` in a sketch lays a DXF's 2D geometry on it, fixed where it
+lies: LINE, CIRCLE, ARC, LWPOLYLINE and POLYLINE (bulges as arcs), ELLIPSE, SPLINE (through its
+fit points, else points on it), in mm whatever the file's `$INSUNITS`. `layer:` takes a name or a
+list, every layer without it. One curve gives an entity, more a loop, as `project` does. A layer
+the file hasn't is refused with the layers it has; text, dimensions and blocks are left out.
+Outside a sketch, `import` is the solid import (STEP, IGES, Parasolid, BREP).
+
 Lines for constructing points: `shift(LINE, d)` (moved d to the line's left, into a
 counter-clockwise loop), `hline(y)`, `vline(x)` (in this sketch), `meet(LINE, LINE)` (where they
 cross, as `(x, y)` in this sketch). LINE: a sketch line of any sketch, or one of these.

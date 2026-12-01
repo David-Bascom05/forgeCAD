@@ -430,6 +430,10 @@ pub fn text_member(ev: &mut Eval, f: &std::rc::Rc<Feat>, name: &str, span: Span)
 }
 
 pub fn import(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
+    // in a sketch: a DXF's curves, fixed where they lie
+    if ev.sketch_ref().is_some() {
+        return sketch_import(ev, args, span);
+    }
     not_in_sketch(ev, "import", span)?;
     let id = ev.take_id("import", span)?;
     let a = Args::bind(ev, "import", &["file", "op", "bodies"], args, span)?;
@@ -524,4 +528,137 @@ pub fn entity(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
         });
     }
     Ok(Value::Edges(std::rc::Rc::new(edges)))
+}
+
+const DXF_KINDS: &[&str] = &["dxf"];
+
+/// `import("plate.dxf", layer: "CUT")` in a sketch: the DXF's lines, arcs, circles, polylines,
+/// ellipses and splines (on that layer, or those layers, or all) laid on the sketch, every point
+/// fixed where it lies, in millimetres whatever the file's units. One curve is that entity; more
+/// are a group (`outline[0]`, ..), as `project` gives.
+fn sketch_import(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
+    use forge_draw::dxf_read::Curve;
+    use forge_sketch::project::Flat;
+    let sk = crate::builtins::in_sketch(ev, "import", span)?;
+    let a = Args::bind(ev, "import", &["file", "layer"], args, span)?;
+    // read in the check too (a DXF is cheap): a sketch holding only it isn't empty there
+    if a.poisoned() || (!ev.b.building && ev.dir.is_none()) {
+        return Ok(Value::Unresolved);
+    }
+    let file = string(&a, "file")?;
+    let layers: Option<Vec<String>> = match a.opt("layer") {
+        None => None,
+        Some(Value::Str(s)) => Some(vec![s.to_string()]),
+        Some(Value::List(xs)) | Some(Value::Tuple(xs)) => Some(
+            xs.iter()
+                .map(|x| match x {
+                    Value::Str(s) => Ok(s.to_string()),
+                    o => Err(Error::WrongType {
+                        span: a.span("layer"),
+                        what: "a layer's name",
+                        want: Ty::Str,
+                        found: o.ty(),
+                    }),
+                })
+                .collect::<R<Vec<_>>>()?,
+        ),
+        Some(o) => {
+            return Err(Error::WrongType {
+                span: a.span("layer"),
+                what: "a layer's name",
+                want: Ty::Str,
+                found: o.ty(),
+            });
+        }
+    };
+    let fspan = a.span("file");
+    let path = find(ev.dir.as_deref(), ev.root.as_deref(), &file, DXF_KINDS, fspan)?;
+    let unreadable = |why: String| -> Error {
+        FeatError::File {
+            span: fspan,
+            file: file.clone(),
+            problem: FileProblem::Unreadable(why),
+        }
+        .into()
+    };
+    let bytes = forge_dirs::fs::read(&path).map_err(|e| unreadable(e.to_string()))?;
+    let text = String::from_utf8_lossy(&bytes);
+    let d = forge_draw::dxf_read::read(&text).map_err(unreadable)?;
+    let wanted: Vec<&Curve> = d
+        .curves
+        .iter()
+        .filter(|(l, _)| {
+            layers
+                .as_ref()
+                .is_none_or(|ls| ls.iter().any(|w| w.eq_ignore_ascii_case(l)))
+        })
+        .map(|(_, c)| c)
+        .collect();
+    if wanted.is_empty() {
+        let have: std::collections::BTreeSet<&str> = d.curves.iter().map(|(l, _)| l.as_str()).collect();
+        return Err(unreadable(match &layers {
+            Some(ls) => format!(
+                "nothing on layer {}; its layers are {}",
+                ls.join(", "),
+                have.into_iter().collect::<Vec<_>>().join(", ")
+            ),
+            None => "no lines, arcs, circles, polylines, ellipses or splines in it".into(),
+        }));
+    }
+    let name = crate::builtins::pending_name(ev, span);
+    let n = wanted.len();
+    let mut made = vec![];
+    for (k, c) in wanted.into_iter().enumerate() {
+        let flat = match c {
+            Curve::Point(p) => Flat::Point(*p),
+            Curve::Line(a, b) => Flat::Line(*a, *b),
+            Curve::Circle(c, r) => Flat::Circle(*c, *r),
+            Curve::Arc { center, start, end } => Flat::Arc {
+                center: *center,
+                start: *start,
+                end: *end,
+                ccw: true,
+            },
+            Curve::Ellipse {
+                center,
+                major,
+                ratio,
+                t0,
+                t1,
+            } => {
+                let m = forge_math::Point2::new(center.x + major.x, center.y + major.y);
+                let len = (major.x * major.x + major.y * major.y).sqrt();
+                let full = (t1 - t0).abs() >= std::f64::consts::TAU - 1e-9;
+                // the ends at their parameters, on the major (u) and minor (v) axes
+                let at = |t: f64| {
+                    let (u, v) = (forge_math::dmath::cos(t), forge_math::dmath::sin(t));
+                    forge_math::Point2::new(
+                        center.x + major.x * u - major.y * ratio * v,
+                        center.y + major.y * u + major.x * ratio * v,
+                    )
+                };
+                Flat::Ellipse {
+                    center: *center,
+                    major: m,
+                    b: len * ratio,
+                    ends: (!full).then(|| (at(*t0), at(*t1), true)),
+                }
+            }
+            Curve::Spline(pts, closed) => Flat::Spline(pts.clone(), *closed),
+        };
+        let nm = name
+            .as_ref()
+            .map(|nm| if n == 1 { nm.clone() } else { format!("{nm}.{k}") });
+        made.push(crate::project::laid(&sk, flat, nm.as_deref(), span)?);
+    }
+    Ok(match made[..] {
+        [one] => crate::builtins::mk_ent(&sk, one),
+        _ => Value::Ent(crate::eval::Ent {
+            sk: sk.clone(),
+            id: made[0],
+            kind: crate::error::EntKind::Loop,
+            loop_segs: std::rc::Rc::new(made),
+            at: forge_math::Point2::ORIGIN,
+        }),
+    })
 }

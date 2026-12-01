@@ -412,6 +412,12 @@ fn groups(s: &Shell) -> Vec<Group> {
                     new("Rib", "rib", "rib"),
                     fg_new("Emboss", "emboss", "emboss"),
                     fg_new("Import", "import", "import"),
+                    Tool {
+                        name: "Import DXF",
+                        icon: "import",
+                        action: s.fg.is_some().then_some(Action::Fg(FgCmd::ImportDxf)),
+                        on: s.fg.as_ref().is_some_and(|f| f.dxf.is_some()),
+                    },
                     off("Decal", "decal"),
                 ],
             ),

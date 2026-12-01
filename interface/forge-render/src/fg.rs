@@ -2509,7 +2509,24 @@ impl Session {
 
     /// Several ops as one edit, one undo step: refused whole if the result wouldn't check.
     pub fn apply_all(&mut self, ops: Vec<Op>) -> Result<(), Error> {
-        let text = edit::apply_all_checked(&self.src, &ops)?;
+        self.apply_all_with(ops, &edit::At::default())
+    }
+
+    /// `apply_all`, checked where the document is (its folder): what reads a file beside it (a
+    /// DXF in a sketch) is read in the check too.
+    pub fn apply_all_here(&mut self, ops: Vec<Op>) -> Result<(), Error> {
+        let at = edit::At {
+            dir: self
+                .path
+                .as_deref()
+                .and_then(|p| std::path::Path::new(p).parent().map(std::path::Path::to_path_buf)),
+            ..edit::At::default()
+        };
+        self.apply_all_with(ops, &at)
+    }
+
+    fn apply_all_with(&mut self, ops: Vec<Op>, at: &edit::At) -> Result<(), Error> {
+        let text = edit::apply_all_checked_at(&self.src, &ops, at)?;
         if let Some(l) = &self.sync {
             match ops.as_slice() {
                 [] => return Ok(()),

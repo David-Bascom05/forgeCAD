@@ -317,6 +317,8 @@ pub struct Issue {
 #[derive(Clone, Debug, PartialEq)]
 pub enum FgAct {
     Apply(Op),
+    /// Ops applied together, all or none: one undo step (a dialog's statements and their params).
+    Ops(Vec<Op>),
     /// A file in a tab of its own: an assembly's part.
     OpenFile(String),
     Save,
@@ -482,6 +484,8 @@ pub struct FgPanel {
     pub in_context: Option<super::incontext_ui::InContextUi>,
     /// Manage › Save As, Rename, Where Used or Pack and Go, open.
     pub files: Option<super::files_ui::FilesUi>,
+    /// 3D Model › Import DXF, open.
+    pub dxf: Option<super::dxf_ui::DxfUi>,
     /// The weldments' cut list, as the last build had it; its panel up.
     pub cutlist: super::weld_ui::CutList,
     pub cutlist_open: bool,

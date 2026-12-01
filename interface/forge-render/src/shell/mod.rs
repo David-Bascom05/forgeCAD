@@ -46,6 +46,7 @@ pub mod harness_ui;
 pub mod icons;
 pub mod incontext_ui;
 pub mod files_ui;
+pub mod dxf_ui;
 pub mod inspect;
 pub mod lib_form;
 pub mod machine;
@@ -268,6 +269,8 @@ pub enum FgCmd {
     InContext,
     /// Manage > Save As, Rename, Where Used, Pack and Go (files_ui.rs).
     Files(files_ui::FilesMode),
+    /// 3D Model > Import DXF (dxf_ui.rs).
+    ImportDxf,
     /// Assemble > Cut: an assembly cut's dialog.
     AsmCut,
     Explode,
@@ -614,6 +617,7 @@ impl Shell {
             FgCmd::Harness(c) => fg.harness_command(c),
             FgCmd::Parameters => fg.params_open = !fg.params_open,
             FgCmd::InContext => fg.toggle_in_context(),
+            FgCmd::ImportDxf => fg.toggle_dxf(),
             FgCmd::Files(m) => {
                 if let Some(why) = fg.toggle_files(m) {
                     self.status = why;
@@ -993,6 +997,7 @@ impl Shell {
         self.fg_params_window(&ctx);
         self.fg_in_context_window(&ctx);
         self.fg_files_window(&ctx);
+        self.fg_dxf_window(&ctx);
         self.fg_issues_window(&ctx);
         self.cutlist_window(&ctx);
         self.sheet_ui(&ctx);
