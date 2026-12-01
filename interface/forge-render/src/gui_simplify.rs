@@ -360,8 +360,10 @@ impl Gui {
                     );
                     crate::plat::spawn("forge-simplify", move || {
                         let got = match derived {
-                            Some(d) => doc::relink(Path::new(&d), Relink::Refresh(Some(rules)), None)
-                                .map(|_| PathBuf::from(d)),
+                            Some(d) => {
+                                doc::relink(Path::new(&d), Relink::Refresh(Some(Box::new(rules))), None)
+                                    .map(|_| PathBuf::from(d))
+                            }
                             None => {
                                 doc::create(Path::new(&source), rules, &out, None).and_then(|(_, path)| {
                                     if detach {
