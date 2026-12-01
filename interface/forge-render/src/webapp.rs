@@ -1004,6 +1004,38 @@ fn agent_json(a: &crate::shell::agent::AgentTab) -> Json {
     ])
 }
 
+fn simplify_json(g: &Gui) -> Json {
+    let s = &g.shell.simplify;
+    let panel = s.panel.as_ref().map_or(Json::Null, |p| {
+        Json::obj(vec![
+            ("busy", p.busy.into()),
+            ("writing", p.writing.into()),
+            ("holes", p.holes.get_mm().map_or(Json::Null, num)),
+            (
+                "report",
+                p.ready().map_or(Json::Null, |r| Json::Str(r.report.clone())),
+            ),
+            (
+                "refused",
+                match &p.shown {
+                    Some(Err(e)) => e.words.clone().into(),
+                    _ => Json::Null,
+                },
+            ),
+            ("kept", num(p.keep_faces.values().map(|v| v.len()).sum::<usize>() as f64)),
+        ])
+    });
+    let link = s.link.as_ref().map_or(Json::Null, |l| {
+        Json::obj(vec![
+            ("source", l.source.clone().into()),
+            ("changed", l.changed.map_or(Json::Null, Json::from)),
+            ("busy", l.busy.into()),
+            ("problem", l.problem.clone().map_or(Json::Null, Json::from)),
+        ])
+    });
+    Json::obj(vec![("panel", panel), ("link", link)])
+}
+
 /// File > Import's dialog as the tests read it: where it is, its bodies, and its report.
 fn import_json(g: &Gui) -> Json {
     use crate::shell::import_ui::Stage;
@@ -1243,6 +1275,9 @@ fn state_json(g: &Gui, canvas: Json) -> String {
                     ])
                 }),
         ),
+        // Simplify: its panel (previewing, the preview's report as the CLI prints it, a refusal)
+        // and a derived document's link
+        ("simplify", simplify_json(g)),
         // where the shell's named things are, for the tests' clicks (`app_click`)
         (
             "places",
@@ -1270,6 +1305,7 @@ fn state_json(g: &Gui, canvas: Json) -> String {
                             || n.starts_with("eda:")
                             || n.starts_with("file")
                             || n.starts_with("doc:")
+                            || n.starts_with("simplify:")
                     })
                     .map(|(n, r)| {
                         Json::obj(vec![

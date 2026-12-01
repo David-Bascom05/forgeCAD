@@ -330,7 +330,10 @@ fn headers() -> BTreeSet<(String, String)> {
                 let w = src
                     .lines()
                     .find_map(|l| l.trim_start().strip_prefix("pub const HEADER: &str = "))
-                    .or_else(|| src.lines().find_map(|l| l.trim_start().strip_prefix("const HEADER: &str = ")))
+                    .or_else(|| {
+                        src.lines()
+                            .find_map(|l| l.trim_start().strip_prefix("const HEADER: &str = "))
+                    })
                     .expect("`n == HEADER` and no `const HEADER: &str`");
                 out.extend(quoted(w).into_iter().take(1).map(|w| (w, rel_of(&f))));
             }
@@ -669,8 +672,11 @@ fn every_argument_list_has_its_rows() {
                 // a built-in listed twice: the lookup takes the first, the second is dead
                 if ops.len() != lists.len() {
                     let mut seen = BTreeSet::new();
-                    let twice: Vec<&String> = lists.iter().map(|l| &l.0).filter(|o| !seen.insert(*o)).collect();
-                    errs.push(format!("`{kind}` ARGS: listed more than once {twice:?} (only the first entry is read)"));
+                    let twice: Vec<&String> =
+                        lists.iter().map(|l| &l.0).filter(|o| !seen.insert(*o)).collect();
+                    errs.push(format!(
+                        "`{kind}` ARGS: listed more than once {twice:?} (only the first entry is read)"
+                    ));
                 }
                 // a built-in without a list yet: its `args` row says GAP (any keyword is taken,
                 // unchecked), and the row goes when the list comes
@@ -682,8 +688,12 @@ fn every_argument_list_has_its_rows() {
                     }
                 }
                 for op in ops.intersection(&names) {
-                    if row(&rows, "args", &format!("{kind}::{op}")).is_some_and(|r| r.lean.contains("GAP no list")) {
-                        errs.push(format!("`{kind}::{op}` has a list now: its row's names are the list's, not GAP"));
+                    if row(&rows, "args", &format!("{kind}::{op}"))
+                        .is_some_and(|r| r.lean.contains("GAP no list"))
+                    {
+                        errs.push(format!(
+                            "`{kind}::{op}` has a list now: its row's names are the list's, not GAP"
+                        ));
                     }
                 }
                 let extra: Vec<_> = ops.difference(&names).collect();
@@ -766,7 +776,11 @@ fn lean_family_lists_are_the_rusts() {
             .cloned()
             .collect()
     };
-    assert_eq!(lean(&src, "schematicFns"), rust("schematic"), "Families.schematicFns");
+    assert_eq!(
+        lean(&src, "schematicFns"),
+        rust("schematic"),
+        "Families.schematicFns"
+    );
     assert_eq!(lean(&src, "camStmt"), rust("cam"), "Families.camStmt");
     assert_eq!(lean(&src, "camExpr"), rust("cam-expr"), "Families.camExpr");
     assert_eq!(lean(&src, "turnStmt"), rust("turn"), "Families.turnStmt");

@@ -39,6 +39,7 @@ per_doc!(
         explode: gui_explode::Explode,
         body_rows: Option<crate::scene::Rows>,
         inspector: gui_inspect::Inspector,
+        simp: gui_simplify::SimplifyHost,
         fg_previewed: Option<String>,
         fg_marks_was: (Vec<u32>, Vec<crate::render::FaceColour>),
         fg_then: Option<&'static str>,

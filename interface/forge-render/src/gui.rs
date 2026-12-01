@@ -56,6 +56,8 @@ pub mod gui_record;
 pub mod gui_urdf;
 #[path = "gui_sheet.rs"]
 mod gui_sheet;
+#[path = "gui_simplify.rs"]
+pub mod gui_simplify;
 #[path = "gui_speech.rs"]
 pub mod gui_speech;
 #[path = "gui_studio.rs"]
@@ -305,6 +307,8 @@ pub struct Gui {
     body_rows: Option<crate::scene::Rows>,
     /// Measure, sections and physical properties: the exact bodies, the jobs' thread.
     inspector: gui_inspect::Inspector,
+    /// Simplify's jobs: its preview, OK, a derived document's link.
+    simp: gui_simplify::SimplifyHost,
     /// The open tool's statement last shown as a preview.
     fg_previewed: Option<String>,
     /// A tool to open on the sketch being drawn once it's finished (New Extrude with no sketch
@@ -445,6 +449,7 @@ impl Gui {
             explode: Default::default(),
             body_rows: None,
             inspector: Default::default(),
+            simp: Default::default(),
             fg_previewed: None,
             fg_marks_was: Default::default(),
             fg_then: None,
@@ -1585,6 +1590,10 @@ impl Gui {
         self.sync_tab();
         self.save_settings();
         self.inspect_tick();
+        // an answer came: drawn again, so the panel lays out what it says
+        if self.simplify_tick() {
+            animating = true;
+        }
         self.sheet_frame();
         self.env_frame();
         self.bendsim_frame();
@@ -2464,6 +2473,25 @@ impl Headless {
     }
 
     /// Queues a click at the middle of what the shell last drew under this name.
+    /// A click on what's noted as `name` as the page's `app_click` gives it: the press and the
+    /// release in one frame, carrying their place, with no hover first, then the pointer gone.
+    pub fn tap(&mut self, name: &str) -> bool {
+        let Some(r) = self.placed(name) else {
+            return false;
+        };
+        for pressed in [true, false] {
+            self.pending.push(egui::Event::PointerButton {
+                pos: r.center(),
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+        }
+        self.pending.push(egui::Event::PointerGone);
+        self.step();
+        true
+    }
+
     pub fn click(&mut self, name: &str) -> bool {
         let Some(r) = self.placed(name) else {
             return false;
