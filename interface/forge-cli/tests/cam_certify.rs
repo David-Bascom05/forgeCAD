@@ -120,3 +120,16 @@ fn an_unreadable_document_exits_2() {
     let (code, _) = certify(Path::new("/nonexistent/x_cam.fg"), &[]);
     assert_eq!(code, 2);
 }
+
+/// A tool body near a vise's modelled jaw: the machine run gives the jaw's bounding box (a
+/// superset) as Near, never Hit, and the release gate leaves it to G2/G3, which check every tool
+/// body against the workholding as modelled on every posted move. Said under not_checked, never
+/// counted as passed.
+#[test]
+fn a_tool_near_the_workholdings_box_is_left_to_the_certifier_and_said() {
+    let (code, out) = certify(&repo("examples/machined/clamp_bar_cam.fg"), &["--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("\"violations\":[]"), "{out}");
+    assert!(out.contains("near the workholding's boxes"), "{out}");
+    assert!(out.contains("fixture_collision; certified"), "{out}");
+}

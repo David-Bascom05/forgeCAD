@@ -188,6 +188,7 @@ pub fn of_milling(cam: &crate::Cam, file: String) -> Release {
             }
             Ok(run) => {
                 let mut covered = 0usize;
+                let mut held = 0usize;
                 for c in &run.contacts.contacts {
                     // a tool's body against the stock as first given (a superset of what is
                     // there: collide never claims a hit on it) is the certified checker's: G2/G3
@@ -201,6 +202,21 @@ pub fn of_milling(cam: &crate::Cam, file: String) -> Release {
                     let stock = |n: &str| n == "stock (as given)";
                     if (tool(&c.a) && stock(&c.b)) || (stock(&c.a) && tool(&c.b)) {
                         covered += 1;
+                        continue;
+                    }
+                    // a tool's body near the workholding's box (a superset of a modelled jaw: collide
+                    // gives Near there, never Hit) is G2/G3's: every tool body keeps the fixture's
+                    // clearance from the fixture as modelled, on every posted move. A Hit stays this
+                    // gate's: collide and the certifier disagreeing is shown, never hidden.
+                    let fixture = |n: &str| {
+                        run.work
+                            .iter()
+                            .any(|w| w.name == n && w.role == forge_machine::collide::Role::Fixture)
+                    };
+                    if ((tool(&c.a) && fixture(&c.b)) || (fixture(&c.a) && tool(&c.b)))
+                        && matches!(c.verdict, forge_machine::collide::Verdict::Near { .. })
+                    {
+                        held += 1;
                         continue;
                     }
                     let what = match &c.verdict {
@@ -223,6 +239,12 @@ pub fn of_milling(cam: &crate::Cam, file: String) -> Release {
                 if covered > 0 {
                     not_checked.push(format!(
                         "setup {}: {covered} moves of a tool body near the stock as first given, a superset: decided by G2/G3 against the in-process stock instead (certified)",
+                        s.name
+                    ));
+                }
+                if held > 0 {
+                    not_checked.push(format!(
+                        "setup {}: {held} moves of a tool body near the workholding's boxes (supersets of the jaws as modelled): decided by G2/G3 against the workholding as modelled instead (fixture_collision; certified)",
                         s.name
                     ));
                 }
