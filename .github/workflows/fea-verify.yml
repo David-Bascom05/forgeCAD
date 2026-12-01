@@ -24,14 +24,18 @@ on:
     - cron: "41 2 * * *"
   workflow_dispatch:
   pull_request:
+    # every train whose changes can reach the slow tier's tests: forge-cli's whole dependency
+    # closure (the kernel and interface crates), the documents the tests read, the lock and the
+    # toolchain (a forge-model change broke them once: it must not skip them)
     paths:
-      - "kernel/forge-fea/**"
-      - "kernel/forge-thermo/src/sparse.rs"
-      - "interface/forge-fea-lang/**"
-      - "interface/forge-cli/src/fea/**"
+      - "kernel/**"
+      - "interface/**"
       - "verify/forge-fea-verify/**"
+      - "examples/**"
       - "research/fea/**"
-      - "examples/structural/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
       - ".github/workflows/fea-verify.yml"
 
 concurrency:
