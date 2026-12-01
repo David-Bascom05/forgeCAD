@@ -8,8 +8,11 @@ use forge_urdf::sim::{self, Format};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-fn desk_arm() -> forge_urdf::Exported {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/urdf/desk_arm/desk_arm.urdf.fg");
+/// A URDF setup of the repo's examples, exported.
+fn exported(setup: &str) -> forge_urdf::Exported {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/urdf")
+        .join(setup);
     let src = std::fs::read_to_string(&p).unwrap();
     let name = forge_urdf::setup::name_of(&p.to_string_lossy(), &src);
     forge_urdf::setup::export(&p, &src, &name, &Default::default(), None, &mut |q: &Path| {
@@ -17,7 +20,17 @@ fn desk_arm() -> forge_urdf::Exported {
         Ok((PathBuf::from(q), t))
     })
     .unwrap()
-    .expect("the desk arm exports")
+    .expect("it exports")
+}
+
+/// The showcase arm: six moving joints, mimicked jaws, the project's materials (~1.7 s).
+fn desk_arm() -> forge_urdf::Exported {
+    exported("desk_arm/desk_arm.urdf.fg")
+}
+
+/// The two-joint arm: hulls, a frame and a merge, in milliseconds.
+fn arm2() -> forge_urdf::Exported {
+    exported("arm2.urdf.fg")
 }
 
 #[test]
@@ -53,18 +66,20 @@ fn the_model_is_the_urdfs() {
 
 #[test]
 fn both_texts_are_deterministic() {
-    let ex = desk_arm();
+    // two exports of one robot, each written twice: the texts and ZIPs are the same bytes
+    let (ex, again) = (arm2(), arm2());
     for f in [Format::Sdf, Format::Mjcf] {
         let a = sim::export(&ex, f).unwrap();
-        let b = sim::export(&desk_arm(), f).unwrap();
-        assert_eq!(a.text, b.text);
-        assert_eq!(a.zip, b.zip);
+        for b in [sim::export(&ex, f).unwrap(), sim::export(&again, f).unwrap()] {
+            assert_eq!(a.text, b.text);
+            assert_eq!(a.zip, b.zip);
+        }
     }
 }
 
 #[test]
 fn sdf_refuses_a_planar_joint_and_names_the_fix() {
-    let mut ex = desk_arm();
+    let mut ex = arm2();
     let j = &mut ex.view.joints[0];
     j.kind = "planar";
     let name = j.name.clone();

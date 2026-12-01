@@ -976,8 +976,15 @@ impl SimExported {
         use forge_agent::json::Json;
         let mut j = urdf.json();
         if let Json::Obj(fields) = &mut j {
-            fields.retain(|(k, _)| k != "urdf");
+            // the URDF's own file list, size and format are not this export's: replaced by its own
+            fields.retain(|(k, _)| !matches!(k.as_str(), "urdf" | "format" | "files" | "bytes"));
             fields.insert(0, ("format".into(), self.format.word().into()));
+            fields.insert(1, ("bytes".into(), (self.text.len() as f64).into()));
+            let files = std::iter::once(self.file_name())
+                .chain(self.meshes.iter().map(|(n, _)| n.clone()))
+                .map(|f| Json::from(f.as_str()))
+                .collect();
+            fields.insert(2, ("files".into(), Json::Arr(files)));
             fields.push(("file".into(), self.file_name().into()));
             fields.push((
                 "format_notes".into(),

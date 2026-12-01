@@ -1170,28 +1170,36 @@ fn mcp_build(
 }
 
 /// A session kept to its root reads the project's material library inside it, as the CLI does:
-/// the showcase arm builds, and its tool point solves, over MCP.
+/// the showcase arm builds, and its tool point solves, over MCP. One session: a part of the
+/// project's anodised alloy builds, then the `ik` tool builds the whole arm (every part's material
+/// the project's: refused UnknownMaterial before) and solves, in one call (~1.7 s).
 #[test]
 fn a_projects_material_library_in_the_root_is_read_over_mcp() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/urdf/desk_arm")
         .canonicalize()
         .unwrap();
-    let (ok, kind) = mcp_build(&dir, &dir.join("base.fg"), &[]);
-    assert!(ok, "the base, of the project's anodised alloy: {kind}");
-    let arm = dir.join("desk_arm.urdf.fg");
-    let f = arm.to_str().unwrap();
     let mut m = Server::reading("mcp", &dir);
     m.ask(
         "initialize",
         Json::obj(vec![("protocolVersion", "2025-06-18".into())]),
     );
-    let (err, r, _) = m.tool("build", vec![("file", f.into())]);
-    assert!(!err && r.get("ok") == Some(&Json::Bool(true)), "{r}");
+    let base = dir.join("base.fg");
+    let (_, r, _) = m.tool("build", vec![("file", base.to_str().unwrap().into())]);
+    assert_eq!(
+        r.get("ok"),
+        Some(&Json::Bool(true)),
+        "the base, of the project's alloy: {r}"
+    );
+    let arm = dir.join("desk_arm.urdf.fg");
     let target = Json::Arr(vec![200.0.into(), 100.0.into(), 250.0.into()]);
     let (err, r, _) = m.tool(
         "ik",
-        vec![("file", f.into()), ("link", "tool0".into()), ("target", target)],
+        vec![
+            ("file", arm.to_str().unwrap().into()),
+            ("link", "tool0".into()),
+            ("target", target),
+        ],
     );
     assert!(!err, "{r}");
     assert_eq!(r.get("reachable"), Some(&Json::Bool(true)), "{r}");
