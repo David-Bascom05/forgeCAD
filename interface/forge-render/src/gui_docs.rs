@@ -711,7 +711,9 @@ pub(crate) fn model_part(path: &str) -> Result<String, String> {
     let p = Path::new(path);
     // a model that isn't there: said by its own name, before any part is made for it
     if !forge_dirs::fs::is_file(p) {
-        let name = p.file_name().map_or(path.into(), |n| n.to_string_lossy().into_owned());
+        let name = p
+            .file_name()
+            .map_or(path.into(), |n| n.to_string_lossy().into_owned());
         return Err(format!("{name}: no such file"));
     }
     let dir = p
