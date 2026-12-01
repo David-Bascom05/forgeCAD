@@ -42,6 +42,13 @@
 //!                                                editor of P → {hash}
 //!   GET  /api/thumbs?path=P[&doc=ASM]            the PNG (ETag: its hash), to whoever sees P (or
 //!                                                sees ASM, which places P: geometry only)
+//!   POST /api/files/plan {op, ..}                → the plan as its preview (see [`crate::files`]);
+//!                                                op "check" {files: [{path, size}]} → each one's
+//!                                                refusal or null, before any byte is sent
+//!   POST /api/files/apply {plan}                 the plan applied, all or nothing, after the
+//!                                                editor, restriction and open-document checks
+//!   POST /api/files/upload?path=P&offset=N       raw bytes (at most 1 MiB) appended to the caller's
+//!                                                staged P → {path, have}; DELETE drops it
 //! Passkeys need an `--origin` (https, or http://localhost in development): the RP id is its host.
 
 use crate::accounts::{AuthError, Passkey, Principal, SESSION_SECS, SiteRole};
@@ -398,9 +405,260 @@ fn list_dir(api: &Api, p: &Principal, dir: &str) -> Result<Json, Reply> {
     }
     Ok(Json::obj(vec![
         ("dir", dir.into()),
+        // the caller's role on the folder itself (null: seen only for what is inside)
+        ("role", role(dir).map_or(Json::Null, |r| r.word().into())),
         ("entries", Json::Arr(entries)),
         ("truncated", (truncated || walk_cut).into()),
     ]))
+}
+
+/// Why `p` may not change `path`, if not: in words, with what to do (a path it does not see is
+/// "not there", never said to exist).
+fn may_change(api: &Api, p: &Principal, path: &str) -> Result<(), Reply> {
+    match role_of(api, p, path) {
+        None => Err(err(404, &format!("{path} isn't there."))),
+        Some(r) if r < crate::sharing::Role::Editor => Err(err(
+            403,
+            &format!(
+                "You can't change {path}: you're a {} there. Ask an editor or an admin of it.",
+                r.word()
+            ),
+        )),
+        Some(_) => Ok(()),
+    }
+}
+
+/// Every part of `path` a name the server keeps and lists (letters, digits, `-`, `_`, `.`).
+fn names_ok(path: &str) -> Result<(), Reply> {
+    match path.split('/').find(|n| !crate::fsx::name_ok(n)) {
+        Some(n) => Err(err(
+            400,
+            &format!("{n:?} isn't a name this server keeps: use letters, digits, '-', '_' and '.'."),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// `POST /api/files/plan`: the preview (or, `check`, Import's pre-check).
+fn files_plan(api: &Api, p: &Principal, body: &Json) -> Result<Reply, Reply> {
+    use crate::files::{self as hf, Ask, Store};
+    use forge_lang::files::Tree as _;
+    if body.get("op").and_then(Json::str) == Some("check") {
+        let none = |_: &str| None;
+        let t = Store::new(api.root, &none);
+        let mut total = hf::staged_total(api.root, p.account);
+        let mut out = vec![];
+        let files = match body.get("files") {
+            Some(Json::Arr(v)) => v.clone(),
+            _ => vec![],
+        };
+        for f in files {
+            let path = f.get("path").and_then(Json::str).unwrap_or("").to_string();
+            let size = f.get("size").and_then(Json::num).unwrap_or(0.0) as u64;
+            total += size;
+            let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+            let folder = path.rsplit_once('/').map_or("", |x| x.0);
+            let why = if forge_lang::files::norm(&path).is_none()
+                || hf::dotted(&path)
+                || names_ok(&path).is_err()
+            {
+                Some(format!("{name} isn't a name a file can have here."))
+            } else if let Err(r) = may_change(api, p, &path) {
+                let w = r.body.get("error").and_then(Json::str).unwrap_or("").to_string();
+                Some(match role_of(api, p, folder) {
+                    Some(role) if role < crate::sharing::Role::Editor => format!(
+                        "You can't add files to {}: you're a {}.",
+                        if folder.is_empty() { "the top" } else { folder },
+                        role.word()
+                    ),
+                    _ => w,
+                })
+            } else if t.kind(&path).is_some() {
+                Some(format!("{name}: a file of that name is already here."))
+            } else if size > hf::FILE_MAX {
+                Some(format!(
+                    "{name} is past the {} MB a file may be.",
+                    hf::FILE_MAX >> 20
+                ))
+            } else if total > hf::TOTAL_MAX {
+                Some(format!(
+                    "{name} would take this import past the {} GB an import may be.",
+                    hf::TOTAL_MAX >> 30
+                ))
+            } else {
+                None
+            };
+            out.push(Json::obj(vec![
+                ("path", path.into()),
+                ("refused", why.map_or(Json::Null, Json::from)),
+            ]));
+        }
+        return Ok(ok(Json::obj(vec![("files", Json::Arr(out))])));
+    }
+    let ask = Ask::from_json(body).map_err(|w| err(400, &w))?;
+    let none = |_: &str| None;
+    let t = Store::new(api.root, &none);
+    let plan = hf::plan(&t, api.root, p.account, &ask).map_err(|e| {
+        let (c, w) = hf::worded(&e);
+        err(c, &w)
+    })?;
+    // a name the listing could not show is never made
+    for path in crate::files::changed(&plan) {
+        names_ok(&path)?;
+    }
+    // never a preview of what the caller does not see
+    for path in plan.touched() {
+        if role_of(api, p, &path).is_none() {
+            return Err(err(404, &format!("{path} isn't there.")));
+        }
+    }
+    Ok(ok(hf::preview(&ask, &plan)))
+}
+
+/// `POST /api/files/apply {plan}`: planned again, checked, applied, audited.
+fn files_apply(api: &Api, p: &Principal, body: &Json) -> Result<Reply, Reply> {
+    use crate::files::{self as hf, Ask, Store};
+    let pj = body.get("plan").ok_or_else(|| err(400, "send {plan}"))?;
+    let ask = Ask::from_json(pj).map_err(|w| err(400, &w))?;
+    let want = pj.get("digest").and_then(Json::str).unwrap_or("");
+    let none = |_: &str| None;
+    let plan = hf::plan(&Store::new(api.root, &none), api.root, p.account, &ask).map_err(|e| {
+        let (c, w) = hf::worded(&e);
+        err(c, &w)
+    })?;
+    if hf::digest(&plan) != want {
+        return Err(err(
+            409,
+            "The files changed since this was planned. Look at it again and retry.",
+        ));
+    }
+    let touched = plan.touched();
+    // what it changes needs an editor (and no one with it open); what it only reads (a copy's
+    // source) needs to be seen
+    let changed = hf::changed(&plan);
+    for path in &touched {
+        if changed.contains(path) {
+            may_change(api, p, path)?;
+        } else if role_of(api, p, path).is_none() {
+            return Err(err(404, &format!("{path} isn't there.")));
+        }
+    }
+    if let Some(live) = api.live {
+        for path in &changed {
+            let people: Vec<String> = live
+                .people_at(path)
+                .into_iter()
+                .filter(|n| *n != p.name)
+                .collect();
+            if let Some(w) = hf::open_refusal(&people, path) {
+                return Err(err(409, &w));
+            }
+        }
+    }
+    let guard = |path: &str| -> Option<String> {
+        may_change(api, p, path).err().map(|r| {
+            r.body
+                .get("error")
+                .and_then(Json::str)
+                .unwrap_or("refused")
+                .to_string()
+        })
+    };
+    let mut store = Store::new(api.root, &guard);
+    forge_lang::files::apply(&mut store, &plan).map_err(|e| {
+        let (c, w) = hf::worded(&e);
+        err(c, &w)
+    })?;
+    if let Ask::Write(ps) = &ask {
+        for path in ps {
+            let _ = std::fs::remove_file(hf::staged(api.root, p.account, path));
+        }
+    }
+    let what = match &ask {
+        Ask::NewFolder(_) => "files-new-folder",
+        Ask::Copy(..) => "files-copy",
+        Ask::Remove(_) => "files-remove",
+        Ask::Write(_) => "files-write",
+    };
+    audit(
+        api,
+        &p.name,
+        what,
+        touched.first().map_or("", String::as_str),
+        &touched.join(", "),
+    );
+    Ok(ok(Json::obj(vec![
+        ("done", true.into()),
+        (
+            "touched",
+            Json::Arr(touched.iter().map(|t| t.as_str().into()).collect()),
+        ),
+    ])))
+}
+
+/// `POST /api/files/upload?path=&offset=`: a chunk of an import, staged for the caller.
+fn files_upload(api: &Api, p: &Principal, q: &forge_ws::Request, buf: &[u8]) -> Result<Reply, Reply> {
+    use crate::files as hf;
+    use forge_lang::files::Tree as _;
+    use std::io::Write as _;
+    hf::sweep(api.root);
+    let path = q.query_text("path").unwrap_or_default();
+    let offset: u64 = q
+        .query("offset")
+        .and_then(|o| o.parse().ok())
+        .ok_or_else(|| err(400, "offset is a number of bytes"))?;
+    if forge_lang::files::norm(&path).is_none() || hf::dotted(&path) {
+        return Err(err(400, &format!("{path:?} isn't a name a file can have here.")));
+    }
+    names_ok(&path)?;
+    may_change(api, p, &path)?;
+    let none = |_: &str| None;
+    if hf::Store::new(api.root, &none).kind(&path).is_some() {
+        return Err(err(409, &format!("{path}: a file of that name is already here.")));
+    }
+    let at = hf::staged(api.root, p.account, &path);
+    let have = std::fs::metadata(&at).map_or(0, |m| m.len());
+    if have != offset {
+        return Err(Reply {
+            body: Json::obj(vec![
+                (
+                    "error",
+                    format!("{path}: the server has {have} bytes of it, not {offset}. Send from {have}.")
+                        .into(),
+                ),
+                ("have", (have as f64).into()),
+            ]),
+            ..err(409, "")
+        });
+    }
+    if offset + buf.len() as u64 > hf::FILE_MAX {
+        return Err(err(
+            413,
+            &format!("{path} is past the {} MB a file may be.", hf::FILE_MAX >> 20),
+        ));
+    }
+    if hf::staged_total(api.root, p.account) + buf.len() as u64 > hf::TOTAL_MAX {
+        return Err(err(
+            413,
+            &format!(
+                "This import is past the {} GB an import may be.",
+                hf::TOTAL_MAX >> 30
+            ),
+        ));
+    }
+    if let Some(d) = at.parent() {
+        std::fs::create_dir_all(d).map_err(|e| err(500, &format!("staging: {e}")))?;
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&at)
+        .map_err(|e| err(500, &format!("staging: {e}")))?;
+    f.write_all(buf).map_err(|e| err(500, &format!("staging: {e}")))?;
+    Ok(ok(Json::obj(vec![
+        ("path", path.into()),
+        ("have", ((have + buf.len() as u64) as f64).into()),
+    ])))
 }
 
 /// A part built and exported once per (its text, this kernel): STEP text, anchors JSON, hash.
@@ -563,12 +821,20 @@ fn handle(r: &mut std::io::BufReader<TcpStream>, q: &forge_ws::Request, api: &Ap
     if q.version != "HTTP/1.1" {
         return err(400, "HTTP/1.1 only");
     }
-    // a thumbnail's upload is a PNG, not JSON (and larger)
-    let png = q.method == "PUT" && q.path == "/api/thumbs";
+    // a thumbnail's upload is a PNG, not JSON (and larger); an import's chunk is raw bytes
+    let upload = q.method == "POST" && q.path == "/api/files/upload";
+    let png = q.method == "PUT" && q.path == "/api/thumbs" || upload;
+    let cap = if upload {
+        crate::files::CHUNK_MAX
+    } else if png {
+        MAX_THUMB
+    } else {
+        MAX_BODY
+    };
     // the body, bounded
     let len: usize = match q.header("content-length").map(str::parse) {
         None => 0,
-        Some(Ok(n)) if n <= if png { MAX_THUMB } else { MAX_BODY } => n,
+        Some(Ok(n)) if n <= cap => n,
         Some(Ok(_)) => return err(413, "the body is too large"),
         Some(Err(_)) => return err(400, "a bad Content-Length"),
     };
@@ -648,6 +914,14 @@ fn handle(r: &mut std::io::BufReader<TcpStream>, q: &forge_ws::Request, api: &Ap
                     webauthn::Rp::from_origins(api.origins).is_some().into(),
                 ),
                 ("sharing", api.sharing.is_some().into()),
+                (
+                    "limits",
+                    Json::obj(vec![
+                        ("file", (crate::files::FILE_MAX as f64).into()),
+                        ("import", (crate::files::TOTAL_MAX as f64).into()),
+                        ("chunk", (crate::files::CHUNK_MAX as f64).into()),
+                    ]),
+                ),
                 (
                     "me",
                     p.as_ref().map_or(Json::Null, |p| {
@@ -934,6 +1208,15 @@ fn handle(r: &mut std::io::BufReader<TcpStream>, q: &forge_ws::Request, api: &Ap
                 .session_for(&a, &s("client").unwrap_or_else(|| "browser".into()), &api.addr)
                 .map_err(auth_err)?;
             Ok(signed_in(token, &p, q.header("origin").is_some()))
+        }
+        ("POST", ["files", "plan"]) => files_plan(api, &who()?, &body),
+        ("POST", ["files", "apply"]) => files_apply(api, &who()?, &body),
+        ("POST", ["files", "upload"]) => files_upload(api, &who()?, q, &buf),
+        ("DELETE", ["files", "upload"]) => {
+            let p = who()?;
+            let path = q.query_text("path").unwrap_or_default();
+            let _ = std::fs::remove_file(crate::files::staged(api.root, p.account, &path));
+            Ok(ok(Json::obj(vec![("path", path.into())])))
         }
         ("GET", ["files"]) if q.query("dir").is_some() => {
             let p = who()?;

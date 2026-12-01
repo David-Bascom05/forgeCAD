@@ -33,6 +33,7 @@
 //!   server dead (no more accepting): the binary then exits with 70.
 
 pub mod fsx;
+pub mod files;
 pub mod git;
 pub mod store;
 

@@ -77,6 +77,19 @@ impl Live {
         people.len()
     }
 
+    /// The people (account names, sorted) with `path` open, or a document under it.
+    pub fn people_at(&self, path: &str) -> Vec<String> {
+        let m = lock(&self.open);
+        let mut v: Vec<String> = m
+            .iter()
+            .filter(|(doc, _)| doc.as_str() == path || crate::sharing::contains(path, doc))
+            .flat_map(|(_, who)| who.keys().cloned())
+            .collect();
+        v.sort();
+        v.dedup();
+        v
+    }
+
     /// `who`'s op on `doc` was committed.
     pub fn changed(&self, doc: &str, who: &str) {
         let mut g = lock(&self.by);

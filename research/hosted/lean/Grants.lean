@@ -222,4 +222,63 @@ example :
   rw [List.mem_singleton.mp hf.1]
   exact pre_refl _
 
+/-! ## File operations (research/hosted/HOME.md §3.4, §3.6, §7; `files.rs` and `http.rs`'s
+`POST /api/files/apply`)
+
+An operation (a new folder, a copy, a remove, a write) touches a list of paths (`Plan::touched`:
+everything it reads, writes, moves or removes, a removed folder's path among them). The server
+allows it only if its check (`may_change`: an editor's reaching grant, or a site owner or admin)
+passes on every one of them, and its store refuses, as the backstop, any step on a path that fails
+it. `allowed_iff` says the decision is exactly "on every touched path"; `apply_sound` that what
+is allowed is changeable everywhere it touches; `cut_applies` that a restriction's cut holds for
+file operations as it does for opening. -/
+
+/-- The caller may change `p`: a site owner or admin, or a reaching grant of editor or above. -/
+def MayChange (R : List (List String)) (gs : List Grant) (a : Nat) (site : Bool)
+    (p : List String) : Prop :=
+  site = true ∨ ∃ g ∈ gs, g.who = a ∧ Reaches R p g ∧ Role.editor.rank ≤ g.role.rank
+
+/-- The server's decision on an operation touching `ts`, given its per-path check `may`. -/
+def allowed (may : List String → Bool) (ts : List (List String)) : Bool :=
+  ts.all may
+
+/-- An operation is allowed exactly when it is allowed on every path it touches. -/
+theorem allowed_iff (may : List String → Bool) (ts : List (List String)) :
+    allowed may ts = true ↔ ∀ p ∈ ts, may p = true := by
+  simp [allowed, List.all_eq_true]
+
+/-- One touched path the caller may not change refuses the whole operation. -/
+theorem one_refuses (may : List String → Bool) (ts : List (List String)) (p : List String)
+    (hp : p ∈ ts) (hn : may p = false) : allowed may ts = false := by
+  cases h : allowed may ts
+  · rfl
+  · have := (allowed_iff may ts).mp h p hp
+    rw [hn] at this
+    exact absurd this (by decide)
+
+/-- What is allowed is changeable on every path it touches, when the per-path check is sound. -/
+theorem apply_sound (R : List (List String)) (gs : List Grant) (a : Nat) (site : Bool)
+    (may : List String → Bool) (hs : ∀ p, may p = true → MayChange R gs a site p)
+    (ts : List (List String)) (h : allowed may ts = true) :
+    ∀ p ∈ ts, MayChange R gs a site p :=
+  fun p hp => hs p ((allowed_iff may ts).mp h p hp)
+
+/-- A restriction's cut applies to file operations as to opening: a grant above the innermost
+restriction over `p` never makes `p` changeable. -/
+theorem cut_applies (R : List (List String)) (p f : List String) (g : Grant)
+    (hf : Fenced R p f) (hab : Pre g.scope f) (hne : g.scope ≠ f) :
+    ¬ (Reaches R p g ∧ Role.editor.rank ≤ g.role.rank) :=
+  fun ⟨hr, _⟩ => cut_above R p f g hf hab hne hr
+
+/-- The owner's example: ada's editor grant on `acme` does not let her make a folder inside the
+restricted `acme/purchased`, so an operation touching it is refused. -/
+example :
+    let R := [["acme", "purchased"]]
+    let x := ["acme", "purchased", "x"]
+    ¬ (Reaches R x ⟨["acme"], 2, .editor⟩ ∧ Role.editor.rank ≤ Role.editor.rank) :=
+  cut_applies _ _ ["acme", "purchased"] _
+    ⟨List.mem_singleton.mpr rfl, ⟨rfl, rfl, trivial⟩, fun f' h _ => by
+      rw [List.mem_singleton.mp h]; exact pre_refl _⟩
+    ⟨rfl, trivial⟩ (by simp)
+
 end Grants
