@@ -581,7 +581,10 @@ impl TurnCam {
                     name: name.into(),
                     kind: kind.into(),
                     status: "planned".into(),
-                    moves: me.paths.last().map_or(0, |p| p.2.steps.len()),
+                    moves: me
+                        .paths
+                        .last()
+                        .map_or(0, |p| p.2.live.as_ref().map_or(p.2.steps.len(), |l| l.moves.len())),
                     refusal: None,
                     cutting: me.pending_cut.take(),
                 });

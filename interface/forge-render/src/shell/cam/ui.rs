@@ -135,6 +135,8 @@ pub fn groups(s: &Shell) -> Vec<(&'static str, Vec<Button>, Vec<Button>)> {
         let t = of("Turning");
         let (big, small) = t.split_at(3.min(t.len()));
         out.push(("Turning", big.to_vec(), small.to_vec()));
+        // the spindle held at C: holes across and in the face, flats
+        out.push(("Live Tools", of("Live Tools"), vec![]));
         out.push((
             "View",
             vec![("Section View", "cam_lathe", a(Ask::SectionView), w.turnview.open)],
@@ -1572,9 +1574,12 @@ fn op_dialog(
     set_flags("cam:op:arg:", &d.flags);
     let tabs_of = schema::tabs(spec);
     let (mut ok, mut cancel, mut apply, mut close) = (false, false, false, false);
+    // the tools of the op's family: a live op's live tools, a turning op's lathe tools, a mill's
+    let want = super::schema::tool_func(spec.func);
     let tools: Vec<(String, String)> = w
         .tools()
         .iter()
+        .filter(|s| s.func == want)
         .map(|s| {
             (s.name.clone(), tool_words(w, s))
         })
@@ -2258,6 +2263,30 @@ fn lathe_dialog(
                         set(d, key, x);
                     }
                     note(ui, "Z is the spindle axis, Z0 where the part puts it; the bar is the stock, its front face the first face cut.", DLG_W, t.ink2);
+                    // the part as turned: up to one of its features, the rest the live tools'
+                    if let Some(pi) = w.parts.first().cloned()
+                        && let Some(ps) = w.stmts.iter().find(|s| s.role == super::doc::Role::Part).cloned()
+                    {
+                        heading(ui, t, "Turned part", DLG_W);
+                        let mut items: Vec<(String, String)> = vec![(String::new(), "the whole part (it must be turned all over)".into())];
+                        items.extend(
+                            part_features(&pi.src)
+                                .into_iter()
+                                .map(|n| (format!("\"{n}\""), format!("up to `{n}`; after it, the live tools'"))),
+                        );
+                        let was = ps.arg("turned").unwrap_or("").to_string();
+                        let mut tu = was.clone();
+                        arg_choice(ui, t, "Turned up to", &mut tu, &items, "cam:setup:turned", places);
+                        if tu != was {
+                            let e = if tu.is_empty() {
+                                super::doc::Edit::Unset { id: ps.name.clone(), arg: "turned".into() }
+                            } else {
+                                super::doc::Edit::Set { id: ps.name.clone(), arg: "turned".into(), text: tu }
+                            };
+                            w.edit(&e);
+                        }
+                        note(ui, "A part with cross holes, holes in the face or flats is turned as it stood after this feature; the features after it are made by live tools (Live Tools in the ribbon), each checked on the finished part.", DLG_W, t.ink2);
+                    }
                 }
                 _ => {
                     for (key, label, hint) in [
@@ -2536,6 +2565,7 @@ fn tools_window(ctx: &egui::Context, t: &Theme, v: Rect, w: &mut CamWs, places: 
     // two panes (the list, the tool shown) where the view has room, else one over the other
     let width = if w.turning() { 560.0_f32 } else { 860.0_f32 }.min(v.width() - 48.0).max(380.0);
     let mut add: Option<String> = None;
+    let mut add_live: Option<String> = None;
     let r = egui::Window::new("cam-tools")
         .id(egui::Id::unique("cam-tools-window"))
         .title_bar(false)
@@ -2559,6 +2589,8 @@ fn tools_window(ctx: &egui::Context, t: &Theme, v: Rect, w: &mut CamWs, places: 
             if w.turning() {
                 lathe_tools(ui, t, width, &f, &used, &mut add, places);
                 ui.add_space(8.0);
+                live_tools(ui, t, width, &f, &used, &w.lib, &mut add_live, places);
+                ui.add_space(8.0);
                 return;
             }
             ui.add_space(8.0);
@@ -2581,6 +2613,24 @@ fn tools_window(ctx: &egui::Context, t: &Theme, v: Rect, w: &mut CamWs, places: 
             text: format!("{name} = lathe_tool(\"{id}\", t: {tn})"),
         });
         add = None;
+    }
+    if let Some(id) = add_live {
+        // a live tool at the next free station
+        let tn = (1..)
+            .find(|k| !w.tools().iter().any(|s| s.arg("t") == Some(&k.to_string())))
+            .unwrap_or(1);
+        let name = super::doc::free_name(&w.stmts, &format!("t{tn}"));
+        let before = w
+            .tools()
+            .last()
+            .and_then(|s| w.stmts.iter().position(|x| x.name == s.name))
+            .and_then(|k| w.stmts.get(k + 1))
+            .or_else(|| w.stmts.iter().find(|s| s.role == super::doc::Role::Setup))
+            .map(|s| s.name.clone());
+        w.edit(&super::doc::Edit::Add {
+            before,
+            text: format!("{name} = live_tool(\"{id}\", t: {tn})"),
+        });
     }
     if let Some(id) = add {
         add_mill_tool(w, id);
@@ -3374,6 +3424,81 @@ fn lathe_tools(
         width,
         t.ink2,
     );
+}
+
+/// The tooling library's drills and flat end mills, driven in a lathe's turret: Add puts a
+/// `live_tool(..)` at the next free station.
+#[allow(clippy::too_many_arguments)]
+fn live_tools(
+    ui: &mut Ui,
+    t: &Theme,
+    width: f32,
+    f: &str,
+    used: &[String],
+    lib: &forge_tooling::Library,
+    add: &mut Option<String>,
+    places: &mut Places,
+) {
+    heading(ui, t, "Live tools", width);
+    let (r, _) = ui.allocate_exact_size(vec2(width, 150.0), Sense::hover());
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
+    egui::ScrollArea::vertical()
+        .id_salt("cam-live-tools")
+        .auto_shrink([false, false])
+        .show(&mut child, |ui| {
+            for tool in lib
+                .tools
+                .iter()
+                .filter(|x| matches!(x.kind, forge_tooling::Kind::Drill | forge_tooling::Kind::Flat))
+            {
+                let line = format!(
+                    "{}  \u{b7}  {} \u{d8}{}  \u{b7}  flutes {} mm",
+                    tool.id,
+                    kind_words(tool.kind),
+                    num(tool.dc),
+                    num(tool.lcf)
+                );
+                if !f.is_empty() && !line.to_lowercase().contains(f) {
+                    continue;
+                }
+                let (r, resp) = ui.allocate_exact_size(vec2(width - 12.0, 24.0), Sense::click());
+                if resp.hovered() {
+                    ui.painter().rect_filled(r, 0.0, t.hover);
+                }
+                let inu = used.contains(&tool.id);
+                ui.painter().text(pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, &line, sans(12.0), t.ink);
+                ui.painter().text(
+                    pos2(r.right() - 10.0, r.center().y),
+                    Align2::RIGHT_CENTER,
+                    if inu { "in document" } else { "Add" },
+                    sans(12.0),
+                    if inu { t.ink2 } else { t.accent },
+                );
+                places.push((format!("cam:tools:live:{}", tool.id), r));
+                if resp.clicked() && !inu {
+                    *add = Some(tool.id.clone());
+                }
+            }
+        });
+    note(
+        ui,
+        "For a lathe with live tools: its record has a C axis on the spindle and a driven turret (a flat also needs Y). Cross holes, holes in the face and flats use them.",
+        width,
+        t.ink2,
+    );
+}
+
+/// A part's top-level features by name (the statements binding a call), in order: what the
+/// part can be turned up to.
+fn part_features(src: &str) -> Vec<String> {
+    use forge_lang::syntax::{ExprKind, StmtKind};
+    let Ok(p) = forge_lang::syntax::parse(src) else { return vec![] };
+    p.iter()
+        .filter_map(|st| match &st.kind {
+            StmtKind::Assign { name, value } if matches!(value.kind, ExprKind::Call(..)) => Some(name.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The turning view's window (turnview.rs), at the view's bottom right.
@@ -4518,8 +4643,9 @@ fn tool_glyph(p: &egui::Painter, r: Rect, k: forge_tooling::Kind, ink: Color32) 
 fn tool_words(w: &CamWs, s: &super::doc::Stmt) -> String {
     let id = s.pos(0).map(super::doc::unquote).unwrap_or_default();
     let t = s.arg("t").unwrap_or("?");
+    let live = if s.func == "live_tool" { " · live" } else { "" };
     match w.lib.tools.iter().find(|x| x.id == id) {
-        Some(x) => format!("T{t} · {} Ø{}", kind_words(x.kind), num(x.dc)),
+        Some(x) => format!("T{t} · {} Ø{}{live}", kind_words(x.kind), num(x.dc)),
         // a lathe tool: from the built-in turning library's record
         None => match forge_turn::insert::builtin(&id) {
             Ok(x) => format!("T{t} · {}", lathe_tool_words(&x)),

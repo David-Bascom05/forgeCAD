@@ -1599,3 +1599,78 @@ fn a_project_post_is_made_and_checked_in_the_post_dialog() {
     assert!(matches!(w.post_check, Some((ref n, Ok(_))) if n == "fanuc-shop"), "{:?}", w.post_check);
     shot(&mut h, "cam-project-post");
 }
+
+/// Live tools on a lathe (examples/machined/pin_live.fg): the ribbon's Live Tools, a new cross
+/// hole's sheet offering only the document's live tools, the tool library's live tools, the
+/// lathe setup's Turned up to, and the section view drawing the live ops.
+#[test]
+fn live_tools_are_offered_on_a_lathe_with_c() {
+    let ex = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/machined"));
+    let dir = std::env::temp_dir().join(format!("fg-cam-ui-{}-live", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["pin.fg", "pin_live.fg"] {
+        std::fs::copy(ex.join(f), dir.join(f)).unwrap();
+    }
+    let mut h = match Headless::new((1500.0, 1000.0), 1.0) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("skipped: {e}");
+            return;
+        }
+    };
+    h.step();
+    h.gui.open(dir.join("pin_live.fg").to_str().unwrap());
+    let t = std::time::Instant::now();
+    while t.elapsed().as_secs() < 120 && !h.until(generated) {}
+    assert!(generated(&h.gui), "never generated: {}", h.gui.shell.status);
+    {
+        let w = h.gui.shell.cam.as_ref().unwrap();
+        for op in ["fl", "xh", "fh"] {
+            assert_eq!(w.status(op), "built", "{op}");
+        }
+    }
+    // the section view, the flat selected: its levels drawn by their X and Z
+    let w = h.gui.shell.cam.as_mut().unwrap();
+    w.turnview.open = true;
+    w.command(forge_render::shell::cam::Cmd::Select("fl".into()));
+    for _ in 0..4 {
+        h.step();
+    }
+    assert!(h.placed("cam:turn:view").is_some(), "the section view");
+    shot(&mut h, "cam-live-section");
+    // a new cross hole: its sheet's tool is a live tool, and only live tools are offered
+    let w = h.gui.shell.cam.as_mut().unwrap();
+    w.command(forge_render::shell::cam::Cmd::NewOp("cross_hole"));
+    for _ in 0..6 {
+        h.step();
+    }
+    let d = h.gui.shell.cam.as_ref().unwrap().op_dlg.clone().expect("the cross hole's sheet");
+    assert_eq!(d.func, "cross_hole");
+    assert_eq!(d.get("tool"), "d5", "the last live tool used in the setup (the face hole's)");
+    tap(&mut h, "cam:op:tab:0");
+    tap(&mut h, "cam:op:arg:tool");
+    assert!(h.placed("cam:op:arg:tool:0").is_some() && h.placed("cam:op:arg:tool:2").is_some());
+    assert!(h.placed("cam:op:arg:tool:3").is_none(), "only the three live tools");
+    tap(&mut h, "cam:op:arg:tool");
+    for a in ["rpm", "feed"] {
+        assert!(h.placed(&format!("cam:op:arg:{a}")).is_some(), "no {a} field");
+    }
+    shot(&mut h, "cam-live-cross-hole");
+    h.gui.shell.cam.as_mut().unwrap().op_dlg = None;
+    // the tool library: the lathe tools, then the live tools
+    h.gui.shell.cam.as_mut().unwrap().tools_open = true;
+    for _ in 0..4 {
+        h.step();
+    }
+    assert!(h.placed("cam:tools:live:drill-6.6").is_some(), "the live tools in the library");
+    shot(&mut h, "cam-live-tools");
+    h.gui.shell.cam.as_mut().unwrap().tools_open = false;
+    // the lathe setup's Stock tab: the part turned up to `body`
+    h.gui.shell.cam.as_mut().unwrap().command(forge_render::shell::cam::Cmd::Edit("op1".into()));
+    for _ in 0..6 {
+        h.step();
+    }
+    tap(&mut h, "cam:setup:tab:1");
+    assert!(h.placed("cam:setup:turned").is_some(), "Turned up to");
+    shot(&mut h, "cam-live-turned");
+}

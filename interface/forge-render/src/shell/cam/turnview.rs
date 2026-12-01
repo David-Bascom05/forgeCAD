@@ -4,13 +4,40 @@
 //! faint; feeds, rapids and thread passes apart), the refusals' witnesses, and the tool's insert
 //! and holder at a step of the selected op's path. Mirrored about the axis for the full section
 //! when asked. All of it read from forge-turn-lang's run (`TurnCam::parts/setups/paths`); the
-//! material removal is CAM-SIM's, later, through the same interface as milling.
+//! material removal is CAM-SIM's, later, through the same interface as milling. A live op's
+//! moves are drawn by their (X, Z), the tool's section at Y0 along them.
 
 use super::CamWs;
 use crate::shell::theme::{Theme, mono, sans};
 use egui::{Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 use forge_cam_geom::region::{Region, Seg};
+use forge_turn::live::LStep;
 use forge_turn::ops::Step;
+
+/// A live op's moves in (ρ, z): (to, rapid).
+fn live_pts(op: &forge_turn::ops::OpPath) -> Vec<([f64; 2], bool)> {
+    op.live
+        .as_ref()
+        .map(|lv| {
+            lv.moves
+                .iter()
+                .map(|m| match *m {
+                    LStep::Rapid(q) => ([q[0], q[2]], true),
+                    LStep::Feed(q) => ([q[0], q[2]], false),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// How many steps an op's path has (its own moves, for a live op).
+fn n_steps(op: &forge_turn::ops::OpPath) -> usize {
+    if op.live.is_some() {
+        live_pts(op).len()
+    } else {
+        op.steps.len()
+    }
+}
 
 /// The view's own state.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -173,7 +200,7 @@ pub fn body(ui: &mut Ui, t: &Theme, w: &mut CamWs, width: f32, places: &mut Vec<
         let r = ui.checkbox(&mut w.turnview.mirror, "Full section");
         places.push(("cam:turn:mirror".into(), r.rect));
         if let Some(p) = selp {
-            let n = p.2.steps.len();
+            let n = n_steps(&p.2);
             ui.add_space(12.0);
             ui.label(
                 egui::RichText::new(format!("{} · step", p.0))
@@ -209,6 +236,9 @@ pub fn body(ui: &mut Ui, t: &Theme, w: &mut CamWs, width: f32, places: &mut Vec<
         grow(pp.2.start);
         for s in &pp.2.steps {
             grow(s.to());
+        }
+        for (q, _) in live_pts(&pp.2) {
+            grow([q[0].abs(), q[1]]);
         }
     }
     // and the jaws' face, a little of the chuck
@@ -310,11 +340,22 @@ pub fn body(ui: &mut Ui, t: &Theme, w: &mut CamWs, width: f32, places: &mut Vec<
             }
             at = s.to();
         }
+        for (q, is_rapid) in live_pts(&pp.2) {
+            let (col, wdt) = if is_rapid { (rapid, 1.0) } else { (feed, 1.6) };
+            for &flip in halves {
+                let line = vec![f.at(at, flip), f.at(q, flip)];
+                p.add(Shape::line(line, Stroke::new(wdt, col.gamma_multiply(a))));
+            }
+            at = q;
+        }
     }
     // the tool at the step: each body's convex core about the nose centre, grown by its r
     if let Some(pp) = selp {
-        let k_step = w.turnview.step.min(pp.2.steps.len().saturating_sub(1));
-        let c = if pp.2.steps.is_empty() {
+        let k_step = w.turnview.step.min(n_steps(&pp.2).saturating_sub(1));
+        let live = live_pts(&pp.2);
+        let c = if pp.2.live.is_some() {
+            live.get(k_step).map_or(pp.2.start, |q| q.0)
+        } else if pp.2.steps.is_empty() {
             pp.2.start
         } else {
             pp.2.steps[k_step].to()
