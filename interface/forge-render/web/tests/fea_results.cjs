@@ -17,7 +17,11 @@ async function click(p, key) {
   const [x, y, w, h] = place(s, key);
   await p.mouse.click(x + w / 2, y + h / 2);
 }
-async function shot(p, name, [w, h]) {
+// a shot once the view's texture shows `drawn` (a drawn frame, not a timeout)
+async function shot(p, name, [w, h], drawn) {
+  await t.until(p, (s) => s.fea?.drawn === drawn, `view drawn as ${drawn}`, 120000);
+  await t.pixels(p);
+  await t.until(p, (s) => s.fea?.drawn === drawn, `view still ${drawn}`, 120000);
   const f = await t.pixels(p);
   console.log(name, `${w}x${h}`, t.shot(`web-fea-results-${name}-${w}x${h}.png`, f));
 }
@@ -61,15 +65,17 @@ function maxVonMises(vtk) {
       assert.ok(Math.abs(shown - native) <= 1e-12 * native, `${shown} vs native ${native}`);
       await click(p, "show-von-mises");
       await state(p, "von Mises shown", (s) => s.fea.shown === "VonMises" && place(s, "legend"));
-      await shot(p, "von-mises", size);
+      await shot(p, "von-mises", size, "VonMises");
       await click(p, "show-displacement");
       await click(p, "deformed");
       await state(p, "deformed displacement", (s) => s.fea.shown === "Displacement" && s.fea.deformed);
-      await shot(p, "deformed", size);
+      await shot(p, "deformed", size, "Displacement deformed");
       await click(p, "nodes");
       await click(p, "sample");
-      await state(p, "a node probed", (s) => place(s, "probe"));
-      await shot(p, "probe", size);
+      const probed = await state(p, "a node probed", (s) => place(s, "probe") && s.fea.selected_node > 0);
+      // a probe on the whole mesh selects the node alone
+      assert.equal(probed.fea.selected_element, null);
+      await shot(p, "probe", size, "Displacement deformed");
       // CalculiX is a separate program: the browser offers the comparison but cannot run it
       await state(p, "CalculiX unavailable here", (s) => s.fea.calculix === false && place(s, "compare-calculix"));
       await click(p, "save-report");

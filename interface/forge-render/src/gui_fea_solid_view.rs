@@ -140,6 +140,8 @@ pub(super) struct Inspector {
     face: Option<usize>,
     node_mode: bool,
     cell_text: String,
+    /// The node ID field in Nodes mode: the probed node's, or one typed.
+    node_text: String,
     sizes: [String; 3],
     /// The mesh control selected in the list (one-based).
     control: Option<usize>,
@@ -196,7 +198,25 @@ fn auto_scale(doc: &Document, r: &Results) -> f64 {
     }
 }
 
-use forge_fea_lang::solid::results::{sig, sig3};
+use forge_fea_lang::solid::results as numbers;
+
+// The sheet's numbers as forge_fea_lang writes them, with the superscript minus the UI font lacks
+// drawn as a raised macron: "5.0 × 10¯¹⁰".
+fn on_screen(text: String) -> String {
+    text.replace('⁻', "¯")
+}
+
+fn sig(v: f64) -> String {
+    on_screen(numbers::sig(v))
+}
+
+fn sig_digits(v: f64, digits: usize) -> String {
+    on_screen(numbers::sig_digits(v, digits))
+}
+
+fn sig3(v: forge_math::Vec3) -> String {
+    on_screen(numbers::sig3(v))
+}
 
 impl Inspector {
     fn select_cell(&mut self, id: Option<usize>) {
@@ -208,6 +228,7 @@ impl Inspector {
         self.face = None;
         self.node = None;
         self.cell_text = id.map(|c| (c + 1).to_string()).unwrap_or_default();
+        self.node_text.clear();
     }
 
     fn reset_camera(&mut self) {
@@ -370,6 +391,15 @@ fn canvas(
                     })
                     .map(|local| isolate.map_or(local, |i| i.nodes[local]))
             });
+            // a node probe on the whole mesh selects the node alone: the face it was picked
+            // through says nothing of it (an isolated element stays, it is the context)
+            if state.node_mode && isolate.is_none() {
+                state.cell = None;
+                state.face = None;
+                state.interior_face = false;
+                state.cell_text.clear();
+            }
+            state.node_text = state.node.map(|n| (n + 1).to_string()).unwrap_or_default();
         }
         if let Some(c) = state.cell {
             let nodes = doc.preview.domain.mesh.cells[c];
@@ -515,8 +545,8 @@ pub(super) fn show(
                             super::gui_fea_view::legend(
                                 ui,
                                 places,
-                                &format!("{} {unit}", sig(lo)),
-                                &format!("{} {unit}", sig(hi)),
+                                &format!("{} {unit}", sig_digits(lo, 3)),
+                                &format!("{} {unit}", sig_digits(hi, 3)),
                             );
                         }
                         ui.horizontal(|ui| {
@@ -529,6 +559,9 @@ pub(super) fn show(
                                     .hint_text(sig(auto_scale(doc, r))),
                             );
                             note(places, "deform-scale", field.rect);
+                            if state.scale.trim().is_empty() {
+                                super::gui_fea_view::caption(ui, "(auto)");
+                            }
                         });
                         let argmax = |v: &[f64]| {
                             v.iter()
@@ -548,12 +581,111 @@ pub(super) fn show(
                         super::gui_fea_view::caption(
                             ui,
                             &format!(
-                                "Solved in {seconds:.1} s{} · free residual {:.1e} N",
+                                "Solved in {seconds:.1} s{} · free residual {} N",
                                 r.iterative
                                     .map_or(String::new(), |(it, _)| format!(" · {it} CG iterations")),
-                                r.free_residual_n
+                                sig_digits(r.free_residual_n, 2)
                             ),
                         );
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        for (key, text, v) in [
+                            ("iso", "Iso", View::Iso),
+                            ("xy", "XY", View::Xy),
+                            ("xz", "XZ", View::Xz),
+                            ("yz", "YZ", View::Yz),
+                        ] {
+                            if super::gui_fea_view::toggle(ui, places, key, text, state.view == v)
+                                && state.view != v
+                            {
+                                state.view = v;
+                                state.projection = None;
+                                state.center = None;
+                                state.zoom = 1.;
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if control(ui, places, "out", "−", state.zoom > 0.125) {
+                            state.zoom = (state.zoom / 1.6).max(0.125);
+                        }
+                        if control(ui, places, "in", "+", state.zoom < 1e6) {
+                            state.zoom = (state.zoom * 1.6).min(1e6);
+                        }
+                        if control(ui, places, "fit", "Fit", true) {
+                            state.zoom = 1.;
+                            state.center = None;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        for (key, label, mode) in [("elements", "Elements", false), ("nodes", "Nodes", true)]
+                        {
+                            let b = ui.selectable_label(state.node_mode == mode, label);
+                            note(places, key, b.rect);
+                            if b.clicked() {
+                                state.node_mode = mode;
+                                state.node = None;
+                            }
+                        }
+                    });
+                    if state.node_mode {
+                        super::gui_fea_view::caption(
+                            ui,
+                            "Click a face to select its nearest displayed node.",
+                        );
+                    }
+                    if state.node_mode {
+                        ui.horizontal(|ui| {
+                            let input = ui.add(
+                                egui::TextEdit::singleline(&mut state.node_text)
+                                    .desired_width(96.)
+                                    .hint_text("Node ID"),
+                            );
+                            note(places, "node-id", input.rect);
+                            let id = state
+                                .node_text
+                                .parse::<usize>()
+                                .ok()
+                                .filter(|n| (1..=mesh.points.len()).contains(n));
+                            if control(ui, places, "select-node", "Select", id.is_some())
+                                && let Some(n) = id
+                            {
+                                state.node = Some(n - 1);
+                                if state.isolated.is_none() {
+                                    state.cell = None;
+                                    state.face = None;
+                                    state.interior_face = false;
+                                    state.cell_text.clear();
+                                }
+                            }
+                            if control(ui, places, "worst", "Worst", true) {
+                                state.select_cell(Some(p.inspection.worst_cell));
+                            }
+                        });
+                    } else {
+                        ui.horizontal(|ui| {
+                            let input = ui.add(
+                                egui::TextEdit::singleline(&mut state.cell_text)
+                                    .desired_width(96.)
+                                    .hint_text("Tet10 ID"),
+                            );
+                            note(places, "element-id", input.rect);
+                            let id = state
+                                .cell_text
+                                .parse::<usize>()
+                                .ok()
+                                .filter(|n| (1..=mesh.cells.len()).contains(n));
+                            if control(ui, places, "select-element", "Select", id.is_some()) {
+                                state.select_cell(id.map(|v| v - 1));
+                            }
+                            if control(ui, places, "worst", "Worst", true) {
+                                state.select_cell(Some(p.inspection.worst_cell));
+                            }
+                        });
+                    }
+                    // the probed node's values beside the picker that drives it; then the
+                    // CalculiX comparison and the report
+                    if let Some((_, r, _)) = s.results.as_ref().filter(|r| r.0 == s.revision) {
                         // the picked node's values: click a face in Nodes mode
                         if let Some(n) = state.node {
                             let u = r.u[n];
@@ -604,92 +736,29 @@ pub(super) fn show(
                             let row = ui.strong(format!("{verdict} with CalculiX"));
                             note(places, "calculix-result", row.rect);
                             ui.label(format!(
-                                "Max displacement difference {} mm",
-                                sig(c.max_difference_mm)
+                                "Max displacement differs by {} mm",
+                                sig_digits(c.max_difference_mm, 2)
                             ));
                             ui.label(format!(
-                                "{:.1e} of the peak · relative L2 {:.1e}",
-                                c.max_over_peak(),
-                                c.relative_l2
+                                "{} of the peak · relative L2 {}",
+                                sig_digits(c.max_over_peak(), 2),
+                                sig_digits(c.relative_l2, 2)
                             ));
                             ui.label(format!(
-                                "Reactions differ by {:.1e} N",
-                                (c.reaction - c.reaction_ccx).length()
+                                "Reactions differ by {} N",
+                                sig_digits((c.reaction - c.reaction_ccx).length(), 2)
                             ));
-                            super::gui_fea_view::caption(
-                                ui,
-                                &format!(
-                                    "Same deck as --solid-deck · CalculiX {:.1} s, one thread",
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Same input file as the CLI's solid export · CalculiX {:.1} s, one thread",
                                     c.seconds
-                                ),
-                            );
+                                ))
+                                .small()
+                                .weak(),
+                            )
+                            .on_hover_text("forgecad fea STUDY --solid-deck FILE.inp");
                         }
                     }
-                    ui.horizontal_wrapped(|ui| {
-                        for (key, text, v) in [
-                            ("iso", "Iso", View::Iso),
-                            ("xy", "XY", View::Xy),
-                            ("xz", "XZ", View::Xz),
-                            ("yz", "YZ", View::Yz),
-                        ] {
-                            if super::gui_fea_view::toggle(ui, places, key, text, state.view == v)
-                                && state.view != v
-                            {
-                                state.view = v;
-                                state.projection = None;
-                                state.center = None;
-                                state.zoom = 1.;
-                            }
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        if control(ui, places, "out", "−", state.zoom > 0.125) {
-                            state.zoom = (state.zoom / 1.6).max(0.125);
-                        }
-                        if control(ui, places, "in", "+", state.zoom < 1e6) {
-                            state.zoom = (state.zoom * 1.6).min(1e6);
-                        }
-                        if control(ui, places, "fit", "Fit", true) {
-                            state.zoom = 1.;
-                            state.center = None;
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        for (key, label, mode) in [("elements", "Elements", false), ("nodes", "Nodes", true)]
-                        {
-                            let b = ui.selectable_label(state.node_mode == mode, label);
-                            note(places, key, b.rect);
-                            if b.clicked() {
-                                state.node_mode = mode;
-                                state.node = None;
-                            }
-                        }
-                    });
-                    if state.node_mode {
-                        super::gui_fea_view::caption(
-                            ui,
-                            "Click a face to select its nearest displayed node.",
-                        );
-                    }
-                    ui.horizontal(|ui| {
-                        let input = ui.add(
-                            egui::TextEdit::singleline(&mut state.cell_text)
-                                .desired_width(96.)
-                                .hint_text("Tet10 ID"),
-                        );
-                        note(places, "element-id", input.rect);
-                        let id = state
-                            .cell_text
-                            .parse::<usize>()
-                            .ok()
-                            .filter(|n| (1..=mesh.cells.len()).contains(n));
-                        if control(ui, places, "select-element", "Select", id.is_some()) {
-                            state.select_cell(id.map(|v| v - 1));
-                        }
-                        if control(ui, places, "worst", "Worst", true) {
-                            state.select_cell(Some(p.inspection.worst_cell));
-                        }
-                    });
                     let isolating = state.isolated.is_some();
                     if control(
                         ui,
@@ -965,6 +1034,15 @@ pub(super) fn ui_state(s: &Session) -> forge_agent::json::Json {
         (
             "rasterized",
             (valid && i.raster.as_ref().is_some_and(|r| r.texture.is_some())).into(),
+        ),
+        // what the drawn texture shows: a shot waits for this, not for the sheet
+        (
+            "drawn",
+            i.drawn
+                .filter(|_| valid && i.raster.as_ref().is_some_and(|r| r.texture.is_some()))
+                .map_or(Json::Null, |(shown, deformed, _, _)| {
+                    format!("{shown:?}{}", if deformed { " deformed" } else { "" }).into()
+                }),
         ),
     ])
 }

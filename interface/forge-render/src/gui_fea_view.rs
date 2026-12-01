@@ -775,6 +775,7 @@ pub(super) fn ramp(t: f64) -> Color32 {
 pub(super) fn legend(ui: &mut Ui, places: &mut Vec<(String, Rect)>, low: &str, high: &str) {
     ui.horizontal(|ui| {
         caption(ui, low);
+        ui.add_space(6.);
         let (r, _) = ui.allocate_exact_size(Vec2::new(150., 12.), Sense::hover());
         for k in 0..10 {
             let w = r.width() / 10.;
@@ -785,6 +786,7 @@ pub(super) fn legend(ui: &mut Ui, places: &mut Vec<(String, Rect)>, low: &str, h
             ui.painter().rect_filled(band, 0., ramp((k as f64 + 0.5) / 10.));
         }
         note(places, "legend", r);
+        ui.add_space(6.);
         caption(ui, high);
     });
 }

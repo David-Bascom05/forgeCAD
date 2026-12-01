@@ -33,17 +33,47 @@ pub fn von_mises(s: [f64; 6]) -> f64 {
     (0.5 * d + 3. * (xy * xy + yz * yz + zx * zx)).sqrt()
 }
 
-/// A number for the sheet to 4 significant digits; scientific when very small or large.
+/// A number for the sheet to 4 significant digits; very small or large ones as a power of ten.
 pub fn sig(v: f64) -> String {
+    sig_digits(v, 4)
+}
+
+/// A number to `digits` significant digits (at least 1): plainly between 0.001 and a million,
+/// else as "5.02 × 10⁻¹⁰".
+pub fn sig_digits(v: f64, digits: usize) -> String {
+    let digits = digits.max(1);
     if v == 0. || !v.is_finite() {
         return if v == 0. { "0".into() } else { format!("{v}") };
     }
     let a = v.abs();
     if !(1e-3..1e6).contains(&a) {
-        return format!("{v:.3e}");
+        // the mantissa and exponent as Rust's exact decimal formatting gives them
+        let text = format!("{v:.prec$e}", prec = digits - 1);
+        let (mantissa, exponent) = text.split_once('e').unwrap_or((&text, "0"));
+        return format!("{mantissa} × 10{}", superscript(exponent));
     }
-    let digits = (3 - forge_lang::units::decimal_exponent(a)).max(0) as usize;
-    format!("{v:.digits$}")
+    let places = (digits as i32 - 1 - forge_lang::units::decimal_exponent(a)).max(0) as usize;
+    format!("{v:.places$}")
+}
+
+fn superscript(exponent: &str) -> String {
+    exponent
+        .chars()
+        .map(|c| match c {
+            '-' => '⁻',
+            '0' => '⁰',
+            '1' => '¹',
+            '2' => '²',
+            '3' => '³',
+            '4' => '⁴',
+            '5' => '⁵',
+            '6' => '⁶',
+            '7' => '⁷',
+            '8' => '⁸',
+            '9' => '⁹',
+            c => c,
+        })
+        .collect()
 }
 
 /// A vector's components to 4 significant digits, those below 1e-9 of the largest as 0.
@@ -136,12 +166,18 @@ pub fn report(
     writeln!(out, "| Max displacement | {} mm | {} |", sig(um), at(n_u)).unwrap();
     writeln!(out, "| Applied load | {} N | |", sig3(r.applied)).unwrap();
     writeln!(out, "| Support reaction | {} N | |", sig3(r.reaction)).unwrap();
-    writeln!(out, "| Free residual | {:.1e} N | |", r.free_residual_n).unwrap();
+    writeln!(
+        out,
+        "| Free residual | {} N | |",
+        sig_digits(r.free_residual_n, 2)
+    )
+    .unwrap();
     out.push('\n');
     match r.iterative {
         Some((it, res)) => writeln!(
             out,
-            "Solved iteratively (p-multigrid CG): {it} iterations, relative residual {res:.1e}."
+            "Solved iteratively (p-multigrid CG): {it} iterations, relative residual {}.",
+            sig_digits(res, 2)
         )
         .unwrap(),
         None => out.push_str("Solved directly (sparse Cholesky).\n"),
@@ -150,12 +186,12 @@ pub fn report(
     if let Some(c) = calculix {
         writeln!(
             out,
-            "\n## CalculiX\n\nThe same deck (`forgecad fea --solid-deck`), run by CalculiX: the largest \
-             nodal displacement difference is {} mm, {:.1e} of the peak; relative L2 {:.1e}. \
+            "\n## CalculiX\n\nThe same input file (`forgecad fea --solid-deck`), run by CalculiX: the \
+             largest nodal displacement difference is {} mm, {} of the peak; relative L2 {}. \
              CalculiX's support reaction is {} N.",
-            sig(c.max_difference_mm),
-            c.max_over_peak(),
-            c.relative_l2,
+            sig_digits(c.max_difference_mm, 2),
+            sig_digits(c.max_over_peak(), 2),
+            sig_digits(c.relative_l2, 2),
             sig3(c.reaction_ccx)
         )
         .unwrap();
@@ -178,7 +214,10 @@ mod tests {
         assert_eq!(super::sig(7.9804), "7.980");
         assert_eq!(super::sig(528.0000001), "528.0");
         assert_eq!(super::sig(0.00237), "0.002370");
-        assert_eq!(super::sig(0.0000234), "2.340e-5");
+        assert_eq!(super::sig(0.0000234), "2.340 × 10⁻⁵");
+        assert_eq!(super::sig_digits(5.021e-10, 2), "5.0 × 10⁻¹⁰");
+        assert_eq!(super::sig_digits(0.0010864, 3), "0.00109");
+        assert_eq!(super::sig_digits(2.4e7, 2), "2.4 × 10⁷");
         assert_eq!(super::sig(0.), "0");
         assert_eq!(
             super::sig3(forge_math::Vec3::new(-2.3e-12, 1e-13, 528.)),
