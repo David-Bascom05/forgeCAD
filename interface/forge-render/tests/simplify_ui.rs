@@ -671,6 +671,20 @@ fn a_state_is_picked_previewed_written_and_kept_as_the_cli_does() {
         "{grey:?}"
     );
     shot(&mut h, "simplify-11-state");
+    // scrolled to its end, the panel's last row (the name) clears the summary under the scroll
+    let st = h.gui.shell.place("simplify:state").unwrap();
+    h.move_to(st.center().x, st.center().y);
+    for _ in 0..8 {
+        h.wheel(-120.0);
+        h.step();
+        h.step();
+    }
+    let (name, summary) = (
+        h.gui.shell.place("simplify:name").unwrap(),
+        h.gui.shell.place("simplify:preview").unwrap(),
+    );
+    assert!(name.bottom() + 4.0 <= summary.top(), "{name:?} under {summary:?}");
+    shot(&mut h, "simplify-11b-scrolled");
     // OK: the CLI's document for the same state, byte for byte; its link names the state
     assert!(h.click("simplify:ok"));
     let derived = d.join("states-bare-simplified.fg");

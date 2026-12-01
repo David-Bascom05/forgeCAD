@@ -10,7 +10,7 @@
 use super::Shell;
 use super::placed::Placed;
 use super::placed::Places;
-use super::theme::{self, S1, S2};
+use super::theme::{self, S1, S2, S3};
 use super::ux::{self, Qty, System};
 use egui::{Color32, RichText, Sense, Ui, pos2, vec2};
 use forge_lang::simplify::doc::Relink;
@@ -866,6 +866,8 @@ impl Shell {
                         input(ui, &t, &mut p, sys, places);
                         features(ui, &t, &mut p, sys, places);
                         output(ui, &t, &mut p, places);
+                        // the last row clears the summary under the scroll
+                        ui.add_space(S3);
                     });
                 ui.add_space(S2);
                 fix = preview_line(ui, &t, &p, sys, places);
