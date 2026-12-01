@@ -1141,6 +1141,17 @@ fn handle(r: &mut std::io::BufReader<TcpStream>, q: &forge_ws::Request, api: &Ap
             );
             Ok(ok(Json::obj(vec![])))
         }
+        ("POST", ["accounts", name, "role"]) => {
+            let p = who()?;
+            let role = SiteRole::parse(&s("role").unwrap_or_default())
+                .ok_or_else(|| err(400, "role is member, admin or owner"))?;
+            let a = api.accounts.set_role(&p, name, role).map_err(auth_err)?;
+            audit(api, &p.name, "account-role", &a.name, a.role.word());
+            Ok(ok(Json::obj(vec![
+                ("name", a.name.as_str().into()),
+                ("role", a.role.word().into()),
+            ])))
+        }
         ("GET", ["accounts", name, "tokens"]) => {
             let p = who()?;
             let ts = api.accounts.tokens_of(&p, name).map_err(auth_err)?;

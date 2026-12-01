@@ -710,3 +710,46 @@ fn the_console_is_the_apps_web_build_when_there_is_one() {
     h.stop();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn a_site_role_is_set_by_an_admin_and_above_member_by_an_owner() {
+    let root = project("role");
+    let (addr, h) = serve_with(&root, |_| {});
+    let own = sign_in(&addr, "owner", PW);
+    add(&addr, &own, "ana", "a long walk by the harbour");
+    add(&addr, &own, "bo", "green kettle on the stove");
+    let role = |by: &str, name: &str, r: &str| {
+        post(
+            &addr,
+            &format!("/api/accounts/{name}/role"),
+            by,
+            &format!(r#"{{"role":"{r}"}}"#),
+        )
+    };
+    let j = ok(role(&own, "ana", "admin"));
+    assert_eq!((st(&j, "name"), st(&j, "role")), ("ana", "admin"));
+    let ana = sign_in(&addr, "ana", "a long walk by the harbour");
+    // her session reads the new role at once
+    assert_eq!(st(&ok(get(&addr, "/api/me", &ana)), "role"), "admin");
+    // an admin: not above member, not an owner's, not their own
+    assert_eq!(role(&ana, "bo", "admin").code, 403);
+    assert_eq!(role(&ana, "owner", "member").code, 403);
+    assert_eq!(role(&ana, "ana", "member").code, 403);
+    assert_eq!(role(&own, "bo", "boss").code, 400);
+    assert_eq!(role(&own, "nobody", "member").code, 400);
+    // a member: nothing
+    let bo = sign_in(&addr, "bo", "green kettle on the stove");
+    assert_eq!(role(&bo, "ana", "member").code, 403);
+    // the last owner stays one; with a second, the first can be made an admin
+    assert_eq!(role(&own, "owner", "admin").code, 403, "not their own");
+    ok(role(&own, "bo", "owner"));
+    let bo = sign_in(&addr, "bo", "green kettle on the stove");
+    ok(role(&bo, "owner", "admin"));
+    assert!(
+        audit_actions(&addr, &bo)
+            .iter()
+            .any(|(a, t)| a == "account-role" && t == "ana")
+    );
+    h.stop();
+    let _ = std::fs::remove_dir_all(&root);
+}

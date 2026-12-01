@@ -771,6 +771,41 @@ impl Accounts {
         Ok(())
     }
 
+    /// An owner or admin changes an account's site role (research/hosted/HOME.md §5, §9: an
+    /// invite accepted, then its role set). A role above member is an owner's to give or take,
+    /// as for accounts made directly; an owner is changed by an owner only, the last enabled
+    /// owner never stops being one, and no one changes their own role. The account's sessions
+    /// carry on: each request reads its role afresh.
+    pub fn set_role(&self, by: &Principal, account: &str, role: SiteRole) -> Result<Account, AuthError> {
+        if by.role < SiteRole::Admin {
+            return Err(AuthError::Forbidden("only an owner or admin changes a role"));
+        }
+        let mut a = self.named(account)?;
+        if a.id == by.account {
+            return Err(AuthError::Forbidden("your own role is changed by another owner"));
+        }
+        if (a.role > SiteRole::Member || role > SiteRole::Member) && by.role < SiteRole::Owner {
+            return Err(AuthError::Forbidden(
+                "only an owner makes or unmakes an owner or admin",
+            ));
+        }
+        let mut db = self.db();
+        if a.role == SiteRole::Owner && role < SiteRole::Owner && !a.disabled {
+            let owners = db
+                .list_accounts()
+                .map_err(store)?
+                .iter()
+                .filter(|x| x.role == SiteRole::Owner && !x.disabled)
+                .count();
+            if owners <= 1 {
+                return Err(AuthError::Forbidden("the last owner stays an owner"));
+            }
+        }
+        a.role = role;
+        db.update_account(&a).map_err(store)?;
+        Ok(a)
+    }
+
     /// Passkeys: the store's own (webauthn.rs does the checks).
     pub fn passkeys_of(&self, account: u64) -> Result<Vec<Passkey>, AuthError> {
         self.db().passkeys_of(account).map_err(store)
