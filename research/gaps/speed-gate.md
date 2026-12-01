@@ -1,5 +1,31 @@
 # PR A and the speed gate
 
+**Now: green.** On fda2e2ee against main 7ab5488e: bits identical, strict total **-0.0586%**
+(19,982,292,272 against 19,994,009,217), no strict line over the band (worst: hole-grid nary1
++0.0103%). The 12 lines below were brought back by real, bit-identical savings on their own
+paths (the section after this one); the record of how they stood before is kept below it.
+
+## Savings that brought the 12 lines back (bit-identical)
+
+Each one changes how a value is reached, never what it is: maps that are only looked up (never
+iterated where their order would show) hashed by `forge_math::hash::Mix` (one multiply per
+word) instead of std's SipHash, a borrow where a copy was made, and plain loops where nested
+iterators copied arrays.
+
+| What | Where | Line now |
+|---|---|---|
+| chamfer's eleven maps by edge, vertex, coedge (SipHash per lookup) | `forge-ops/src/chamfer.rs` | bracket app -1.58%, clamp app -0.67%, insert app -1.61% |
+| direct edit's name sets and edge map | `forge-ops/src/direct.rs` | insert edit -1.77% |
+| split's `HashSet<Name>` (taken, wholes) | `forge-model/src/bodies.rs` | conrod app -0.027%, edit -0.028% |
+| `Eval::fns` by name (every built-in's lookup reached it) and `Kept`'s stages by Mix | `forge-lang/src/eval.rs`, `build.rs` | gearbox app -0.039%, edit -0.056% |
+| up-to's target surface read through its `Cow`, not a cloned feature | `forge-model/src/extent.rs` | upto nary1 -0.69% |
+| a profile's bounding points in plain loops (`hole::each_point`), not `flat_map` over `[Point2; 4]` | `forge-model/src/hole.rs`, `extent.rs` | tour nary1 -0.060%, upto-flat nary1 -0.078% |
+
+The last one was found when the extent change moved `hole::tool_box`'s iterator fold out of
+line (+16k memcpy on upto-flat): the loops cost less than either compilation of the iterator.
+
+## Before (1cc39cef, recorded then)
+
 The exact callgrind gate (`tools/speed/gate.sh`, through `tools/preverify/run.py --only gate`)
 on 1cc39cef against main 51b35d07:
 
