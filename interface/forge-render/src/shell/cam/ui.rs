@@ -721,17 +721,21 @@ impl Shell {
             && !w.tools_open
             && let Some(Empty { what, more, why, buttons }) = empty_words(&w)
         {
-            let width = 480.0_f32.min(v.width() - 48.0);
+            // the view less its tool strip on the right: the box never covers it
+            let free = Rect::from_min_max(v.min, pos2(v.right() - 64.0, v.bottom()));
+            let width = 480.0_f32.min(free.width() - 48.0).max(200.0);
             let mut hit = None;
             let r = egui::Area::new(egui::Id::unique("cam-empty-view"))
                 .order(egui::Order::Middle)
                 .pivot(egui::Align2::CENTER_CENTER)
-                .fixed_pos(v.center())
+                .fixed_pos(free.center())
                 .show(ctx, |ui| {
                     frame(&t).show(ui, |ui| {
                         ui.set_width(width);
                         let labels: Vec<&str> = buttons.iter().map(|b| b.0.as_str()).collect();
-                        hit = crate::shell::ux::empty_state(ui, &t, &what, &more, &labels, &mut places);
+                        // the fix primary, as in the browser panel
+                        let primary = buttons.iter().position(|b| matches!(b.1, Cmd::Fix(_)));
+                        hit = crate::shell::ux::empty_state_with(ui, &t, &what, &more, &labels, primary, &mut places);
                     });
                 });
             // its code and the language's words (the line among them) on hover, as in the panel

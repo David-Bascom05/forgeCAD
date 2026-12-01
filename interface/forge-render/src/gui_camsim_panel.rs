@@ -119,6 +119,16 @@ pub struct CamSimUi {
     pub check_notes: Vec<String>,
     /// The op the Issues chip asked for: its row in the Checks tab scrolled to once.
     pub check_op: Option<String>,
+    /// The workspace's run as it stands (the chip's), set by the host each frame: the verdict
+    /// and the refusals are said from it, never from a simulation still being made of it.
+    pub ws_cam: Option<std::sync::Arc<forge_cam_lang::Cam>>,
+    /// The workspace's fixes (`shell::cam::fixes::of_run`, in order): the error each is said
+    /// at, its button's words, and whether it makes an edit.
+    pub ws_fixes: Vec<(Option<usize>, String, bool)>,
+    /// The Issues chip's count (errors, warnings): "No issues" only at (0, 0).
+    pub ws_counts: (usize, usize),
+    /// A fix's button pressed in the panel (its index in `ws_fixes`): the host makes it.
+    pub fix_asked: Option<usize>,
     /// The place picked in the Checks tab (a marker's index): its kind's row opens to it, and it
     /// is highlighted there; a click on a place picks it.
     pub issue: Option<usize>,
@@ -178,6 +188,10 @@ impl CamSimUi {
             cycles: vec![],
             op_checks: vec![],
             check_op: None,
+            ws_cam: None,
+            ws_fixes: vec![],
+            ws_counts: (0, 0),
+            fix_asked: None,
             check_notes: vec![],
             issue: None,
             issue_new: false,
@@ -441,6 +455,19 @@ impl Shell {
                 st.tab = Tab::Checks;
                 st.check_op = Some(op);
             }
+            // the run the chip reads, for the verdict and the refusals
+            st.ws_counts = crate::shell::cam::issue_counts(w);
+            st.ws_cam = w.run.as_ref().and_then(|r| r.cam.clone());
+            st.ws_fixes = w
+                .run
+                .as_ref()
+                .map(|r| {
+                    crate::shell::cam::fixes::of_run(r)
+                        .into_iter()
+                        .map(|f| (f.error, f.label, f.edit.is_some()))
+                        .collect()
+                })
+                .unwrap_or_default();
         }
         st.cycles = self
             .cam
@@ -457,6 +484,12 @@ impl Shell {
             ui.set_width(r.width());
             camsim_panel(ui, &mut st, &t, r.width());
         });
+        // a fix pressed in the panel: made as the browser's is
+        if let Some(k) = st.fix_asked.take()
+            && let Some(w) = self.cam.as_mut()
+        {
+            w.command(crate::shell::cam::Cmd::Fix(k));
+        }
         self.camsim = Some(st);
         true
     }
@@ -1038,7 +1071,9 @@ pub fn camsim_panel(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::The
 
 /// The verdict line: the program's certification as the run states it.
 fn verdict(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::Theme) {
-    let cam = &st.sim.cam;
+    // the workspace's run (the chip's), else the simulation's own
+    let ws = st.ws_cam.clone();
+    let cam: &forge_cam_lang::Cam = ws.as_deref().unwrap_or(&st.sim.cam);
     let refused = cam.ops.iter().filter(|o| o.status != "built").count();
     let plural = |n: usize| if n == 1 { "" } else { "s" };
     let (c, s) = if !cam.ok && !cam.errors.is_empty() {
@@ -1136,6 +1171,14 @@ fn verdict(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::Theme) {
             let who = fixes::who_of(e).map(|w| format!("{w}: ")).unwrap_or_default();
             ui.add(egui::Label::new(egui::RichText::new(format!("{who}{}", fixes::person(&code, e))).color(t.error)).wrap())
                 .on_hover_text(format!("{code} \u{b7} {e}"));
+            // its fix, as in the browser (primary): made by the host
+            if let Some(j) = st.ws_fixes.iter().position(|f| f.0 == Some(k) && f.2) {
+                let label = st.ws_fixes[j].1.clone();
+                let b = ui.add(egui::Button::new(egui::RichText::new(&label).color(egui::Color32::WHITE)).fill(crate::shell::theme::PRIMARY));
+                if b.clicked() {
+                    st.fix_asked = Some(j);
+                }
+            }
             if let Some(x) = fixes::who_of(e) {
                 let n = cam.errors.iter().filter(|e| e.ends_with(&waits(x))).count();
                 if n > 0 {
@@ -1583,7 +1626,18 @@ fn checks(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::Theme) {
     verdict(ui, st, t);
     let cam = &st.sim.cam;
     let pairs: usize = cam.ops.iter().map(|o| o.pairs).sum();
-    let (line, failed) = checked_line(&st.sim.markers, cam.leftover_done);
+    // a refused run has no moves: Checks says so, never that every move was checked
+    let refused_by = st.ws_cam.as_ref().filter(|c| !c.ok && c.ops.iter().all(|o| o.status != "built")).map(|c| {
+        c.errors
+            .iter()
+            .find_map(|e| crate::shell::cam::fixes::who_of(e).map(str::to_string))
+            .unwrap_or_default()
+    });
+    let (line, failed) = match &refused_by {
+        Some(who) if !who.is_empty() => (format!("No moves to check: {who} is refused"), false),
+        Some(_) => ("No moves to check: the document is refused".to_string(), false),
+        None => checked_line(&st.sim.markers, cam.leftover_done),
+    };
     ui.label(
         egui::RichText::new(line)
             .size(11.0)
@@ -1640,8 +1694,11 @@ fn checks(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::Theme) {
     groups.sort_by(|a, b| a.0.cmp(&b.0));
     let issues: usize = groups.iter().filter(|g| g.0.0 < 2).map(|g| g.1.len()).sum();
     if issues == 0 {
-        // one line, in the header's colour, and nothing more to say
-        heading(ui, t, "No issues");
+        // one line, in the header's colour, and nothing more to say: only when the Issues chip
+        // reads 0 too (a refusal is an issue the run's markers do not hold)
+        if st.ws_counts == (0, 0) {
+            heading(ui, t, "No issues");
+        }
     } else {
         heading(ui, t, &format!("Issues ({issues})"));
     }

@@ -333,6 +333,10 @@ fn a_refused_setup_says_why_in_the_view_and_the_issues_chip_counts_it() {
     }
     if let Some(st) = h.gui.shell.camsim.as_ref() {
         assert_eq!(st.tab, forge_render::gui_camsim_panel::Tab::Checks);
+        // the panel says the chip's run: refused, its fix a button
+        assert_eq!(st.ws_counts, (1, 5));
+        assert!(st.ws_cam.as_ref().is_some_and(|c| !c.ok));
+        assert_eq!(st.ws_fixes.len(), 1);
     } else {
         assert!(h.gui.shell.cam.as_ref().unwrap().checks_open);
     }
@@ -351,5 +355,10 @@ fn a_refused_setup_says_why_in_the_view_and_the_issues_chip_counts_it() {
     assert!(forge_render::shell::cam::empty_words(w).is_none());
     assert_eq!(forge_render::shell::cam::issue_counts(w), (0, 0));
     assert!(!on_screen(&mut h, "cam:empty"));
+    if let Some(st) = h.gui.shell.camsim.as_ref() {
+        // the Checks tab follows the run the chip reads, not the simulation still being made
+        assert_eq!(st.ws_counts, (0, 0));
+        assert!(st.ws_cam.as_ref().is_some_and(|c| c.ok));
+    }
     shot(&mut h, "cam-issues-none");
 }

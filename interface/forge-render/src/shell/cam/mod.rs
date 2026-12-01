@@ -809,7 +809,9 @@ impl CamWs {
             }
             Cmd::IssueChecks => {
                 // Simulation > Checks, at the first issue (the host opens the tab: `issue_at`)
-                self.issue_at = Some(ui::first_issue(self).unwrap_or_default());
+                // a refusal is the tab's first row (its top); else the first op not certified
+                let refused = self.run.as_ref().is_some_and(|r| !fixes::of_run(r).is_empty());
+                self.issue_at = Some(if refused { String::new() } else { ui::first_issue(self).unwrap_or_default() });
             }
             Cmd::ShowFix(k) => {
                 if let Some(f) = self
