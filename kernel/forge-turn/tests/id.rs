@@ -25,6 +25,8 @@ fn bush(pts: &[(f64, f64)]) -> Setup {
         machine: None,
         place: None,
         fixtures: vec![],
+        start: None,
+        grip_r: None,
     }
 }
 

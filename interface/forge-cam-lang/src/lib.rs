@@ -237,9 +237,19 @@ enum V {
         z: f64,
         off: f64,
     },
+    /// A closed chain of a part's edges (`chain(f, "edges(of: boss)")`): one loop of lines and
+    /// arcs in the horizontal plane at `z`, counter-clockwise, in part `part`'s frame.
+    Chain {
+        part: usize,
+        z: f64,
+        region: Region,
+    },
     #[allow(dead_code)]
     Op(usize),
 }
+
+/// G8's answer for an op: the words, and when not held, the refusal and its fix.
+type Holding = (String, Option<(String, String)>);
 
 #[derive(Clone, Debug)]
 struct HoldSpec {
@@ -289,6 +299,9 @@ struct PartIn {
     hold: Option<forge_cam::fixture::Fixture>,
     /// This is part `k` turned over about x (a later setup's view of it).
     turn_of: Option<usize>,
+    /// This is part `k` posed by a quarter turn (`setup(.., up:, spin:)`): its frame is the
+    /// rotation of k's, exactly (forge_cam::pose).
+    pose_of: Option<(usize, forge_cam::pose::Rot)>,
     file: String,
     faces: Vec<Face>,
     /// `faces`' full text, made once (the certification memo's key for them): `faces` is not
@@ -335,6 +348,8 @@ struct SetupIn {
     stock_kind: &'static str,
     /// The workholding, if the setup names one.
     fixture: Option<forge_cam::fixture::Fixture>,
+    /// The vise holding the part (`fixture: vise("NAME", ..)`), for G8.
+    vise: Option<String>,
     /// The setup this one continues, the part turned over.
     from: Option<usize>,
     /// The fixture's memo key (`fixture_key`) and its faces, worked out once: every op of the
@@ -445,6 +460,10 @@ pub struct OpOut {
     /// A stop the user placed before the op (`stop: "message"`, M00; `optional_stop:`, M01):
     /// optional or not, and the message for the operator.
     pub stop: Option<(bool, String)>,
+    /// G8, the part held (research/cam/gaps-plan.md 3b): the vise's friction at both jaws
+    /// against the op's peak tangential cutting force, as words ("held: ..." or "not checked:
+    /// why"). None where no vise holds the setup's part. A part not held refuses the op.
+    pub held: Option<String>,
 }
 
 /// `Cam::check`'s answer for one op: clear only if it was posted and every check passed.
@@ -468,6 +487,10 @@ pub struct ProgramOut {
     pub post: String,
     pub text: Option<String>,
     pub lines: usize,
+    /// Each op path's lines in `text` (op, first, last; 1-based): from its first motion to its
+    /// last (its approach, cuts and retract), not the tool change, spindle, coolant or machine
+    /// home around it, nor what comes between setups (forge_post::print_mapped).
+    pub path_lines: Vec<(usize, usize, usize)>,
     /// Why it is not released, for a person.
     pub error: Option<String>,
     /// The error's typed code, for a program (`UnknownPost`, `OutOfRange`, `NotReleased`,
@@ -530,6 +553,8 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "retract",
             "fixture",
             "from",
+            "up",
+            "spin",
         ],
     ),
     (
@@ -681,6 +706,7 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "wear",
             "stop",
             "optional_stop",
+            "chain",
         ],
     ),
     (
@@ -1411,6 +1437,7 @@ pub const ARGS: &[(&str, &[&str])] = &[
     ("cylinder", &["d", "margin", "below"]),
     ("tube", &["d", "id", "margin", "below"]),
     ("solid", &["#0"]),
+    ("chain", &["#0", "#1"]),
     ("vise", &["#0", "across", "clamp", "parallel", "clearance"]),
     ("workholding", &["#0", "at", "turn", "clearance"]),
     ("probe", &["#0", "t", "ball", "length", "stem", "body"]),
@@ -1775,6 +1802,83 @@ impl Cam {
         })
     }
 
+    /// G8 for an op with tool ti in a setup with this vise (its name and record): a vise holds the part by friction at both jaws,
+    /// 2 μ F (F its clamp force, the record's), against the peak tangential cutting force at the
+    /// op's resolved cut, Fc = 2 M / D (M the torque, D the tool's diameter), with a safety factor:
+    /// held when 2 μ F ≥ SF · Fc. μ = 0.1 (dry steel on aluminium or steel is 0.2 or more: half of
+    /// it, so a smooth or oily jaw is covered) and SF = 2. What is not known (no clamp force in
+    /// the record, no resolved torque) is "not checked", never passed. None: no vise.
+    fn holding(
+        &self,
+        vise: Option<&(String, Option<forge_workholding::Record>)>,
+        ti: usize,
+        rs: Option<&resolve::Resolved>,
+    ) -> Result<Option<Holding>, String> {
+        const MU: f64 = 0.1;
+        const SF: f64 = 2.0;
+        let Some((name, rec)) = vise else {
+            return Ok(None);
+        };
+        let Some(clamp) = rec.as_ref().and_then(|r| r.vals.get("clamp_force").copied()) else {
+            return Ok(Some((
+                format!("not checked: `{name}` states no clamp force (add `clamp_force` in N to its record)"),
+                None,
+            )));
+        };
+        let d = self.tools[ti].tool.dc;
+        let Some(m) = rs.map(|r| r.feeds.torque).filter(|m| m.is_finite() && *m >= 0.0) else {
+            return Ok(Some(("not checked: the cut's torque is not known".into(), None)));
+        };
+        if d.is_nan() || d <= 0.0 {
+            return Ok(Some((
+                "not checked: the tool's diameter is not known".into(),
+                None,
+            )));
+        }
+        let fc = 2.0 * m / (d / 1000.0);
+        let hold = 2.0 * MU * clamp;
+        let words = format!(
+            "{} N at the jaws (2 × μ {MU} × {} N clamp) against {} N cutting force × {SF}",
+            mm(hold),
+            mm(clamp),
+            mm(fc)
+        );
+        if hold >= SF * fc {
+            return Ok(Some((format!("held: {words}"), None)));
+        }
+        Ok(Some((
+            format!("not held: {words}"),
+            Some((
+                format!(
+                    "the part is not held: the vise holds {} N by friction (2 × μ {MU} × its {} N clamp) and the cut pushes {} N; with a safety factor of {SF} it needs {} N",
+                    mm(hold),
+                    mm(clamp),
+                    mm(fc),
+                    mm(SF * fc)
+                ),
+                "lower the cut (`ap`, `ae`, `fz` or `max_torque:`), or hold the part harder (a vise with more clamp force, soft jaws or a fixture)".into(),
+            )),
+        )))
+    }
+
+    /// A chain of part i's edges as a contour's loop: `text` is the part's own expression for
+    /// them (`edges(of: boss)`, a `'` standing for a `"`), asked on the finished part, or the
+    /// edges' handles (`@e1f2 @e3a4`, as picked in the viewport or listed by `query`). They must
+    /// be lines and arcs of circles in one horizontal plane, joined end to end into one closed
+    /// loop; it is turned counter-clockwise.
+    fn model_chain(&self, i: usize, text: &str) -> Result<V, String> {
+        let p = &self.parts[i];
+        if p.turn_of.is_some() || p.pose_of.is_some() {
+            return Err("chain(..): of the part as modelled, not turned over".into());
+        }
+        let (lp, z, _) = chain_of(&p.src, &p.pdir, text)?;
+        Ok(V::Chain {
+            part: i,
+            z,
+            region: Region { loops: vec![lp] },
+        })
+    }
+
     /// A bar, tube or modelled stock for part i: its box and its section (a prism along z),
     /// shown to hold the part: in each band between the part's flat faces, the part's section
     /// less the stock's is empty (exact booleans), and the part's heights are within the
@@ -1948,10 +2052,68 @@ impl Cam {
                     z
                 } else if self.parts[sp].turn_of == Some(part) {
                     self.parts[part].h() - z
+                } else if let Some((o, r)) = self.parts[sp].pose_of
+                    && o == part
+                {
+                    // a horizontal face of the part: horizontal here when the pose keeps z or
+                    // reverses it
+                    match r[2] {
+                        [0, 0, 1] => z,
+                        [0, 0, -1] => -z,
+                        _ => {
+                            return Err(format!(
+                                "`{k}`: that face of the part is not horizontal in this setup (posed with up:): give the height as a number"
+                            ));
+                        }
+                    }
                 } else {
                     return Err(format!("`{k}`: a height of another part than the setup's"));
                 };
                 *v = V::Num(zs + off);
+            } else if let V::Chain { part, z, region } = v {
+                if k != "chain" {
+                    return Err(format!("`{k}` does not take a chain"));
+                }
+                if sp == *part {
+                } else if self.parts[sp].turn_of == Some(*part) {
+                    // turned over about x: y and z change sign (z from the top), and so the
+                    // loop's turning: reversed, it is counter-clockwise again
+                    let h = self.parts[*part].h();
+                    let fl = |q: P2| p2(q.x, -q.y);
+                    let flipped = Loop {
+                        segs: region.loops[0]
+                            .segs
+                            .iter()
+                            .map(|sg| match *sg {
+                                Seg::Line { a, b } => Seg::Line { a: fl(a), b: fl(b) },
+                                Seg::Arc { a, b, c, ccw } => Seg::Arc {
+                                    a: fl(a),
+                                    b: fl(b),
+                                    c: fl(c),
+                                    ccw: !ccw,
+                                },
+                            })
+                            .collect(),
+                    };
+                    *region = Region {
+                        loops: vec![flipped.reversed()],
+                    };
+                    *z = h - *z;
+                    *part = sp;
+                } else if let Some((o, r)) = self.parts[sp].pose_of
+                    && o == *part
+                    && (r[2] == [0, 0, 1] || r[2] == [0, 0, -1])
+                {
+                    *region = forge_cam::pose::map_region(&r, region);
+                    *z *= r[2][2] as f64;
+                    *part = sp;
+                } else if self.parts[sp].pose_of.is_some_and(|(o, _)| o == *part) {
+                    return Err(format!(
+                        "`{k}`: the chain is not horizontal in this setup (posed with up:)"
+                    ));
+                } else {
+                    return Err(format!("`{k}`: a chain of another part than the setup's"));
+                }
             }
         }
         Ok(out)
@@ -1961,7 +2123,7 @@ impl Cam {
     /// the turned part, which carries p's holes in its frame).
     fn holds(&self, su: usize, p: usize) -> bool {
         let sp = self.setups[su].part;
-        sp == p || self.parts[sp].turn_of == Some(p)
+        sp == p || self.parts[sp].turn_of == Some(p) || self.parts[sp].pose_of.is_some_and(|x| x.0 == p)
     }
 
     /// The part turned over about x, made once.
@@ -1979,6 +2141,7 @@ impl Cam {
             pdir: p.pdir.clone(),
             hold: None,
             turn_of: Some(i),
+            pose_of: None,
             file: p.file.clone(),
             faces,
             faces_text: std::sync::OnceLock::new(),
@@ -2006,6 +2169,105 @@ impl Cam {
         };
         self.parts.push(turned);
         Ok(self.parts.len() - 1)
+    }
+
+    /// The part as modelled that part i is a view of (i itself, or the part turned or posed).
+    fn original(&self, i: usize) -> usize {
+        let p = &self.parts[i];
+        p.turn_of.or(p.pose_of.map(|x| x.0)).unwrap_or(i)
+    }
+
+    /// Part i posed by the quarter turn `r` (a side-face setup's view of it), made once: its
+    /// body moved rigidly (each coordinate one of the part's, negated or not: exact) and lowered
+    /// again, its holes and box moved with it.
+    fn posed_part(&mut self, i: usize, r: forge_cam::pose::Rot) -> Result<usize, String> {
+        use forge_cam::pose;
+        if r == pose::IDENTITY {
+            return Ok(i);
+        }
+        if let Some(k) = self.parts.iter().position(|p| p.pose_of == Some((i, r))) {
+            return Ok(k);
+        }
+        let p = &self.parts[i];
+        if p.src.is_empty() {
+            return Err(format!(
+                "setup(.., up:): `{}` is not a modelled part, so it cannot be posed",
+                p.file
+            ));
+        }
+        let (run, _) = forge_lang::run(
+            &p.src,
+            forge_lang::Options {
+                dir: Some(p.pdir.clone()),
+                ..Default::default()
+            },
+            Default::default(),
+        );
+        let body = run.body.ok_or("setup(.., up:): the part did not build")?;
+        let col = |j: usize| forge_math::Vec3::new(r[0][j] as f64, r[1][j] as f64, r[2][j] as f64);
+        // the frame whose axes are where the part's x, y and z go: point_to_world is the rotation
+        let frame = forge_math::Frame::from_axes(forge_math::Point3::ORIGIN, col(0), col(1), col(2))
+            .ok_or("setup(.., up:): not a rotation")?;
+        let moved = forge_asm::check::rigid_copy(&body, &frame);
+        let faces = match forge_cam::lower::lower(&moved) {
+            Ok(f) => f,
+            Err(e) => forge_cam::lower3d::lower_surfacing(&moved)
+                .map(|x| x.0)
+                .map_err(|_| e.refusal("The part posed for this setup cannot be machined yet"))?,
+        };
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for fc in &faces {
+            for k in 0..3 {
+                lo[k] = lo[k].min(fc.bbox[k].lo + fc.mu);
+                hi[k] = hi[k].max(fc.bbox[k].hi - fc.mu);
+            }
+        }
+        let posed = PartIn {
+            src: p.src.clone(),
+            pdir: p.pdir.clone(),
+            hold: None,
+            turn_of: None,
+            pose_of: Some((i, r)),
+            file: p.file.clone(),
+            faces,
+            faces_text: std::sync::OnceLock::new(),
+            // the holes moved with the part, their direction too: a hole that opens on the face
+            // turned up is drilled from above here
+            holes: p
+                .holes
+                .iter()
+                .map(|hl| {
+                    let mut t = hl.clone();
+                    t.places = hl.places.iter().map(|q| pose::apply(&r, *q)).collect();
+                    t.dir = pose::apply(&r, hl.dir);
+                    t
+                })
+                .collect(),
+            bbox: (lo, hi),
+            group: p.group.clone(),
+            material: p.material.clone(),
+            family: p.family.clone(),
+            hardness: p.hardness,
+            material_note: p.material_note.clone(),
+            stock: p.stock.clone(),
+            prepared: None,
+        };
+        self.parts.push(posed);
+        Ok(self.parts.len() - 1)
+    }
+
+    /// What setup k left of the stock, in the frame of the part as modelled.
+    fn ip_modelled(&self, k: usize) -> forge_cam::stock::InProcess {
+        let s = &self.setups[k];
+        let p = &self.parts[s.part];
+        if let Some(o) = p.turn_of {
+            s.ip.turned(self.parts[o].h())
+        } else if let Some((_, r)) = p.pose_of {
+            s.ip.rotated(&forge_cam::pose::inverse(&r))
+        } else {
+            s.ip.clone()
+        }
     }
 
     fn eval(&self, e: &Expr, env: &BTreeMap<String, V>) -> Result<V, String> {
@@ -2157,6 +2419,13 @@ impl Cam {
                         above,
                         below,
                     }));
+                }
+                if fname == "chain" {
+                    let a = self.named_of("chain", args, env)?;
+                    return match (a.get("#0"), a.get("#1")) {
+                        (Some(V::Part(i)), Some(V::Str(t))) => self.model_chain(*i, t),
+                        _ => Err(CHAIN_USE.into()),
+                    };
                 }
                 if fname == "solid" {
                     let a = self.named_of("solid", args, env)?;
@@ -3654,6 +3923,7 @@ impl Cam {
                     pdir: path.parent().map(|p| p.to_path_buf()).unwrap_or_default(),
                     hold: None,
                     turn_of: None,
+                    pose_of: None,
                     file,
                     faces,
                     faces_text: std::sync::OnceLock::new(),
@@ -3714,7 +3984,7 @@ impl Cam {
                 let from = match a.get("from") {
                     None => None,
                     Some(V::Setup(k)) => {
-                        if self.setups[*k].part != part {
+                        if self.original(self.setups[*k].part) != part {
                             return Err("from: a setup of the same part".into());
                         }
                         Some(*k)
@@ -3723,9 +3993,63 @@ impl Cam {
                         return Err("from: SETUP (the setup this one continues, the part turned over)".into());
                     }
                 };
-                if from.is_some() {
-                    part = self.turned_part(part)?;
+                // a side-face setup: the part posed so that its `up:` points up the spindle,
+                // turned `spin:` about it (a quarter turn each 90); else, after another setup,
+                // turned over about x as before
+                let pose = match (a.get("up"), a.get("spin")) {
+                    (None, None) => None,
+                    (up, _) => {
+                        let up = match up {
+                            None => [0, 0, 1],
+                            Some(V::Str(w)) => forge_cam::pose::axis(w).ok_or_else(|| {
+                                format!("up: \"{w}\": the part's axis that points up the spindle, one of \"+x\", \"-x\", \"+y\", \"-y\", \"+z\", \"-z\"")
+                            })?,
+                            Some(_) => return Err("up: \"+x\", \"-x\", \"+y\", \"-y\", \"+z\" or \"-z\" (quoted)".into()),
+                        };
+                        let deg = get_num(a, "spin", Some(0.0))?;
+                        let q = deg / 90.0;
+                        if q.fract() != 0.0 {
+                            return Err(format!(
+                                "spin: {deg}: a whole number of quarter turns (0, 90, 180, 270)"
+                            ));
+                        }
+                        Some(forge_cam::pose::from_up(up, q as i32))
+                    }
+                };
+                let original = part;
+                if let Some(r) = pose {
+                    part = self.posed_part(part, r)?;
+                } else if let Some(k) = from {
+                    let prev = &self.parts[self.setups[k].part];
+                    if prev.pose_of.is_some() {
+                        return Err(
+                            "setup(.., from:): the setup it continues is posed (up:, spin:); say how the part sits here with up: (and spin:)"
+                                .into(),
+                        );
+                    }
+                    // turned over: from the part as modelled, turned; from it turned, back
+                    part = if prev.turn_of.is_some() {
+                        original
+                    } else {
+                        self.turned_part(part)?
+                    };
                 }
+                // what the earlier setup left, in this setup's frame
+                let carried = from.map(|k| {
+                    let prev = &self.parts[self.setups[k].part];
+                    let here = &self.parts[part];
+                    if prev.turn_of.is_none() && prev.pose_of.is_none() && here.turn_of.is_some() {
+                        // as before: turned over from the part as modelled
+                        self.setups[k].ip.turned(here.h())
+                    } else {
+                        let m = self.ip_modelled(k);
+                        match (here.turn_of, here.pose_of) {
+                            (Some(o), _) => m.turned(self.parts[o].h()),
+                            (_, Some((_, r))) => m.rotated(&r),
+                            _ => m,
+                        }
+                    }
+                });
                 let machine = match a.get("machine") {
                     Some(V::Machine(m)) => m.clone(),
                     _ => "generic-vmc3".into(),
@@ -3740,7 +4064,7 @@ impl Cam {
                 };
                 let stock = match a.get("stock") {
                     None if from.is_some() => {
-                        let ip = self.setups[from.unwrap()].ip.turned(self.parts[part].h());
+                        let ip = carried.clone().expect("from");
                         Stock {
                             min: ip.min,
                             max: ip.max,
@@ -3779,6 +4103,10 @@ impl Cam {
                         0.5 * (stock.min[1] + stock.max[1]),
                         stock.max[2],
                     ]),
+                };
+                let vise = match a.get("fixture") {
+                    Some(V::Vise(v)) => Some(v.name.clone()),
+                    _ => None,
                 };
                 let fixture = match a.get("fixture") {
                     None => self.parts[part].hold.clone(),
@@ -3850,7 +4178,7 @@ impl Cam {
                     heights: Heights { clear, retract },
                     ip: match from {
                         // what the earlier setup provably cleared, turned over, inside this stock
-                        Some(k) if a.get("stock").is_none() => self.setups[k].ip.turned(self.parts[part].h()),
+                        Some(_) if a.get("stock").is_none() => carried.clone().expect("from"),
                         _ => match &shape {
                             Some(o) => forge_cam::stock::InProcess::shaped(stock.min, stock.max, o)?,
                             None => forge_cam::stock::InProcess::new(stock.min, stock.max),
@@ -3858,6 +4186,7 @@ impl Cam {
                     },
                     stock_kind,
                     fixture,
+                    vise,
                     from,
                     fkey: std::sync::OnceLock::new(),
                     ffaces: std::sync::OnceLock::new(),
@@ -4473,6 +4802,7 @@ impl Cam {
             pdir: Default::default(),
             hold: Some(sj.hold.clone()),
             turn_of: None,
+            pose_of: None,
             file: format!("{name} (soft jaws, {})", bl.name),
             faces: sj.part.clone(),
             faces_text: std::sync::OnceLock::new(),
@@ -6465,6 +6795,7 @@ impl Cam {
             probe: None,
             coolant: None,
             comp: None,
+            held: None,
             stop: None,
         };
         let built = match normal {
@@ -6512,13 +6843,24 @@ impl Cam {
             _ => return Err(format!("{kind}(SETUP, ..)")),
         };
         let resolved;
-        let a = if a.values().any(|v| matches!(v, V::Height { .. })) {
+        let a = if a
+            .values()
+            .any(|v| matches!(v, V::Height { .. } | V::Chain { .. }))
+        {
             resolved = self.heights_in(su, a)?;
             &resolved
         } else {
             a
         };
         check_op_numbers(a)?;
+        // G8's vise record, read (and cached) before the setup is borrowed
+        let vise = match self.setups[su].vise.clone() {
+            Some(n) => {
+                let rec = self.vise_record(&n).ok().flatten();
+                Some((n, rec))
+            }
+            None => None,
+        };
         let s = &self.setups[su];
         let part = &self.parts[s.part];
         let mut out = OpOut {
@@ -6578,6 +6920,7 @@ impl Cam {
             probe: None,
             coolant: None,
             comp: None,
+            held: None,
             stop: None,
         };
         let mut voids: Vec<(Option<Region>, f64)> = vec![];
@@ -6757,6 +7100,17 @@ impl Cam {
                 }
                 out.feeds = rs.as_ref().map(|r| r.feeds);
                 out.resolved = rs;
+                // G8: the vise holds the part against the cut
+                if out.status != "refused"
+                    && let Some((held, refusal)) = self.holding(vise.as_ref(), ti, out.resolved.as_ref())?
+                {
+                    out.held = Some(held);
+                    if let Some((why, fix)) = refusal {
+                        out.status = "refused";
+                        out.refusal = Some(why);
+                        out.fix = Some(fix);
+                    }
+                }
                 if out.status == "refused" {
                     // as a path refusal: not released, and it cuts nothing from the stock
                     self.ops.push(out);
@@ -6997,8 +7351,16 @@ impl Cam {
                         Ok(vec![p])
                     }
                     "contour" => {
+                        // a chain of the part's edges, in the setup's frame: its loop in place of
+                        // the section's, and its height the default bottom
+                        let chain = match a.get("chain") {
+                            None => None,
+                            Some(V::Chain { z, region, .. }) => Some((*z, region.clone())),
+                            Some(_) => return Err(format!("`chain:` takes {CHAIN_USE}")),
+                        };
                         let top = get_num(a, "from", Some(part.bbox.1[2]))?;
-                        let bottom = get_num(a, "to", Some(part.bbox.0[2]))? + ax;
+                        let bottom =
+                            get_num(a, "to", Some(chain.as_ref().map_or(part.bbox.0[2], |c| c.0)))? + ax;
                         let side = get_str(a, "side", Some("outside"))?;
                         let leave = get_num(a, "leave", Some(0.0))?;
                         let passes = contour_passes(a, d)?;
@@ -7006,11 +7368,16 @@ impl Cam {
                             leads: contour_leads(a, d)?,
                             tabs: contour_tabs(a, d, top - bottom)?,
                         };
-                        let zmid = 0.5 * (top + bottom);
-                        let sec = part
-                            .section(zmid, 1e-5)
-                            .map_err(|e| e.refusal(&format!("At z = {} mm", mm(zmid))))?;
-                        let rg = outer_or_inner(&sec, side == "outside")?;
+                        let rg = match chain {
+                            Some((_, rg)) => rg,
+                            None => {
+                                let zmid = 0.5 * (top + bottom);
+                                let sec = part
+                                    .section(zmid, 1e-5)
+                                    .map_err(|e| e.refusal(&format!("At z = {} mm", mm(zmid))))?;
+                                outer_or_inner(&sec, side == "outside")?
+                            }
+                        };
                         if side == "outside" {
                             // the band the loop sweeps is cleared
                             let r = 0.5 * d;
@@ -9471,7 +9838,7 @@ impl Words for forge_cam::section::SectionError {
     fn words(&self) -> String {
         match self {
             forge_cam::section::SectionError::NotPrism { face } => format!(
-                "the part's face {face} is not straight-sided (a wall along z) there, so a 2.5D op cannot cut it: use a 3D op (zlevel) for that height"
+                "the part's face {face} is not straight-sided (a wall along z) there, so a 2.5D op cannot cut it: use a 3D op for that height, Waterline or 3D Rough"
             ),
             forge_cam::section::SectionError::Open { at } => format!(
                 "the part's section there does not close into loops (it is open near ({}, {}))",
@@ -10299,6 +10666,293 @@ fn thread_params(a: &BTreeMap<String, V>) -> Result<ThreadParams, String> {
 /// loops directly inside an outer one), as a region. An island standing in a hole (a loop two
 /// deep, counter-clockwise like an outline) is neither: taken as an outline it made the region
 /// refused (a sense at the wrong depth), and a hole in such an island is not the part's hole.
+/// A chain of a part's edges (its source `src`, read beside `pdir`) joined into one closed loop,
+/// counter-clockwise: the loop, its height and how many edges it has. `text` is the part's own
+/// expression for them (`edges(of: boss)`, a `'` standing for a `"`), asked on the finished
+/// part, or the edges' handles (`@e1f2 @e3a4`, as picked in the viewport or listed by `query`).
+/// They must be lines and arcs of circles in one horizontal plane, joined end to end.
+fn chain_of(src: &str, pdir: &Path, text: &str) -> Result<(Loop, f64, usize), String> {
+    use forge_agent::select::{self, Ent};
+    use forge_geom::curve::Curve;
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let by_handle = !words.is_empty() && words.iter().all(|w| w.starts_with('@'));
+    let ask = text.replace('\'', "\"");
+    let opts = forge_lang::Options {
+        dir: Some(pdir.to_path_buf()),
+        asks: if by_handle { vec![] } else { vec![ask] },
+        ..Default::default()
+    };
+    let (run, _) = forge_lang::run(src, opts, Default::default());
+    let body = run.body.as_ref().ok_or("chain(..): the part did not build")?;
+    let mut ids = vec![];
+    if by_handle {
+        let hs = select::handles(body);
+        for w in &words {
+            let e = body
+                .edge_ids()
+                .find(|&e| hs.get(&select::name(body, Ent::Edge(e))).is_some_and(|h| h == w))
+                .ok_or_else(|| format!("chain(..): `{w}` is not an edge of the part"))?;
+            if !ids.contains(&e) {
+                ids.push(e);
+            }
+        }
+    } else {
+        match run.asked.first().map(|(_, a)| a) {
+            Some(forge_lang::anchors::Asked::Edges(names)) => {
+                for n in names {
+                    if let Some(e) = body.edge_ids().find(|&e| body.edge(e).name == *n)
+                        && !ids.contains(&e)
+                    {
+                        ids.push(e);
+                    }
+                }
+            }
+            Some(forge_lang::anchors::Asked::Nothing) | None => {
+                return Err(format!("chain(..): `{text}` is not in the part"));
+            }
+            Some(_) => {
+                return Err(format!("chain(..): `{text}` is not edges; {CHAIN_USE}"));
+            }
+        }
+    }
+    if ids.is_empty() {
+        return Err(format!("chain(..): `{text}` names no edge"));
+    }
+    // each edge a segment in the plane, with its height
+    let mut segs = vec![];
+    let mut z0: Option<f64> = None;
+    for &id in &ids {
+        let e = body.edge(id);
+        let (a, b) = (body.vertex(e.start).point, body.vertex(e.end).point);
+        let mut zs = vec![a.z, b.z];
+        let sg = match &e.curve {
+            Curve::Line(_) => Seg::Line {
+                a: p2(a.x, a.y),
+                b: p2(b.x, b.y),
+            },
+            Curve::Circle(c) => {
+                let n = c.frame.z().get();
+                if !(n.x == 0.0 && n.y == 0.0 && n.z.abs() == 1.0) {
+                    return Err(format!(
+                        "chain(..): an arc of the chain is not horizontal (its axis {:.3}, {:.3}, {:.3}): a chain lies in one horizontal plane",
+                        n.x, n.y, n.z
+                    ));
+                }
+                zs.push(c.frame.origin.z);
+                Seg::Arc {
+                    a: p2(a.x, a.y),
+                    b: p2(b.x, b.y),
+                    c: p2(c.frame.origin.x, c.frame.origin.y),
+                    // an edge runs the way its circle's angle grows: about the circle's z
+                    ccw: n.z > 0.0,
+                }
+            }
+            _ => {
+                return Err(
+                    "chain(..): a chain takes lines and arcs of circles; one of its edges is another curve"
+                        .into(),
+                );
+            }
+        };
+        for z in zs {
+            let z0 = *z0.get_or_insert(z);
+            if (z - z0).abs() > 1e-6 {
+                return Err(format!(
+                    "chain(..): its edges are not at one height (z = {} and {} mm): a chain lies in one horizontal plane",
+                    mm(z0),
+                    mm(z)
+                ));
+            }
+        }
+        segs.push(sg);
+    }
+    let z = z0.unwrap_or(0.0);
+    let lp = chain_loop(segs)?;
+    let lp = if forge_cam::leads::area(&lp.segs) < 0.0 {
+        lp.reversed()
+    } else {
+        lp
+    };
+    let n = ids.len();
+    Ok((lp, z, n))
+}
+
+/// The edges a chain's handles name (`@e1f2 @e3a4`), each as a polyline in the part's frame, to
+/// draw them where they were picked (an arc in steps of at most 1/64 of a turn). An expression,
+/// or a handle the part does not have, draws nothing.
+pub fn chain_lines(src: &str, pdir: &Path, text: &str) -> Vec<Vec<[f64; 3]>> {
+    use forge_agent::select::{self, Ent};
+    use forge_geom::curve::Curve;
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if words.is_empty() || !words.iter().all(|w| w.starts_with('@')) {
+        return vec![];
+    }
+    let opts = forge_lang::Options {
+        dir: Some(pdir.to_path_buf()),
+        ..Default::default()
+    };
+    let (run, _) = forge_lang::run(src, opts, Default::default());
+    let Some(body) = run.body.as_ref() else {
+        return vec![];
+    };
+    let hs = select::handles(body);
+    let mut out = vec![];
+    for e in body.edge_ids() {
+        if !hs
+            .get(&select::name(body, Ent::Edge(e)))
+            .is_some_and(|h| words.contains(&h.as_str()))
+        {
+            continue;
+        }
+        let ed = body.edge(e);
+        let (a, b) = (body.vertex(ed.start).point, body.vertex(ed.end).point);
+        match &ed.curve {
+            Curve::Circle(c) => {
+                let (o, x, y) = (c.frame.origin, c.frame.x().get(), c.frame.y().get());
+                let ang = |p: forge_math::Point3| {
+                    let d = p - o;
+                    forge_math::dmath::atan2(d.dot(y), d.dot(x))
+                };
+                let t0 = ang(a);
+                let mut sweep = ang(b) - t0;
+                if sweep <= 1e-12 {
+                    sweep += std::f64::consts::TAU;
+                }
+                let n = ((sweep / std::f64::consts::TAU * 64.0).ceil() as usize).max(2);
+                out.push(
+                    (0..=n)
+                        .map(|k| {
+                            let t = t0 + sweep * k as f64 / n as f64;
+                            let p = o
+                                + x * (c.radius * forge_math::dmath::cos(t))
+                                + y * (c.radius * forge_math::dmath::sin(t));
+                            [p.x, p.y, p.z]
+                        })
+                        .collect(),
+                );
+            }
+            _ => out.push(vec![[a.x, a.y, a.z], [b.x, b.y, b.z]]),
+        }
+    }
+    out
+}
+
+/// A picked chain in words, for the op dialog: "4 edges · closed loop at z = 18 mm", or while
+/// it cannot be cut, how many edges and what is missing ("1 edge · not a closed loop yet: open
+/// at (0, 0) and (60, 0)"). The bool: the chain is a closed loop a contour can follow.
+pub fn chain_words(src: &str, pdir: &Path, text: &str) -> (bool, String) {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let n = words.len();
+    let edges = |n: usize| {
+        if n == 1 {
+            "1 edge".to_string()
+        } else {
+            format!("{n} edges")
+        }
+    };
+    // an expression (`edges(of: boss)`) names a number of edges only the part knows
+    let count = |n: usize| {
+        if words.iter().all(|w| w.starts_with('@')) {
+            edges(n)
+        } else {
+            "the chain".to_string()
+        }
+    };
+    match chain_of(src, pdir, text) {
+        Ok((_, z, n)) => (
+            true,
+            format!("{} \u{b7} closed loop at z = {} mm", edges(n), mm(z)),
+        ),
+        Err(e) => {
+            let why = e.trim_start_matches("chain(..): ");
+            let why = why.strip_prefix("the chain ").unwrap_or(why);
+            let open = why.starts_with("is open");
+            let why = if open {
+                format!("not a closed loop yet: {}", why.trim_start_matches("is "))
+            } else {
+                why.to_string()
+            };
+            (false, format!("{} \u{b7} {why}", count(n)))
+        }
+    }
+}
+
+/// How `chain` is written.
+const CHAIN_USE: &str = "chain(PART, \"EDGES\"): the part's edges as one closed loop, as the part's own expression (`edges(of: boss)`, with ' for a quote) or their handles (`@e1f2 @e3a4`)";
+
+/// Segments joined end to end into one closed loop (each turned as it must be, its ends made
+/// those of its neighbours'): refused where the chain is open, branches, or makes more than one
+/// loop.
+fn chain_loop(mut segs: Vec<Seg>) -> Result<Loop, String> {
+    const NEAR: f64 = 1e-6;
+    let near = |p: P2, q: P2| (p.x - q.x).abs() <= NEAR && (p.y - q.y).abs() <= NEAR;
+    let rev = |s: Seg| match s {
+        Seg::Line { a, b } => Seg::Line { a: b, b: a },
+        Seg::Arc { a, b, c, ccw } => Seg::Arc {
+            a: b,
+            b: a,
+            c,
+            ccw: !ccw,
+        },
+    };
+    let with_start = |s: Seg, p: P2| match s {
+        Seg::Line { b, .. } => Seg::Line { a: p, b },
+        Seg::Arc { b, c, ccw, .. } => Seg::Arc { a: p, b, c, ccw },
+    };
+    let at = |p: P2| format!("({}, {})", mm(p.x), mm(p.y));
+    let first = segs.remove(0);
+    let mut out = vec![first];
+    // a full circle is a loop of its own
+    if near(first.start(), first.end()) {
+        if !segs.is_empty() {
+            return Err(format!(
+                "chain(..): its edges make more than one loop (a full circle and {} more): a chain is one",
+                segs.len()
+            ));
+        }
+        return Ok(Loop { segs: out });
+    }
+    while !segs.is_empty() {
+        let end = out.last().unwrap().end();
+        let found: Vec<usize> = (0..segs.len())
+            .filter(|&k| near(segs[k].start(), end) || near(segs[k].end(), end))
+            .collect();
+        match found[..] {
+            [] => {
+                if near(end, out[0].start()) {
+                    return Err(format!(
+                        "chain(..): its edges make more than one loop ({} edges left past the first): a chain is one",
+                        segs.len()
+                    ));
+                }
+                return Err(format!(
+                    "chain(..): the chain is open at {}: no edge of it continues there",
+                    at(end)
+                ));
+            }
+            [k] => {
+                let s = segs.remove(k);
+                let s = if near(s.start(), end) { s } else { rev(s) };
+                out.push(with_start(s, end));
+            }
+            _ => return Err(format!("chain(..): the chain branches at {}", at(end))),
+        }
+    }
+    let (end, start) = (out.last().unwrap().end(), out[0].start());
+    if !near(end, start) {
+        return Err(format!(
+            "chain(..): the chain is open at {} and {}",
+            at(start),
+            at(end)
+        ));
+    }
+    // closed exactly: the last segment ends where the first starts
+    let last = out.pop().unwrap();
+    let last = rev(with_start(rev(last), start));
+    out.push(last);
+    Ok(Loop { segs: out })
+}
+
 fn outer_or_inner(sec: &Region, outer: bool) -> Result<Region, String> {
     let mut cx = forge_cam_geom::real::Ctx::new();
     let ex = forge_cam_geom::region::validate(&mut cx, sec).map_err(|e| format!("{e:?}"))?;
@@ -11093,6 +11747,7 @@ impl Cam {
             post: post.into(),
             text: None,
             lines: 0,
+            path_lines: vec![],
             error: None,
             code: None,
             round_trip: false,
@@ -11568,8 +12223,9 @@ impl Cam {
             title: name.into(),
             recs,
         };
-        let q = match forge_post::quantize(&program, &d) {
-            Ok(q) => q,
+        // the quantised program, and where each of the program's records went in it
+        let (q, rec_map) = match forge_post::quantize_mapped(&program, &d) {
+            Ok(x) => x,
             Err(e) => {
                 let (c, w) = post_words(&e, post);
                 po.code = Some(c.into());
@@ -11601,6 +12257,28 @@ impl Cam {
                     }
                 }
                 po.lines = txt.lines().count();
+                // each path's lines, from its first motion record to its last: its records
+                // through quantize's map (a record written as nothing maps to the next), then the
+                // printer's (the same text, `print` being `print_mapped`'s)
+                if let Ok((mapped, starts)) = forge_post::print_mapped(&q, &d) {
+                    debug_assert_eq!(mapped, txt);
+                    use forge_post::QRec;
+                    let motion = |i: &usize| {
+                        matches!(
+                            q.recs[*i],
+                            QRec::Rapid(_) | QRec::Line(..) | QRec::Arc { .. } | QRec::Cycle { .. } | QRec::Probe(..)
+                        )
+                    };
+                    po.path_lines = spans
+                        .iter()
+                        .filter_map(|&(oi, _, s, e)| {
+                            let (s, e) = (rec_map[s], rec_map[e]);
+                            let first = (s..e).find(motion)?;
+                            let last = (s..e).rev().find(motion)?;
+                            Some((oi, starts[first], starts[last + 1] - 1))
+                        })
+                        .collect();
+                }
                 po.text = Some(txt);
             }
             Err(e) => {
@@ -12270,6 +12948,10 @@ impl Cam {
                     ("kind", Json::Str(o.kind.into())),
                     ("setup", Json::Str(self.setups[o.setup].name.clone())),
                     ("status", Json::Str(o.status.into())),
+                    (
+                        "held",
+                        o.held.as_ref().map_or(Json::Null, |h| Json::Str(h.clone())),
+                    ),
                     ("tool", tool.unwrap_or(Json::Null)),
                     (
                         "plan",

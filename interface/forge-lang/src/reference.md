@@ -1990,6 +1990,20 @@ A contour takes `comp: "wear"` (or `"inverse_wear"`) with `wear: W` (default 0.1
 each loop, the tool centre's path posted, certified again with every body grown by the wear;
 it needs a lead line longer than the wear and a post that cites compensation (fanuc, linuxcnc).
 
+A setup takes `up: "-y"` (the part's axis that points up the spindle) and `spin: 90` (quarter
+turns about it) to machine a side: the part rotated exactly and checked as any setup; after
+`from:` the stock is carried, as its box alone after a side turn.
+
+A `lathe_setup(f, chuck: .., from: op1)` is a second operation: the parted-off piece turned end
+for end, gripped on a diameter the first turned, its stock what the first left (certified
+against it).
+
+A contour takes `chain: chain(PART, "EDGES")` to follow the part's own edges in place of the
+section's outline: the edges by the part's expression (`edges(of: boss)`, `'` for a quote) or by
+their handles (`@e1f2 @e3a4`, picked in the viewport or listed by `forgecad query F edges ..`).
+Lines and arcs in one horizontal plane, one closed loop; its height is the contour's default `to:`.
+An open, branching or tilted chain is refused, said where.
+
 Any milling op takes `stop: "message"` (M00 before it) or `optional_stop: "message"` (M01).
 
 Any op takes its own `coolant:` (`"flood"`, `"mist"`, `"through"`, `"off"`), over the program's;
