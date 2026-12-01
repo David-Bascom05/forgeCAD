@@ -15,8 +15,8 @@ use forge_math::Vec3;
 use forge_thermo::sparse::{Blocks, FixedFactor, FixedPlan};
 use std::sync::{Arc, OnceLock};
 pub use volume_fill::{
-    BoundaryFacet, BoundarySource, BoundaryVertex, VolumeFill, fill_boundary, fill_cad_boundary,
-    fill_labeled_boundary,
+    BoundaryFacet, BoundarySource, BoundaryVertex, Place, VolumeFill, fill_boundary, fill_cad_boundary,
+    fill_cad_boundary_placed, fill_labeled_boundary,
 };
 
 /// VTK quadratic tetrahedron edge order.

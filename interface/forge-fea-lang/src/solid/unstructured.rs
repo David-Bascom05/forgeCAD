@@ -128,8 +128,23 @@ impl Region {
         source_faces: &[FaceId],
         added: &[forge_fea::BoundaryVertex],
     ) -> Result<(), String> {
-        use forge_fea::BoundarySource;
         for v in added {
+            let p = self.place(geo, source_faces, v)?;
+            self.points[v.node as usize] = p;
+        }
+        Ok(())
+    }
+
+    /// Where recovery vertex `v` belongs on the CAD (its ancestors already placed), splitting
+    /// the trim it lies on.
+    fn place(
+        &mut self,
+        geo: &Geometry,
+        source_faces: &[FaceId],
+        v: &forge_fea::BoundaryVertex,
+    ) -> Result<Point3, String> {
+        use forge_fea::BoundarySource;
+        {
             let n = v.node;
             let p = match v.source {
                 BoundarySource::Edge {
@@ -190,9 +205,8 @@ impl Region {
                     geo.point_on_face(f, chord)?
                 }
             };
-            self.points[n as usize] = p;
+            Ok(p)
         }
-        Ok(())
     }
     fn inverted(&self) -> Option<usize> {
         self.cells.iter().position(|t| {
@@ -200,6 +214,60 @@ impl Region {
             orient3d(a, b, c, d) <= 0.
         })
     }
+    /// Fill the CAD boundary with every recovery vertex placed on the CAD as it is inserted.
+    fn fill_placed(&mut self, geo: &Geometry, boundary: &Boundary) -> Result<(), String> {
+        let labels = boundary
+            .face_of
+            .iter()
+            .map(|f| f.index() as u32)
+            .collect::<Vec<_>>();
+        let points: Vec<_> = boundary.nodes.iter().map(|p| p.to_vec()).collect();
+        // a scratch region mirrors the fill's points and splits its trims as vertices arrive
+        let mut scratch = Region {
+            max_cells: self.max_cells,
+            points: Vec::new(),
+            cells: Vec::new(),
+            facets: Vec::new(),
+            trims: self.trims.clone(),
+        };
+        let mut place = |v: &forge_fea::BoundaryVertex, now: &[forge_math::Vec3]| {
+            scratch.points = now.iter().map(|p| Point3::new(p.x, p.y, p.z)).collect();
+            scratch.place(geo, &boundary.face_of, v).ok().map(|p| p.to_vec())
+        };
+        let fill = forge_fea::fill_cad_boundary_placed(
+            &points,
+            &boundary.triangles,
+            &labels,
+            tol::LINEAR,
+            &mut place,
+        )?;
+        self.facets = fill
+            .boundary
+            .into_iter()
+            .map(|p| Patch {
+                nodes: p.nodes,
+                face: boundary.face_of[p.parent],
+            })
+            .collect();
+        self.points = fill
+            .points
+            .into_iter()
+            .map(|p| Point3::new(p.x, p.y, p.z))
+            .collect();
+        self.cells = fill.cells;
+        self.recover(geo, &boundary.face_of, &fill.added_boundary_vertices)?;
+        let faces: Vec<_> = self.facets.iter().map(|p| p.nodes).collect();
+        boundary::check_embedding(&self.points, &faces)?;
+        if let Some(i) = self.inverted() {
+            return Err(format!(
+                "inverted tetrahedron {} at nodes {:?}",
+                i + 1,
+                self.cells[i]
+            ));
+        }
+        Ok(())
+    }
+
     // Projecting a recovered trim vertex onto its true CAD curve can invalidate
     // the original linear cavity. Rebuild against the relocated boundary itself.
     fn refill_projected(&mut self, geo: &Geometry) -> Result<(), String> {
@@ -274,8 +342,9 @@ impl Region {
             }
             let mut overdue = Vec::new();
             for (&e, star) in &stars {
-                let target = local_edges.get(&e).copied().unwrap_or(study.h);
-                let length = self.points[e.0 as usize].distance(self.points[e.1 as usize]);
+                let (a, b) = (self.points[e.0 as usize], self.points[e.1 as usize]);
+                let target = local.target(local_edges.get(&e).copied(), a, b, study.h);
+                let length = a.distance(b);
                 if !length.is_finite() {
                     return Err("nonfinite mesh edge length".into());
                 }
@@ -408,13 +477,60 @@ impl Region {
 }
 
 /// Each sized CAD face's target edge length, mm: the refine face's `local_mm` and any anchored
-/// face sizes, the smallest where both name a face.
+/// face sizes, the smallest where both name a face. With `grade`, also a field over the volume:
+/// an edge's target is the smallest face size plus GRADE times its midpoint's distance from that
+/// face, never past the study size, so cells grow away from a finely sized face instead of
+/// jumping to the study size.
 #[derive(Clone, Debug, Default)]
-pub(super) struct Sizes(pub BTreeMap<FaceId, f64>);
+pub(super) struct Sizes {
+    pub faces: BTreeMap<FaceId, f64>,
+    pub grade: bool,
+    sites: Option<Sites>,
+}
+
+/// Growth of the graded field, size per distance (mm/mm).
+const GRADE: f64 = 0.4;
+
+/// The boundary nodes of sized faces with their sizes, bucketed in a uniform grid.
+#[derive(Clone, Debug)]
+struct Sites {
+    cell: f64,
+    grid: BTreeMap<[i64; 3], Vec<(Point3, f64)>>,
+}
+impl Sites {
+    fn key(&self, p: Point3) -> [i64; 3] {
+        [p.x, p.y, p.z].map(|v| (v / self.cell).floor() as i64)
+    }
+    /// The graded size at `p`, at most `h`.
+    fn at(&self, p: Point3, h: f64) -> f64 {
+        let reach = ((h / GRADE) / self.cell).ceil() as i64;
+        let k = self.key(p);
+        let mut best = h;
+        for dx in -reach..=reach {
+            for dy in -reach..=reach {
+                for dz in -reach..=reach {
+                    if let Some(v) = self.grid.get(&[k[0] + dx, k[1] + dy, k[2] + dz]) {
+                        for &(q, s) in v {
+                            best = best.min(s + GRADE * p.distance(q));
+                        }
+                    }
+                }
+            }
+        }
+        best
+    }
+}
 
 impl Sizes {
+    pub(super) fn new(faces: BTreeMap<FaceId, f64>) -> Self {
+        Self {
+            faces,
+            grade: false,
+            sites: None,
+        }
+    }
     fn of(&self, f: FaceId) -> Option<f64> {
-        self.0.get(&f).copied()
+        self.faces.get(&f).copied()
     }
     /// The target of each facet edge on a sized face.
     fn edges(&self, facets: &[Patch], geo: &Geometry) -> BTreeMap<Edge, f64> {
@@ -429,9 +545,64 @@ impl Sizes {
         }
         out
     }
-    fn smallest(&self) -> Option<f64> {
-        self.0.values().copied().reduce(f64::min)
+    /// The target of any edge from `a` to `b`: its face size if it lies on a sized face, and the
+    /// graded field at its midpoint when grading, never past `h`.
+    fn target(&self, face: Option<f64>, a: Point3, b: Point3, h: f64) -> f64 {
+        let t = face.unwrap_or(h);
+        match &self.sites {
+            Some(sites) => t.min(sites.at(halfway(a, b), h)),
+            None => t,
+        }
     }
+    /// With `grade`, these sizes with their graded field built on `boundary`'s nodes.
+    fn graded(&self, boundary: &Boundary, h: f64) -> Self {
+        let mut out = self.clone();
+        if !self.grade || self.faces.is_empty() {
+            return out;
+        }
+        let smallest = self.smallest().unwrap_or(h).min(h);
+        let mut sites = Sites {
+            cell: (h / GRADE).max(smallest),
+            grid: BTreeMap::new(),
+        };
+        let mut seen = BTreeSet::new();
+        for (t, f) in boundary.triangles.iter().zip(&boundary.face_of) {
+            let Some(s) = self.of(boundary.original_faces[f.index()]) else {
+                continue;
+            };
+            for &n in t {
+                if seen.insert((n, s.to_bits())) {
+                    let p = boundary.nodes[n as usize];
+                    sites.grid.entry(sites.key(p)).or_default().push((p, s));
+                }
+            }
+        }
+        out.sites = Some(sites);
+        out
+    }
+    fn smallest(&self) -> Option<f64> {
+        self.faces.values().copied().reduce(f64::min)
+    }
+}
+
+/// Automatic sizes for curved faces of small radius, a half radius each (an edge then spans
+/// under 30 degrees of arc): fillets, small bores, a torus's tube. None reaches past `h`.
+fn curvature_sizes(body: &Body, h: f64) -> BTreeMap<FaceId, f64> {
+    use forge_geom::Surface;
+    let mut out = BTreeMap::new();
+    for id in body.face_ids() {
+        let radius = match &body.face(id).surface {
+            Surface::Cylinder(c) => c.radius,
+            Surface::Sphere(s) => s.radius,
+            Surface::Torus(t) => t.minor,
+            _ => continue,
+        };
+        let s = radius * 0.5;
+        if s.is_finite() && s > 0. && s < h {
+            out.insert(id, s);
+        }
+    }
+    out
 }
 
 fn sizes_of(study: &Study, selectors: &[BTreeSet<FaceId>]) -> Sizes {
@@ -445,7 +616,7 @@ fn sizes_of(study: &Study, selectors: &[BTreeSet<FaceId>]) -> Sizes {
         let t = map.entry(f).or_insert(s);
         *t = t.min(s);
     }
-    Sizes(map)
+    Sizes::new(map)
 }
 
 pub(super) fn mesh(study: &Study, body: &Body, selectors: &[BTreeSet<FaceId>]) -> Result<Mesh, String> {
@@ -462,15 +633,27 @@ pub(super) fn mesh(study: &Study, body: &Body, selectors: &[BTreeSet<FaceId>]) -
             let mut setup = study.clone();
             setup.h = coarser;
             setup.local_h = (study.local_h * (coarser / study.h)).min(coarser);
-            let coarse = Sizes(
+            let coarse = Sizes::new(
                 sizes
-                    .0
+                    .faces
                     .iter()
                     .map(|(&f, &s)| (f, (s * (coarser / study.h)).min(coarser)))
                     .collect(),
             );
-            mesh_at(&setup, body, selectors, &coarse, Some((study, &sizes)))
-                .map_err(|e| format!("{direct}; refinement from {coarser} mm: {e}"))
+            let refined = mesh_at(&setup, body, selectors, &coarse, Some((study, &sizes)))
+                .map_err(|e| format!("{direct}; refinement from {coarser} mm: {e}"));
+            refined.or_else(|failed| {
+                // last: small-radius curved faces sized by their radius, and every cell graded
+                // from the sized faces
+                let mut auto = sizes.clone();
+                for (f, s) in curvature_sizes(body, study.h) {
+                    let t = auto.faces.entry(f).or_insert(s);
+                    *t = t.min(s);
+                }
+                auto.grade = true;
+                mesh_at(study, body, selectors, &auto, None)
+                    .map_err(|e| format!("{failed}; curvature-sized and graded: {e}"))
+            })
         }
     }
 }
@@ -523,6 +706,8 @@ fn mesh_boundary(
     sizing: Sizing,
     fine: Option<(&Study, &Sizes)>,
 ) -> Result<Mesh, String> {
+    let graded = local.graded(boundary, study.h);
+    let local = &graded;
     let fill = boundary.fill()?;
     let facets: Vec<_> = fill
         .boundary
@@ -576,9 +761,17 @@ fn mesh_boundary(
         index: Index::new(&boundary.body),
         chord: boundary.chord_mm,
     };
+    let start = region.trims.clone();
     region.recover(&geo, &boundary.face_of, &fill.added_boundary_vertices)?;
     if !fill.added_boundary_vertices.is_empty() && region.inverted().is_some() {
-        region.refill_projected(&geo)?;
+        if let Err(why) = region.refill_projected(&geo) {
+            // Fill again from the CAD boundary, placing each recovery vertex on the CAD as it
+            // is inserted: the cells are then built around where it ends up.
+            region.trims = start;
+            region
+                .fill_placed(&geo, boundary)
+                .map_err(|placed| format!("{why}; placed CAD fill: {placed}"))?;
+        }
     }
     if matches!(sizing, Sizing::SeedAndRefine) {
         region.seed_interior(&geo, study.h);

@@ -368,11 +368,70 @@ pub fn fill_cad_boundary(
     fill(points, faces, Some(labels), Some(repair_tolerance_mm))
 }
 
+/// Where a recovery vertex belongs, given the points so far (its own entry holds the chord
+/// construction): the caller's exact CAD point, or None to keep the construction.
+pub type Place<'a> = &'a mut dyn FnMut(&BoundaryVertex, &[Vec3]) -> Option<Vec3>;
+
+/// [`fill_cad_boundary`], placing each recovery vertex where `place` says as it is inserted, so
+/// the tetrahedra are built around its final position and nothing moves afterwards. A placement
+/// that would fold one of the vertex's new boundary facets keeps the chord construction.
+pub fn fill_cad_boundary_placed(
+    points: &[Vec3],
+    faces: &[Face],
+    labels: &[u32],
+    repair_tolerance_mm: f64,
+    place: Place,
+) -> Result<VolumeFill, String> {
+    if faces.len() != labels.len() {
+        return Err("each boundary facet requires one owner patch".into());
+    }
+    if !repair_tolerance_mm.is_finite() || repair_tolerance_mm <= 0. {
+        return Err("expected a finite positive CAD boundary recovery tolerance".into());
+    }
+    fill_with(
+        points,
+        faces,
+        Some(labels),
+        Some(repair_tolerance_mm),
+        Some(place),
+    )
+}
+
+/// Move a new recovery vertex to `place`'s point when every boundary facet using it keeps the
+/// winding it had at the construction.
+fn placed(points: &mut [Vec3], faces: &[Face], vertex: &BoundaryVertex, place: &mut Option<Place>) {
+    let Some(place) = place else { return };
+    let n = vertex.node as usize;
+    let Some(q) = place(vertex, points) else { return };
+    let p = points[n];
+    if !q.is_finite() || q == p || points.contains(&q) {
+        return;
+    }
+    let corners = |face: Face, at: Vec3| face.map(|v| if v as usize == n { at } else { points[v as usize] });
+    if faces
+        .iter()
+        .filter(|f| f.contains(&vertex.node))
+        .all(|&f| segments::keeps_winding(corners(f, p), &[corners(f, q)]))
+    {
+        points[n] = q;
+    }
+}
+
 fn fill(
     points: &[Vec3],
     faces: &[Face],
     labels: Option<&[u32]>,
     repair_tolerance_mm: Option<f64>,
+) -> Result<VolumeFill, String> {
+    fill_with(points, faces, labels, repair_tolerance_mm, None)
+}
+
+fn fill_with(
+    points: &[Vec3],
+    faces: &[Face],
+    labels: Option<&[u32]>,
+    repair_tolerance_mm: Option<f64>,
+    mut place: Option<Place>,
 ) -> Result<VolumeFill, String> {
     Soup::check(points, faces)?;
     let Some(labels) = labels else {
@@ -446,14 +505,18 @@ fn fill(
             repair_tolerance_mm.map(|t| t / ROUNDS as f64),
         )?;
         if !splits.is_empty() {
-            added.extend(splits.into_iter().map(|s| BoundaryVertex {
-                node: s.node,
-                source: BoundarySource::Edge {
-                    edge: s.edge,
-                    fraction: s.fraction,
-                    parents: s.parents,
-                },
-            }));
+            for s in splits {
+                let vertex = BoundaryVertex {
+                    node: s.node,
+                    source: BoundarySource::Edge {
+                        edge: s.edge,
+                        fraction: s.fraction,
+                        parents: s.parents,
+                    },
+                };
+                placed(&mut points, &faces, &vertex, &mut place);
+                added.push(vertex);
+            }
             continue;
         }
         let Some(first) = recovery_error.target_facet() else {
@@ -488,14 +551,16 @@ fn fill(
             let parent = parents[i];
             parents.extend([parent; 2]);
             owners.extend([owners[i]; 2]);
-            added.push(BoundaryVertex {
+            let vertex = BoundaryVertex {
                 node,
                 source: BoundarySource::Facet {
                     facet,
                     weights,
                     parent,
                 },
-            });
+            };
+            placed(&mut points, &faces, &vertex, &mut place);
+            added.push(vertex);
         }
     }
     unreachable!("bounded recovery loop exits at its final round")

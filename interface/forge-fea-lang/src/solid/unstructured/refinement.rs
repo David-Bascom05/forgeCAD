@@ -327,8 +327,9 @@ impl Region {
             }
             let mut over = Vec::new();
             for (&e, star) in &stars {
-                let h = local_edges.get(&e).copied().unwrap_or(study.h);
-                let l = self.points[e.0 as usize].distance(self.points[e.1 as usize]);
+                let (a, b) = (self.points[e.0 as usize], self.points[e.1 as usize]);
+                let h = local.target(local_edges.get(&e).copied(), a, b, study.h);
+                let l = a.distance(b);
                 if l > h * (1. + 16. * f64::EPSILON) {
                     over.push((l / h, e, star));
                 }
