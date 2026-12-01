@@ -1,0 +1,58 @@
+# The slow proof job: every pair of machine bodies a record keeps `apart` (not checked per job)
+# whose proof is too slow for the unit tests' budget is proven again over its joints' whole
+# travel, and every pair proven on a maker's meshes (`apart_meshes`) is proven again on them
+# (forge-machine-lang tests/apart_proofs.rs). The fast pairs are re-proven by the normal tests
+# (tests/real_self_collision.rs). Only the meshes a proof cites are fetched from Git LFS (a few
+# MB): CI fetches no other machine model (.lfsconfig).
+name: machine-proofs
+
+on:
+  push:
+    branches: [main]
+    paths: ["kernel/forge-machine/**", "interface/forge-machine-lang/**", "interface/forge-machine-builder/**",
+      "research/cam/machines/**", "tools/machines/**", ".github/workflows/machine-proofs.yml"]
+  schedule:
+    - cron: "41 4 * * *"
+  workflow_dispatch:
+
+# a second main push cancels the first (nightly or a manual run catches what it skipped)
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+
+jobs:
+  apart:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: the meshes the records' proofs cite
+        run: |
+          files=$(python3 - <<'EOF'
+          import glob, tomllib
+          out = []
+          for p in glob.glob("kernel/forge-machine/data/machines/*.toml"):
+              for m in tomllib.load(open(p, "rb")).get("machine", []):
+                  for b in m.get("body", []):
+                      for e in b.get("apart_meshes", []):
+                          for f in e.split()[1:]:
+                              out.append(f"kernel/forge-machine/data/models/*/{m['name']}/{f.split('=')[0]}")
+          print(",".join(sorted(set(out))))
+          EOF
+          )
+          echo "fetching: $files"
+          test -n "$files"
+          git lfs pull --include="$files"
+      - name: toolchain (rust-toolchain.toml)
+        run: rustup show
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - name: the slow proofs
+        env:
+          FORGE_REQUIRE_MESHES: "1"
+        run: cargo test --release --locked -p forge-machine-lang --test apart_proofs -- --ignored --nocapture

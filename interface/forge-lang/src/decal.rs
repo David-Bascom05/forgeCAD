@@ -172,6 +172,10 @@ pub enum Issue {
     OffFace,
     /// `map: "cylinder"` on faces that are not one cylinder.
     Map,
+    /// A look's faces are none of them in the finished part (`look.rs`).
+    LookFacesGone,
+    /// A look's `map: "cylinder"` on faces that are not one cylinder.
+    LookMap,
 }
 
 impl Issue {
@@ -180,6 +184,8 @@ impl Issue {
             Issue::FacesGone => "DecalFacesGone",
             Issue::OffFace => "DecalOffFace",
             Issue::Map => "DecalMap",
+            Issue::LookFacesGone => "LookFacesGone",
+            Issue::LookMap => "LookMap",
         }
     }
     pub fn words(self) -> &'static str {
@@ -187,6 +193,8 @@ impl Issue {
             Issue::FacesGone => "none of the decal's faces is left in the finished part: it is not drawn",
             Issue::OffFace => "the decal's centre lies on none of its faces",
             Issue::Map => "a cylinder map needs faces of one cylinder",
+            Issue::LookFacesGone => "none of the look's faces is left in the finished part: it is not drawn",
+            Issue::LookMap => "a cylinder map needs faces of one cylinder: the texture is boxed instead",
         }
     }
 }
@@ -201,7 +209,7 @@ pub struct DecalNote {
 }
 
 /// The faces a value names: an anchor's, a selection's, a list of them.
-fn faces_in(v: &Value, span: Span, out: &mut Vec<Name>, plane: &mut Option<Frame>) -> R<()> {
+pub(crate) fn faces_in(v: &Value, span: Span, out: &mut Vec<Name>, plane: &mut Option<Frame>) -> R<()> {
     match v {
         Value::Faces(f) => {
             out.extend(f.names.iter().copied());
@@ -264,7 +272,7 @@ pub fn image_size(b: &[u8]) -> Option<(u32, u32)> {
 }
 
 /// The face of `body` a name is, first of them.
-fn face_named(body: &Body, n: Name) -> Option<forge_topo::FaceId> {
+pub(crate) fn face_named(body: &Body, n: Name) -> Option<forge_topo::FaceId> {
     body.face_ids().find(|&f| body.face(f).name == n)
 }
 

@@ -221,13 +221,21 @@ fn presence(path: &Path) -> Seen {
 
 /// The material libraries a document in `doc_dir` sees: its project's and the user's.
 pub fn materials(doc_dir: Option<&Path>) {
+    materials_fenced(doc_dir, None);
+}
+
+/// `materials` in a session kept to `fence`: its project's only (the user's is outside it, and
+/// never read; `forge_material::library_files`).
+pub fn materials_fenced(doc_dir: Option<&Path>, fence: Option<&Path>) {
     if !watching() {
         return;
     }
     if let Some(d) = doc_dir {
         tomls(&forge_material::project_dir(d));
     }
-    if let Some(u) = forge_material::user_dir() {
+    if fence.is_none()
+        && let Some(u) = forge_material::user_dir()
+    {
         tomls(&u);
     }
 }

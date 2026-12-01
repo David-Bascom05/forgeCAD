@@ -51,60 +51,9 @@ impl SelectedService {
     }
 }
 
-/// The normal vendor precedence in a local session. A fenced project can supply
-/// its own regular TOML files, inside the fence, ahead of the built-ins.
+/// The vendor profiles a board sees: `vendor::fenced_profiles`, the same rule as a sheet's.
 pub fn profiles(dir: Option<&Path>, root: Option<&Path>) -> std::sync::Arc<forge_vendor::Profiles> {
-    let Some(root) = root else {
-        return crate::vendor::document_profiles(dir, false);
-    };
-    let mut profiles = forge_vendor::Profiles::builtin();
-    let Some((fence, folder)) = forge_dirs::fs::canonicalize(root)
-        .ok()
-        .zip(dir.map(forge_vendor::project_dir))
-    else {
-        return profiles.into();
-    };
-    let Ok(folder) = forge_dirs::fs::canonicalize(folder) else {
-        return profiles.into();
-    };
-    if !folder.starts_with(&fence) {
-        return profiles.into();
-    }
-    let Ok(entries) = forge_dirs::fs::read_dir(folder) else {
-        return profiles.into();
-    };
-    let mut paths: Vec<_> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|s| s == "toml"))
-        .collect();
-    paths.sort();
-    let mut project = Vec::new();
-    for p in paths {
-        let Ok(path) = forge_dirs::fs::canonicalize(p) else {
-            continue;
-        };
-        if !path.starts_with(&fence) {
-            continue;
-        }
-        let Ok(bytes) = crate::deps::read_plain(&path, 4 << 20) else {
-            continue;
-        };
-        crate::deps::read(&path, Some(&bytes));
-        if let Ok(src) = std::str::from_utf8(&bytes) {
-            match forge_vendor::Vendor::parse(src) {
-                Ok(vendor) => project.push(forge_vendor::Entry {
-                    lib: forge_vendor::Lib::Project,
-                    file: Some(path),
-                    vendor,
-                }),
-                Err(err) => profiles.errors.push((path, err)),
-            }
-        }
-    }
-    project.append(&mut profiles.list);
-    profiles.list = project;
-    profiles.into()
+    crate::vendor::fenced_profiles(dir, root)
 }
 
 pub(super) fn read(

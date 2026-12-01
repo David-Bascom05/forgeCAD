@@ -39,11 +39,13 @@ per_doc!(
         explode: gui_explode::Explode,
         body_rows: Option<crate::scene::Rows>,
         inspector: gui_inspect::Inspector,
+        simp: gui_simplify::SimplifyHost,
         fg_previewed: Option<String>,
         fg_marks_was: (Vec<u32>, Vec<crate::render::FaceColour>),
         cam_chain_marks: (String, Vec<u32>),
         fg_then: Option<&'static str>,
         view_click_last: Option<(f64, String)>,
+        tinted_pastel: Option<bool>,
     ],
     app [
         ctx, egui, shell, device, queue, adapter, waker, captured, over_view, pointer_px,
@@ -64,6 +66,10 @@ pub struct DocState {
 impl Gui {
     /// The active document out to `d`, and `d`'s in.
     pub fn swap_state(&mut self, d: &mut DocState) {
+        // what the window's own hosts put in the active document's view goes back first: the
+        // Studio's looks, the Machine Builder's scene (research/ui-audit/state-hunt.md)
+        self.studio_close();
+        self.machine_give_back();
         self.swap_doc(&mut d.gui);
         self.shell.swap_doc(&mut d.shell);
     }
@@ -392,6 +398,10 @@ impl Gui {
         self.mark_held = None;
         if let Some(v) = &mut self.view {
             v.dirty = true;
+        }
+        // Pastel changed while this document was away: its parts as the setting has them now
+        if self.view.is_some() && self.tinted_pastel.is_some_and(|p| p != self.shell.view.pastel) {
+            self.part_colours();
         }
     }
 

@@ -47,6 +47,9 @@ pub struct Marker {
     /// in its setup (the stock left below the part for a later setup or a part-off). Shown
     /// neutral, never as an issue.
     pub planned: bool,
+    /// The last time the same issue holds, where it spans moves (a machine contact grouped:
+    /// one issue per contact, marked over its span on the timeline). None: at `t` alone.
+    pub until: Option<f64>,
 }
 
 impl Marker {
@@ -299,6 +302,7 @@ impl Sim {
                     part: "cutter".into(),
                     region: None,
                     planned: false,
+                    until: None,
                 });
             }
             z.cut(g, 0.0, 1.0, c);
@@ -321,6 +325,7 @@ impl Sim {
                     part: "shank/holder".into(),
                     region: None,
                     planned: false,
+                    until: None,
                 });
             }
         }
@@ -643,6 +648,7 @@ impl Sim {
                     part: c.tool_part.to_string(),
                     region: None,
                     planned: false,
+                    until: None,
                 });
             }
             if op.status == "refused" && out.len() == had {
@@ -667,6 +673,7 @@ impl Sim {
                     part: String::new(),
                     region: None,
                     planned: false,
+                    until: None,
                 });
             }
         }
@@ -711,6 +718,7 @@ impl Sim {
                     part: String::new(),
                     region: Some((*b, l.z0, l.z1)),
                     planned,
+                    until: None,
                 });
             }
         }

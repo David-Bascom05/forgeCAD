@@ -1,4 +1,4 @@
-//! A URDF file as an unlinked robot document (`forgecad import ROBOT.urdf`), for editing robots
+//! A URDF file as an unlinked URDF setup (`forgecad import ROBOT.urdf`), for editing robots
 //! made elsewhere. Every link, inertial, visual and collision (mesh, box, cylinder, sphere),
 //! joint (type, origin, axis, limits, effort, velocity, dynamics, mimic) and simple transmission
 //! is written as the document's own statements, in the URDF's order; meshes are referenced where
@@ -7,7 +7,7 @@
 //! What URDF has and the document does not (gazebo tags, sensors, a calibration, safety
 //! controllers) is listed as dropped, never silently.
 
-use forge_lang::robot::is_robot;
+use forge_lang::urdf::is_setup;
 use forge_math::{Frame, Point3, Vec3, dmath};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -331,7 +331,7 @@ fn normal(p: &Path) -> Vec<std::ffi::OsString> {
     out
 }
 
-/// The URDF at `urdf_dir` as an unlinked robot document to be saved in `doc_dir`.
+/// The URDF at `urdf_dir` as an unlinked URDF setup to be saved in `doc_dir`.
 #[allow(clippy::too_many_lines)]
 pub fn import(xml: &str, urdf_dir: &Path, doc_dir: &Path) -> Result<Imported, String> {
     let robot = parse_xml(xml)?;
@@ -342,11 +342,11 @@ pub fn import(xml: &str, urdf_dir: &Path, doc_dir: &Path) -> Result<Imported, St
     let mut s = String::new();
     let _ = writeln!(
         s,
-        "# Imported from URDF robot {} by forgecad import: an unlinked robot (research/export/urdf-editor.md).",
+        "# Imported from URDF robot {} by forgecad import: an unlinked URDF setup (research/export/urdf-editor.md).",
         robot.attr("name").unwrap_or("?")
     );
     let _ = writeln!(s, "# Units: mm, kg, kg mm², radians.");
-    let _ = writeln!(s, "robot\n\nsrc = source(none)\ncollisions(\"mesh\")\n");
+    let _ = writeln!(s, "urdf\n\nsrc = source(none)\ncollisions(\"mesh\")\n");
     // named materials at the top
     let mut colours: BTreeMap<String, [f64; 3]> = BTreeMap::new();
     for m in robot.all("material") {
@@ -603,7 +603,7 @@ pub fn import(xml: &str, urdf_dir: &Path, doc_dir: &Path) -> Result<Imported, St
             let _ = writeln!(s, "# not imported: {d}");
         }
     }
-    debug_assert!(is_robot(&s));
+    debug_assert!(is_setup(&s));
     Ok(Imported {
         links: robot.all("link").count(),
         joints: robot.all("joint").count(),

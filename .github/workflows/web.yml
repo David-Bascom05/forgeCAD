@@ -249,6 +249,8 @@ jobs:
           node web/tests/e2e.cjs "$GITHUB_WORKSPACE/target/web"
           node web/tests/idle.cjs "$GITHUB_WORKSPACE/target/web"
           node web/tests/cam.cjs "$GITHUB_WORKSPACE/target/web"
+          # schematic and board in the page: File > New PCB, place, route, check, save, reopen
+          node web/tests/electronics.cjs "$GITHUB_WORKSPACE/target/web"
       # the Render Studio's tracer on WebGPU against the native golden picture; its live view
       # within a frame budget, its samples going on
       - name: render studio
@@ -278,6 +280,7 @@ jobs:
           node web/tests/import_fcstd.cjs "$GITHUB_WORKSPACE/target/web"
           node web/tests/clipboard.cjs "$GITHUB_WORKSPACE/target/web"
           node web/tests/view_state.cjs "$GITHUB_WORKSPACE/target/web"
+          node web/tests/urdf.cjs "$GITHUB_WORKSPACE/target/web"
       # hosted collaboration: two tabs on one part served by forge-server (research/hosted)
       - name: served
         if: matrix.test == 'e2e'

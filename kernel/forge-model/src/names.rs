@@ -167,9 +167,14 @@ pub fn resized(f: &Feature, k: f64) -> Option<(Feature, f64)> {
             *d *= k;
             2.0 * *d / k
         }
-        Feature::Shell { thickness, .. } => {
+        Feature::Shell { thickness, walls, .. } => {
             *thickness *= k;
-            *thickness / k
+            let mut r = *thickness / k;
+            for w in walls.iter_mut() {
+                w.1 *= k;
+                r = r.max(w.1 / k);
+            }
+            r
         }
         Feature::Work(Work::Plane(PlaneBy::Offset(_, d))) => {
             *d *= k;
@@ -327,7 +332,11 @@ pub fn stored_refs(f: &Feature) -> Vec<(Kind, Name)> {
             }
             out
         }
-        Feature::Shell { open, .. } => open.iter().map(|&n| (Kind::Face, n)).collect(),
+        Feature::Shell { open, walls, .. } => open
+            .iter()
+            .chain(walls.iter().map(|w| &w.0))
+            .map(|&n| (Kind::Face, n))
+            .collect(),
         Feature::Draft { faces, .. } => faces.iter().map(|&n| (Kind::Face, n)).collect(),
         Feature::Body(b) => match &**b {
             BodyFeature::In { feature, .. } => stored_refs(feature),
@@ -1064,6 +1073,7 @@ pub fn body_parts() -> Vec<(String, Part)> {
         thickness: 1.0,
         outward: false,
         open,
+        walls: Vec::new(),
     };
     let mut out = Vec::new();
 

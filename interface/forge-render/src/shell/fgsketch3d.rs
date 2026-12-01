@@ -1,7 +1,8 @@
 //! A Forge part's sketches in the view while a tool's selection takes sketch geometry: each
 //! sketch drawn on its plane where the part has it, what the selection can take lit under the
-//! pointer, and a click taking it (a profile by its loop or by pointing inside it, a line for an
-//! axis or a path, a point for a hole).
+//! pointer, and a click taking it (a profile by its loop or by pointing inside it, or where its
+//! curves cross by the face pointed inside, written `S.region(at: (x, y))`; a line for an axis
+//! or a path, a point for a hole).
 
 use super::Shell;
 use super::fgtool::SlotKind as K;
@@ -41,6 +42,8 @@ fn area(l: &[Pos2]) -> f32 {
 /// profile, lines for an axis, any curve for a path, named points for a hole.
 pub fn takes(sk: &forge_lang::anchors::SketchRefs, kind: K) -> Vec<String> {
     match kind {
+        // crossing curves: the faces they bound, each by a point in it (`S.region(at:)`)
+        K::Profile | K::Profiles if !sk.faces.is_empty() => sk.faces.iter().map(|f| f.0.clone()).collect(),
         K::Profile | K::Profiles => sk.closed.clone(),
         K::Line | K::Axis | K::RevAxis => sk.lines.clone(),
         K::Dir => sk.lines.iter().map(|l| format!("{l}.dir")).collect(),
@@ -64,6 +67,9 @@ pub fn takes(sk: &forge_lang::anchors::SketchRefs, kind: K) -> Vec<String> {
 /// Where a taken text lies: its own shape, or its loop's segments' end to end.
 fn shape_of<'a>(sk: &'a forge_lang::anchors::SketchRefs, text: &str) -> Vec<&'a [[f64; 3]]> {
     let text = text.strip_suffix(".dir").unwrap_or(text);
+    if let Some((_, s)) = sk.faces.iter().find(|s| s.0 == text) {
+        return vec![s.as_slice()];
+    }
     if let Some((_, s)) = sk.shapes.iter().find(|s| s.0 == text) {
         return vec![s.as_slice()];
     }

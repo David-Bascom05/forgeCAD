@@ -20,7 +20,7 @@ fn json(cam: &forge_cam_lang::Cam) -> String {
 }
 
 #[test]
-fn a_tilted_setup_is_indexed_posted_read_back_and_certified() {
+fn corpus_guard_tilted_cam_is_indexed_posted_read_back_and_certified() {
     let cam = forge_cam_lang::run(&tilted(), &dir());
     assert!(cam.errors.is_empty(), "{:?}", cam.errors);
     let j = json(&cam);
@@ -46,7 +46,11 @@ fn a_tilted_setup_is_indexed_posted_read_back_and_certified() {
 
 #[test]
 fn the_rotary_solution_can_be_chosen_and_a_wrong_one_is_refused_with_the_solutions() {
-    let src = tilted().replace("up: f.bore,", "up: f.bore, rotary: (-30, -180),");
+    // (posted on a dialect that refuses the index: the setup's solution is what is asked here,
+    // not a machine run)
+    let src = tilted()
+        .replace("up: f.bore,", "up: f.bore, rotary: (-30, -180),")
+        .replace("post: \"linuxcnc\"", "post: \"grbl\"");
     let cam = forge_cam_lang::run(&src, &dir());
     assert!(cam.errors.is_empty(), "{:?}", cam.errors);
     assert!(json(&cam).contains("\"words\":\"B -30° · C -180°\""));

@@ -109,3 +109,47 @@ pub fn hash128(b: &[u8]) -> u128 {
     h.bytes(b);
     h.finish()
 }
+
+/// A fast hash for small keys (ids, names, their tuples): one rotate, xor and multiply per word,
+/// where std's SipHash takes dozens. For maps that are looked up and never iterated where the
+/// order would show (the order differs from std's).
+#[derive(Clone, Copy, Default)]
+pub struct Mix(u64);
+
+impl std::hash::Hasher for Mix {
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(b as u64);
+        }
+    }
+    #[inline]
+    fn write_u64(&mut self, x: u64) {
+        self.0 = (self.0.rotate_left(5) ^ x).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    #[inline]
+    fn write_u32(&mut self, x: u32) {
+        self.write_u64(x as u64);
+    }
+    #[inline]
+    fn write_u8(&mut self, x: u8) {
+        self.write_u64(x as u64);
+    }
+    #[inline]
+    fn write_usize(&mut self, x: usize) {
+        self.write_u64(x as u64);
+    }
+    #[inline]
+    fn write_u128(&mut self, x: u128) {
+        self.write_u64(x as u64);
+        self.write_u64((x >> 64) as u64);
+    }
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+/// A map hashed by [`Mix`]: `MixMap::default()`.
+pub type MixMap<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<Mix>>;
+/// A set hashed by [`Mix`].
+pub type MixSet<K> = std::collections::HashSet<K, std::hash::BuildHasherDefault<Mix>>;
