@@ -140,7 +140,9 @@ impl Shell {
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
         let ui = &mut child;
-        ui.set_max_width(560.0);
+        // long rows wrap at any width (a 480 px window too)
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+        ui.set_max_width(ui.available_width().min(560.0));
         ui.spacing_mut().item_spacing = vec2(S2, S2);
         let Some(a) = self.home.invite.as_mut() else {
             return;

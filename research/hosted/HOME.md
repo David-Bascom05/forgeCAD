@@ -505,3 +505,76 @@ The UX lead's rules hold throughout:
 - **Q3.** Yes: Add passkey on desktop opens the system browser. No new crates.
 - **Q4.** Yes: release is allowed to anyone with editor by default ("allowed by default no
   nonsense"). Admins-only is a per-project opt-in in `.forgecad/project.toml`.
+
+## 11. H2 decisions (made building H2's app side; the owner may overrule)
+
+- **H2-1. One request layer.** Home's requests are *flows* (`shell/home/api.rs`): a flow names
+  its calls, is handed their answers, and asks again or is done. The desktop runs it on a thread
+  with the token in remotes.toml; the page runs each call as its own `fetch` with the session
+  cookie (`forge_api` → `app_api_reply`). Organization, Settings' Project and Server, the invite
+  page and Account all use it, so the page is the same code as the desktop.
+- **H2-2. Account works in the page.** H1's page sent you to the server's own account screen;
+  that screen is gone with the JS console (§5), so Account is the app's in the page too. Add
+  passkey there is WebAuthn in place (`forge_passkey_add`); on the desktop it opens
+  `<server>/console/?home=account` (the app in the browser), not `/`.
+- **H2-3. Last sign-in comes from the audit log** (its `signin` records), as `GET /api/accounts`
+  has none; "no sign-in in the log" when there is none. No new route.
+- **H2-4. Setting a role is a new route**, `POST /api/accounts/NAME/role {role}` (§9 asks
+  "set role"): an owner or admin; a role above member only by an owner; not one's own; the last
+  owner stays one; audited as `account-role`.
+- **H2-5. Members need a site owner or admin** (`GET /api/accounts` is theirs). An admin by a
+  grant sees Members off with its reason, and invites with grants in the folders they administer
+  (the server's rule, `may_invite`); teams in an invite need an admin of the whole server.
+- **H2-6. The invite's link is shown once**, at creation (the server keeps only its hash), with
+  Copy and its expiry in local time with the zone ("Expires 7 Dec, 17:00 CET"). The pending list
+  says who made it, what it gives and when it expires, with Revoke; it has no link to copy.
+  The form's default life is the server's, 7 days.
+- **H2-7. The invite page.** In the page: `/console/?home=invite#code=…` opens it, the code taken
+  off the address bar. On the desktop: Account's "Use an invite" (with no server signed in), where
+  the link is pasted. The password is typed twice (12 characters or more, as the server asks);
+  Join makes the account, then signs in (the page: the server's cookie; the desktop: a token in
+  remotes.toml under the server's host name). The password is dropped once sent. The server's own
+  refusal ("This invite isn't valid: … Ask for a new one.") is shown as it says what to do.
+- **H2-8. Local time** is the system's zone on the desktop: `TZ`, else `/etc/localtime`, read as
+  TZif (no crate); where there is none (Windows) the time is in UTC and says "UTC". In the page,
+  the browser's zone and its short name (`Intl`).
+- **H2-9. Settings is one page; the window is gone.** `prefs.open` and Home › Settings are kept
+  as one: set (Manage › Settings, the agent's "open Settings", a script), Home shows Settings on
+  App; Settings left (another section, a document's tab), it is unset; unset while shown, Home
+  goes back to where it was. Esc on the page does nothing (it closes Rotate's question). The old
+  window's keys stay (`settings:tab:*`, `settings:reset-all` and every section's); its chrome
+  (`settings:close`, `settings:done`) went with it: a page is left by a document's tab.
+- **H2-10. Scope notes** sit on each group's header ("THEME —— This computer, for you") and on
+  each App tab's title, rather than on every row: every row is under one. Project's say
+  "Everyone in acme/pump" (served) or "Everyone who opens <folder>" (local); Server's "This
+  server".
+- **H2-11. App › Files** is a seventh tab after the six (their indexes kept, so the agent's
+  `prefs.tab` still lands): Capture's photo and video sizes and folder (kept in `[capture]`, and
+  kept when Capture's own window changes them), the CAM export folder and the machine models'
+  source (the `plat::kv` values they were), and Home's recent count (`[home] recent_max`), list or
+  grid, and added folders (Remove). A typed value that is not one stays red in its field with the
+  reason under it and nothing is kept.
+- **H2-12. Saving says what and where.** App's settings take effect at once, as before, and the
+  page says "Saved units length in. It applies on this computer, for you." Project's are saved
+  with Save (they are files, a served project's the server's) and say what changed and to whom it
+  applies.
+- **H2-13. The project** of the open document is the nearest folder above it with a `.forgecad`,
+  else its repository, else its folder. It is served when its `.forgecad/remote.toml` names a
+  server; its project there is the document's top folder (a project is a top-level folder,
+  §6.2), read and written through `/api/project-settings`, the server checking editor or admin.
+  Its libraries (materials, vendors, CAM, wires) are listed with Open (the system's editor).
+- **H2-14. The certificate** in Settings › Server is the one this computer was shown: the app's
+  TLS records its issuer and end date on each handshake (read from its DER, no crate). Over plain
+  http it says there is none; in a page, that the browser checked it (a page is not told).
+- **H2-15. The JS console's screens are removed.** `/` keeps sign-in (password or passkey), reset
+  with a code, and, signed in, links into the app (Documents, Account, and Organization for an
+  admin), or, with no web build, a note that the CLI is the admin. Its old addresses
+  (`#/accounts` …) land on that page. `console.cjs` tests that page; `web/tests/home_org.cjs`
+  tests the app as the console.
+- **H2-16. The side column beside Home** folds to a 34 px rail of its three tabs (their words up
+  the rail, the Agent's running and waiting dots kept); a tab opens it on that tab, and the fold
+  (`side:fold`, at the strip's right) folds it again. It folds each time Home comes up. With
+  nothing open it opens on the Agent; a document opened before a tab was chosen shows its Model.
+- **H2-17. Organization is asked of each signed-in server** when Home reads its servers
+  (`/api/info`: `me.role` owner or admin, or `shares`); Settings › Server follows the site role
+  alone. A kept or linked Organization for someone who is not an admin is Documents.

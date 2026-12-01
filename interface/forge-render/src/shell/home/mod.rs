@@ -867,8 +867,14 @@ impl Shell {
         if !h.admin_jobs.is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
-        // Organization asked for but not (or no longer) an admin anywhere: Documents
-        if h.section == Section::Org && !h.admin_somewhere() && h.admin_jobs.is_empty() {
+        // Organization asked for but not (or no longer) an admin anywhere: Documents. (In a page
+        // the server is told of after the first frames: until then Organization waits, drawn
+        // as Documents.)
+        if h.section == Section::Org
+            && !h.admin_somewhere()
+            && h.admin_jobs.is_empty()
+            && (!cfg!(target_arch = "wasm32") || h.servers.as_ref().is_some_and(|s| !s.is_empty()))
+        {
             h.section = Section::Documents;
         }
     }

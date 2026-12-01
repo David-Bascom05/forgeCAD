@@ -705,7 +705,9 @@ impl Shell {
             .id_salt(("settings-page", tab))
             .auto_shrink([false, false])
             .show(&mut child, |ui| {
-                ui.set_max_width(760.0);
+                // long rows wrap at any width (a 480 px window too)
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                ui.set_max_width(ui.available_width().min(760.0));
                 clip = ui.clip_rect();
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                 if tab < SECTIONS.len() {
@@ -1041,7 +1043,9 @@ impl Shell {
             .id_salt("settings-project")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.set_max_width(760.0);
+                // long rows wrap at any width (a 480 px window too)
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                ui.set_max_width(ui.available_width().min(760.0));
                 ui.spacing_mut().item_spacing = vec2(S2, S2);
                 ui.label(RichText::new(&pr.root).font(theme::small()).color(t.ink2));
                 group(ui, &t, "New documents", note);
@@ -1277,7 +1281,9 @@ impl Shell {
             .id_salt("settings-server")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.set_max_width(760.0);
+                // long rows wrap at any width (a 480 px window too)
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                ui.set_max_width(ui.available_width().min(760.0));
                 ui.spacing_mut().item_spacing = vec2(S2, S2);
                 let j = match &sp.info {
                     None => {

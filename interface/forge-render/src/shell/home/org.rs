@@ -1026,7 +1026,9 @@ impl Shell {
                 .id_salt(("home-org", tab.key()))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    ui.set_max_width(1100.0);
+                    // long rows wrap at any width (a 480 px window too)
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                    ui.set_max_width(ui.available_width().min(1100.0));
                     ui.spacing_mut().item_spacing = vec2(S2, S2);
                     clip = ui.clip_rect();
                     let now = now_s();
