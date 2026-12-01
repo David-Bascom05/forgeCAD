@@ -310,6 +310,11 @@ fn param(name: &'static str, text: &str, dim: Dim) -> ToolParam {
     }
 }
 
+/// A param its field shows as a percentage of the ratio the text holds (a decal's opacity).
+pub fn percent(kind: &str, name: &str) -> bool {
+    kind == "decal" && name == "opacity"
+}
+
 /// A tool's form: its slots, params, words and flags.
 pub(super) type Form = (
     Vec<Slot>,
@@ -319,7 +324,7 @@ pub(super) type Form = (
 );
 
 /// The tools there are a Forge form for, by the ribbon's kind.
-pub const KINDS: [&str; 41] = [
+pub const KINDS: [&str; 42] = [
     "extrude",
     "revolve",
     "hole",
@@ -346,6 +351,7 @@ pub const KINDS: [&str; 41] = [
     "sketchpattern",
     "emboss",
     "import",
+    "decal",
     "split",
     "thicken",
     "direct",
@@ -500,6 +506,7 @@ pub(super) fn choices_of(kind: &str) -> Vec<Choice> {
         "ucs" => vec![c("Method", &[("On Plane", "plane"), ("3 Points", "plane3")])],
         "pattern" | "circular" | "mirror" => vec![c("Pattern", PATTERN_OF)],
         "emboss" => vec![c("Type", &[("Emboss", "emboss"), ("Engrave", "engrave")])],
+        "decal" => vec![c("Map", &[("Planar", "planar"), ("Cylinder", "cylinder")])],
         "import" => vec![c(
             "Output",
             &[("New Solid", "newsolid"), ("Join", "join"), ("Cut", "opcut")],
@@ -826,6 +833,16 @@ pub(super) fn form_of(kind: &str, c: &dyn Fn(&str) -> &'static str) -> Option<Fo
             vec![("wrap to cylinder", false)],
         ),
         "import" => (vec![], vec![], vec![("file", String::new())], vec![]),
+        "decal" => (
+            vec![slot("Faces", K::Faces), maybe("Position", K::Point)],
+            vec![
+                param("width", "20", Dim::Length),
+                param("turn", "0", Dim::Angle),
+                param("opacity", "100", Dim::Ratio),
+            ],
+            vec![("image", String::new())],
+            vec![("mirror", false)],
+        ),
         "split" => match c("Method") {
             "Split Face" => (
                 vec![slot("Faces", K::Faces), slot("Split Tool", K::Plane)],
@@ -1262,16 +1279,25 @@ impl FgTool {
                 out.push_str(&format!("param {}.{} = {}\n", self.name, p.name, p.text));
                 continue;
             }
-            let v = super::fg::parse_in(&p.text, p.dim, self.units)
-                .filter(|l| l.dim == p.dim)
-                .ok_or(ToolError::BadNumber {
-                    param: p.name,
-                    text: p.text.clone(),
-                })?;
-            let lit = Literal {
-                value: v.value,
-                dim: p.dim,
+            let bad = || ToolError::BadNumber {
+                param: p.name,
+                text: p.text.clone(),
             };
+            let value = if percent(self.kind, p.name) {
+                p.text
+                    .trim()
+                    .trim_end_matches('%')
+                    .trim()
+                    .parse::<f64>()
+                    .map_err(|_| bad())?
+                    / 100.0
+            } else {
+                super::fg::parse_in(&p.text, p.dim, self.units)
+                    .filter(|l| l.dim == p.dim)
+                    .ok_or_else(bad)?
+                    .value
+            };
+            let lit = Literal { value, dim: p.dim };
             out.push_str(&format!("param {}.{} = {}\n", self.name, p.name, lit.text()));
         }
         Ok(out)
@@ -1645,6 +1671,43 @@ impl FgTool {
                     } else {
                         ""
                     },
+                )
+            }
+            "decal" => {
+                let image = self.word("image");
+                if image.is_empty() {
+                    return Err(ToolError::NoForgeForm {
+                        tool: "Decal",
+                        why: "no image: put a .png or .jpg file beside the part and choose it".into(),
+                    });
+                }
+                let at = self
+                    .the("Position")
+                    .picks
+                    .first()
+                    .map_or(String::new(), |p| format!(", at: {p}"));
+                let map = if self.choice("Map") == "Cylinder" {
+                    ", map: \"cylinder\""
+                } else {
+                    ""
+                };
+                let mirror = if self.flag("mirror") { ", mirror: true" } else { "" };
+                // the defaults left out, as a hand-written decal leaves them: no turn and fully
+                // opaque; either set, both written (one form the dialog reads back)
+                let turned = self.value("turn").is_some_and(|v| v != 0.0);
+                let opaque = self.params.iter().find(|p| p.name == "opacity").is_some_and(|p| {
+                    p.expr.is_none() && p.text.trim().trim_end_matches('%').trim().parse::<f64>() == Ok(100.0)
+                });
+                let (turn, opacity) = if turned || !opaque {
+                    (", rotate: turn", ", opacity: opacity")
+                } else {
+                    skip.push("turn");
+                    skip.push("opacity");
+                    ("", "")
+                };
+                format!(
+                    "{n} = decal({image:?}, on: {}{at}{map}, width: width{turn}{opacity}{mirror})",
+                    self.all("Faces", " + ")?,
                 )
             }
             "import" => {

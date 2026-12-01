@@ -33,6 +33,7 @@ pub(crate) mod empty;
 pub mod env;
 pub mod fg;
 pub mod fgasm;
+pub mod fgdecal;
 pub mod fgdialog;
 pub mod fgdim;
 mod fgedit;
@@ -42,6 +43,7 @@ pub mod fgtool;
 pub mod harness_look;
 pub mod harness_ui;
 pub mod icons;
+pub mod import_ui;
 pub mod inspect;
 pub mod lib_form;
 pub mod machine;
@@ -52,6 +54,7 @@ pub mod machine_workholding;
 pub mod markup;
 pub mod materials;
 mod measure_ui;
+pub mod mode_view;
 pub mod occedit;
 pub mod panel;
 pub mod pcb;
@@ -162,6 +165,11 @@ pub enum Action {
     AttachDatasheet,
     Electronics(electronics::Tool),
     Open,
+    /// File > Import…: a FreeCAD, STEP, IGES, .brep or Parasolid file picked (the host's picker),
+    /// then the Import dialog.
+    Import,
+    /// The Import dialog's Choose…: the folder its part files go to (the host's picker).
+    ImportFolder,
     Undo,
     Redo,
     FitAll,
@@ -432,6 +440,8 @@ pub struct Shell {
     pub fg: Option<fg::FgPanel>,
     /// The selected feature's number on the model, on a Forge part (`fgdim.rs`).
     pub fg_dim: Option<fgdim::FgDim>,
+    /// The selected decal's grips on the model (`fgdecal.rs`).
+    pub fg_decal: Option<fgdecal::DecalHandles>,
     /// The view's switches for parts and for assemblies: kept for the session, each kind its own.
     pub overlays: [Overlays; 2],
     pub file_menu: bool,
@@ -449,10 +459,15 @@ pub struct Shell {
     style_set: Option<bool>,
     /// Measure, the section views, iProperties (`inspect.rs`).
     pub inspect: inspect::Inspect,
+    /// The view's state each mode (the design, an environment) set, put away while another is
+    /// shown (`mode_view.rs`).
+    pub mode_views: mode_view::ModeViews,
     /// A drawing is open: the Drawing environment instead of the model's.
     pub drawing: Option<drawing::DrawingEnv>,
     /// File > New Drawing's dialog.
     pub new_drawing: Option<drawing::NewDrawing>,
+    /// File > Import's dialog: the file's bodies, then its loading state, then its report.
+    pub import: Option<import_ui::ImportDlg>,
     /// A DWG file is open: AutoCAD's layout instead of the model's (`dwgdoc.rs`).
     pub dwgdoc: Option<dwgdoc::DwgDoc>,
     pub pcb: Option<pcb::Editor>,
@@ -532,6 +547,7 @@ impl Default for Shell {
             content: Default::default(),
             fg: None,
             fg_dim: None,
+            fg_decal: None,
             overlays: [PART_OVERLAYS, ASM_OVERLAYS],
             file_menu: false,
             sheet: sheet::SheetUi::new(),
@@ -541,8 +557,10 @@ impl Default for Shell {
             view_owned: false,
             style_set: None,
             inspect: Default::default(),
+            mode_views: Default::default(),
             drawing: None,
             new_drawing: None,
+            import: None,
             dwgdoc: None,
             pcb: None,
             electronics: None,
@@ -877,6 +895,7 @@ impl Shell {
             self.shortcuts(&ctx);
             self.drawing_ui(ui);
             self.new_drawing_window(&ctx);
+            self.import_window(&ctx);
             self.settings_window(&ctx);
             self.markup_ui(ui);
             return;
@@ -958,6 +977,7 @@ impl Shell {
         // a dialog holds its numbers while it's up; a sketch has its own
         if self.fg.as_ref().is_some_and(|p| p.tool.is_none()) && self.sketch.is_none() {
             self.fg_dim_ui(&ctx);
+            self.fg_decal_ui(&ctx);
         }
         self.thermo_probes(&ctx);
         self.thermo_ui(&ctx);
@@ -973,6 +993,7 @@ impl Shell {
         self.fg_params_window(&ctx);
         self.fg_issues_window(&ctx);
         self.cutlist_window(&ctx);
+        self.weld_edit_window(&ctx);
         self.sheet_ui(&ctx);
         self.machine_ui(&ctx);
         self.build_banner(ui);
@@ -985,6 +1006,7 @@ impl Shell {
         self.menus(&ctx);
         self.settings_window(&ctx);
         self.new_drawing_window(&ctx);
+        self.import_window(&ctx);
         self.markup_ui(ui);
     }
 
@@ -1745,6 +1767,8 @@ impl Shell {
         // Settings, the modal over everything (not while it takes a key for a command)
         } else if self.prefs.open && self.prefs.capture.is_none() {
             self.prefs.open = false;
+        } else if self.import_escape() {
+            // File > Import's dialog: as its ×
         } else if let Some(b) = self.sheet.bend_sim.as_mut().filter(|b| b.pending_replace.is_some()) {
             // the bend simulation's re-plan question: Esc is Keep mine (UX-LEAD)
             b.pending_replace = None;
@@ -1791,6 +1815,8 @@ impl Shell {
             self.sheet.vendor.open = false;
         } else if let Some(p) = self.fg.as_mut().filter(|p| p.params_open) {
             p.params_open = false;
+        } else if let Some(p) = self.fg.as_mut().filter(|p| p.weld_edit.is_some()) {
+            p.weld_edit = None;
         } else if let Some(p) = self.fg.as_mut().filter(|p| p.cutlist_open) {
             p.cutlist_open = false;
         } else if let Some(a) = self.fg.as_mut().and_then(|p| p.asm.as_mut()).filter(|a| a.bom_open) {
@@ -2020,6 +2046,7 @@ impl Shell {
                 ("New Symbol Library", Some(Action::NewElectronics(true))),
                 ("New Sheet Metal", Some(Action::Sheet(sheet::SheetCmd::NewPart))),
                 ("Open…", Some(Action::Open)),
+                ("Import…", Some(Action::Import)),
             ];
             // a Forge file is written when asked (Ctrl+S too)
             items.push((
