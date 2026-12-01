@@ -53,6 +53,11 @@ operations' API is the gaps worker's (§3.4), which they checked on 2026-11-30. 
   into its first part from there. Its dictation key and markup work over Home too. A phone-wide
   window (≤ 480 px) has room for Home only. (Pre-verify's render step found the agent's tests
   could not reach the Agent tab with nothing open; this is that fix.)
+
+- **H2 follow-ups (UX lead, UX OK 96e58cd3 for H1):** while Home is active the side column starts
+  collapsed to its tab strip and expands on a tab click (not hiding the Model tab, which would
+  change the strip's shape); with nothing open, it opens on the Agent tab rather than Model's
+  "No document open".
 - **No open document means Home.** It replaces "No document open", and that page's buttons move
   into Documents.
 - **The left nav** is 200 px wide: Documents, Account, Organization, Settings. Organization is shown
