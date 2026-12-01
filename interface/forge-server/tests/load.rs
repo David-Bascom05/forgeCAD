@@ -174,8 +174,15 @@ fn load_soak_holds_memory_and_latency() {
         for a in apps.iter_mut() {
             if now >= a.due && a.s.pending() < 4 {
                 v += 1.0;
-                if a.s.edit(set(a.param, v)).is_ok() {
-                    a.last = v;
+                // every 4th edit an apply-all group (M5): the second value is the one that stays
+                let r = if edits % 4 == 3 {
+                    a.s.edit_group(vec![set(a.param, v), set(a.param, v + 0.5)])
+                        .map(|_| v + 0.5)
+                } else {
+                    a.s.edit(set(a.param, v)).map(|_| v)
+                };
+                if let Ok(last) = r {
+                    a.last = last;
                     edits += 1;
                 }
                 a.due = now + gap;
@@ -201,6 +208,10 @@ fn load_soak_holds_memory_and_latency() {
             next_sample += 5.0;
             samples.push((el, proc_stat(pid).0, edits));
         }
+        // the sketches of this thread's forge-lang checks (each edit is checked here, as the app
+        // checks it on its UI thread), freed as the app frees them every frame: kept, they were
+        // ~24 KB an edit and ended a multi-hour soak at 12 GB in this process, not the server
+        forge_sync::release_sketches();
         std::thread::sleep(Duration::from_millis(2));
     }
     let t_end = Instant::now();

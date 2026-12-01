@@ -56,6 +56,13 @@ fn real(x: f64) -> String {
     }
 }
 
+/// A document's name as a product: its file name without the directories it has here or `.fg`.
+fn stem(doc: &str) -> String {
+    let n = forge_step::local_name(doc);
+    let n = n.strip_suffix(".fg").unwrap_or(n);
+    if n.is_empty() { "part".into() } else { n.into() }
+}
+
 fn quoted(s: &str) -> String {
     s.chars()
         .map(|c| if c.is_ascii_graphic() || c == ' ' { c } else { '_' })
@@ -124,6 +131,26 @@ pub fn export<P: Parts>(
     let mut used: BTreeMap<(DocId, u64), ()> = BTreeMap::new();
     let mut subs: Vec<DocId> = Vec::new();
     collect(asm, parts, &mut used, &mut subs, &mut Vec::new())?;
+    // each product named by its document's file name, never the path it has on this machine
+    // (a part with several bodies, or two documents of one name: `name-2`, ..)
+    let mut names: BTreeMap<DocId, String> = BTreeMap::new();
+    let mut taken: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut name_of = |doc: &DocId, body: Option<u64>| -> String {
+        let key = DocId(format!("{}#{}", doc.0, body.map_or(String::new(), |b| b.to_string())).into());
+        names
+            .entry(key)
+            .or_insert_with(|| {
+                let base = stem(&doc.0);
+                let mut n = base.clone();
+                let mut k = 2;
+                while !taken.insert(n.clone()) {
+                    n = format!("{base}-{k}");
+                    k += 1;
+                }
+                n
+            })
+            .clone()
+    };
     let mut products: BTreeMap<(DocId, u64), Product> = BTreeMap::new();
     for key in used.keys() {
         let body = bodies.get(key).ok_or_else(|| StepError::NoBody {
@@ -131,7 +158,7 @@ pub fn export<P: Parts>(
             body: key.1,
         })?;
         let opt = forge_step::Options {
-            name: format!("{}#{}", key.0.0, key.1),
+            name: name_of(&key.0, Some(key.1)),
             ..forge_step::Options::default()
         };
         let text = forge_step::export(body, &opt)
@@ -205,7 +232,7 @@ pub fn export<P: Parts>(
     let mut assemblies: BTreeMap<DocId, Product> = BTreeMap::new();
     for (doc, a) in levels {
         let sol = crate::solve(a, parts, &crate::Options { threads: 1 });
-        let n = quoted(&doc.0);
+        let n = quoted(&name_of(&doc, None));
         let prod = o.put(&format!("PRODUCT('{n}','{n}','',(#{pc}))"));
         let form = o.put(&format!("PRODUCT_DEFINITION_FORMATION('','',#{prod})"));
         let pd = o.put(&format!("PRODUCT_DEFINITION('design','',#{form},#{pdc})"));
@@ -254,7 +281,7 @@ pub fn export<P: Parts>(
         "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('ForgeCAD assembly'),'2;1');\n\
          FILE_NAME('{}','2000-01-01T00:00:00',(''),(''),'ForgeCAD','ForgeCAD','');\n\
          FILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 1 1 1 1 }}'));\nENDSEC;\nDATA;\n{}ENDSEC;\nEND-ISO-10303-21;\n",
-        quoted(name),
+        quoted(&stem(name)),
         o.data
     ))
 }

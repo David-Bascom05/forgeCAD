@@ -159,18 +159,29 @@ impl Camera {
 
     /// A point on the ray through this pixel `depth` ahead of the eye (along the view, not along the ray).
     pub fn point_at(&self, px: (f32, f32), depth: f32, width: u32, height: u32) -> [f32; 3] {
+        let (through, d) = self.ray(px, width, height);
+        // from the target's depth, not the eye: a parallel view's eye is far back, and so
+        // big a number would round away what's across the view
+        along(through, d, depth - self.dist)
+    }
+
+    /// The ray through this pixel: where it crosses the target's depth, and its way (one per unit
+    /// of depth along the view). Taken at the target, not the eye, so a parallel view's far eye
+    /// costs nothing in precision: a pixel and the point it lands on go back and forth exactly.
+    pub fn ray(&self, px: (f32, f32), width: u32, height: u32) -> ([f32; 3], [f32; 3]) {
         let (f, r, u) = self.axes();
         let tan = (self.fovy * 0.5).tan();
         let ny = (1.0 - px.1 / height as f32 * 2.0) * tan;
         let nx = (px.0 / width as f32 * 2.0 - 1.0) * tan * width as f32 / height as f32;
-        let d = along(along(f, r, nx), u, ny);
-        along(self.eye(), d, depth)
+        let through = along(along(self.target, r, nx * self.dist), u, ny * self.dist);
+        (through, along(along(f, r, nx), u, ny))
     }
 
     /// The pixel a point lands on, if ahead of the eye.
     pub fn pixel_of(&self, p: [f32; 3], width: u32, height: u32) -> Option<(f32, f32)> {
         let (f, r, u) = self.axes();
-        let v = along(p, self.eye(), -1.0);
+        // from the target, as `ray`: the far eye of a parallel view rounds nothing away
+        let v = along(along(p, self.target, -1.0), f, self.dist);
         let w = dot(v, f);
         if w <= 0.0 {
             return None;
@@ -505,6 +516,51 @@ mod tests {
         assert!(close(c.pixel_of(p, 800, 600).unwrap(), at, 0.05));
         c.set_parallel(false, 50.0);
         assert!(!c.parallel && (c.fovy - PERSPECTIVE_FOVY).abs() < 1e-3);
+    }
+
+    /// A sketch's view: square on to its plane by a parallel lens. A point on the plane and the
+    /// pixel it lands on go back and forth exactly, at the frame's corners as at its centre and
+    /// for a big part as for a small one (a parallel view's eye is a thousand radii back); a
+    /// hole's rim and its bottom, a bore's depth apart, land on the same pixel anywhere in it.
+    #[test]
+    fn a_sketch_view_maps_pixels_to_its_plane_exactly_and_sees_no_bore_walls() {
+        let (w, h) = (1920u32, 1080u32);
+        for (centre, radius) in [
+            ([60.0f32, 40.0, 12.0], 72.0f32),
+            ([4000.0, -2500.0, 300.0], 5000.0),
+        ] {
+            let mut c = Camera::fit(centre, radius);
+            c.pitch = PITCH_END;
+            c.yaw = -core::f32::consts::FRAC_PI_2;
+            c.set_parallel(true, radius);
+            c.fit_to(radius, w, h);
+            // a small corner of a big part, zoomed right in: the eye stays back
+            c.zoom_at(centre, 20.0);
+            let half = c.dist * (c.fovy * 0.5).tan();
+            let mm_px = 2.0 * half / h as f32;
+            for px in [
+                (0.5, 0.5),
+                (w as f32 - 0.5, 0.5),
+                (0.5, h as f32 - 0.5),
+                (w as f32 - 0.5, h as f32 - 0.5),
+                (w as f32 * 0.5, h as f32 * 0.5),
+            ] {
+                let (from, d) = c.ray(px, w, h);
+                // onto the plane z = centre's
+                let s = (centre[2] - from[2]) / d[2];
+                let p = along(from, d, s);
+                let back = c.pixel_of(p, w, h).unwrap();
+                assert!(close(back, px, 0.01), "{back:?} for {px:?}");
+                // the point found lies on the plane, to a hundredth of a pixel
+                assert!((p[2] - centre[2]).abs() < mm_px * 0.01, "{p:?}");
+                let deep = [p[0], p[1], p[2] - 12.0];
+                let bottom = c.pixel_of(deep, w, h).unwrap();
+                assert!(
+                    close(bottom, back, 0.25),
+                    "a bore wall shows: {bottom:?} {back:?}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -307,6 +307,36 @@ pub fn hash_body(b: &forge_topo::Body) -> u64 {
 /// The protocol's limits on one op (checked before anything else, on the server).
 pub const MAX_OP_TEXT: usize = 256 << 10;
 pub const MAX_NAME: usize = 256;
+/// The most ops one edit (an apply-all group, DESIGN.md §4.2) may carry.
+pub const MAX_GROUP: usize = 256;
+/// The largest message a client may send, in bytes (a server reads no larger frame).
+pub const MAX_UP: usize = 512 << 10;
+
+/// Refuses an edit the server would refuse for its shape alone, before it is sent: no ops, more
+/// than [`MAX_GROUP`], an op outside [`check_limits`], or a message over [`MAX_UP`]. A client
+/// checks this before it applies an edit locally (an edit it sent and the server could not read
+/// would stop the connection, and be resent on every reconnect).
+pub fn check_edit(edit: &Edit) -> Result<(), Refusal> {
+    edit.check_limits()?;
+    let bytes = wire::Up::Op {
+        base: u64::MAX,
+        id: u64::MAX,
+        op: edit.clone(),
+    }
+    .text()
+    .len();
+    if bytes > MAX_UP {
+        return Err(Refusal::Invalid {
+            why: format!(
+                "this edit is {} KiB, and one shared edit holds at most {} KiB. Make it in \
+                 smaller steps.",
+                bytes >> 10,
+                MAX_UP >> 10
+            ),
+        });
+    }
+    Ok(())
+}
 
 /// Refuses an op outside the protocol's limits: a text over [`MAX_OP_TEXT`], a name over
 /// [`MAX_NAME`] or with characters a name cannot have, a non-finite value.
@@ -336,6 +366,7 @@ pub fn check_limits(op: &Op) -> Result<(), Refusal> {
             names.extend([id.as_str(), arg.as_str()]);
             texts.push(text);
         }
+        Op::SetParamText { text, .. } => texts.push(text),
         Op::Rename { from, to } => names.extend([from.as_str(), to.as_str()]),
         Op::SetProperty { key, text } => {
             names.push(key);
@@ -366,16 +397,32 @@ pub fn path_ok(n: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "_.[],".contains(c))
 }
 
-/// A run's errors counted by kind: what an op's check compares (a new error is one of a kind
-/// the head had fewer of).
-pub type Counts = std::collections::BTreeMap<&'static str, usize>;
+/// What a check keeps of the head's evaluation for the next op on it: its errors counted by
+/// kind (what an op's check compares: a new error is one of a kind the head had fewer of) and
+/// its params' values and dimensions (what applying a `SetParam` checks, and what its inverse
+/// sets back), so the head is not evaluated again per op.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Counts {
+    errors: std::collections::BTreeMap<&'static str, usize>,
+    params: Vec<(forge_lang::error::ParamKey, Option<forge_lang::error::Literal>)>,
+}
+
+impl Counts {
+    /// How many errors of this kind.
+    pub fn get(&self, kind: &str) -> Option<&usize> {
+        self.errors.get(kind)
+    }
+}
 
 fn counts(r: &forge_lang::Run) -> Counts {
-    let mut c = Counts::new();
+    let mut errors = std::collections::BTreeMap::new();
     for e in &r.errors {
-        *c.entry(e.kind()).or_default() += 1;
+        *errors.entry(e.kind()).or_default() += 1;
     }
-    c
+    Counts {
+        errors,
+        params: forge_lang::edit::param_values(r),
+    }
 }
 
 /// forge-lang's check of an op on `head` (as `edit::apply_checked`, without the reach): applied,
@@ -389,39 +436,43 @@ pub fn validate(
     dir: Option<std::path::PathBuf>,
     root: Option<std::path::PathBuf>,
 ) -> Result<(String, Counts), Refusal> {
-    validate_edit(head, head_counts, &Edit::One(op.clone()), dir, root)
+    validate_edit(head, head_counts, &Edit::One(op.clone()), dir, root).map(|(t, c, _)| (t, c))
 }
 
+/// An edit's check on the head: its text, the text's error counts, and its exact inverse (undo),
+/// computed here so that a server counts the inverse's cost against the same validation budget
+/// as the check itself (the M5 review's M1: a group's inverse is a parse per op).
+pub type Checked = (String, Counts, Option<Edit>);
+
+/// [`validate`] for an edit (one op or a group): the group is checked once, on its result.
 pub fn validate_edit(
     head: &str,
     head_counts: Option<&Counts>,
     op: &Edit,
     dir: Option<std::path::PathBuf>,
     root: Option<std::path::PathBuf>,
-) -> Result<(String, Counts), Refusal> {
+) -> Result<Checked, Refusal> {
     let lang = |e: forge_lang::error::Error| Refusal::Lang {
         kind: e.kind().into(),
         text: e.text(),
     };
-    let text = op
-        .apply(
-            head,
-            &forge_lang::edit::At {
-                dir: dir.clone(),
-                root: root.clone(),
-            },
-        )
-        .map_err(lang)?;
+    let at = forge_lang::edit::At {
+        dir: dir.clone(),
+        root: root.clone(),
+    };
     let opts = forge_lang::Options {
         build: false,
         dir,
         root,
         ..forge_lang::Options::default()
     };
+    // the head as its last check found it (else evaluated once here): its params' values spare
+    // applying the op, and its inverse, an evaluation of the head each
     let before = match head_counts {
         Some(c) => c.clone(),
         None => counts(&forge_lang::run(head, opts.clone(), Default::default()).0),
     };
+    let (text, inv) = op.apply_inverse(head, &at, &before.params).map_err(lang)?;
     let (after, _) = forge_lang::run(&text, opts, Default::default());
     let now = counts(&after);
     if let Some(e) = after
@@ -431,11 +482,13 @@ pub fn validate_edit(
     {
         return Err(lang(e.clone()));
     }
-    Ok((text, now))
+    Ok((text, now, inv))
 }
 
-/// The wire protocol's version: a client of another version is refused at Hello.
-pub const PROTOCOL: u32 = 3;
+/// The wire protocol's version: a client of another version is refused at Hello. 4: a group is
+/// rebased op by op (was: refused once another author had edited), so a client's optimistic view
+/// of it is the server's only between builds of the same version.
+pub const PROTOCOL: u32 = 4;
 
 /// This build's kernel: the pinned toolchain and the hash of the kernel's and the language's
 /// sources (build.rs). Geometry is bit-identical only between equal kernels, so a room holds one.
