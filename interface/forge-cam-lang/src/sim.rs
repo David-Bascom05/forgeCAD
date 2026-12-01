@@ -388,10 +388,10 @@ impl Cam {
         // certified checker's (G2, G3), not this one's
         let mut work = vec![];
         if let Some(f) = &s.fixture {
-            for (name, a, b) in f.boxes() {
+            for (i, (name, a, b)) in f.boxes().into_iter().enumerate() {
                 // named by the device (its name, then the piece's): a vise's `base` is not
                 // the machine's
-                work.push(collide::part_body(
+                let mut body = collide::part_body(
                     &setup,
                     &format!("{} {name}", f.name),
                     &[forge_machine::def::Prim::Box {
@@ -399,7 +399,12 @@ impl Cam {
                         max: mv(b),
                     }],
                     collide::Role::Fixture,
-                ));
+                );
+                // a shaped piece (a modelled jaw, its exact faces) is here its bounding box, a
+                // superset: a contact with it is possible, never claimed a Hit (the tool against
+                // its exact faces is the certified checker's, G2/G3)
+                body.superset = i >= f.pieces.len();
+                work.push(body);
             }
         }
         // the stock as given, against the machine and the tool's holder and shank (never the
