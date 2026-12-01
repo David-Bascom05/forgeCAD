@@ -168,6 +168,49 @@ impl Body {
         })
     }
 
+    /// The body grown sideways by d ≥ 0: {z0 ≤ z ≤ z1, ρ ≤ w(z) + d}, the union of the body
+    /// moved by every horizontal shift of length at most d (a point within d of the axis, moved
+    /// back, is within w(z) of it). Every ρ of the chain, an arc's centre's included, moved out by
+    /// d exactly (an arc's ends stay on its circle, its radius kept), with a cap out to d at each
+    /// end. None when a sum would round (TwoSum checks each), or d is not a finite d ≥ 0.
+    pub fn grown(&self, d: f64) -> Option<Body> {
+        if !(d.is_finite() && d >= 0.0) {
+            return None;
+        }
+        if d == 0.0 {
+            return Some(self.clone());
+        }
+        // ρ + d exactly, or None: TwoSum's error term is zero
+        let mv = |p: [f64; 2]| -> Option<[f64; 2]> {
+            let s = p[0] + d;
+            let bb = s - p[0];
+            let err = (p[0] - (s - bb)) + (d - bb);
+            (err == 0.0 && s.is_finite()).then_some([s, p[1]])
+        };
+        let mut chain = Vec::with_capacity(self.chain.len() + 2);
+        chain.push(PSeg::Line {
+            a: [0.0, self.z0],
+            b: [d, self.z0],
+        });
+        for sg in &self.chain {
+            chain.push(match *sg {
+                PSeg::Line { a, b } => PSeg::Line { a: mv(a)?, b: mv(b)? },
+                PSeg::Arc { a, b, c, r, ccw } => PSeg::Arc {
+                    a: mv(a)?,
+                    b: mv(b)?,
+                    c: mv(c)?,
+                    r,
+                    ccw,
+                },
+            });
+        }
+        chain.push(PSeg::Line {
+            a: [d, self.z1],
+            b: [0.0, self.z1],
+        });
+        Body::new(chain, self.part).ok()
+    }
+
     /// The radius function's range over the heights z (within [z0, z1]).
     fn w_range(&self, z: Ival) -> Ival {
         let mut out = Ival {
@@ -420,6 +463,15 @@ pub struct Shape {
 }
 
 impl Shape {
+    /// Each body grown sideways (`Body::grown`): the cutters by `cutter`, the rest by `other`.
+    pub fn grown(&self, cutter: f64, other: f64) -> Option<Shape> {
+        let mut bodies = Vec::with_capacity(self.bodies.len());
+        for b in &self.bodies {
+            bodies.push(b.grown(if b.part == Part::Cutter { cutter } else { other })?);
+        }
+        Some(Shape { bodies })
+    }
+
     pub fn rmax(&self) -> f64 {
         let mut m = 0.0f64;
         let mut i = 0;
@@ -717,5 +769,43 @@ mod tests {
         assert!(s.lo < 0.0 && s.hi > 0.0);
         // tan(59°) for a 118° drill point
         assert!((tan_deg(59.0) - 1.6642794823505178).abs() < 1e-14);
+    }
+
+    #[test]
+    fn a_grown_body_is_the_body_moved_sideways_by_at_most_d() {
+        let d = 0.125;
+        for cut in [
+            Cutter::Flat { d: 6.0 },
+            Cutter::Ball { d: 6.0 },
+            Cutter::Bull { d: 8.0, re: 1.0 },
+        ] {
+            let t = assemble(&cut, 15.0, 6.0, 30.0, None).unwrap();
+            let g = t.grown(2.0 * d, d).expect("exact");
+            for (b, gb) in t.bodies.iter().zip(&g.bodies) {
+                let dd = if b.part == Part::Cutter { 2.0 * d } else { d };
+                assert_eq!((gb.z0, gb.z1), (b.z0, b.z1), "the same heights");
+                assert!((gb.rmax - b.rmax - dd).abs() < 1e-12);
+                // a point of the body moved sideways by up to dd is in the grown body; its
+                // distance outside grows by at most dd and never by less than 0
+                for k in 0..200 {
+                    let z = b.z0 + (b.z1 - b.z0) * (k as f64 + 0.5) / 200.0;
+                    for j in 0..20 {
+                        let rho = 0.5 * b.rmax * j as f64 / 10.0;
+                        let s0 = b.sd_rz(p(rho), p(z)).mid();
+                        let s1 = gb.sd_rz(p(rho), p(z)).mid();
+                        assert!(s1 <= s0 + 1e-9, "{cut:?} ρ {rho} z {z}: {s1} > {s0}");
+                        assert!(s1 >= s0 - dd - 1e-9, "{cut:?} ρ {rho} z {z}: {s1} < {s0} - {dd}");
+                        // inside the body ⇒ inside the grown one even moved by dd
+                        if s0 <= 0.0 {
+                            assert!(gb.sd_rz(p(rho + dd), p(z)).lo <= 1e-9);
+                        }
+                    }
+                }
+            }
+        }
+        // a sum that would round is refused, never rounded
+        let t = assemble(&Cutter::Flat { d: 6.0 }, 15.0, 6.0, 30.0, None).unwrap();
+        assert!(t.bodies[0].grown(1e-300).is_none());
+        assert!(t.bodies[0].grown(-1.0).is_none() && t.bodies[0].grown(f64::NAN).is_none());
     }
 }

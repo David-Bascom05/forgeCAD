@@ -335,6 +335,8 @@ const WORDS: &[&str] = &[
     "replaces",
     "model_file",
     "model_rot",
+    // what a person calls it (a maker's product name and part number); the record's name otherwise
+    "label",
 ];
 
 fn bad(rec: &str, field: &str, why: impl Into<String>) -> WhError {

@@ -155,6 +155,17 @@ fn asm_groups(s: &Shell) -> Option<Vec<Group>> {
                 )],
                 vec![],
             ),
+        
+            g(
+                "Simplify",
+                vec![go(
+                    "Simplify",
+                    "simplify",
+                    Action::Fg(FgCmd::Simplify),
+                    s.simplify.panel.is_some(),
+                )],
+                vec![],
+            ),
         ]),
         2 => Some(
             vec![g(
@@ -475,6 +486,15 @@ fn groups(s: &Shell) -> Vec<Group> {
                         action,
                         on,
                     },
+                    // Inventor's Simplification panel, here with the other commands that make
+                    // a part of another kind from this one (its own group could not fold at
+                    // 480 px: tests/narrow_reach.rs)
+                    go(
+                        "Simplify",
+                        "simplify",
+                        Action::Fg(FgCmd::Simplify),
+                        s.simplify.panel.is_some(),
+                    ),
                 ],
                 vec![],
             )
