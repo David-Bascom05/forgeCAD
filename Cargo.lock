@@ -170,6 +170,7 @@ dependencies = [
  "forge-lang",
  "forge-library",
  "forge-machine",
+ "forge-machine-builder",
  "forge-machine-lang",
  "forge-material",
  "forge-math",
@@ -449,6 +450,7 @@ name = "forge-machine-builder"
 version = "0.1.0"
 dependencies = [
  "forge-dirs",
+ "forge-geom",
  "forge-lang",
  "forge-library",
  "forge-machine",

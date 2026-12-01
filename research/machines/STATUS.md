@@ -1,0 +1,142 @@
+# Machine models and collision branches: status
+
+Survey taken 2026-11-30 against origin/main 51b35d07, on branch
+`claude/repo-review-mbdrlj-machines`. For each branch: what it adds, whether its content is on main
+(a trial `git merge` onto main: which files it would still change once conflicts take main's newer
+side), and what this job did with it.
+
+"On main" below means the trial merge adds nothing outside conflicts, and in every conflict main's
+side is the later version of the same work (the train 7 / train 8 squash merges, #60 and #61,
+carried these branches). `git cherry` reports hundreds of unmatched commits on some of them only
+because the trains were squashed.
+
+| Branch | Contents | State vs main | Decision |
+|---|---|---|---|
+| machines/haas-models-vmc | Haas VMC batch from Haas's own models: VF-1, VF-3, VF-4, VF-5/40, VF-2YT, Mini Mill, TM-1, TM-2, DM-1, DM-2, DT-2 (11 machines): per-body meshes (LFS), measured body parts (`base`, `saddle`, `enclosure` new; `table`, `head` refitted), records in haas.toml, `tools/machines/import_haas.py` batch converter, `research/cam/machines/haas/model-measures.json`, 33 sweep-diff digest rows. 4 commits beyond haas-model-import. | Not on main. Built on ded2d224 (before main's datum fix 50a492c2, which moved every table onto the part mount's datum): 22 conflicting files. | Merged (step 3), conflicts resolved keeping both: Haas's measured bodies, and the datum rule (each table's top exactly at its part mount). |
+| machines/haas-model-import | STEP assembly import, model split by part name, `machine model attach/list/check/remove/split/ship/fetch`, VF-2 and UMC-750 shipped meshes in LFS, bodies measured from Haas's models. | On main (train 7, #60). Trial merge: 8 conflicts, main's side newer in each (STEP `instance_path`, `incomplete_placements`; .lfsconfig also excluding workholding models). | Nothing to merge; ancestor of haas-models-vmc, so it is recorded as merged by that merge. |
+| machines/haas-bodies | VF-2 base/column/saddle, UMC-750 base/column, enclosures, way covers (envelopes, cited). | On main (#60); main's parts are the later measured ones. | Nothing to merge (ancestor of haas-models-vmc). |
+| machines/display-bodies | `check = false` display-only bodies. | On main (trial merge empty). | Nothing to merge. |
+| machines/spinner-u5-620-fit | spinner-u5-620 record, B/C fitted from the RPTU/Spinner dataset log. | On main. One conflict: main has the later fitted tool-change time (5.8 s, cited) where the branch has the 0.001 s placeholder. | Nothing to merge. |
+| machines/real-collision | Collision on the bodies' real part geometry (`real_trees`, `collide::check_with`), tests/real_collision.rs. | 0 commits ahead: fully merged. | Nothing to merge. |
+| cam/sim-vise-haas | The flange on the VF-2 in the real Haas vise; camsim drawn = checked (1170 → 3); CAM-SIM handoff. | On main (#61 and after). A trial merge would add only a duplicate `SEAT_TOL` (a build error) and an older `powi` in a test. | Not merged (it would break the build and adds nothing). |
+| cam/sim-machine | The sim's machine view, VF-2 flange clip, attached models drawn. | On main; every conflict is main's later version (shipped models drawn, `draw_checked`). | Not merged. |
+| cam/workholding-haas | Haas Tooling vise models. | 0 commits ahead: fully merged. | Nothing to merge. |
+| fix/query-interference-refusal | Interference query refusal. | 0 commits ahead: fully merged. | Nothing to merge. |
+| fix/overlap-interference-speed | forge-asm: an interference proven from the meshes needs no exact boolean (6 s → 0.04 s on a thread grown into its nut); `asm_certify` tests. | Not on main; merges clean. | Left out. It is an assembly's interference check, not a machine's collision, and its own measurements show the unedited assemblies built slower (joints.fg +0.47%, post_kit.fg +1.1%, hinge_pin.fg +0.2%: the certificate tried on touching pairs), over the speed rule's 0.25%. Needs a cheaper trigger, or the owner's call on the trade, before it lands. |
+| bendsim/* (contact-tint, hems, next, next-after-t7, showcase, tools) | 557d0db3c "bendsim contacts: the part against itself (self_collision), on both pieces": the press-brake simulator's part-vs-itself check. | Not on main. | Out of scope (press brake, not CNC machines): not merged here, left for the owner (master's note). |
+
+The only unmerged commit on any origin branch mentioning self-collision is the bendsim one above;
+the CNC self-collision sweep is on main (kernel/forge-machine/tests/collide.rs,
+`builtin_machines_have_no_self_collision_in_travel`, over the records' envelopes).
+
+## Results
+
+### Merged
+
+- machines/haas-models-vmc (9d6087d0): the 11 Haas VMCs from Haas's models. Its tables were 1 mm
+  under their part mount's datum (the generator's margin shrink, which main had fixed by hand in
+  50a492c2): each now has its top on the datum, and tools/machines/haas.py generates that, so
+  rerunning it reproduces every committed Haas record and part (it did not before: main's datum
+  fix existed only in the `.fg` files).
+
+### Models cleaned up (d850b00c)
+
+- Layout: `kernel/forge-machine/data/models/<maker>/<machine>/` (13 Haas machines), meshes in
+  Git LFS; each `models.toml` is now plain text (not LFS), so every clone and CI checks the index.
+- Every index complete (forge-machine-builder tests/shipped_models.rs): every mesh listed, every
+  listed body in the record, its Haas source file named. Sources: research/machines/model-sources.md.
+- Every part `.fg` builds valid and lies in its envelope (forge-machine-lang tests/parts.rs, over
+  every built-in), each part mount's datum is its real part's top (tests/datum.rs).
+- Drawn = checked: each shipped table's drawn mesh has its top on the part mount's datum (to
+  models::TOL) and lies inside its checked body. Where another checked body's mesh reaches past
+  its body, the overhang is pinned (it can only shrink). Those are follow-ups for the records'
+  owner:
+  - heads (every VMC): Haas's head model is the whole Z casting and spindle; the records check
+    the housing over the nose. Near the work this is the drive keys 9 to 11 mm below the nose face
+    (VF-2, UMC-750, VF-5/40); the rest is the casting 400 to 850 mm above it;
+  - the VF-2's saddle (its X way covers, 693 mm) and base (196 mm), and the UMC-750's base
+    castings, cradle (48 mm), platter (33 mm, the drive below it), support-r (31 mm).
+- Fixed: the VF-2's checked saddle and base estimates were centred at x 0, but Haas's model, and
+  the record's own column, put them at the X travel's middle (x 381). Moving them cut the drawn
+  overhang from 1074 to 693 mm (saddle) and from 342 to 196 mm (base). Every collision test still
+  passes.
+- Removed: the VF-5/40's `saddle`, a 20 mm stand-in box (Haas's model has no saddle part to
+  measure), with its part and digest row.
+- Self-collision: the envelope sweep over every built-in (kernel/forge-machine tests/collide.rs)
+  passes as before, and is extended to the real parts of every machine with a shipped model
+  (forge-machine-lang tests/real_self_collision.rs). A pair the envelopes prove clear is clear on
+  the parts inside them; each pair they find meeting is checked on the parts at that pose. Only
+  the UMC-750's head against its tilted cradle and platter remains, at the ends of travel: not
+  proven clear on Haas's measured parts, pinned. Sweeping the real parts through the trunnion's
+  whole travel took over 20 minutes, so the test checks the pose instead.
+
+### Real collision in certification (22d04245)
+
+`forgecad cam` never ran the machine collision check: only the app's simulation did. So a VF-2
+plan with the vise 30 mm into the table certified in full. A setup placed with `at:` on a
+forge-machine machine now has its posted program played on the machine's real parts, against
+the tool, the holder, the workholding and the stock (machine_collision, G5):
+- a contact refuses the program (`MachineCollision`, with the line, the bodies and a fix);
+- a workholding base into the table refuses it (`WorkholdingOffTable`, with the `at:` that seats
+  it);
+- a workholding above the table is a warning, with the same fix;
+- a `grbl` program (tool lengths set by hand) is not played, and the reply says so;
+- a check that outruns its span budget stops and says which lines it did not check;
+- a machine whose meshes are not downloaded is named in a warning, with the fetch command.
+  Nothing checked depends on the meshes.
+
+Every existing example keeps its exit code and its program. The forge-cam-lang suite passes in
+full, kept programs included. Cost: the check plays every move against the machine. bracket_cam
+went from 0.5 s to 1.9 s and mold_core_cam from 3.9 s to about 8.5 s; the budget caps the
+worst case (a GRBL flange ran for minutes before it existed).
+
+### Examples (3-axis; docs/cam.md "On real machines"; forge-cam-lang tests/real_machines.rs)
+
+| plan | machine | result |
+|---|---|---|
+| pump_cover_cam.fg | haas-vf-2, haas-vise-05-0404 | certified in full |
+| clamp_bar_cam.fg | haas-mini-mill, haas-vise-05-0405 | certified in full |
+| sensor_mount_crash_cam.fg | haas-umc-750 (B0 C0), vise along Y, 80 mm off centre | refused: the vise's drive end into support-r, with the fix |
+| sensor_mount_cam.fg | haas-umc-750 (B0 C0), vise across X, centred | certified in full |
+
+The TM-1 was tried for the second example and dropped: it has no tool changer, so a program
+with M6 cannot be played on it, and the check would only be reported as not run.
+
+On the real parts (trees) the check proves clearances but never a definite hit: a box against a
+part's mesh that it cannot prove clear is "not proven clear, by up to N mm", and certification
+refuses it as it refuses any unproven check. The crash example's contact is of that kind: its
+drive box overlaps the support's real part by up to 58 mm.
+
+
+### Honest certification, and the meshes as collision geometry (next)
+
+The owner asked that the realistic models be the collision geometry. Where this stands:
+
+- What certification collides against today: each checked body's `.fg` part, the box Haas's
+  model was measured to, compiled to its exact faces (`real_trees`). Nothing comes from the
+  meshes. Those parts do not hold everything Haas's model has, so certification now says so:
+  per placed setup, "checked against `haas-vf-2`'s measured bodies; known uncontained machine
+  regions (...): base (up to 197 mm outside), column (53), head (9.3), saddle (693)". This is
+  in the CLI text, in JSON `machines[]`, in the app's Setups chip ("certified · 4 known machine
+  gaps", the regions on hover) and in the simulation's Checks. The regions are each shipped
+  index's ledger (`uncontained`, `outside`: `forgecad machine model ledger`; plain text, so known
+  without the meshes). A plan whose tool, holder or workholding comes near one is warned of.
+- The app offers the fixes: "Seat the workholding on the table (at: ...)" applies the offset
+  that seats it, and "Edit setup" opens the setup on a machine collision. GUI tests:
+  forge-render tests/cam_ui.rs (`a_real_machine_plan_says_what_it_was_checked_against`,
+  `a_vise_into_the_table_offers_the_offset_that_seats_it`,
+  `a_machine_collision_is_shown_with_its_bodies_and_the_setup_to_edit`), on lavapipe.
+- Found on the way: the vise's own `base` piece was read as the machine's `base` (contacts carry
+  names only), so the crash plan's vise base into the trunnion support was reported as the
+  machine's own possible contact (a warning). The workholding's pieces are now named by device
+  (`haas-vise-05-0404 base`), and that contact correctly refuses the plan too.
+- The meshes as collision geometry are the follow-up PR. `forgecad machine model sag` (with
+  `tools/machines/import_haas.py --sag` on the archives of the haas-3d-models branch, never
+  committed) measures how far each body's real surface may lie from its mesh. Its first result,
+  the VF-2 at a 20 mm step: table, column and saddle within the step, base 57 mm, head 854 mm.
+  The shipped meshes were cut before main's STEP reader learned to place more assembly uses,
+  so they miss real parts of Haas's machines. The follow-up re-ships all 13 machines with
+  today's reader, measures the sag on them, builds multi-box envelopes that hold mesh plus sag
+  (one hull box would engulf the UMC-750's work zone), and takes the meshes as host-supplied
+  data in the collision check (so native = wasm). Then it re-pins, re-checks every example and
+  lists what flips, with why.

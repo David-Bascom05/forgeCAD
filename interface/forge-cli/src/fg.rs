@@ -462,6 +462,10 @@ impl Session {
             }
             c => format!("certification: {c}\n"),
         });
+        // what each placed setup was checked against on its machine, and what that leaves out
+        for m in &cam.machines {
+            text.push_str(&format!("  {}: {}\n", m.setup, m.words()));
+        }
         let file = if a.words.first().is_some_and(|w| w == "sheet") {
             Some(cam.sheet().into_bytes())
         } else {

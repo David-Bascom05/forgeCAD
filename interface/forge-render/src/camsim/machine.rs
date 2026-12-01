@@ -281,14 +281,50 @@ impl MachineView {
             let i = self.tl.seg_at(t)?;
             Some(self.tl.segs[i].op as usize)
         };
-        for c in &self.run.contacts.contacts {
+        // one issue per contact (a pair of bodies), at its first move, its span marked to its
+        // last: a static contact (a vise into a trunnion support) meets on every move, and is
+        // still one contact, as certification counts it
+        let mut groups: Vec<(&forge_machine::collide::Contact, f64, f64, usize)> = Vec::new();
+        // the machine's: a pair with a machine body (the tool against the stock and the
+        // workholding is the certified checks', exact; as certification's machine check takes it)
+        let mine = |x: &str| self.run.def.bodies.iter().any(|b| b.name == x);
+        for c in self.run.contacts.contacts.iter().filter(|c| mine(&c.a) || mine(&c.b)) {
             let g = &segs[c.segment];
-            let (s, word) = match c.verdict {
-                Verdict::Hit { s, .. } => (s, "hits"),
-                Verdict::Near { s0, .. } => (s0, "comes within the clearance of"),
+            let s = match c.verdict {
+                Verdict::Hit { s, .. } => s,
+                Verdict::Near { s0, .. } => s0,
                 Verdict::Clear => continue,
             };
             let t = g.t0 + s * g.t_stop.max(g.t_min);
+            match groups.iter_mut().find(|x| x.0.a == c.a && x.0.b == c.b) {
+                Some(x) => {
+                    x.2 = x.2.max(g.t0 + g.t_stop.max(g.t_min));
+                    x.3 += 1;
+                    // a hit anywhere makes the contact's verdict a hit
+                    if matches!(c.verdict, Verdict::Hit { .. }) && !matches!(x.0.verdict, Verdict::Hit { .. }) {
+                        x.0 = c;
+                    }
+                }
+                None => groups.push((c, t, t, 1)),
+            }
+        }
+        let machine = self.run.def.called().to_string();
+        for (c, t, last, n) in groups {
+            let g = &segs[c.segment];
+            let one = |x: f64| {
+                let s = format!("{:.1}", (x * 10.0).round() / 10.0);
+                s.trim_end_matches(".0").to_string()
+            };
+            let (s, word) = match c.verdict {
+                Verdict::Hit { s, .. } => (s, "hits".to_string()),
+                Verdict::Near { s0, gap_lo, .. } if gap_lo < 0.0 => (s0, format!("may reach {} mm into", one(-gap_lo))),
+                Verdict::Near { s0, .. } => (s0, format!("comes within {} mm of", one(self.run.def.clearance))),
+                Verdict::Clear => continue,
+            };
+            // what meets the machine first, the machine's body after it (as certification says it)
+            let (job, body) = if mine(&c.a) && !mine(&c.b) { (&c.b, &c.a) } else { (&c.a, &c.b) };
+            let (b, a) = (self.run.called(job), format!("the machine's {}", self.run.called(body)));
+            let moves = if n == 1 { String::new() } else { format!(", in {n} moves") };
             out.push(Marker {
                 op: op_at(t),
                 setup: self.setup,
@@ -304,15 +340,13 @@ impl MachineView {
                     _ => tip_at(c.segment, s),
                 },
                 t,
-                text: format!(
-                    "line {}: {} {word} {} (posted program on {})",
-                    c.line, c.b, c.a, self.run.def.name
-                ),
-                row: format!("line {} \u{b7} {} {word} {}", c.line, c.b, c.a),
+                text: format!("line {}: {b} {word} {a}{moves} (posted program on {machine})", c.line),
+                row: format!("line {} \u{b7} {b} {word} {a}{moves}", c.line),
                 tool: String::new(),
                 part: String::new(),
                 region: None,
                 planned: false,
+                until: (last > t).then_some(last),
             });
         }
         for v in &self.run.tl.violations {
@@ -372,6 +406,7 @@ impl MachineView {
                 part: String::new(),
                 region: None,
                 planned: false,
+                until: None,
             });
         }
         // the workholding off the table: the work offset (`at:`) puts its base above the table
@@ -402,6 +437,7 @@ impl MachineView {
                 part: String::new(),
                 region: None,
                 planned: false,
+                until: None,
             });
         }
         out.sort_by(|a, b| a.t.total_cmp(&b.t));

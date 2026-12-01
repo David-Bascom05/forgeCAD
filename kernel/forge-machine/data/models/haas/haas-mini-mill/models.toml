@@ -1,0 +1,47 @@
+# forgecad's own models of this machine, drawn in place of its bodies: written by `forgecad
+# machine model ship`; a user's attached models win. Collisions use the bodies' own parts,
+# not these meshes; `uncontained` and `outside` say where a mesh reaches outside its
+# checked body (`forgecad machine model ledger`): named by certification, and work or a
+# tool near one is warned of.
+
+[[model]]
+body = "base"
+file = "base.stl"
+from = "Haas Automation solid model MINI MILL_Z-AXIS CLEARANCE_STEP__2_2022.step (haascnc.com download)"
+scale = 1
+rotate = [90, 0, 0]
+offset = [205.87229919433594, 535.9892120361328, -303.6316223144531]
+
+[[model]]
+body = "enclosure"
+file = "enclosure.stl"
+from = "Haas Automation solid model MINI MILL_Z-AXIS CLEARANCE_STEP__2_2022.step (haascnc.com download)"
+scale = 1
+rotate = [90, 0, 0]
+offset = [205.87229919433594, 535.9892120361328, -303.6316223144531]
+
+[[model]]
+body = "head"
+file = "head.stl"
+from = "Haas Automation solid model MINI MILL_Z-AXIS CLEARANCE_STEP__2_2022.step (haascnc.com download)"
+scale = 1
+rotate = [90, 0, 0]
+offset = [205.87229919433594, 535.9892120361328, -272.8870849609375]
+uncontained = 372.8
+outside = [124.1, 67.4, 594.9, 205.9, 126.7, 605, 73.6, 57.8, 595.3, 295.5, 221.9, 769.2, 73.6, 57.8, 624.1, 295.5, 221.9, 1435.8, 73.6, 57.8, 624.1, 177.1, 221.9, 1435.8, 81.9, 125.5, 769.3, 276.9, 195, 1435.8, 73.6, 59.1, 1435.7, 294, 221.9, 1435.8, 73.6, 189.7, 606.7, 221.8, 447.1, 638.9, 73.6, 189.7, 624.1, 82.5, 393.1, 1435.8, 73.6, 189.7, 624.1, 82.5, 393.1, 1435.8, 73.6, 190, 1435.7, 335.6, 419.6, 1435.8, 53.4, 447, 560.1, 278.9, 513, 624.2, 51, 393, 569.5, 205.9, 513.2, 887.2, 51, 393, 622.9, 77.8, 513.2, 1435.8, 51, 393, 622.9, 294.2, 513.2, 1435.8, 54.3, 444.9, 887.1, 55.9, 460.5, 1435.8, 47.5, 384.3, 1415.9, 355, 513.2, 1435.8, 198.7, 20.9, 500.4, 351, 227.9, 605, 116.9, 58.1, 594.8, 429.8, 220.4, 769.2, 205.8, 57.5, 624.1, 335.1, 207.7, 1435.8, 115.2, 57.5, 624.1, 335.1, 207.7, 1435.8, 276.4, 125.5, 769.3, 329.1, 195, 1435.8, 133.5, 59.1, 1435.7, 335.1, 207.7, 1435.8, 309.7, 159.3, 540.5, 397.3, 334.7, 623, 189.9, 190.1, 584.8, 401.7, 447.1, 887.2, 329, 190.1, 624.1, 337.7, 400.8, 1435.8, 329, 190.1, 624.1, 337.7, 419.5, 1435.8, 335.5, 221.9, 887.1, 336.9, 384.4, 1435.8, 73.6, 190.1, 1435.7, 336.7, 419.8, 1435.8, 132.8, 447, 560.1, 358.3, 513, 623, 80.4, 334.6, 569.5, 360.2, 513.2, 887.2, 333.4, 393, 622.9, 360.2, 513.2, 1435.8, 294.1, 393, 622.9, 360.2, 513.2, 1435.8, 55.8, 444.8, 887.1, 358.3, 513.2, 1435.8, 75.6, 417.5, 1415.9, 363.7, 513.2, 1435.8, 374.4, 137.5, 623.5, 524.9, 203.7, 737.9, 397.2, 300.2, 563.6, 462, 312.6, 610.2, 398.8, 196.3, 583.2, 495.5, 312.6, 720.9]
+
+[[model]]
+body = "saddle"
+file = "saddle.stl"
+from = "Haas Automation solid model MINI MILL_Z-AXIS CLEARANCE_STEP__2_2022.step (haascnc.com download)"
+scale = 1
+rotate = [90, 0, 0]
+offset = [205.87229919433594, 535.9892120361328, -303.6316223144531]
+
+[[model]]
+body = "table"
+file = "table.stl"
+from = "Haas Automation solid model MINI MILL_Z-AXIS CLEARANCE_STEP__2_2022.step (haascnc.com download)"
+scale = 1
+rotate = [90, 0, 0]
+offset = [205.87229919433594, 535.9892120361328, -303.6316223144531]

@@ -13,6 +13,22 @@ text, read back, and the path the text means is **certified** against the exact 
   spindle's Z is the tip's plus the tool's length: stick-out and holder gauge), for a setup placed
   with `at:` (the work offset in machine coordinates); an unplaced setup has each axis's span
   checked against its travel, and the reply's warnings say the positions were not.
+- **machine_collision** (G5, a setup placed with `at:` on a machine forge-machine defines): the
+  posted program played on the machine, its bodies as their real parts (the makers' measured
+  bodies on the Haas machines), against the tool, its holder, the workholding and the stock as
+  given; and the workholding seated on the table where the work offset puts it. A contact, or the
+  device's base into the table, refuses the program (`MachineCollision`, `WorkholdingOffTable`,
+  with where and a fix: for the table, the `at:` that seats it); a device above the table is a
+  warning with the same fix. The tool against the stock and the vise is the exact checks' above,
+  not this one's. A `grbl` program (tool lengths set by hand) is not played, and the reply says so;
+  so does one whose check outruns its budget (the moves left unchecked, named).
+  The reply says, per placed setup (`machines[]` in JSON, a line under the certification in text,
+  the Setups chip and the simulation's Checks in the app), what the machine was checked against:
+  its record's bodies, or on a machine with a maker's model its measured bodies, with the known
+  regions of the real machine they leave out (the shipped index's ledger: "known uncontained
+  machine regions: head (up to 9.3 mm outside), ..."). A plan whose tool, holder or workholding
+  comes near one of those regions gets a warning: not checked, look at it in the simulation.
+  The app offers the fixes: the work offset that seats the workholding, the setup's dialog.
 - **machine_limit** (G5, runtime): every spindle speed (S) the posted text commands within the
   machine's `rpm` range, and every feed (F) at most its `max_feed`, as read back from the text
   (decided exactly: the posted integers against the limits scaled in outward-rounded arithmetic).
@@ -381,6 +397,28 @@ program. The
 reply's op carries `probe`: the kind, what it measures, its points (each surface point and the
 direction of travel), the work offset, `sets_wcs` (false: a G38.2 post leaves the result in
 the control's variables and writes no offset), and the inspection's nominal and tolerance.
+
+## On real machines: the makers' models
+
+A machine record with a maker's model (kernel/forge-machine/data/models, research/machines/
+model-sources.md) is checked as its bodies' measured parts, built into forgecad; the meshes the
+app draws it with are Git LFS, out of normal clones (`forgecad machine model fetch MACHINE`).
+Where a mesh reaches outside its checked body, the index (`models.toml`, plain text in every
+clone) records how far and where (`uncontained`, `outside`; `forgecad machine model ledger`), and
+certification names it. Making the meshes themselves the collision geometry is the next step:
+`forgecad machine model sag` measures how far a body's real surface may lie from its mesh
+against the maker's file (research/machines/STATUS.md).
+Certification is the same with or without them; without them the reply warns that they are not
+downloaded and the simulation draws the parts. Haas Tooling's vises (`haas-vise-05-0404`, 6 in;
+`haas-vise-05-0405`, 4 in) are checked as their models compiled (kernel/forge-workholding/data/check).
+Examples, all 3-axis (forge-cam-lang tests/real_machines.rs runs them):
+
+| example | machine | vise | ops | result |
+|---|---|---|---|---|
+| examples/machined/pump_cover_cam.fg | haas-vf-2 | haas-vise-05-0404 across X | facing, pocket by heights, pocket of a hole feature, contour, drill | certified in full |
+| examples/machined/clamp_bar_cam.fg | haas-mini-mill | haas-vise-05-0405 across X | facing, slot (ramped), engrave, contour, drill | certified in full |
+| examples/machined/sensor_mount_crash_cam.fg | haas-umc-750 (B0 C0) | haas-vise-05-0404 across Y, 80 mm off centre | facing, pocket, pocket of a hole feature, contour, drill | refused: the vise's drive end into the trunnion support (`MachineCollision`, with the fix) |
+| examples/machined/sensor_mount_cam.fg | haas-umc-750 (B0 C0) | haas-vise-05-0404 across X, centred | the same | certified in full: the correction |
 
 ## Libraries
 

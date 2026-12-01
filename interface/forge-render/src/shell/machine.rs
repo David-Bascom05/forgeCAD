@@ -2887,6 +2887,7 @@ fn tab_bodies(
                 clearance: None,
                 passes_stock: false,
                 check: true,
+                label: String::new(),
             });
             touch.unknown.push(format!("body.{n}"));
             *pick = d.bodies.len() - 1;

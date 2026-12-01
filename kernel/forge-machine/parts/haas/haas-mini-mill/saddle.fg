@@ -1,0 +1,13 @@
+# haas-mini-mill saddle (display only: Haas's model drawn in its place)
+# frame: the machine's base frame at the home pose (forgecad Haas approximation).
+shared x0 = -376.1
+shared y0 = -152.9
+shared z0 = -288.7
+shared lx = 973.1
+shared ly = 305.8
+shared lz = 227.8
+
+sketch plan(on: offset(xy, z0)) {
+  outline = rect(corner: (x0, y0), size: (lx, ly))
+}
+block = extrude(plan, lz)

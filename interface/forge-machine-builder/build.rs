@@ -1,5 +1,8 @@
 //! Embeds the built-in machines' body parts (kernel/forge-machine/parts/**.fg) so a clone of a
-//! built-in machine can carry its real parts to the user's or project's folder.
+//! built-in machine can carry its real parts to the user's or project's folder; and each shipped
+//! model folder's index (kernel/forge-machine/data/models/<maker>/<machine>/models.toml, plain
+//! text, its ledger of what the checked bodies leave out), so certification reads the same on
+//! every platform whether or not the meshes are there.
 use std::fmt::Write;
 use std::path::Path;
 
@@ -38,6 +41,44 @@ fn main() {
     std::fs::write(
         Path::new(&std::env::var("OUT_DIR").unwrap()).join("parts.rs"),
         out,
+    )
+    .unwrap();
+    let models = Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap())
+        .join("../../kernel/forge-machine/data/models");
+    println!("cargo:rerun-if-changed={}", models.display());
+    let mut idx = String::from("pub const INDEXES: &[(&str, &str)] = &[\n");
+    let mut makers: Vec<_> = std::fs::read_dir(&models)
+        .map(|r| r.filter_map(|e| e.ok()).map(|e| e.path()).collect())
+        .unwrap_or_default();
+    makers.sort();
+    for mk in makers.iter().filter(|p| p.is_dir()) {
+        let mut ms: Vec<_> = std::fs::read_dir(mk)
+            .map(|r| r.filter_map(|e| e.ok()).map(|e| e.path()).collect())
+            .unwrap_or_default();
+        ms.sort();
+        for m in ms {
+            let f = m.join("models.toml");
+            // a clone from before the index was plain text holds an LFS pointer: left out
+            let Ok(text) = std::fs::read_to_string(&f) else {
+                continue;
+            };
+            if text.starts_with("version https://git-lfs") {
+                continue;
+            }
+            println!("cargo:rerun-if-changed={}", f.display());
+            let name = m.file_name().unwrap().to_string_lossy().into_owned();
+            writeln!(
+                idx,
+                "    ({name:?}, include_str!({:?})),",
+                f.display().to_string()
+            )
+            .unwrap();
+        }
+    }
+    idx.push_str("];\n");
+    std::fs::write(
+        Path::new(&std::env::var("OUT_DIR").unwrap()).join("indexes.rs"),
+        idx,
     )
     .unwrap();
 }

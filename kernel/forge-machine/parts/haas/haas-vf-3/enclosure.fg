@@ -1,0 +1,13 @@
+# haas-vf-3 enclosure (display only: Haas's model drawn in its place)
+# frame: the machine's base frame at the home pose (forgecad Haas approximation).
+shared x0 = -1819.2
+shared y0 = -750.8
+shared z0 = -819.3
+shared lx = 3891
+shared ly = 2166.3
+shared lz = 2975.5
+
+sketch plan(on: offset(xy, z0)) {
+  outline = rect(corner: (x0, y0), size: (lx, ly))
+}
+block = extrude(plan, lz)

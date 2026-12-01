@@ -349,6 +349,19 @@ pub struct Body {
     /// builder, left out of every collision check, and reported so (`body.NAME`, display only).
     /// Its primitives still hold its part.
     pub check: bool,
+    /// What a person calls it (`label`: "right trunnion support"); empty: its name.
+    pub label: String,
+}
+
+impl Body {
+    /// Its label, else its name.
+    pub fn called(&self) -> &str {
+        if self.label.is_empty() {
+            &self.name
+        } else {
+            &self.label
+        }
+    }
 }
 
 /// A region of joint space the control forbids (Fanuc stored stroke check 2/3, an interference
@@ -435,6 +448,8 @@ pub struct Cite {
 #[derive(Clone, Debug, PartialEq)]
 pub struct MachineDef {
     pub name: String,
+    /// What a person calls it (`label`: "Haas UMC-750"); empty: its name.
+    pub label: String,
     pub kind: Kind,
     /// A forge-post dialect name.
     pub control: String,
@@ -844,6 +859,15 @@ fn prims(t: &Table, rec: &str) -> Result<Vec<Prim>, DefError> {
 }
 
 impl MachineDef {
+    /// Its label, else its name.
+    pub fn called(&self) -> &str {
+        if self.label.is_empty() {
+            &self.name
+        } else {
+            &self.label
+        }
+    }
+
     /// Every `[[machine]]` in a file.
     pub fn parse_all(src: &str) -> Result<Vec<MachineDef>, DefError> {
         let root = toml::parse(src).map_err(|e| DefError::Toml {
@@ -1247,6 +1271,7 @@ impl MachineDef {
                 && tables(s, "cyl").is_empty()
                 && unk.contains(&format!("body.{bn}"));
             bodies.push(Body {
+                label: text(s, "label").unwrap_or("").to_string(),
                 link: need_text(s, &rec, "link", "give `link`")?.to_string(),
                 prims: if no_envelope { Vec::new() } else { prims(s, &rec)? },
                 part: text(s, "part").map(str::to_string),
@@ -1543,6 +1568,7 @@ impl MachineDef {
             source,
             taken: text(t, "taken").unwrap_or("").to_string(),
             note: text(t, "note").unwrap_or("").to_string(),
+            label: text(t, "label").unwrap_or("").to_string(),
             joints,
             spindles,
             turrets,

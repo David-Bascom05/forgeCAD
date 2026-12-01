@@ -1,6 +1,6 @@
 # haas-vf-2 saddle (envelope: unpublished casting)
 # frame: the machine's base frame at the home pose (forgecad Haas approximation).
-shared x0 = -396
+shared x0 = -15
 shared y0 = -197
 shared z0 = -344.44
 shared lx = 792
