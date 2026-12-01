@@ -99,6 +99,20 @@ pub(crate) fn weight(p: Pen) -> String {
 }
 
 pub fn dxf(p: &Page) -> String {
+    write_dxf(p, false)
+}
+
+/// The page as a DXF in inches (`$INSUNITS` 1, `$MEASUREMENT` 0): every coordinate and text
+/// height divided by 25.4, line weights kept; or in millimetres, as `dxf`.
+pub fn dxf_units(p: &Page, inch: bool) -> String {
+    if inch {
+        write_dxf(&p.scaled(1.0 / 25.4), true)
+    } else {
+        write_dxf(p, false)
+    }
+}
+
+fn write_dxf(p: &Page, inch: bool) -> String {
     let mut w = Dxf {
         out: String::new(),
         next: 0x20,
@@ -110,9 +124,9 @@ pub fn dxf(p: &Page) -> String {
     w.pair(9, "$ACADVER");
     w.pair(1, "AC1015");
     w.pair(9, "$INSUNITS");
-    w.pair(70, "4");
+    w.pair(70, if inch { "1" } else { "4" });
     w.pair(9, "$MEASUREMENT");
-    w.pair(70, "1");
+    w.pair(70, if inch { "0" } else { "1" });
     w.pair(9, "$LTSCALE");
     w.num(40, 1.0);
     w.pair(9, "$EXTMIN");

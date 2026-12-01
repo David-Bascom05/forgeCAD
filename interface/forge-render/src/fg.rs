@@ -160,6 +160,10 @@ pub struct AsmView {
     pub joints: Vec<forge_lang::asm::JointOut>,
     pub mobility: usize,
     pub bom: Vec<(String, usize)>,
+    /// The BOM's lines, flat and top level, and the columns and level the document asks for.
+    pub bom_lines: std::sync::Arc<[Vec<forge_lang::bom::Line>; 2]>,
+    pub bom_spec: forge_lang::bom::Spec,
+    pub explodes: Vec<forge_lang::explode::View>,
     pub expects: Vec<forge_lang::asm::ExpectOut>,
     /// The overlap check's counts, when it ran: interferences, intended contacts.
     pub overlap: Option<(usize, usize)>,
@@ -2027,6 +2031,12 @@ fn asm_view(
         joints: out.joints.clone(),
         mobility: out.mobility,
         bom: out.bom.clone(),
+        bom_lines: std::sync::Arc::new([
+            forge_lang::bom::lines(out, forge_lang::bom::Level::Flat),
+            forge_lang::bom::lines(out, forge_lang::bom::Level::Top),
+        ]),
+        bom_spec: out.more.bom_spec.clone(),
+        explodes: out.more.explodes.clone(),
         expects: out.expects.clone(),
         overlap: out.overlap.as_ref().map(|_| (out.interferences, out.intended)),
         timings: out.timings.clone(),

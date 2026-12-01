@@ -490,6 +490,8 @@ pub struct FgPanel {
     pub picked_all: Vec<String>,
     /// The Parameters dialog is up.
     pub params_open: bool,
+    /// Manage > In Context, open.
+    pub in_context: Option<super::incontext_ui::InContextUi>,
     /// The weldments' cut list, as the last build had it; its panel up.
     pub cutlist: super::weld_ui::CutList,
     /// Why the cut list may not be exported: the last build failed or is no valid solid
@@ -688,6 +690,7 @@ pub fn op_label(op: &Op) -> String {
         Op::Respell { to, .. } => format!("Write {to}"),
         Op::Suppress { id } => format!("Suppress {id}"),
         Op::Unsuppress { id } => format!("Unsuppress {id}"),
+        Op::ReplaceOccurrence { id, file, .. } => format!("Replace {id} with {file}"),
     }
 }
 

@@ -459,6 +459,21 @@ impl App {
                 _ => {}
             }
         }
+        // a file made to keep (a BOM, a drawing's PDF): the system's save dialog off the loop
+        if let Some(o) = l.gui.shell.offer.take() {
+            if o.print {
+                l.gui.shell.status = crate::shell::offer::print(&o);
+            } else {
+                let (send, recv) = std::sync::mpsc::channel();
+                self.exported = Some(recv);
+                let proxy = self.proxy.clone();
+                l.gui.shell.status = format!("Export {}: choose where", o.ext.to_uppercase());
+                std::thread::spawn(move || {
+                    let _ = send.send(crate::shell::offer::save_dialog(o));
+                    let _ = proxy.send_event(());
+                });
+            }
+        }
         // the Manufacture workspace's Export…: the system's save dialog off the loop
         if let Some(x) = l.gui.shell.cam.as_mut().and_then(|w| w.export.take()) {
             let (send, recv) = std::sync::mpsc::channel();
