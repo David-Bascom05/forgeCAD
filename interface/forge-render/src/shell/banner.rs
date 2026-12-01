@@ -146,16 +146,22 @@ impl Shell {
         let Some(why) = self.fg.as_ref().and_then(|f| f.sync_paused.clone()) else {
             return;
         };
+        // a pause a sign-in ends (no sign-in for the server, or one it no longer takes): its button
+        #[cfg(not(target_arch = "wasm32"))]
+        let sign = forge_remote::wants_sign_in(&why);
+        #[cfg(target_arch = "wasm32")]
+        let sign = false;
+        let button_w = if sign { 84.0 } else { 0.0 };
         let max_w = (v.width() - 2.0 * 120.0).clamp(240.0, 720.0);
         let head = ui.fonts_mut(|f| f.layout_no_wrap("Syncing paused".into(), theme::medium(13.0), t.warn));
-        let room = max_w - head.size().x - 18.0 - 2.0 * S2 - 2.0 * S3;
+        let room = max_w - head.size().x - 18.0 - 2.0 * S2 - 2.0 * S3 - button_w;
         let body = ui.fonts_mut(|f| {
             let mut job = egui::text::LayoutJob::simple_singleline(why.clone(), theme::small(), t.ink);
             job.wrap = egui::text::TextWrapping::truncate_at_width(room.max(40.0));
             f.layout_job(job)
         });
         let h = theme::CONTROL_H + 2.0 * S1 + 2.0;
-        let w = 2.0 * S3 + 18.0 + S2 + head.size().x + S2 + body.size().x;
+        let w = 2.0 * S3 + 18.0 + S2 + head.size().x + S2 + body.size().x + if sign { S2 + button_w } else { 0.0 };
         let top = v.top() + 10.0 + h + S2;
         let r = Rect::from_min_size(pos2(v.center().x - w * 0.5, top), vec2(w, h));
         let p = ui.painter().clone();
@@ -182,5 +188,21 @@ impl Shell {
             .on_hover_text(hover);
         self.view_blocks.push(r);
         self.note("sync-banner", r);
+        if sign {
+            let b = Rect::from_min_size(
+                pos2(r.right() - S1 - 2.0 - button_w, r.center().y - theme::CONTROL_H * 0.5),
+                vec2(button_w, theme::CONTROL_H),
+            );
+            let resp = ui.interact(b, ui.scope_id().with("sync-banner:signin"), Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Sign in…"));
+            p.rect_filled(b, theme::R1, if resp.hovered() { t.hover } else { t.raised });
+            p.rect_stroke(b, theme::R1, Stroke::new(1.0, t.line), StrokeKind::Inside);
+            p.text(b.center(), Align2::CENTER_CENTER, "Sign in…", theme::small(), t.ink);
+            self.note("sync-banner:signin", b);
+            #[cfg(not(target_arch = "wasm32"))]
+            if resp.clicked() && self.signin.is_none() {
+                self.signin = super::signin::SignInForm::for_part(&path, &why);
+            }
+        }
     }
 }

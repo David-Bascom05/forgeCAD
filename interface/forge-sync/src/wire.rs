@@ -42,6 +42,10 @@ pub enum Up {
     Ping { t: f64 },
     /// The client's text differs from the server's: send a snapshot.
     Resync,
+    /// What this user has open (a feature's name; None: nothing), for presence bubbles.
+    Presence { feature: Option<String> },
+    /// Release the head (its exports, a revision, a signed tag): an editor's, with why.
+    Release { reason: String },
 }
 
 /// Server → client.
@@ -93,6 +97,16 @@ pub enum Down {
     },
     Pong {
         t: f64,
+    },
+    /// The head was released: its revision, its signed tag and who released it.
+    Released {
+        rev: String,
+        tag: String,
+        by: String,
+    },
+    /// Who is in the document (author, the feature they have open or ""), every member.
+    Presence {
+        people: Vec<(String, String)>,
     },
     /// Something the server says about the last message; the connection stays.
     Error {
@@ -170,6 +184,13 @@ impl Up {
             Up::Version { name } => Json::obj(vec![("t", "version".into()), ("name", name.as_str().into())]),
             Up::Ping { t } => Json::obj(vec![("t", "ping".into()), ("at", Json::Num(*t))]),
             Up::Resync => Json::obj(vec![("t", "resync".into())]),
+            Up::Release { reason } => {
+                Json::obj(vec![("t", "release".into()), ("reason", reason.as_str().into())])
+            }
+            Up::Presence { feature } => Json::obj(vec![
+                ("t", "presence".into()),
+                ("feature", feature.as_deref().map_or(Json::Null, Json::from)),
+            ]),
         }
     }
     pub fn from_json(j: &Json) -> Option<Up> {
@@ -196,6 +217,15 @@ impl Up {
             },
             "version" => Up::Version { name: s(j, "name")? },
             "resync" => Up::Resync,
+            "release" => Up::Release {
+                reason: s(j, "reason")?.chars().take(2000).collect(),
+            },
+            "presence" => Up::Presence {
+                feature: match j.get("feature")? {
+                    Json::Null => None,
+                    f => Some(f.str()?.chars().take(256).collect()),
+                },
+            },
             "ping" => Up::Ping {
                 t: j.get("at")?.num()?,
             },
@@ -260,6 +290,24 @@ impl Down {
                 ("commit", commit.as_str().into()),
             ]),
             Down::Pong { t } => Json::obj(vec![("t", "pong".into()), ("at", Json::Num(*t))]),
+            Down::Released { rev, tag, by } => Json::obj(vec![
+                ("t", "released".into()),
+                ("rev", rev.as_str().into()),
+                ("tag", tag.as_str().into()),
+                ("by", by.as_str().into()),
+            ]),
+            Down::Presence { people } => Json::obj(vec![
+                ("t", "presence".into()),
+                (
+                    "people",
+                    Json::Arr(
+                        people
+                            .iter()
+                            .map(|(a, f)| Json::Arr(vec![a.as_str().into(), f.as_str().into()]))
+                            .collect(),
+                    ),
+                ),
+            ]),
             Down::Error { text } => Json::obj(vec![("t", "error".into()), ("text", text.as_str().into())]),
             Down::Closing { text, retry } => Json::obj(vec![
                 ("t", "closing".into()),
@@ -306,6 +354,26 @@ impl Down {
                 name: s(j, "name")?,
                 seq: u(j, "seq")?,
                 commit: s(j, "commit")?,
+            },
+            "released" => Down::Released {
+                rev: s(j, "rev")?,
+                tag: s(j, "tag")?,
+                by: s(j, "by")?,
+            },
+            "presence" => Down::Presence {
+                people: match j.get("people")? {
+                    Json::Arr(v) => v
+                        .iter()
+                        .take(256)
+                        .map(|p| match p {
+                            Json::Arr(x) => {
+                                Some((x.first()?.str()?.to_string(), x.get(1)?.str()?.to_string()))
+                            }
+                            _ => None,
+                        })
+                        .collect::<Option<_>>()?,
+                    _ => return None,
+                },
             },
             "pong" => Down::Pong {
                 t: j.get("at")?.num()?,

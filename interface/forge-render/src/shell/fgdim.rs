@@ -342,6 +342,15 @@ impl Shell {
         let t = self.theme;
         let units = self.units;
         let Some((camera, size)) = self.camera else { return };
+        // a served part's refusal list or Release dialog is up: the field waits under it
+        if self
+            .fg
+            .as_ref()
+            .and_then(|f| f.collab.as_ref())
+            .is_some_and(|c| c.list_open || c.release_open)
+        {
+            return;
+        }
         let Some(mut e) = self.fg_dim.take() else { return };
         let ppp = ctx.pixels_per_point();
         let view = self.view_rect;
