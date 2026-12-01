@@ -325,6 +325,8 @@ pub struct Gui {
     tinted_pastel: Option<bool>,
     /// The faces the browser lit and tinted when the view was last drawn.
     fg_marks_was: (Vec<u32>, Vec<crate::render::FaceColour>),
+    /// The CAM op dialog's chain of edges as drawn: its text, and the view's edges it names.
+    cam_chain_marks: (String, Vec<u32>),
     /// The documents open, in their tabs; which is in the window.
     docs: Vec<gui_docs::OpenDoc>,
     active: usize,
@@ -459,6 +461,7 @@ impl Gui {
             simp: Default::default(),
             fg_previewed: None,
             fg_marks_was: Default::default(),
+            cam_chain_marks: Default::default(),
             fg_then: None,
             tinted_pastel: None,
             docs: Vec::new(),
@@ -1846,7 +1849,18 @@ impl Gui {
                 Some(st) if simulating => gui_camsim::geometry(st, &v.nav.camera, v.size, &mut world),
                 _ => vec![],
             };
-            let behind = extra_behind;
+            let mut behind = extra_behind;
+            // the CAM op dialog's chain of edges, where it was picked (the part is the
+            // simulation's while it shows, so its marks would not be seen)
+            if let (Some(st), Some(w)) = (self.shell.camsim.as_deref(), self.shell.cam.as_mut())
+                && simulating
+                && let Some((setup, lines)) = w.chain_lines()
+            {
+                let c = self.shell.theme.accent;
+                let c = [c.r(), c.g(), c.b()].map(|x| x as f32 / 255.0);
+                let eye = gui_camsim::eye_of(&v.nav.camera, v.size);
+                gui_camsim::part_lines(st, &eye, &setup, lines, [c[0], c[1], c[2], 1.0], &mut world, &mut behind);
+            }
             let marks = {
                 let quiet = self
                     .shell
@@ -1869,6 +1883,40 @@ impl Gui {
                 if let (Some(p), Some(g)) = (self.shell.fg.as_ref(), self.fg_walls.first()) {
                     m.extend(crate::thermo_view::marks(&p.thermo, g));
                 }
+                // the CAM op dialog's chain of edges, picked in the view: drawn chosen
+                let chain = self
+                    .shell
+                    .cam
+                    .as_ref()
+                    .and_then(|w| w.op_dlg.as_ref())
+                    .map(|d| d.get("chain").to_string())
+                    .unwrap_or_default();
+                if chain != self.cam_chain_marks.0 {
+                    let handles = crate::shell::cam::chain_handles(&chain);
+                    let mut edges = vec![];
+                    if let (false, Some(body), Some(an)) = (
+                        handles.is_empty(),
+                        self.inspector.data.as_ref().and_then(|d| d.bodies.first()),
+                        self.fg_anchors.as_ref(),
+                    ) {
+                        let hs = forge_agent::select::handles(body);
+                        for (name, h) in &hs {
+                            if handles.contains(h)
+                                && let Some(k) = an.edge_names.iter().position(|n| n == name)
+                            {
+                                edges.push(k as u32);
+                            }
+                        }
+                    }
+                    self.cam_chain_marks = (chain, edges);
+                }
+                m.extend(self.cam_chain_marks.1.iter().map(|&e| Mark {
+                    placement: 0,
+                    entity: Entity::Edge(e),
+                    selected: true,
+                    second: false,
+                    warn: false,
+                }));
                 // the browser's chosen row: the faces it made
                 m.extend(self.fg_marks_was.0.iter().map(|&f| Mark {
                     placement: 0,
@@ -2684,6 +2732,32 @@ impl Headless {
 }
 
 impl Gui {
+    /// An edge of the part picked for the CAM op dialog's chain, named as `query` describes it
+    /// (`circle r=20 len=125.664 axis +z at 0,0,12`): as a click on it in the view does (a
+    /// script's pick, the web page's `pick-edge`). Says what was done.
+    pub fn cam_pick_edge(&mut self, describe: &str) -> Result<String, String> {
+        let body = self
+            .inspector
+            .data
+            .as_ref()
+            .and_then(|d| d.bodies.first())
+            .ok_or("no part in the view")?;
+        let e = body
+            .edge_ids()
+            .map(forge_agent::select::Ent::Edge)
+            .find(|&e| forge_agent::select::describe(body, e) == describe)
+            .ok_or_else(|| format!("no edge of the part is `{describe}`"))?;
+        let name = forge_agent::select::name(body, e);
+        let handle = forge_agent::select::handles(body).get(&name).cloned().ok_or("the edge has no handle")?;
+        let w = self.shell.cam.as_mut().ok_or("no machining document open")?;
+        if w.op_dlg.is_none() {
+            return Err("no op dialog".into());
+        }
+        let said = w.pick_edge(&handle);
+        self.shell.status = said.clone();
+        Ok(said)
+    }
+
     /// Why the open part's last build may not be exported, or None: a build that failed, or a
     /// part that is no valid solid (its measure's check problems), writes no file and says no
     /// "Wrote"/"Exported" (research/kernel-audit/export-integrity.md).
@@ -4187,9 +4261,20 @@ impl Gui {
         if let Some(w) = &mut self.shell.cam
             && w.op_dlg.is_some()
         {
-            self.shell.status = match &text {
-                Ok(t) => w.pick(t),
-                Err(e) => e.text(),
+            // an edge of the part joins the op's chain, by its handle (as `query` lists it)
+            let handle = edge.and_then(|k| {
+                let body = self.inspector.data.as_ref()?.bodies.first()?.clone();
+                let e = forge_agent::select::Ent::Edge(forge_topo::EdgeId(k));
+                forge_agent::select::handles(&body)
+                    .get(&forge_agent::select::name(&body, e))
+                    .cloned()
+            });
+            self.shell.status = match (&handle, &text) {
+                (Some(h), _) => w.pick_edge(h),
+                _ => match &text {
+                    Ok(t) => w.pick(t),
+                    Err(e) => e.text(),
+                },
             };
             v.nav.selected.clear();
             v.clicked.clear();

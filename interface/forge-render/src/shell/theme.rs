@@ -102,6 +102,9 @@ pub const LIGHT: Theme = Theme {
 pub const S1: f32 = 4.0;
 /// Between controls in a row; a button's side padding.
 pub const S2: f32 = 8.0;
+
+/// A primary button's fill (a panel's fix, Apply): its words white on it.
+pub const PRIMARY: egui::Color32 = egui::Color32::from_rgb(0x2f, 0x6f, 0x4f);
 /// A panel's padding; between groups.
 pub const S3: f32 = 12.0;
 /// Between sections.

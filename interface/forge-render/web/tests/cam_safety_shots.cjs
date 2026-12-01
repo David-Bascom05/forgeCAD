@@ -36,7 +36,14 @@ s.listen(0, async () => {
       const st = await p.evaluate(() => window.forgecad.state());
       assert.deepEqual([st.cam.fixes[0].code, st.cam.fixes[0].field, st.cam.fixes[0].label], ["BadLimit", "clearance", "Set clearance to 0.1"]);
       await t.until(p, (s) => s.places?.some((x) => x.name === "cam:fix:0"), "the fix's button");
+      // nothing to draw: the view says why, the fix and its field as buttons; the Issues chip
+      // counts it and opens Simulation > Checks
+      await t.until(p, (s) => ["cam:empty", "empty:Set clearance to 0.1", "empty:Show clearance", "cam:issues"].every((n) => s.places?.some((x) => x.name === n)), "the empty view and the chip");
       await shot(p, `web-cam-refusal-limit-${size}.png`);
+      await cam(p, "issues");
+      // the simulation's tab is drawn next frame (its controls are not named places)
+      await new Promise((r) => setTimeout(r, 1500));
+      await shot(p, `web-cam-issues-checks-${size}.png`);
       await cam(p, "show-fix 0");
       await t.until(p, (s) => s.places?.some((x) => x.name === "cam:flag:cam:setup:clearance"), "the field highlighted");
       await shot(p, `web-cam-refusal-limit-field-${size}.png`);

@@ -66,9 +66,58 @@ pub fn previewed(source: &Path, rules: &Rules) -> Result<Previewed, String> {
                 id: id.to_string(),
                 corners,
                 diagonal: d,
+                cylinder: None,
             }
         })
-        .collect();
+        .collect::<Vec<PartBox>>();
+    // a cylinder envelope as the engine made it: its cylindrical face's axis and radius, its ends
+    // where the body's vertices reach along that axis
+    let mut parts = parts;
+    for b in &mut parts {
+        let Some(diameter) = model
+            .changes
+            .iter()
+            .find(|c| c.part == b.id && c.action == "envelope cylinder")
+            .and_then(|c| c.size)
+        else {
+            continue;
+        };
+        // its own body, or the merged one it is now part of
+        let Some((_, body)) = model
+            .parts
+            .iter()
+            .find(|(id, _)| *id == b.id)
+            .or_else(|| model.parts.iter().find(|(id, _)| id == "merged"))
+        else {
+            continue;
+        };
+        b.cylinder = body.face_ids().find_map(|f| {
+            let forge_geom::Surface::Cylinder(c) = &body.face(f).surface else {
+                return None;
+            };
+            if (2.0 * c.radius - diameter).abs() > 1e-6 {
+                return None;
+            }
+            let (o, z) = (c.frame.origin, c.frame.z().get());
+            // the vertices on this cylinder, along its axis: its two ends
+            let along: Vec<f64> = body
+                .vertex_ids()
+                .map(|v| body.vertex(v).point - o)
+                .filter(|d| {
+                    let a = d.dot(z);
+                    ((d.length_sq() - a * a).max(0.0).sqrt() - c.radius).abs() < 1e-6
+                })
+                .map(|d| d.dot(z))
+                .collect();
+            let lo = along.iter().copied().fold(f64::MAX, f64::min);
+            let hi = along.iter().copied().fold(f64::MIN, f64::max);
+            let end = |t: f64| {
+                let p = o + z * t;
+                [p.x, p.y, p.z]
+            };
+            (lo < hi).then(|| (end(lo), end(hi), c.radius))
+        });
+    }
     Ok(Previewed {
         faces_before: src.faces().count(),
         faces_after: model.parts.iter().map(|(_, b)| b.face_ids().count()).sum(),
@@ -323,6 +372,10 @@ impl Gui {
         };
         for c in p.envelopes() {
             crate::ghost::ghost_corners(c.map(|q| q.map(|x| x as f32)), cam, size, out);
+        }
+        for (a, b, r) in p.cylinders() {
+            let f = |q: [f64; 3]| q.map(|x| x as f32);
+            crate::ghost::ghost_cylinder(f(a), f(b), r as f32, cam, size, out);
         }
     }
 

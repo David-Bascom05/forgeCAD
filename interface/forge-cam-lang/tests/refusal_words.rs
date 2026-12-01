@@ -55,7 +55,7 @@ fn the_manifolds_refusals_read_for_a_person() {
     // out, its code first
     assert!(
         cam.errors.iter().any(|e| e.contains(
-            "At z = 29 mm, the part's face 38 is not straight-sided (a wall along z) there, so a 2.5D op cannot cut it: use a 3D op (zlevel) for that height."
+            "At z = 29 mm, the part's face 38 is not straight-sided (a wall along z) there, so a 2.5D op cannot cut it: use a 3D op for that height, Waterline or 3D Rough."
         )),
         "{:?}",
         cam.errors

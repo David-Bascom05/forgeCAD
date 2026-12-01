@@ -490,6 +490,20 @@ pub fn empty_state(
     actions: &[&str],
     places: &mut Vec<(String, egui::Rect)>,
 ) -> Option<usize> {
+    empty_state_with(ui, t, what, hint, actions, None, places)
+}
+
+/// `empty_state` with one of its buttons the primary (the accent fill, as a panel's fix is), the
+/// buttons 8 apart.
+pub fn empty_state_with(
+    ui: &mut Ui,
+    t: &Theme,
+    what: &str,
+    hint: &str,
+    actions: &[&str],
+    primary: Option<usize>,
+    places: &mut Vec<(String, egui::Rect)>,
+) -> Option<usize> {
     let mut hit = None;
     ui.vertical_centered(|ui| {
         ui.add_space(theme::S3);
@@ -498,17 +512,28 @@ pub fn empty_state(
             ui.label(RichText::new(hint).font(theme::small()).color(t.ink2));
         }
         ui.add_space(theme::S2);
+        // the primary action, if one is named, in the accent colour
+        let button = |ui: &mut Ui, k: usize, a: &str| {
+            if primary == Some(k) {
+                ui.add(egui::Button::new(RichText::new(a).color(Color32::WHITE)).fill(theme::PRIMARY))
+            } else {
+                ui.button(a)
+            }
+        };
         // one action under the words, centred as they are; more wrap from the left
         if let [a] = actions {
-            let b = ui.button(*a);
+            let b = button(ui, 0, a);
             places.push((format!("empty:{a}"), b.rect));
             if b.clicked() {
                 hit = Some(0);
             }
         } else {
             ui.horizontal_wrapped(|ui| {
+                if primary.is_some() {
+                    ui.spacing_mut().item_spacing.x = theme::S2;
+                }
                 for (k, a) in actions.iter().enumerate() {
-                    let b = ui.button(*a);
+                    let b = button(ui, k, a);
                     places.push((format!("empty:{a}"), b.rect));
                     if b.clicked() {
                         hit = Some(k);
