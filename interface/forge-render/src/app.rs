@@ -433,9 +433,18 @@ fn new_sheet_dialog() -> Option<String> {
 /// The system's file dialog.
 fn open_dialog() -> Option<String> {
     let f = rfd::FileDialog::new()
-        .add_filter("Parts and drawings", &["fg", "dwg", "DWG"])
+        .add_filter(
+            "Parts, drawings and models",
+            &[
+                "fg", "dwg", "DWG", "step", "stp", "STEP", "STP", "igs", "iges", "x_t", "x_b", "brep",
+            ],
+        )
         .add_filter("Forge parts", &["fg"])
         .add_filter("DWG drawings", &["dwg", "DWG"])
+        .add_filter(
+            "Models: STEP, IGES, Parasolid, BREP",
+            crate::gui::gui_docs::MODEL_EXTS,
+        )
         .pick_file()?;
     Some(f.to_string_lossy().into_owned())
 }

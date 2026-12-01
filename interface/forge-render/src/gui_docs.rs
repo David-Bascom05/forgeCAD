@@ -139,6 +139,19 @@ impl Gui {
             _ => None,
         };
         let path = bench.as_deref().unwrap_or(path);
+        // another system's model (STEP, IGES, Parasolid, BREP): a part beside it that imports it
+        let made = if is_model_file(path) {
+            match model_part(path) {
+                Ok(p) => Some(p),
+                Err(why) => {
+                    self.shell.status = format!("Not opened: {why}");
+                    return None;
+                }
+            }
+        } else {
+            None
+        };
+        let path = made.as_deref().unwrap_or(path);
         let at = self.open_in(path, None, activate)?;
         // a .fg's drawing blocks: a tab each beside its model, Onshape's way
         if path.ends_with(".fg")
@@ -644,6 +657,75 @@ fn look(p: &Path) -> Seen {
     }
     let hash = read_file(p, HASH_MAX).map_or(0, |b| crate::cache::hash(&[&b]));
     Some((m.len(), m.modified().ok()?, hash))
+}
+
+/// What `import()` reads beside a part: another system's model file, by its extension.
+pub const MODEL_EXTS: &[&str] = &[
+    "step", "stp", "brep", "igs", "iges", "x_t", "x_b", "xmt_txt", "xmt_bin",
+];
+
+pub(crate) fn is_model_file(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|x| x.to_str())
+        .is_some_and(|x| MODEL_EXTS.contains(&x.to_ascii_lowercase().as_str()))
+}
+
+/// The part that opens a model file: `STEM.fg` beside it, `body = import("FILE")`, as
+/// `forgecad import` writes. One that already imports it is opened again; a name taken by another
+/// file takes the next (`STEM_2.fg`). Written through `files`, so nothing is ever written over.
+pub(crate) fn model_part(path: &str) -> Result<String, String> {
+    let p = Path::new(path);
+    let dir = p
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let file = p
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("the file has no name")?;
+    if file.contains(['"', '\\', '|']) {
+        return Err(format!("{file}: a name a part can quote is needed"));
+    }
+    let stem: String = file
+        .split('.')
+        .next()
+        .unwrap_or("part")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let stem = if stem.is_empty() { "part".to_string() } else { stem };
+    let text = format!("# {file}, opened\nbody = import(\"{file}\")\n");
+    let mut t = forge_lang::files::DiskTree::new(dir);
+    for n in 1..100 {
+        let name = if n == 1 {
+            format!("{stem}.fg")
+        } else {
+            format!("{stem}_{n}.fg")
+        };
+        let at = dir.join(&name);
+        // one that imports this file already: open it again
+        if let Ok(old) = forge_dirs::fs::read_to_string(&at)
+            && old.contains(&format!("import(\"{file}\")"))
+        {
+            return Ok(at.to_string_lossy().into_owned());
+        }
+        match forge_lang::files::plan_write(&t, vec![(name.clone(), text.clone().into_bytes())]) {
+            Ok(plan) => {
+                forge_lang::files::apply(&mut t, &plan).map_err(|e| e.text())?;
+                return Ok(at.to_string_lossy().into_owned());
+            }
+            Err(forge_lang::files::FileError::Exists { .. }) => continue,
+            Err(e) => return Err(e.text()),
+        }
+    }
+    Err(format!("{stem}.fg and the next 98 names are taken"))
 }
 
 /// The folder a document's reads are watched inside: the repository it's in (the nearest
