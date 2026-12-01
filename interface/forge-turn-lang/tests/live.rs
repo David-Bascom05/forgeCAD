@@ -158,5 +158,8 @@ fn a_live_move_past_the_lathe_s_travel_is_refused() {
     let xt = cam.ops.iter().find(|o| o.name == "xt").unwrap();
     assert_eq!(xt.status, "refused");
     let why = xt.refusal.as_deref().unwrap_or("");
-    assert!(why.contains("travel (live)") && why.contains("-10"), "{why}");
+    assert!(
+        why.contains("travel (live)") && why.contains("\u{2212}10 to 250 mm"),
+        "{why}"
+    );
 }

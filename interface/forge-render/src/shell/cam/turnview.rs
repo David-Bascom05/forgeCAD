@@ -202,12 +202,18 @@ pub fn body(ui: &mut Ui, t: &Theme, w: &mut CamWs, width: f32, places: &mut Vec<
         if let Some(p) = selp {
             let n = n_steps(&p.2);
             ui.add_space(12.0);
+            // the step with its total in words, then the slider on its own, its track drawn
+            let k = w.turnview.step.min(n.saturating_sub(1));
             ui.label(
-                egui::RichText::new(format!("{} · step", p.0))
+                egui::RichText::new(format!("{} · step {} of {}", p.0, k + 1, n.max(1)))
                     .font(sans(12.0))
                     .color(t.ink2),
             );
-            let r = ui.add(egui::Slider::new(&mut w.turnview.step, 0..=n.saturating_sub(1)).show_value(true));
+            ui.add_space(10.0);
+            ui.style_mut().visuals.widgets.inactive.bg_fill = t.line;
+            ui.style_mut().spacing.slider_width = 160.0;
+            let r =
+                ui.add(egui::Slider::new(&mut w.turnview.step, 0..=n.saturating_sub(1)).show_value(false));
             places.push(("cam:turn:step".into(), r.rect));
         }
     });

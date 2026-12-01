@@ -9,6 +9,7 @@ const SHOP = "/project/examples/machined/flange_shop_cam.fg";
 const MOULD = "/project/examples/machined/mold_core_cam.fg";
 const LIVE = "/project/examples/machined/pin_turn.fg";
 const TILTED = "/project/examples/machined/tilted_cam.fg";
+const LOFT = "/project/examples/machined/loft_core_cam.fg";
 const SHOTS = [
   ["cam-32-quality.png", ["quality"], (s) => s.cam.dialogs.includes("quality")],
   ["cam-33-op-quality.png", ["select top"], (s) => s.cam.selected === "top"],
@@ -50,7 +51,8 @@ const SHOTS = [
   ["cam-57-live-cross-hole.png", ["new-op cross_hole"], (s) => s.cam.dialogs.includes("op"), LIVE],
   ["cam-58-live-tools.png", ["tools"], (s) => s.cam.dialogs.includes("tools"), LIVE],
   // 3+2 on a trunnion: the tilted setup's hole on the slope, its sheet (up along the hole, the rotaries)
-  ["cam-59-indexed-side.png", ["select bore"], (s) => s.cam.selected === "bore" && s.cam.generated, TILTED],
+  ["cam-59-indexed-side.png", ["select slope", "sim op=1;at=0.62;pause;part=solid"], (s) => s.cam.selected === "slope" && s.cam.generated, TILTED],
+  ["cam-61-freeform-loft.png", ["select fin", "sim op=0;at=1;pause;stock=0;part=solid"], (s) => s.cam.selected === "fin" && s.cam.generated, LOFT],
   ["cam-60-indexed-setup.png", ["edit side"], (s) => s.cam.dialogs.includes("setup") && s.cam.generated, TILTED],
   // a mould's 3D ops listed (zlevel, parallel, waterline, pencil, rest), the parallel's sheet
   ["cam-49-mould-3d.png", ["select fin", "edit fin"], (s) => s.cam.dialogs.includes("op") && s.cam.ops?.length >= 5, MOULD],
@@ -80,7 +82,13 @@ s.listen(0, async () => {
       await p.evaluate(() => window.forgecad.loaded);
       await p.evaluate((d) => window.forgecad.fc.app_open(d), doc ?? "/project/examples/machined/flange_cam.fg");
       await t.until(p, (s) => s.cam && s.cam.generated && !s.cam.generating, "gen");
-      for (const c of cmds) await p.evaluate((x) => window.forgecad.fc.app_cam(x), c);
+      for (const c of cmds) {
+        // `sim WORDS`: the simulation's own words (Gui::camsim_command), once it has built
+        if (c.startsWith("sim ")) {
+          await t.until(p, (s) => s.camsim && s.camsim.total > 0, "the simulation", 300000);
+          await p.evaluate((x) => window.forgecad.fc.app_camsim(x), c.slice(4));
+        } else await p.evaluate((x) => window.forgecad.fc.app_cam(x), c);
+      }
       await t.until(p, ready, name, 60000);
       const f = await t.pixels(p);
       console.log(`${name} ${t.shot(name, f)} ${((Date.now() - T0) / 1000).toFixed(1)}s`);

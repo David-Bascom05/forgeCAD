@@ -1855,7 +1855,22 @@ fn live_tools_are_offered_on_a_lathe_with_c() {
     for a in ["rpm", "feed"] {
         assert!(h.placed(&format!("cam:op:arg:{a}")).is_some(), "no {a} field");
     }
+    // the speed and the feed are required and empty: OK is off, with the reason on hover
+    assert!(h.placed("cam:op:ok:off").is_some(), "OK off while the sheet lacks its speed and feed");
     shot(&mut h, "cam-live-cross-hole");
+    {
+        let d = h.gui.shell.cam.as_mut().unwrap().op_dlg.as_mut().unwrap();
+        d.set("rpm", "1500".into());
+        d.set("feed", "120".into());
+        // and the Geometry tab's required place and depth
+        d.set("z", "-30".into());
+        d.set("to", "2".into());
+    }
+    for _ in 0..3 {
+        h.step();
+    }
+    assert!(h.placed("cam:op:ok").is_some() && h.placed("cam:op:ok:off").is_none(), "OK on once given");
+    shot(&mut h, "cam-live-cross-hole-filled");
     h.gui.shell.cam.as_mut().unwrap().op_dlg = None;
     // the tool library: the lathe tools, then the live tools
     h.gui.shell.cam.as_mut().unwrap().tools_open = true;
@@ -1900,6 +1915,16 @@ fn a_freeform_core_is_finished_and_certified() {
     let w = h.gui.shell.cam.as_mut().unwrap();
     assert_eq!(w.status("fin"), "built");
     w.command(forge_render::shell::cam::Cmd::Select("fin".into()));
+    // the simulation draws the selected op's path over the walls
+    let t0 = std::time::Instant::now();
+    while h.gui.shell.camsim.is_none() && t0.elapsed().as_secs() < 120 {
+        h.until(|g| g.shell.camsim.is_some());
+    }
+    assert!(h.gui.shell.camsim.is_some(), "no simulation");
+    h.gui.camsim_command("op=0;at=1;pause;stock=0;part=solid").unwrap();
+    for _ in 0..8 {
+        h.step();
+    }
     shot(&mut h, "cam-freeform-loft");
 }
 
@@ -1966,8 +1991,16 @@ fn an_indexed_setup_shows_its_rotaries_and_plays_on_the_trunnion() {
     tap(&mut h, "cam:setup:rotary");
     h.gui.shell.cam.as_mut().unwrap().setup_dlg = None;
     // the machine plays the posted program: the table at B 30° while the slope is faced
-    h.gui.camsim_command("tab=program;source=machine;machine=1;at=0.93;pause;fit=machine;eye=shop").unwrap();
-    for _ in 0..8 {
+    h.gui.camsim_command("tab=program;source=machine;machine=1;at=0.93;pause;fit=machine").unwrap();
+    for _ in 0..4 {
+        h.step();
+    }
+    // a three-quarter view from the front, so the trunnion's B 30° reads
+    {
+        let v = h.gui.view.as_mut().unwrap();
+        v.nav.camera = forge_render::nav::region_view_as(v.nav.camera, [1, -3, 1], &v.nav.orient);
+    }
+    for _ in 0..6 {
         h.step();
     }
     shot(&mut h, "cam-indexed-machine");

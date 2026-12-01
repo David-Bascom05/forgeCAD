@@ -1296,7 +1296,12 @@ impl TurnCam {
             if let Some(Some([lo, hi])) = m.y
                 && !(p[1] >= lo && p[1] <= hi)
             {
-                return Some(format!("Y {} outside the travel {lo} to {hi} (move {i})", p[1]));
+                return Some(format!(
+                    "Y {} mm is outside the travel, {} to {} mm (move {i})",
+                    mmw(p[1]),
+                    mmw(lo),
+                    mmw(hi)
+                ));
             }
             let pl = s.place.as_ref()?;
             let (_, off) = pl.tools.iter().find(|(t, _)| *t == op.t)?;
@@ -1304,14 +1309,22 @@ impl TurnCam {
                 let x = p[0] + off[0];
                 if !(x >= lo && x <= hi) {
                     return Some(format!(
-                        "X (radius) {x} outside the travel {lo} to {hi} (move {i})"
+                        "X (radius) {} mm is outside the travel, {} to {} mm (move {i})",
+                        mmw(x),
+                        mmw(lo),
+                        mmw(hi)
                     ));
                 }
             }
             if let Some([lo, hi]) = m.z {
                 let z = p[2] + pl.z0 + off[1];
                 if !(z >= lo && z <= hi) {
-                    return Some(format!("Z {z} outside the travel {lo} to {hi} (move {i})"));
+                    return Some(format!(
+                        "Z {} mm is outside the travel, {} to {} mm (move {i})",
+                        mmw(z),
+                        mmw(lo),
+                        mmw(hi)
+                    ));
                 }
             }
             None
@@ -1755,6 +1768,14 @@ fn run_with(src: &str, dir: &Path, exact: bool, lib: std::sync::Arc<forge_toolin
             .push("no lathe_program(..): nothing is posted or certified".into());
     }
     cam
+}
+
+/// A length in mm as a person reads it: to 0.001, no trailing zeros, a true minus sign.
+fn mmw(x: f64) -> String {
+    let s = format!("{x:.3}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    let s = if s == "-0" { "0" } else { s };
+    s.replace('-', "\u{2212}")
 }
 
 #[cfg(test)]
