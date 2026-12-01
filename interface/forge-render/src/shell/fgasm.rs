@@ -16,6 +16,29 @@ use forge_lang::error::{Literal, Op};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+/// What a restricted part's row says after its name.
+pub const RESTRICTED_WORDS: &str = "geometry only";
+
+/// A restricted part's row, on hover: why it is shown and not opened.
+pub fn restricted_hint(at: Option<&str>) -> String {
+    let what = "you can see its shape, place it and mate to it, but not open or edit its text";
+    match at {
+        Some(f) => format!("Restricted at {}/: {what}", f.trim_end_matches('/')),
+        None => format!("Shared with you as geometry only: {what}"),
+    }
+}
+
+/// Why a restricted part does not open (the status bar's words).
+pub fn restricted_why(file: &str) -> String {
+    let name = std::path::Path::new(file)
+        .file_name()
+        .map_or(file.to_string(), |n| n.to_string_lossy().into_owned());
+    format!(
+        "{name} is shared with you as geometry only: you can see it, place it and mate to it, \
+         but not open or edit it"
+    )
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct OccRow {
     pub path: String,
@@ -24,6 +47,9 @@ pub struct OccRow {
     pub drawn: bool,
     /// Its part has a thermoform: its mould is tooling, drawn only when its row's eye says.
     pub tooling: bool,
+    /// A hosted part this user may not open: shown in full as the server built it, never
+    /// opened or edited (research/hosted/DESIGN.md §17.10); what its row says on hover.
+    pub restricted: Option<String>,
 }
 
 /// A problem on a row: Inventor's yellow and red.
@@ -96,6 +122,8 @@ pub struct Node {
     pub ground: bool,
     /// The subassembly occurrence it's in; empty for the top.
     pub at: String,
+    /// What its row says on hover, if anything (a restricted part: why).
+    pub hint: String,
 }
 
 /// The browser's rows, made again when the solve or its problems change; and each occurrence's
@@ -592,6 +620,7 @@ impl AsmTree {
             flag: None,
             ground: false,
             at: at.to_string(),
+            hint: String::new(),
         });
         match parent {
             Some(p) => self.nodes[p].kids.push(k),
@@ -777,15 +806,24 @@ impl AsmTree {
             Some((n, None)) => format!("{} · v{n}", type_label(&i.file)),
             None => type_label(&i.file),
         };
+        // a hosted part shared with this user as built geometry only: a lock, and the words
+        let hint = cx.index.get(i.path.as_str()).and_then(|&k| cx.occ[k].restricted.clone());
+        let restricted = hint.is_some();
+        let label = if restricted {
+            format!("{label} · {RESTRICTED_WORDS}")
+        } else {
+            label
+        };
         let n = self.push(
             parent,
             i.path.clone(),
             id.into(),
             label,
             NodeKind::Occ,
-            "part",
+            if restricted { "lock" } else { "part" },
             owner,
         );
+        self.nodes[n].hint = hint.unwrap_or_default();
         self.nodes[n].ground = i.ground;
         if let Some(&k) = cx.index.get(i.path.as_str()) {
             self.nodes[n].occ = vec![k];
@@ -2049,6 +2087,7 @@ impl Shell {
                 let (r, resp) = ui.allocate_exact_size(vec2(list.width(), super::ROW_H), Sense::click());
                 let on = a.selected.as_deref() == Some(n.key.as_str());
                 resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::TreeItem, true, on, &n.label));
+                let resp = if n.hint.is_empty() { resp } else { resp.on_hover_text(&n.hint) };
                 let p = ui.painter();
                 // a relationship lit in the view lights its rows too
                 let lit = matches!(n.kind, NodeKind::Link(l) if a.hover_link == Some(l));
@@ -3543,6 +3582,7 @@ mod tests {
             file: f.into(),
             drawn: true,
             tooling: false,
+            restricted: None,
         }
     }
 
@@ -3811,6 +3851,7 @@ mod tests {
                 file: o.1.clone(),
                 drawn: true,
                 tooling: false,
+                restricted: None,
             })
             .collect();
         let mut p = AsmPanel::default();

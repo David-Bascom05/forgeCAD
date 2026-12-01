@@ -317,6 +317,10 @@ pub struct Issue {
 #[derive(Clone, Debug, PartialEq)]
 pub enum FgAct {
     Apply(Op),
+    /// A served part: release it, for this reason (the server signs the tag).
+    Release(String),
+    /// A served part: take a refused edit off the list (None: all of them).
+    DismissRefused(Option<u64>),
     /// A file in a tab of its own: an assembly's part.
     OpenFile(String),
     Save,
@@ -444,6 +448,8 @@ pub struct FgPanel {
     /// A served part not syncing, and why (a hand edit, a refused Hello): a banner over the
     /// view while it holds.
     pub sync_paused: Option<String>,
+    /// A served part's people, state, refusal list and Release (collab.rs); None when LOCAL.
+    pub collab: Option<super::collab::Collab>,
     /// What the last applied edit said ("Move hole1 above fillet1"), kept to lead the build's
     /// summary when it comes, so the reply isn't replaced by the statistics.
     /// The build it belongs to, once one comes: every build of that edit (its checks, its final
@@ -1208,6 +1214,37 @@ impl Shell {
                     }
                     // a sketch's or a work plane's plane: its eye
                     let plane = row.feat.is_some_and(|i| fg.feats[i].frame.is_some());
+                    // who else has this feature open (a served part's presence bubbles)
+                    if let Some(c) = &fg.collab {
+                        let here: Vec<&String> = c
+                            .people
+                            .iter()
+                            .filter(|(_, f)| f == &row.key)
+                            .map(|(n, _)| n)
+                            .collect();
+                        if !here.is_empty() {
+                            let kind_w = kind.map_or(0.0, |k| {
+                                ui.fonts_mut(|f| f.layout_no_wrap(k.to_string(), sans(11.0), t.ink2).size().x)
+                            });
+                            let mut bx = r.right() - if plane { 36.0 } else { 10.0 } - kind_w - 14.0;
+                            for n in here.iter().take(3) {
+                                let centre = pos2(bx, r.center().y);
+                                super::collab::bubble(p, centre, 7.0, n, t.surface);
+                                let words = super::collab::person_words(n, &row.key);
+                                ui.interact(
+                                    Rect::from_center_size(centre, vec2(14.0, 14.0)),
+                                    ui.scope_id().with(("fg-presence", &row.key, n.as_str())),
+                                    Sense::hover(),
+                                )
+                                .on_hover_text(words);
+                                places.push((
+                                    format!("fg:presence:{}:{n}", row.key),
+                                    Rect::from_center_size(centre, vec2(14.0, 14.0)),
+                                ));
+                                bx -= 12.0;
+                            }
+                        }
+                    }
                     if let Some(k) = kind {
                         p.text(
                             pos2(r.right() - if plane { 36.0 } else { 10.0 }, r.center().y),

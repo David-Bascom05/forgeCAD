@@ -50,6 +50,8 @@ pub mod snaps;
 pub mod speech;
 pub mod studio;
 pub mod sync_link;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod tls;
 pub mod tess;
 pub mod thermo_view;
 #[cfg(target_arch = "wasm32")]

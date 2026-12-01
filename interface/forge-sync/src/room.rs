@@ -21,6 +21,8 @@ struct Member {
     conn: Conn,
     client: String,
     author: String,
+    /// What the member has open (a feature's name), for the others' presence bubbles.
+    feature: Option<String>,
 }
 
 pub struct Room {
@@ -34,6 +36,12 @@ pub enum Action {
     /// Write the head as a named version (the host owns git).
     Version {
         name: String,
+        author: String,
+        conn: Conn,
+    },
+    /// Release the head (the host owns git, the exports and the key).
+    Release {
+        reason: String,
         author: String,
         conn: Conn,
     },
@@ -65,6 +73,7 @@ impl Room {
             conn,
             client: client.into(),
             author: author.into(),
+            feature: None,
         });
         let you = author.to_string();
         let head = self.seq.seq();
@@ -105,6 +114,44 @@ impl Room {
 
     pub fn leave(&mut self, conn: Conn) {
         self.members.retain(|m| m.conn != conn);
+    }
+
+    /// A release, told to every member.
+    pub fn released(&self, rev: &str, tag: &str, by: &str) -> Vec<(Conn, Down)> {
+        self.members
+            .iter()
+            .map(|m| {
+                (
+                    m.conn,
+                    Down::Released {
+                        rev: rev.into(),
+                        tag: tag.into(),
+                        by: by.into(),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    /// Who is in the document and what each has open, to every member (after a join, a leave, a
+    /// change). Never stored or logged.
+    pub fn presence(&self) -> Vec<(Conn, Down)> {
+        let people: Vec<(String, String)> = self
+            .members
+            .iter()
+            .map(|m| (m.author.clone(), m.feature.clone().unwrap_or_default()))
+            .collect();
+        self.members
+            .iter()
+            .map(|m| {
+                (
+                    m.conn,
+                    Down::Presence {
+                        people: people.clone(),
+                    },
+                )
+            })
+            .collect()
     }
 
     /// One message from a joined connection.
@@ -173,6 +220,18 @@ impl Room {
                 (vec![], vec![Action::Version { name, author, conn }])
             }
             Up::Ping { t } => (vec![(conn, Down::Pong { t })], vec![]),
+            Up::Release { reason } => (vec![], vec![Action::Release { reason, author, conn }]),
+            Up::Presence { feature } => {
+                // a feature's name (a path), or nothing; anything else is ignored
+                let feature = feature.filter(|f| crate::path_ok(f));
+                match self.members.iter_mut().find(|m| m.conn == conn) {
+                    Some(m) if m.feature != feature => {
+                        m.feature = feature;
+                        (self.presence(), vec![])
+                    }
+                    _ => (vec![], vec![]),
+                }
+            }
             Up::Resync => (vec![(conn, self.snapshot(author))], vec![]),
         }
     }

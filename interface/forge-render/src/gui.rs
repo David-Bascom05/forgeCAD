@@ -202,6 +202,9 @@ pub struct Gui {
     /// When the status line last took a sync note (a collaborator's version, a refusal): a build
     /// summary does not write over it for a few seconds (it came right after and hid it).
     sync_note_at: Option<crate::plat::Instant>,
+    /// A sign-in being made (shell/signin.rs): its answer, off the UI thread.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    signin_job: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     /// A photo of the view on its way back from the GPU (`gui_record.rs`).
     photo: Option<gui_record::PhotoJob>,
     /// A recording under way (`gui_record.rs`).
@@ -391,6 +394,7 @@ impl Gui {
         warm_shell.out.clear();
         Gui {
             sync_note_at: None,
+            signin_job: None,
             audit_shapes: None,
             photo: None,
             recording: None,
@@ -1574,6 +1578,7 @@ impl Gui {
         let t0 = now_ms();
         let mut times = Times::default();
         self.target_px = size;
+        self.signin_poll();
         if let Some(why) = self.gpu_failed.lock().expect("no panics while held").as_ref() {
             self.shell.status = format!("GPU error: {}", why.lines().next().unwrap_or(""));
             self.view = None;
@@ -2776,8 +2781,68 @@ impl Gui {
                 true
             }
             Err(why) => {
+                // a served project with no sign-in for its server (or one it no longer takes):
+                // the Sign in window, the part opened once signed in
+                #[cfg(not(target_arch = "wasm32"))]
+                if forge_remote::wants_sign_in(&why)
+                    && self.shell.signin.is_none()
+                    && let Some(f) = crate::shell::signin::SignInForm::for_part(path, &why)
+                {
+                    self.shell.status = format!("Sign in to {} to open {}", f.remote, name_of(path));
+                    self.shell.signin = Some(f);
+                    return false;
+                }
                 self.shell.status = why;
                 false
+            }
+        }
+    }
+
+    /// A sign-in the Sign in window sent: made off the UI thread; once made, the part it was for
+    /// opens (or syncs again).
+    fn signin_poll(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Some(f) = &mut self.shell.signin
+                && f.submitted
+                && self.signin_job.is_none()
+            {
+                f.submitted = false;
+                let form = f.clone();
+                let (tx, rx) = std::sync::mpsc::channel();
+                let waker = self.waker.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(crate::shell::signin::run(&form));
+                    waker();
+                });
+                self.signin_job = Some(rx);
+            }
+            let Some(rx) = &self.signin_job else { return };
+            let Ok(got) = rx.try_recv() else { return };
+            self.signin_job = None;
+            match got {
+                Ok(()) => {
+                    let f = self.shell.signin.take();
+                    let remote = f.as_ref().map(|f| f.remote.clone()).unwrap_or_default();
+                    self.shell.status = format!("Signed in to {remote}");
+                    self.sync_note_at = Some(crate::plat::Instant::now());
+                    if let Some(path) = f.and_then(|f| f.retry) {
+                        match &mut self.fg {
+                            Some(s) if s.path.as_deref() == Some(path.as_str()) => {
+                                if let Err(why) = s.resync() {
+                                    self.shell.status = why;
+                                }
+                            }
+                            _ => self.shell.open_paths.push(path),
+                        }
+                    }
+                }
+                Err(why) => {
+                    if let Some(f) = &mut self.shell.signin {
+                        f.busy = false;
+                        f.error = Some(why);
+                    }
+                }
             }
         }
     }
@@ -2840,6 +2905,41 @@ impl Gui {
             && p.sync_paused != s.sync_paused
         {
             p.sync_paused = s.sync_paused.clone();
+        }
+        // a served part's people, state and refusal list (collab.rs); the feature this user has
+        // open, said to the others once per change
+        if let Some(p) = &mut self.shell.fg {
+            if s.sync.is_some() {
+                let c = p.collab.get_or_insert_with(Default::default);
+                c.offline = s.offline();
+                // offline, who is in the part is not known: no bubbles rather than stale ones
+                c.people = if c.offline { vec![] } else { s.people.clone() };
+                c.waiting = s.waiting();
+                c.released = s.released.clone();
+                c.refused = s
+                    .refused
+                    .iter()
+                    .map(|r| crate::shell::collab::RefusedRow {
+                        id: r.id,
+                        what: match &r.edit {
+                            forge_sync::Edit::One(op) => crate::shell::fg::op_label(op),
+                            forge_sync::Edit::Batch(ops) => match ops.first() {
+                                Some(op) => {
+                                    format!("{} (and {} more)", crate::shell::fg::op_label(op), ops.len() - 1)
+                                }
+                                None => "An empty edit".into(),
+                            },
+                        },
+                        why: crate::shell::collab::refusal_words(&r.refusal.text()),
+                    })
+                    .collect();
+                if c.said_feature.as_ref() != Some(&p.selected) {
+                    c.said_feature = Some(p.selected.clone());
+                    s.set_presence(p.selected.clone());
+                }
+            } else {
+                p.collab = None;
+            }
         }
         for m in msgs {
             let mut b = match m {
@@ -2965,6 +3065,13 @@ impl Gui {
                             file: o.file.clone(),
                             drawn: o.placement.is_some(),
                             tooling: o.tooling.is_some(),
+                            restricted: s
+                                .restricted
+                                .iter()
+                                .find(|l| {
+                                    o.file == **l || o.file == format!("?{l}") || o.file.ends_with(&format!("/{l}"))
+                                })
+                                .map(|l| crate::shell::fgasm::restricted_hint(s.restricted_at.get(l).map(String::as_str))),
                         })
                         .collect(),
                     dir,
@@ -3255,8 +3362,29 @@ impl Gui {
                     let _ = self.fg_apply(op);
                 }
                 crate::shell::fg::FgAct::Save => self.fg_save(),
+                crate::shell::fg::FgAct::Release(reason) => {
+                    if let Some(s) = &mut self.fg
+                        && s.release(&reason)
+                    {
+                        self.shell.status = "Release asked for: the server builds and signs it".into();
+                        self.sync_note_at = Some(crate::plat::Instant::now());
+                    }
+                }
+                crate::shell::fg::FgAct::DismissRefused(id) => {
+                    if let Some(s) = &mut self.fg {
+                        s.dismiss_refused(id);
+                    }
+                }
                 // after the rest, which are this document's
-                crate::shell::fg::FgAct::OpenFile(path) => self.shell.open_paths.push(path),
+                crate::shell::fg::FgAct::OpenFile(path) => {
+                    // a hosted part shared as geometry only is not opened (nor its source shown)
+                    if self.fg.as_ref().is_some_and(|s| s.is_restricted(&path)) {
+                        self.shell.status = crate::shell::fgasm::restricted_why(&path);
+                        self.sync_note_at = Some(crate::plat::Instant::now());
+                    } else {
+                        self.shell.open_paths.push(path)
+                    }
+                }
                 crate::shell::fg::FgAct::Tool(op) => {
                     if self.fg_apply(op).is_ok()
                         && let Some(p) = &mut self.shell.fg
@@ -3355,8 +3483,9 @@ impl Gui {
             Ok(reach) => {
                 self.shell.status = match reach {
                     Some(r) => format!(
-                        "{label}: {} values in {}{}",
+                        "{label}: {} value{} in {}{}",
                         r.values,
+                        if r.values == 1 { "" } else { "s" },
                         r.features.join(", "),
                         if r.structural {
                             " (structural: re-runs)"

@@ -14,9 +14,11 @@
 //   ?noapp           no canvas: the kernel and files only (the parity test)
 //   ?sync=ws://127.0.0.1:7878/sync&sync_token=T
 //                    the project is SERVED by forge-server (research/hosted/DESIGN.md): a part
-//                    opened is edited live with everyone on it. This machine's server only
-//                    (phase 1 has no TLS); kept for the tab. forge-server must accept this page's
-//                    origin (--origin). Without it the page is LOCAL, exactly as before.
+//                    opened is edited live with everyone on it. ws:// to this machine only;
+//                    wss:// to a server behind its TLS proxy. Kept for the tab. forge-server must
+//                    accept this page's origin (--origin). Without it the page is LOCAL, as before.
+//   ?sync=here       the server that serves this page, signed in at its console: its session
+//                    cookie goes with the connection, no token in the page
 
 import { Mirror, ServerBackend, localBackend, cleanPath } from "./storage.js";
 import { zip, unzip } from "./zip.js";
@@ -176,7 +178,10 @@ fc.app_init();
 // a served project: the server's address and token, for this tab only (as ?token=)
 {
   const kept = sessionStorage.getItem("forgecad-sync");
-  const url = q.get("sync") ?? kept;
+  // ?sync=here: the server that serves this page (signed in at its console: its session cookie
+  // goes with the connection, no token in the page)
+  const here = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/sync`;
+  const url = q.get("sync") === "here" ? here : (q.get("sync") ?? kept);
   // the tab's token belongs to the address it came with: a ?sync= naming another address never
   // gets it sent there
   const tok = q.get("sync_token") ?? (url === kept ? sessionStorage.getItem("forgecad-sync-token") : null) ?? "";

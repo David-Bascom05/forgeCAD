@@ -23,6 +23,8 @@ The repository is split by what a thing is:
   two crates, each reviewed: `forge-alloc` (a global allocator is unsafe by definition) and
   `forge-par` (one block: running a borrowing closure on a host's thread erases its lifetime, as
   `std::thread::scope` does inside std; every closure is joined before its scope returns).
+- Third-party crates, per area (none in `kernel/`; a short list for the hosted server only):
+  [docs/dependencies.md](docs/dependencies.md).
 - `interface/` is everything that uses the kernel: part files, the agent layer and the command
   line. The app, host and protocol go here too ([design](docs/interface-design.md)).
 - `verify/` is what checks the kernel and is never shipped.
