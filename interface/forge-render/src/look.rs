@@ -135,6 +135,29 @@ pub fn lighting(id: &str) -> &'static Lighting {
     all.iter().find(|s| s.id == id).unwrap_or(&all[0])
 }
 
+/// A document's lights (`lights(..)`) as the viewport's lighting: its style, with what its
+/// `key:` and `fill:` change.
+pub fn doc_lighting(d: &forge_lang::lights::DocLights) -> Lighting {
+    let mut l = lighting(d.style).clone();
+    let set = |light: &mut Light, s: &forge_lang::lights::LightSet| {
+        if let Some(v) = s.dir {
+            light.dir = v.map(|x| x as f32);
+        }
+        if let Some(e) = s.eye {
+            light.eye = e;
+        }
+        if let Some(c) = s.colour {
+            light.colour = c.map(|x| x as f32);
+        }
+        if let Some(v) = s.strength {
+            light.strength = v as f32;
+        }
+    };
+    set(&mut l.key, &d.key);
+    set(&mut l.fill, &d.fill);
+    l
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Environment {
     pub id: String,

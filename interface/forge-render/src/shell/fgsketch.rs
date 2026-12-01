@@ -242,12 +242,14 @@ impl Out {
         radii: &HashMap<String, f64>,
     ) -> Result<(), ToolError> {
         let o = self;
-        // a construction line is written as one; other construction geometry has no Forge form
+        // construction geometry is written with `construction: true`; a point or a projection
+        // has no such form
         let cons = r.is_cons();
         let row = r.plain();
-        if cons && !matches!(row, Row::Line(..)) {
+        if cons && !row.is_geometry() {
             return Err(no_form(r));
         }
+        let c = if cons { ", construction: true" } else { "" };
         let list = |ps: Vec<String>| ps.join(", ");
         match row {
             Row::Pt(p) => {
@@ -258,7 +260,6 @@ impl Out {
             Row::Line(a, b) => {
                 let (a, b) = (o.point(a, r)?, o.point(b, r)?);
                 let n = o.entity('l');
-                let c = if cons { ", construction: true" } else { "" };
                 o.rows.push(format!("{n} = line({a}, {b}{c})"));
             }
             Row::Rect(x, y, w0, h0) => {
@@ -269,14 +270,14 @@ impl Out {
                 let (pw, ph) = (o.param("w", w), o.param("h", h));
                 let n = o.fresh('r');
                 o.rows
-                    .push(format!("{n} = rect(corner: ({px}, {py}), size: ({pw}, {ph}))"));
+                    .push(format!("{n} = rect(corner: ({px}, {py}), size: ({pw}, {ph}){c})"));
                 for side in 0..4 {
                     let f = o.row_next('l');
                     o.names.insert(f, format!("{n}[{side}]"));
                 }
             }
-            Row::Circle(c, rad) => {
-                let c = o.point(c, r)?;
+            Row::Circle(at, rad) => {
+                let cc = o.point(at, r)?;
                 let f = format!("c{}", o.named.get(&'c').copied().unwrap_or(0) + 1);
                 let rr = match radii.get(&f) {
                     Some(&v) => v,
@@ -284,18 +285,18 @@ impl Out {
                 };
                 let pr = o.param("r", rr);
                 let n = o.entity('c');
-                o.rows.push(format!("{n} = circle({c}, {pr})"));
+                o.rows.push(format!("{n} = circle({cc}, {pr}{c})"));
             }
-            Row::Arc(c, s, e, cw) => {
-                let (c, s, e) = (o.point(c, r)?, o.point(s, r)?, o.point(e, r)?);
+            Row::Arc(at, s, e, cw) => {
+                let (at, s, e) = (o.point(at, r)?, o.point(s, r)?, o.point(e, r)?);
                 let n = o.entity('a');
                 o.rows.push(format!(
-                    "{n} = arc(center: {c}, from: {s}, to: {e}{})",
+                    "{n} = arc(center: {at}, from: {s}, to: {e}{}{c})",
                     if *cw { ", cw: true" } else { "" }
                 ));
             }
-            Row::Ellipse(c, m, b) => {
-                let (c, m) = (o.point(c, r)?, o.point(m, r)?);
+            Row::Ellipse(at, m, b) => {
+                let (at, m) = (o.point(at, r)?, o.point(m, r)?);
                 // its minor axis: a dimension on it, else as drawn
                 let f = format!("e{}", o.named.get(&'e').copied().unwrap_or(0) + 1);
                 let b = match radii.get(&f) {
@@ -305,7 +306,7 @@ impl Out {
                 let pb = o.param("b", b);
                 let n = o.entity('e');
                 o.rows
-                    .push(format!("{n} = ellipse(center: {c}, major: {m}, b: {pb})"));
+                    .push(format!("{n} = ellipse(center: {at}, major: {m}, b: {pb}{c})"));
             }
             Row::Spline(pts, open) | Row::BSpline(_, pts, open) => {
                 // control vertices: Forge's are cubic, or as cubic as few points allow
@@ -321,7 +322,7 @@ impl Out {
                 }
                 let n = o.entity('s');
                 o.rows.push(format!(
-                    "{n} = spline([{}], closed: {}{})",
+                    "{n} = spline([{}], closed: {}{}{c})",
                     list(ps),
                     if *open { "false" } else { "true" },
                     if degree.is_some() { ", cv: true" } else { "" }
@@ -386,7 +387,7 @@ impl Out {
                     o.names.insert(f, format!("{n}[{side}]"));
                 }
                 o.rows.push(format!(
-                    "{n} = poly([{}], closed: {})",
+                    "{n} = poly([{}], closed: {}{c})",
                     list(ps),
                     if *open { "false" } else { "true" }
                 ));

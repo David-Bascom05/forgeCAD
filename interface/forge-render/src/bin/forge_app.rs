@@ -12,11 +12,11 @@ const USAGE: &str = "forge-app [PART | file.fg | file.dwg] [--env NAME] [--size 
   --sleep SECONDS (frames that long by the clock) --keydown KEY --keyup KEY (a key held over frames)
   [--present fifo|mailbox|immediate] [--run-for SECONDS] [--spin]
   [--bench]
-  [--photo FILE.png | --record FILE.mp4|DIR [--fps N] [--seconds S] [--frames]] [--out-size WxH]
+  [--photo FILE.png | --record FILE.mp4|DIR [--fps N] [--seconds S] [--path NAME] [--frames]] [--out-size WxH]
 PART: a bench part (its Forge port) or a file. --times: input-to-present on exit. --shot: one frame, no window.
 --bench: what clicks and frames cost, no window.
 --photo: the view as a PNG; --record: the environment's timeline (or a turntable of S seconds, 12 by
-default) frame by frame at N fps (30) to MP4 by ffmpeg, or with --frames (or no ffmpeg) PNG frames in
+default), or with --path the document's camera_path NAME, frame by frame at N fps (30) to MP4 by ffmpeg, or with --frames (or no ffmpeg) PNG frames in
 DIR; --out-size: the picture's pixels (the view's by default). No window; research/render/record.md.";
 
 enum Step {
@@ -85,6 +85,8 @@ struct Args {
     record: Option<String>,
     fps: u32,
     seconds: Option<f32>,
+    /// `--path`: the document's camera path a recording follows.
+    path: Option<String>,
     frames: bool,
     out_size: Option<(u32, u32)>,
     times: bool,
@@ -120,6 +122,7 @@ fn args() -> Result<Args, String> {
         record: None,
         fps: 30,
         seconds: None,
+        path: None,
         frames: false,
         out_size: None,
         times: false,
@@ -147,6 +150,7 @@ fn args() -> Result<Args, String> {
             "--record" => a.record = Some(v()?),
             "--fps" => a.fps = v()?.parse().map_err(|_| USAGE)?,
             "--seconds" => a.seconds = Some(v()?.parse().map_err(|_| USAGE)?),
+            "--path" => a.path = Some(v()?),
             "--frames" => a.frames = true,
             "--out-size" => {
                 let s = v()?;
@@ -938,6 +942,7 @@ fn capture(h: &mut Headless, a: &Args) -> Result<(), String> {
         let size = a.out_size.map_or(Size::Window, |(w, h)| Size::Custom(w, h));
         (c.photo_size, c.size, c.fps) = (size, size, a.fps.max(1));
         c.orbit_seconds = a.seconds.unwrap_or(12.0);
+        c.path = a.path.clone();
         c.format = if a.frames { Format::Frames } else { Format::Mp4 };
         c.out = Some(out.clone());
         c.asks.push(ask);

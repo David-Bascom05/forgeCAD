@@ -59,7 +59,7 @@ fn shot(h: &Headless, name: &str) {
 #[test]
 fn a_click_in_the_view_paints_the_part_with_the_brush() {
     let _gpu = one_at_a_time();
-    let Some(mut h) = studio("robot/arm2.fg") else {
+    let Some(mut h) = studio("urdf/arm2.fg") else {
         return;
     };
     let st = &h.gui.shell.studio;
@@ -128,7 +128,7 @@ fn a_click_in_the_view_paints_the_part_with_the_brush() {
 #[test]
 fn many_parts_take_one_look_and_the_filter_finds_them() {
     let _gpu = one_at_a_time();
-    let Some(mut h) = studio("robot/arm2.fg") else {
+    let Some(mut h) = studio("urdf/arm2.fg") else {
         return;
     };
     let st = &mut h.gui.shell.studio;

@@ -103,9 +103,13 @@ sketch over(on: offset(sec.plane, h)) {
 }
 tube = sweep(sec.c, along: [up.l, over.l])
 ";
-    // the turn is a corner, not tangent: the kernel refuses it
+    // the turn is a corner, not tangent: mitred there, the tube's volume its area along the
+    // centre line (tests/sweep_corners.rs)
     let r = run(src);
-    assert_eq!(r.errors.iter().map(Error::kind).collect::<Vec<_>>(), ["Build"]);
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    let v = r.measure.as_ref().expect("measured").volume;
+    let want = std::f64::consts::PI * 4.0 * 60.0;
+    assert!((v - want).abs() < 1e-7 * want, "{v} vs {want}");
     // pieces that do not meet are a typed gap
     let src = src.replace("offset(sec.plane, h)", "offset(sec.plane, h + w)");
     assert_eq!(errors(&src), ["PathGap"]);

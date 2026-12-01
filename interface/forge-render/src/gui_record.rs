@@ -56,6 +56,10 @@ pub struct RecordJob {
     size: (u32, u32),
     /// None: the environment's timeline; Some: the camera it started from, turned once round.
     orbit: Option<Camera>,
+    /// The document's camera path it follows (then `orbit` is None and no timeline is stepped),
+    /// and the framing distance it holds.
+    path: Option<forge_lang::campath::CamPath>,
+    hold: Option<f32>,
     /// The view's camera as it was, given back at the end.
     was: Option<Camera>,
     stage: Stage,
@@ -174,8 +178,16 @@ impl Gui {
     /// the picture is narrower than the window so nothing framed is cut. With "Use the view
     /// exactly": the view's camera as it is.
     fn capture_camera(&self, size: (u32, u32)) -> Option<Camera> {
+        self.capture_camera_toward(size, None)
+    }
+
+    /// `capture_camera`, looking along `dir` (yaw, pitch: radians) instead of the view's way.
+    fn capture_camera_toward(&self, size: (u32, u32), dir: Option<(f32, f32)>) -> Option<Camera> {
         let v = self.view.as_ref()?;
-        let was = v.nav.camera;
+        let mut was = v.nav.camera;
+        if let Some((yaw, pitch)) = dir {
+            (was.yaw, was.pitch) = (yaw, pitch);
+        }
         if self.shell.capture.exact_view {
             return Some(was);
         }
@@ -197,6 +209,53 @@ impl Gui {
         let mut cam = crate::frame::frame(crate::frame::Bounds::new(lo, hi), view, how, &[]).camera;
         cam.parallel = was.parallel;
         cam.roll = was.roll;
+        // the turns kept: framing gives the direction, not how many times round
+        (cam.yaw, cam.pitch) = (was.yaw, was.pitch);
+        Some(cam)
+    }
+
+    /// The one framing distance a path holds: the farthest its directions need to frame the
+    /// subject, over 64 instants and each key.
+    pub(super) fn path_hold(&self, size: (u32, u32), p: &forge_lang::campath::CamPath) -> Option<f32> {
+        let times = (0..=64)
+            .map(|k| p.seconds * k as f64 / 64.0)
+            .chain(p.keys.iter().map(|k| k.t));
+        times
+            .filter_map(|t| self.path_camera(size, &p.sample(t), None).map(|c| c.dist))
+            .reduce(f32::max)
+    }
+
+    /// The camera of a path's instant for a picture `size` pixels: its direction (the view's,
+    /// where the path gives none, and the turntable's spin on top), framed as a photo is, then
+    /// the distance, target, field and roll the path gives in place of the framing's.
+    ///
+    /// `hold`: the distance the framing keeps all along (`path_hold`), so the subject does not
+    /// grow and shrink as the camera goes round (STANDARD.md §2: one envelope frame).
+    pub(super) fn path_camera(
+        &self,
+        size: (u32, u32),
+        s: &forge_lang::campath::CamSample,
+        hold: Option<f32>,
+    ) -> Option<Camera> {
+        let was = self.view.as_ref()?.nav.camera;
+        let yaw = s.yaw.map_or(was.yaw, |v| v as f32) + s.spin as f32;
+        let pitch = s.pitch.map_or(was.pitch, |v| v as f32);
+        let mut cam = self.capture_camera_toward(size, Some((yaw, pitch)))?;
+        if let Some(d) = hold {
+            cam.dist = d;
+        }
+        if let Some(d) = s.dist {
+            cam.dist = d as f32;
+        }
+        if let Some(p) = s.target {
+            cam.target = p.map(|v| v as f32);
+        }
+        if let Some(f) = s.fov {
+            cam.fovy = f as f32;
+        }
+        if let Some(r) = s.roll {
+            cam.roll = r as f32;
+        }
         Some(cam)
     }
 
@@ -249,6 +308,8 @@ impl Gui {
                 c.orbit_seconds = v.parse().map_err(|_| bad())?;
             } else if let Some(v) = word.strip_prefix("out=") {
                 c.out = Some(v.into());
+            } else if let Some(v) = word.strip_prefix("path=") {
+                c.path = Some(v.into());
             } else if word == "frames" {
                 c.format = Format::Frames;
             } else {
@@ -337,7 +398,14 @@ impl Gui {
         }
         let c = &self.shell.capture;
         let (fps, size, format) = (c.fps.max(1), c.size.pixels(self.window_px()), c.format);
+        let path = crate::shell::capture::path_of(&self.shell).cloned();
+        if path.is_none()
+            && let Some(id) = &self.shell.capture.path
+        {
+            return Err(format!("the document has no camera path {id:?}"));
+        }
         let (duration, orbit, what) = match self.shell.env_timeline() {
+            _ if path.is_some() => (path.as_ref().map_or(0.0, |p| p.seconds), None, "path"),
             Some(t) => (
                 t.duration(&self.shell),
                 None,
@@ -398,6 +466,8 @@ impl Gui {
             fps,
             size,
             orbit,
+            hold: path.as_ref().and_then(|p| self.path_hold(size, p)),
+            path,
             was: self.view.as_ref().map(|v| v.nav.camera),
             stage: Stage::Seek,
             sink: Some(sink),
@@ -411,7 +481,9 @@ impl Gui {
             return;
         };
         self.shell.capture.recording = None;
-        if let (Some(_), Some(cam), Some(v)) = (job.orbit, job.was, &mut self.view) {
+        if let (true, Some(cam), Some(v)) =
+            (job.orbit.is_some() || job.path.is_some(), job.was, &mut self.view)
+        {
             v.nav.camera = cam;
             v.dirty = true;
         }
@@ -524,9 +596,25 @@ impl Gui {
                     Ok(())
                 }
                 Capture::Settings => Ok(()),
+                Capture::AddKey => self.path_add_key(),
+                Capture::NewPath => self.path_new(),
             };
             if let Err(e) = r {
                 self.capture_said(format!("Couldn't capture: {e}"), None);
+            }
+        }
+        // the camera path's preview: the view where the path is at the preview's time
+        if std::mem::take(&mut self.shell.capture.preview_seek)
+            && self.recording.is_none()
+            && let Some(p) = crate::shell::capture::path_of(&self.shell)
+        {
+            let s = p.sample(self.shell.capture.preview_t);
+            let size = self.window_px();
+            if let Some(cam) = self.path_camera(size, &s, self.path_hold(size, p))
+                && let Some(v) = &mut self.view
+            {
+                v.nav.camera = cam;
+                v.dirty = true;
             }
         }
         if let Some(done) = self.photo_poll() {
@@ -553,6 +641,17 @@ impl Gui {
         let t = job.k as f64 / job.fps as f64;
         match &job.stage {
             Stage::Seek => {
+                if let Some(p) = &job.path {
+                    let cam = self.path_camera(job.size, &p.sample(t), job.hold);
+                    if let (Some(cam), Some(v)) = (cam, &mut self.view) {
+                        v.nav.camera = cam;
+                        v.dirty = true;
+                    }
+                    job.stage = Stage::Draw;
+                    self.shell.capture.recording = Some((job.k, job.n));
+                    self.recording = Some(job);
+                    return;
+                }
                 match job.orbit {
                     Some(cam) => {
                         if let Some(v) = &mut self.view {
@@ -646,6 +745,77 @@ impl Gui {
         }
         self.shell.capture.recording = Some((job.k, job.n));
         self.recording = Some(job);
+    }
+}
+
+impl Gui {
+    /// The view's camera as a key's text at `t` seconds.
+    fn view_key(&self, t: f64) -> Option<String> {
+        let c = self.view.as_ref()?.nav.camera;
+        Some(forge_lang::campath::key_text(
+            t,
+            c.yaw as f64,
+            c.pitch as f64,
+            c.roll as f64,
+            c.dist as f64,
+            c.fovy as f64,
+            c.target.map(|v| v as f64),
+        ))
+    }
+
+    /// Add Key Here: the chosen path's keys with the view's camera at the preview's time, as one
+    /// edit of its `keys:`.
+    fn path_add_key(&mut self) -> Result<(), String> {
+        let p = crate::shell::capture::path_of(&self.shell).ok_or("choose a camera path first")?;
+        let t = self.shell.capture.preview_t;
+        let key = self.view_key(t).ok_or("nothing in view")?;
+        let src = self
+            .shell
+            .fg
+            .as_ref()
+            .map(|f| f.source.clone())
+            .unwrap_or_default();
+        let text = forge_lang::campath::keys_with(&src, p, &key, t)
+            .map_err(|e| format!("can't add a key to {}: {e}", p.id))?;
+        let op = forge_lang::error::Op::SetArg {
+            id: p.id.clone(),
+            arg: "keys".into(),
+            text,
+        };
+        let id = p.id.clone();
+        if let Some(f) = &mut self.shell.fg {
+            f.out.push(crate::shell::fg::FgAct::Apply(op));
+        }
+        self.shell.status = format!("Key added to {id} at {t:.1} s");
+        Ok(())
+    }
+
+    /// New Path: a camera path whose first key is the view's camera, at the document's end,
+    /// chosen for recordings.
+    fn path_new(&mut self) -> Result<(), String> {
+        let key = self.view_key(0.0).ok_or("nothing in view")?;
+        let taken: Vec<String> = self.shell.fg.as_ref().map_or_else(Vec::new, |f| {
+            f.feats
+                .iter()
+                .map(|r| r.id.clone())
+                .chain(f.campaths.iter().map(|p| p.id.clone()))
+                .collect()
+        });
+        let id = (1..)
+            .map(|k| format!("camera{k}"))
+            .find(|n| !taken.contains(n))
+            .expect("a free name");
+        let op = forge_lang::error::Op::AddFeature {
+            before: None,
+            text: format!("{id} = camera_path(seconds: 8, keys: [{key}])"),
+        };
+        if let Some(f) = &mut self.shell.fg {
+            f.out.push(crate::shell::fg::FgAct::Apply(op));
+        }
+        self.shell.capture.path = Some(id.clone());
+        self.shell.capture.strip = true;
+        self.shell.status = format!("Camera path {id} added: move the view, then Add Key Here");
+        Ok(())
     }
 }
 
