@@ -24,6 +24,8 @@ fn rack_opens_as_four_instanced_hinge_meshes() {
         eprintln!("no GPU adapter: skipped");
         return;
     };
+    // every click's frame runs twice, the second pass with no input
+    h.discard_on_release();
     let rack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/structural/rack_assembly_mesh.fg");
     let snapshot = fresh(&rack);
     assert_eq!(snapshot.definitions.len(), 1);
@@ -54,6 +56,8 @@ fn open_assembly_rebuilds_when_its_nested_document_changes_on_disk() {
         eprintln!("no GPU adapter: skipped");
         return;
     };
+    // every click's frame runs twice, the second pass with no input
+    h.discard_on_release();
     let dir = std::env::temp_dir().join(format!("forge-render-fea-revision-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));

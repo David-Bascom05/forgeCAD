@@ -40,6 +40,8 @@ fn a_solid_study_solves_and_shows_its_contours_deformed_shape_and_probes() {
             eprintln!("no GPU adapter: skipped");
             return;
         };
+        // every click's frame runs twice, the second pass with no input
+        h.discard_on_release();
         let dir = forge_dirs::temp_dir().join(format!(
             "forge-fea-results-{}-{}",
             forge_dirs::process_id(),

@@ -2339,8 +2339,32 @@ pub struct Headless {
     pub frame_log: Option<Vec<[f64; 5]>>,
 }
 
+/// Asks egui for a discard pass at the end of every pass that saw a pointer button go down or come
+/// up: the second pass runs with the input taken, as a layout change in a click's frame makes it run.
+#[cfg(not(target_arch = "wasm32"))]
+struct DiscardOnRelease;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl egui::Plugin for DiscardOnRelease {
+    fn debug_name(&self) -> &'static str {
+        "discard on release"
+    }
+
+    fn on_end_pass(&mut self, ui: &mut egui::Ui) {
+        if ui.input(|i| i.pointer.any_pressed() || i.pointer.any_released()) {
+            ui.ctx().request_discard("a test's discard pass on a click");
+        }
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 impl Headless {
+    /// From now on every click's frame runs twice, the second pass with no input: a test's
+    /// presses must survive it (they do in a real frame whose layout changed).
+    pub fn discard_on_release(&mut self) {
+        self.gui.ctx.add_plugin(DiscardOnRelease);
+    }
+
     pub fn new(size: (f32, f32), scale: f32) -> Result<Headless, String> {
         // One headless GPU set-up at a time in a process: the instance, adapter and device
         // together. Tests make one each, at once. On lavapipe (CI's software Vulkan),

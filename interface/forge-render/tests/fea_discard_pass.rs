@@ -8,21 +8,6 @@ use std::fs;
 const POCKET: &str = include_str!("../../../examples/structural/general_solid/blind_pocket.fg");
 const STUDY: &str = include_str!("../../../examples/structural/general_solid/blind_pocket_study.fg");
 
-/// Asks for a discard pass at the end of every pass that saw a pointer button come up.
-struct DiscardOnRelease;
-
-impl egui::Plugin for DiscardOnRelease {
-    fn debug_name(&self) -> &'static str {
-        "discard on release"
-    }
-
-    fn on_end_pass(&mut self, ui: &mut egui::Ui) {
-        if ui.input(|i| i.pointer.any_released()) {
-            ui.ctx().request_discard("a test's discard pass on a click");
-        }
-    }
-}
-
 #[test]
 fn a_press_survives_a_discard_pass() {
     let Ok(mut h) = Headless::new((1400., 860.), 1.) else {
@@ -37,7 +22,7 @@ fn a_press_survives_a_discard_pass() {
     h.gui.open(path.to_str().unwrap());
     assert!(h.until(|g| g.fea_mesh_signature().is_some() && g.shell.place("fea:solve").is_some()));
 
-    h.gui.ctx.add_plugin(DiscardOnRelease);
+    h.discard_on_release();
     assert!(h.click("fea:solve"), "{}", h.gui.shell.status);
     h.step();
     assert!(

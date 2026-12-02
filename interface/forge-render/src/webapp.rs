@@ -418,8 +418,14 @@ impl Host {
         use wgpu::CurrentSurfaceTexture as T;
         // paced: drawn again once a frame's GPU work is done (its callback wakes the loop and asks
         // for the frame); input meanwhile waits in `input`, taken by the frame that's drawn
-        if self.in_flight.out.load(Relaxed) >= IN_FLIGHT && now_ms() - self.submitted < 1000.0 {
-            self.in_flight.skipped.store(true, Relaxed);
+        let since = now_ms() - self.submitted;
+        if self.in_flight.out.load(Relaxed) >= IN_FLIGHT && since < 1000.0 {
+            // a done callback wakes the loop for it; past the second the frame is drawn whatever
+            // is out, so a wake is set for then too: a callback that comes late or never must
+            // not leave input waiting with nothing to draw it (a lost click in the threaded build)
+            if !self.in_flight.skipped.swap(true, Relaxed) {
+                later(1000.0 - since + 1.0);
+            }
             return;
         }
         // the canvas's pixels checked each frame: not every change of the pixel ratio comes as an
