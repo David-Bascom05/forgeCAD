@@ -933,7 +933,11 @@ impl Shell {
             (home_on, false)
         } else if home_on != self.home.was_on {
             self.home.was_on = home_on;
-            std::mem::swap(&mut self.status, &mut self.home.other_status);
+            // a document shown with nothing said of its own yet: what was said while it opened
+            // under Home (its first build, a server's refusal) is its own, kept in place
+            if home_on || !self.home.other_status.is_empty() {
+                std::mem::swap(&mut self.status, &mut self.home.other_status);
+            }
             (home_on, !home_on)
         } else {
             (false, false)

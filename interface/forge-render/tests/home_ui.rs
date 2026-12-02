@@ -185,6 +185,36 @@ fn home_is_reached_three_ways_and_left_by_opening_or_a_tab() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// What is said while a document opens under Home is the document's: its first build or a
+/// server's refusal said before Home has given way in a frame (a slow page's linked part, refused
+/// for want of a sign-in) stays on the status line, never swapped away for an empty one.
+#[test]
+fn what_is_said_while_a_document_opens_under_home_stays_said() {
+    let Some(mut h) = app((1400.0, 860.0)) else { return };
+    assert!(h.gui.shell.home_active());
+    let d = scratch("said");
+    let file = d.join("plate.fg");
+    std::fs::write(&file, PLATE).unwrap();
+    // opened and spoken of with no frame drawn between
+    h.gui.open(file.to_str().unwrap());
+    let said = "Not synced: the server refused this part: sign in to acme";
+    h.gui.shell.status = said.into();
+    h.step();
+    assert!(!h.gui.shell.home_active());
+    let st = h.gui.shell.status.clone();
+    // the words said, or the build's summary after them: never the empty line
+    assert!(!st.is_empty(), "what was said while the part opened went with Home");
+    // Home again: its own line; the part again: the part's
+    h.gui.shell.home.show();
+    h.step();
+    assert!(h.gui.shell.home_active());
+    h.gui.shell.home.shown = false;
+    h.step();
+    assert!(!h.gui.shell.home_active());
+    assert!(!h.gui.shell.status.is_empty(), "the part's line came back empty");
+    let _ = std::fs::remove_dir_all(d);
+}
+
 #[test]
 fn new_save_recent_with_a_thumbnail_then_reopen_and_search() {
     let Some(mut h) = app((1400.0, 860.0)) else { return };
