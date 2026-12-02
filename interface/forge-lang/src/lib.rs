@@ -53,6 +53,7 @@ pub mod patterns;
 pub mod pcb;
 pub mod pins;
 pub mod project;
+pub mod project_settings;
 pub mod props;
 pub mod query;
 pub mod refactor;

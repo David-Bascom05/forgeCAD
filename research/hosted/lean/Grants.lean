@@ -18,7 +18,9 @@ This file proves the rule's properties the server relies on:
 * `effective_mono` — adding a grant never lowers anyone's effective role;
 * `effective_is_max` — the effective role is at least each reaching grant's role;
 * `listing_sound` — a listing shows a path only with a reaching grant for it (a folder: for it or
-  some path under it), cut or not; `listing_complete_files` — nothing seen is left out uncut.
+  some path under it), cut or not; `listing_complete_files` — nothing seen is left out uncut;
+* `invite_within`, `accept_exact`, `accept_others`, `accepted_within` — an invite grants only at
+  scopes its inviter administers, and accepting it gives the new account exactly its grants.
 
 Rust's `contains(scope, path)` is `Pre` on `/`-split paths; `Model::fence` picks the longest
 restricted prefix; `Model::reasons` keeps the grants with `Pre g.scope p` and `Pre fence g.scope`.
@@ -280,5 +282,89 @@ example :
     ⟨List.mem_singleton.mpr rfl, ⟨rfl, rfl, trivial⟩, fun f' h _ => by
       rw [List.mem_singleton.mp h]; exact pre_refl _⟩
     ⟨rfl, trivial⟩ (by simp)
+
+/-! ## Invites (research/hosted/HOME.md §5, §7; `invites.rs`)
+
+An invite carries grants, each a scope and a role, for an account not made yet. The server lets
+an inviter include a grant only at a scope they administer (`may_invite`: a site owner or admin
+may give any; an admin by a grant gives at least one, each at a scope where that admin grant
+reaches), and checks it again, with the inviter as they are then, on acceptance. Accepting adds the
+invite's grants for the new account, in one change. `invite_within` says that what is allowed
+stays within what the inviter administers; `accept_exact` that the new account then has exactly
+the invite's grants; `accept_others` that nobody else's grants change. -/
+
+/-- The caller administers scope `s`: a site owner or admin, or an admin grant that reaches it. -/
+def Administers (R : List (List String)) (gs : List Grant) (a : Nat) (site : Bool)
+    (s : List String) : Prop :=
+  site = true ∨ ∃ g ∈ gs, g.who = a ∧ Reaches R s g ∧ g.role = .admin
+
+/-- An invite's grant: the scope and the role. -/
+abbrev InviteGrant := List String × Role
+
+/-- The server's decision on an invite's grants (`may_invite`), given its per-scope check `adm`. -/
+def inviteAllowed (site : Bool) (adm : List String → Bool) (inv : List InviteGrant) : Bool :=
+  site || (!inv.isEmpty && inv.all (fun x => adm x.1))
+
+/-- An allowed invite grants only at scopes the inviter administers, when the per-scope check is
+sound (`role(..) == Some(Admin)` only with a site role or a reaching admin grant). -/
+theorem invite_within (R : List (List String)) (gs : List Grant) (a : Nat) (site : Bool)
+    (adm : List String → Bool) (hs : ∀ s, adm s = true → Administers R gs a site s)
+    (inv : List InviteGrant) (h : inviteAllowed site adm inv = true) :
+    ∀ x ∈ inv, Administers R gs a site x.1 := by
+  intro x hx
+  cases site with
+  | true => exact Or.inl rfl
+  | false =>
+    simp only [inviteAllowed, Bool.false_or, Bool.and_eq_true, List.all_eq_true] at h
+    exact hs _ (h.2 x hx)
+
+/-- One grant at a scope the inviter does not administer refuses the invite (for an inviter who
+is not a site owner or admin). -/
+theorem invite_outside_refused (adm : List String → Bool) (inv : List InviteGrant)
+    (x : InviteGrant) (hx : x ∈ inv) (hn : adm x.1 = false) : inviteAllowed false adm inv = false := by
+  cases h : inviteAllowed false adm inv
+  · rfl
+  · simp only [inviteAllowed, Bool.false_or, Bool.and_eq_true, List.all_eq_true] at h
+    rw [h.2 x hx] at hn
+    exact absurd hn (by decide)
+
+/-- Accepting: the invite's grants made for the new account `n`, beside the grants there were. -/
+def accept (gs : List Grant) (inv : List InviteGrant) (n : Nat) : List Grant :=
+  inv.map (fun x => ⟨x.1, n, x.2⟩) ++ gs
+
+/-- The new account (no grant named it before) has, after accepting, exactly the invite's grants. -/
+theorem accept_exact (gs : List Grant) (inv : List InviteGrant) (n : Nat)
+    (fresh : ∀ g ∈ gs, g.who ≠ n) (g : Grant) :
+    (g ∈ accept gs inv n ∧ g.who = n) ↔ ∃ x ∈ inv, g = ⟨x.1, n, x.2⟩ := by
+  constructor
+  · intro ⟨hm, hw⟩
+    rcases List.mem_append.mp hm with h | h
+    · obtain ⟨x, hx, e⟩ := List.mem_map.mp h
+      exact ⟨x, hx, e.symm⟩
+    · exact absurd hw (fresh g h)
+  · intro ⟨x, hx, e⟩
+    subst e
+    exact ⟨List.mem_append_left _ (List.mem_map.mpr ⟨x, hx, rfl⟩), rfl⟩
+
+/-- Accepting changes no one else's grants. -/
+theorem accept_others (gs : List Grant) (inv : List InviteGrant) (n : Nat) (g : Grant)
+    (hw : g.who ≠ n) : g ∈ accept gs inv n ↔ g ∈ gs := by
+  constructor
+  · intro hm
+    rcases List.mem_append.mp hm with h | h
+    · obtain ⟨x, _, e⟩ := List.mem_map.mp h
+      exact absurd (by rw [← e]) hw
+    · exact h
+  · exact List.mem_append_right _
+
+/-- So the new account's grants are all at scopes its inviter administers. -/
+theorem accepted_within (R : List (List String)) (gs : List Grant) (a : Nat) (site : Bool)
+    (adm : List String → Bool) (hs : ∀ s, adm s = true → Administers R gs a site s)
+    (inv : List InviteGrant) (h : inviteAllowed site adm inv = true) (n : Nat)
+    (fresh : ∀ g ∈ gs, g.who ≠ n) (g : Grant) (hm : g ∈ accept gs inv n) (hw : g.who = n) :
+    Administers R gs a site g.scope := by
+  obtain ⟨x, hx, e⟩ := (accept_exact gs inv n fresh g).mp ⟨hm, hw⟩
+  subst e
+  exact invite_within R gs a site adm hs inv h x hx
 
 end Grants

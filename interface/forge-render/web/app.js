@@ -17,6 +17,8 @@
 //                    opened is edited live with everyone on it. ws:// to this machine only;
 //                    wss:// to a server behind its TLS proxy. Kept for the tab. forge-server must
 //                    accept this page's origin (--origin). Without it the page is LOCAL, as before.
+//   ?home=SECTION    Home on documents, account, org or settings (nothing opened over it);
+//                    ?home=invite#code=fgi_.. an invite's page (forge-server's /console/ links)
 //   ?sync=here       the server that serves this page, signed in at its console: its session
 //                    cookie goes with the connection, no token in the page
 
@@ -421,8 +423,9 @@ const loaded = (async () => {
   if (asked) {
     // (what the person opened or made meanwhile is kept: the app says the link's file wasn't)
     fc.app_open_linked(`${MOUNT}/${asked}`, asked, q.get("env") ?? undefined);
-  } else if (!refused) {
-    // (a link refused: nothing else opened in its place, the status saying why)
+  } else if (!refused && !q.get("home")) {
+    // (a link refused: nothing else opened in its place, the status saying why; ?home= asks
+    // for Home, so nothing is opened over it)
     const first = files().filter((p) => p.endsWith(".fg")).sort()[0];
     if (first) fc.app_open(`${MOUNT}/${first}`);
   }
@@ -555,8 +558,11 @@ window.forge_pick_import = () => {
   document.body.append(i);
   i.click();
 };
-// the server ?sync= named: Home's server place, signed in if its cookie is
-const syncUrl = q.get("sync") === "here"
+// the server ?sync= named: Home's server place, signed in if its cookie is. Served by
+// forge-server at /console/ (the server's console is this app, research/hosted/HOME.md §5), it is
+// the server that serves the page.
+const console_ = location.pathname.startsWith("/console") && !q.get("sync");
+const syncUrl = q.get("sync") === "here" || console_
   ? `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/sync`
   : (q.get("sync") ?? sessionStorage.getItem("forgecad-sync"));
 const httpBase = syncUrl ? syncUrl.replace(/^ws/, "http").replace(/\/sync$/, "") : null;
@@ -566,6 +572,73 @@ if (httpBase) {
   api("/api/me")
     .then((r) => fc.app_home_server(name, httpBase, r.ok))
     .catch(() => fc.app_home_server(name, httpBase, false));
+}
+// Home's requests (shell/home/api.rs): one API call with the session cookie, answered by id;
+// status 0: the server could not be reached
+window.forge_api = async (id, url, method, body) => {
+  try {
+    const init = { method, credentials: "include", headers: {} };
+    if (body !== undefined && body !== null) {
+      init.headers["Content-Type"] = "application/json";
+      init.body = body;
+    }
+    const r = await fetch(url, init);
+    fc.app_api_reply(id, r.status, await r.text());
+  } catch (e) {
+    fc.app_api_reply(id, 0, `${e}`);
+  }
+};
+// the time zone's short name at a time, as this browser has it ("CET")
+window.forge_zone = (ms) => {
+  try {
+    const p = new Intl.DateTimeFormat("en-GB", { timeZoneName: "short" }).formatToParts(new Date(ms));
+    return p.find((x) => x.type === "timeZoneName")?.value ?? "";
+  } catch {
+    return "";
+  }
+};
+// a passkey made on this device for the account signed in at `base` (WebAuthn's create between
+// the server's register begin and finish)
+const unb64 = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(s.length / 4) * 4, "=")), (c) => c.charCodeAt(0)).buffer;
+const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+window.forge_passkey_add = async (base, label) => {
+  const post = (path, body) => fetch(`${base}${path}`, { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) });
+  try {
+    if (!window.PublicKeyCredential || !navigator.credentials) throw new Error("This browser has no passkeys.");
+    const r = await post("/api/passkeys/register/begin");
+    const o = await r.json();
+    if (!r.ok) throw new Error(o.error ?? `the server answered ${r.status}`);
+    const c = await navigator.credentials.create({
+      publicKey: {
+        ...o,
+        challenge: unb64(o.challenge),
+        user: { ...o.user, id: unb64(o.user.id) },
+        excludeCredentials: (o.excludeCredentials ?? []).map((x) => ({ type: x.type, id: unb64(x.id) })),
+      },
+    });
+    if (!c) throw new Error("No passkey was made.");
+    const f = await post("/api/passkeys/register/finish", {
+      clientDataJSON: b64(c.response.clientDataJSON),
+      attestationObject: b64(c.response.attestationObject),
+      label,
+    });
+    if (!f.ok) throw new Error((await f.json().catch(() => ({}))).error ?? `the server answered ${f.status}`);
+    fc.app_passkey_done(true, label);
+  } catch (e) {
+    fc.app_passkey_done(false, `The passkey was not added: ${e.message ?? e}. Try again.`);
+  }
+};
+// ?home=SECTION opens Home there; an invite's link (?home=invite#code=fgi_..) opens its page, the
+// code taken off the address bar
+{
+  const want = q.get("home");
+  const code = new URLSearchParams(location.hash.slice(1)).get("code");
+  if (want === "invite" && code) {
+    history.replaceState(null, "", location.pathname + location.search);
+    fc.app_invite(httpBase ?? location.origin, code);
+  } else if (want) {
+    fc.app_home_go(want);
+  }
 }
 window.forge_home_list = async (server, base, dir) => {
   try {

@@ -676,6 +676,5 @@ impl Shell {
         self.docs_and_status(ui, r, bottom);
         self.resize_edges(ui, r);
         self.menus(&ctx);
-        self.settings_window(&ctx);
     }
 }
