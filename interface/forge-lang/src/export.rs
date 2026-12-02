@@ -178,9 +178,27 @@ pub fn folded(run: &Run) -> Option<Body> {
     out
 }
 
-fn part(body: &Body, name: &str) -> Result<forge_step::Export, String> {
+/// The part's colour for its STEP: its material's (the iProperty, else its sheet's), as
+/// ForgeCAD's material library colours it; none when it names none the library has.
+pub fn colour(run: &Run) -> Option<[f64; 3]> {
+    let name = run
+        .props
+        .material
+        .clone()
+        .or_else(|| run.sheets.iter().find_map(|s| s.material.clone()))?;
+    let m = forge_material::find(&name)?;
+    Some(m.colour.map(|c| f64::from(c) / 255.0))
+}
+
+fn part(
+    body: &Body,
+    name: &str,
+    schema: forge_step::Schema,
+    colour: Option<[f64; 3]>,
+) -> Result<forge_step::Export, String> {
     let opt = forge_step::Options {
-        schema: forge_step::Schema::Ap214,
+        schema,
+        colour,
         name: name.into(),
         ..forge_step::Options::default()
     };
@@ -189,6 +207,12 @@ fn part(body: &Body, name: &str) -> Result<forge_step::Export, String> {
 
 /// The STEP files of a run, `name` the product's name (the file's stem).
 pub fn step(run: &Run, name: &str) -> Result<Vec<StepFile>, String> {
+    step_as(run, name, forge_step::Schema::Ap214)
+}
+
+/// `step` in a schema of the caller's choosing (AP214 or AP242). An assembly's structure is
+/// written as its solve wrote it.
+pub fn step_as(run: &Run, name: &str, schema: forge_step::Schema) -> Result<Vec<StepFile>, String> {
     gate(run)?;
     if let Some(a) = &run.asm {
         return match &a.step {
@@ -205,7 +229,8 @@ pub fn step(run: &Run, name: &str) -> Result<Vec<StepFile>, String> {
         Some(e) => format!("the part did not build: {}: {}", e.kind(), e.text()),
         None => "the part has no solid".to_string(),
     })?;
-    let e = part(&body, name)?;
+    let tint = colour(run);
+    let e = part(&body, name, schema, tint)?;
     let mut out = vec![StepFile {
         suffix: String::new(),
         text: e.text,
@@ -214,7 +239,12 @@ pub fn step(run: &Run, name: &str) -> Result<Vec<StepFile>, String> {
     for s in &run.sheets {
         for (id, flat) in &s.unfolds {
             let Some(flat) = flat else { continue };
-            let e = part(&forge_model::finish(flat.clone()), &format!("{name}-{id}"))?;
+            let e = part(
+                &forge_model::finish(flat.clone()),
+                &format!("{name}-{id}"),
+                schema,
+                tint,
+            )?;
             out.push(StepFile {
                 suffix: format!("-{id}"),
                 text: e.text,

@@ -3612,16 +3612,22 @@ fn rim(ev: &mut Eval, f: &Feat, o: Point3, d: UnitVec3, span: Span, only: Option
     let n = ev.b.built();
     let origin = ev.b.origin(n);
     let body = ev.b.body().expect("built");
-    let made = |x: FaceId| {
-        let n = body.face(x).name;
-        origin.get(&n).is_some_and(|o| o.contains(&f.idx)) && only.is_none_or(|ns| ns.contains(&n))
-    };
+    // (each face's verdict once, by index: an edge asks of each of its faces twice)
+    let made_by: Vec<bool> = body
+        .faces
+        .iter()
+        .map(|fc| {
+            let n = fc.name;
+            origin.get(&n).is_some_and(|o| o.contains(&f.idx)) && only.is_none_or(|ns| ns.contains(&n))
+        })
+        .collect();
+    let made = |x: FaceId| made_by[x.index()];
     // the boundary: one face the feature's, the other not
     let mut bound: Vec<(EdgeId, f64)> = vec![];
     for e in body.edge_ids() {
-        let fs = select::faces_of_edge(body, e);
-        if fs.iter().any(|&x| made(x)) && fs.iter().any(|&x| !made(x)) {
-            let edge = body.edge(e);
+        let edge = body.edge(e);
+        let fs = || edge.coedges.iter().map(|&c| body.coedge_face(c));
+        if fs().any(made) && fs().any(|x| !made(x)) {
             let mid = forge_geom::CurveGeom::eval(&edge.curve, edge.range.mid());
             bound.push((e, (mid - o).dot(d.get())));
         }

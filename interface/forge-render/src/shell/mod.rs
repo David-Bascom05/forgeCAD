@@ -51,6 +51,8 @@ pub mod home;
 pub mod harness_ui;
 pub mod icons;
 pub mod incontext_ui;
+pub mod files_ui;
+pub mod dxf_ui;
 pub mod import_ui;
 pub mod inspect;
 pub mod lib_form;
@@ -269,6 +271,8 @@ pub enum Action {
     SaveAs,
     /// File > Export STL / 3MF / OBJ: the host's file dialog, then `fg::export_mesh`.
     ExportMesh(forge_lang::meshfile::Format),
+    /// File › Export STEP (AP242 when true): the part or assembly as STEP, offered to keep.
+    ExportStep(bool),
     /// A ground or shadow switch of the View tab, flipped.
     Look(crate::look::Toggle),
 }
@@ -285,6 +289,10 @@ pub enum FgCmd {
     Bom,
     /// Manage > In Context: a part's planes from its assemblies.
     InContext,
+    /// Manage > Save As, Rename, Where Used, Pack and Go (files_ui.rs).
+    Files(files_ui::FilesMode),
+    /// 3D Model > Import DXF (dxf_ui.rs).
+    ImportDxf,
     /// Assemble > Cut: an assembly cut's dialog.
     AsmCut,
     Explode,
@@ -534,6 +542,8 @@ pub struct Shell {
     pub signin: Option<signin::SignInForm>,
     /// Files to open in tabs of their own: a new drawing, a part from its assembly.
     pub open_paths: Vec<String>,
+    /// Files moved (Rename or Move), from and to: their tabs follow.
+    pub moved_paths: Vec<(String, String)>,
     /// Drawing blocks of .fg files to open in tabs of their own (file, block).
     pub open_blocks: Vec<(String, String)>,
     /// How far the strip is scrolled; the tab being dragged.
@@ -623,6 +633,7 @@ impl Default for Shell {
             close_ask: None,
             signin: None,
             open_paths: Vec::new(),
+            moved_paths: Vec::new(),
             open_blocks: Vec::new(),
             doc_scroll: 0.0,
             doc_drag: None,
@@ -658,6 +669,12 @@ impl Shell {
             FgCmd::Harness(c) => fg.harness_command(c),
             FgCmd::Parameters => fg.params_open = !fg.params_open,
             FgCmd::InContext => fg.toggle_in_context(),
+            FgCmd::ImportDxf => fg.toggle_dxf(),
+            FgCmd::Files(m) => {
+                if let Some(why) = fg.toggle_files(m) {
+                    self.status = why;
+                }
+            }
             FgCmd::CutList => fg.cutlist_open = !fg.cutlist_open,
             FgCmd::Simplify => {}
             FgCmd::Interference => {
@@ -1080,6 +1097,8 @@ impl Shell {
         self.content_window(&ctx);
         self.fg_params_window(&ctx);
         self.fg_in_context_window(&ctx);
+        self.fg_files_window(&ctx);
+        self.fg_dxf_window(&ctx);
         self.fg_issues_window(&ctx);
         self.cutlist_window(&ctx);
         self.weld_edit_window(&ctx);
@@ -2308,6 +2327,11 @@ impl Shell {
             ));
             if self.fea_open || self.electronics.is_some() || self.pcb.is_some() {
                 items.push(("Save As…", Some(Action::SaveAs)));
+            } else if model_open {
+                // a Forge file: under a new name, its references kept true (files_ui.rs)
+                use files_ui::FilesMode;
+                items.push(("Save As…", Some(Action::Fg(FgCmd::Files(FilesMode::SaveAs)))));
+                items.push(("Pack and Go…", Some(Action::Fg(FgCmd::Files(FilesMode::Pack)))));
             }
             // a board's or schematic's own exports, in place of the part's drawing and meshes,
             // which don't apply to it (they were drawn off "for want of a part" while one was open)
@@ -2318,6 +2342,16 @@ impl Shell {
             }
             // the part's mesh for printing and viewers: natively where the file dialog says, in a
             // page to the browser's downloads
+            // STEP for any CAD system: AP214, or AP242 (with its product data)
+            {
+                let page = cfg!(target_arch = "wasm32");
+                for (label, ap242) in [
+                    (if page { "Export STEP" } else { "Export STEP…" }, false),
+                    (if page { "Export STEP AP242" } else { "Export STEP AP242…" }, true),
+                ] {
+                    items.push((label, model_open.then_some(Action::ExportStep(ap242))));
+                }
+            }
             {
                 use forge_lang::meshfile::Format;
                 // ("…" where a file dialog follows: in a page the file downloads at once)

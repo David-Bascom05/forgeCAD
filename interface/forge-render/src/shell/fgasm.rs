@@ -386,6 +386,7 @@ fn insts_of(occ: &[OccRow]) -> Vec<InstOut> {
                     sub: true,
                     ground: false,
                     suppressed: false,
+                    flexible: false,
                 });
             }
         }
@@ -396,6 +397,7 @@ fn insts_of(occ: &[OccRow]) -> Vec<InstOut> {
                 sub: false,
                 ground: false,
                 suppressed: false,
+                flexible: false,
             });
         }
     }
@@ -776,11 +778,18 @@ impl AsmTree {
                 }
                 self.nodes[p].occ = all;
             } else if i.sub {
+                // a flexible one says so beside its file: the parent moves what it leaves free
+                let word = part_word(&i.file);
+                let detail = if i.flexible {
+                    format!("{word} \u{b7} flexible")
+                } else {
+                    word
+                };
                 let s = self.push(
                     parent,
                     format!("s:{}", i.path),
                     id.into(),
-                    part_word(&i.file),
+                    detail,
                     NodeKind::Sub,
                     "subasm",
                     owner,
@@ -2449,6 +2458,24 @@ impl Shell {
                                     _ => {}
                                 }
                             }
+                            // a top-level subassembly: placed rigid, or solved here with its joints free
+                            if n.kind == NodeKind::Sub
+                                && let Some(i) = n
+                                    .key
+                                    .strip_prefix("s:")
+                                    .and_then(|k| a.insts.iter().find(|i| i.path == k && !k.contains('.')))
+                            {
+                                ui.separator();
+                                let label = if i.flexible { "Make Rigid" } else { "Make Flexible" };
+                                if item(ui, label, "jrevolute") {
+                                    menu = Some(MenuAct::Ops(vec![Op::SetArg {
+                                        id: i.path.clone(),
+                                        arg: "flexible".into(),
+                                        text: (!i.flexible).to_string(),
+                                    }]));
+                                    ui.close();
+                                }
+                            }
                             // what the file says of a top-level component
                             if let Some(i) = a.insts.iter().find(|i| i.path == n.key && !i.path.contains('.'))
                             {
@@ -3951,6 +3978,7 @@ mod tests {
             sub,
             ground,
             suppressed: false,
+            flexible: false,
         }
     }
 

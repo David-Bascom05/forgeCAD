@@ -29,8 +29,21 @@ fn report(imp: &forge_step::Imported) -> Vec<(&'static str, Json)> {
             ])
         })
         .collect();
+    // each solid's name and colour as the file gives them (#rrggbb), for what the import keeps
+    let each: Vec<Json> = imp
+        .solids
+        .iter()
+        .map(|s| {
+            let colour = s.colour.map_or(Json::Null, |c| {
+                let b = |x: f64| (x * 255.0).round().clamp(0.0, 255.0) as u8;
+                format!("#{:02x}{:02x}{:02x}", b(c[0]), b(c[1]), b(c[2])).into()
+            });
+            Json::obj(vec![("name", s.name.as_str().into()), ("colour", colour)])
+        })
+        .collect();
     vec![
         ("solids", (imp.solids.len() as f64).into()),
+        ("bodies", Json::Arr(each)),
         ("refused", Json::Arr(refusals)),
         ("system", imp.system.as_str().into()),
         ("schema", imp.schema.as_str().into()),

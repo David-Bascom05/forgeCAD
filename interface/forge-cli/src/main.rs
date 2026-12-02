@@ -79,6 +79,9 @@ fn usage() -> ExitCode {
          forgecad tool log add|list|observe|worn|chipped|broken|regrind|predict|run|calibrate ..   (physical tools: wear and life)\n       \
          forgecad tool|holder|collet|collet_nut|pull_stud|insert|turn_holder list | new ID --from ID [FIELD=VALUE..] [--project] | check ID|FILE   (your own tooling)\n       \
          forgecad vendor list | show ID | export ID [-o F] | import F | new ID [--from ID] | check F [--json]   (sheet-metal vendor profiles)\n       \
+         forgecad files used|uses ROOT PATH | move|copy ROOT FROM TO [--retarget F].. | rm|mkdir ROOT PATH [--force] [--dry-run] [--json]   (references kept true)\n       \
+         forgecad merge BASE OURS THEIRS [-o OUT] [--json]   (three-way, by statement; git's merge driver)\n       \
+         forgecad files pack ROOT DOC [-o OUT.zip|DIR] [--flatten] [--drawings] [--prefix P] [--suffix S] [--json]   (Pack and Go)\n       \
          forgecad workholding list [KIND] | new ID --from X [field=value ..] [--user] | check [ID ..] | show ID | schema [--json]   (vises, clamps, plates, chucks, collets)\n       \
          forgecad demo <out.stl> [chord-mm] | preview <out.json>\nthe language: AGENTS.md, forgecad help forge"
     );
@@ -377,6 +380,30 @@ fn main() -> ExitCode {
             }
         }
         Some("fea") => fea::command(&args[2..]),
+        Some("merge") => merge_files(&args[2..]),
+        Some("files") => {
+            let json = args.iter().any(|a| a == "--json");
+            let rest: Vec<String> = args[2..].iter().filter(|a| *a != "--json").cloned().collect();
+            let here = std::env::current_dir().unwrap_or_else(|_| ".".into());
+            match forge_lang::files::tool(&rest, &here) {
+                Ok((j, text)) => {
+                    if json {
+                        println!("{j}");
+                    } else {
+                        print!("{text}");
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err((j, text)) => {
+                    if json {
+                        println!("{j}");
+                    } else {
+                        eprintln!("error: {}", text.trim_end());
+                    }
+                    ExitCode::from(1)
+                }
+            }
+        }
         Some("workholding") => {
             let here = std::env::current_dir().unwrap_or_else(|_| ".".into());
             let o = forge_workholding_builder::cli::run(&args[2..], &here, None);
@@ -764,6 +791,93 @@ fn convert(argv: &[String]) -> ExitCode {
 }
 
 /// Another system's file as part files, one a body: a line each says what became of it.
+/// `forgecad merge BASE OURS THEIRS [-o OUT] [--json]`: a three-way merge of Forge files by
+/// statement, OURS overwritten (or OUT written). Shaped as git's merge driver
+/// (`merge.forge.driver = forgecad merge %O %A %B`): exit 0 merged, 1 with conflicts (written as
+/// ours, listed), 2 refused.
+fn merge_files(argv: &[String]) -> ExitCode {
+    let json = argv.iter().any(|a| a == "--json");
+    let mut words = vec![];
+    let mut out = None;
+    let mut it = argv.iter();
+    while let Some(w) = it.next() {
+        match w.as_str() {
+            "-o" => out = it.next().cloned(),
+            "--json" => {}
+            _ => words.push(w.clone()),
+        }
+    }
+    let [base, ours, theirs] = &words[..] else {
+        eprintln!("usage: forgecad merge BASE OURS THEIRS [-o OUT] [--json]");
+        return ExitCode::from(2);
+    };
+    let read = |p: &str| std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}"));
+    let texts = (read(base), read(ours), read(theirs));
+    let (Ok(b), Ok(o), Ok(t)) = texts else {
+        let (b, o, t) = texts;
+        eprintln!(
+            "{}",
+            [b.err(), o.err(), t.err()]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join("; ")
+        );
+        return ExitCode::from(2);
+    };
+    let out = out.unwrap_or_else(|| ours.clone());
+    let dir = std::path::Path::new(&out)
+        .parent()
+        .map(std::path::Path::to_path_buf);
+    let m = match forge_lang::merge::merge(&b, &o, &t, dir.as_deref().filter(|d| !d.as_os_str().is_empty())) {
+        Ok(m) => m,
+        Err(forge_lang::merge::MergeError::Unparsed(side, why)) => {
+            eprintln!("refused: {side} doesn't parse: {why}");
+            return ExitCode::from(2);
+        }
+    };
+    if let Err(e) = std::fs::write(&out, &m.text) {
+        eprintln!("{out}: {e}");
+        return ExitCode::from(2);
+    }
+    if json {
+        let cs: Vec<forge_agent::json::Json> = m
+            .conflicts
+            .iter()
+            .map(|c| {
+                let s = |v: &Option<String>| v.as_deref().map_or(forge_agent::json::Json::Null, |x| x.into());
+                forge_agent::json::Json::obj(vec![
+                    ("kind", c.kind.word().into()),
+                    ("key", c.key.as_str().into()),
+                    ("base", s(&c.base)),
+                    ("ours", s(&c.ours)),
+                    ("theirs", s(&c.theirs)),
+                    ("why", c.why.as_str().into()),
+                ])
+            })
+            .collect();
+        println!(
+            "{}",
+            forge_agent::json::Json::obj(vec![
+                ("ok", m.conflicts.is_empty().into()),
+                ("out", out.as_str().into()),
+                ("conflicts", forge_agent::json::Json::Arr(cs)),
+            ])
+        );
+    } else {
+        for c in &m.conflicts {
+            match c.kind {
+                forge_lang::merge::ConflictKind::Broken => eprintln!("conflict Broken: {}", c.why),
+                k => eprintln!("conflict {} at {}: kept ours", k.word(), c.key),
+            }
+        }
+        if m.conflicts.is_empty() {
+            println!("merged into {out}");
+        }
+    }
+    ExitCode::from(if m.conflicts.is_empty() { 0 } else { 1 })
+}
+
 fn import(argv: &[String]) -> ExitCode {
     let (mut dir, mut json, mut file) = (".".to_string(), false, None);
     let mut it = argv.iter();

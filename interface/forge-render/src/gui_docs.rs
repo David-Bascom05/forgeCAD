@@ -166,7 +166,40 @@ impl Gui {
             _ => None,
         };
         let path = bench.as_deref().unwrap_or(path);
+        // another system's model (STEP, IGES, Parasolid, BREP): a part beside it that imports it
+        let made = if is_model_file(path) {
+            match model_part(path) {
+                Ok(p) => Some(p),
+                Err(why) => {
+                    self.shell.status = format!("Not opened: {why}");
+                    return None;
+                }
+            }
+        } else {
+            None
+        };
+        let model = path;
+        let path = made.as_deref().unwrap_or(path);
         let at = self.open_in(path, None, activate)?;
+        if made.is_some() {
+            // what happened, first: the model is read by a part made beside it
+            let name = |p: &str| {
+                Path::new(p)
+                    .file_name()
+                    .map_or(p.to_string(), |n| n.to_string_lossy().into_owned())
+            };
+            let said = format!(
+                "Opened {} as {}, a new part that imports it (save to keep the part)",
+                name(model),
+                name(path)
+            );
+            // kept in front of the first build's summary, as an edit's reply is
+            let seq = self.fg.as_ref().map(|s| s.seq);
+            if let Some(p) = self.shell.fg.as_mut() {
+                p.said = Some((said.clone(), seq));
+            }
+            self.shell.status = said;
+        }
         // a .fg's drawing blocks: a tab each beside its model, Onshape's way
         if path.ends_with(".fg")
             && let Ok(src) = forge_dirs::fs::read_to_string(path)
@@ -656,6 +689,26 @@ impl Gui {
         }
     }
 
+    /// A file moved (Rename or Move): its tab now names the new place, the open document too.
+    pub(super) fn moved_file(&mut self, from: &str, to: &str) {
+        let Some(i) = self.docs.iter().position(|d| d.is(from, None)) else {
+            return;
+        };
+        self.docs[i].path = Some(to.to_string());
+        if i == self.active {
+            if let Some(s) = &mut self.fg {
+                s.path = Some(to.to_string());
+            }
+            let name = name_of(to);
+            self.shell.name = name.clone();
+            if let Some(p) = &mut self.shell.fg {
+                p.file = name;
+                p.path = to.to_string();
+            }
+            self.sync_tab();
+        }
+    }
+
     /// The tab of a file that's gone (a made file the agent's Undo moved aside): closed, not
     /// saved.
     pub(super) fn close_file(&mut self, path: &str) {
@@ -666,6 +719,9 @@ impl Gui {
 
     /// Files the chrome asked to open (a new drawing, a part from its assembly): each in its tab.
     pub(super) fn open_asked(&mut self) {
+        for (from, to) in std::mem::take(&mut self.shell.moved_paths) {
+            self.moved_file(&from, &to);
+        }
         for p in std::mem::take(&mut self.shell.open_paths) {
             self.open_document(&p, true);
         }
@@ -731,8 +787,86 @@ fn look(p: &Path) -> Seen {
     Some((m.len(), m.modified().ok()?, hash))
 }
 
-/// The folder a document's reads are watched inside: the repository it's in (the nearest
-/// folder up with a `.git`), else its own folder.
+/// What `import()` reads beside a part: another system's model file, or a closed mesh, by its
+/// extension.
+pub const MODEL_EXTS: &[&str] = &[
+    "step", "stp", "brep", "igs", "iges", "x_t", "x_b", "xmt_txt", "xmt_bin", "stl", "3mf", "obj",
+];
+
+pub(crate) fn is_model_file(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|x| x.to_str())
+        .is_some_and(|x| MODEL_EXTS.contains(&x.to_ascii_lowercase().as_str()))
+}
+
+/// The part that opens a model file: `STEM.fg` beside it, `body = import("FILE")`, as
+/// `forgecad import` writes. One that already imports it is opened again; a name taken by another
+/// file takes the next (`STEM_2.fg`). Written through `files`, so nothing is ever written over.
+pub(crate) fn model_part(path: &str) -> Result<String, String> {
+    let p = Path::new(path);
+    // a model that isn't there: said by its own name, before any part is made for it
+    if !forge_dirs::fs::is_file(p) {
+        let name = p
+            .file_name()
+            .map_or(path.into(), |n| n.to_string_lossy().into_owned());
+        return Err(format!("{name}: no such file"));
+    }
+    let dir = p
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let file = p
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("the file has no name")?;
+    if file.contains(['"', '\\', '|']) {
+        return Err(format!("{file}: a name a part can quote is needed"));
+    }
+    let stem: String = file
+        .split('.')
+        .next()
+        .unwrap_or("part")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let stem = if stem.is_empty() { "part".to_string() } else { stem };
+    let text = format!("# {file}, opened\nbody = import(\"{file}\")\n");
+    let mut t = forge_lang::files::DiskTree::new(dir);
+    for n in 1..100 {
+        let name = if n == 1 {
+            format!("{stem}.fg")
+        } else {
+            format!("{stem}_{n}.fg")
+        };
+        let at = dir.join(&name);
+        // one that imports this file already: open it again
+        if let Ok(old) = forge_dirs::fs::read_to_string(&at)
+            && old.contains(&format!("import(\"{file}\")"))
+        {
+            return Ok(at.to_string_lossy().into_owned());
+        }
+        match forge_lang::files::plan_write(&t, vec![(name.clone(), text.clone().into_bytes())]) {
+            Ok(plan) => {
+                forge_lang::files::apply(&mut t, &plan).map_err(|e| e.text())?;
+                return Ok(at.to_string_lossy().into_owned());
+            }
+            Err(forge_lang::files::FileError::Exists { .. }) => continue,
+            Err(e) => return Err(e.text()),
+        }
+    }
+    Err(format!("{stem}.fg and the next 98 names are taken"))
+}
+
+/// The folder a document's reads are watched inside, and the Files dialogs' project: the
+/// repository it's in (the nearest folder up with a `.git`), in the page its project
+/// (`/project/NAME`), else its own folder.
 pub(crate) fn root_of(path: &str) -> Option<PathBuf> {
     let dir = folder_of(path)?;
     let repo = dir
@@ -753,7 +887,17 @@ pub(crate) fn root_of(path: &str) -> Option<PathBuf> {
                 })
         })
         .map(Path::to_path_buf);
-    Some(repo.unwrap_or(dir))
+    // in the page, a project is a folder of `/project` (its history needn't have begun)
+    let page = || {
+        cfg!(target_arch = "wasm32")
+            .then(|| {
+                dir.ancestors()
+                    .find(|a| a.parent() == Some(Path::new("/project")))
+            })
+            .flatten()
+            .map(Path::to_path_buf)
+    };
+    Some(repo.or_else(page).unwrap_or(dir))
 }
 
 /// The .fg files in a folder (not below it): where an agent's new part shows up.

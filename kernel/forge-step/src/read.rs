@@ -18,6 +18,8 @@ use std::collections::BTreeMap;
 pub struct Solid {
     pub entity: u32,
     pub name: String,
+    /// Its colour as the file styles it (`STYLED_ITEM` down to `COLOUR_RGB`), 0..1 each.
+    pub colour: Option<[f64; 3]>,
     pub body: Body,
     /// The body's integrals as the read worked them out to check it (to 1e-6), where it could.
     pub mass: Option<forge_topo::mass::MassProps>,
@@ -1841,6 +1843,7 @@ pub(crate) fn curve_off_surface(text: &[u8], lim: &Limits) -> Result<f64, Import
 /// `only_measure`: as far as what the file's geometry misses by, and no bodies.
 fn read_file(text: &[u8], lim: &Limits, only_measure: bool) -> Result<Imported, ImportError> {
     let f = parse(text, lim).map_err(ImportError::Parse)?;
+    let styled = colours(&f);
     let mut stats = Stats::default();
     let mut refusals = Vec::new();
     let mut solids = Vec::new();
@@ -1993,6 +1996,7 @@ fn read_file(text: &[u8], lim: &Limits, only_measure: bool) -> Result<Imported, 
                             solids.push(Solid {
                                 entity: id,
                                 name,
+                                colour: styled.get(&id).copied(),
                                 body,
                                 mass,
                             })
@@ -2332,6 +2336,74 @@ fn occurrences(f: &File<'_>, reader: &Reader<'_>) -> (Vec<Occurrence>, Vec<Produ
         }
     }
     (out, products, incomplete || !unvisited.is_empty())
+}
+
+/// Each styled item's colour: a `STYLED_ITEM` (or `OVER_RIDING_STYLED_ITEM`) followed through
+/// its presentation styles to the first `COLOUR_RGB`, by the item's entity. A few levels deep at
+/// most, as the AP214 chain is (style assignment, usage, side style, fill area, fill colour).
+pub(crate) fn colours(f: &crate::part21::File<'_>) -> std::collections::BTreeMap<u32, [f64; 3]> {
+    use crate::part21::Value;
+    let mut out = std::collections::BTreeMap::new();
+    let refs_of = |vals: &[Value], into: &mut Vec<u32>| {
+        let mut stack: Vec<&Value> = vals.iter().collect();
+        while let Some(v) = stack.pop() {
+            match v {
+                Value::Ref(x) => into.push(*x),
+                Value::List(at, n) => stack.extend(f.run(*at, *n)),
+                _ => {}
+            }
+        }
+    };
+    let num = |v: Option<&Value>| match v {
+        Some(Value::Real(x)) => Some(*x),
+        Some(Value::Int(i)) => Some(*i as f64),
+        _ => None,
+    };
+    for &(id, a, n) in &f.ids {
+        let Some(r) = f
+            .records
+            .get(a as usize..(a + n) as usize)
+            .and_then(|r| r.first())
+        else {
+            continue;
+        };
+        let kind = f.name(r);
+        if kind != "STYLED_ITEM" && kind != "OVER_RIDING_STYLED_ITEM" {
+            continue;
+        }
+        let args = f.args(r);
+        let (Some(styles), Some(Value::Ref(item))) = (args.get(1), args.get(2)) else {
+            continue;
+        };
+        let mut frontier = vec![];
+        refs_of(std::slice::from_ref(styles), &mut frontier);
+        let mut found = None;
+        for _depth in 0..8 {
+            let mut next = vec![];
+            for x in frontier {
+                let Some(rr) = f.records_of(x).and_then(|r| r.first()) else {
+                    continue;
+                };
+                let a = f.args(rr);
+                if f.name(rr) == "COLOUR_RGB" {
+                    if let (Some(r), Some(g), Some(b)) = (num(a.get(1)), num(a.get(2)), num(a.get(3))) {
+                        found = Some([r, g, b].map(|c| c.clamp(0.0, 1.0)));
+                    }
+                    break;
+                }
+                refs_of(a, &mut next);
+            }
+            if found.is_some() || next.is_empty() {
+                break;
+            }
+            frontier = next;
+        }
+        if let Some(c) = found {
+            out.entry(*item).or_insert(c);
+        }
+        let _ = id;
+    }
+    out
 }
 
 #[cfg(test)]

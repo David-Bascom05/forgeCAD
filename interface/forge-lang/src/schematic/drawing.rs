@@ -379,9 +379,15 @@ fn visit_rows(
             }
         })
         .collect();
+    // each row's key made once, for the wires' sides and the rows' drawing alike
+    let keys: Vec<String> = rows.iter().map(|r| format!("{scope}/{}", r.id)).collect();
     let mut right_wires = Set::new();
-    for row in rows.iter().filter(|r| matches!(r.item, Item::Wire { .. })) {
-        let (a, b, via) = &c.wires[&format!("{scope}/{}", row.id)];
+    for (_, key) in rows
+        .iter()
+        .zip(&keys)
+        .filter(|(r, _)| matches!(r.item, Item::Wire { .. }))
+    {
+        let (a, b, via) = &c.wires[key];
         if via.first().unwrap_or(&c.locations[b])[0] > c.locations[a][0] {
             right_wires.insert(a.as_str());
         }
@@ -389,10 +395,9 @@ fn visit_rows(
             right_wires.insert(b.as_str());
         }
     }
-    for &row in rows {
+    for (&row, key) in rows.iter().zip(keys) {
         let mut page = Page::default();
         let mut text_ids = Vec::new();
-        let key = format!("{scope}/{}", row.id);
         match &row.item {
             Item::Place {
                 symbol,

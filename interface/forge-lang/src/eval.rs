@@ -774,7 +774,7 @@ impl<'s> Eval<'s> {
         // hard: no local (a function's parameter or binding, a loop or comprehension variable, a
         // sketch's entity) has a top-level name
         // (the names borrowed from the program, not copied)
-        let mut top: HashSet<&str> = HashSet::new();
+        let mut top: HashSet<&str, std::hash::BuildHasherDefault<NameHasher>> = HashSet::default();
         crate::edit::bound_into(prog, &mut top);
         for s in prog {
             if let StmtKind::Param { owner, .. } = &s.kind {

@@ -204,6 +204,47 @@ theorem walls_was_refused (gs : List Name) (hg : "walls" ∈ gs) :
   have hm := hok _ hg
   simp [shellArgs] at hm
 
+/-! ## `flexible:` on `part` and `subassembly`
+
+A subassembly its parent solves (gaps/assemblies 4f): the keyword list `part` and `subassembly`
+share gains `flexible`. Every call taken before is still taken, and one giving `flexible` was
+refused, so no document accepted before means anything new; with `flexible: false` (or none) a
+subassembly is placed rigid as before. -/
+
+def placeArgs : List Name :=
+  ["file", "body", "at", "ground", "reference", "suppressed", "with", "version", "config"]
+
+theorem flexible_args (f : Name) (gs : List Name) (ok : Families.checkArgs f placeArgs gs = .ok ()) :
+    Families.checkArgs f (placeArgs ++ ["flexible"]) gs = .ok () :=
+  Families.checkArgs_extend f ["flexible"] ok
+
+theorem flexible_was_refused (f : Name) (gs : List Name) (hg : "flexible" ∈ gs) :
+    Families.checkArgs f placeArgs gs ≠ .ok () := by
+  intro hok
+  rw [Families.checkArgs_ok_iff] at hok
+  have hm := hok _ hg
+  simp [placeArgs] at hm
+
+/-! ## `import` in a sketch: a DXF's curves
+
+`import` in a sketch was refused (`WrongPlace`): a sketch's `import` took no call at all, the
+empty keyword list. It now takes `file` and `layer` (gaps/file exchange 6d). So every call taken
+before is still taken (none), and one giving `file` was refused: no document accepted before
+means anything new. Outside a sketch `import` is the solid import, as it was. -/
+
+def sketchImportArgs : List Name := ["file", "layer"]
+
+theorem sketch_import_args (gs : List Name) (ok : Families.checkArgs "import" [] gs = .ok ()) :
+    Families.checkArgs "import" ([] ++ sketchImportArgs) gs = .ok () :=
+  Families.checkArgs_extend "import" sketchImportArgs ok
+
+theorem sketch_import_was_refused (gs : List Name) (hg : "file" ∈ gs) :
+    Families.checkArgs "import" [] gs ≠ .ok () := by
+  intro hok
+  rw [Families.checkArgs_ok_iff] at hok
+  have hm := hok _ hg
+  simp at hm
+
 /-! ## `corners:` on `sweep`
 
 How a sweep's walls meet at its path's corners (gaps/part-modelling): `sweep`'s keyword list

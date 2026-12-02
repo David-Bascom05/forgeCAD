@@ -295,6 +295,13 @@ The app's Project Geometry writes this form: each edge or face clicked, by the a
 bound above the block (`sk1_src1 = edges(between: (base.end, base.side(s.r[0])))`), then
 `j1 = project(sk1_src1)` in it.
 
+`import("plate.dxf", layer: "CUT")` in a sketch lays a DXF's 2D geometry on it, fixed where it
+lies: LINE, CIRCLE, ARC, LWPOLYLINE and POLYLINE (bulges as arcs), ELLIPSE, SPLINE (through its
+fit points, else points on it), in mm whatever the file's `$INSUNITS`. `layer:` takes a name or a
+list, every layer without it. One curve gives an entity, more a loop, as `project` does. A layer
+the file hasn't is refused with the layers it has; text, dimensions and blocks are left out.
+Outside a sketch, `import` is the solid import (STEP, IGES, Parasolid, BREP).
+
 Lines for constructing points: `shift(LINE, d)` (moved d to the line's left, into a
 counter-clockwise loop), `hline(y)`, `vline(x)` (in this sketch), `meet(LINE, LINE)` (where they
 cross, as `(x, y)` in this sketch). LINE: a sketch line of any sketch, or one of these.
@@ -623,8 +630,10 @@ entity(of: IMPORT, solid: N, id: N)   the face (or edges) a STEP file's entity #
                                       file's node index) of solid #solid became
 ```
 
-Files (.ttf/.otf fonts; .step/.stp/.brep/.igs/.iges and Parasolid .x_t/.x_b solids) are found
-beside the part file;
+Files (.ttf/.otf fonts; .step/.stp/.brep/.igs/.iges and Parasolid .x_t/.x_b solids; .stl/.3mf/.obj
+meshes) are found beside the part file. A mesh must be closed and oriented: each object becomes a
+faceted solid, its coplanar triangles merged into planar faces, to model on like any import (an
+open one is `File`, "is no solid: not closed");
 a missing, wrong-kind or unreadable one is `File`. A STEP assembly imported whole is every use of
 each part placed where the file puts it (a part used 30 times is 30 solids), never the parts laid
 over each other where each stands in its own coordinates; one whose placements cannot all be read
@@ -1645,6 +1654,14 @@ expect clearance(arm, post) >= 2 at crank.turn = 90deg
   `subassembly(FILE, at:, ..)`. `at:` is a pose: `pose(at: (x, y, z), z: DIR, x: DIR, rz: ANGLE)`,
   a point, or a plane. Written poses are where the solve starts, not design numbers: no
   literals-in-params lint. A reference instance is checked but not counted in the BOM.
+- **Flexible subassemblies:** `door = subassembly("door.fg", flexible: true)` is solved in this
+  document, not placed rigid: what its own joints leave free (a door's hinge) moves with this
+  document's joints. `hold = fastened(door.leaf.a, guide.a)` turns the hinge to meet the guide,
+  where a rigid door's would be a conflict. Its occurrences keep their names (`door.leaf`), and
+  with nothing here moving it every part is where the rigid placement puts it. Each starts where
+  the rigid one is and moves only as far as this document asks. `flexible:` on a part is
+  `BadValue`; a subassembly with nothing grounded in it stays rigid, with the warning
+  `FlexibleRigid` saying why.
 - **Bill of materials:** `bill = bom(columns: ["item", "qty", "part_number", "description",
   "material", "mass", "file"], level: "flat")` says what the BOM's table holds. Columns are
   `item qty file material mass`, any iProperty key (`vendor`, `stock_number`, ..) and
