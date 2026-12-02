@@ -215,7 +215,9 @@ fn boolean_anew(a: &Region, b: &Region, op: Op) -> Result<Vec<OLoop>, OffsetErro
     if let Some(o) = boolean_local(a, b, op) {
         return o;
     }
-    let mut cx = Ctx::new();
+    // (an arrangement makes 2 to 8 nodes a segment: room for 8, so it seldom grows)
+    let segs: usize = a.loops.iter().chain(&b.loops).map(|l| l.segs.len()).sum();
+    let mut cx = Ctx::with_capacity(8 * segs);
     let ea = region::validate(&mut cx, a).map_err(OffsetError::Region)?;
     let eb = region::validate(&mut cx, b).map_err(OffsetError::Region)?;
     let kept = pieces_of(&arrange(&mut cx, &ea, &eb, op));
