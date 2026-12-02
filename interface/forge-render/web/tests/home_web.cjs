@@ -286,9 +286,10 @@ async function hosted(b, app, srvDir, sport, ws, wport, [w, h]) {
     });
     assert.equal(add.status, 0, add.stderr);
   }
-  const sport = 40000 + Math.floor(Math.random() * 10000);
+  const sport = await t.port();
   // the pages' ports, known before: the server trusts their origins (--origin)
-  const wports = SIZES.map(() => 20000 + Math.floor(Math.random() * 20000));
+  const wports = [];
+  for (const _ of SIZES) wports.push(await t.port());
   const srv = spawn(server, [srvDir, "--accounts", "--port", String(sport), ...wports.flatMap((w) => ["--origin", `http://localhost:${w}`])], {
     stdio: ["ignore", "ignore", "pipe"],
   });
