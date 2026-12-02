@@ -639,6 +639,7 @@ pub fn import(text: &[u8], lim: &Limits) -> Result<Imported, ImportError> {
         match built {
             Ok(()) => match finish(proto, f.resolution, lim, &mut stats) {
                 Ok((body, mass)) => solids.push(Solid {
+                    colour: None,
                     entity: *id as u32,
                     name: String::new(),
                     body,

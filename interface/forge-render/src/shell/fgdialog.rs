@@ -25,6 +25,11 @@ pub fn param_label(kind: &str, name: &str) -> &'static str {
         "d" => "Distance",
         "r" => "Radius",
         "t" => "Thickness",
+        "t2" => "Thicker Wall",
+        "k" if kind == "scale" => "Scale",
+        "kx" => "Scale X",
+        "ky" => "Scale Y",
+        "kz" => "Scale Z",
         "ang" => "Angle",
         "n" => "Count",
         "step" => "Spacing",
@@ -100,7 +105,11 @@ fn flag_label(f: &str) -> String {
         .map_or(String::new(), |x| x.to_uppercase().chain(c).collect())
 }
 
-fn unit(d: Dim) -> &'static str {
+fn unit(kind: &str, name: &str, d: Dim) -> &'static str {
+    if kind == "scale" && matches!(name, "k" | "kx" | "ky" | "kz") {
+        // a factor: so many times the size
+        return "×";
+    }
     match d {
         Dim::Length => "mm",
         Dim::Angle => "deg",
@@ -129,6 +138,7 @@ pub fn title(kind: &str) -> &'static str {
         "facefillet" => "Face Fillet",
         "movebody" => "Move Bodies",
         "copybody" => "Copy Bodies",
+        "scale" => "Scale Bodies",
         "plane" => "Work Plane",
         "axis" => "Work Axis",
         "point" => "Work Point",
@@ -352,19 +362,21 @@ fn focus_first(ctx: &egui::Context, tool: &FgTool) {
 }
 
 /// A chip: a pick to take back out, or a choice to take.
-fn chip(ui: &mut egui::Ui, t: &super::theme::Theme, text: &str, on: bool) -> egui::Response {
+pub(super) fn chip(ui: &mut egui::Ui, t: &super::theme::Theme, text: &str, on: bool) -> egui::Response {
     let g = ui.fonts_mut(|f| f.layout_no_wrap(text.to_string(), mono(11.0), t.ink));
     let (r, resp) = ui.allocate_exact_size(g.size() + vec2(12.0, 8.0), Sense::click());
+    // chosen: the selection's blue with the accent's edge, plain to tell from the rest
     let fill = if on {
-        t.on
+        t.selection
     } else if resp.hovered() {
         t.hover
     } else {
         t.raised
     };
     ui.painter().rect_filled(r, 3.0, fill);
+    let edge = if on { t.accent } else { t.line };
     ui.painter()
-        .rect_stroke(r, 3.0, Stroke::new(1.0, t.line), egui::StrokeKind::Inside);
+        .rect_stroke(r, 3.0, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
     ui.painter()
         .galley(r.min + vec2(6.0, 4.0), g, if on { t.on_ink } else { t.ink });
     resp
@@ -395,6 +407,10 @@ fn choices_for(fg: &super::fg::FgPanel, kind: K) -> Vec<String> {
     };
     for sk in &fg.sketches {
         match kind {
+            // curves that cross: no whole profile, but each face they bound (by a point in it)
+            K::Profile | K::Profiles if !sk.faces.is_empty() => {
+                out.extend(sk.faces.iter().map(|f| f.0.clone()));
+            }
             K::Profile | K::Profiles => {
                 out.push(sk.id.clone());
                 out.extend(sk.closed.iter().cloned());
@@ -815,7 +831,7 @@ impl Shell {
             } else if kind == "decal" && p.dim == Dim::Angle {
                 "°"
             } else {
-                unit(p.dim)
+                unit(kind, p.name, p.dim)
             };
             let r = value_row(
                 ui,
@@ -990,7 +1006,9 @@ pub fn offer_lists(t: &mut FgTool, dir: Option<&std::path::Path>) {
     t.offer("image", beside(forge_lang::decal::IMAGE_KINDS));
     t.offer(
         "file",
-        beside(&["step", "stp", "brep", "igs", "iges", "x_t", "x_b", "xmt_txt", "xmt_bin"]),
+        beside(&[
+            "step", "stp", "brep", "igs", "iges", "x_t", "x_b", "xmt_txt", "xmt_bin",
+        ]),
     );
     t.offer("screw", screws.clone());
     t.offer("spec", screws);
@@ -999,4 +1017,21 @@ pub fn offer_lists(t: &mut FgTool, dir: Option<&std::path::Path>) {
     t.offer("section", forge_lang::weld::designations());
     t.offer("align", super::fgtool::ALIGNS.map(String::from).to_vec());
     t.offer("corner_at", super::fgtool::CORNERS.map(String::from).to_vec());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scale_factor_is_named_and_shown_as_times() {
+        assert_eq!(param_label("scale", "k"), "Scale");
+        assert_eq!(param_label("sheet", "k"), "K-Factor");
+        assert_eq!(param_label("shell", "t2"), "Thicker Wall");
+        for n in ["k", "kx", "ky", "kz"] {
+            assert_eq!(unit("scale", n, Dim::Ratio), "×");
+        }
+        assert_eq!(unit("sheet", "k", Dim::Ratio), "");
+        assert_eq!(unit("shell", "t2", Dim::Length), "mm");
+    }
 }

@@ -444,6 +444,7 @@ fn displacement_and_balance(report: &str, axis: Vec3) -> f64 {
 }
 
 #[test]
+#[ignore = "slow tier: a whole native and STEP study, past the 2 s budget; fea-verify.yml runs it in release"]
 fn native_and_step_housing_solve_in_material_and_preserve_blind_and_connected_voids() {
     let p = Project::new("physics");
     let cad = p.file("housing.fg", HOUSING);
@@ -511,6 +512,7 @@ fn native_and_step_housing_solve_in_material_and_preserve_blind_and_connected_vo
 }
 
 #[test]
+#[ignore = "slow tier: a whole native and STEP study, past the 2 s budget; fea-verify.yml runs it in release"]
 fn chamfer_disqualifies_the_straight_prism_and_auto_uses_the_full_solid() {
     let p = Project::new("chamfer-solve");
     let cad = p.file(
@@ -557,11 +559,13 @@ fn chamfer_disqualifies_the_straight_prism_and_auto_uses_the_full_solid() {
 }
 
 #[test]
+#[ignore = "slow tier: a whole native and STEP study, past the 2 s budget; fea-verify.yml runs it in release"]
 fn axial_port_and_tapered_shoulders_survive_a_native_and_step_collar_solve() {
     assert_collar_solve("collar-solve", "");
 }
 
 #[test]
+#[ignore = "slow tier: a whole native and STEP study, past the 2 s budget; fea-verify.yml runs it in release"]
 fn local_sizing_on_the_collar_end_preserves_native_and_step_load_response() {
     assert_collar_solve(
         "collar-local-solve",
@@ -687,6 +691,7 @@ fn linear_fill_preserves_the_native_and_step_collar_bore_and_cone() {
 /// The turned hub (examples/machined/hub.fg): its cylindrical reliefs need interior splits of
 /// curved facets, many in a round, before every boundary facet is recovered.
 #[test]
+#[ignore = "slow tier: a whole native and STEP study, past the 2 s budget; fea-verify.yml runs it in release"]
 fn linear_fill_recovers_the_turned_hub_and_its_step() {
     const HUB: &str = include_str!("../../../examples/machined/hub.fg");
     assert_linear_fill("hub", HUB, 105_944.584_790_350_35, "0.1", 0.003);

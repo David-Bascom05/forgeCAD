@@ -30,6 +30,8 @@ pub struct ModelOut {
     /// A sheet metal part's material and thickness, and its flat patterns.
     pub sheet: Option<(String, f64)>,
     pub patterns: Vec<forge_sheet::Pattern>,
+    /// The part's iProperties (its `properties(..)`), what a title block's `{iprop.KEY}` reads.
+    pub props: crate::props::Props,
     /// Bill of materials: part file, count, part number, description; in item order.
     pub bom: Vec<(String, usize, String, String)>,
     /// g/cm3, as the drawing gives it: an override of the material's.
@@ -160,6 +162,28 @@ impl Drawing {
     pub fn view(&self, id: &str) -> Option<&ViewOut> {
         self.views.iter().find(|v| v.id == id)
     }
+
+    /// The units page `k`'s sheet writes its dimensions in (what its DXF is in).
+    pub fn page_units(&self, k: usize) -> doc::Units {
+        let id = self.sheets.get(k);
+        self.doc
+            .items
+            .iter()
+            .find_map(|it| match &it.kind {
+                doc::ItemKind::Sheet(s) if Some(&it.id) == id => Some(s.units),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    /// Page `k` as a DXF in its sheet's units.
+    pub fn page_dxf(&self, k: usize) -> Option<String> {
+        let p = self.pages.get(k)?;
+        Some(forge_draw::dxf::dxf_units(
+            p,
+            self.page_units(k) == doc::Units::In,
+        ))
+    }
 }
 
 fn warn(problem: Problem, span: Span, fixes: Vec<DrawOp>) -> DrawError {
@@ -235,7 +259,54 @@ fn component_model(run: &crate::Run, file: &str, name: &str) -> Option<Model> {
         files: vec![format!("{file}{key}"); n],
         grounded: vec![],
         threads: vec![Default::default(); n],
+        explodes: vec![],
     })
+}
+
+/// The drawing's models whose expectations fail, each file with how many: a drawing builds its
+/// models with expects off (it shows their shape; research/kernel-audit/export-integrity.md), so
+/// a failed expect never stops it, and an export says so rather than say nothing. Each model is
+/// built here as its own file builds (expects on): asked at export, never on a regen.
+pub fn failed_expects(d: &Drawing, dir: &Path, root: Option<&Path>) -> Vec<(String, usize)> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = vec![];
+    for m in &d.models {
+        if !seen.insert(m.file.clone()) || crate::outside(Some(dir), root, &m.file) {
+            continue;
+        }
+        let path = dir.join(&m.file);
+        let Some(src) = crate::asm::read_capped(&path) else {
+            continue;
+        };
+        let opts = crate::Options {
+            dir: path.parent().map(Path::to_path_buf),
+            root: root.map(Path::to_path_buf),
+            overlap: false,
+            ..crate::Options::default()
+        };
+        let (run, _) = crate::run(&src, opts, Default::default());
+        let n = run
+            .errors
+            .iter()
+            .filter(|e| matches!(e, crate::error::Error::ExpectFailed { .. }))
+            .count();
+        if n > 0 {
+            out.push((m.file.clone(), n));
+        }
+    }
+    out
+}
+
+/// `failed_expects` in words, for an export's reply: empty when every expectation holds.
+pub fn expects_note(failed: &[(String, usize)]) -> String {
+    if failed.is_empty() {
+        return String::new();
+    }
+    let each: Vec<String> = failed
+        .iter()
+        .map(|(f, n)| format!("{f} has {n} failed expect{}", if *n == 1 { "" } else { "s" }))
+        .collect();
+    format!("made with expects off: {}", each.join(", "))
 }
 
 fn load(
@@ -288,6 +359,10 @@ fn load(
         let e = &run.errors[0];
         return Err(format!("does not build: {}: {}", e.kind(), e.text()));
     }
+    // a part that built but is no valid solid is drawn from nothing (export::refusal)
+    if let Some(r) = crate::export::refusal(&run) {
+        return Err(r.text());
+    }
     let model = match component {
         Some(c) => component_model(&run, file, c).ok_or_else(|| format!("has no component {c}"))?,
         None => Model::of(&run).ok_or("has no solid")?,
@@ -327,6 +402,7 @@ fn load(
             .first()
             .map(|sh| (sh.material.clone().unwrap_or_default(), sh.sheet.gauge.thickness)),
         patterns: run.sheets.iter().filter_map(|sh| sh.pattern().ok()).collect(),
+        props: run.props.clone(),
         bom,
         density: None,
         material: None,
@@ -429,8 +505,16 @@ fn is_hardware(file: &str) -> bool {
 /// How far each occurrence moves when the assembly is drawn `t` of the way apart: the app's
 /// exploded view's plan (`forge_lang::explode`), units by the part files' folders (frame, panels,
 /// casters..) and subassemblies, hardware backing out along its own axis.
-fn explode_offsets(model: &Model, t: f64) -> Vec<Vec3> {
+fn explode_offsets(model: &Model, t: f64, view: Option<&str>) -> Vec<Vec3> {
     let n = model.bodies.len();
+    // a saved view: its steps, all of them
+    if let Some(v) = view.and_then(|name| model.explodes.iter().find(|v| v.name == name)) {
+        let paths: Vec<&str> = model.paths.iter().map(String::as_str).collect();
+        return crate::explode::manual_at(v, &paths, t as f32)
+            .into_iter()
+            .map(|d| Vec3::new(d[0] as f64, d[1] as f64, d[2] as f64))
+            .collect();
+    }
     if t == 0.0 || n < 2 {
         return vec![Vec3::ZERO; n];
     }
@@ -496,6 +580,8 @@ struct Ctx {
     dir: PathBuf,
     models: Vec<ModelOut>,
     sheets: Vec<(String, doc::SheetDef)>,
+    /// The drawing's own title blocks, by their items.
+    title_blocks: Vec<(String, Vec<doc::TitleCell>)>,
     views: Vec<ViewOut>,
     errors: Vec<DrawError>,
     letters: usize,
@@ -571,11 +657,12 @@ impl Ctx {
                     toward,
                     up,
                     explode,
+                    explode_view,
                 } => (|| {
                     let m = self.model_of(model)?;
                     let view = View::new(*toward, *up)?;
                     let mo = &self.models[m].model;
-                    let offs = explode_offsets(mo, *explode);
+                    let offs = explode_offsets(mo, *explode, explode_view.as_deref());
                     let insts: Vec<(Arc<Body>, Frame, usize)> = (0..mo.bodies.len())
                         .filter(|&k| !def.hide.iter().any(|h| under(&mo.paths[k], h)))
                         .map(|k| {
@@ -686,11 +773,37 @@ impl Ctx {
                 toward,
                 up,
                 explode,
+                explode_view,
             } => {
                 let m = self.model_of(model)?;
                 let view = View::new(*toward, *up)?;
                 let mo = &self.models[m].model;
-                let offs = explode_offsets(mo, *explode);
+                if let Some(n) = explode_view
+                    && !mo.explodes.iter().any(|v| &v.name == n)
+                {
+                    let had: Vec<&str> = mo.explodes.iter().map(|v| v.name.as_str()).collect();
+                    let why = if had.is_empty() {
+                        format!(
+                            "{model} has no exploded view {n:?} (it saves none); drawn by the automatic one"
+                        )
+                    } else {
+                        format!(
+                            "{model} has no exploded view {n:?}: it has {}; drawn by the automatic one",
+                            had.join(", ")
+                        )
+                    };
+                    self.errors.push(warn(
+                        Problem::BadValue {
+                            func: "view",
+                            arg: "explode".into(),
+                            why,
+                        },
+                        item.span,
+                        vec![],
+                    ));
+                }
+                let mo = &self.models[m].model;
+                let offs = explode_offsets(mo, *explode, explode_view.as_deref());
                 let insts: Vec<(Arc<Body>, Frame, usize)> = (0..mo.bodies.len())
                     .filter(|&k| !def.hide.iter().any(|h| under(&mo.paths[k], h)))
                     .map(|k| {
@@ -1457,8 +1570,137 @@ struct Annotator<'a> {
     page: &'a mut Page,
 }
 
-fn fmt_len(v: f64) -> String {
-    number(v, 2)
+/// One hole of a hole table: its tag, centre in the view, X and Y from the view's lower-left
+/// corner (model mm), diameter, and depth (None: through).
+struct HoleRow {
+    tag: String,
+    at: Point2,
+    x: f64,
+    y: f64,
+    d: f64,
+    depth: Option<f64>,
+}
+
+/// The holes a view looks down: square to it, by size (a letter each, largest first) then
+/// left to right and bottom to top.
+fn hole_rows(v: &ViewOut) -> Vec<HoleRow> {
+    let toward = v.view.toward.get();
+    let mut found: Vec<(Point2, f64, Option<f64>)> = vec![];
+    for (body, pose, _) in &v.insts {
+        for h in forge_agent::features::holes(body) {
+            let axis = pose.vec_to_world(h.axis);
+            if axis
+                .normalize()
+                .is_none_or(|a| a.get().dot(toward).abs() < 1.0 - 1e-6)
+            {
+                continue;
+            }
+            let c = v.view.project(pose.point_to_world(h.centre));
+            if found
+                .iter()
+                .any(|f| f.0.distance(c) < 1e-6 && (f.1 - h.radius).abs() < 1e-6)
+            {
+                continue;
+            }
+            found.push((c, h.radius, (!h.thru).then_some(h.depth)));
+        }
+    }
+    if found.is_empty() {
+        return vec![];
+    }
+    let (lo_x, lo_y) = v.pieces.iter().fold((f64::MAX, f64::MAX), |(x, y), p| {
+        let (a, b) = (p.geom.start(), p.geom.end());
+        (x.min(a.x).min(b.x), y.min(a.y).min(b.y))
+    });
+    let mut sizes: Vec<(f64, Option<f64>)> = vec![];
+    for f in &found {
+        if !sizes.iter().any(|s| {
+            (s.0 - f.1).abs() < 1e-6
+                && s.1.zip(f.2).is_none_or(|(a, b)| (a - b).abs() < 1e-6)
+                && s.1.is_some() == f.2.is_some()
+        }) {
+            sizes.push((f.1, f.2));
+        }
+    }
+    sizes.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut out = vec![];
+    for (i, s) in sizes.iter().enumerate() {
+        let letter = (b'A' + (i % 26) as u8) as char;
+        let mut these: Vec<&(Point2, f64, Option<f64>)> = found
+            .iter()
+            .filter(|f| (f.1 - s.0).abs() < 1e-6 && f.2.is_some() == s.1.is_some())
+            .collect();
+        these.sort_by(|a, b| {
+            (a.0.x, a.0.y)
+                .partial_cmp(&(b.0.x, b.0.y))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        for (j, f) in these.iter().enumerate() {
+            out.push(HoleRow {
+                tag: format!("{letter}{}", j + 1),
+                at: f.0,
+                x: f.0.x - lo_x,
+                y: f.0.y - lo_y,
+                d: 2.0 * f.1,
+                depth: f.2,
+            });
+        }
+    }
+    out
+}
+
+/// A table's item: where it is on its sheet (`corner` its lower right, `w` by `h`).
+fn table_out(
+    item: &Item,
+    sheet: usize,
+    kind: &'static str,
+    corner: Point2,
+    w: f64,
+    h: f64,
+    view: Option<String>,
+) -> ItemOut {
+    ItemOut {
+        dir: None,
+        fos: false,
+        anchor: Point2::ORIGIN,
+        half: Vec2::ZERO,
+        id: item.id.clone(),
+        sheet,
+        kind,
+        lo: Point2::new(corner.x - w, corner.y),
+        hi: Point2::new(corner.x, corner.y + h),
+        sick: false,
+        value: None,
+        view,
+    }
+}
+
+/// A UNIX time as its UTC date, `YYYY-MM-DD` (Hinnant's civil-from-days).
+fn utc_date(secs: i64) -> String {
+    let z = secs.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// A length (mm) as a dimension's units write it at `places`, the other unit after it in
+/// brackets when `dual` (`.500 [12.7]`).
+fn len_text(v: f64, u: doc::Units, places: usize, dual: bool) -> String {
+    let p = u.length(v, places);
+    if !dual {
+        return p;
+    }
+    let other = match u {
+        doc::Units::Mm => doc::Units::In,
+        doc::Units::In => doc::Units::Mm,
+    };
+    format!("{p} [{}]", other.length(v, other.places()))
 }
 
 /// Lays out one annotation on its sheet; the measured value, or why it could not be.
@@ -1537,10 +1779,17 @@ fn annotate(
         .sheets
         .get(v.sheet)
         .map_or(forge_draw::gdt::Standard::Asme, |s| s.1.standard);
-    let places = a.places.unwrap_or(2);
+    // the sheet's units, or the dimension's own
+    let (units, dual) = ctx
+        .sheets
+        .get(v.sheet)
+        .map_or((doc::Units::Mm, false), |s| (s.1.units, s.1.dual));
+    let (units, dual) = (a.units.unwrap_or(units), a.dual.unwrap_or(dual));
+    let places = a.places.unwrap_or(units.places());
+    let fmt_len = |x: f64| len_text(x, units, places, dual);
     // the value as written: symbol, number, unit, then its tolerance
     let text = |sym: &str, val: f64, unit: &str, errors: &mut Vec<DrawError>| -> String {
-        match tol_text(sym, val, unit, places, a) {
+        match tol_text(sym, val, unit, places, a, units, dual) {
             Ok(t) => t,
             Err(why) => {
                 errors.push(fail(
@@ -2346,34 +2595,68 @@ fn attach_point(
     }
 }
 
-/// A signed deviation as written: `+0.021`, `-0.007`, `0`.
-fn signed(x: f64, places: usize) -> String {
-    let t = number(x, places.max(3));
-    if x > 0.0 && t != "0" { format!("+{t}") } else { t }
+/// A signed deviation as written: `+0.021`, `-0.007`, `0` (`+.001` in inches).
+fn signed(x: f64, places: usize, u: doc::Units) -> String {
+    let t = match u {
+        doc::Units::Mm => number(x, places.max(3)),
+        doc::Units::In => u.length(x, places.max(3)),
+    };
+    let zero = t.trim_start_matches('-').chars().all(|c| c == '0' || c == '.');
+    if x > 0.0 && !zero { format!("+{t}") } else { t }
 }
 
 /// A dimension's text: `prefix SYM value UNIT suffix` with its tolerance (in the markup
 /// `annot::dim_text` draws: stacked deviations or limits, the basic box).
-fn tol_text(sym: &str, v: f64, unit: &str, places: usize, a: &AnnotDef) -> Result<String, String> {
+fn tol_text(
+    sym: &str,
+    v: f64,
+    unit: &str,
+    places: usize,
+    a: &AnnotDef,
+    units: doc::Units,
+    dual: bool,
+) -> Result<String, String> {
+    // a length in the dimension's units; an angle (its unit written) as it is
+    let num = |x: f64, p: usize| {
+        if unit.is_empty() {
+            units.length(x, p)
+        } else {
+            number(x, p)
+        }
+    };
+    let other = || {
+        if !dual || !unit.is_empty() {
+            return String::new();
+        }
+        let o = match units {
+            doc::Units::Mm => doc::Units::In,
+            doc::Units::In => doc::Units::Mm,
+        };
+        format!(" [{}]", o.length(v, o.places()))
+    };
     let base = match &a.text {
         Some(t) => t.clone(),
-        None => format!("{sym}{}{unit}", number(v, places)),
+        None => format!("{sym}{}{unit}{}", num(v, places), other()),
     };
     let base = format!("{}{base}{}", a.prefix, a.suffix);
     let (s, u) = (annot::STACK, annot::UNDER);
     Ok(match &a.tol {
         None => base,
-        Some(doc::TolSpec::Symmetric(t)) => format!("{base} \u{b1}{}", number(*t, places.max(2))),
+        Some(doc::TolSpec::Symmetric(t)) => format!("{base} \u{b1}{}", num(*t, places.max(2))),
         Some(doc::TolSpec::Deviation(hi, lo)) => {
-            format!("{base}{s}{}{u}{}", signed(*hi, places), signed(*lo, places))
+            format!(
+                "{base}{s}{}{u}{}",
+                signed(*hi, places, units),
+                signed(*lo, places, units)
+            )
         }
         Some(doc::TolSpec::Limits(hi, lo)) => {
             let p = places.max(3);
             format!(
                 "{}{s}{sym}{}{unit}{u}{sym}{}{unit}",
                 a.prefix,
-                number(v + hi, p),
-                number(v + lo, p)
+                num(v + hi, p),
+                num(v + lo, p)
             )
         }
         Some(doc::TolSpec::Max) => format!("{base} MAX"),
@@ -2382,7 +2665,7 @@ fn tol_text(sym: &str, v: f64, unit: &str, places: usize, a: &AnnotDef) -> Resul
         Some(doc::TolSpec::Reference) => format!("({base})"),
         Some(doc::TolSpec::Fit(c)) => {
             let (hi, lo) = forge_draw::fits::deviations(v, c).map_err(|e| e.text())?;
-            format!("{base} {c}{s}{}{u}{}", signed(hi, 3), signed(lo, 3))
+            format!("{base} {c}{s}{}{u}{}", signed(hi, 3, units), signed(lo, 3, units))
         }
     })
 }
@@ -2634,6 +2917,87 @@ fn unballooned(
 }
 
 /// The model the title block reads: the first model's first base view's.
+/// A sheet's own title block's cells, their fields filled: `{title}`, `{number}`, `{rev}`,
+/// `{size}`, `{material}`, `{scale}`, `{sheet}`, `{drawn}`, `{date}`, `{mass}`, `{company}`,
+/// `{tolerance}`, and `{iprop.KEY}` from the sheet's first model's iProperties (a field key or a
+/// custom property's name); one it has no value for is left empty.
+fn own_cells(
+    ctx: &Ctx,
+    s: &doc::SheetDef,
+    f: &forge_draw::sheet::Fields,
+    sheet: usize,
+) -> Option<Vec<forge_draw::sheet::Cell>> {
+    let id = s.title_block.as_ref()?;
+    let cells = ctx.title_blocks.iter().find(|t| &t.0 == id).map(|t| &t.1)?;
+    let props = ctx
+        .views
+        .iter()
+        .find(|v| v.sheet == sheet)
+        .map(|v| &ctx.models[v.model].props)
+        .or(ctx.models.first().map(|m| &m.props));
+    let field = |key: &str| -> String {
+        match key {
+            "title" => f.title.clone(),
+            "number" => f.number.clone(),
+            "rev" => f.rev.clone(),
+            "size" => f.size.clone(),
+            "material" => f.material.clone(),
+            "scale" => f.scale.clone(),
+            "sheet" => f.sheet.clone(),
+            "drawn" => f.drawn.clone(),
+            "date" => f.date.clone(),
+            "mass" => f.mass.clone(),
+            "company" => f.company.clone(),
+            "tolerance" => f.tolerance.clone(),
+            k => match (k.strip_prefix("iprop."), props) {
+                (Some(p), Some(props)) => props
+                    .get(p)
+                    .map(str::to_string)
+                    .or_else(|| props.custom.iter().find(|c| c.0 == p).map(|c| c.1.clone()))
+                    .unwrap_or_default(),
+                _ => String::new(),
+            },
+        }
+    };
+    let fill = |t: &str| -> String {
+        let mut out = String::new();
+        let mut rest = t;
+        while let Some(a) = rest.find('{') {
+            out.push_str(&rest[..a]);
+            match rest[a..].find('}') {
+                Some(b) => {
+                    out.push_str(&field(&rest[a + 1..a + b]));
+                    rest = &rest[a + b + 1..];
+                }
+                None => {
+                    out.push_str(&rest[a..]);
+                    rest = "";
+                }
+            }
+        }
+        out.push_str(rest);
+        out
+    };
+    Some(
+        cells
+            .iter()
+            .map(|(x, y, w, h, l, t)| forge_draw::sheet::Cell {
+                at: Point2::new(*x, *y),
+                size: Vec2::new(*w, *h),
+                label: l.clone(),
+                text: fill(t),
+            })
+            .collect(),
+    )
+}
+
+/// A file's name without its folder or extension.
+fn stem(file: &str) -> Option<String> {
+    Path::new(file)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+}
+
 fn defaults(ctx: &Ctx, f: &mut forge_draw::sheet::Fields, sheet: usize, n_sheets: usize) {
     let first_view = ctx
         .views
@@ -2648,6 +3012,16 @@ fn defaults(ctx: &Ctx, f: &mut forge_draw::sheet::Fields, sheet: usize, n_sheets
                 .first()
                 .map(|b| (b.2.clone(), b.3.clone()))
                 .unwrap_or_default();
+            // the part's own iProperties when the parts list has none
+            let own = |k: &str| mo.props.get(k).map(str::to_string);
+            let num = own("part_number")
+                .filter(|_| num.is_empty() || Some(&num) == stem(&mo.file).as_ref())
+                .unwrap_or(num);
+            let desc = if desc.is_empty() {
+                own("description").unwrap_or_default()
+            } else {
+                desc
+            };
             if f.number.is_empty() {
                 f.number = num;
             }
@@ -2660,8 +3034,12 @@ fn defaults(ctx: &Ctx, f: &mut forge_draw::sheet::Fields, sheet: usize, n_sheets
                     .as_ref()
                     .map(|m| m.name.clone())
                     .or(mo.material.clone())
+                    .or(mo.props.material.clone())
+                    .or(mo.sheet.as_ref().map(|s| s.0.clone()).filter(|m| !m.is_empty()))
                     .unwrap_or_default();
+                // no material named anywhere: the field stays empty, never a bare thickness
                 f.material = match &mo.sheet {
+                    _ if name.trim().is_empty() => String::new(),
                     Some((_, t)) => format!("{} t{}", name.to_uppercase(), number(*t, 2)),
                     None => name.to_uppercase(),
                 };
@@ -2767,7 +3145,8 @@ fn sheets_so_far(ctx: &Ctx) -> Vec<Page> {
             };
             let mut f = s.fields.clone();
             defaults(ctx, &mut f, k, n);
-            forge_draw::sheet::format(&mut page, &f, s.third_angle);
+            let own = own_cells(ctx, s, &f, k);
+            forge_draw::sheet::format_with(&mut page, &f, s.third_angle, own.as_deref());
             page
         })
         .collect();
@@ -2813,6 +3192,7 @@ fn make_with(
         dir: dir.to_path_buf(),
         models: vec![],
         sheets: vec![],
+        title_blocks: vec![],
         views: vec![],
         errors: d.errors.clone(),
         letters: 0,
@@ -2866,14 +3246,9 @@ fn make_with(
                     let name = material
                         .clone()
                         .or_else(|| m.sheet.as_ref().map(|s| s.0.clone()).filter(|n| !n.is_empty()));
-                    let libs = match root {
-                        // a session kept to its root reads no library file
-                        Some(_) => std::sync::Arc::new(forge_material::Libraries::builtin()),
-                        None => {
-                            crate::deps::materials(Some(&ctx.dir));
-                            forge_material::Libraries::cached(Some(&ctx.dir))
-                        }
-                    };
+                    // a session kept to its root reads its project's library inside it only
+                    crate::deps::materials_fenced(Some(&ctx.dir), root);
+                    let libs = forge_material::Libraries::cached_fenced(Some(&ctx.dir), root);
                     let found = name
                         .as_deref()
                         .and_then(|n| libs.find(n))
@@ -2908,6 +3283,7 @@ fn make_with(
                 )),
             },
             ItemKind::Sheet(s) => ctx.sheets.push((item.id.clone(), s.clone())),
+            ItemKind::TitleBlock { cells } => ctx.title_blocks.push((item.id.clone(), cells.clone())),
             _ => {}
         }
     }
@@ -2922,6 +3298,9 @@ fn make_with(
                 h,
                 third_angle: true,
                 fields: Default::default(),
+                units: Default::default(),
+                dual: false,
+                title_block: None,
             },
         ));
     }
@@ -2973,7 +3352,21 @@ fn make_with(
     for (k, page) in pages.iter_mut().enumerate() {
         let mut f = ctx.sheets[k].1.fields.clone();
         defaults(&ctx, &mut f, k, n);
-        forge_draw::sheet::format(page, &f, ctx.sheets[k].1.third_angle);
+        let own = own_cells(&ctx, &ctx.sheets[k].1, &f, k);
+        if own.is_none()
+            && let Some(t) = &ctx.sheets[k].1.title_block
+        {
+            ctx.errors.push(warn(
+                Problem::BadValue {
+                    func: "sheet",
+                    arg: "title_block".into(),
+                    why: format!("no title block {t:?} in the drawing: the ANSI block is drawn"),
+                },
+                Span::default(),
+                vec![],
+            ));
+        }
+        forge_draw::sheet::format_with(page, &f, ctx.sheets[k].1.third_angle, own.as_deref());
     }
     let mut items: Vec<ItemOut> = Vec::new();
     for v in &ctx.views {
@@ -3132,6 +3525,164 @@ fn make_with(
                     value: None,
                     view: None,
                 });
+            }
+            ItemKind::HoleTable { view, at } => {
+                let Some(v) = ctx.views.iter().find(|x| &x.id == view) else {
+                    continue;
+                };
+                let k = v.sheet;
+                let (units, dual) = ctx
+                    .sheets
+                    .get(k)
+                    .map_or((doc::Units::Mm, false), |s| (s.1.units, s.1.dual));
+                let rows = hole_rows(v);
+                // tags beside each hole, on the sheet
+                for r in &rows {
+                    let c = v.place.point(r.at);
+                    pages[k].texts.push(forge_draw::page::Text {
+                        at: c + Vec2::new(1.5, 1.5),
+                        h: 2.5,
+                        angle: 0.0,
+                        align: forge_draw::page::Align::Left,
+                        text: r.tag.clone(),
+                        pen: Pen::Thin,
+                    });
+                }
+                let len = |x: f64| len_text(x, units, units.places(), dual);
+                let cells: Vec<Vec<String>> = rows
+                    .iter()
+                    .map(|r| {
+                        let size = match r.depth {
+                            None => format!("\u{2300}{} THRU", len(r.d)),
+                            Some(h) => format!("\u{2300}{} \u{2193}{}", len(r.d), len(h)),
+                        };
+                        vec![r.tag.clone(), len(r.x), len(r.y), size]
+                    })
+                    .collect();
+                let widths = [14.0, 24.0, 24.0, 44.0];
+                let corner = at.unwrap_or(Point2::new(v.hi.x + 6.0 + widths.iter().sum::<f64>(), v.lo.y));
+                // the unit in the heading: the numbers under it carry none
+                let u = units.word().to_uppercase();
+                let heads = [
+                    "TAG".to_string(),
+                    format!("X ({u})"),
+                    format!("Y ({u})"),
+                    format!("SIZE ({u})"),
+                ];
+                let heads: Vec<&str> = heads.iter().map(String::as_str).collect();
+                let h = annot::table(&mut pages[k], corner, &heads, &widths, &cells);
+                items.push(table_out(
+                    item,
+                    k,
+                    "hole_table",
+                    corner,
+                    widths.iter().sum(),
+                    h,
+                    Some(view.clone()),
+                ));
+            }
+            ItemKind::BendTable { view, at } => {
+                let Some(v) = ctx.views.iter().find(|x| &x.id == view) else {
+                    continue;
+                };
+                let k = v.sheet;
+                let mo = &ctx.models[v.model];
+                let Some(pat) = mo.patterns.first() else {
+                    errors.push(fail(
+                        Problem::BadValue {
+                            func: "bend_table",
+                            arg: "view".into(),
+                            why: format!(
+                                "{view} is not a flat view of sheet metal: it has no bends to table"
+                            ),
+                        },
+                        item.span,
+                    ));
+                    continue;
+                };
+                let (units, dual) = ctx
+                    .sheets
+                    .get(k)
+                    .map_or((doc::Units::Mm, false), |s| (s.1.units, s.1.dual));
+                let t = mo.sheet.as_ref().map(|s| s.1);
+                let mut cells = vec![];
+                for (i, b) in pat.bends.iter().enumerate() {
+                    let tag = format!("B{}", i + 1);
+                    let mid = Point2::new((b.a.x + b.b.x) / 2.0, (b.a.y + b.b.y) / 2.0);
+                    pages[k].texts.push(forge_draw::page::Text {
+                        at: v.place.point(mid) + Vec2::new(1.5, 1.5),
+                        h: 2.5,
+                        angle: 0.0,
+                        align: forge_draw::page::Align::Left,
+                        text: tag.clone(),
+                        pen: Pen::Thin,
+                    });
+                    // the K that makes this allowance: BA = angle (r + K t)
+                    let kf = t
+                        .filter(|t| *t > 0.0 && b.angle.abs() > 1e-9)
+                        .map(|t| (b.allowance / b.angle.abs() - b.radius) / t);
+                    cells.push(vec![
+                        tag,
+                        if b.angle >= 0.0 { "UP" } else { "DOWN" }.to_string(),
+                        format!("{}\u{b0}", number(b.angle.abs().to_degrees(), 1)),
+                        len_text(b.radius, units, units.places(), dual),
+                        kf.map_or_else(|| "-".to_string(), |k| number(k, 3)),
+                    ]);
+                }
+                let widths = [14.0, 18.0, 18.0, 28.0, 14.0];
+                let corner = at.unwrap_or(Point2::new(v.hi.x + 6.0 + widths.iter().sum::<f64>(), v.lo.y));
+                let radius = format!("RADIUS ({})", units.word().to_uppercase());
+                let h = annot::table(
+                    &mut pages[k],
+                    corner,
+                    &["TAG", "DIRECTION", "ANGLE", &radius, "K"],
+                    &widths,
+                    &cells,
+                );
+                items.push(table_out(
+                    item,
+                    k,
+                    "bend_table",
+                    corner,
+                    widths.iter().sum(),
+                    h,
+                    Some(view.clone()),
+                ));
+            }
+            ItemKind::RevTable {
+                sheet,
+                at,
+                rows,
+                history,
+            } => {
+                let k = sheet_of(&ctx, sheet, None);
+                let cells: Vec<Vec<String>> = if *history {
+                    let file = ctx.models.first().map(|m| m.file.clone()).unwrap_or_default();
+                    crate::release::history_of(Path::new(&file))
+                        .into_iter()
+                        .map(|r| {
+                            let date = utc_date(r.time);
+                            vec![r.revision, date, r.reason, r.approver]
+                        })
+                        .collect()
+                } else {
+                    rows.iter().map(|r| r.to_vec()).collect()
+                };
+                let widths = [12.0, 24.0, 70.0, 24.0];
+                let (w, hh) = (pages[k].w, pages[k].h);
+                let (_, i1) = forge_draw::sheet::inside(w, hh);
+                // the top right corner, Y14.35's place for it: the table hangs from the border
+                let tw: f64 = widths.iter().sum();
+                let n = cells.len() as f64 + 1.0;
+                let corner = at.unwrap_or(Point2::new(i1.x, i1.y - 6.0 * n));
+                let h = annot::table(
+                    &mut pages[k],
+                    corner,
+                    &["REV", "DATE", "DESCRIPTION", "BY"],
+                    &widths,
+                    &cells,
+                );
+                items.push(table_out(item, k, "rev_table", corner, tw, h, None));
             }
             ItemKind::PartsList { sheet, view, at } => {
                 let v = view

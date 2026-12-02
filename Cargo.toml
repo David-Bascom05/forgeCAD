@@ -40,6 +40,10 @@ opt-level = 3
 opt-level = 3
 [profile.test.package.forge-sketch]
 opt-level = 3
+[profile.test.package.forge-fea]
+opt-level = 3
+[profile.test.package.forge-fea-lang]
+opt-level = 3
 
 [profile.dev.package."*"]
 opt-level = 2

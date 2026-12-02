@@ -12,6 +12,7 @@
 //! on z by more than the slices' rounding.
 use crate::profile::poly;
 use forge_cam_geom::region::Region;
+use forge_math::ipow::Powi as _;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stair {
@@ -32,6 +33,56 @@ impl Stair {
             h: vec![front],
             bottom,
         }
+    }
+
+    /// Columns holding `r` (a region of the half-plane): one per span between its vertices'
+    /// (and arcs' extreme points') radii, as high as anything of `r` over that span, from its
+    /// lowest z. A superset of `r`: every point of `r` lies under its column's top.
+    pub fn cover(r: &Region) -> Stair {
+        use forge_cam_geom::region::Seg;
+        let mut xs: Vec<f64> = vec![0.0];
+        let (mut bottom, mut top_r) = (f64::INFINITY, 0.0f64);
+        // each segment as the points that bound it over a span of x: its ends, and an arc's
+        // extremes in x and z
+        let mut pieces: Vec<(f64, f64, f64)> = vec![]; // (x0, x1, the highest z over it)
+        for l in &r.loops {
+            for sg in &l.segs {
+                let (a, b) = (sg.start(), sg.end());
+                let mut zs = vec![a.y, b.y];
+                let (mut x0, mut x1) = (a.x.min(b.x), a.x.max(b.x));
+                if let Seg::Arc { c, .. } = *sg {
+                    // the whole circle's box: a superset of the arc's
+                    let rr = ((a.x - c.x).ipow(2) + (a.y - c.y).ipow(2)).sqrt() * (1.0 + 1e-12) + 1e-12;
+                    zs.extend([c.y + rr, c.y - rr]);
+                    x0 = x0.min(c.x - rr);
+                    x1 = x1.max(c.x + rr);
+                }
+                let zhi = zs.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+                let zlo = zs.iter().cloned().fold(f64::INFINITY, f64::min);
+                bottom = bottom.min(zlo);
+                top_r = top_r.max(x1);
+                xs.extend([x0.max(0.0), x1.max(0.0)]);
+                pieces.push((x0, x1, zhi));
+            }
+        }
+        xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        xs.dedup();
+        if xs.len() < 2 {
+            xs.push(top_r.max(FLOOR));
+        }
+        // a span's top: the highest of every piece that reaches into it (a span inside the
+        // region is bounded above by a segment over it, which reaches over it too)
+        let h: Vec<f64> = xs
+            .windows(2)
+            .map(|w| {
+                pieces
+                    .iter()
+                    .filter(|p| p.0 < w[1] && p.1 > w[0])
+                    .map(|p| p.2)
+                    .fold(bottom + FLOOR, f64::max)
+            })
+            .collect();
+        Stair { xs, h, bottom }
     }
 
     fn split(&mut self, x: f64) {

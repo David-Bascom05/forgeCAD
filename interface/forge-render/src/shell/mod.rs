@@ -5,9 +5,11 @@
 
 pub mod agent;
 pub mod agent_settings;
+pub mod asmcut;
 pub mod asmdrag;
 pub mod asmglyph;
 pub mod asmpart;
+pub mod asmreplace;
 pub mod asmtools;
 mod banner;
 pub mod bendsim;
@@ -15,6 +17,7 @@ mod bendsim_cards;
 mod bendsim_env;
 pub mod cam;
 pub mod capture;
+pub mod collab;
 pub mod content;
 pub mod dialog;
 pub mod docs;
@@ -27,10 +30,12 @@ pub mod dwgdoc;
 mod dwgdoc_edit_ui;
 mod dwgdoc_ui;
 pub mod dwgprops;
+pub mod dxf_ui;
+pub mod eda;
 pub mod electronics;
-pub mod fea_ribbon;
 pub(crate) mod empty;
 pub mod env;
+pub mod fea_ribbon;
 pub mod fg;
 pub mod fgasm;
 pub mod fgdecal;
@@ -39,11 +44,15 @@ pub mod fgdim;
 mod fgedit;
 pub mod fgsketch;
 pub mod fgsketch3d;
+pub mod fgspace;
 pub mod fgtool;
+pub mod files_ui;
 pub mod harness_look;
 pub mod harness_ui;
+pub mod home;
 pub mod icons;
 pub mod import_ui;
+pub mod incontext_ui;
 pub mod inspect;
 pub mod lib_form;
 pub mod machine;
@@ -56,15 +65,17 @@ pub mod materials;
 mod measure_ui;
 pub mod mode_view;
 pub mod occedit;
+pub mod offer;
 pub mod panel;
 pub mod pcb;
 pub(crate) mod placed;
 mod ribbon;
 mod rule_policy;
-pub mod robot;
 pub mod settings;
 pub mod sheet;
 mod sheetui;
+pub mod signin;
+pub mod simplify;
 pub mod sketching;
 pub mod studio_env;
 pub mod studio_model;
@@ -73,6 +84,7 @@ pub mod thermo;
 pub mod thermo_material;
 pub mod thermo_ui;
 mod tree;
+pub mod urdf;
 pub mod ux;
 pub mod vendorui;
 pub mod versions;
@@ -160,6 +172,8 @@ pub enum Action {
     NewElectronics(bool),
     NewPcb,
     Pcb(pcb::Command),
+    /// An electronics document's Manage / File asks: exports and links.
+    Eda(eda::Cmd),
     /// A structural study's ribbon command, by its view key (`worst`, `iso` ..).
     Fea(&'static str),
     AttachDatasheet,
@@ -201,6 +215,11 @@ pub enum Action {
     ResizeWindow(Edge),
     /// Start Sketch: on what's chosen, or wait for a plane or a planar face to be picked.
     StartSketch,
+    /// Start 3D Sketch: a chain of lines in space, drawn in the view.
+    StartSketch3d,
+    /// The 3D sketch drawn written as its block; or let go with nothing written.
+    FinishSketch3d,
+    CancelSketch3d,
     SketchTool(sketching::SkTool),
     FinishSketch,
     CancelSketch,
@@ -214,6 +233,9 @@ pub enum Action {
     /// Into an environment (`env/`), from its tile, a deep link or the agent; out of the one in
     /// (its Finish); one of its own ribbon commands.
     EnterEnv(env::EnvId),
+    /// A new URDF setup of the open assembly (`arm.urdf.fg`, or `arm.NAME.urdf.fg` beside
+    /// another), the URDF environment entered on it; written on its first save.
+    NewUrdfSetup,
     ExitEnv,
     Env(env::EnvId, u16),
     /// Photo, Record and their settings (`capture.rs`), on every environment's ribbon.
@@ -241,12 +263,16 @@ pub enum Action {
     Key(settings::KeyCmd),
     /// Manage > Settings.
     Settings,
+    /// Home (its tab, File › Home, Ctrl+Shift+H): documents and the account over the window.
+    ShowHome,
     /// The document tabs' asks.
     Doc(docs::DocCmd),
     /// Where an untitled document is to be saved: the host's file dialog, then `Gui::save_as`.
     SaveAs,
     /// File > Export STL / 3MF / OBJ: the host's file dialog, then `fg::export_mesh`.
     ExportMesh(forge_lang::meshfile::Format),
+    /// File › Export STEP (AP242 when true): the part or assembly as STEP, offered to keep.
+    ExportStep(bool),
     /// A ground or shadow switch of the View tab, flipped.
     Look(crate::look::Toggle),
 }
@@ -261,6 +287,14 @@ pub enum FgCmd {
     Parameters,
     Interference,
     Bom,
+    /// Manage > In Context: a part's planes from its assemblies.
+    InContext,
+    /// Manage > Save As, Rename, Where Used, Pack and Go (files_ui.rs).
+    Files(files_ui::FilesMode),
+    /// 3D Model > Import DXF (dxf_ui.rs).
+    ImportDxf,
+    /// Assemble > Cut: an assembly cut's dialog.
+    AsmCut,
     Explode,
     Save,
     /// The assembly's authoring tools (asmtools.rs).
@@ -280,6 +314,8 @@ pub enum FgCmd {
     Relationships,
     /// The Weldments tab's Cut List panel, up or down.
     CutList,
+    /// Simplify's panel (Assemble › Simplify, 3D Model › Convert), up or down.
+    Simplify,
 }
 
 /// What the view shows, for the buttons that reflect it.
@@ -370,6 +406,8 @@ pub struct Shell {
     pub fea_open: bool,
     /// The open study's kind and what its view said of each ribbon command last frame.
     pub fea_tools: fea_ribbon::Tools,
+    /// A file made to keep, waiting for the host to ask where (`offer::Offer`).
+    pub offer: Option<offer::Offer>,
     /// The status line's two layers: what a standing state last wrote there (`state_status`),
     /// and a command's own words over it, with when they came. An event is never written over
     /// by a state the next frame: it shows ~4 s or until the next press, then the state is back.
@@ -380,6 +418,9 @@ pub struct Shell {
     pub waiting: Option<String>,
     /// The status line as last drawn: cut between its parts to fit (the tests read it).
     pub status_shown: String,
+    /// A status line's whole story, on its hover, while that line is the status: a refused
+    /// export's said in a sentence, its full chain of reasons here.
+    pub status_detail: Option<(String, String)>,
     pub view: ViewState,
     pub out: Vec<Action>,
     /// Where the viewport is, in logical pixels, snapped to device pixels.
@@ -422,6 +463,8 @@ pub struct Shell {
     pub sketch: Option<sketching::SketchMode>,
     /// Waiting for a plane or a face to sketch on.
     pub sketch_pick: bool,
+    /// A sketch in space being drawn in the view.
+    pub space_draw: Option<fgspace::SpaceDraw>,
     /// What's on the model and takes the pointer from the view.
     pub view_blocks: Vec<Rect>,
     /// A window too narrow for the view beside an environment's properties column (the view
@@ -436,6 +479,8 @@ pub struct Shell {
     pub side_px: Option<f32>,
     /// Place from Content Center: the standard parts library's dialog.
     pub content: content::ContentCenter,
+    /// Simplify: its panel, a derived document's link, and what they ask the host.
+    pub simplify: simplify::Simplify,
     /// A Forge (.fg) part is open: its browser and dialogs.
     pub fg: Option<fg::FgPanel>,
     /// The selected feature's number on the model, on a Forge part (`fgdim.rs`).
@@ -472,8 +517,8 @@ pub struct Shell {
     pub dwgdoc: Option<dwgdoc::DwgDoc>,
     pub pcb: Option<pcb::Editor>,
     pub electronics: Option<electronics::Editor>,
-    /// A robot document is open: its panel beside its source (`robot_ui.rs`).
-    pub robot: Option<robot::RobotPanel>,
+    /// a URDF setup is open: its panel beside its source (`urdf_ui.rs`).
+    pub urdf: Option<urdf::UrdfPanel>,
     /// A machining document is open: the Manufacture workspace over its part (`cam/`).
     pub cam: Option<cam::CamWs>,
     /// A machining document's toolpath and stock simulation (`gui_camsim_panel.rs`).
@@ -493,13 +538,19 @@ pub struct Shell {
     pub active_doc: usize,
     /// The tab whose changes aren't saved, being closed: Save, Don't Save or Cancel.
     pub close_ask: Option<usize>,
+    /// Signing in to a served project's server (signin.rs), when asked for.
+    pub signin: Option<signin::SignInForm>,
     /// Files to open in tabs of their own: a new drawing, a part from its assembly.
     pub open_paths: Vec<String>,
+    /// Files moved (Rename or Move), from and to: their tabs follow.
+    pub moved_paths: Vec<(String, String)>,
     /// Drawing blocks of .fg files to open in tabs of their own (file, block).
     pub open_blocks: Vec<(String, String)>,
     /// How far the strip is scrolled; the tab being dragged.
     doc_scroll: f32,
     doc_drag: Option<usize>,
+    /// Home: documents, account, organization, settings (`home/`).
+    pub home: home::Home,
 }
 
 impl Default for Shell {
@@ -511,9 +562,11 @@ impl Default for Shell {
             name: String::new(),
             waiting: None,
             status_shown: String::new(),
+            status_detail: None,
             status: String::new(),
             fea_open: false,
             fea_tools: fea_ribbon::Tools::default(),
+            offer: None,
             status_state: String::new(),
             status_event: None,
             view: ViewState::default(),
@@ -531,6 +584,7 @@ impl Default for Shell {
             camera: None,
             sketch: None,
             sketch_pick: false,
+            space_draw: None,
             unshown: false,
             units: "mm",
             part_middle: [0.0; 3],
@@ -545,6 +599,7 @@ impl Default for Shell {
             view_hidden: false,
             side_px: None,
             content: Default::default(),
+            simplify: Default::default(),
             fg: None,
             fg_dim: None,
             fg_decal: None,
@@ -564,7 +619,7 @@ impl Default for Shell {
             dwgdoc: None,
             pcb: None,
             electronics: None,
-            robot: None,
+            urdf: None,
             cam: None,
             camsim: None,
             camsim_job: Default::default(),
@@ -576,10 +631,13 @@ impl Default for Shell {
             doc_tabs: Vec::new(),
             active_doc: 0,
             close_ask: None,
+            signin: None,
             open_paths: Vec::new(),
+            moved_paths: Vec::new(),
             open_blocks: Vec::new(),
             doc_scroll: 0.0,
             doc_drag: None,
+            home: Default::default(),
         }
     }
 }
@@ -601,12 +659,24 @@ impl Shell {
             self.content.open = !self.content.open;
             return;
         }
+        if c == FgCmd::Simplify {
+            self.simplify_command();
+            return;
+        }
         let Some(fg) = &mut self.fg else { return };
         match c {
             FgCmd::Thermo(c) => fg.thermo_command(c),
             FgCmd::Harness(c) => fg.harness_command(c),
             FgCmd::Parameters => fg.params_open = !fg.params_open,
+            FgCmd::InContext => fg.toggle_in_context(),
+            FgCmd::ImportDxf => fg.toggle_dxf(),
+            FgCmd::Files(m) => {
+                if let Some(why) = fg.toggle_files(m) {
+                    self.status = why;
+                }
+            }
             FgCmd::CutList => fg.cutlist_open = !fg.cutlist_open,
+            FgCmd::Simplify => {}
             FgCmd::Interference => {
                 if let Some(a) = &mut fg.asm {
                     a.interference = !a.interference;
@@ -615,6 +685,14 @@ impl Shell {
             FgCmd::Bom => {
                 if let Some(a) = &mut fg.asm {
                     a.bom_open = !a.bom_open;
+                }
+            }
+            FgCmd::AsmCut => {
+                if let Some(a) = &mut fg.asm {
+                    a.cut_form = match a.cut_form {
+                        Some(_) => None,
+                        None => Some(Default::default()),
+                    };
                 }
             }
             FgCmd::Relationships => {
@@ -659,9 +737,9 @@ impl Shell {
         // short of the view cube: a narrow view (a small window, the properties column open)
         // shows the switches that fit left of it (all of them stay in Settings)
         let ppp = ctx.pixels_per_point();
-        let limit = self
-            .cube_place
-            .map_or(self.view_rect.right(), |c| self.view_rect.min.x + c.at.0 / ppp - 8.0);
+        let limit = self.cube_place.map_or(self.view_rect.right(), |c| {
+            self.view_rect.min.x + c.at.0 / ppp - 8.0
+        });
         let r = egui::Area::new(egui::Id::unique("view-toolbar"))
             .fixed_pos(at)
             .order(egui::Order::Middle)
@@ -712,7 +790,12 @@ impl Shell {
     /// whose words are kept a while first (UX-LEAD: a reply is never swallowed by a state).
     pub fn state_status(&mut self, ctx: &egui::Context, state: String) {
         let now = ctx.input(|i| i.time);
-        let pressed = ctx.input(|i| i.pointer.any_pressed() || i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. })));
+        let pressed = ctx.input(|i| {
+            i.pointer.any_pressed()
+                || i.events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::Key { pressed: true, .. }))
+        });
         if self.status != self.status_state && !self.status.trim().is_empty() {
             self.status_event = Some((self.status.clone(), now));
         } else if pressed || self.status_event.as_ref().is_some_and(|(_, at)| now - at > 4.0) {
@@ -853,6 +936,34 @@ impl Shell {
         self.places.clear();
         self.view_blocks.clear();
         self.env_sync();
+        // Home's status line is its own: a document's ("valid · 14 cm³ ..") waits for it
+        let home_on = self.home_active();
+        // the first frame only notes where it starts: a status set before it (a refusal of the
+        // file the app was opened with) is the screen's own, not one to swap away
+        if !self.home.started {
+            self.home.started = true;
+            self.home.was_on = home_on;
+        } else if home_on != self.home.was_on {
+            self.home.was_on = home_on;
+            // a document shown with nothing said of its own yet: what was said while it opened
+            // under Home (its first build, a server's refusal) is its own, kept in place
+            if home_on || !self.home.other_status.is_empty() {
+                std::mem::swap(&mut self.status, &mut self.home.other_status);
+            }
+        }
+        // Home over everything but the title bar, the document strip and the status bar
+        if home_on {
+            ui.painter().rect_filled(ctx.content_rect(), 0.0, t.bg);
+            self.home_ui(ui);
+            // files added this frame (a drop, the picker) start at the next: drawn without waiting
+            // for another event
+            if self.home.docs.import.waiting() {
+                ctx.request_repaint();
+            }
+            // File > Import's dialog over Home too: a FreeCAD file opened from Home, or a page's
+            self.import_window(&ctx);
+            return;
+        }
         self.doc_keys(ui);
         self.voice_keys(&ctx);
         let s = ctx.content_rect();
@@ -917,7 +1028,11 @@ impl Shell {
             self.column_shown = true;
         }
         self.view_hidden = self.props_alternate && self.column_shown;
-        let view_right = if self.props_alternate { s.width() } else { s.width() - props_w };
+        let view_right = if self.props_alternate {
+            s.width()
+        } else {
+            s.width() - props_w
+        };
         self.view_rect = Rect::from_min_max(
             pos2(snap(side_w + 1.0), snap(top)),
             pos2(snap(view_right), snap(bottom)),
@@ -945,10 +1060,6 @@ impl Shell {
         if !self.view_owned {
             self.cube_words(ui, ppp);
         }
-        // nothing open: where to start
-        if self.fg.is_none() && self.cube_place.is_none() {
-            self.empty_state(ui);
-        }
         self.title_bar(ui, s.width());
         self.shortcuts(&ctx);
         self.escape_one_level(&ctx);
@@ -968,6 +1079,7 @@ impl Shell {
             self.column_chip(ui);
         }
         self.side_splitter(ui, side, s.width());
+        self.view_drop_note(ui);
         self.docs_and_status(ui, s, bottom);
         if !self.view_owned {
             self.navbar(&ctx);
@@ -985,12 +1097,17 @@ impl Shell {
         self.cam_ui(&ctx);
         self.harness_ui(&ctx);
         self.fg_dialog(&ctx);
+        self.simplify_ui(&ctx);
         self.fg_sketches_ui(&ctx);
+        self.space_ui(&ctx);
         self.occ_dialog(&ctx);
         self.asm_windows(&ctx);
         self.inspect_ui(&ctx);
         self.content_window(&ctx);
         self.fg_params_window(&ctx);
+        self.fg_in_context_window(&ctx);
+        self.fg_files_window(&ctx);
+        self.fg_dxf_window(&ctx);
         self.fg_issues_window(&ctx);
         self.cutlist_window(&ctx);
         self.weld_edit_window(&ctx);
@@ -998,6 +1115,9 @@ impl Shell {
         self.machine_ui(&ctx);
         self.build_banner(ui);
         self.sync_banner(ui);
+        self.collab_strip(ui);
+        self.collab_windows(&ctx);
+        self.signin_window(&ctx);
         self.view_toolbar(&ctx);
         self.sketch_ui(&ctx);
         self.mode_bar(&ctx);
@@ -1153,7 +1273,9 @@ impl Shell {
         } else {
             self.drawing.is_none() && self.fg.as_ref().is_some_and(|f| f.dirty)
         };
-        let name = if dirty {
+        let name = if self.home_active() {
+            "Home".to_string()
+        } else if dirty {
             format!("{} (unsaved)", self.name)
         } else {
             self.name.clone()
@@ -1243,8 +1365,19 @@ impl Shell {
                 continue;
             }
             let name: String = match k {
-                k if self.fea_open => if k == fea_ribbon::MANAGE_TAB { "Manage" } else { "Structural Study" }.into(),
-                k if self.pcb.is_some() => ["PCB Layout", "Inspect", "View"][k].into(),
+                k if self.fea_open => if k == fea_ribbon::MANAGE_TAB {
+                    "Manage"
+                } else {
+                    "Structural Study"
+                }
+                .into(),
+                k if self.pcb.is_some() => match k {
+                    0 => "PCB Layout",
+                    1 => "Inspect",
+                    2 => "View",
+                    _ => "Manage",
+                }
+                .into(),
                 k if self.electronics.is_some() => {
                     electronics::tab_name(self.electronics.as_ref().unwrap().library(), k).to_owned()
                 }
@@ -1331,7 +1464,13 @@ impl Shell {
         if open || resp.hovered() {
             p.rect_filled(more, up, t.hover);
         }
-        p.text(more.center(), Align2::CENTER_CENTER, "\u{00bb}", sans(15.0), t.ink);
+        p.text(
+            more.center(),
+            Align2::CENTER_CENTER,
+            "\u{00bb}",
+            sans(15.0),
+            t.ink,
+        );
         self.note("tabs:more", more);
         if resp.clicked() {
             ui.data_mut(|d| d.insert_temp(open_id, !open));
@@ -1404,14 +1543,15 @@ impl Shell {
         if self.fea_open {
             return vec![fea_ribbon::STUDY_TAB, fea_ribbon::MANAGE_TAB];
         }
+        // the same tabs as a part's where they apply: Manage (Save, Open, exports, Settings) too
         if self.pcb.is_some() {
-            return vec![0, 1, 2];
+            return vec![0, 1, 2, eda::MANAGE_TAB];
         }
         if let Some(e) = &self.electronics {
             return if e.library() {
-                vec![0, 1, 2]
+                vec![0, 1, 2, eda::MANAGE_TAB]
             } else {
-                vec![0, 3, 1, 2]
+                vec![0, 3, 1, 2, eda::MANAGE_TAB]
             };
         }
         if let Some(v) = self.env_tabs() {
@@ -1454,6 +1594,9 @@ impl Shell {
         } else if self.is_asm() && self.fg.as_ref().is_some_and(|f| f.asm.is_some()) {
             self.asm_tree(ui, tree);
         } else if self.fg.is_some() {
+            // a derived document's source link over its tree
+            let link = self.simplify_link_ui(ui, tree);
+            let tree = Rect::from_min_max(pos2(tree.left(), tree.top() + link), tree.max);
             self.fg_tree(ui, tree);
         } else {
             p.text(
@@ -1478,14 +1621,14 @@ impl Shell {
             t.surface,
         );
         p.hline(0.0..=s.width(), bottom, Stroke::new(1.0, t.line));
-        if !self.doc_tabs.is_empty() {
-            self.doc_strip(
-                ui,
-                Rect::from_min_size(pos2(0.0, bottom + 1.0), vec2(s.width(), DOCS_H - 1.0)),
-            );
-        } else if !self.name.is_empty() {
+        // Home's tab first, always; then the documents'
+        self.doc_strip(
+            ui,
+            Rect::from_min_size(pos2(0.0, bottom + 1.0), vec2(s.width(), DOCS_H - 1.0)),
+        );
+        if self.doc_tabs.is_empty() && !self.name.is_empty() && !self.home_active() {
             let g = ui.fonts_mut(|f| f.layout_no_wrap(self.name.clone(), mono(12.0), t.ink));
-            let d = Rect::from_min_size(pos2(8.0, bottom + 3.0), vec2(g.size().x + 24.0, 22.0));
+            let d = Rect::from_min_size(pos2(84.0, bottom + 3.0), vec2(g.size().x + 24.0, 22.0));
             p.rect_filled(d, 3.0, t.raised);
             p.rect_stroke(d, 3.0, Stroke::new(1.0, t.line), StrokeKind::Inside);
             p.galley(pos2(d.left() + 12.0, d.center().y - g.size().y * 0.5), g, t.ink);
@@ -1494,16 +1637,22 @@ impl Shell {
         p.rect_filled(st, 0.0, t.bar);
         let x = self.voice_status(ui, 6.0, st);
         // an environment owns the status bar too
-        let env_line = self.env_status();
-        let status = shown(&self.status);
+        let env_line = if self.home_active() {
+            None
+        } else {
+            self.env_status()
+        };
+        let status = shown(&self.status).to_string();
         // markup for the agent, on or off
         let mr = Rect::from_min_size(
             pos2(s.width() - 330.0, st.top() + 2.0),
             vec2(78.0, STATUS_H - 4.0),
         );
+        // an import running or with a result not seen: its chip, left of Markup
+        let mr_left = self.import_chip(ui, mr.left(), st);
         let full = if let Some(l) = &env_line {
             l.as_str()
-        } else if self.status.is_empty() && self.unshown {
+        } else if self.status.is_empty() && self.unshown && !self.home_active() {
             "This part built but some of it can't be drawn: fix or delete what the tree marks"
         } else {
             &*status
@@ -1526,7 +1675,7 @@ impl Shell {
         let fix_w = fix_g.as_ref().map_or(0.0, |g| 12.0 + g.size().x + 16.0);
         // the words on one row, short of the fix and Markup (in a narrow window they ran on under
         // Markup and the issues): cut between their parts (" · "), the details last, then "…"
-        let room = (mr.left() - theme::S2 - fix_w - (x + 4.0)).max(0.0);
+        let room = (mr_left - theme::S2 - fix_w - (x + 4.0)).max(0.0);
         // too little room for any of the words beside a fix (a narrow window): the fix alone, the
         // words on its hover (a lone "…" said nothing)
         let wordless = fix.is_some() && room < 60.0;
@@ -1571,6 +1720,13 @@ impl Shell {
         } else {
             None
         };
+        // a refused export's whole chain of reasons, kept with the line it belongs to
+        let detail = detail.or_else(|| {
+            self.status_detail
+                .as_ref()
+                .filter(|(line, _)| *line == self.status)
+                .map(|(_, d)| d.clone())
+        });
         // (a line whose paths were shortened to their names: the whole, paths and all)
         let whole = if pathed { full } else { words };
         let hover = match (cut || pathed, detail) {
@@ -1659,6 +1815,10 @@ impl Shell {
         if m_resp.clicked() {
             self.agent.markup.toggle();
         }
+        // Home: none of a document's chips (its issues, a comparison)
+        if self.home_active() {
+            return;
+        }
         if self.versions.comparing.is_some() {
             self.compare_status(ui, st);
             return;
@@ -1666,7 +1826,66 @@ impl Shell {
         // a Forge file's issues a click away (an assembly's timings on hover): its checks, a
         // shop's rules, each with its fixes, in the Issues window
         let asm = self.is_asm();
-        let units = self.units.to_string();
+        // a drawing's chip is its sheet's units (what its dimensions are in), else the app's
+        let sheet_units = self
+            .drawing
+            .as_ref()
+            .and_then(|d| d.made.as_ref().map(|m| m.page_units(d.sheet).word()));
+        let units = sheet_units.unwrap_or(self.units).to_string();
+        let units_hover = match sheet_units {
+            Some(u) => format!(
+                "This sheet's dimensions and tables are in {}",
+                if u == "in" { "inches" } else { "millimetres" }
+            ),
+            None => "The app's length unit: change it in Settings".to_string(),
+        };
+        // Manufacture: the run's refusals (red) and the ops not certified (amber), a click from
+        // Simulation > Checks at the first one (UX-LEAD)
+        if self.tab == CAM_TAB
+            && let Some(w) = self.cam.as_mut()
+        {
+            let (errors, warnings) = cam::issue_counts(w);
+            let text = format!(
+                "{} \u{b7} {}",
+                fg::plural(errors, "error"),
+                fg::plural(warnings, "warning")
+            );
+            let g = ui.fonts_mut(|f| f.layout_no_wrap(text, sans(12.0), Color32::WHITE));
+            let right = Self::units_chip(&units, &units_hover, ui, &p, st) - theme::S2;
+            let r = Rect::from_min_max(
+                pos2(right - g.size().x - 22.0, st.top() + 2.0),
+                pos2(right, st.bottom() - 2.0),
+            );
+            let resp = ui
+                .interact(r, ui.scope_id().with("status-cam-issues"), Sense::click())
+                .on_hover_text("The refusals and the ops not certified: Simulation > Checks");
+            p.rect_filled(
+                r,
+                theme::R1,
+                Color32::from_white_alpha(if resp.hovered() { 32 } else { 14 }),
+            );
+            let ink = if errors > 0 {
+                t.error
+            } else if warnings > 0 {
+                fg::WARN
+            } else {
+                Color32::WHITE
+            };
+            icons::draw(
+                &p,
+                pos2(r.left() + 3.0, r.center().y - 7.0),
+                14.0,
+                "warning",
+                1.5,
+                ink,
+            );
+            p.galley(pos2(r.left() + 20.0, r.center().y - g.size().y * 0.5), g, ink);
+            self.places.push(("cam:issues".into(), r));
+            if resp.clicked() {
+                w.command(cam::Cmd::IssueChecks);
+            }
+            return;
+        }
         if let Some(fg) = &mut self.fg {
             if let Some(a) = &fg.asm
                 && !a.timings.is_empty()
@@ -1681,7 +1900,7 @@ impl Shell {
                 fg::plural(warnings, "warning")
             );
             let g = ui.fonts_mut(|f| f.layout_no_wrap(text.clone(), sans(12.0), Color32::WHITE));
-            let right = Self::units_chip(&units, ui, &p, st) - theme::S2;
+            let right = Self::units_chip(&units, &units_hover, ui, &p, st) - theme::S2;
             // an assembly's last checks still shown while the new ones run: a spinner before the
             // count, so it does not read as settled
             let checking = fg.issues.iter().any(|i| i.stale);
@@ -1714,7 +1933,10 @@ impl Shell {
             );
             if checking {
                 let at = Rect::from_center_size(pos2(r.left() + 20.0 + 6.0, r.center().y), vec2(12.0, 12.0));
-                egui::Spinner::new().size(12.0).color(Color32::WHITE).paint_at(ui, at);
+                egui::Spinner::new()
+                    .size(12.0)
+                    .color(Color32::WHITE)
+                    .paint_at(ui, at);
             }
             p.galley(
                 pos2(r.left() + 20.0 + spin, r.center().y - g.size().y * 0.5),
@@ -1728,11 +1950,73 @@ impl Shell {
             }
             return;
         }
-        Self::units_chip(&units, ui, &p, st);
+        // a board's design rules or a schematic's electrical checks: the same chip, its click
+        // showing them in the properties column
+        let counts = self
+            .pcb
+            .as_ref()
+            .map(|e| e.issue_counts())
+            .or_else(|| self.electronics.as_ref().map(|e| e.issue_counts()));
+        if let Some((errors, warnings)) = counts {
+            let text = format!(
+                "{} · {}",
+                fg::plural(errors, "error"),
+                fg::plural(warnings, "warning")
+            );
+            let g = ui.fonts_mut(|f| f.layout_no_wrap(text, sans(12.0), Color32::WHITE));
+            let right = Self::units_chip(&units, &units_hover, ui, &p, st) - theme::S2;
+            let r = Rect::from_min_max(
+                pos2(right - g.size().x - 22.0, st.top() + 2.0),
+                pos2(right, st.bottom() - 2.0),
+            );
+            let what = if self.pcb.is_some() {
+                "Show the design-rule findings"
+            } else {
+                "Show the electrical checks"
+            };
+            let resp = ui
+                .interact(r, ui.scope_id().with("status-issues"), Sense::click())
+                .on_hover_text(what);
+            p.rect_filled(
+                r,
+                theme::R1,
+                Color32::from_white_alpha(if resp.hovered() { 32 } else { 14 }),
+            );
+            let ink = if errors > 0 {
+                t.error
+            } else if warnings > 0 {
+                fg::WARN
+            } else {
+                Color32::WHITE
+            };
+            icons::draw(
+                &p,
+                pos2(r.left() + 3.0, r.center().y - 7.0),
+                14.0,
+                "warning",
+                1.5,
+                ink,
+            );
+            p.galley(
+                pos2(r.left() + 20.0, r.center().y - g.size().y * 0.5),
+                g,
+                Color32::WHITE,
+            );
+            self.places.push(("eda:issues".into(), r));
+            if resp.clicked() {
+                if let Some(e) = &mut self.pcb {
+                    e.show_checks();
+                } else if let Some(e) = &mut self.electronics {
+                    e.show_checks();
+                }
+            }
+            return;
+        }
+        Self::units_chip(&units, &units_hover, ui, &p, st);
     }
 
     /// The document's length unit at the status bar's right end, as a chip; where it starts.
-    fn units_chip(units: &str, ui: &Ui, p: &egui::Painter, st: Rect) -> f32 {
+    fn units_chip(units: &str, hover: &str, ui: &Ui, p: &egui::Painter, st: Rect) -> f32 {
         let g = ui.fonts_mut(|f| f.layout_no_wrap(units.to_string(), mono(11.0), Color32::WHITE));
         let pad = theme::S1 + 2.0;
         let chip = Rect::from_min_max(
@@ -1740,6 +2024,8 @@ impl Shell {
             pos2(st.right() - theme::S2, st.bottom() - 3.0),
         );
         p.rect_filled(chip, theme::R1, Color32::from_white_alpha(20));
+        ui.interact(chip, ui.scope_id().with("units-chip"), Sense::hover())
+            .on_hover_text(hover);
         p.galley(
             pos2(chip.left() + pad, chip.center().y - g.size().y * 0.5),
             g,
@@ -1769,7 +2055,12 @@ impl Shell {
             self.prefs.open = false;
         } else if self.import_escape() {
             // File > Import's dialog: as its ×
-        } else if let Some(b) = self.sheet.bend_sim.as_mut().filter(|b| b.pending_replace.is_some()) {
+        } else if let Some(b) = self
+            .sheet
+            .bend_sim
+            .as_mut()
+            .filter(|b| b.pending_replace.is_some())
+        {
             // the bend simulation's re-plan question: Esc is Keep mine (UX-LEAD)
             b.pending_replace = None;
         } else if let Some(w) = self.cam.as_mut().filter(|w| w.escape_level()) {
@@ -1786,6 +2077,8 @@ impl Shell {
         // the dialogs up over the view, each as its Cancel or × (Esc closed none of them)
         } else if self.content.open {
             self.content.open = false;
+        } else if self.simplify.panel.is_some() {
+            self.simplify.panel = None;
         // the windows over the view that had no Esc (the UI audit): after a feature's dialog
         } else if let Some(b) = &mut self.inspect.browser {
             // the narrow browser's details step back to its list first
@@ -1794,14 +2087,24 @@ impl Shell {
             } else {
                 self.inspect.browser = None;
             }
+        } else if self.capture.settings_open && self.capture.strip {
+            // the preview's strip steps back to the settings
+            (self.capture.strip, self.capture.preview_playing) = (false, false);
         } else if self.capture.settings_open {
             self.capture.settings_open = false;
         } else if self.inspect.props.is_some() {
             self.inspect.props = None;
         } else if self.inspect.section_open {
             self.inspect.section_open = false;
-        } else if let Some(a) = self.fg.as_mut().and_then(|p| p.asm.as_mut()).filter(|a| a.explode_open) {
+        } else if let Some(a) = self
+            .fg
+            .as_mut()
+            .and_then(|p| p.asm.as_mut())
+            .filter(|a| a.explode_open)
+        {
+            // as its own close: the parts go back with the dialog (its button reads the dialog)
             a.explode_open = false;
+            a.explode = 0.0;
         } else if self.versions.dialog.is_some() {
             self.versions.dialog = None;
         } else if self.versions.release.is_some() {
@@ -1819,7 +2122,12 @@ impl Shell {
             p.weld_edit = None;
         } else if let Some(p) = self.fg.as_mut().filter(|p| p.cutlist_open) {
             p.cutlist_open = false;
-        } else if let Some(a) = self.fg.as_mut().and_then(|p| p.asm.as_mut()).filter(|a| a.bom_open) {
+        } else if let Some(a) = self
+            .fg
+            .as_mut()
+            .and_then(|p| p.asm.as_mut())
+            .filter(|a| a.bom_open)
+        {
             a.bom_open = false;
         } else if let Some(p) = self.fg.as_mut().filter(|p| p.occ_edit.is_some()) {
             p.occ_edit = None;
@@ -1840,12 +2148,24 @@ impl Shell {
                 m.restart();
             }
         } else if let Some(m) = &mut self.sketch {
-            if m.has_tool() {
+            if m.drag.is_some() {
+                // a drag under way lets go, nothing kept
+                m.drag_cancel();
+            } else if m.has_tool() {
                 m.escape();
+            } else if !m.more.sel.is_empty() {
+                m.more.sel.clear();
             } else if m.has_changes() {
                 self.out.push(Action::FinishSketch);
             } else {
                 self.out.push(Action::CancelSketch);
+            }
+        } else if let Some(d) = &mut self.space_draw {
+            // a lock goes first, then the drawing, nothing written
+            if d.lock.is_some() {
+                d.lock = None;
+            } else {
+                self.out.push(Action::CancelSketch3d);
             }
         } else if self.sketch_pick {
             self.out.push(Action::CancelPick);
@@ -1856,7 +2176,13 @@ impl Shell {
 
     /// While a mode's waiting on something: what, and the way out, over the view.
     fn mode_bar(&mut self, ctx: &egui::Context) {
-        let (text, finish, cancel) = if self.sketch_pick {
+        let (text, finish, cancel) = if let Some(d) = &self.space_draw {
+            (
+                format!("New 3D sketch {}", d.id),
+                Some(Action::FinishSketch3d),
+                Action::CancelSketch3d,
+            )
+        } else if self.sketch_pick {
             (
                 "Pick a plane, a planar face, or a sketch to edit".to_string(),
                 None,
@@ -2040,6 +2366,7 @@ impl Shell {
             let at = pos2(8.0, TITLE_H + TABS_H);
             let model_open = self.fg.is_some() && self.drawing.is_none();
             let mut items = vec![
+                ("Home", Some(Action::ShowHome)),
                 ("New", Some(Action::New)),
                 ("New PCB", Some(Action::NewPcb)),
                 ("New Schematic", Some(Action::NewElectronics(false))),
@@ -2056,10 +2383,38 @@ impl Shell {
             ));
             if self.fea_open || self.electronics.is_some() || self.pcb.is_some() {
                 items.push(("Save As…", Some(Action::SaveAs)));
+            } else if model_open {
+                // a Forge file: under a new name, its references kept true (files_ui.rs)
+                use files_ui::FilesMode;
+                items.push(("Save As…", Some(Action::Fg(FgCmd::Files(FilesMode::SaveAs)))));
+                items.push(("Pack and Go…", Some(Action::Fg(FgCmd::Files(FilesMode::Pack)))));
             }
-            items.push(("New Drawing…", model_open.then_some(Action::NewDrawing)));
+            // a board's or schematic's own exports, in place of the part's drawing and meshes,
+            // which don't apply to it (they were drawn off "for want of a part" while one was open)
+            let eda = eda::active(self);
+            items.extend(eda::file_items(self));
+            if !eda {
+                items.push(("New Drawing…", model_open.then_some(Action::NewDrawing)));
+            }
             // the part's mesh for printing and viewers: natively where the file dialog says, in a
             // page to the browser's downloads
+            // STEP for any CAD system: AP214, or AP242 (with its product data)
+            {
+                let page = cfg!(target_arch = "wasm32");
+                for (label, ap242) in [
+                    (if page { "Export STEP" } else { "Export STEP…" }, false),
+                    (
+                        if page {
+                            "Export STEP AP242"
+                        } else {
+                            "Export STEP AP242…"
+                        },
+                        true,
+                    ),
+                ] {
+                    items.push((label, model_open.then_some(Action::ExportStep(ap242))));
+                }
+            }
             {
                 use forge_lang::meshfile::Format;
                 // ("…" where a file dialog follows: in a page the file downloads at once)
@@ -2068,7 +2423,10 @@ impl Shell {
                     (if page { "Export STL" } else { "Export STL…" }, Format::Stl),
                     (if page { "Export 3MF" } else { "Export 3MF…" }, Format::ThreeMf),
                     (if page { "Export OBJ" } else { "Export OBJ…" }, Format::Obj),
-                ] {
+                ]
+                .into_iter()
+                .filter(|_| !eda)
+                {
                     items.push((label, model_open.then_some(Action::ExportMesh(f))));
                 }
             }
@@ -2333,7 +2691,10 @@ pub fn brief(s: &str) -> String {
             let path = (core.starts_with('/') || core.starts_with("~/") || core.get(1..3) == Some(":\\"))
                 && core.len() > 1
                 || (core.matches('/').count() >= 1
-                    && core.rsplit('/').next().is_some_and(|f| f.contains('.') && !f.ends_with('.'))
+                    && core
+                        .rsplit('/')
+                        .next()
+                        .is_some_and(|f| f.contains('.') && !f.ends_with('.'))
                     && !core.contains("://"));
             match core.rsplit(['/', '\\']).next() {
                 // a file's name has letters (not a ratio like 1/2.5)
@@ -2449,11 +2810,20 @@ mod brief_tests {
 
     #[test]
     fn a_path_is_said_by_its_file_name() {
-        assert_eq!(brief("Saved /tmp/fg-ui-audit-5005/sketch/run/plate.fg"), "Saved plate.fg");
+        assert_eq!(
+            brief("Saved /tmp/fg-ui-audit-5005/sketch/run/plate.fg"),
+            "Saved plate.fg"
+        );
         assert_eq!(brief("Wrote out/a.nc, out/b.nc"), "Wrote a.nc, b.nc");
-        assert_eq!(brief("Saved weldments/gate_frame-cutlist.csv"), "Saved gate_frame-cutlist.csv");
+        assert_eq!(
+            brief("Saved weldments/gate_frame-cutlist.csv"),
+            "Saved gate_frame-cutlist.csv"
+        );
         // not paths: units, ratios, links
         assert_eq!(brief("F 3726 mm/min · 1/2.5 turn"), "F 3726 mm/min · 1/2.5 turn");
-        assert_eq!(brief("see https://example.com/a.html"), "see https://example.com/a.html");
+        assert_eq!(
+            brief("see https://example.com/a.html"),
+            "see https://example.com/a.html"
+        );
     }
 }

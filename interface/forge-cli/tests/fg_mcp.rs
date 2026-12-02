@@ -35,8 +35,22 @@ struct Server {
 
 impl Server {
     fn start(mode: &str, root: &std::path::Path) -> Server {
+        Server::spawn(&[mode, "--root", root.to_str().unwrap(), "--writable"])
+    }
+
+    /// A read-only session (no `--writable`).
+    fn reading(mode: &str, root: &std::path::Path) -> Server {
+        Server::spawn(&[mode, "--root", root.to_str().unwrap()])
+    }
+
+    fn spawn(args: &[&str]) -> Server {
+        Server::spawn_env(args, &[])
+    }
+
+    fn spawn_env(args: &[&str], env: &[(&str, &std::path::Path)]) -> Server {
         let mut child = Command::new(env!("CARGO_BIN_EXE_forgecad"))
-            .args([mode, "--root", root.to_str().unwrap(), "--writable"])
+            .args(args)
+            .envs(env.iter().map(|(k, v)| (*k, *v)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -998,4 +1012,456 @@ fn pcb_and_schematic_handoff_share_fitted_attributes_and_active_signal_contracts
     assert_eq!(paths.len(), 1);
     assert_eq!(s(&paths[0], "status"), "mismatch");
     assert_eq!(arr(&paths[0], "compatible_receiver_functions"), &["ADC".into()]);
+}
+
+#[test]
+fn files_moves_with_references_and_refuses_outside_the_root() {
+    let d = scratch("files");
+    std::fs::create_dir_all(d.join("parts")).unwrap();
+    std::fs::write(
+        d.join("parts/pin.fg"),
+        "sketch s(on: xy) {\n  c = circle((0, 0), 4)\n}\npin = extrude(s.c, 20)\n",
+    )
+    .unwrap();
+    std::fs::write(d.join("top.fg"), "a = part(\"parts/pin.fg\", ground: true)\n").unwrap();
+    let mut srv = Server::start("mcp", &d);
+    let (err, j, _) = srv.tool(
+        "files",
+        vec![("cmd", "used".into()), ("path", "parts/pin.fg".into())],
+    );
+    assert!(!err, "{j}");
+    assert_eq!(arr(&j, "uses").len(), 1);
+    // planned only
+    let (err, j, _) = srv.tool(
+        "files",
+        vec![
+            ("cmd", "move".into()),
+            ("path", "parts/pin.fg".into()),
+            ("to", "lib/pin.fg".into()),
+            ("dry_run", Json::Bool(true)),
+        ],
+    );
+    assert!(!err && j.get("applied") == Some(&Json::Bool(false)), "{j}");
+    assert!(d.join("parts/pin.fg").exists());
+    let (err, j, _) = srv.tool(
+        "files",
+        vec![
+            ("cmd", "move".into()),
+            ("path", "parts/pin.fg".into()),
+            ("to", "lib/pin.fg".into()),
+        ],
+    );
+    assert!(!err, "{j}");
+    assert!(
+        std::fs::read_to_string(d.join("top.fg"))
+            .unwrap()
+            .contains("\"lib/pin.fg\"")
+    );
+    // out of the root: typed, nothing done
+    let (err, j, _) = srv.tool(
+        "files",
+        vec![
+            ("cmd", "move".into()),
+            ("path", "top.fg".into()),
+            ("to", "../top.fg".into()),
+        ],
+    );
+    assert!(err && s(&j, "error") == "Outside", "{j}");
+    let (err, j, _) = srv.tool(
+        "files",
+        vec![
+            ("cmd", "pack".into()),
+            ("path", "top.fg".into()),
+            ("out", "../p.zip".into()),
+        ],
+    );
+    assert!(err, "{j}");
+    let (err, j, _) = srv.tool(
+        "files",
+        vec![
+            ("cmd", "pack".into()),
+            ("path", "top.fg".into()),
+            ("out", "top-pack.zip".into()),
+        ],
+    );
+    assert!(!err && arr(&j, "files").len() == 2, "{j}");
+    assert!(d.join("top-pack.zip").exists());
+}
+
+/// The `ik` tool: `query F ik`'s request with typed arguments, and its reply, the same.
+#[test]
+fn the_ik_tool_answers_as_query_ik_does() {
+    // the repo's two-joint arm, served read-only
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/urdf")
+        .canonicalize()
+        .unwrap();
+    let arm = dir.join("arm2.urdf.fg");
+    let f = arm.to_str().unwrap();
+    let mut m = Server::reading("mcp", &dir);
+    m.ask(
+        "initialize",
+        Json::obj(vec![("protocolVersion", "2025-06-18".into())]),
+    );
+    // listed, its target three numbers and its start an object of numbers
+    let tools = m.ask("tools/list", Json::obj(vec![]));
+    let ik = arr(&tools, "tools")
+        .into_iter()
+        .find(|t| s(t, "name") == "ik")
+        .expect("the ik tool");
+    let schema = ik.get("inputSchema").unwrap();
+    let props = schema.get("properties").unwrap();
+    assert_eq!(s(props.get("target").unwrap(), "type"), "array");
+    assert_eq!(
+        props.get("target").unwrap().get("maxItems").and_then(Json::num),
+        Some(3.0)
+    );
+    assert_eq!(s(props.get("from").unwrap(), "type"), "object");
+    let required: Vec<String> = arr(schema, "required")
+        .iter()
+        .filter_map(|x| x.str().map(String::from))
+        .collect();
+    assert_eq!(required, ["file", "link", "target"]);
+
+    let xyz = |x: f64, y: f64, z: f64| Json::Arr(vec![x.into(), y.into(), z.into()]);
+    // reachable: the same reply as the query's
+    let (err, r, _) = m.tool(
+        "ik",
+        vec![
+            ("file", f.into()),
+            ("link", "tool0".into()),
+            ("target", xyz(200.0, 50.0, 35.0)),
+        ],
+    );
+    assert!(!err, "{r}");
+    assert_eq!(s(&r, "schema"), "forgecad.ik/1");
+    assert_eq!(r.get("reachable"), Some(&Json::Bool(true)), "{r}");
+    assert!(
+        r.get("position_error_mm").and_then(Json::num).unwrap() < 0.01,
+        "{r}"
+    );
+    assert!(!arr(&r, "joints").is_empty());
+    let (_, q, _) = m.tool(
+        "query",
+        vec![("file", f.into()), ("sel", "ik tool0 to 200 50 35".into())],
+    );
+    assert_eq!(r, q, "the tool and the query answer alike");
+
+    // a start, as an object of joint values: the same as the query's `from` words
+    let from = Json::obj(vec![("shoulder", 30.0.into())]);
+    let (err, r, _) = m.tool(
+        "ik",
+        vec![
+            ("file", f.into()),
+            ("link", "tool0".into()),
+            ("target", xyz(200.0, 50.0, 35.0)),
+            ("from", from),
+        ],
+    );
+    assert!(!err, "{r}");
+    let (_, q, _) = m.tool(
+        "query",
+        vec![
+            ("file", f.into()),
+            ("sel", "ik tool0 to 200 50 35 from shoulder 30".into()),
+        ],
+    );
+    assert_eq!(r, q);
+
+    // out of reach is an answer, with its reason in words
+    let (err, r, _) = m.tool(
+        "ik",
+        vec![
+            ("file", f.into()),
+            ("link", "tool0".into()),
+            ("target", xyz(3000.0, 0.0, 0.0)),
+        ],
+    );
+    assert!(!err, "{r}");
+    assert_eq!(r.get("reachable"), Some(&Json::Bool(false)));
+    let reason = r.get("reason").unwrap();
+    assert_eq!(s(reason, "kind"), "OutOfReach", "{r}");
+    assert!(!s(reason, "message").is_empty());
+
+    // refusals: a target that is not three numbers, a link with no chain
+    let (err, r, _) = m.tool(
+        "ik",
+        vec![
+            ("file", f.into()),
+            ("link", "tool0".into()),
+            ("target", Json::Arr(vec![1.0.into()])),
+        ],
+    );
+    assert!(err, "{r}");
+    let (err, r, _) = m.tool(
+        "ik",
+        vec![
+            ("file", f.into()),
+            ("link", "nope".into()),
+            ("target", xyz(0.0, 0.0, 0.0)),
+        ],
+    );
+    assert!(err, "{r}");
+    assert!(r.to_string().contains("NoChain"), "{r}");
+}
+
+/// A material library for the fence tests: one material only it names.
+const FENCE_LIB: &str = "[[material]]
+name = \"Fence test alloy\"
+family = \"aluminium\"
+density = 2700
+youngs = 68.9
+poisson = 0.33
+yield = 276
+uts = 310
+cte = 23.6
+colour = \"#808890\"
+source = \"a test's\"
+";
+
+/// The plate made of the material only `FENCE_LIB` names.
+fn fenced_plate() -> String {
+    format!("{PLATE}properties(material: \"Fence test alloy\")\n")
+}
+
+/// `build` over a fresh read-only MCP session kept to `root`: ok, and the first error's kind.
+fn mcp_build(
+    root: &std::path::Path,
+    file: &std::path::Path,
+    env: &[(&str, &std::path::Path)],
+) -> (bool, String) {
+    let mut m = Server::spawn_env(&["mcp", "--root", root.to_str().unwrap()], env);
+    m.ask(
+        "initialize",
+        Json::obj(vec![("protocolVersion", "2025-06-18".into())]),
+    );
+    let (_, r, _) = m.tool("build", vec![("file", file.to_str().unwrap().into())]);
+    let kind = arr(&r, "errors")
+        .first()
+        .map(|e| s(e, "kind"))
+        .unwrap_or_default();
+    (r.get("ok") == Some(&Json::Bool(true)), kind)
+}
+
+/// A session kept to its root reads the project's material library inside it, as the CLI does:
+/// the showcase arm builds, and its tool point solves, over MCP. One session: a part of the
+/// project's anodised alloy builds, then the `ik` tool builds the whole arm (every part's material
+/// the project's: refused UnknownMaterial before) and solves, in one call (~1.7 s).
+#[test]
+fn a_projects_material_library_in_the_root_is_read_over_mcp() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/urdf/desk_arm")
+        .canonicalize()
+        .unwrap();
+    let mut m = Server::reading("mcp", &dir);
+    m.ask(
+        "initialize",
+        Json::obj(vec![("protocolVersion", "2025-06-18".into())]),
+    );
+    let base = dir.join("base.fg");
+    let (_, r, _) = m.tool("build", vec![("file", base.to_str().unwrap().into())]);
+    assert_eq!(
+        r.get("ok"),
+        Some(&Json::Bool(true)),
+        "the base, of the project's alloy: {r}"
+    );
+    let arm = dir.join("desk_arm.urdf.fg");
+    let target = Json::Arr(vec![200.0.into(), 100.0.into(), 250.0.into()]);
+    let (err, r, _) = m.tool(
+        "ik",
+        vec![
+            ("file", arm.to_str().unwrap().into()),
+            ("link", "tool0".into()),
+            ("target", target),
+        ],
+    );
+    assert!(!err, "{r}");
+    assert_eq!(r.get("reachable"), Some(&Json::Bool(true)), "{r}");
+}
+
+/// The fence still holds for libraries: a library file or folder linked out of the root, and the
+/// user's library (outside it), are not read; the same file inside the root is.
+#[cfg(unix)]
+#[test]
+fn a_material_library_outside_the_root_is_still_refused() {
+    use std::os::unix::fs::symlink;
+    let outside = scratch("mat-outside");
+    std::fs::write(outside.join("lib.toml"), FENCE_LIB).unwrap();
+
+    // inside the root: read
+    let root = scratch("mat-inside");
+    std::fs::create_dir_all(root.join("materials")).unwrap();
+    std::fs::write(root.join("materials/lib.toml"), FENCE_LIB).unwrap();
+    std::fs::write(root.join("plate.fg"), fenced_plate()).unwrap();
+    let (ok, kind) = mcp_build(&root, &root.join("plate.fg"), &[]);
+    assert!(ok, "a library in the root is read: {kind}");
+
+    // a library file linked out of the root: refused
+    let root = scratch("mat-filelink");
+    std::fs::create_dir_all(root.join("materials")).unwrap();
+    symlink(outside.join("lib.toml"), root.join("materials/lib.toml")).unwrap();
+    std::fs::write(root.join("plate.fg"), fenced_plate()).unwrap();
+    let (ok, kind) = mcp_build(&root, &root.join("plate.fg"), &[]);
+    assert!(!ok && kind == "UnknownMaterial", "a file linked out: {ok} {kind}");
+
+    // the library folder linked out of the root: refused
+    let root = scratch("mat-dirlink");
+    symlink(&outside, root.join("materials")).unwrap();
+    std::fs::write(root.join("plate.fg"), fenced_plate()).unwrap();
+    let (ok, kind) = mcp_build(&root, &root.join("plate.fg"), &[]);
+    assert!(
+        !ok && kind == "UnknownMaterial",
+        "a folder linked out: {ok} {kind}"
+    );
+
+    // the user's library is outside every root: never read by a fenced session, though the CLI
+    // (no fence) reads it
+    let config = scratch("mat-config");
+    std::fs::create_dir_all(config.join("forgecad/materials")).unwrap();
+    std::fs::write(config.join("forgecad/materials/lib.toml"), FENCE_LIB).unwrap();
+    let root = scratch("mat-user");
+    std::fs::write(root.join("plate.fg"), fenced_plate()).unwrap();
+    let env = [("XDG_CONFIG_HOME", config.as_path())];
+    let (ok, kind) = mcp_build(&root, &root.join("plate.fg"), &env);
+    assert!(
+        !ok && kind == "UnknownMaterial",
+        "the user's library: {ok} {kind}"
+    );
+    let cli = Command::new(env!("CARGO_BIN_EXE_forgecad"))
+        .args(["build", root.join("plate.fg").to_str().unwrap(), "--json"])
+        .env("XDG_CONFIG_HOME", &config)
+        .output()
+        .unwrap();
+    assert!(cli.status.success(), "{}", String::from_utf8_lossy(&cli.stdout));
+    for d in [
+        "mat-outside",
+        "mat-inside",
+        "mat-filelink",
+        "mat-dirlink",
+        "mat-config",
+        "mat-user",
+    ] {
+        let _ = std::fs::remove_dir_all(scratch(d));
+    }
+}
+
+/// A project material with no `colour` is a material all the same (drawn in its family's): it
+/// resolves from the CLI and from a session kept to its root.
+#[test]
+fn a_material_without_a_colour_resolves() {
+    let root = scratch("mat-nocolour");
+    std::fs::create_dir_all(root.join("materials")).unwrap();
+    let lib = FENCE_LIB.replace("colour = \"#808890\"\n", "");
+    assert!(!lib.contains("colour"));
+    std::fs::write(root.join("materials/lib.toml"), lib).unwrap();
+    std::fs::write(root.join("plate.fg"), fenced_plate()).unwrap();
+    let cli = Command::new(env!("CARGO_BIN_EXE_forgecad"))
+        .args(["build", root.join("plate.fg").to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(cli.status.success(), "{}", String::from_utf8_lossy(&cli.stdout));
+    let (ok, kind) = mcp_build(&root, &root.join("plate.fg"), &[]);
+    assert!(ok, "fenced: {kind}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A project's vendor profile, for the fence tests: SendCutSend's, as `fence-shop`.
+fn fence_vendor() -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_forgecad"))
+        .args(["vendor", "export", "sendcutsend"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .replacen("id = \"sendcutsend\"", "id = \"fence-shop\"", 1)
+        .replacen("name = \"SendCutSend\"", "name = \"Fence Shop\"", 1)
+}
+
+/// A sheet held to the project's own vendor.
+const FENCE_SHEET: &str = r#"shared t = 0.063in
+param plan.L = 80
+param plan.W = 50
+param up.h = 20
+sketch plan(on: xy) {
+  outline = rect(corner: (0, 0), size: (L, W))
+}
+base = sheet(plan, t: t, vendor: "fence-shop", material: "5052-H32 aluminum")
+up = flange(base.edge(plan.outline[1]), height: h)
+"#;
+
+/// Vendor profiles keep the materials' fence: the project's inside the root are read by a fenced
+/// session, so its DFM is the CLI's; one linked out of the root, and the user's, are not.
+#[cfg(unix)]
+#[test]
+fn a_projects_vendor_profile_in_the_root_is_read_and_one_outside_is_refused() {
+    use std::os::unix::fs::symlink;
+    let vendor = fence_vendor();
+    let outside = scratch("ven-outside");
+    std::fs::write(outside.join("shop.toml"), &vendor).unwrap();
+
+    // inside the root: read, and the DFM report is the CLI's
+    let root = scratch("ven-inside");
+    std::fs::create_dir_all(root.join("vendors")).unwrap();
+    std::fs::write(root.join("vendors/shop.toml"), &vendor).unwrap();
+    let part = root.join("box.fg");
+    std::fs::write(&part, FENCE_SHEET).unwrap();
+    let (ok, kind) = mcp_build(&root, &part, &[]);
+    assert!(ok, "a vendor in the root is read: {kind}");
+    let mut m = Server::reading("mcp", &root);
+    m.ask(
+        "initialize",
+        Json::obj(vec![("protocolVersion", "2025-06-18".into())]),
+    );
+    let (err, fenced, _) = m.tool(
+        "query",
+        vec![("file", part.to_str().unwrap().into()), ("sel", "dfm".into())],
+    );
+    assert!(!err, "{fenced}");
+    let cli = Command::new(env!("CARGO_BIN_EXE_forgecad"))
+        .args(["query", part.to_str().unwrap(), "dfm", "--json"])
+        .output()
+        .unwrap();
+    let cli = Json::parse(String::from_utf8_lossy(&cli.stdout).trim()).unwrap();
+    assert_eq!(fenced, cli, "MCP and the CLI agree on the DFM");
+    drop(m);
+
+    // a profile linked out of the root, file or folder: refused
+    let root = scratch("ven-filelink");
+    std::fs::create_dir_all(root.join("vendors")).unwrap();
+    symlink(outside.join("shop.toml"), root.join("vendors/shop.toml")).unwrap();
+    std::fs::write(root.join("box.fg"), FENCE_SHEET).unwrap();
+    let (ok, kind) = mcp_build(&root, &root.join("box.fg"), &[]);
+    assert!(!ok && kind == "UnknownVendor", "a file linked out: {ok} {kind}");
+    let root = scratch("ven-dirlink");
+    symlink(&outside, root.join("vendors")).unwrap();
+    std::fs::write(root.join("box.fg"), FENCE_SHEET).unwrap();
+    let (ok, kind) = mcp_build(&root, &root.join("box.fg"), &[]);
+    assert!(!ok && kind == "UnknownVendor", "a folder linked out: {ok} {kind}");
+
+    // the user's profiles: outside every root, read by the CLI only
+    let config = scratch("ven-config");
+    std::fs::create_dir_all(config.join("forgecad/vendors")).unwrap();
+    std::fs::write(config.join("forgecad/vendors/shop.toml"), &vendor).unwrap();
+    let root = scratch("ven-user");
+    std::fs::write(root.join("box.fg"), FENCE_SHEET).unwrap();
+    let env = [("XDG_CONFIG_HOME", config.as_path())];
+    let (ok, kind) = mcp_build(&root, &root.join("box.fg"), &env);
+    assert!(!ok && kind == "UnknownVendor", "the user's: {ok} {kind}");
+    let cli = Command::new(env!("CARGO_BIN_EXE_forgecad"))
+        .args(["build", root.join("box.fg").to_str().unwrap(), "--json"])
+        .env("XDG_CONFIG_HOME", &config)
+        .output()
+        .unwrap();
+    assert!(cli.status.success(), "{}", String::from_utf8_lossy(&cli.stdout));
+    for d in [
+        "ven-outside",
+        "ven-inside",
+        "ven-filelink",
+        "ven-dirlink",
+        "ven-config",
+        "ven-user",
+    ] {
+        let _ = std::fs::remove_dir_all(scratch(d));
+    }
 }

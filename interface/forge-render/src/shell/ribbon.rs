@@ -100,6 +100,12 @@ fn asm_groups(s: &Shell) -> Option<Vec<Group>> {
                         chosen("Pattern", "rect", FgCmd::Pattern, up("pattern")),
                         chosen("Mirror", "mirror", FgCmd::Mirror, up("mirror")),
                         chosen("Copy", "subasm", FgCmd::Copy, up("copy")),
+                        fg(
+                            "Cut",
+                            "combine",
+                            FgCmd::AsmCut,
+                            a.is_some_and(|a| a.cut_form.is_some()),
+                        ),
                     ]
                 },
             ),
@@ -155,6 +161,16 @@ fn asm_groups(s: &Shell) -> Option<Vec<Group>> {
                 )],
                 vec![],
             ),
+            g(
+                "Simplify",
+                vec![go(
+                    "Simplify",
+                    "simplify",
+                    Action::Fg(FgCmd::Simplify),
+                    s.simplify.panel.is_some(),
+                )],
+                vec![],
+            ),
         ]),
         2 => Some(
             vec![g(
@@ -200,11 +216,27 @@ fn inspect_groups(s: &Shell) -> Vec<Group> {
         },
         Group {
             name: "Analysis",
-            big: vec![
-                t("Section", "section", C::Section, i.cut.is_some()),
-                off("Check", "check"),
+            big: vec![t("Section", "section", C::Section, i.cut.is_some())],
+            small: vec![
+                t(
+                    "Zebra",
+                    "zebra",
+                    C::Zebra,
+                    matches!(i.analysis, Some(super::inspect::AnalysisView::Zebra)),
+                ),
+                t(
+                    "Draft",
+                    "draft",
+                    C::Draft,
+                    matches!(i.analysis, Some(super::inspect::AnalysisView::Draft { .. })),
+                ),
+                t(
+                    "Curvature",
+                    "curvature",
+                    C::Curvature,
+                    matches!(i.analysis, Some(super::inspect::AnalysisView::Curvature)),
+                ),
             ],
-            small: vec![],
             icons: vec![],
         },
         Group {
@@ -233,6 +265,9 @@ fn groups(s: &Shell) -> Vec<Group> {
     };
     if s.fea_open {
         return super::fea_ribbon::groups(s);
+    }
+    if super::eda::active(s) && s.tab == super::eda::MANAGE_TAB {
+        return super::eda::manage_groups(s);
     }
     if let Some(editor) = &s.pcb {
         return editor.groups(s.tab);
@@ -264,7 +299,12 @@ fn groups(s: &Shell) -> Vec<Group> {
     if let Some(env) = &s.drawing {
         // the Drawing environment's: a tool it has not got is drawn off
         let tool = |(c, icon): (super::drawing::DwgCmd, &'static str)| {
-            if c == super::drawing::DwgCmd::BreakOut {
+            if c == super::drawing::DwgCmd::BreakOut
+                || (matches!(
+                    c,
+                    super::drawing::DwgCmd::FlatView | super::drawing::DwgCmd::BendTable
+                ) && env.sheet_model().is_none())
+            {
                 off(c.name(), icon)
             } else {
                 go(c.name(), icon, Action::Dwg(c), env.tool == Some(c))
@@ -325,7 +365,15 @@ fn groups(s: &Shell) -> Vec<Group> {
         return vec![
             g(
                 "Sketch",
-                vec![go("Start Sketch", "sketch", Action::StartSketch, s.sketch_pick)],
+                vec![
+                    go("Start Sketch", "sketch", Action::StartSketch, s.sketch_pick),
+                    go(
+                        "3D Sketch",
+                        "sketch3d",
+                        Action::StartSketch3d,
+                        s.space_draw.is_some(),
+                    ),
+                ],
                 vec![],
             ),
             g("Structure", vec![fg_new("Members", "member", "members")], vec![]),
@@ -358,7 +406,15 @@ fn groups(s: &Shell) -> Vec<Group> {
         0 => vec![
             g(
                 "Sketch",
-                vec![go("Start Sketch", "sketch", Action::StartSketch, s.sketch_pick)],
+                vec![
+                    go("Start Sketch", "sketch", Action::StartSketch, s.sketch_pick),
+                    go(
+                        "3D Sketch",
+                        "sketch3d",
+                        Action::StartSketch3d,
+                        s.space_draw.is_some(),
+                    ),
+                ],
                 vec![],
             ),
             g(
@@ -374,6 +430,12 @@ fn groups(s: &Shell) -> Vec<Group> {
                     new("Rib", "rib", "rib"),
                     fg_new("Emboss", "emboss", "emboss"),
                     fg_new("Import", "import", "import"),
+                    Tool {
+                        name: "Import DXF",
+                        icon: "import",
+                        action: s.fg.is_some().then_some(Action::Fg(FgCmd::ImportDxf)),
+                        on: s.fg.as_ref().is_some_and(|f| f.dxf.is_some()),
+                    },
                     fg_new("Decal", "decal", "decal"),
                 ],
             ),
@@ -420,6 +482,7 @@ fn groups(s: &Shell) -> Vec<Group> {
                 vec![
                     fg_new("Move", "movebody", "movebody"),
                     fg_new("Copy", "copybody", "copybody"),
+                    fg_new("Scale", "scale", "scale"),
                 ],
             ),
         ]
@@ -442,6 +505,15 @@ fn groups(s: &Shell) -> Vec<Group> {
                         action,
                         on,
                     },
+                    // Inventor's Simplification panel, here with the other commands that make
+                    // a part of another kind from this one (its own group could not fold at
+                    // 480 px: tests/narrow_reach.rs)
+                    go(
+                        "Simplify",
+                        "simplify",
+                        Action::Fg(FgCmd::Simplify),
+                        s.simplify.panel.is_some(),
+                    ),
                 ],
                 vec![],
             )
@@ -510,12 +582,20 @@ fn groups(s: &Shell) -> Vec<Group> {
         _ => vec![
             g(
                 "Parameters",
-                vec![Tool {
-                    name: "Parameters",
-                    icon: "params",
-                    action: fg_open.then_some(Action::Fg(FgCmd::Parameters)),
-                    on: s.fg.as_ref().is_some_and(|f| f.params_open),
-                }],
+                vec![
+                    Tool {
+                        name: "Parameters",
+                        icon: "params",
+                        action: fg_open.then_some(Action::Fg(FgCmd::Parameters)),
+                        on: s.fg.as_ref().is_some_and(|f| f.params_open),
+                    },
+                    Tool {
+                        name: "In Context",
+                        icon: "link",
+                        action: fg_open.then_some(Action::Fg(FgCmd::InContext)),
+                        on: s.fg.as_ref().is_some_and(|f| f.in_context.is_some()),
+                    },
+                ],
                 vec![],
             ),
             g(
@@ -531,6 +611,24 @@ fn groups(s: &Shell) -> Vec<Group> {
                 ],
                 vec![],
             ),
+            {
+                use super::files_ui::FilesMode as M;
+                let files = |name, mode: M| Tool {
+                    name,
+                    icon: mode.icon(),
+                    action: fg_open.then_some(Action::Fg(FgCmd::Files(mode))),
+                    on: s
+                        .fg
+                        .as_ref()
+                        .and_then(|f| f.files.as_ref())
+                        .is_some_and(|f| f.mode == mode),
+                };
+                g(
+                    "Files",
+                    vec![files("Save As", M::SaveAs), files("Pack and Go", M::Pack)],
+                    vec![files("Rename", M::Move), files("Where Used", M::Used)],
+                )
+            },
             g(
                 "Versions",
                 vec![
@@ -592,6 +690,8 @@ fn groups(s: &Shell) -> Vec<Group> {
 /// Why a tool Inventor has is greyed here, said in its tooltip.
 fn why_off(name: &str) -> Option<&'static str> {
     Some(match name {
+        "Flat Pattern" => "the drawing has no sheet metal model to flatten",
+        "Bend Table" => "the drawing has no sheet metal model: no bends to table",
         "Smooth (G2)" => {
             "not yet: the sketch solver has no curvature tie at a joint (Tangent holds G1 meanwhile)"
         }
@@ -652,7 +752,13 @@ impl Shell {
     pub fn ribbon_tools(&self) -> Vec<(&'static str, &'static str)> {
         groups(self)
             .iter()
-            .flat_map(|g| g.big.iter().chain(&g.small).chain(&g.icons).map(move |x| (g.name, x.name)))
+            .flat_map(|g| {
+                g.big
+                    .iter()
+                    .chain(&g.small)
+                    .chain(&g.icons)
+                    .map(move |x| (g.name, x.name))
+            })
             .collect()
     }
 
@@ -704,7 +810,11 @@ impl Shell {
         // time from the right, only until it fits (docs/ux/STANDARD.md §10: nothing clips):
         // 1, small buttons lose their words; 2, big buttons become icons too; 3, a group folds
         // into one button whose menu holds its tools (never the group with Exit or Finish)
-        let name_w = |ui: &mut Ui, n: &str| ui.fonts_mut(|f| f.layout_no_wrap(n.to_string(), sans(11.0), t.ink2)).size().x;
+        let name_w = |ui: &mut Ui, n: &str| {
+            ui.fonts_mut(|f| f.layout_no_wrap(n.to_string(), sans(11.0), t.ink2))
+                .size()
+                .x
+        };
         let sizes: Vec<[f32; 4]> = gs
             .iter()
             .map(|g| {
@@ -715,11 +825,20 @@ impl Shell {
                 let icons = (g.small.len() + g.icons.len()).div_ceil(3) as f32 * ICON_W;
                 let all = 12.0 + (g.big.len() + g.small.len() + g.icons.len()).div_ceil(3) as f32 * ICON_W;
                 let folded = (name_w(ui, g.name) + 46.0).max(70.0);
-                [(base + words).max(label), (base + icons).max(label), all.max(label), folded]
+                [
+                    (base + words).max(label),
+                    (base + icons).max(label),
+                    all.max(label),
+                    folded,
+                ]
             })
             .collect();
         let keep = |g: &Group| {
-            g.big.iter().chain(&g.small).chain(&g.icons).any(|x| matches!(x.action, Some(super::Action::ExitEnv)))
+            g.big
+                .iter()
+                .chain(&g.small)
+                .chain(&g.icons)
+                .any(|x| matches!(x.action, Some(super::Action::ExitEnv)))
                 || (self.dwgdoc.is_some() && g.name == "Layers")
         };
         let mut level = vec![0usize; gs.len()];
@@ -922,7 +1041,13 @@ impl Shell {
         if let Some(f) = first {
             icons::draw(p, pos2(r.center().x - 14.0, y + 8.0), 28.0, f.icon, 1.25, ink);
         }
-        p.text(pos2(r.center().x, y + 50.0), Align2::CENTER_CENTER, g.name, sans(12.0), ink);
+        p.text(
+            pos2(r.center().x, y + 50.0),
+            Align2::CENTER_CENTER,
+            g.name,
+            sans(12.0),
+            ink,
+        );
         // the menu mark, drawn (a small chevron, no glyph)
         let c = pos2(r.center().x, y + 64.0);
         p.line_segment([c + vec2(-4.0, -2.0), c + vec2(0.0, 2.0)], Stroke::new(1.3, ink));
@@ -941,12 +1066,16 @@ impl Shell {
         if !open {
             // folded tools are reached through the group's button
             for tool in &tools {
-                self.places.push((format!("ribbon:in:{}:{}", g.name, tool.name), r));
+                self.places
+                    .push((format!("ribbon:in:{}:{}", g.name, tool.name), r));
             }
             return;
         }
         let rows = tools.len() as f32;
-        let mw = tools.iter().map(|x| small_width(ui, std::slice::from_ref(x))).fold(160.0, f32::max);
+        let mw = tools
+            .iter()
+            .map(|x| small_width(ui, std::slice::from_ref(x)))
+            .fold(160.0, f32::max);
         let at = pos2(r.left(), r.bottom() + 4.0);
         let before = self.out.len();
         let (placed, mut sizing) = (self.places.len(), false);
@@ -974,7 +1103,9 @@ impl Shell {
         }
         // a tool chosen, or a press elsewhere: the menu closes
         let pressed = ui.input(|i| i.pointer.any_pressed());
-        let inside = ui.input(|i| i.pointer.interact_pos()).is_some_and(|q| menu.response.rect.contains(q) || r.contains(q));
+        let inside = ui
+            .input(|i| i.pointer.interact_pos())
+            .is_some_and(|q| menu.response.rect.contains(q) || r.contains(q));
         if self.out.len() > before || (pressed && !inside) {
             ui.data_mut(|d| d.remove::<&'static str>(open_id));
         }

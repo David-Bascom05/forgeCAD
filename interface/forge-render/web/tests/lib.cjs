@@ -91,9 +91,13 @@ async function loaded(p) {
 function readyUrl(child, stream, pattern) {
   return new Promise((resolve, reject) => {
     const lines = require("node:readline").createInterface({ input: stream });
-    const closed = (code, signal) => reject(new Error(`Server exited before announcing its URL (${signal ?? code})`));
+    const said = [];
+    const closed = (code, signal) =>
+      reject(new Error(`Server exited before announcing its URL (${signal ?? code})${said.length ? `:\n${said.join("\n")}` : ""}`));
     child.once("error", reject);
     child.once("close", closed);
+    // what it said before its URL, kept to tell why if it exits first
+    lines.on("line", (line) => said.push(line) > 20 && said.shift());
     lines.on("line", function announced(line) {
       const match = pattern.exec(line);
       if (!match) return;
@@ -105,9 +109,31 @@ function readyUrl(child, stream, pattern) {
   });
 }
 
+// A port for a server a test starts, free when asked: below Linux's ephemeral range (32768 up),
+// where the browser's and servers' own outgoing connections take theirs, and never one handed
+// out before in this run. (A random pick from 20000-50000 met those: a server then exited at
+// bind, train 14's home_web.)
+const given = new Set();
+async function port() {
+  const net = require("node:net");
+  for (;;) {
+    const p = 20000 + Math.floor(Math.random() * 12000);
+    if (given.has(p)) continue;
+    const free = await new Promise((ok) => {
+      const s = net.createServer();
+      s.once("error", () => ok(false));
+      s.listen(p, () => s.close(() => ok(true)));
+    });
+    if (free) {
+      given.add(p);
+      return p;
+    }
+  }
+}
+
 /// `forgecad web DIR --app APP` on a free port; resolves with its URL once it listens.
 async function serve(dir, app, extra = []) {
-  const port = 20000 + Math.floor(Math.random() * 20000);
+  const port = await module.exports.port();
   const proc = spawn(bins.forgecad, ["web", dir, "--app", app, "--port", String(port), ...extra], {
     stdio: ["ignore", "pipe", "inherit"],
   });
@@ -186,4 +212,4 @@ function tmpdir(tag) {
   return fs.mkdtempSync(path.join(require("node:os").tmpdir(), `forgecad-${tag}-`));
 }
 
-module.exports = { repo, bins, browser, page, check, until, fileMenuItem, loaded, frames, readyUrl, serve, native, differs, tmpdir, pixels, shot, SAME };
+module.exports = { repo, bins, browser, page, check, until, fileMenuItem, loaded, frames, readyUrl, port, serve, native, differs, tmpdir, pixels, shot, SAME };

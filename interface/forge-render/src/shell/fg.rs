@@ -58,7 +58,11 @@ impl Undrawn {
             let n = self.faces.len();
             format!(
                 "{part}: {} couldn't be drawn and {} left out of the view. The part itself is unchanged.",
-                if n == 1 { "1 face".to_string() } else { format!("{n} faces") },
+                if n == 1 {
+                    "1 face".to_string()
+                } else {
+                    format!("{n} faces")
+                },
                 if n == 1 { "is" } else { "are" }
             )
         }
@@ -92,7 +96,10 @@ impl Undrawn {
             return None;
         }
         let c = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
-        let r = (0..3).map(|k| ((hi[k] - lo[k]) / 2.0).ipow(2)).sum::<f64>().sqrt();
+        let r = (0..3)
+            .map(|k| ((hi[k] - lo[k]) / 2.0).ipow(2))
+            .sum::<f64>()
+            .sqrt();
         Some((c, r.max(1.0)))
     }
 }
@@ -264,13 +271,15 @@ pub struct ParamRow {
     pub used_by: Vec<String>,
     /// Evaluation observed it: editing it re-runs.
     pub structural: bool,
+    /// Its definition measures the part (`base.end.area`): driven by the geometry, no handle.
+    pub measured: bool,
     pub line: usize,
 }
 
 impl ParamRow {
-    /// One number written as a literal: SetParam is its handle.
+    /// One number written as a literal: SetParam is its handle (a measured one has none).
     pub fn driving(&self) -> bool {
-        self.links.is_empty() && self.value.is_some()
+        self.links.is_empty() && self.value.is_some() && !self.measured
     }
 }
 
@@ -308,6 +317,12 @@ pub struct Issue {
 #[derive(Clone, Debug, PartialEq)]
 pub enum FgAct {
     Apply(Op),
+    /// Ops applied together, all or none: one undo step (a dialog's statements and their params).
+    Ops(Vec<Op>),
+    /// A served part: release it, for this reason (the server signs the tag).
+    Release(String),
+    /// A served part: take a refused edit off the list (None: all of them).
+    DismissRefused(Option<u64>),
     /// A file in a tab of its own: an assembly's part.
     OpenFile(String),
     Save,
@@ -408,6 +423,8 @@ pub struct FgPanel {
     pub dirty: bool,
     pub feats: Vec<FeatRow>,
     pub params: Vec<ParamRow>,
+    /// The part family's table: its rows, the one built (the Parameters dialog's picker).
+    pub configs: Option<Box<forge_lang::configs::Table>>,
     pub issues: Vec<Issue>,
     /// The part's measures and the rebuild's times, in a line.
     pub summary: String,
@@ -415,6 +432,12 @@ pub struct FgPanel {
     /// A param's value being typed.
     pub editing: Option<(ParamKey, String)>,
     pub edit_fresh: bool,
+    /// The Parameters dialog's new param, as typed: its name and its equation.
+    pub new_param: (String, String),
+    /// A shared param being renamed: its name and the new one, as typed.
+    pub param_renaming: Option<(String, String)>,
+    /// The param last clicked in the Parameters dialog: its Rename or Make shared shows.
+    pub param_chosen: Option<ParamKey>,
     /// Every issue listed, not the first few.
     pub all_issues: bool,
     /// What of the part the view could not draw (faces the mesher failed on).
@@ -427,6 +450,8 @@ pub struct FgPanel {
     /// A served part not syncing, and why (a hand edit, a refused Hello): a banner over the
     /// view while it holds.
     pub sync_paused: Option<String>,
+    /// A served part's people, state, refusal list and Release (collab.rs); None when LOCAL.
+    pub collab: Option<super::collab::Collab>,
     /// What the last applied edit said ("Move hole1 above fillet1"), kept to lead the build's
     /// summary when it comes, so the reply isn't replaced by the statistics.
     /// The build it belongs to, once one comes: every build of that edit (its checks, its final
@@ -434,6 +459,12 @@ pub struct FgPanel {
     pub said: Option<(String, Option<u64>)>,
     pub collapsed: HashSet<String>,
     pub sheets: Vec<SheetRow>,
+    /// The document's camera paths (`camera_path`), for Capture's choice and preview.
+    pub campaths: Vec<forge_lang::campath::CamPath>,
+    /// The document's looks on faces (`look(..)`): Render Studio's Looks.
+    pub looks: Vec<forge_lang::look::LookOut>,
+    /// The document's lights (`lights(..)`): the view's lighting and Render Studio's.
+    pub lights: Option<forge_lang::lights::DocLights>,
     /// The part's thermoforms, and whether their wall thickness is mapped on the view.
     pub thermos: Vec<super::thermo::ThermoRow>,
     /// The Thermoform tab's dialogs and analyses, and the materials Convert offers.
@@ -461,8 +492,17 @@ pub struct FgPanel {
     pub picked_all: Vec<String>,
     /// The Parameters dialog is up.
     pub params_open: bool,
+    /// Manage > In Context, open.
+    pub in_context: Option<super::incontext_ui::InContextUi>,
+    /// Manage › Save As, Rename, Where Used or Pack and Go, open.
+    pub files: Option<super::files_ui::FilesUi>,
+    /// 3D Model › Import DXF, open.
+    pub dxf: Option<super::dxf_ui::DxfUi>,
     /// The weldments' cut list, as the last build had it; its panel up.
     pub cutlist: super::weld_ui::CutList,
+    /// Why the cut list may not be exported: the last build failed or is no valid solid
+    /// (`Gui::export_refused`).
+    pub cutlist_refused: Option<String>,
     pub cutlist_open: bool,
     /// The Structural Members editor, for a members statement or one member.
     pub weld_edit: Option<super::weld_ui::WeldEdit>,
@@ -656,6 +696,7 @@ pub fn op_label(op: &Op) -> String {
         Op::Respell { to, .. } => format!("Write {to}"),
         Op::Suppress { id } => format!("Suppress {id}"),
         Op::Unsuppress { id } => format!("Unsuppress {id}"),
+        Op::ReplaceOccurrence { id, file, .. } => format!("Replace {id} with {file}"),
     }
 }
 
@@ -976,8 +1017,15 @@ impl Shell {
                     if users.is_empty() {
                         users.push(reader);
                     }
-                    let them = if users.len() == 1 { users[0].clone() } else { "them".into() };
-                    Some(format!("Used by {}: delete or change {them} first", listed(&users)))
+                    let them = if users.len() == 1 {
+                        users[0].clone()
+                    } else {
+                        "them".into()
+                    };
+                    Some(format!(
+                        "Used by {}: delete or change {them} first",
+                        listed(&users)
+                    ))
                 }
                 Err(e) => Some(e.text()),
             }
@@ -1175,11 +1223,42 @@ impl Shell {
                     }
                     // a sketch's or a work plane's plane: its eye
                     let plane = row.feat.is_some_and(|i| fg.feats[i].frame.is_some());
+                    // who else has this feature open (a served part's presence bubbles)
+                    if let Some(c) = &fg.collab {
+                        let here: Vec<&String> = c
+                            .people
+                            .iter()
+                            .filter(|(_, f)| f == &row.key)
+                            .map(|(n, _)| n)
+                            .collect();
+                        if !here.is_empty() {
+                            let kind_w = kind.map_or(0.0, |k| {
+                                ui.fonts_mut(|f| f.layout_no_wrap(k.to_string(), sans(11.0), t.ink2).size().x)
+                            });
+                            let mut bx = r.right() - if plane { 36.0 } else { 10.0 } - kind_w - 14.0;
+                            for n in here.iter().take(3) {
+                                let centre = pos2(bx, r.center().y);
+                                super::collab::bubble(p, centre, 7.0, n, t.surface);
+                                let words = super::collab::person_words(n, &row.key);
+                                ui.interact(
+                                    Rect::from_center_size(centre, vec2(14.0, 14.0)),
+                                    ui.scope_id().with(("fg-presence", &row.key, n.as_str())),
+                                    Sense::hover(),
+                                )
+                                .on_hover_text(words);
+                                places.push((
+                                    format!("fg:presence:{}:{n}", row.key),
+                                    Rect::from_center_size(centre, vec2(14.0, 14.0)),
+                                ));
+                                bx -= 12.0;
+                            }
+                        }
+                    }
                     if let Some(k) = kind {
                         p.text(
                             pos2(r.right() - if plane { 36.0 } else { 10.0 }, r.center().y),
                             Align2::RIGHT_CENTER,
-                            k,
+                            if k == "camera_path" { "camera path" } else { k },
                             sans(11.0),
                             t.ink2,
                         );
@@ -1236,7 +1315,10 @@ impl Shell {
                     resp.context_menu(|ui| {
                         ui.set_min_width(150.0);
                         let mut off_item = |ui: &mut Ui, label: &str, name: &str, why: Option<String>| {
-                            let b = ui.add_enabled(why.is_none(), egui::Button::new(egui::RichText::new(label).font(sans(12.0))));
+                            let b = ui.add_enabled(
+                                why.is_none(),
+                                egui::Button::new(egui::RichText::new(label).font(sans(12.0))),
+                            );
                             // an item that's off says why under itself, muted, in the menu: no
                             // tooltip over the items below it (UX-LEAD)
                             if let Some(w) = why {
@@ -1444,7 +1526,11 @@ impl Shell {
                     .show(ui, |ui| {
                         ui.label(egui::RichText::new("Warning").font(medium(11.0)).color(WARN));
                     });
-                ui.label(egui::RichText::new("Drawing").font(super::theme::caption()).color(t.ink2));
+                ui.label(
+                    egui::RichText::new("Drawing")
+                        .font(super::theme::caption())
+                        .color(t.ink2),
+                );
             })
             .response;
         places.push(("fg:undrawn".into(), r.rect));
@@ -1509,17 +1595,39 @@ impl Shell {
                 close = super::fgasm::dialog_head(ui, &t, "params", "Parameters", "fg:params", places);
                 ui.label(
                     egui::RichText::new(format!(
-                        "{} · a driving value is edited in place; a driven one by what it reads",
+                        "{} · click a value or an equation to edit it (`w / 2 + 1in`); a measured one follows the part",
                         plural(fg.params.len(), "parameter")
                     ))
                     .font(sans(11.0))
                     .color(t.ink2),
                 );
+                // a part family: the configuration built, chosen here
+                if let Some(table) = fg.configs.clone() {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Configuration").font(medium(12.0)).color(t.ink));
+                        let r = egui::ComboBox::from_id_salt("fg-config")
+                            .selected_text(&table.chosen)
+                            .width(160.0)
+                            .show_ui(ui, |ui| {
+                                for (k, row) in table.rows.iter().enumerate() {
+                                    let r = ui.selectable_label(*row == table.chosen, row);
+                                    places.push((format!("fg:config:{k}"), r.rect));
+                                    if r.clicked() && *row != table.chosen {
+                                        match forge_lang::configs::choose_op(&fg.source, row) {
+                                            Ok(op) => out.push(FgAct::Apply(op)),
+                                            Err(e) => fg.refused = Some(e.to_string()),
+                                        }
+                                    }
+                                }
+                            });
+                        places.push(("fg:config".into(), r.response.rect));
+                    });
+                }
                 ui.add_space(4.0);
                 let params = fg.params.clone();
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, true])
-                    .max_height((v.height() - 140.0).max(200.0))
+                    .max_height((v.height() - 230.0).max(160.0))
                     .show(ui, |ui| {
                         egui::Grid::new("fg-params-grid")
                             .num_columns(5)
@@ -1543,6 +1651,8 @@ impl Shell {
                                 }
                             });
                     });
+                ui.add_space(6.0);
+                Self::new_param_row(ui, &t, &mut fg, &mut out, places);
             });
         if let Some(r) = shown {
             self.view_blocks.push(r.response.rect);
@@ -1550,6 +1660,8 @@ impl Shell {
         if close {
             fg.params_open = false;
             fg.editing = None;
+            fg.param_chosen = None;
+            fg.param_renaming = None;
         }
         self.places.extend(places);
         fg.out.extend(out);
@@ -1639,7 +1751,13 @@ impl Shell {
                             param: p.key.clone(),
                             value: v,
                         })),
-                        None => fg.refused = Some(format!("{typed:?} is not a number for {key}")),
+                        // not one number: an equation, checked by the edit (a name below it,
+                        // or itself, is refused with the reason)
+                        None if !typed.trim().is_empty() => out.push(FgAct::Apply(Op::SetParamText {
+                            param: p.key.clone(),
+                            text: typed.trim().to_string(),
+                        })),
+                        None => fg.refused = Some(format!("{key} needs a value or an equation")),
                     }
                 }
             } else {
@@ -1656,6 +1774,44 @@ impl Shell {
                     };
                     fg.editing = Some((p.key.clone(), shown));
                     fg.edit_fresh = true;
+                    fg.param_chosen = Some(p.key.clone());
+                }
+            }
+        } else if p.measured {
+            // measured: the part drives it
+            let r = ui.label(egui::RichText::new(&eq).font(mono(12.0)).color(t.ink2));
+            places.push((format!("fg:param:{key}"), r.rect));
+            r.on_hover_text(format!(
+                "{}\nmeasured: follows the part; edit what it measures",
+                p.text
+            ));
+        } else if fg.editing.as_ref().is_some_and(|e| e.0 == p.key) {
+            // a driven one's equation, typed over
+            let id = egui::Id::unique(("fg-param", &key));
+            let text = &mut fg.editing.as_mut().expect("editing").1;
+            let resp = ui.add(
+                egui::TextEdit::singleline(text)
+                    .id(id)
+                    .font(mono(12.0))
+                    .desired_width(160.0),
+            );
+            if fg.edit_fresh {
+                fg.edit_fresh = false;
+                resp.request_focus();
+            }
+            places.push((format!("fg:param:{key}"), resp.rect));
+            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            if esc {
+                fg.editing = None;
+            } else if enter || (resp.lost_focus() && !resp.has_focus()) {
+                let typed = text.trim().to_string();
+                fg.editing = None;
+                if !typed.is_empty() && typed != p.text.trim() {
+                    out.push(FgAct::Apply(Op::SetParamText {
+                        param: p.key.clone(),
+                        text: typed,
+                    }));
                 }
             }
         } else if let Some(text) = super::weld_ui::string_literal(&p.text)
@@ -1714,9 +1870,17 @@ impl Shell {
                 }
             }
         } else {
-            // driven: its equation as written, edited through what it reads
-            let r = ui.label(egui::RichText::new(&eq).font(mono(12.0)).color(t.ink2));
+            // driven: its equation as written; click to type another
+            let r = ui.add(
+                egui::Button::new(egui::RichText::new(&eq).font(mono(12.0)).color(t.ink2))
+                    .min_size(vec2(120.0, 18.0)),
+            );
             places.push((format!("fg:param:{key}"), r.rect));
+            if r.clicked() {
+                fg.editing = Some((p.key.clone(), p.text.trim().to_string()));
+                fg.edit_fresh = true;
+                fg.param_chosen = Some(p.key.clone());
+            }
             if !p.links.is_empty() {
                 r.on_hover_text(format!("{}\ndriven by {}", p.text, keys(&p.links)));
             }
@@ -1731,6 +1895,103 @@ impl Shell {
         if !used.is_empty() {
             r.on_hover_text(used);
         }
+    }
+
+    /// Under the table: a new shared param (name, equation, Add), and the chosen row's Rename
+    /// (shared) or Make shared (a feature's).
+    fn new_param_row(
+        ui: &mut Ui,
+        t: &super::theme::Theme,
+        fg: &mut FgPanel,
+        out: &mut Vec<FgAct>,
+        places: &mut Vec<(String, Rect)>,
+    ) {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("New").font(medium(11.0)).color(t.ink2));
+            let name = ui.add(
+                egui::TextEdit::singleline(&mut fg.new_param.0)
+                    .id(egui::Id::unique("fg-newparam-name"))
+                    .hint_text("name")
+                    .font(mono(12.0))
+                    .desired_width(110.0),
+            );
+            places.push(("fg:newparam:name".into(), name.rect));
+            ui.label(egui::RichText::new("=").font(mono(12.0)).color(t.ink2));
+            let eq = ui.add(
+                egui::TextEdit::singleline(&mut fg.new_param.1)
+                    .id(egui::Id::unique("fg-newparam-eq"))
+                    .hint_text("value or equation: 12, w / 2 + 1in")
+                    .font(mono(12.0))
+                    .desired_width(220.0),
+            );
+            places.push(("fg:newparam:eq".into(), eq.rect));
+            let (n, e) = (
+                fg.new_param.0.trim().to_string(),
+                fg.new_param.1.trim().to_string(),
+            );
+            let ready = !n.is_empty() && !e.is_empty();
+            let add = ui.add_enabled(
+                ready,
+                egui::Button::new(egui::RichText::new("Add").font(sans(12.0))),
+            );
+            places.push(("fg:newparam:add".into(), add.rect));
+            let enter = eq.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if ready && (add.clicked() || enter) {
+                // above the first feature, so every feature may read it
+                out.push(FgAct::Apply(Op::AddFeature {
+                    before: fg.feats.first().map(|f| f.id.clone()),
+                    text: format!("shared {n} = {e}"),
+                }));
+                fg.new_param = Default::default();
+            }
+        });
+        // the one being edited: renamed (shared) or made shared (a feature's)
+        let Some(key) = fg.param_chosen.clone() else {
+            return;
+        };
+        if fg.param_renaming.as_ref().is_some_and(|r| r.0 != key.name) {
+            fg.param_renaming = None;
+        }
+        ui.horizontal(|ui| {
+            if key.is_shared() {
+                let renaming = fg
+                    .param_renaming
+                    .get_or_insert_with(|| (key.name.clone(), key.name.clone()));
+                ui.label(
+                    egui::RichText::new(format!("Rename {}", renaming.0))
+                        .font(sans(11.0))
+                        .color(t.ink2),
+                );
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut renaming.1)
+                        .id(egui::Id::unique("fg-rename-param"))
+                        .font(mono(12.0))
+                        .desired_width(110.0),
+                );
+                places.push(("fg:param:rename:to".into(), r.rect));
+                let go = ui.button(egui::RichText::new("Rename").font(sans(12.0)));
+                places.push(("fg:param:rename".into(), go.rect));
+                if go.clicked() {
+                    let (from, to) = fg.param_renaming.take().expect("renaming");
+                    if from != to.trim() {
+                        out.push(FgAct::Apply(Op::Rename {
+                            from,
+                            to: to.trim().to_string(),
+                        }));
+                    }
+                    fg.editing = None;
+                    fg.param_chosen = None;
+                }
+            } else {
+                let b = ui.button(egui::RichText::new(format!("Make {key} shared")).font(sans(12.0)));
+                places.push(("fg:param:makeshared".into(), b.rect));
+                if b.clicked() {
+                    out.push(FgAct::Apply(Op::MakeShared { param: key.clone() }));
+                    fg.editing = None;
+                    fg.param_chosen = None;
+                }
+            }
+        });
     }
 
     /// The document's issues, over the status bar: each with its fixes (a shop rule's too), and an
@@ -1827,7 +2088,11 @@ impl Shell {
                 _ => WARN,
             };
             // the last checks' finding, kept while the new checks run: dimmed, said so
-            let colour = if is.stale { colour.gamma_multiply(0.5) } else { colour };
+            let colour = if is.stale {
+                colour.gamma_multiply(0.5)
+            } else {
+                colour
+            };
             let word = match is.severity {
                 Severity::Error => "Error",
                 Severity::Lint => "Lint",
@@ -1874,12 +2139,18 @@ impl Shell {
                     boolean_failed: Some(why),
                     ..
                 }) => (
-                    format!("{a} and {b} overlap by their meshes; the exact intersection failed, so the volume is unconfirmed"),
+                    format!(
+                        "{a} and {b} overlap by their meshes; the exact intersection failed, so the volume is unconfirmed"
+                    ),
                     Some(why),
                 ),
                 _ => (is.text.clone(), None),
             };
-            let said = ui.label(egui::RichText::new(text).font(sans(12.0)).color(if is.stale { t.ink2 } else { t.ink }));
+            let said = ui.label(egui::RichText::new(text).font(sans(12.0)).color(if is.stale {
+                t.ink2
+            } else {
+                t.ink
+            }));
             places.push((format!("fg:issue-text:{i}"), said.rect));
             // the kernel's reason for a failed exact intersection, else the line as written under
             // the words (a failed expect's `expect interferences = 0`)

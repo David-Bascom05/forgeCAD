@@ -224,6 +224,39 @@ fn drag_follows_the_mouse() {
 }
 
 #[test]
+fn drag_all_carries_a_line_and_pulls_a_rim() {
+    // a free line carried whole: both ends land where they were sent, it stays level
+    let mut s = Sketch::new(Frame::WORLD);
+    let (a, b) = (s.add_point(p(0.0, 0.0)), s.add_point(p(10.0, 0.0)));
+    let l = s.add_line(a, b).unwrap();
+    s.add_constraint(Constraint::Horizontal(l)).unwrap();
+    assert_eq!(s.solve().status, Status::Solved);
+    let r = s.drag_all(&[(a, p(5.0, 7.0)), (b, p(15.0, 7.0))], None).unwrap();
+    assert_eq!(r.status, Status::Solved);
+    assert!(s.point(a).distance(p(5.0, 7.0)) < 1e-9);
+    assert!(s.point(b).distance(p(15.0, 7.0)) < 1e-9);
+    assert!(all_met(&s));
+    // a rim pulled out: the radius follows, the centre stays
+    let c = s.add_point(p(30.0, 0.0));
+    let k = s.add_circle(c, 4.0).unwrap();
+    s.add_constraint(Constraint::Fixed(c)).unwrap();
+    assert_eq!(s.solve().status, Status::Solved);
+    let r = s.drag_all(&[], Some((k, 9.0))).unwrap();
+    assert_eq!(r.status, Status::Solved);
+    assert!((s.radius(k) - 9.0).abs() < 1e-9);
+    assert!(s.point(c).distance(p(30.0, 0.0)) < 1e-9);
+    // a radius held by its constraint stays: the pull can't win
+    s.add_constraint(Constraint::Radius(k, 9.0)).unwrap();
+    s.drag_all(&[], Some((k, 2.0))).unwrap();
+    assert!((s.radius(k) - 9.0).abs() < 1e-6, "{}", s.radius(k));
+    assert!(all_met(&s));
+    // no constraint left behind
+    assert_eq!(s.constraint_ids().count(), 3);
+    assert!(s.drag_all(&[], Some((l, 2.0))).is_err());
+    assert_eq!(s.constraint_ids().count(), 3);
+}
+
+#[test]
 fn perturbed_sketches_resolve() {
     let mut r = Rng::new(900);
     let mut base = Sketch::new(Frame::WORLD);
@@ -556,4 +589,105 @@ fn an_arc_crossing_its_side_just_short_of_their_corner_crosses_itself() {
         "{:?}",
         profiles(&s).map(|p| p.len())
     );
+}
+
+mod arrangement {
+    use super::*;
+    use crate::arrange::{RegionError, faces, region_at};
+
+    fn area(p: &forge_ops::Profile) -> f64 {
+        p.area()
+    }
+
+    /// A w × h rectangle from the origin, its corners shared.
+    fn rectangle(s: &mut Sketch, w: f64, h: f64, _: bool) -> [EntityId; 4] {
+        let c = [p(0.0, 0.0), p(w, 0.0), p(w, h), p(0.0, h)].map(|q| s.add_point(q));
+        [0, 1, 2, 3].map(|i| s.add_line(c[i], c[(i + 1) % 4]).unwrap())
+    }
+
+    /// A 40 × 20 rectangle and a circle of 8 about its right side's middle: the crossing
+    /// `profiles` refuses, its three faces by a point in each.
+    fn crossing() -> Sketch {
+        let mut s = Sketch::new(Frame::WORLD);
+        rectangle(&mut s, 40.0, 20.0, false);
+        let c = s.add_point(p(40.0, 10.0));
+        s.add_circle(c, 8.0).unwrap();
+        s
+    }
+
+    #[test]
+    fn overlapping_curves_give_the_face_a_point_is_in() {
+        let s = crossing();
+        assert!(crate::profiles(&s).is_err(), "profiles refuses the crossing");
+        let pi = std::f64::consts::PI;
+        let half = pi * 64.0 / 2.0;
+        // the rectangle less the half-disc inside it
+        let r = region_at(&s, &|_| true, p(10.0, 10.0)).unwrap();
+        assert!((area(&r) - (800.0 - half)).abs() < 1e-6, "{}", area(&r));
+        // the half-disc inside the rectangle
+        let r = region_at(&s, &|_| true, p(37.0, 10.0)).unwrap();
+        assert!((area(&r) - half).abs() < 1e-6, "{}", area(&r));
+        // the half-disc outside it
+        let r = region_at(&s, &|_| true, p(44.0, 10.0)).unwrap();
+        assert!((area(&r) - half).abs() < 1e-6, "{}", area(&r));
+        assert_eq!(
+            region_at(&s, &|_| true, p(-5.0, 10.0)),
+            Err(RegionError::Outside { at: p(-5.0, 10.0) })
+        );
+        assert_eq!(faces(&s, &|_| true).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn a_face_keeps_the_islands_inside_it_as_holes_and_dangling_lines_go() {
+        let mut s = Sketch::new(Frame::WORLD);
+        rectangle(&mut s, 40.0, 20.0, false);
+        // a circle well inside, a line sticking in from the left edge, ending in the open
+        let c = s.add_point(p(20.0, 10.0));
+        s.add_circle(c, 3.0).unwrap();
+        let (a, b) = (s.add_point(p(0.0, 5.0)), s.add_point(p(10.0, 5.0)));
+        s.add_line(a, b).unwrap();
+        let r = region_at(&s, &|_| true, p(30.0, 15.0)).unwrap();
+        assert_eq!(r.loops.len(), 2, "the circle is a hole");
+        let want = 800.0 - std::f64::consts::PI * 9.0;
+        assert!((area(&r) - want).abs() < 1e-6, "{}", area(&r));
+        // inside the island: the disc
+        let r = region_at(&s, &|_| true, p(20.0, 10.0)).unwrap();
+        assert!((area(&r) - std::f64::consts::PI * 9.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_line_across_splits_the_face_and_pieces_keep_the_curves_id() {
+        let mut s = Sketch::new(Frame::WORLD);
+        let l = rectangle(&mut s, 40.0, 20.0, false);
+        let (a, b) = (s.add_point(p(15.0, -5.0)), s.add_point(p(15.0, 25.0)));
+        let cut = s.add_line(a, b).unwrap();
+        let left = region_at(&s, &|_| true, p(5.0, 5.0)).unwrap();
+        assert!((area(&left) - 300.0).abs() < 1e-9, "{}", area(&left));
+        let ids: Vec<u64> = left.loops[0].segments.iter().map(|g| g.1).collect();
+        const PIECE: u64 = 0xffff << 48;
+        // the bottom's first piece keeps its plain id; the knife's piece inside, its second
+        assert!(ids.contains(&l[0].0), "{ids:?}");
+        assert!(
+            ids.iter().any(|&i| i & !PIECE == cut.0 && i & PIECE != 0),
+            "{ids:?}"
+        );
+        let right = region_at(&s, &|_| true, p(30.0, 5.0)).unwrap();
+        assert!((area(&right) - 500.0).abs() < 1e-9);
+        // construction takes no part
+        s.set_construction(cut, true).unwrap();
+        let whole = region_at(&s, &|_| true, p(5.0, 5.0)).unwrap();
+        assert!((area(&whole) - 800.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn lines_lying_along_each_other_are_refused() {
+        let mut s = Sketch::new(Frame::WORLD);
+        rectangle(&mut s, 40.0, 20.0, false);
+        let (a, b) = (s.add_point(p(10.0, 0.0)), s.add_point(p(30.0, 0.0)));
+        s.add_line(a, b).unwrap();
+        assert!(matches!(
+            region_at(&s, &|_| true, p(5.0, 5.0)),
+            Err(RegionError::Overlap { .. })
+        ));
+    }
 }

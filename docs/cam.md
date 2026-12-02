@@ -13,6 +13,25 @@ text, read back, and the path the text means is **certified** against the exact 
   spindle's Z is the tip's plus the tool's length: stick-out and holder gauge), for a setup placed
   with `at:` (the work offset in machine coordinates); an unplaced setup has each axis's span
   checked against its travel, and the reply's warnings say the positions were not.
+- **machine_collision** (G5, a setup placed with `at:` on a machine forge-machine defines): the
+  posted program played on the machine, its bodies as their collision geometry (on a machine
+  forgecad ships a maker's model of, each body's mesh grown by its measured sag where the host
+  has the meshes, else its containing envelope; below), against the tool, its holder, the
+  workholding and the stock as given; and the workholding seated on the table where the work offset puts it. A contact, or the
+  device's base into the table, refuses the program (`MachineCollision`, `WorkholdingOffTable`,
+  with where and a fix: for the table, the `at:` that seats it); a device above the table is a
+  warning with the same fix. The tool against the stock and the vise is the exact checks' above,
+  not this one's. A `grbl` program (tool lengths set by hand) is not played, and the reply says so;
+  so does one whose check outruns its budget (the moves left unchecked, named).
+  The reply says, per placed setup (`machines[]` in JSON, a line under the certification in text,
+  the Setups chip and the simulation's Checks in the app), what the machine was checked against:
+  "meshes, each grown 6.3 mm to hold the real surface between their facets", "containing envelopes (… the meshes are
+  not here)" (the Setups chip: "certified · on envelopes"), or its record's bodies; per body in
+  JSON (`geometry`: mesh, envelope, part, prims). Where a checked body leaves out part of the
+  real machine (the shipped index's ledger, `uncontained`), it names those regions ("known
+  uncontained machine regions: …"), and a plan whose tool, holder or workholding comes near one
+  gets a warning: not checked, look at it in the simulation.
+  The app offers the fixes: the work offset that seats the workholding, the setup's dialog.
 - **machine_limit** (G5, runtime): every spindle speed (S) the posted text commands within the
   machine's `rpm` range, and every feed (F) at most its `max_feed`, as read back from the text
   (decided exactly: the posted integers against the limits scaled in outward-rounded arithmetic).
@@ -28,7 +47,23 @@ forgecad cam F.fg [--json] [-o PROGRAM]     the reply, and the program if releas
                                              in full, 3 released but certified except G5 or G4 (a setup
                                              not placed with `at:`), 1 refused
 forgecad cam F.fg sheet -o SHEET.html        the setup sheet
+forgecad cam F.fg certify [--strict] [--json] the whole document as a release gate (forgecad.certify/1)
 ```
+
+`certify` is for CI and releases: every op certified on what its posted text means, every
+program posted and read back, a turning document with the exact in-process stock and its
+leftover (`cam F check`), and each milling setup's posted program run on its machine
+(forge-machine: travel, feeds, every pair of bodies through every move, the program read in
+inches when it is posted in them). Every violation is an entry (`rule`, `at`, `what`): a refused
+op, a program not posted or not read back, a machine collision. What was not checked is listed
+and never counted as passed: a setup with no `at:` (the machine run's placement is the
+simulation's own, so its contacts are not judged), a program the machine cannot run (the
+certification is then "… except the machine run"), and a tool body near the stock as first given
+(a superset; G2 and G3 decide every tool body against the in-process stock, proven). Exit 0: no
+violation and certified in full; 3: no violation, certified in part (`--strict` makes it 1); 1: a
+violation; 2: the document could not be read. `tools/ci/cam-certify.sh` runs it over every shipped
+example (and `forgecad machine` over every setup in examples/machine) against
+`examples/CERTIFY.txt`, in CI (`cam-certify.yml`).
 The document layer is `interface/forge-cam-lang` (`forge_cam_lang::run`); forge-lang itself only
 gains `hole_view`, so a part's build links and runs none of CAM.
 Over MCP the tool is `cam` (`file`, and `what: sheet`).
@@ -55,13 +90,13 @@ prog  = program(op1, post: "fanuc", number: 1001)
 | `part(FILE, group:)` | a part file beside the document; `group` (default `N`) picks the cutting data |
 | `machine(NAME)` | from the library (`generic-vmc3`, `generic-router`, or the project's) |
 | `tool(ID, t:, stickout:, holder:)` | a library tool, its T number, stick-out (tip to holder nose), holder |
-| `setup(PART, machine:, stock:, origin:, wcs:, at:, tol:, clearance:, clear:, retract:, fixture:, from:)` | `stock: box(margin: (x, y, z), below: b)` (b mm of stock under the part, default 0) or `box(min:, max:)`, a bar `cylinder(d:, margin: (radial, above), below:)` or a tube `tube(d:, id:, margin:, below:)` along z about the part's centre (no `d:`: the part's farthest reach plus the radial margin), or the stock as its own part file `solid("blank.fg")` (a prism along z, in the part's frame); a shaped stock must hold the part, shown band by band between its flat faces (exact booleans), or the setup is refused; `origin: "top-center"`, `"top-corner"` or `(x, y, z)` in the part's frame; heights above the stock top; `from: SETUP`: the part turned over about x, starting from the stock that setup provably left (turned) |
-| `vise(NAME, across:, clamp:, parallel:, clearance:)` | a library vise (`generic-vise-150`, `generic-vise-100`) closed on the stock along `across` (`"x"` or `"y"`), gripping `clamp` mm of it, on parallels `parallel` wide (default 6); `clearance` default 1 |
+| `setup(PART, machine:, stock:, origin:, wcs:, at:, tol:, clearance:, clear:, retract:, fixture:, from:, up:, spin:, rotary:)` | `up: "-y"` sets the part on its side: the part's axis named (`"+x"`, `"-x"`, `"+y"`, `"-y"`, `"+z"`, `"-z"`) points up the spindle, and `spin: 90` turns it a quarter turn about that axis (counter-clockwise from above; multiples of 90). On a machine with rotary axes, `up:` (an axis word, a direction or a hole's axis) and `rotary:` index the setup instead (see Indexed setups). The part's body is rotated exactly (each coordinate moved or negated, never rounded) and checked as before, its holes and box with it, so the origin keywords, `stock: box(..)` margins and `at:` are taken in the posed frame. A model height or a chain must be horizontal there. After `from:`, the stock the earlier setup left is carried exactly when the pose keeps the up axis or reverses it; after a side turn only its box is carried (more material than is there, never less: verify/forge-cam Pose.lean). `from:` a posed setup needs its own `up:`. What is left (G4) is not computed for a part that is not 2.5D in the posed frame, and the certification says so. `stock: box(margin: (x, y, z), below: b)` (b mm of stock under the part, default 0) or `box(min:, max:)`, a bar `cylinder(d:, margin: (radial, above), below:)` or a tube `tube(d:, id:, margin:, below:)` along z about the part's centre (no `d:`: the part's farthest reach plus the radial margin), or the stock as its own part file `solid("blank.fg")` (a prism along z, in the part's frame); a shaped stock must hold the part, shown band by band between its flat faces (exact booleans), or the setup is refused; `origin: "top-center"`, `"top-corner"` or `(x, y, z)` in the part's frame; heights above the stock top; `from: SETUP`: the part turned over about x, starting from the stock that setup provably left (turned) |
+| `vise(NAME, across:, clamp:, parallel:, clearance:)` | a library vise (`generic-vise-150`, `generic-vise-100`) closed on the stock along `across` (`"x"` or `"y"`), gripping `clamp` mm of it, on parallels `parallel` wide (default 6); `clearance` default 1. Each milling op in it is checked held (G8): the vise's friction at both jaws, 2 × μ × its record's `clamp_force` with μ = 0.1 (half of dry steel's on aluminium or steel), must be at least twice the op's peak tangential cutting force (2 M / D at its resolved torque M and tool diameter D); not held refuses the op, with the fix, and a record with no clamp force says "not checked" (the op's `held` in the reply) |
 | `soft_jaw(vise(NAME, across:), blank:, from: SETUP, grip:, fit:, tool:, relief: "corners", min_contact:)` | soft jaws cut to what `from:` left, turned over, `grip` deep: the pocket is the opening of that outline by `tool`'s radius, grown by `fit` (default 0.02), with a relief of radius r + fit at each corner if asked. Refused unless what `from:` left seats in the pocket (exactly), the seat is at least `min_contact` mm² (default a quarter of the largest section), the blank keeps 3 mm of wall and the part stands more than the fixture clearance above the jaws. The value is a part (the jaws closed, pocketed: `setup(jaws, ..)` cuts them, held by the vise) and a fixture (`setup(f, from: op1, fixture: jaws)`) |
 | `facing(SETUP, tool:, to:, step:, leave_axial:)` | zig-zag over the stock down to `to` |
 | `clear(SETUP, tool:, from:, to:, step:, stepover:, leave:, leave_axial:, ramp:)` | everything between the stock outline and the part's section, as offset passes |
 | `adaptive(SETUP, tool:, from:, to:, step:, engagement:, step_length:, leave:, sweep:, passes:)` | **opt-in, never the default**: roughing around the part (clear's region) with the radial engagement held under one cap (`engagement`, degrees, default 60) by simulating the cleared area step by step, so the full flute can cut at a steady load. Passes are one-direction peels within 75° of `sweep` (degrees from +x), or with `passes: "two_way"` a zigzag across the sweep; a pass curves no tighter than the tool's radius. Where a sweep stops with material left away from the walls, the level is swept again from the other directions; anything still left is reported as a warning. Links stay at depth where the cleared area allows (straight, back along the pass, or through the cleared area) and run at a link feed just under the machine's limit; else a hop over the material (below). Then plain offset rings where material is left, and a wall pass. Closed pockets are not offered (use `pocket`). **It reduces and steadies tool load. On deep open levels (≥ 2 D) it was faster than clear on our jerk-limited benchmark, round a boss and in an open slot, in steel (20–56 %) and aluminium (6–54 %); round several islands it was slower (22–70 %), and on shallow levels too** (table below). Check cycle time on your machine. The voids it claims are only cells provably inside the tool's flat end's sweep |
-| `contour(SETUP, tool:, side:, from:, to:, step:, leave:, leave_axial:, direction:, finish:, finish_step:, spring:, lead:, lead_radius:, lead_sweep:, lead_length:, entry:, overlap:, tabs:, tab_spacing:, tab_at:, tab_width:, tab_height:, tab_shape:)` | the part's outline (`side: "outside"`) or its holes (`"inside"`) at the section |
+| `contour(SETUP, tool:, side:, from:, to:, step:, leave:, leave_axial:, direction:, finish:, finish_step:, spring:, lead:, lead_radius:, lead_sweep:, lead_length:, entry:, overlap:, tabs:, comp:, wear:, chain:, tab_spacing:, tab_at:, tab_width:, tab_height:, tab_shape:)` | the part's outline (`side: "outside"`) or its holes (`"inside"`) at the section, or with `chain: chain(PART, "EDGES")` a closed loop of the part's own edges: lines and arcs in one horizontal plane, named by the part's expression (`edges(of: boss)`, `'` for a quote) or by their handles as picked in the viewport or listed by `forgecad query F edges ..`; the chain's height is the default `to:`, and an open, branching or tilted chain is refused, said where. `comp: "wear"` posts the same tool-centre path under cutter radius compensation (G41 with the tool's number as D for climb, G42 for conventional; `"inverse_wear"` the other side), on before each loop's lead-in line and off (G40) before its lead-out's last, so the control adds only what its wear register holds, at most `wear:` (default 0.1 mm). It needs a lead whose line is longer than the wear (`lead: "line"`, or `lead: "arc", lead_length:`), no tabs, and a post that cites compensation (fanuc, from NIST IR 6556; linuxcnc); others refuse it. It is certified as posted, and again with every body grown by what the register can move it (the cutter by 2 × wear, the rest by the wear) against the in-process stock and the workholding (verify/forge-cam Comp.lean). `comp: "control"` (the part's edge posted, the control offsetting by the whole radius) is refused: that path would be the control's to compute. |
 | `pocket(SETUP, PART.HOLE, tool:, stepover:, step:, leave:, leave_axial:, ramp:)` | a hole feature's circle, to its depth |
 | `pocket(SETUP, tool:, from:, to:, stepover:, step:, leave:, leave_axial:, ramp:)` | every hole and slot of the part's section between the heights, each less the part's section there (islands standing in it, a boss in a well, are kept: examples/machined/well_island_cam.fg) |
 | `slot(SETUP, PART.SKETCH, tool:, depth:, step:, from:, ramp:)` | an end mill (flat or bull) along the sketch's lines, arcs and circles (not construction), on a plane facing +z, in levels down to `depth`: the groove the tool's width, modelled in the part (G1 against the part). `ramp: DEG` enters along each curve's first line, back and forth at that angle from the level above; else a plunge. The stock records each curve's band of the tool's radius as cleared (above the corner radius for a bull). examples/machined/slot_plate_cam.fg |
@@ -103,7 +138,7 @@ into the longest lines and arcs (G2/G3 in xy, level) within it, both ways (forge
 piece proven by the generator's own check (the cutter's clearance at −tol/2) before it is kept, no
 arc below the radius at which the machine would slow on it. `zlevel`'s passes are exact offsets
 already. `fit:` changes only the moves emitted for a run, never its pass spacing or how it is draped.
-| `program(SETUP or [SETUPS], post:, number:, ops:)` | `fanuc`, `haas`, `linuxcnc`, `grbl` (default: the machine's control); `ops: OP` or `[OPS]` posts only those ops of its setups. Each op is certified on the stock every earlier op of its setup (and of the setup it continues) leaves, so those are posted first, by an earlier program or earlier in this one, or the program is refused with the fix; an op no program posts is not certified (`unposted`). `decimals:` and `feed_decimals:` set the program's number formats (the text is quantised, read back and certified at them), `coolant:` (`"flood"`, `"mist"`, `"through"`, `"off"`) every path's coolant, refused if the machine has none of it. `split: "setup"`: one program per setup, named `PROGRAM/SETUP` and numbered on from `number:` (the reply's program has its `setup`) Several setups in one program: each runs in its own work offset (`setup(.., wcs: N)`, 0 = G54 to 5 = G59), written before its first tool, with the spindle and coolant off, Z home and a program stop (M00) before each setup but the first, for the refixture; two setups on one offset are refused (`SameWorkOffset`, with the free offset as the fix), as is a post with no work offsets or no program stop (`NoWorkOffsets`, `NoProgramStop`: post the setups apart). The text read back is checked to do all of this (`SetupSequence`). Every path is entered at its setup's clear height over its start and left at or above it, so the move from a tool change or the last path stays above everything; the clear height must be above the part, stock and workholding with the clearance (`LowClear`, with the fix). A rapid below that height is posted one axis at a time (a control's G00 may move each axis at its own rate), each leg certified; a canned cycle's traverse between holes below it is refused. `clearance:` (the setup's and a fixture's) is a length over 0 mm, `tol:` 0 to 0.5 mm (`BadLimit`). |
+| `program(SETUP or [SETUPS], post:, number:, ops:)` | `fanuc`, `haas`, `linuxcnc`, `grbl` (default: the machine's control); `ops: OP` or `[OPS]` posts only those ops of its setups. Each op is certified on the stock every earlier op of its setup (and of the setup it continues) leaves, so those are posted first, by an earlier program or earlier in this one, or the program is refused with the fix; an op no program posts is not certified (`unposted`). `decimals:` and `feed_decimals:` set the program's number formats (the text is quantised, read back and certified at them), `coolant:` (`"flood"`, `"mist"`, `"through"`, `"off"`) every path's coolant, refused if the machine has none of it; an op's own `coolant:` (any milling op takes one) is over the program's. Any milling op takes `stop: "message"` (a program stop, M00) or `optional_stop: "message"` (M01, only with the control's optional-stop switch on) before it: spindle and coolant off, Z home, the message as a comment, the stop, then its tool called afresh; read back like any code and certified as before (a stop moves nothing: Stops.lean). An optional stop never counts as the stop between setups. A post that states no optional stop (haas) refuses it. `units: "inch"` posts lengths in inches and feeds in inch/min under the dialect's cited inch code (G20) at its inch decimals (fanuc 4 and 2); a dialect with no cited inch code (heidenhain) refuses it, with the fix `units: "mm"`. The inch text is quantised exactly (x · 10 / 254, ties to even), read back to mm exactly and certified like the mm one; an inch step coarser than a setup's `tol:` is a warning, since a cut exact in mm may then post past the tolerance and be refused. `split: "setup"`: one program per setup, named `PROGRAM/SETUP` and numbered on from `number:` (the reply's program has its `setup`). Several setups in one program: each runs in its own work offset (`setup(.., wcs: N)`, 0 = G54 to 5 = G59), written before its first tool, with the spindle and coolant off, Z home and a program stop (M00) before each setup but the first, for the refixture; two setups on one offset are refused (`SameWorkOffset`, with the free offset as the fix), as is a post with no work offsets or no program stop (`NoWorkOffsets`, `NoProgramStop`: post the setups apart). The text read back is checked to do all of this (`SetupSequence`). Every path is entered at its setup's clear height over its start and left at or above it, so the move from a tool change or the last path stays above everything; the clear height must be above the part, stock and workholding with the clearance (`LowClear`, with the fix). A rapid below that height is posted one axis at a time (a control's G00 may move each axis at its own rate), each leg certified; a canned cycle's traverse between holes below it is refused. `clearance:` (the setup's and a fixture's) is a length over 0 mm, `tol:` 0 to 0.5 mm (`BadLimit`). |
 
 `ramp: DEG` (over 0, at most 30) enters each pass by a helix of half the tool's radius at that angle,
 about the pass's start, where that disk lies in the tool centres' region (decided exactly); else
@@ -332,6 +367,61 @@ deep_open_slot 85 against 488. These are simulations, not machine trials; the pl
 block-rate limit. The feeds are the analysis branch's (before train 5's feed model); the paths are
 the same.
 
+## Indexed setups (3+2 and a 4th axis)
+
+On a machine whose record has rotary axes (a trunnion such as the `haas-umc-750` or
+`spinner-u5-620`, or a 4th axis such as the `makino-a51nx`), `setup(.., up:)` is an **indexed
+setup**: the machine turns the part so the tool points along `up:`, holds the rotaries there, and
+the setup's ops run as on a 3-axis machine in the turned frame (research/cam/5axis.md §2).
+
+- `up:` is an axis word (`"+x"`), a direction in the part's frame (`(0.5, 0, 0.866)`), or a hole
+  of the part (`up: f.bore`: the direction its axis opens toward, exactly the part's).
+- The rotary values come from forge-machine's orient solver (two rotaries: Paden–Kahan
+  subproblem 2; one: subproblem 1), rounded to 0.001°. The setup's reply gives them as
+  `rotary.words` ("B 30° · C 0°"), the other solutions (`rotary.alternatives`), and
+  `rotary: (-30, -180)` picks one; a value that is not a solution is refused with the solutions
+  as the fix. A normal out of the rotaries' travel is refused naming the joint and its travel
+  ("up: (0, 0, -1) needs B 180°: outside `haas-umc-750`'s travel (B -35° to 120°)"); one a 4th
+  axis cannot turn to is refused as out of its reach.
+- The setup's frame is the machine's own X, Y and Z at those values (checked from the record's
+  kinematics), so `spin:` is the rotaries' (refused on an indexed setup) and the program's words
+  are the machine's. Its work offset is computed from the record's pivots, the stock centred on
+  the part mount with its bottom (or the workholding's base) on it: `rotary.at` (as G54 holds it
+  with the rotaries indexed) and `rotary.at_traori` (read with the rotaries at 0, as under
+  TRAORI). `at:` is refused on an indexed setup.
+- The **stock** (`box(margin: ..)` or `box(min:, max:)`) and the **fixture** are given as they
+  sit on the table, in the part's frame. The setup sees them turned: the stock's box turned and
+  boxed again (more than is there, never less); each fixture piece's faces turned exactly as the
+  part's are.
+- The **part** is tilted in floating point. The rotation's rounding is bounded per point (ε, about
+  1e-13 mm for a 100 mm part) and every face's mu grows by it, so a clearance proven against the
+  computed part holds against the true one (verify/forge-cam Rotated.lean; tested: a clearance of
+  exactly c is refused, c + 2ε passes). A direction within 1e-12 of an axis is snapped to it (a hole
+  turned up the spindle is drilled as vertical), its face's mu grown by how far that moves it.
+- Every setup of a program is indexed (`up: "+z"` for the top: B 0° · C 0°), each in its own
+  work offset (`wcs:`); one left out is refused (`NotIndexed`). Between two indexed setups of the
+  part as it sits on one fixture there is no program stop: the tool retracts to Z home and the
+  rotaries index.
+- What is left (G4) is not computed after a rotated pose; the certification says "full except G4
+  (leftover not computed)". A model height or a chain is refused in a tilted frame: give heights
+  as numbers there.
+
+**Posts.** Two ways to reach the tilted frame are posted, each cited and read back:
+
+| Post | The program | Work offset |
+|---|---|---|
+| `linuxcnc` | `G53 G0 Z0`, then `G0 B30 C0` (RS274/NGC's rotary words: LinuxCNC's word table and G0), then the setup's moves in the machine's X, Y, Z | `rotary.at` |
+| `sinumerik-840d` | native 840D: `SUPA G0 Z0 D0`, `G0 B30. C=DC(0.)` (a modulo axis on its shortest path, PGsl 8.3.4), the tool change, then `TRAORI` and `AROT Y30.` (one block per rotary, PGsl 12.4; PGAsl 6.1-6.2), `TRAFOOF` before each retract | `rotary.at_traori` |
+
+`sinumerik-840d` writes no coolant (its M codes are the machine maker's): give the program
+`coolant: "off"`. Fanuc's `G68.2`, Haas's `G254`, SINUMERIK's `CYCLE800` (on `siemens`, ISO mode)
+and Heidenhain's `PLANE SPATIAL` are refused, named: no source for their motion has been read
+(`NoRotaryIndex`). The machine run plays the index (the swing), the tool at Z home: a contact on
+an index block is a refusal, never left to G2/G3 ("retract further before the index").
+examples/machined/tilted_cam.fg: a top setup at B 0° and the slope's hole at B 30° on the UMC-750,
+one program, certified (tests/indexed.rs plays both posts and checks the machine's tip lands on
+the certified path).
+
 ## Probing
 
 A touch probe is a tool that cuts nothing, and probing ops measure with it.
@@ -381,6 +471,41 @@ program. The
 reply's op carries `probe`: the kind, what it measures, its points (each surface point and the
 direction of travel), the work offset, `sets_wcs` (false: a G38.2 post leaves the result in
 the control's variables and writes no offset), and the inspection's nominal and tolerance.
+
+## On real machines: the makers' models
+
+A machine record with a maker's model (kernel/forge-machine/data/models, research/machines/
+model-sources.md) is checked on that model:
+- **the meshes**, where the host has them: each body's mesh with every triangle grown by its
+  `sag`, the farthest the real body's surface lies from the mesh outside its solid, measured
+  against the maker's own file (`forgecad machine model sag`: every triangle of the maker's
+  tessellation sampled every 2 mm, plus the step and the tessellation's chord). The meshes are
+  Git LFS, out of normal clones (`forgecad machine model fetch MACHINE`); natively they are read
+  from there, and a web host supplies the files it fetched (forge_machine_lang::supply_meshes):
+  the check itself reads no file, so native = wasm on the same bytes.
+- **the containing envelopes**, where it has not: each body's mesh grown by its sag, voxelized
+  at 5 mm, filled inside, merged into boxes (`forgecad machine model envelope`; the record's
+  `envelope`, built into forgecad). They hold the real body, so a pass on them is a pass on the
+  machine. They reach up to a cell past the mesh grown by its sag, so a plan the meshes clear
+  may be refused on them. The reply says which it was checked on.
+- The record's primitives are those envelopes' coarse hull (at most 32 boxes; the `.fg` part
+  the same), cheap for the sweeps. The body carrying the part mount is cut at the mount's
+  plane, since the datum is its real top. A pair proven apart over the whole travel of the joints
+  between them is `apart`, and a job does not check it: proven on their envelopes, or on the
+  meshes grown by their sag (`forgecad machine model apart MACHINE A B`; the record's
+  `apart_meshes` names the meshes' hashes, and with other meshes the pair is checked per job,
+  with a warning). Each cites its proof (`apart.A.B`), and the tests prove each again.
+Without the meshes the reply warns that they are not downloaded and the simulation draws the
+envelopes. Haas Tooling's vises (`haas-vise-05-0404`, 6 in; `haas-vise-05-0405`, 4 in) are
+checked as their models compiled (kernel/forge-workholding/data/check).
+Examples, all 3-axis (forge-cam-lang tests/real_machines.rs runs them):
+
+| example | machine | vise | ops | result |
+|---|---|---|---|---|
+| examples/machined/pump_cover_cam.fg | haas-vf-2 | haas-vise-05-0404 across X | facing, pocket by heights, pocket of a hole feature, contour, drill | certified in full |
+| examples/machined/clamp_bar_cam.fg | haas-mini-mill | haas-vise-05-0405 across X | facing, slot (ramped), engrave, contour, drill | certified in full |
+| examples/machined/sensor_mount_crash_cam.fg | haas-umc-750 (B0 C0) | haas-vise-05-0404 across Y, 80 mm off centre | facing, pocket, pocket of a hole feature, contour, drill | refused: the vise's drive end into the trunnion support (`MachineCollision`, with the fix) |
+| examples/machined/sensor_mount_cam.fg | haas-umc-750 (B0 C0) | haas-vise-05-0404 across X, centred | the same | certified in full: the correction |
 
 ## Libraries
 
@@ -440,6 +565,23 @@ horizontal axis and tori about a vertical axis, else by branch and bound. G4 (le
 computed for such parts (`leftover.computed: false`). examples/machined/mold_core_cam.fg: z-level
 roughing, parallel, waterline, pencil and rest on a filleted core, every move certified.
 
+Freeform faces (research/cam/gaps-plan.md 1c): a procedural face (a loft's walls, a blend, a pipe,
+a NURBS) is lowered as a *patch* over its surface's whole parameter domain, a superset of the
+face. The checker knows a patch only by what the kernel guarantees of it: a box holding the
+surface over every parameter box (`Procedural::bbox`), and an implicit that is zero on it and
+1-Lipschitz, so |implicit(x)| is at most x's distance to it. A ball's moves against a patch are
+proven by cells of its capsule's swept core (each at least |implicit| at its centre less half its
+diagonal from the surface; a cell the surface's extension comes near is taken against the face's
+own boxes); everything else by the branch and bound on the boxes. A patch is never claimed hit
+without a witness the boxes prove, and an undecided move is refused (verify/forge-cam
+`Patch.lean`). Paths over patches are made by the ball's contact with each face's nearest point
+(not a proof: a face the projection calls away must be shown away by its distance bound or boxes,
+else it is taken as met, so the path goes higher, never lower), and are not fitted into longer
+pieces; the certifier decides them as posted. examples/machined/loft_core_cam.fg: a parallel
+finish over a loft's walls, certified (parallel, waterline and scallop each certify on the whole
+core). Measured (release, 4 cores): the example, 810 moves, 10.7 s; most of it the boxes near
+where a wall's extension passes under the ball (its foot on the floor, its rim at the top).
+
 ## What this phase covers
 
 2.5D on parts whose faces are planes, and cylinders, cones and tori about z (others are refused by kind, typed):
@@ -459,6 +601,22 @@ document's run, the reply above.
   part's box plus offsets, or a fixed box), heights; a new setup comes with its `program(..)`.
 - **2D** and **Drilling**: one dialog per op built-in, with Tool, Geometry, Heights, Passes and
   Linking tabs; a hole or sketch is chosen from the part's history or picked in the view.
+  A contour's Edge chain takes the part's edges picked in the view (picked again, an edge
+  leaves it): the chain is drawn where it was picked, and the dialog says what it is ("1 edge ·
+  closed loop at z = 12 mm") or what is missing while it is open.
+- **A refusal that leaves nothing to draw** (a setup refused, every op waiting on it): the view
+  says why in the panel's words ("Setup op1 is refused: Clearance is −1 mm. …"), with its fix
+  and its field as buttons and "and 2 more: see Checks" when there are more; the code and the
+  language's words on hover.
+- **The Issues chip** (the status bar, in Manufacture): the run's refusals as errors (red) and
+  the ops not certified as warnings (amber); a click opens Simulation ▸ Checks at the first one.
+- **Setup ▸ Part orientation**: the axis that points up the spindle and the quarter turn about
+  it (`up:`, `spin:`); a lathe setup's **Continue from** makes it a second operation (`from:`).
+  On a machine with rotary axes the setup is indexed: the spindle points along an axis, one of
+  the part's holes or a direction, **Rotaries** shows the solved values ("B 30° · C 0°
+  (solved)") with the other solutions to pick (`rotary:`), and the work offset computed from the
+  record's pivots; the browser names each indexed setup's rotaries, and the simulation plays the
+  posted code with the table indexed.
 - **The browser**: setups, their ops and programs, each certified, refused, not posted, stale
   (edited since it was generated) or suppressed; right-click to edit, move, suppress or delete.
   The selected op's tool, feeds, path and certificate show below it, and its failed checks:

@@ -789,7 +789,7 @@ pub fn generic_held_out(rows: &[Row]) -> Vec<(usize, f64, Option<f64>, String)> 
         {
             let tc = ToolClass {
                 family: forge_tooling::feeds::family_of_text(&r.material),
-            hardness: forge_tooling::feeds::hardness_band_of_text(&r.material),
+                hardness: forge_tooling::feeds::hardness_band_of_text(&r.material),
                 tier: Some(tier_of(&r.vendor)),
                 flutes: Some(r.z.max(1)),
                 coated: ToolClass::coated(&r.coating),

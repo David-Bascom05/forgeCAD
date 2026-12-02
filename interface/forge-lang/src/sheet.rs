@@ -3696,6 +3696,7 @@ pub fn pattern(
                 id: id.clone(),
                 error,
                 fit: None,
+                at: None,
             }
         })?;
     let st = &ev.sheets.list[si];

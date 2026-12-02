@@ -14,9 +14,11 @@
 //   ?noapp           no canvas: the kernel and files only (the parity test)
 //   ?sync=ws://127.0.0.1:7878/sync&sync_token=T
 //                    the project is SERVED by forge-server (research/hosted/DESIGN.md): a part
-//                    opened is edited live with everyone on it. This machine's server only
-//                    (phase 1 has no TLS); kept for the tab. forge-server must accept this page's
-//                    origin (--origin). Without it the page is LOCAL, exactly as before.
+//                    opened is edited live with everyone on it. ws:// to this machine only;
+//                    wss:// to a server behind its TLS proxy. Kept for the tab. forge-server must
+//                    accept this page's origin (--origin). Without it the page is LOCAL, as before.
+//   ?sync=here       the server that serves this page, signed in at its console: its session
+//                    cookie goes with the connection, no token in the page
 
 import { Mirror, ServerBackend, localBackend, cleanPath } from "./storage.js";
 import { zip, unzip } from "./zip.js";
@@ -84,7 +86,7 @@ function openDialog() {
   const list = files().filter((p) => /\.(fg|dwg)$/i.test(p)).sort();
   d.innerHTML = `<form method="dialog"><h3 style="margin:0 0 8px">Open</h3>
     <div id="forge-open-list"></div>
-    <p><label>From this computer: <input type="file" id="forge-open-file" multiple accept=".fg,.dwg,.ttf,.otf,.step,.stp,.zip,.FCStd,.fcstd"></label></p>
+    <p><label>From this computer: <input type="file" id="forge-open-file" multiple accept=".fg,.dwg,.ttf,.otf,.step,.stp,.stl,.3mf,.obj,.zip,.FCStd,.fcstd"></label></p>
     <p><label>A folder: <input type="file" id="forge-open-dir" webkitdirectory></label></p>
     <p><button value="export" id="forge-export">Export the project (.zip)</button> <button value="cancel">Cancel</button></p></form>`;
   const ul = d.querySelector("#forge-open-list");
@@ -176,7 +178,10 @@ fc.app_init();
 // a served project: the server's address and token, for this tab only (as ?token=)
 {
   const kept = sessionStorage.getItem("forgecad-sync");
-  const url = q.get("sync") ?? kept;
+  // ?sync=here: the server that serves this page (signed in at its console: its session cookie
+  // goes with the connection, no token in the page)
+  const here = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/sync`;
+  const url = q.get("sync") === "here" ? here : (q.get("sync") ?? kept);
   // the tab's token belongs to the address it came with: a ?sync= naming another address never
   // gets it sent there
   const tok = q.get("sync_token") ?? (url === kept ? sessionStorage.getItem("forgecad-sync-token") : null) ?? "";
@@ -198,6 +203,30 @@ const problems = [];
 const home = store ? new Mirror(await localBackend("_app"), "/home", fc, (e) => console.error(`forge-app: ${e}`)) : null;
 // a file the app made (a photo, a recording, File > Export STL / 3MF / OBJ), to the downloads
 window.forge_download = (name, bytes) => download(name, new Blob([bytes.slice()]));
+// a drawing's PDF printed: shown in a hidden frame, its print dialog opened; the frame and URL
+// kept until the next print (the dialog reads them after this returns)
+window.forge_print = (name, bytes) => {
+  const url = URL.createObjectURL(new Blob([bytes.slice()], { type: "application/pdf" }));
+  const old = document.getElementById("forge-print");
+  if (old) {
+    URL.revokeObjectURL(old.src);
+    old.remove();
+  }
+  const f = document.createElement("iframe");
+  f.id = "forge-print";
+  f.title = name;
+  f.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0";
+  f.onload = () => {
+    try {
+      f.contentWindow.focus();
+      f.contentWindow.print();
+    } catch {
+      window.open(url, "_blank");
+    }
+  };
+  f.src = url;
+  document.body.appendChild(f);
+};
 
 // MP4 recording (gui_record.rs, record/web.rs): WebCodecs' H.264 encoder, its frames handed back
 // to the app, which writes the MP4 itself (record/mp4.rs). No B-frames, AVCC NAL units, the avcC
@@ -469,8 +498,174 @@ const pictures = (files) => {
   return all.length > 0;
 };
 addEventListener("paste", (e) => pictures(e.clipboardData?.files) && e.preventDefault());
-addEventListener("dragover", (e) => [...(e.dataTransfer?.items ?? [])].some((i) => i.type.startsWith("image/")) && e.preventDefault());
-addEventListener("drop", (e) => pictures(e.dataTransfer?.files) && e.preventDefault());
+
+// Home (research/hosted/HOME.md §3): files dragged over Home go to Documents' Import, read into
+// the app's filesystem under /.import/ (the app shows where they would go, as the pointer moves);
+// elsewhere a picture still goes to the agent. The server ?sync= names is Home's server place:
+// its listings and an import's uploads go with the session cookie.
+const onHome = () => {
+  try {
+    return JSON.parse(fc.app_state()).home?.active === true;
+  } catch {
+    return false;
+  }
+};
+let staged = 0;
+/// Files' bytes into the app's filesystem (not the project's): their paths there.
+async function stage(list) {
+  const out = [];
+  const n = ++staged;
+  for (const f of list) {
+    const p = `/.import/${n}/${f.name.replace(/[\\/]/g, "_")}`;
+    fc.fs_load(p, new Uint8Array(await f.arrayBuffer()));
+    out.push(p);
+  }
+  return out;
+}
+addEventListener("dragover", (e) => {
+  const items = [...(e.dataTransfer?.items ?? [])];
+  if (onHome() && items.some((i) => i.kind === "file")) {
+    e.preventDefault();
+    fc.app_home_hover(e.clientX, e.clientY);
+  } else if (items.some((i) => i.type.startsWith("image/"))) e.preventDefault();
+});
+addEventListener("dragleave", (e) => {
+  if (!e.relatedTarget) fc.app_home_hover(-1, -1);
+});
+addEventListener("drop", async (e) => {
+  const list = [...(e.dataTransfer?.files ?? [])];
+  if (onHome() && list.length) {
+    e.preventDefault();
+    const at = [e.clientX, e.clientY];
+    fc.app_home_drop(JSON.stringify(await stage(list)), at[0], at[1]);
+  } else if (pictures(e.dataTransfer?.files)) e.preventDefault();
+});
+// Import's picker
+window.forge_pick_import = () => {
+  const i = document.createElement("input");
+  i.type = "file";
+  i.multiple = true;
+  i.id = "forge-home-pick";
+  i.style.display = "none";
+  i.onchange = async () => {
+    const paths = await stage([...i.files]);
+    i.remove();
+    if (paths.length) fc.app_home_import(JSON.stringify(paths));
+  };
+  document.body.append(i);
+  i.click();
+};
+// the server ?sync= named: Home's server place, signed in if its cookie is
+const syncUrl = q.get("sync") === "here"
+  ? `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/sync`
+  : (q.get("sync") ?? sessionStorage.getItem("forgecad-sync"));
+const httpBase = syncUrl ? syncUrl.replace(/^ws/, "http").replace(/\/sync$/, "") : null;
+const api = (path, init = {}) => fetch(`${httpBase}${path}`, { credentials: "include", ...init });
+if (httpBase) {
+  const name = new URL(httpBase).hostname;
+  api("/api/me")
+    .then((r) => fc.app_home_server(name, httpBase, r.ok))
+    .catch(() => fc.app_home_server(name, httpBase, false));
+}
+window.forge_home_list = async (server, base, dir) => {
+  try {
+    const r = await api(`/api/files?dir=${encodeURIComponent(dir)}`);
+    const t = await r.text();
+    if (r.ok) fc.app_home_listing(server, dir, true, t);
+    else fc.app_home_listing(server, dir, false, r.status === 401
+      ? `Your sign-in to ${server} has ended. Sign in again to see its documents.`
+      : `${server} did not list ${dir || "its projects"}: it answered ${r.status}.`);
+  } catch {
+    fc.app_home_listing(server, dir, false, `${server} could not be reached. Its documents show again when it is back.`);
+  }
+};
+// an import's upload: the server's pre-check before any byte, 1 MiB chunks (Cancel between
+// them drops what was staged there), then one write planned and applied; asks before the page
+// is left while one runs
+let uploads = 0;
+addEventListener("beforeunload", (e) => {
+  if (uploads > 0) {
+    e.preventDefault();
+    e.returnValue = "";
+  }
+});
+const json = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+const errorOf = async (r) => {
+  try {
+    return (await r.json()).error ?? `the server answered ${r.status}`;
+  } catch {
+    return `the server answered ${r.status}`;
+  }
+};
+window.forge_upload = async (text) => {
+  const job = JSON.parse(text);
+  const at = (p) => (job.dir ? `${job.dir}/${p}` : p);
+  const files = job.files.map((f) => ({ path: at(f.path), bytes: fc.fs_read(f.staged) ?? new Uint8Array() }));
+  const end = (r) => {
+    for (const f of job.files) fc.fs_unload(f.staged);
+    fc.app_import_done(job.id, JSON.stringify(r));
+  };
+  uploads++;
+  try {
+    const check = async (list) => {
+      const r = await json("/api/files/plan", { op: "check", files: list.map((f) => ({ path: f.path, size: f.size ?? 0 })) });
+      if (!r.ok) throw new Error(await errorOf(r));
+      return (await r.json()).files.map((f) => f.refused);
+    };
+    const refused = (await check(files.map((f) => ({ path: f.path, size: f.bytes.length })))).find((x) => x);
+    if (refused) {
+      let keep = null;
+      if (/already here/.test(refused)) {
+        for (const names of job.keep_both) {
+          if ((await check(names.map((n) => ({ path: at(n) })))).every((x) => !x)) {
+            keep = names[0];
+            break;
+          }
+        }
+      }
+      return end({ refused, keep_both: keep });
+    }
+    const total = Math.max(1, files.reduce((a, f) => a + f.bytes.length, 0));
+    let sent = 0;
+    // Cancel waits for the chunk being sent, then drops everything staged: nothing is left
+    const cancelled = async () => {
+      if (!fc.app_import_cancelled(job.id)) return false;
+      for (const g of files) await api(`/api/files/upload?path=${encodeURIComponent(g.path)}`, { method: "DELETE" });
+      end({ cancelled: true });
+      return true;
+    };
+    for (const f of files) {
+      for (let off = 0; off < f.bytes.length || off === 0; ) {
+        if (await cancelled()) return;
+        const chunk = f.bytes.subarray(off, Math.min(off + (1 << 20), f.bytes.length));
+        const r = await api(`/api/files/upload?path=${encodeURIComponent(f.path)}&offset=${off}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/octet-stream" },
+          body: chunk,
+        });
+        if (!r.ok) {
+          const why = await errorOf(r);
+          for (const g of files) await api(`/api/files/upload?path=${encodeURIComponent(g.path)}`, { method: "DELETE" });
+          return end({ refused: why });
+        }
+        off += chunk.length;
+        sent += chunk.length;
+        fc.app_import_progress(job.id, Math.floor(((job.size * 2) / 3) + (job.size / 3) * (sent / total)));
+        if (chunk.length === 0) break;
+      }
+    }
+    if (await cancelled()) return;
+    const plan = await json("/api/files/plan", { op: "write", files: files.map((f) => ({ path: f.path })) });
+    if (!plan.ok) return end({ refused: await errorOf(plan) });
+    const done = await json("/api/files/apply", { plan: await plan.json() });
+    if (!done.ok) return end({ refused: await errorOf(done) });
+    end(job.result);
+  } catch (e) {
+    end({ refused: `${job.server} could not be reached mid-upload (${e.message ?? e}). Import ${job.name} again when it is back.` });
+  } finally {
+    uploads--;
+  }
+};
 window.forgecad = {
   fc,
   threaded,

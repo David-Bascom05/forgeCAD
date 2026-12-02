@@ -740,7 +740,10 @@ mod tests {
         // one use of an edge in the face's outline turned the wrong way: the outline is no loop
         let c = broken.lp(body.face(bad).loops[0]).coedges().next().unwrap();
         broken.coedges[c.index()].forward ^= true;
-        assert!(forge_mesh::tessellate(&broken, &q).is_err(), "the broken face must not mesh");
+        assert!(
+            forge_mesh::tessellate(&broken, &q).is_err(),
+            "the broken face must not mesh"
+        );
         let (l, left) = build_lod_reporting(&broken, &q).unwrap();
         assert_eq!(left.len(), 1, "{left:?}");
         assert_eq!(left[0].face, bad.0);

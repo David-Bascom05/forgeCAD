@@ -79,6 +79,7 @@ plate = extrude(plan, 4)
 }
 
 #[test]
+#[ignore = "slow tier: a whole native and STEP study, past the 2 s budget; fea-verify.yml runs it in release"]
 fn bracket_remeshes_and_probe_follows_the_named_bore() {
     let p = Project::new("bracket");
     p.write("bracket.fg", BRACKET);

@@ -20,6 +20,26 @@ type Tool = (
 
 const TOOLS: &[Tool] = &[
     (
+        "files",
+        "A project's files with their references kept true: used PATH (where-used), uses FILE, move FROM TO, copy FROM TO (Save As; retarget: users to point at the copy), rm PATH (force: though used), mkdir PATH, pack DOC (Pack and Go: out .zip or folder; options \"flatten drawings prefix P suffix S\"). Paths are under the session's root; dry_run plans only",
+        2,
+        &[
+            ("cmd", "used|uses|move|copy|rm|mkdir|pack"),
+            ("path", "the file or folder (pack: the document)"),
+            ("to", "move, copy: where it goes"),
+            (
+                "retarget",
+                "copy: files (comma-separated) that should use the copy",
+            ),
+            ("out", "pack: the .zip or folder to write, under the root"),
+            (
+                "options",
+                "pack: \"flatten drawings prefix P suffix S\"; rm: \"force\"",
+            ),
+            ("dry_run", "true: the plan only, nothing changed"),
+        ],
+    ),
+    (
         "plan_fulfillment",
         "Confirm a typed candidate on an existing hand-drawn circuit. Returns one checked edit and the source version.",
         5,
@@ -126,7 +146,7 @@ const TOOLS: &[Tool] = &[
     ),
     (
         "query",
-        "selector -> @handles; or stat, file, check, params, features; holes, section z=V, gap A B, ..",
+        "selector -> @handles; or stat, file, check, params, features; holes, section z=V, gap A B, ik LINK to X Y Z, ..",
         2,
         &[
             ("file", "path to a .fg part"),
@@ -141,6 +161,28 @@ const TOOLS: &[Tool] = &[
                 "bendsim: a vendor file whose `tooling` names the press tools",
             ),
             ("sequence", "bendsim: bends in order, e.g. 3,1,2 or right,left"),
+        ],
+    ),
+    (
+        "ik",
+        "Inverse kinematics on a robot (a part or assembly the URDF export takes, or a .urdf.fg setup): the joint values that put LINK's tool point at the target, within the joints' limits, nearest `from`. Reply forgecad.ik/1, the same as `query F ik`: reachable, the joints (degrees; mm for prismatic), the residual (pos_err mm, rot_err deg), conditioning, joints at a limit, and when not reachable the reason (OutOfReach, JointLimits, Singular, NoConvergence) in words",
+        3,
+        &[
+            ("file", "path to the robot's .fg"),
+            ("link", "the link whose tool point moves"),
+            ("target", "[x, y, z] mm, in the robot's base frame"),
+            (
+                "rpy",
+                "[roll, pitch, yaw] degrees: the tool's orientation too (a full pose)",
+            ),
+            (
+                "tool",
+                "[x, y, z] mm: the tool point in LINK's frame (default its origin)",
+            ),
+            (
+                "from",
+                "{\"joint\": value, ..}: the start (degrees; mm for prismatic), default the robot's pose",
+            ),
         ],
     ),
     (
@@ -168,11 +210,11 @@ const TOOLS: &[Tool] = &[
     ),
     (
         "export",
-        "The part as a file: stl 3mf obj (meshes; tol MM, angle DEG, ascii, normals, faces, flat), step ap214 ap242 (tol MM), dxf dwg [SHEET]",
+        "The part as a file: stl 3mf obj (meshes; tol MM, angle DEG, ascii, normals, faces, flat), step ap214 ap242 (tol MM), dxf dwg [SHEET], bom [csv|xlsx] [top|flat] (an assembly's bill of materials)",
         2,
         &[
             ("file", "path to a .fg part"),
-            ("format", "stl|3mf|obj|step|ap214|ap242|dxf|dwg|pcb-fab"),
+            ("format", "stl|3mf|obj|step|ap214|ap242|dxf|dwg|pcb-fab|bom"),
             (
                 "options",
                 "e.g. \"tol 0.05 angle 10\", \"ascii\" (STL), \"normals faces\" (OBJ), \"flat\" (an assembly's 3MF)",
@@ -287,6 +329,7 @@ fn args(p: &Json) -> Args {
         labels: s("labels"),
         at: s("at"),
         base: s("base"),
+        config: s("config").or(s("state")),
         px: p.get("px").and_then(Json::num).map(|n| n as usize),
         ..Args::default()
     };
@@ -460,10 +503,86 @@ fn version_tool(name: &str, p: &Json) -> Reply {
     }
 }
 
+/// `files`: the project's files, references kept true (`forge_lang::files::tool`), in the root.
+fn files_tool(p: &Json) -> Reply {
+    let s = |k: &str| p.get(k).and_then(Json::str).map(str::to_string);
+    // the reply's text is its JSON, the preview a person reads inside it
+    let reply = |ok: bool, json: Json, text: String| {
+        let json = match json {
+            Json::Obj(mut f) => {
+                f.push(("text".into(), text.into()));
+                Json::Obj(f)
+            }
+            j => j,
+        };
+        Reply {
+            ok,
+            text: json.to_string(),
+            json,
+            png: None,
+        }
+    };
+    let Some((root, writable)) = FENCE.get() else {
+        return fg::fail("no session root");
+    };
+    let cmd = s("cmd").unwrap_or_default();
+    let dry = s("dry_run").as_deref() == Some("true")
+        || p.get("dry_run").is_some_and(|v| matches!(v, Json::Bool(true)));
+    if !writable && !dry && !matches!(cmd.as_str(), "used" | "uses") {
+        return fg::fail("the session is read-only");
+    }
+    let mut a: Vec<String> = vec![cmd.clone(), ".".into()];
+    a.extend(s("path"));
+    a.extend(s("to"));
+    for r in s("retarget")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+    {
+        a.push("--retarget".into());
+        a.push(r.into());
+    }
+    let opts = s("options").unwrap_or_default();
+    let mut words = opts.split_whitespace();
+    while let Some(w) = words.next() {
+        match w {
+            "flatten" | "drawings" | "force" => a.push(format!("--{w}")),
+            "prefix" | "suffix" => {
+                a.push(format!("--{w}"));
+                a.push(words.next().unwrap_or_default().into());
+            }
+            other => {
+                return fg::fail(format!(
+                    "no option {other:?} (flatten drawings prefix P suffix S force)"
+                ));
+            }
+        }
+    }
+    if cmd == "pack" {
+        let out = s("out").unwrap_or_else(|| "pack.zip".into());
+        if let Err(e) = out_place(root, &out) {
+            return fg::fail(e);
+        }
+        a.push("-o".into());
+        a.push(out);
+    }
+    if dry {
+        a.push("--dry-run".into());
+    }
+    match forge_lang::files::tool(&a, root) {
+        Ok((j, text)) => reply(true, j, text),
+        Err((j, text)) => reply(false, j, text),
+    }
+}
+
 /// A tool call: the version tools, help, or the part session.
 fn call(forge: &mut fg::Session, name: &str, p: &Json) -> Reply {
     if VERSION_TOOLS.contains(&name) {
         return version_tool(name, p);
+    }
+    if name == "files" {
+        return files_tool(p);
     }
     let mut a = args(p);
     if name == "new_schematic" {
@@ -500,6 +619,15 @@ fn call(forge: &mut fg::Session, name: &str, p: &Json) -> Reply {
             ok: false,
             png: None,
         });
+    }
+    if name == "ik" {
+        return match ik_words(p) {
+            Ok(words) => {
+                a.words = words;
+                forge.run("query", &a, p)
+            }
+            Err(e) => fg::fail(e),
+        };
     }
     if name == "plan_fulfillment" {
         a.words = vec!["plan-fulfillment".into()];
@@ -849,6 +977,50 @@ fn served(r: Reply) -> Json {
     Json::Obj(f)
 }
 
+/// The `ik` tool's typed arguments as `query F ik`'s words: one request, one reply.
+fn ik_words(p: &Json) -> Result<Vec<String>, String> {
+    let three = |k: &str| -> Result<Option<[f64; 3]>, String> {
+        let Some(v) = p.get(k) else { return Ok(None) };
+        let n: Vec<f64> = match v {
+            Json::Arr(xs) => xs.iter().filter_map(Json::num).collect(),
+            Json::Str(s) => s
+                .split([' ', ','])
+                .filter(|w| !w.is_empty())
+                .filter_map(|w| w.parse().ok())
+                .collect(),
+            _ => vec![],
+        };
+        match n[..] {
+            [x, y, z] if n.iter().all(|v| v.is_finite()) => Ok(Some([x, y, z])),
+            _ => Err(format!("{k} is three numbers, [x, y, z]")),
+        }
+    };
+    let link = p.get("link").and_then(Json::str).ok_or("missing link")?;
+    let target = three("target")?.ok_or("missing target, [x, y, z] mm")?;
+    let mut w = vec!["ik".to_string(), link.to_string(), "to".into()];
+    let num = |v: f64| format!("{v}");
+    w.extend(target.map(num));
+    if let Some(r) = three("rpy")? {
+        w.push("rpy".into());
+        w.extend(r.map(num));
+    }
+    if let Some(t) = three("tool")? {
+        w.push("tool".into());
+        w.extend(t.map(num));
+    }
+    match p.get("from") {
+        None => {}
+        Some(Json::Obj(js)) => {
+            for (j, v) in js {
+                let v = v.num().ok_or(format!("from: {j} is a number"))?;
+                w.extend(["from".to_string(), j.clone(), num(v)]);
+            }
+        }
+        Some(_) => return Err("from is an object, {\"joint\": value}".into()),
+    }
+    Ok(w)
+}
+
 fn tool(t: &Tool) -> Json {
     let (name, desc, required, params) = *t;
     let props = params
@@ -858,6 +1030,16 @@ fn tool(t: &Tool) -> Json {
             let mut f = vec![("description", (*d).into())];
             match *p {
                 "px" | "x_mm" | "y_mm" => f.insert(0, ("type", "number".into())),
+                "target" | "rpy" | "tool" if name == "ik" => {
+                    f.insert(0, ("type", "array".into()));
+                    f.push(("items", Json::obj(vec![("type", "number".into())])));
+                    f.push(("minItems", 3.0.into()));
+                    f.push(("maxItems", 3.0.into()));
+                }
+                "from" if name == "ik" => {
+                    f.insert(0, ("type", "object".into()));
+                    f.push(("additionalProperties", Json::obj(vec![("type", "number".into())])));
+                }
                 "op" | "ops" => {}
                 "rules" if name == "simplify" => {
                     f.push(("type", "array".into()));

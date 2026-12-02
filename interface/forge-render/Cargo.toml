@@ -69,6 +69,10 @@ forge-sheet = { path = "../../kernel/forge-sheet" }
 forge-brake = { path = "../../kernel/forge-brake" }
 forge-vendor = { path = "../../kernel/forge-vendor" }
 forge-step = { path = "../../kernel/forge-step" }
+# Home's Import (research/hosted/HOME.md §3.5) and File > Import: FreeCAD files (the translation
+# `forgecad import` runs), zipped projects, the shared model importer; its one third-party crate
+# (roxmltree) is the workspace's already
+forge-import = { path = "../forge-import" }
 # the Manufacture workspace: the machining document's run (forgecad.cam/1), its libraries and posts
 forge-cam-lang = { path = "../forge-cam-lang" }
 # a Fusion tool library brought into the project's cam/*.toml
@@ -93,8 +97,6 @@ forge-tooling-builder = { path = "../forge-tooling-builder" }
 forge-library = { path = "../forge-library" }
 forge-workholding = { path = "../../kernel/forge-workholding" }
 forge-workholding-builder = { path = "../forge-workholding-builder" }
-# File > Import: a FreeCAD .FCStd's bodies as part files, the translation `forgecad import` runs
-forge-import = { path = "../forge-import" }
 forge-brake-builder = { path = "../forge-brake-builder" }
 png = "=0.18.1"
 # a background image's file (zune: MIT OR Apache-2.0 OR Zlib), already in the lock
@@ -115,6 +117,10 @@ keyring-core = "=1.0.1"
 arboard = { version = "=3.7.0", default-features = false, features = ["image-data", "wayland-data-control"] }
 # a fetched HDRI checked against its pinned hash (studio/hdri.rs); already in the lock
 sha2 = "=0.11.1"
+# wss:// to a self-hosted server: forge-remote's TLS hook (tls.rs); already in the lock, as
+# ureq's (docs/dependencies.md)
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "=1.0.11"
 
 # already in wgpu's tree on this target: only the entry point names them
 [target.'cfg(target_arch = "wasm32")'.dependencies]

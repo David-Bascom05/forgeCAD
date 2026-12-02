@@ -136,30 +136,37 @@ impl Gui {
         &self.adapter
     }
 
+    /// The Studio's host let go: its pictures freed, the design's colours put back in the view
+    /// it tinted. As the Studio is left, and before its document is switched away from (the
+    /// view tinted is that document's; the host is made again when it comes back).
+    pub(super) fn studio_close(&mut self) {
+        if let Some(h) = self.studio.take() {
+            self.egui.free_texture(&h.tex);
+            self.egui.free_texture(&h.cube_tex);
+            self.shell.view_over_tex = None;
+            self.shell.view_over_alpha = 1.0;
+            if let Some(v) = &mut self.view {
+                self.shell.view_tex = Some(v.tex);
+                // the design's colours again, where the Studio's looks were
+                if let Some((geo, tints)) = h.saved_tints
+                    && geo == v.renderer.geometry()
+                    && tints.len() == v.scene.placements.len()
+                {
+                    for (p, t) in v.scene.placements.iter_mut().zip(tints) {
+                        p.tint = t;
+                    }
+                    v.renderer.set_tints(&v.scene);
+                    v.dirty = true;
+                }
+            }
+        }
+    }
+
     /// One frame of the Studio; true while it has more to do (the window should draw again).
     pub(super) fn studio_frame(&mut self) -> bool {
         let active = self.shell.env == Some(EnvId::RenderStudio);
         if !active {
-            if let Some(h) = self.studio.take() {
-                self.egui.free_texture(&h.tex);
-                self.egui.free_texture(&h.cube_tex);
-                self.shell.view_over_tex = None;
-                self.shell.view_over_alpha = 1.0;
-                if let Some(v) = &mut self.view {
-                    self.shell.view_tex = Some(v.tex);
-                    // the design's colours again, where the Studio's looks were
-                    if let Some((geo, tints)) = h.saved_tints
-                        && geo == v.renderer.geometry()
-                        && tints.len() == v.scene.placements.len()
-                    {
-                        for (p, t) in v.scene.placements.iter_mut().zip(tints) {
-                            p.tint = t;
-                        }
-                        v.renderer.set_tints(&v.scene);
-                        v.dirty = true;
-                    }
-                }
-            }
+            self.studio_close();
             return false;
         }
         // where Render Image and Turntable write when no file is named
@@ -222,8 +229,65 @@ impl Gui {
         }
         host.last_pick = pick;
 
+        // the brush on faces: each face clicked written into the document as a look of the
+        // brush's appearance (the brush's own look extended, else a new one)
+        if st.painting
+            && st.paint_faces
+            && let Some(brush) = st.brush.clone()
+            && !v.nav.selected.is_empty()
+        {
+            for (_, e) in std::mem::take(&mut v.nav.selected) {
+                let crate::render::Entity::Face(k) = e else {
+                    continue;
+                };
+                let anchor = self
+                    .fg_anchors
+                    .as_ref()
+                    .and_then(|a| a.faces.get(k as usize).cloned().flatten());
+                let Some(anchor) = anchor else {
+                    st.said = "This face has no stable name, so a look can't follow it: pick a face a feature names".into();
+                    continue;
+                };
+                let Some(f) = self.shell.fg.as_mut() else { continue };
+                // the brush's look: one of this appearance with nothing else changed
+                let own = f.looks.iter().find(|l| {
+                    l.appearance.as_deref() == Some(brush.as_str())
+                        && l.colour.is_none()
+                        && l.texture.is_none()
+                        && l.metal.is_none()
+                        && l.rough.is_none()
+                        && l.coat.is_none()
+                });
+                let op = match own.map(|l| (l.id.clone(), forge_lang::look::on_with(&f.source, l, &anchor))) {
+                    Some((id, Ok(text))) => forge_lang::error::Op::SetArg {
+                        id,
+                        arg: "on".into(),
+                        text,
+                    },
+                    Some((_, Err(why))) => {
+                        st.said = why;
+                        continue;
+                    }
+                    None => {
+                        let taken: Vec<&str> = f.feats.iter().map(|r| r.id.as_str()).collect();
+                        let id = (1..)
+                            .map(|n| format!("look{n}"))
+                            .find(|n| !taken.contains(&n.as_str()))
+                            .expect("a free name");
+                        forge_lang::error::Op::AddFeature {
+                            before: None,
+                            text: format!("{id} = look({brush:?}, on: {anchor})"),
+                        }
+                    }
+                };
+                f.out.push(crate::shell::fg::FgAct::Apply(op));
+                st.said = format!("{anchor}: {brush}");
+            }
+            v.dirty = true;
+        }
         // the brush: what's clicked in the view while painting takes its appearance
         if st.painting
+            && !st.paint_faces
             && let Some(brush) = st.brush.clone()
             && !v.nav.selected.is_empty()
         {
@@ -267,11 +331,16 @@ impl Gui {
         let material_name = (!self.shell.inspect.assembly)
             .then(|| self.shell.inspect.doc.material.clone())
             .flatten();
-        let material = material_name.as_deref().and_then(|n| {
-            forge_material::Libraries::cached(None)
-                .find(n)
-                .map(|m| m.1.clone())
+        // the document's own materials (its folder's materials/*.toml) before the library's
+        let doc_dir = self.shell.fg.as_ref().and_then(|f| {
+            std::path::Path::new(&f.path)
+                .parent()
+                .map(std::path::Path::to_path_buf)
         });
+        let libs = forge_material::Libraries::cached(doc_dir.as_deref());
+        let material = material_name
+            .as_deref()
+            .and_then(|n| libs.find(n).map(|m| m.1.clone()));
         // the part's decals, as the view draws them (none on an assembly's or a flat pattern)
         let flat = self.shell.fg.as_ref().is_some_and(|p| p.flat);
         let decals = (self.fg_asm.is_none() && !flat).then_some(&self.fg_decals);
@@ -312,7 +381,8 @@ impl Gui {
                         .file_stem()
                         .map_or_else(|| o.file.clone(), |s| s.to_string_lossy().into_owned());
                     if names[k].is_none() {
-                        names[k] = Some(stem);
+                        // a person's words for it: `upper_arm` reads `upper arm`
+                        names[k] = Some(stem.replace('_', " "));
                         groups[k] = path
                             .parent()
                             .and_then(|d| d.file_name())
@@ -336,13 +406,14 @@ impl Gui {
             }
             let mats_of: Vec<Option<forge_material::Material>> = own
                 .iter()
-                .map(|n| {
-                    n.as_deref().and_then(|n| {
-                        forge_material::Libraries::cached(None)
-                            .find(n)
-                            .map(|m| m.1.clone())
-                    })
-                })
+                .map(|n| n.as_deref().and_then(|n| libs.find(n).map(|m| m.1.clone())))
+                .collect();
+            let library = forge_material::Libraries::cached(None);
+            st.own_colour = mats_of.iter().map(|m| m.as_ref().map(|m| m.colour)).collect();
+            st.own_project = own
+                .iter()
+                .zip(&mats_of)
+                .map(|(n, m)| m.is_some() && n.as_deref().is_some_and(|n| library.find(n).is_none()))
                 .collect();
             st.own = own;
             st.names = names

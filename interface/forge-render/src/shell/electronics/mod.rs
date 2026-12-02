@@ -73,6 +73,7 @@ pub fn tab_name(library: bool, tab: usize) -> &'static str {
         0 => "Schematic",
         1 => "Inspect",
         3 if !library => "Draw",
+        super::eda::MANAGE_TAB => "Manage",
         _ => "View",
     }
 }
@@ -382,6 +383,31 @@ impl Editor {
         e.refresh();
         e.inspect();
         Ok(e)
+    }
+    /// The checks' findings for the status bar's Issues chip: errors (not waived), then the rest.
+    pub fn issue_counts(&self) -> (usize, usize) {
+        let mut out = (0, 0);
+        for i in &self.circuit.issues {
+            if i.priority(&self.doc) == "error" && i.waiver(&self.doc).is_none() {
+                out.0 += 1;
+            } else {
+                out.1 += 1;
+            }
+        }
+        out
+    }
+    /// The properties column shows the electrical checks.
+    pub fn checks_shown(&self) -> bool {
+        self.tool == Tool::Checks
+    }
+    /// The Issues chip's click: the checks in the properties column.
+    pub fn show_checks(&mut self) {
+        self.start(Tool::Checks);
+        self.inspector_open = true;
+    }
+    /// The schematic's sheets as one PDF, for File > Export PDF and Manage.
+    pub fn pdf(&self) -> std::result::Result<Vec<u8>, String> {
+        sch::sheet_pdf(&self.doc, &self.circuit).map_err(|e| e.message)
     }
     pub fn library(&self) -> bool {
         self.doc.library

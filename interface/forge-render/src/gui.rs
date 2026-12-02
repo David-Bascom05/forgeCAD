@@ -32,6 +32,8 @@ mod gui_cam;
 pub mod gui_camsim;
 #[path = "gui_docs.rs"]
 pub mod gui_docs;
+#[path = "gui_eda.rs"]
+mod gui_eda;
 #[path = "gui_env.rs"]
 mod gui_env;
 #[path = "gui_explode.rs"]
@@ -58,16 +60,18 @@ pub mod gui_markup;
 mod gui_overlay;
 #[path = "gui_record.rs"]
 pub mod gui_record;
-#[path = "gui_robot.rs"]
-pub mod gui_robot;
 #[path = "gui_sheet.rs"]
 mod gui_sheet;
+#[path = "gui_simplify.rs"]
+pub mod gui_simplify;
 #[path = "gui_speech.rs"]
 pub mod gui_speech;
 #[path = "gui_studio.rs"]
 mod gui_studio;
 #[path = "gui_thermo.rs"]
 mod gui_thermo;
+#[path = "gui_urdf.rs"]
+pub mod gui_urdf;
 #[path = "gui_versions.rs"]
 pub mod gui_versions;
 
@@ -148,6 +152,9 @@ pub struct LastBuilt {
     pub ok: bool,
     pub measure: Option<forge_lang::Measure>,
     pub issues: Vec<String>,
+    /// The first error, as the Issues window lists it: the feature it is on, and its words (an
+    /// invalid solid's too: an error of its own).
+    pub first_error: Option<(Option<String>, String)>,
 }
 
 /// An assembly's occurrences, and each placement's mesh and solved pose.
@@ -203,6 +210,9 @@ pub struct Gui {
     /// When the status line last took a sync note (a collaborator's version, a refusal): a build
     /// summary does not write over it for a few seconds (it came right after and hid it).
     sync_note_at: Option<crate::plat::Instant>,
+    /// A sign-in being made (shell/signin.rs): its answer, off the UI thread.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    signin_job: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     /// A photo of the view on its way back from the GPU (`gui_record.rs`).
     photo: Option<gui_record::PhotoJob>,
     /// A recording under way (`gui_record.rs`).
@@ -312,13 +322,20 @@ pub struct Gui {
     body_rows: Option<crate::scene::Rows>,
     /// Measure, sections and physical properties: the exact bodies, the jobs' thread.
     inspector: gui_inspect::Inspector,
+    /// Simplify's jobs: its preview, OK, a derived document's link.
+    simp: gui_simplify::SimplifyHost,
     /// The open tool's statement last shown as a preview.
     fg_previewed: Option<String>,
     /// A tool to open on the sketch being drawn once it's finished (New Extrude with no sketch
     /// free to extrude starts one, as Inventor's does).
     fg_then: Option<&'static str>,
+    /// The Pastel setting this document's parts were last coloured by: a document switched to
+    /// after the setting changed is coloured again.
+    tinted_pastel: Option<bool>,
     /// The faces the browser lit and tinted when the view was last drawn.
     fg_marks_was: (Vec<u32>, Vec<crate::render::FaceColour>),
+    /// The CAM op dialog's chain of edges as drawn: its text, and the view's edges it names.
+    cam_chain_marks: (String, Vec<u32>),
     /// The documents open, in their tabs; which is in the window.
     docs: Vec<gui_docs::OpenDoc>,
     active: usize,
@@ -339,7 +356,7 @@ fn view_camera(center: [f32; 3], radius: f32, parallel: bool, size: (u32, u32)) 
 
 /// A .dwg file, by its name.
 pub fn is_dwg(path: &str) -> bool {
-    path.to_ascii_lowercase().ends_with(".dwg")
+    forge_lang::doc_kind::doc_kind_of(path, b"") == forge_lang::doc_kind::DocKind::Dwg
 }
 
 /// A file's name, as its tab and title show it.
@@ -388,6 +405,7 @@ impl Gui {
         warm_shell.out.clear();
         Gui {
             sync_note_at: None,
+            signin_job: None,
             audit_shapes: None,
             photo: None,
             recording: None,
@@ -450,9 +468,12 @@ impl Gui {
             explode: Default::default(),
             body_rows: None,
             inspector: Default::default(),
+            simp: Default::default(),
             fg_previewed: None,
             fg_marks_was: Default::default(),
+            cam_chain_marks: Default::default(),
             fg_then: None,
+            tinted_pastel: None,
             docs: Vec::new(),
             active: 0,
             watch: Default::default(),
@@ -519,66 +540,69 @@ impl Gui {
             }
             return true;
         }
+        // what the file is: forge_lang's one rule (its header; a part, assembly or sheet metal
+        // part by what it calls), read once
         if path.ends_with(".fg")
             && let Ok(src) = forge_dirs::fs::read_to_string(path)
         {
-            if forge_lang::pcb::is_board(&src) {
-                return match crate::shell::pcb::Editor::open(Some(path), src) {
-                    Ok(e) => {
-                        self.shell.pcb = Some(e);
-                        self.shell.name = name_of(path);
-                        self.shell.tab = 0;
-                        true
-                    }
-                    Err(e) => {
-                        self.shell.status = e;
-                        false
-                    }
-                };
-            }
-            if forge_lang::schematic::is_document(&src) {
-                return match crate::shell::electronics::Editor::open(Some(path), src) {
-                    Ok(editor) => {
-                        self.shell.name = name_of(path);
-                        self.shell.electronics = Some(editor);
-                        self.shell.tab = 0;
-                        true
-                    }
-                    Err(msg) => {
-                        self.shell.status = msg;
-                        false
-                    }
-                };
-            }
-        }
-        // a drawing opens in the Drawing environment
-        if path.ends_with(".fg")
-            && forge_dirs::fs::read_to_string(path).is_ok_and(|s| forge_lang::drawing::is_drawing(&s))
-        {
-            match crate::shell::drawing::DrawingEnv::open(path) {
-                Ok(env) => self.shell.open_drawing(env),
-                Err(e) => {
-                    self.shell.status = e;
+            use forge_lang::doc_kind::DocKind as K;
+            match forge_lang::doc_kind::doc_kind(&src) {
+                // a footprint library has no editor yet: said, not opened as an empty part
+                K::FootprintLibrary => {
+                    self.shell.status = format!(
+                        "{} is a footprint library: the app can't show or edit one yet. Open a board that uses it, or edit its text",
+                        name_of(path)
+                    );
                     return false;
                 }
-            }
-            return true;
-        }
-        // a robot document: its source with the Robot panel
-        if path.ends_with(".fg")
-            && forge_dirs::fs::read_to_string(path).is_ok_and(|s| forge_lang::robot::is_robot(&s))
-        {
-            return self.open_robot(path);
-        }
-        // a machining document opens in the Manufacture workspace, over its part
-        if path.ends_with(".fg")
-            && let Ok(s) = forge_dirs::fs::read_to_string(path)
-        {
-            if forge_cam_lang::is_machining(&s) {
-                return self.open_cam(path, &s);
-            }
-            if gui_fea::is_structural(&s) {
-                return self.open_fea(path, &s);
+                K::Pcb => {
+                    return match crate::shell::pcb::Editor::open(Some(path), src) {
+                        Ok(e) => {
+                            self.shell.pcb = Some(e);
+                            self.shell.name = name_of(path);
+                            self.shell.tab = 0;
+                            true
+                        }
+                        Err(e) => {
+                            self.shell.status = e;
+                            false
+                        }
+                    };
+                }
+                K::Schematic | K::SymbolLibrary => {
+                    return match crate::shell::electronics::Editor::open(Some(path), src) {
+                        Ok(editor) => {
+                            self.shell.name = name_of(path);
+                            self.shell.electronics = Some(editor);
+                            self.shell.tab = 0;
+                            true
+                        }
+                        Err(msg) => {
+                            self.shell.status = msg;
+                            false
+                        }
+                    };
+                }
+                // a drawing opens in the Drawing environment
+                K::Drawing => {
+                    match crate::shell::drawing::DrawingEnv::open(path) {
+                        Ok(env) => self.shell.open_drawing(env),
+                        Err(e) => {
+                            self.shell.status = e;
+                            return false;
+                        }
+                    }
+                    return true;
+                }
+                // a URDF setup: its source in the URDF environment
+                K::Urdf => return self.open_urdf(path),
+                // a structural study opens in its own tab, over the parts it studies (its header as
+                // the study's own check reads it, as machining's is)
+                K::Structural if gui_fea::is_structural(&src) => return self.open_fea(path, &src),
+                // a machining document opens in the Manufacture workspace, over its part (its
+                // header as the CAM language reads it: a first statement `machining`)
+                K::Machining if forge_cam_lang::is_machining(&src) => return self.open_cam(path, &src),
+                _ => {}
             }
         }
         if path.ends_with(".fg") {
@@ -660,6 +684,7 @@ impl Gui {
     /// The parts' colours as the setting has them: an assembly's per occurrence's file, a part's
     /// by its own name.
     pub fn part_colours(&mut self) {
+        self.tinted_pastel = Some(self.shell.view.pastel);
         if self.fg_asm.is_some() {
             self.asm_show();
             return;
@@ -698,6 +723,10 @@ impl Gui {
         let t = self.shell.theme;
         r.back_colour = viewcube::rgb(t.view);
         r.look = self.shell.settings.look();
+        // the document's own lights, where it has them (`lights(..)`), over the app's style
+        if let Some(d) = self.shell.fg.as_ref().and_then(|f| f.lights.as_ref()) {
+            r.look.lighting = crate::look::doc_lighting(d);
+        }
         // the cube in the scheme's light or dark, as the view behind it is
         let [x, y, z] = if r.look.backdrop == crate::look::Backdrop::Solid {
             r.back_colour
@@ -707,6 +736,11 @@ impl Gui {
         let light = 0.2126 * x + 0.7152 * y + 0.0722 * z > 0.25;
         r.cube_palette = if light { viewcube::LIGHT } else { viewcube::DARK };
         r.style = self.shell.view.style;
+        r.analysis = self
+            .shell
+            .inspect
+            .analysis
+            .map_or(crate::render::Analysis::None, |a| a.render());
     }
 
     /// The viewport's size in device pixels, at least one.
@@ -987,13 +1021,17 @@ impl Gui {
     }
 
     /// A shortcut's command: one the chrome has an action for, or done here on the view.
-    fn key_command(&mut self, k: KeyCmd) -> Option<Action> {
+    pub fn key_command(&mut self, k: KeyCmd) -> Option<Action> {
         use winit::keyboard::KeyCode as K;
         let code = match k {
             KeyCmd::Undo => return Some(Action::Undo),
             KeyCmd::Redo => return Some(Action::Redo),
             KeyCmd::Open => return Some(Action::Open),
             KeyCmd::Home => return Some(Action::Home),
+            KeyCmd::HomePage => {
+                self.shell.home.show();
+                return None;
+            }
             KeyCmd::FitAll => return Some(Action::FitAll),
             KeyCmd::Measure => {
                 if self.shell.fg.is_some() {
@@ -1009,6 +1047,10 @@ impl Gui {
             KeyCmd::Rename | KeyCmd::Delete | KeyCmd::Markup | KeyCmd::Photo | KeyCmd::Record => return None,
             KeyCmd::FitSelected => K::KeyF,
             KeyCmd::Section => K::KeyS,
+            // an assembly's E is its Explode button: one command, one state, the button saying it
+            KeyCmd::Explode if self.shell.fg.as_ref().is_some_and(|p| p.asm.is_some()) => {
+                return Some(Action::Fg(crate::shell::FgCmd::Explode));
+            }
             KeyCmd::Explode => K::KeyE,
             KeyCmd::Lines | KeyCmd::Ao => K::KeyL,
         };
@@ -1021,7 +1063,10 @@ impl Gui {
                 true
             }
             KeyCmd::Ao => {
-                v.renderer.ao = !v.renderer.ao;
+                // the setting Settings' "Ambient shadows" shows, for every view (it was this
+                // view's own flag, the checkbox left saying on)
+                let s = &mut self.shell.settings;
+                s.ambient_shadows = !s.ambient_shadows;
                 true
             }
             _ => v.nav.key(code, &v.scene),
@@ -1086,6 +1131,15 @@ impl Gui {
         self.versions_frame();
         let mut host = Vec::new();
         for a in std::mem::take(&mut self.shell.out) {
+            // Save (Ctrl+S) in the URDF environment writes a setup not yet written too, then the
+            // document as ever
+            if a == Action::Fg(crate::shell::FgCmd::Save)
+                && self.shell.urdf_on()
+                && let Some(p) = &mut self.shell.urdf
+                && p.pending.is_some()
+            {
+                p.out.push(crate::shell::urdf::UrdfAct::Save);
+            }
             let a = match a {
                 Action::Key(k) => match self.key_command(k) {
                     Some(a) => a,
@@ -1095,6 +1149,10 @@ impl Gui {
                     self.shell.prefs.open = !self.shell.prefs.open;
                     continue;
                 }
+                Action::ShowHome => {
+                    self.shell.home.show();
+                    continue;
+                }
                 Action::Look(g) => {
                     let s = &mut self.shell.settings;
                     s.set_toggle(g, !s.toggle(g));
@@ -1102,6 +1160,10 @@ impl Gui {
                 }
                 Action::EnterEnv(id) => {
                     self.env_enter(id);
+                    continue;
+                }
+                Action::NewUrdfSetup => {
+                    self.urdf_new_setup();
                     continue;
                 }
                 Action::ExitEnv => {
@@ -1118,6 +1180,17 @@ impl Gui {
                 }
                 a => a,
             };
+            // File › Export STEP: made here, offered as a file to keep (a save dialog, a download)
+            if let Action::ExportStep(ap242) = a {
+                if let Some(s) = &self.fg {
+                    let name = self.shell.name.clone();
+                    match crate::fg::step_offer(&s.src, s.path.as_deref(), &name, ap242) {
+                        Ok(o) => self.shell.offer = Some(o),
+                        Err(e) => self.shell.status = format!("Not exported: {e}"),
+                    }
+                }
+                continue;
+            }
             if let Action::PartColours(on) = a {
                 self.shell.view.pastel = on;
                 self.part_colours();
@@ -1188,6 +1261,8 @@ impl Gui {
                     self.new_typed_document(crate::shell::docs::DocKind::Pcb);
                     continue;
                 }
+                // Manage's links; the exports go on to the host's file dialog or download
+                Action::Eda(c) if self.eda(c) => continue,
                 Action::Undo | Action::Redo if self.shell.pcb.is_some() => {
                     self.shell.pcb.as_mut().unwrap().step(a == Action::Redo);
                     self.sync_tab();
@@ -1304,6 +1379,42 @@ impl Gui {
                             }
                         }
                         self.apply_fg();
+                        continue;
+                    }
+                    Action::StartSketch3d => {
+                        let taken: Vec<String> = self
+                            .shell
+                            .fg
+                            .as_ref()
+                            .map(|p| p.feats.iter().map(|f| f.id.clone()).collect())
+                            .unwrap_or_default();
+                        self.shell.space_draw = Some(crate::shell::fgspace::SpaceDraw::new(&taken));
+                        continue;
+                    }
+                    Action::FinishSketch3d => {
+                        if let Some(d) = self.shell.space_draw.take() {
+                            match d.text() {
+                                Some(text) => {
+                                    if let Some(p) = self.shell.fg.as_mut() {
+                                        p.out.push(crate::shell::fg::FgAct::Apply(
+                                            forge_lang::error::Op::AddFeature { before: None, text },
+                                        ));
+                                    }
+                                    self.shell.status = format!("3D sketch {} written", d.id);
+                                    self.apply_fg();
+                                }
+                                None => {
+                                    self.shell.status =
+                                        "A 3D sketch needs a line: place two points at least".into();
+                                    self.shell.space_draw = Some(d);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    Action::CancelSketch3d => {
+                        self.shell.space_draw = None;
+                        self.shell.status.clear();
                         continue;
                     }
                     Action::StartSketch => {
@@ -1511,6 +1622,7 @@ impl Gui {
         let t0 = now_ms();
         let mut times = Times::default();
         self.target_px = size;
+        self.signin_poll();
         if let Some(why) = self.gpu_failed.lock().expect("no panics while held").as_ref() {
             self.shell.status = format!("GPU error: {}", why.lines().next().unwrap_or(""));
             self.view = None;
@@ -1578,7 +1690,9 @@ impl Gui {
                     crate::shell::fea_ribbon::Kind::Shell
                 };
                 gui_fea_view::press(ui.ctx(), shell.fea_tools.kind, keys);
-                fea_action = if session.is_solid_assembly() {
+                // egui may run this closure twice in a frame (a discard pass), the second with
+                // the input already taken: a press is in the first pass's answer, kept
+                let shown = if session.is_solid_assembly() {
                     gui_fea_assembly_view::solids::show(ui, shell.view_rect, session, &mut shell.places)
                 } else if session.is_assembly() {
                     gui_fea_assembly_view::show(ui, shell.view_rect, session, &mut shell.places)
@@ -1587,9 +1701,18 @@ impl Gui {
                 } else {
                     gui_fea_view::show(ui, shell.view_rect, session, &mut shell.places)
                 };
+                if shown.is_some() {
+                    fea_action = shown;
+                }
                 shell.fea_tools.state = gui_fea_view::reported(ui.ctx());
             }
         });
+        // a sketch drag holds the press: no selection window comes of it
+        if self.shell.sketch.as_ref().is_some_and(|m| m.drag.is_some())
+            && let Some(v) = &mut self.view
+        {
+            v.nav.grab();
+        }
         if let Some(a) = &mut self.audit_shapes {
             a.clone_from(&output.shapes);
         }
@@ -1612,6 +1735,10 @@ impl Gui {
         self.sync_tab();
         self.save_settings();
         self.inspect_tick();
+        // an answer came: drawn again, so the panel lays out what it says
+        if self.simplify_tick() {
+            animating = true;
+        }
         self.sheet_frame();
         self.env_frame();
         self.bendsim_frame();
@@ -1622,7 +1749,7 @@ impl Gui {
         if self.explode_tick() {
             animating = true;
         }
-        if self.robot_tick() {
+        if self.urdf_tick() {
             animating = true;
         }
         self.body_eye();
@@ -1701,9 +1828,18 @@ impl Gui {
             }
         }
         if let Some(mut v) = self.view.take() {
-            let was = (v.renderer.back_colour, v.renderer.look.clone());
+            let was = (
+                v.renderer.back_colour,
+                v.renderer.look.clone(),
+                v.renderer.analysis,
+            );
             self.theme_view(&mut v.renderer);
-            v.dirty |= was != (v.renderer.back_colour, v.renderer.look.clone());
+            v.dirty |= was
+                != (
+                    v.renderer.back_colour,
+                    v.renderer.look.clone(),
+                    v.renderer.analysis,
+                );
             // the background's picture, read when its file changes
             let s = &self.shell.settings;
             let want =
@@ -1792,7 +1928,26 @@ impl Gui {
                 Some(st) if simulating => gui_camsim::geometry(st, &v.nav.camera, v.size, &mut world),
                 _ => vec![],
             };
-            let behind = extra_behind;
+            let mut behind = extra_behind;
+            // the CAM op dialog's chain of edges, where it was picked (the part is the
+            // simulation's while it shows, so its marks would not be seen)
+            if let (Some(st), Some(w)) = (self.shell.camsim.as_deref(), self.shell.cam.as_mut())
+                && simulating
+                && let Some((setup, lines)) = w.chain_lines()
+            {
+                let c = self.shell.theme.accent;
+                let c = [c.r(), c.g(), c.b()].map(|x| x as f32 / 255.0);
+                let eye = gui_camsim::eye_of(&v.nav.camera, v.size);
+                gui_camsim::part_lines(
+                    st,
+                    &eye,
+                    &setup,
+                    lines,
+                    [c[0], c[1], c[2], 1.0],
+                    &mut world,
+                    &mut behind,
+                );
+            }
             let marks = {
                 let quiet = self
                     .shell
@@ -1815,6 +1970,40 @@ impl Gui {
                 if let (Some(p), Some(g)) = (self.shell.fg.as_ref(), self.fg_walls.first()) {
                     m.extend(crate::thermo_view::marks(&p.thermo, g));
                 }
+                // the CAM op dialog's chain of edges, picked in the view: drawn chosen
+                let chain = self
+                    .shell
+                    .cam
+                    .as_ref()
+                    .and_then(|w| w.op_dlg.as_ref())
+                    .map(|d| d.get("chain").to_string())
+                    .unwrap_or_default();
+                if chain != self.cam_chain_marks.0 {
+                    let handles = crate::shell::cam::chain_handles(&chain);
+                    let mut edges = vec![];
+                    if let (false, Some(body), Some(an)) = (
+                        handles.is_empty(),
+                        self.inspector.data.as_ref().and_then(|d| d.bodies.first()),
+                        self.fg_anchors.as_ref(),
+                    ) {
+                        let hs = forge_agent::select::handles(body);
+                        for (name, h) in &hs {
+                            if handles.contains(h)
+                                && let Some(k) = an.edge_names.iter().position(|n| n == name)
+                            {
+                                edges.push(k as u32);
+                            }
+                        }
+                    }
+                    self.cam_chain_marks = (chain, edges);
+                }
+                m.extend(self.cam_chain_marks.1.iter().map(|&e| Mark {
+                    placement: 0,
+                    entity: Entity::Edge(e),
+                    selected: true,
+                    second: false,
+                    warn: false,
+                }));
                 // the browser's chosen row: the faces it made
                 m.extend(self.fg_marks_was.0.iter().map(|&f| Mark {
                     placement: 0,
@@ -2122,6 +2311,22 @@ impl Drop for Headless {
     }
 }
 
+/// A file dropped on the headless window: its path, read when asked.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+struct PathDrop(std::path::PathBuf);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl egui::DroppedFile for PathDrop {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub struct Headless {
     pub gui: Gui,
@@ -2133,14 +2338,41 @@ pub struct Headless {
     queue: wgpu::Queue,
     time: f64,
     pending: Vec<egui::Event>,
+    /// Files dragged over the window, and dropped on it, for the next frame.
+    hovering: Vec<egui::HoveredFile>,
+    dropping: Vec<egui::DroppedFileHandle>,
     pointer: egui::Pos2,
     /// Each step's frame on the UI thread (ms, the GPU's wait after it left out), while `Some`:
     /// the big-model bench's (research/big-render).
     pub frame_log: Option<Vec<[f64; 5]>>,
 }
 
+/// Asks egui for a discard pass at the end of every pass that saw a pointer button go down or come
+/// up: the second pass runs with the input taken, as a layout change in a click's frame makes it run.
+#[cfg(not(target_arch = "wasm32"))]
+struct DiscardOnRelease;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl egui::Plugin for DiscardOnRelease {
+    fn debug_name(&self) -> &'static str {
+        "discard on release"
+    }
+
+    fn on_end_pass(&mut self, ui: &mut egui::Ui) {
+        if ui.input(|i| i.pointer.any_pressed() || i.pointer.any_released()) {
+            ui.ctx().request_discard("a test's discard pass on a click");
+        }
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 impl Headless {
+    /// From now on every click's frame runs twice, the second pass with no input: a test's
+    /// presses must survive it (they do in a real frame whose layout changed).
+    pub fn discard_on_release(&mut self) {
+        self.gui.ctx.add_plugin(DiscardOnRelease);
+    }
+
     pub fn new(size: (f32, f32), scale: f32) -> Result<Headless, String> {
         // One headless GPU set-up at a time in a process: the instance, adapter and device
         // together. Tests make one each, at once. On lavapipe (CI's software Vulkan),
@@ -2187,6 +2419,8 @@ impl Headless {
             queue,
             time: 0.0,
             pending: Vec::new(),
+            hovering: Vec::new(),
+            dropping: Vec::new(),
             pointer: egui::Pos2::ZERO,
             frame_log: None,
         })
@@ -2254,6 +2488,9 @@ impl Headless {
             time: Some(self.time),
             focused: true,
             events: std::mem::take(&mut self.pending),
+            // held over the window every frame until dropped (as a drag is)
+            hovered_files: self.hovering.clone(),
+            dropped_files: std::mem::take(&mut self.dropping),
             ..Default::default()
         };
         self.time += 1.0 / 60.0;
@@ -2425,6 +2662,27 @@ impl Headless {
         self.pending.push(egui::Event::Copy);
     }
 
+    /// Files held over the window at the pointer from the next frame until dropped (as a drag
+    /// from outside); none: `hover_files(&[])`.
+    pub fn hover_files(&mut self, paths: &[&std::path::Path]) {
+        self.hovering = paths
+            .iter()
+            .map(|p| egui::HoveredFile {
+                path: Some(p.to_path_buf()),
+                ..Default::default()
+            })
+            .collect();
+    }
+
+    /// Files dropped on the window at the pointer, in the next frame.
+    pub fn drop_files(&mut self, paths: &[&std::path::Path]) {
+        self.hovering.clear();
+        self.dropping = paths
+            .iter()
+            .map(|p| -> egui::DroppedFileHandle { Arc::new(PathDrop(p.to_path_buf())) })
+            .collect();
+    }
+
     pub fn cut(&mut self) {
         self.pending.push(egui::Event::Cut);
     }
@@ -2491,6 +2749,25 @@ impl Headless {
     }
 
     /// Queues a click at the middle of what the shell last drew under this name.
+    /// A click on what's noted as `name` as the page's `app_click` gives it: the press and the
+    /// release in one frame, carrying their place, with no hover first, then the pointer gone.
+    pub fn tap(&mut self, name: &str) -> bool {
+        let Some(r) = self.placed(name) else {
+            return false;
+        };
+        for pressed in [true, false] {
+            self.pending.push(egui::Event::PointerButton {
+                pos: r.center(),
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+        }
+        self.pending.push(egui::Event::PointerGone);
+        self.step();
+        true
+    }
+
     pub fn click(&mut self, name: &str) -> bool {
         let Some(r) = self.placed(name) else {
             return false;
@@ -2566,6 +2843,134 @@ impl Headless {
 }
 
 impl Gui {
+    /// An edge of the part picked for the CAM op dialog's chain, named as `query` describes it
+    /// (`circle r=20 len=125.664 axis +z at 0,0,12`): as a click on it in the view does (a
+    /// script's pick, the web page's `pick-edge`). Says what was done.
+    pub fn cam_pick_edge(&mut self, describe: &str) -> Result<String, String> {
+        let body = self
+            .inspector
+            .data
+            .as_ref()
+            .and_then(|d| d.bodies.first())
+            .ok_or("no part in the view")?;
+        let e = body
+            .edge_ids()
+            .map(forge_agent::select::Ent::Edge)
+            .find(|&e| forge_agent::select::describe(body, e) == describe)
+            .ok_or_else(|| format!("no edge of the part is `{describe}`"))?;
+        let name = forge_agent::select::name(body, e);
+        let handle = forge_agent::select::handles(body)
+            .get(&name)
+            .cloned()
+            .ok_or("the edge has no handle")?;
+        let w = self.shell.cam.as_mut().ok_or("no machining document open")?;
+        if w.op_dlg.is_none() {
+            return Err("no op dialog".into());
+        }
+        let said = w.pick_edge(&handle);
+        self.shell.status = said.clone();
+        Ok(said)
+    }
+
+    /// Why the open part's last build may not be exported, or None: a build that failed, or a
+    /// part that is no valid solid (its measure's check problems), writes no file and says no
+    /// "Wrote"/"Exported" (research/kernel-audit/export-integrity.md).
+    pub(crate) fn export_refused(&self) -> Option<String> {
+        refused_of(self.last_built.as_ref())
+    }
+
+    /// `export_refused`, and when it refuses, the Issues window opened on the failed feature's
+    /// error (or the invalid solid's), its fixes as buttons there: the refusal is shown, not
+    /// only said.
+    pub fn export_gate(&mut self) -> Option<String> {
+        let why = self.export_refused()?;
+        self.show_refusal();
+        if let Some(d) = refused_detail(self.last_built.as_ref()) {
+            self.shell.status_detail = Some((why.clone(), d));
+        }
+        Some(why)
+    }
+
+    /// The Issues window up, for a refused export.
+    pub fn show_refusal(&mut self) {
+        if let Some(fg) = &mut self.shell.fg {
+            fg.issues_list = true;
+        }
+    }
+
+    /// What the host's export said (File > Export STL/3MF/OBJ, run off the window's thread): in
+    /// the status bar, and a refusal ("Not exported: ..") shown with the Issues window.
+    pub fn export_said(&mut self, said: String) {
+        if said.starts_with("Not exported") {
+            self.show_refusal();
+            // said once, the build's sentence; the exporter's whole chain on hover
+            let short = self.export_refused().unwrap_or_else(|| said.clone());
+            self.shell.status_detail = Some((short.clone(), said));
+            self.shell.status = short;
+            return;
+        }
+        self.shell.status = said;
+    }
+}
+
+/// `Gui::export_refused` of a build's word: one sentence, said once ("Not exported: round
+/// didn't build. The round shrinks to nothing ..; see Issues."); its whole chain is
+/// `refused_detail`'s.
+fn refused_of(b: Option<&LastBuilt>) -> Option<String> {
+    let b = b?;
+    let invalid = b.measure.as_ref().is_some_and(|m| m.problems > 0);
+    if b.ok && !invalid {
+        return None;
+    }
+    let (feature, text) = b.first_error.clone().unwrap_or((None, String::new()));
+    let what = match (&feature, invalid && b.ok) {
+        (Some(f), false) => format!("{f} didn't build"),
+        (None, false) => "the part didn't build".to_string(),
+        (Some(f), true) => format!("{f} isn't a valid solid"),
+        (None, true) => "the part isn't a valid solid".to_string(),
+    };
+    let why = plain_reason(&text, feature.as_deref());
+    Some(if why.is_empty() {
+        format!("Not exported: {what}; see Issues.")
+    } else {
+        format!("Not exported: {what}. {why}; see Issues.")
+    })
+}
+
+/// A refusal's whole chain of reasons, for the status line's hover.
+fn refused_detail(b: Option<&LastBuilt>) -> Option<String> {
+    b?.first_error.as_ref().map(|(_, t)| t.clone())
+}
+
+/// An error's words with the chain before them taken off: the feature's own name, "the kernel
+/// refused it", and the one-word kinds ("fillet: tangency: "); where it is (" (at @e..") left to
+/// the Issues window; the first letter capitalised, no closing full stop.
+pub(crate) fn plain_reason(text: &str, feature: Option<&str>) -> String {
+    let mut t = text.trim();
+    if let Some(f) = feature {
+        t = t.strip_prefix(&format!("{f}: ")).unwrap_or(t);
+    }
+    t = t.strip_prefix("the kernel refused it: ").unwrap_or(t);
+    while let Some((head, rest)) = t.split_once(": ") {
+        if !head.is_empty() && head.chars().all(|c| c.is_ascii_lowercase() || c == '_') {
+            t = rest;
+        } else {
+            break;
+        }
+    }
+    let t = t.split(" (at @").next().unwrap_or(t);
+    // the first clause: what follows (how to fix it, where) is the Issues window's and the hover's
+    let t = t.split(": ").next().unwrap_or(t);
+    let t = t.split("; ").next().unwrap_or(t);
+    let t = t.trim_end_matches('.');
+    let mut c = t.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => String::new(),
+    }
+}
+
+impl Gui {
     /// Opens a Forge (.fg) part: its worker builds it at once, and keeps its stages warm after.
     fn open_fg(&mut self, path: &str) -> bool {
         let gpu = crate::fg::gpu_of(&self.device, &self.queue, &self.adapter);
@@ -2613,8 +3018,71 @@ impl Gui {
                 true
             }
             Err(why) => {
+                // a served project with no sign-in for its server (or one it no longer takes):
+                // the Sign in window, the part opened once signed in
+                #[cfg(not(target_arch = "wasm32"))]
+                if forge_remote::wants_sign_in(&why)
+                    && self.shell.signin.is_none()
+                    && let Some(f) = crate::shell::signin::SignInForm::for_part(path, &why)
+                {
+                    self.shell.status = format!("Sign in to {} to open {}", f.remote, name_of(path));
+                    self.shell.signin = Some(f);
+                    return false;
+                }
                 self.shell.status = why;
                 false
+            }
+        }
+    }
+
+    /// A sign-in the Sign in window sent: made off the UI thread; once made, the part it was for
+    /// opens (or syncs again).
+    fn signin_poll(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Some(f) = &mut self.shell.signin
+                && f.submitted
+                && self.signin_job.is_none()
+            {
+                f.submitted = false;
+                let form = f.clone();
+                let (tx, rx) = std::sync::mpsc::channel();
+                let waker = self.waker.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(crate::shell::signin::run(&form));
+                    waker();
+                });
+                self.signin_job = Some(rx);
+            }
+            let Some(rx) = &self.signin_job else { return };
+            let Ok(got) = rx.try_recv() else { return };
+            self.signin_job = None;
+            match got {
+                Ok(()) => {
+                    // Home's servers and account as remotes.toml has them now
+                    self.shell.home.servers = None;
+                    self.shell.home.account.reload();
+                    let f = self.shell.signin.take();
+                    let remote = f.as_ref().map(|f| f.remote.clone()).unwrap_or_default();
+                    self.shell.status = format!("Signed in to {remote}");
+                    self.sync_note_at = Some(crate::plat::Instant::now());
+                    if let Some(path) = f.and_then(|f| f.retry) {
+                        match &mut self.fg {
+                            Some(s) if s.path.as_deref() == Some(path.as_str()) => {
+                                if let Err(why) = s.resync() {
+                                    self.shell.status = why;
+                                }
+                            }
+                            _ => self.shell.open_paths.push(path),
+                        }
+                    }
+                }
+                Err(why) => {
+                    if let Some(f) = &mut self.shell.signin {
+                        f.busy = false;
+                        f.error = Some(why);
+                    }
+                }
             }
         }
     }
@@ -2678,6 +3146,41 @@ impl Gui {
         {
             p.sync_paused = s.sync_paused.clone();
         }
+        // a served part's people, state and refusal list (collab.rs); the feature this user has
+        // open, said to the others once per change
+        if let Some(p) = &mut self.shell.fg {
+            if s.sync.is_some() {
+                let c = p.collab.get_or_insert_with(Default::default);
+                c.offline = s.offline();
+                // offline, who is in the part is not known: no bubbles rather than stale ones
+                c.people = if c.offline { vec![] } else { s.people.clone() };
+                c.waiting = s.waiting();
+                c.released = s.released.clone();
+                c.refused = s
+                    .refused
+                    .iter()
+                    .map(|r| crate::shell::collab::RefusedRow {
+                        id: r.id,
+                        what: match &r.edit {
+                            forge_sync::Edit::One(op) => crate::shell::fg::op_label(op),
+                            forge_sync::Edit::Batch(ops) => match ops.first() {
+                                Some(op) => {
+                                    format!("{} (and {} more)", crate::shell::fg::op_label(op), ops.len() - 1)
+                                }
+                                None => "An empty edit".into(),
+                            },
+                        },
+                        why: crate::shell::collab::refusal_words(&r.refusal.text()),
+                    })
+                    .collect();
+                if c.said_feature.as_ref() != Some(&p.selected) {
+                    c.said_feature = Some(p.selected.clone());
+                    s.set_presence(p.selected.clone());
+                }
+            } else {
+                p.collab = None;
+            }
+        }
         for m in msgs {
             let mut b = match m {
                 crate::fg::Msg::Built(b) => *b,
@@ -2730,13 +3233,20 @@ impl Gui {
                     .iter()
                     .map(|i| format!("{:?}: {}", i.severity, i.text))
                     .collect(),
+                first_error: b
+                    .issues
+                    .iter()
+                    .find(|i| i.severity == crate::shell::fg::Severity::Error && i.asm.is_none())
+                    .map(|i| (i.feature.clone(), i.text.clone())),
             });
+            let refused = refused_of(self.last_built.as_ref());
             if let Some(p) = &mut self.shell.fg {
                 p.summary = b.summary(crate::shell::ux::System::of_doc(self.shell.units));
                 // a part that gained a component is an assembly now (and back)
                 p.assembly = b.asm.is_some();
                 p.feats = b.feats;
                 p.params = b.params;
+                p.configs = b.configs;
                 p.issues = b.issues;
                 if let Some(u) = &b.undrawn {
                     p.undrawn = u.clone();
@@ -2744,6 +3254,7 @@ impl Gui {
                 if let Some(c) = b.cutlist {
                     p.cutlist = c;
                 }
+                p.cutlist_refused = refused.clone();
                 if p.selected.as_ref().is_some_and(|k| {
                     !p.feats.iter().any(|f| {
                         f.id == *k || f.id.starts_with(&format!("{k}.")) || f.id.starts_with(&format!("{k}["))
@@ -2794,6 +3305,19 @@ impl Gui {
                             file: o.file.clone(),
                             drawn: o.placement.is_some(),
                             tooling: o.tooling.is_some(),
+                            restricted: s
+                                .restricted
+                                .iter()
+                                .find(|l| {
+                                    o.file == **l
+                                        || o.file == format!("?{l}")
+                                        || o.file.ends_with(&format!("/{l}"))
+                                })
+                                .map(|l| {
+                                    crate::shell::fgasm::restricted_hint(
+                                        s.restricted_at.get(l).map(String::as_str),
+                                    )
+                                }),
                         })
                         .collect(),
                     dir,
@@ -2807,6 +3331,20 @@ impl Gui {
                 ap.joints = a.joints.clone();
                 ap.mobility = a.mobility;
                 ap.bom = a.bom.clone();
+                ap.bom_lines = a.bom_lines.clone();
+                if ap.bom_spec != a.bom_spec {
+                    // the document's own changed: the dialog shows it
+                    ap.bom_edit = None;
+                }
+                ap.bom_spec = a.bom_spec.clone();
+                ap.explode_views = a.explodes.clone();
+                if ap
+                    .explode_view
+                    .as_ref()
+                    .is_some_and(|n| !a.explodes.iter().any(|v| &v.name == n))
+                {
+                    ap.explode_view = None;
+                }
                 ap.expects = a.expects.clone();
                 p.thermo.asm_files = a.thermo_files.clone();
                 if a.overlap.is_some() {
@@ -2836,16 +3374,16 @@ impl Gui {
                 // an assembly's own line says it all: no part summary ("nothing built") above it
                 p.summary.clear();
                 self.shell.status = format!(
-                    "{} occurrences · {} parts · DOF {}{}",
-                    ap.occ.len(),
-                    ap.bom.len(),
+                    "{} · {} · DOF {}{}",
+                    crate::shell::fg::plural(ap.occ.len(), "occurrence"),
+                    crate::shell::fg::plural(ap.bom.len(), "part"),
                     ap.mobility,
                     crate::shell::harness_ui::status(&ap.harnesses, &p.issues)
                 );
                 self.fg_asm = Some((a.occ.clone(), a.placed.clone()));
                 self.fg_asm_boxes = a.boxes.clone();
                 self.explode.stale();
-                Self::robot_solved(&mut self.shell.robot);
+                Self::urdf_solved(&mut self.shell.urdf);
                 asm_moved = true;
                 // which part is placed where changed: the view made again, the camera kept
                 if let Some(all) = restaged {
@@ -2924,6 +3462,15 @@ impl Gui {
             let (rows, walls): (Vec<_>, Vec<_>) = b.thermos.into_iter().unzip();
             if let Some(p) = &mut self.shell.fg {
                 p.thermos = rows;
+                if let Some(c) = b.campaths {
+                    p.campaths = c;
+                }
+                if let Some(l) = b.looks {
+                    p.looks = l;
+                }
+                if let Some(l) = b.lights {
+                    p.lights = l;
+                }
             }
             // the last forming's meshes and maps let go off the window's thread: freeing them
             // here held up a frame (a fifth of a second on the cup)
@@ -3075,8 +3622,29 @@ impl Gui {
                     let _ = self.fg_apply(op);
                 }
                 crate::shell::fg::FgAct::Save => self.fg_save(),
+                crate::shell::fg::FgAct::Release(reason) => {
+                    if let Some(s) = &mut self.fg
+                        && s.release(&reason)
+                    {
+                        self.shell.status = "Release asked for: the server builds and signs it".into();
+                        self.sync_note_at = Some(crate::plat::Instant::now());
+                    }
+                }
+                crate::shell::fg::FgAct::DismissRefused(id) => {
+                    if let Some(s) = &mut self.fg {
+                        s.dismiss_refused(id);
+                    }
+                }
                 // after the rest, which are this document's
-                crate::shell::fg::FgAct::OpenFile(path) => self.shell.open_paths.push(path),
+                crate::shell::fg::FgAct::OpenFile(path) => {
+                    // a hosted part shared as geometry only is not opened (nor its source shown)
+                    if self.fg.as_ref().is_some_and(|s| s.is_restricted(&path)) {
+                        self.shell.status = crate::shell::fgasm::restricted_why(&path);
+                        self.sync_note_at = Some(crate::plat::Instant::now());
+                    } else {
+                        self.shell.open_paths.push(path)
+                    }
+                }
                 crate::shell::fg::FgAct::Tool(op) => {
                     if self.fg_apply(op).is_ok()
                         && let Some(p) = &mut self.shell.fg
@@ -3103,6 +3671,7 @@ impl Gui {
                 crate::shell::fg::FgAct::AsmLocate => self.asm_locate(),
                 crate::shell::fg::FgAct::AsmZoom(k) => self.asm_zoom(k),
                 a @ (crate::shell::fg::FgAct::AsmOps(_)
+                | crate::shell::fg::FgAct::Ops(_)
                 | crate::shell::fg::FgAct::AsmPreview(_)
                 | crate::shell::fg::FgAct::AsmPlace { .. }
                 | crate::shell::fg::FgAct::AsmBrowse
@@ -3175,8 +3744,9 @@ impl Gui {
             Ok(reach) => {
                 self.shell.status = match reach {
                     Some(r) => format!(
-                        "{label}: {} values in {}{}",
+                        "{label}: {} value{} in {}{}",
                         r.values,
+                        if r.values == 1 { "" } else { "s" },
                         r.features.join(", "),
                         if r.structural {
                             " (structural: re-runs)"
@@ -3564,6 +4134,29 @@ impl Gui {
             self.fg_edit_sketch(id);
             return;
         }
+        if kind == "sketch3d" {
+            self.shell.status = format!(
+                "{id} is a 3D sketch: its rows are changed in the part's .fg text (or by the agent); 3D Sketch draws a new one"
+            );
+            return;
+        }
+        // a camera path is played and recorded in Capture: its settings, the path chosen
+        // a document's lights are set in Render Studio's Lighting, its looks in its Looks
+        if kind == "lights" || kind == "look" {
+            if kind == "look" {
+                self.shell.studio.look_sel = Some(id.to_string());
+            }
+            self.shell.out.push(crate::shell::Action::EnterEnv(
+                crate::shell::env::EnvId::RenderStudio,
+            ));
+            return;
+        }
+        if kind == "camera_path" {
+            let c = &mut self.shell.capture;
+            (c.settings_open, c.strip, c.preview_t, c.preview_seek) = (true, true, 0.0, true);
+            c.path = Some(id.to_string());
+            return;
+        }
         if crate::shell::sheet::is_sheet_kind(&kind) {
             self.shell.sheet.edit_req = Some(id.into());
             return;
@@ -3793,9 +4386,20 @@ impl Gui {
         if let Some(w) = &mut self.shell.cam
             && w.op_dlg.is_some()
         {
-            self.shell.status = match &text {
-                Ok(t) => w.pick(t),
-                Err(e) => e.text(),
+            // an edge of the part joins the op's chain, by its handle (as `query` lists it)
+            let handle = edge.and_then(|k| {
+                let body = self.inspector.data.as_ref()?.bodies.first()?.clone();
+                let e = forge_agent::select::Ent::Edge(forge_topo::EdgeId(k));
+                forge_agent::select::handles(&body)
+                    .get(&forge_agent::select::name(&body, e))
+                    .cloned()
+            });
+            self.shell.status = match (&handle, &text) {
+                (Some(h), _) => w.pick_edge(h),
+                _ => match &text {
+                    Ok(t) => w.pick(t),
+                    Err(e) => e.text(),
+                },
             };
             v.nav.selected.clear();
             v.clicked.clear();
@@ -4137,6 +4741,11 @@ impl Gui {
             Ok(()) => format!("Saved {path}"),
             Err(why) => why.clone(),
         };
+        if saved.is_ok() {
+            // Home's thumbnail, drawn off the UI thread from the text just written
+            crate::home_thumb::after_save(&path, &s.src);
+            self.shell.home.docs.rescan();
+        }
         if saved.is_ok() && !(cfg!(target_arch = "wasm32") && s.served()) {
             self.versions_saved(&path, None);
         }

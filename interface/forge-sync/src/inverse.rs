@@ -36,19 +36,39 @@ fn candidate(
     known: Option<&[(ParamKey, Option<Literal>)]>,
 ) -> Option<Op> {
     Some(match op {
-        Op::SetParam { param, .. } => Op::SetParam {
-            param: param.clone(),
-            value: match known {
-                Some(k) => k.iter().find(|(p, _)| p == param)?.1?,
-                None => literal(before, param)?,
-            },
-        },
+        // a number back as it was (from `known` where given: a component's evaluated value);
+        // an equation written back as its text
+        Op::SetParam { param, .. } | Op::SetParamText { param, .. } => {
+            let value = match known {
+                Some(k) => k.iter().find(|(p, _)| p == param)?.1,
+                None => literal(before, param),
+            };
+            match value {
+                Some(value) => Op::SetParam {
+                    param: param.clone(),
+                    value,
+                },
+                None => Op::SetParamText {
+                    param: param.clone(),
+                    text: rhs_text(before, param)?,
+                },
+            }
+        }
         Op::Rename { from, to } => Op::Rename {
             from: to.clone(),
             to: from.clone(),
         },
         Op::Suppress { id } => Op::Unsuppress { id: id.clone() },
         Op::Unsuppress { id } => Op::Suppress { id: id.clone() },
+        // the file it was placed from, every reference written back
+        Op::ReplaceOccurrence { id, remap, .. } => {
+            let was = forge_lang::replace::file_of(before, id)?;
+            Op::ReplaceOccurrence {
+                id: id.clone(),
+                file: was,
+                remap: remap.iter().map(|(a, b)| (b.clone(), a.clone())).collect(),
+            }
+        }
         Op::AddFeature { text, .. } => {
             // the one name the added statement binds
             let names = bound(&syntax::parse(text).ok()?);
@@ -105,6 +125,20 @@ fn candidate(
 }
 
 /// The literal a param is set to in `src`.
+/// A param's right side as `src` writes it.
+fn rhs_text(src: &str, key: &ParamKey) -> Option<String> {
+    let prog = syntax::parse(src).ok()?;
+    prog.iter().find_map(|s| match &s.kind {
+        syntax::StmtKind::Shared { name, value } if key.owner.is_empty() && *name == key.name => src
+            .get(value.span.lo as usize..value.span.hi as usize)
+            .map(str::to_string),
+        syntax::StmtKind::Param { owner, name, value } if *owner == key.owner && *name == key.name => src
+            .get(value.span.lo as usize..value.span.hi as usize)
+            .map(str::to_string),
+        _ => None,
+    })
+}
+
 fn literal(src: &str, key: &ParamKey) -> Option<forge_lang::error::Literal> {
     forge_lang::edit::handles(src)
         .into_iter()
@@ -169,6 +203,23 @@ param lid.t = 2
 lid = extrude(tab, t, new: true)
 post = extrude(tab, 9, new: true)
 ";
+
+    #[test]
+    fn a_replaced_occurrence_is_put_back_exactly() {
+        let before = "a = part(\"pin.fg\", ground: true)\nj = fastened(a.pin.start, a.pin.end)\n";
+        let op = Op::ReplaceOccurrence {
+            id: "a".into(),
+            file: "stem.fg".into(),
+            remap: vec![("pin.start".into(), "stem.start".into())],
+        };
+        let after = forge_lang::edit::apply(before, &op).unwrap();
+        assert_eq!(
+            after,
+            "a = part(\"stem.fg\", ground: true)\nj = fastened(a.stem.start, a.pin.end)\n"
+        );
+        let back = inverse(before, &op, &after).expect("exact");
+        assert_eq!(forge_lang::edit::apply(&after, &back).unwrap(), before);
+    }
 
     #[test]
     fn inverses_are_exact() {

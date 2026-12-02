@@ -224,8 +224,8 @@ pub const FIXTURES: &[Fixture] = &[
         tabs: &["Harness"],
     },
     Fixture {
-        name: "robot",
-        file: Some("robot/arm2_robot.fg"),
+        name: "urdf",
+        file: Some("urdf/arm2.urdf.fg"),
         setup: Setup::None,
         tabs: DESIGN,
     },

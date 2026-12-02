@@ -1,0 +1,11 @@
+# The nightly backup (deploy/backup.sh): a pg_dump of the database to the backup disk.
+[Unit]
+Description=forgeCAD nightly database dump
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=postgres
+Environment=FORGE_DB=forgecad
+Environment=FORGE_BACKUP=/backup/forgecad
+ExecStart=/usr/local/lib/forgecad/backup.sh

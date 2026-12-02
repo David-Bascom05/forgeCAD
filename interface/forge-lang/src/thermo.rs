@@ -1108,11 +1108,9 @@ const ARGS: &[&str] = &[
 ];
 
 /// The materials a document finds: its project's library (materials/ beside it), the user's, then
-/// ForgeCAD's; a session kept to its root reads only ForgeCAD's.
+/// ForgeCAD's; a session kept to its root reads its project's inside the root and never the
+/// user's (`props::libraries`).
 fn library(ev: &Eval) -> ft::FormShop {
-    if ev.root.is_some() {
-        return ft::placeholder();
-    }
     let libs = crate::props::libraries(ev);
     ft::shop_of(libs.all().map(|x| x.1))
 }

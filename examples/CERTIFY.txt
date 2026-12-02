@@ -1,0 +1,36 @@
+# Every shipped machining example and machine setup, with the exit `forgecad` gives it today.
+# tools/ci/cam-certify.sh runs each (`forgecad cam F certify`, `forgecad machine F`) and fails
+# when an exit differs, or when an example is missing from this list. A change that moves a
+# line moves it here, in its own commit, judged (as the kept programs).
+#   0  certified in full, no violation
+#   3  no violation, certified in part (a setup not placed, or the leftover not computed)
+#   1  refused: by design (the example shows a refusal), or an open fault named here
+#
+# exit  file                                         why, when not 0
+3  examples/machined/block_m6_cam.fg            leftover (G4) not computed
+0  examples/machined/bracket_cam.fg
+0  examples/machined/clamp_bar_cam.fg
+0  examples/machined/flange_cam.fg
+0  examples/machined/flange_shop_cam.fg        the shop's own post (cam/posts/shop-fanuc.toml)
+1  examples/machined/manifold_cam.fg            open fault on main: rough's 2.5D height on a non-straight wall, the thread mill's pitch, two holders into the stock (research/cam/gaps-plan.md)
+3  examples/machined/mold_core_cam.fg           leftover (G4) not computed
+3  examples/machined/mold_core_finish_cam.fg    leftover (G4) not computed
+3  examples/machined/loft_core_cam.fg           leftover (G4) not computed; the loft's walls as patches
+0  examples/machined/plate_break_cam.fg
+0  examples/machined/plate_mark_cam.fg
+0  examples/machined/pump_cover_cam.fg
+0  examples/machined/sensor_mount_cam.fg
+1  examples/machined/sensor_mount_crash_cam.fg  by design: the vise turned along Y and off centre runs into the right trunnion support
+0  examples/machined/slot_plate_cam.fg
+0  examples/machined/well_island_cam.fg
+3  examples/machined/tilted_cam.fg              leftover (G4) not computed after a tilt; two indexed setups (B 0, B 30) on the UMC-750
+0  examples/machined/collar_turn.fg
+0  examples/machined/hub_turn.fg
+0  examples/machined/nut_turn.fg
+0  examples/machined/pin_turn.fg              live tools: a flat, a hole into it, a hole in the face
+0  examples/machined/shaft_turn.fg
+0  examples/machine/lathe_turn.toml
+0  examples/machine/millturn_2ch.toml
+1  examples/machine/millturn_2ch_nowait.toml    by design: the sub-spindle without its wait
+1  examples/machine/vmc_crash.toml              by design: a rapid through uncut material
+0  examples/machine/vmc_slot.toml

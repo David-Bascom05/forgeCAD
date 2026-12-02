@@ -50,6 +50,23 @@ pub enum Event {
     Stopped(String),
     /// Something the server said about the last message (the connection stays).
     Said(String),
+    /// Who is in the document and what each has open: (author, feature or "").
+    Presence(Vec<(String, String)>),
+    /// The part was released: revision, signed tag, who released it.
+    Released {
+        rev: String,
+        tag: String,
+        by: String,
+    },
+}
+
+/// An edit the server refused, kept for the user to see and resolve (the refusal list: after
+/// reconnecting with edits made offline, each refused one is listed with why).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RefusedEdit {
+    pub id: u64,
+    pub edit: Edit,
+    pub refusal: Refusal,
 }
 
 #[derive(Clone, Debug)]
@@ -85,6 +102,10 @@ pub struct Client {
     /// True once this connection's Welcome came: ops wait for it, then all pending ops are sent
     /// (an op sent before the server had placed this connection could be lost with it).
     welcomed: bool,
+    /// Edits the server refused since the host last took them ([`Client::take_refused`]).
+    refused: Vec<RefusedEdit>,
+    /// What this user has open, said again after every Welcome.
+    feature: Option<String>,
 }
 
 impl Client {
@@ -106,6 +127,8 @@ impl Client {
             outbox: vec![],
             joining: true,
             welcomed: false,
+            refused: vec![],
+            feature: None,
         };
         c.hello();
         c
@@ -172,6 +195,34 @@ impl Client {
             .map(|n| n as u64)
             .filter(|id| c.pending.iter().any(|p| p.id == *id));
         c.next_id = next.max(1);
+        Some(c)
+    }
+
+    /// A client that starts **offline from a cold open** (DESIGN.md §17.10, Q7): the local text
+    /// is the server's text at `seq` (the app kept the base beside the text, and the text's hash
+    /// matches what it wrote), so edits are accepted at once, made on `seq`, and sent with that
+    /// real base when the server answers (rebased through whatever happened since). `saved`, if
+    /// any, is the client kept when the app last closed ([`Client::saved`]).
+    pub fn offline(
+        doc: &str,
+        id: &str,
+        token: &str,
+        saved: Option<&str>,
+        seq: u64,
+        text: &str,
+    ) -> Option<Client> {
+        let mut c = match saved {
+            Some(s) => Client::restore(doc, token, s)?,
+            None => Client::new(doc, id, token),
+        };
+        c.confirmed = text.to_string();
+        c.view = text.to_string();
+        c.seq = seq;
+        c.joining = false;
+        // Hello from seq: the server sends what happened since (or a snapshot)
+        c.outbox.clear();
+        c.hello();
+        c.replay();
         Some(c)
     }
 
@@ -316,6 +367,31 @@ impl Client {
         }))
     }
 
+    /// What this user has open (a feature's name), for the others' presence bubbles; sent now if
+    /// connected, and again after every Welcome.
+    pub fn presence(&mut self, feature: Option<String>) {
+        if self.feature == feature {
+            return;
+        }
+        self.feature = feature.clone();
+        if self.welcomed {
+            self.outbox.push(Up::Presence { feature });
+        }
+    }
+
+    /// Release the server's head of this part (an editor's): its exports, a new revision and a
+    /// tag signed with the server's key; everyone is told ([`Event::Released`]).
+    pub fn release(&mut self, reason: &str) {
+        self.outbox.push(Up::Release {
+            reason: reason.into(),
+        });
+    }
+
+    /// The edits the server refused since the last call, with why (the refusal list).
+    pub fn take_refused(&mut self) -> Vec<RefusedEdit> {
+        std::mem::take(&mut self.refused)
+    }
+
     /// Records the hash of a body built from the text at `seq` (sent to the server).
     pub fn built(&mut self, seq: u64, hash: u64) {
         self.outbox.push(Up::BuildHash { seq, hash });
@@ -353,6 +429,11 @@ impl Client {
                 // user was told it was refused.
                 if !self.welcomed {
                     self.welcomed = true;
+                    if self.feature.is_some() {
+                        self.outbox.push(Up::Presence {
+                            feature: self.feature.clone(),
+                        });
+                    }
                     for p in &self.pending {
                         self.outbox.push(Up::Op {
                             base: p.base,
@@ -419,7 +500,14 @@ impl Client {
                     }
                 }
                 if let Some(k) = self.pending.iter().position(|p| p.id == id) {
-                    self.pending.remove(k);
+                    let p = self.pending.remove(k);
+                    if !matches!(refusal, Refusal::AlreadyCommitted { .. }) && self.refused.len() < 1024 {
+                        self.refused.push(RefusedEdit {
+                            id,
+                            edit: p.op,
+                            refusal: refusal.clone(),
+                        });
+                    }
                     self.replay();
                     ev.push(Event::Changed);
                 }
@@ -464,6 +552,8 @@ impl Client {
             }),
             Down::Versioned { name, seq, commit } => ev.push(Event::Versioned { name, seq, commit }),
             Down::Pong { t } => ev.push(Event::Rtt(t)),
+            Down::Presence { people } => ev.push(Event::Presence(people)),
+            Down::Released { rev, tag, by } => ev.push(Event::Released { rev, tag, by }),
             Down::Error { text } => ev.push(Event::Said(text)),
             Down::Closing { text, retry: true } => ev.push(Event::Closed(text)),
             Down::Closing { text, retry: false } => ev.push(Event::Stopped(text)),

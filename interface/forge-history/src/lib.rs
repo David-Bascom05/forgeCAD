@@ -132,6 +132,29 @@ impl History {
         self.repo.rel_path(file)
     }
 
+    /// A file that's gone, folders and all: its path in the project from the nearest folder
+    /// still there.
+    fn rel_gone(&self, file: &Path) -> Result<String, Error> {
+        let none = || Error::NoPath(file.display().to_string());
+        let mut base = file;
+        let mut tail = Vec::new();
+        while !forge_dirs::fs::exists(base) {
+            tail.push(base.file_name().ok_or_else(none)?);
+            base = base.parent().ok_or_else(none)?;
+        }
+        let mut abs = forge_dirs::fs::canonicalize(base).map_err(|_| none())?;
+        for t in tail.into_iter().rev() {
+            abs.push(t);
+        }
+        let work = forge_dirs::fs::canonicalize(self.work()).map_err(|_| none())?;
+        let r = abs.strip_prefix(&work).map_err(|_| none())?;
+        let s = r.to_string_lossy().replace('\\', "/");
+        if s.is_empty() || s.split('/').any(|c| c == ".git") {
+            return Err(none());
+        }
+        Ok(s)
+    }
+
     pub fn abs(&self, rel: &str) -> PathBuf {
         self.work().join(rel)
     }
@@ -240,6 +263,18 @@ impl History {
 
     /// Save an explicit set of changed project files as one commit, preserving unrelated work.
     pub fn save_group(&self, files: &[PathBuf], summary: &str, agent: Option<&str>) -> Result<Saved, Error> {
+        self.save_change(files, &[], summary, agent)
+    }
+
+    /// `save_group`, with `gone` the files the change took away (moved from, removed): recorded
+    /// as removed if they were saved before.
+    pub fn save_change(
+        &self,
+        files: &[PathBuf],
+        gone: &[PathBuf],
+        summary: &str,
+        agent: Option<&str>,
+    ) -> Result<Saved, Error> {
         let Some(who) = self.who() else {
             return Ok(Saved::Paused(Paused::NeedsIdentity));
         };
@@ -255,6 +290,15 @@ impl History {
         for file in files {
             let rel = self.rel(file)?;
             if forge_dirs::fs::is_file(file) && !ignore.ignored(&rel, false) && !paths.contains(&rel) {
+                paths.push(rel);
+            }
+        }
+        for file in gone {
+            if forge_dirs::fs::exists(file) {
+                continue;
+            }
+            let rel = self.rel_gone(file)?;
+            if !paths.contains(&rel) {
                 paths.push(rel);
             }
         }

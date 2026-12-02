@@ -163,8 +163,24 @@ fn balance(report: &str, volume: f64, area: f64, reaction: [f64; 3]) {
 }
 
 #[test]
-fn blind_pocket_transmits_floor_pressure_and_lateral_force() {
-    let p = Project::new("pocket-tractions");
+fn blind_pocket_transmits_lateral_force() {
+    let pull = blind_pocket("pocket-pull", "pull");
+    balance(&pull, POCKET_VOLUME, 24. * 16., [-120., 0., 0.]);
+}
+
+#[test]
+fn blind_pocket_transmits_floor_pressure() {
+    let floor = blind_pocket("pocket-floor", "floor");
+    balance(&floor, POCKET_VOLUME, 11. * 12., [0., 0., 4. * 11. * 12.]);
+    assert!(measure(&floor, "mean inward displacement mm ") > 0.);
+}
+
+/// 36 x 24 x 16 stock less an 11 x 12 x 8 blind pocket, leaving the 1 mm side wall.
+const POCKET_VOLUME: f64 = 36. * 24. * 16. - 11. * 12. * 8.;
+
+/// The example pocket study's case `case`, solved (one solve a test, for the time budget).
+fn blind_pocket(tag: &str, case: &str) -> String {
+    let p = Project::new(tag);
     p.write(
         "blind_pocket.fg",
         include_str!("../../../../examples/structural/general_solid/blind_pocket.fg"),
@@ -173,13 +189,7 @@ fn blind_pocket_transmits_floor_pressure_and_lateral_force() {
         "study.fg",
         include_str!("../../../../examples/structural/general_solid/blind_pocket_study.fg"),
     );
-    // 36 x 24 x 16 stock less an 11 x 12 x 8 blind pocket, leaving the 1 mm side wall.
-    let volume = 36. * 24. * 16. - 11. * 12. * 8.;
-    let pull = p.run(&["--case", "pull", "--vtk", "pull.vtk"]).unwrap();
-    balance(&pull, volume, 24. * 16., [-120., 0., 0.]);
-    let floor = p.run(&["--case", "floor", "--vtk", "floor.vtk"]).unwrap();
-    balance(&floor, volume, 11. * 12., [0., 0., 4. * 11. * 12.]);
-    assert!(measure(&floor, "mean inward displacement mm ") > 0.);
+    p.run(&["--case", case, "--vtk", &format!("{case}.vtk")]).unwrap()
 }
 
 #[test]

@@ -1,18 +1,17 @@
 //! File > Import: another system's file made into part files of the project. A FreeCAD `.FCStd`
 //! goes through `forge_import::fcstd::import`, the translation `forgecad import` runs, and its
 //! part files are written as the CLI writes them (`Imported::writes`, byte for byte). A model file
-//! (STEP, IGES, .brep, Parasolid) becomes what `forgecad import` makes of one: the model kept in
-//! the folder and `<stem>.fg` beside it reading it (`body = import("<file>")`). Nothing here runs
-//! the other system: a file is data.
+//! (STEP, IGES, .brep, Parasolid) becomes what `forgecad import` makes of one
+//! (`forge_import::model::documents`): the model kept in the folder and `<stem>.fg` beside it
+//! reading it (`body = import("<file>")`), or a STEP assembly's files. Nothing here runs the other
+//! system: a file is data.
 
 use forge_agent::json::Json;
 use forge_import::fcstd::{self, BodyInfo};
 use std::path::{Path, PathBuf};
 
 /// The extensions of a model file, as `forgecad import` and a part's `import()` take them.
-pub const MODEL_EXTS: &[&str] = &[
-    "step", "stp", "brep", "igs", "iges", "x_t", "x_b", "xmt_txt", "xmt_bin",
-];
+pub use forge_import::model::MODEL_EXTS;
 
 /// The largest file Import reads.
 pub const MAX_BYTES: u64 = 512 << 20;
@@ -260,45 +259,23 @@ fn run_fcstd(job: &Job) -> Result<Report, String> {
     })
 }
 
-/// A model file as `forgecad import` makes one a part: the file kept in the folder (unless the
-/// same bytes are there already) and `<stem>.fg` beside it, its text as the CLI writes it.
-/// Nothing is overwritten.
+/// A model file as `forgecad import` makes one a part, or a STEP assembly's documents: the file
+/// kept in the folder (unless the same bytes are there already) and the documents beside it, their
+/// text as the CLI writes it. Nothing is overwritten.
 fn run_model(job: &Job) -> Result<Report, String> {
     let file = base_name(&job.file);
-    let imp =
-        forge_step::import(&job.data, &forge_step::Limits::default()).map_err(|e| format!("{file}: {e}"))?;
-    if imp.solids.is_empty() {
-        let why: Vec<String> = imp
-            .refusals
-            .iter()
-            .take(3)
-            .map(|r| format!("{} #{}: {}", r.kind, r.entity, r.why))
-            .collect();
-        return Err(format!("{file}: no solid it reads ({})", why.join("; ")));
-    }
-    if file.contains('"') || file.contains('\\') {
-        return Err(format!("{file}: a name a part file can quote is needed"));
-    }
-    let stem: String = file
-        .split('.')
-        .next()
-        .unwrap_or("part")
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let stem = if stem.is_empty() { "part".to_string() } else { stem };
+    let imp = forge_import::model::read(file, &job.data)?;
+    forge_import::model::part_name(file)?;
+    let made = forge_import::model::documents(file, &imp).map_err(|why| format!("{file}: {why}"))?;
     forge_dirs::fs::create_dir_all(&job.dir).map_err(|e| format!("{}: {e}", shown(&job.dir)))?;
     let beside = job.dir.join(file);
-    let part = job.dir.join(format!("{stem}.fg"));
+    let part = job.dir.join(&made.files[0].0);
     let there = |p: &Path| forge_dirs::fs::symlink_metadata(p).is_ok();
-    if there(&part) {
-        return Err(format!("{}: there already; not overwritten", shown(&part)));
+    if let Some((f, _)) = made.files.iter().find(|(f, _)| there(&job.dir.join(f))) {
+        return Err(format!(
+            "{}: there already; not overwritten",
+            shown(&job.dir.join(f))
+        ));
     }
     let mut written = Vec::new();
     if there(&beside) {
@@ -310,27 +287,31 @@ fn run_model(job: &Job) -> Result<Report, String> {
         forge_dirs::fs::write(&beside, &job.data[..]).map_err(|e| format!("{}: {e}", shown(&beside)))?;
         written.push(shown(&beside));
     }
-    let text = format!(
-        "# {file}: {} solid(s){}\nbody = import(\"{file}\")\n",
-        imp.solids.len(),
-        if imp.system.is_empty() {
-            String::new()
-        } else {
-            format!(" from {}", imp.system)
-        }
-    );
-    forge_dirs::fs::write(&part, text).map_err(|e| format!("{}: {e}", shown(&part)))?;
-    written.push(shown(&part));
-    let mut detail = plural(imp.solids.len(), "solid", "solids");
+    for (f, text) in &made.files {
+        let p = job.dir.join(f);
+        forge_dirs::fs::write(&p, text).map_err(|e| format!("{}: {e}", shown(&p)))?;
+        written.push(shown(&p));
+    }
+    let mut detail = match &made.assembly {
+        Some(d) => format!(
+            "An assembly of {} of {}",
+            plural(d.uses, "occurrence", "occurrences"),
+            plural(d.parts, "part", "parts")
+        ),
+        None => plural(imp.solids.len(), "solid", "solids"),
+    };
     if !imp.system.is_empty() {
         detail += &format!(" from {}", imp.system);
     }
-    let notes: Vec<String> = imp
+    let mut notes: Vec<String> = imp
         .refusals
         .iter()
         .take(5)
         .map(|r| format!("Left out {} #{}: {}", r.kind, r.entity, r.why))
         .collect();
+    if let Some(d) = &made.assembly {
+        notes.extend(d.refused.iter().map(|r| format!("Left out {r}")));
+    }
     let json = Json::obj(vec![
         ("ok", true.into()),
         ("part", shown(&part).into()),
@@ -368,8 +349,13 @@ fn run_model(job: &Job) -> Result<Report, String> {
         file: file.to_string(),
         dir: shown(&job.dir),
         summary: format!(
-            "Imported {} as a part that reads it{}",
+            "Imported {} as {} that reads it{}",
             file,
+            if made.assembly.is_some() {
+                "an assembly"
+            } else {
+                "a part"
+            },
             if imp.refusals.is_empty() {
                 String::new()
             } else {

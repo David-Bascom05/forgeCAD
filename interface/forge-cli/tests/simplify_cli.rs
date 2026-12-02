@@ -279,7 +279,10 @@ b = part("source.fg", ground: true, at: pose(at: (separation, 0, 0)))
     assert!(read.stats.incomplete_placements);
     fs::write(d.join("uses.step"), partial).unwrap();
     let (success, reply) = run(&d, &["simplify", "refresh", "linked.fg"]);
-    assert!(!success && reply.to_string().contains("unresolved placements"), "{reply}");
+    assert!(
+        !success && reply.to_string().contains("unresolved placements"),
+        "{reply}"
+    );
     assert_eq!(fs::read(d.join("linked.fg")).unwrap(), saved);
     fs::remove_dir_all(d).unwrap();
 }
@@ -438,5 +441,448 @@ fn changed_imported_face_picks_require_review_even_through_a_native_wrapper() {
         ],
     );
     ok(&d, &["build", "linked.fg"]);
+    fs::remove_dir_all(d).unwrap();
+}
+
+/// The plate with its top edges rounded and the small bore's rim rounded too.
+const ROUNDED: &str = r#"
+param round.r = 2
+round = fillet(edges(of: plate.end, crease: "convex", shape: "line"), r)
+param rim.r = 0.5
+rim = fillet(edges(of: plate.end, crease: "convex", shape: "circle", r: 1), r)
+"#;
+
+fn actions(j: &Json) -> Vec<(String, f64)> {
+    let Some(Json::Arr(changes)) = j.get("changes") else {
+        panic!("{j}")
+    };
+    changes
+        .iter()
+        .filter_map(|c| {
+            let a = c.get("action").and_then(Json::str)?;
+            (a != "include").then(|| (a.to_string(), c.get("size_mm").and_then(Json::num).unwrap_or(0.0)))
+        })
+        .collect()
+}
+
+#[test]
+fn fillets_up_to_a_radius_are_removed_before_holes() {
+    let d = scratch("fillets");
+    fs::write(d.join("source.fg"), format!("{PLATE}{ROUNDED}")).unwrap();
+    fs::write(d.join("sharp.fg"), PLATE).unwrap();
+    // the rim only; the larger rounds stay
+    let small = ok(&d, &["simplify", "preview", "source.fg", "--fillets", "1"]);
+    let acts = actions(&small);
+    assert!(acts.contains(&("remove fillet".into(), 0.5)), "{small}");
+    assert!(acts.contains(&("keep fillet".into(), 2.0)), "{small}");
+    // all of them, then the bore the rim was on: what never rounding and filling gives
+    let all = ok(
+        &d,
+        &[
+            "simplify",
+            "create",
+            "source.fg",
+            "--fillets",
+            "2",
+            "--holes",
+            "2",
+            "-o",
+            "plain.fg",
+        ],
+    );
+    assert!(actions(&all).contains(&("fill bore".into(), 2.0)), "{all}");
+    let plain = ok(&d, &["build", "plain.fg"]);
+    let sharp = ok(
+        &d,
+        &[
+            "simplify",
+            "create",
+            "sharp.fg",
+            "--holes",
+            "2",
+            "-o",
+            "sharp-filled.fg",
+        ],
+    );
+    assert_eq!(all.get("faces"), sharp.get("faces"));
+    let volume = |j: &Json| {
+        j.get("part")
+            .and_then(|p| p.get("volume"))
+            .and_then(Json::num)
+            .unwrap()
+    };
+    assert_eq!(volume(&plain), volume(&ok(&d, &["build", "sharp-filled.fg"])));
+    // the rule is saved and replays; a document without it reads back unchanged
+    let text = fs::read_to_string(d.join("plain.fg")).unwrap();
+    assert!(text.contains(r#""fillet_radius":"2""#), "{text}");
+    ok(&d, &["simplify", "refresh", "plain.fg"]);
+    assert_eq!(text, fs::read_to_string(d.join("plain.fg")).unwrap());
+    assert!(
+        !fs::read_to_string(d.join("sharp-filled.fg"))
+            .unwrap()
+            .contains("fillet_radius")
+    );
+    ok(&d, &["simplify", "refresh", "sharp-filled.fg"]);
+    // read back from STEP, with the gaps a file carries, the rounds still come off
+    ok(&d, &["export", "source.fg", "-o", "rounded.step"]);
+    let read = ok(
+        &d,
+        &[
+            "simplify",
+            "create",
+            "rounded.step",
+            "--fillets",
+            "2",
+            "-o",
+            "read.fg",
+        ],
+    );
+    assert!(
+        !actions(&read).iter().any(|(a, _)| a != "remove fillet"),
+        "{read}"
+    );
+    let sharp = ok(&d, &["simplify", "create", "sharp.fg", "-o", "sharp-copy.fg"]);
+    assert_eq!(read.get("faces"), sharp.get("faces"));
+    let (a, b) = (
+        volume(&ok(&d, &["build", "read.fg"])),
+        volume(&ok(&d, &["build", "sharp-copy.fg"])),
+    );
+    assert!((a - b).abs() <= 1e-6 * b, "{a} {b}");
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn chamfers_up_to_a_size_are_removed() {
+    let d = scratch("chamfers");
+    let cut =
+        format!("{PLATE}param edge.size = 1\nedge = chamfer(edges(of: plate.end, shape: \"line\"), size)\n");
+    fs::write(d.join("source.fg"), cut).unwrap();
+    fs::write(d.join("sharp.fg"), PLATE).unwrap();
+    assert!(
+        actions(&ok(
+            &d,
+            &["simplify", "preview", "source.fg", "--chamfers", "0.5"]
+        ))
+        .is_empty()
+    );
+    let made = ok(
+        &d,
+        &[
+            "simplify",
+            "create",
+            "source.fg",
+            "--chamfers",
+            "1",
+            "-o",
+            "plain.fg",
+        ],
+    );
+    assert_eq!(
+        actions(&made),
+        vec![("remove chamfer".to_string(), 1.0)],
+        "{made}"
+    );
+    let sharp = ok(&d, &["simplify", "create", "sharp.fg", "-o", "copy.fg"]);
+    assert_eq!(made.get("faces"), sharp.get("faces"));
+    let volume = |j: &Json| {
+        j.get("part")
+            .and_then(|p| p.get("volume"))
+            .and_then(Json::num)
+            .unwrap()
+    };
+    assert_eq!(
+        volume(&ok(&d, &["build", "plain.fg"])),
+        volume(&ok(&d, &["build", "copy.fg"]))
+    );
+    let text = fs::read_to_string(d.join("plain.fg")).unwrap();
+    assert!(
+        text.contains(r#""chamfer_size":"1""#) && !text.contains("fillet_radius"),
+        "{text}"
+    );
+    ok(&d, &["simplify", "refresh", "plain.fg"]);
+    assert_eq!(text, fs::read_to_string(d.join("plain.fg")).unwrap());
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn hole_kinds_are_filled_by_their_own_rules() {
+    let d = scratch("hole-kinds");
+    let holes = format!(
+        "{PLATE}sketch pts(on: plate.end) {{\n  a = pt(0, 10)\n  b = pt(0, -10)\n}}\nblind = hole(at: pts.a, d: 3, depth: 4)\ncb = hole(at: pts.b, d: 3, depth: thru, cbore: (6, 2))\n"
+    );
+    fs::write(d.join("source.fg"), holes).unwrap();
+    fs::write(d.join("sharp.fg"), PLATE).unwrap();
+    let blind = ok(&d, &["simplify", "preview", "source.fg", "--blind-holes", "3"]);
+    assert_eq!(
+        actions(&blind),
+        vec![("fill blind hole".to_string(), 3.0)],
+        "{blind}"
+    );
+    // the counterbore goes by its largest diameter
+    assert!(
+        actions(&ok(
+            &d,
+            &["simplify", "preview", "source.fg", "--counterbores", "5"]
+        ))
+        .is_empty()
+    );
+    let all = ok(
+        &d,
+        &[
+            "simplify",
+            "create",
+            "source.fg",
+            "--blind-holes",
+            "3",
+            "--counterbores",
+            "6",
+            "-o",
+            "plain.fg",
+        ],
+    );
+    let sharp = ok(&d, &["simplify", "create", "sharp.fg", "-o", "copy.fg"]);
+    assert_eq!(all.get("faces"), sharp.get("faces"));
+    let volume = |j: &Json| {
+        j.get("part")
+            .and_then(|p| p.get("volume"))
+            .and_then(Json::num)
+            .unwrap()
+    };
+    assert_eq!(
+        volume(&ok(&d, &["build", "plain.fg"])),
+        volume(&ok(&d, &["build", "copy.fg"]))
+    );
+    let text = fs::read_to_string(d.join("plain.fg")).unwrap();
+    assert!(text.contains(r#""blind_hole_diameter":"3""#) && text.contains(r#""counterbore_diameter":"6""#));
+    ok(&d, &["simplify", "refresh", "plain.fg"]);
+    assert_eq!(text, fs::read_to_string(d.join("plain.fg")).unwrap());
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn curved_pockets_and_text_have_their_own_rules() {
+    let d = scratch("curved");
+    let shaped = format!(
+        "{PLATE}sketch top(on: plate.end) {{\n  ob = hull(disc((-5, 8), 2), disc((5, 8), 2))\n  label = text(\"OS\", at: (-6, -12), size: 5, font: \"Open Sans\")\n}}\npocket = cut(top.ob, 2)\nengraved = cut(top.label, 0.5)\n"
+    );
+    fs::write(d.join("source.fg"), shaped).unwrap();
+    // the flat rules do not reach curved details
+    assert!(actions(&ok(&d, &["simplify", "preview", "source.fg", "--pockets", "100"])).is_empty());
+    let pocket = ok(
+        &d,
+        &["simplify", "preview", "source.fg", "--curved-pockets", "20"],
+    );
+    let acts = actions(&pocket);
+    assert!(acts.iter().any(|(a, _)| a == "fill pocket"), "{pocket}");
+    let text = ok(
+        &d,
+        &[
+            "simplify",
+            "create",
+            "source.fg",
+            "--text",
+            "10",
+            "-o",
+            "plain.fg",
+        ],
+    );
+    assert_eq!(
+        actions(&text).iter().filter(|(a, _)| a == "remove text").count(),
+        2,
+        "{text}"
+    );
+    let saved = fs::read_to_string(d.join("plain.fg")).unwrap();
+    assert!(saved.contains(r#""text_size":"10""#), "{saved}");
+    ok(&d, &["simplify", "refresh", "plain.fg"]);
+    assert_eq!(saved, fs::read_to_string(d.join("plain.fg")).unwrap());
+    fs::remove_dir_all(d).unwrap();
+}
+
+const HOLLOW: &str = r#"
+sketch plan(on: xy) {
+  outline = rect(corner: (0, 0), size: (60, 30))
+}
+base = extrude(plan, 10)
+sketch ins(on: offset(xy, 3)) {
+  r = rect(corner: (10, 10), size: (20, 10))
+}
+core = extrude(ins, 4, new: true)
+hollow = subtract(base, tools: core)
+"#;
+
+const CUBE: &str =
+    "sketch plan(on: xy) {\n  outline = rect(corner: (0, 0), size: (10, 10))\n}\ncube = extrude(plan, 10)\n";
+const PIP: &str =
+    "sketch plan(on: xy) {\n  outline = rect(corner: (0, 0), size: (4, 4))\n}\npip = extrude(plan, 2)\n";
+
+#[test]
+fn voids_internal_parts_merge_and_cylinder_envelopes() {
+    let d = scratch("assembly-rules");
+    fs::write(d.join("hollow.fg"), HOLLOW).unwrap();
+    fs::write(d.join("cube.fg"), CUBE).unwrap();
+    fs::write(d.join("pip.fg"), PIP).unwrap();
+    fs::write(
+        d.join("asm.fg"),
+        "a = part(\"hollow.fg\", ground: true)\nb = part(\"pip.fg\", ground: true, at: pose(at: (15, 12, 4)))\nc = part(\"cube.fg\", ground: true, at: pose(at: (100, 0, 0)))\nd = part(\"cube.fg\", ground: true, at: pose(at: (110, 0, 0)))\n",
+    )
+    .unwrap();
+    let volume = |j: &Json| {
+        j.get("part")
+            .and_then(|p| p.get("volume"))
+            .and_then(Json::num)
+            .unwrap()
+    };
+    // the cavity filled: its 20 x 10 x 4 comes back
+    let filled = ok(&d, &["simplify", "preview", "hollow.fg", "--fill-voids"]);
+    assert!(
+        actions(&filled).iter().any(|(a, _)| a == "fill voids"),
+        "{filled}"
+    );
+    assert_eq!(filled.get("faces").and_then(Json::num), Some(6.0));
+    // the pip inside the cavity is internal; the touching cubes fuse into one box
+    let one = ok(
+        &d,
+        &[
+            "simplify",
+            "create",
+            "asm.fg",
+            "--remove-internal",
+            "--merge",
+            "-o",
+            "one.fg",
+        ],
+    );
+    let acts: Vec<String> = actions(&one).into_iter().map(|(a, _)| a).collect();
+    assert!(
+        acts.contains(&"remove internal".into()) && acts.contains(&"merge".into()),
+        "{one}"
+    );
+    assert_eq!(one.get("faces").and_then(Json::num), Some(18.0));
+    let built = ok(&d, &["build", "one.fg"]);
+    assert!((volume(&built) - (17200.0 + 2000.0)).abs() < 1e-6, "{built}");
+    let text = fs::read_to_string(d.join("one.fg")).unwrap();
+    assert!(
+        text.contains(r#""merge":true"#) && text.contains(r#""remove_internal":true"#),
+        "{text}"
+    );
+    assert!(!text.contains("fill_voids") && !text.contains("cylinder_envelopes"));
+    ok(&d, &["simplify", "refresh", "one.fg"]);
+    assert_eq!(text, fs::read_to_string(d.join("one.fg")).unwrap());
+    // a cube's bounding cylinder: the circle round its 10 x 10 face, grown by the mesh's bound
+    let cyl = ok(
+        &d,
+        &[
+            "simplify",
+            "create",
+            "cube.fg",
+            "--envelope-cylinder",
+            "part",
+            "-o",
+            "cyl.fg",
+        ],
+    );
+    assert_eq!(cyl.get("faces").and_then(Json::num), Some(3.0));
+    let r = 50f64.sqrt() + 0.01;
+    let v = volume(&ok(&d, &["build", "cyl.fg"]));
+    assert!((v - std::f64::consts::PI * r * r * 10.0).abs() < 0.06, "{v}");
+    fs::remove_dir_all(d).unwrap();
+}
+
+/// A plate with a boss and a bore through it; the bare state has neither.
+const STATES: &str = "shared state = configs(default: \"full\",
+  full: {t: 4},
+  bare: {t: 4, suppress: [\"boss\"]})
+shared t = state.t
+sketch plan(on: xy) {
+  o = rect(corner: (0, 0), size: (40, 20))
+}
+base = extrude(plan, t)
+sketch top(on: base.end) {
+  c = circle((20, 10), 5)
+}
+boss = extrude(top.c, 6)
+sketch bore(on: boss.end) {
+  c = circle((20, 10), 2)
+}
+bore_cut = cut(bore.c, thru)
+";
+
+#[test]
+fn a_model_state_is_a_source() {
+    let d = scratch("states");
+    fs::write(d.join("states.fg"), STATES).unwrap();
+    let volume = |j: &Json| {
+        j.get("part")
+            .and_then(|p| p.get("volume"))
+            .and_then(Json::num)
+            .unwrap()
+    };
+    // the bare state, named after a hash or with --state: the plate alone
+    let made = ok(&d, &["simplify", "create", "states.fg#bare", "-o", "bare.fg"]);
+    assert_eq!(made.get("faces").and_then(Json::num), Some(6.0), "{made}");
+    assert!((volume(&ok(&d, &["build", "bare.fg"])) - 3200.0).abs() < 1e-6);
+    let same = ok(&d, &["simplify", "preview", "states.fg", "--state", "bare"]);
+    assert_eq!(same.get("revision"), made.get("revision"));
+    let full = ok(&d, &["simplify", "preview", "states.fg"]);
+    assert_ne!(full.get("revision"), made.get("revision"));
+    let text = fs::read_to_string(d.join("bare.fg")).unwrap();
+    assert!(text.contains(r##""source":"states.fg#bare""##), "{text}");
+    // refresh follows the state: the row no longer suppresses the boss
+    ok(&d, &["simplify", "refresh", "bare.fg"]);
+    assert_eq!(text, fs::read_to_string(d.join("bare.fg")).unwrap());
+    fs::write(
+        d.join("states.fg"),
+        STATES.replace("suppress: [\"boss\"]", "suppress: [\"bore_cut\"]"),
+    )
+    .unwrap();
+    ok(&d, &["simplify", "refresh", "bare.fg"]);
+    let b = volume(&ok(&d, &["build", "bare.fg"]));
+    // the report rounds for display
+    assert!(
+        (b - (3200.0 + std::f64::consts::PI * 25.0 * 6.0)).abs() < 0.06,
+        "{b}"
+    );
+    // a state that does not exist, or one on a STEP source, is refused
+    assert!(!run(&d, &["simplify", "preview", "states.fg#huge"]).0);
+    ok(&d, &["export", "states.fg", "-o", "states.step"]);
+    assert!(!run(&d, &["simplify", "preview", "states.step#bare"]).0);
+    // the document's actions take no state
+    assert!(!run(&d, &["simplify", "refresh", "bare.fg", "--state", "full"]).0);
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn an_assembly_state_hides_and_suppresses_occurrences() {
+    let d = scratch("asm-states");
+    fs::write(d.join("cube.fg"), CUBE).unwrap();
+    fs::write(
+        d.join("asm.fg"),
+        "assembly\nshared view = configs(default: \"all\",\n  all: {},\n  lean: {instances: {b: \"suppressed\", c: \"hidden\"}})\na = part(\"cube.fg\", ground: true)\nb = part(\"cube.fg\", ground: true, at: pose(at: (0, 0, 50)))\nc = part(\"cube.fg\", ground: true, at: pose(at: (0, 0, 100)))\n",
+    )
+    .unwrap();
+    let all = ok(&d, &["simplify", "preview", "asm.fg"]);
+    assert_eq!(all.get("faces").and_then(Json::num), Some(18.0), "{all}");
+    let lean = ok(&d, &["simplify", "preview", "asm.fg#lean"]);
+    assert_eq!(lean.get("faces").and_then(Json::num), Some(6.0), "{lean}");
+    let Some(Json::Arr(changes)) = lean.get("changes") else {
+        panic!("{lean}")
+    };
+    let hidden = changes
+        .iter()
+        .find(|c| c.get("part").and_then(Json::str) == Some("c"))
+        .unwrap();
+    assert_eq!(hidden.get("action").and_then(Json::str), Some("exclude"));
+    assert!(
+        hidden
+            .get("why")
+            .and_then(Json::str)
+            .unwrap()
+            .contains("hidden in configuration lean")
+    );
+    assert!(
+        !changes
+            .iter()
+            .any(|c| c.get("part").and_then(Json::str) == Some("b"))
+    );
     fs::remove_dir_all(d).unwrap();
 }

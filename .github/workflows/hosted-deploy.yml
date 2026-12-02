@@ -1,0 +1,48 @@
+# The hosted server's deployment pieces (docs/deploy.md): the backup and restore scripts end to end
+# on a scratch Postgres cluster (deploy/test-backup.sh), and forge-server's accounts and documents
+# on a Postgres service container (tests/accounts.rs with FORGE_TEST_PG).
+name: hosted-deploy
+
+on:
+  push:
+    branches: [main]
+    paths: ["interface/forge-server/**", "deploy/**", ".github/workflows/hosted-deploy.yml"]
+  pull_request:
+    paths: ["interface/forge-server/**", "deploy/**", ".github/workflows/hosted-deploy.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: forge
+          POSTGRES_PASSWORD: forge
+          POSTGRES_DB: forgetest
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U forge" --health-interval 2s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo build --release --locked -p forge-server
+      - name: accounts and documents on Postgres
+        env:
+          FORGE_TEST_PG: postgres://forge:forge@127.0.0.1:5432/forgetest
+        run: cargo test --release --locked -p forge-server --test accounts -- --nocapture
+      - name: backup, dump restore and point-in-time restore
+        run: |
+          sudo apt-get install -y -q postgresql-16 > /dev/null
+          sh deploy/test-backup.sh "$PWD/target/release/forge-server"

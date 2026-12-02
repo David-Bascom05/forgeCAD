@@ -147,7 +147,9 @@ pub fn compile_solid(body: &forge_topo::Body, chord: f64) -> Result<Solid, Strin
     };
     let m = forge_mesh::tessellate_tolerant(body, &q).map_err(|e| format!("{e:?}"))?;
     if let Some(u) = m.unsettled.iter().find(|f| left.contains(f)) {
-        return Err(format!("face {u} is not settled by the mesh (no certified triangles)"));
+        return Err(format!(
+            "face {u} is not settled by the mesh (no certified triangles)"
+        ));
     }
     let mu = forge_cam::lower::mu(body_scale(body)) + chord;
     for (t, f) in m.triangles.iter().zip(&m.face_of) {

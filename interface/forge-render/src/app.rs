@@ -346,6 +346,50 @@ impl App {
                         let _ = proxy.send_event(());
                     });
                 }
+                // a board's fabrication package or a schematic's PDF: made now, written where the
+                // dialog says
+                Action::Eda(c) => {
+                    let (name, bytes, said) = match l.gui.eda_export(c) {
+                        Ok(x) => x,
+                        Err(e) => {
+                            l.gui.shell.status = format!("Not exported: {e}");
+                            continue;
+                        }
+                    };
+                    let ext = name.rsplit('.').next().unwrap_or("zip").to_owned();
+                    let dir = l
+                        .gui
+                        .shell
+                        .pcb
+                        .as_ref()
+                        .and_then(|e| e.path.clone())
+                        .or_else(|| l.gui.shell.electronics.as_ref().and_then(|e| e.path.clone()));
+                    let (send, recv) = std::sync::mpsc::channel();
+                    self.exported = Some(recv);
+                    let proxy = self.proxy.clone();
+                    l.gui.shell.status = format!("Export {name}: choose where");
+                    std::thread::spawn(move || {
+                        let kind = if ext == "pdf" { "PDF" } else { "Zip archive" };
+                        let mut d = rfd::FileDialog::new()
+                            .add_filter(kind, &[&ext])
+                            .set_file_name(&name);
+                        if let Some(dir) = dir.as_deref().and_then(|p| std::path::Path::new(p).parent()) {
+                            d = d.set_directory(dir);
+                        }
+                        let said = match d.save_file() {
+                            Some(out) => {
+                                let out = out.with_extension(&ext);
+                                match std::fs::write(&out, &bytes) {
+                                    Ok(()) => format!("Wrote {}: {said}", out.display()),
+                                    Err(e) => format!("Not exported: can't write {}: {e}", out.display()),
+                                }
+                            }
+                            None => String::new(),
+                        };
+                        let _ = send.send(said);
+                        let _ = proxy.send_event(());
+                    });
+                }
                 Action::ExportMesh(f) => {
                     let Some(s) = &l.gui.fg else { continue };
                     let (src, part) = (s.src.clone(), s.path.clone());
@@ -415,6 +459,21 @@ impl App {
                 _ => {}
             }
         }
+        // a file made to keep (a BOM, a drawing's PDF): the system's save dialog off the loop
+        if let Some(o) = l.gui.shell.offer.take() {
+            if o.print {
+                l.gui.shell.status = crate::shell::offer::print(&o);
+            } else {
+                let (send, recv) = std::sync::mpsc::channel();
+                self.exported = Some(recv);
+                let proxy = self.proxy.clone();
+                l.gui.shell.status = format!("Export {}: choose where", o.ext.to_uppercase());
+                std::thread::spawn(move || {
+                    let _ = send.send(crate::shell::offer::save_dialog(o));
+                    let _ = proxy.send_event(());
+                });
+            }
+        }
         // the Manufacture workspace's Export…: the system's save dialog off the loop
         if let Some(x) = l.gui.shell.cam.as_mut().and_then(|w| w.export.take()) {
             let (send, recv) = std::sync::mpsc::channel();
@@ -471,11 +530,18 @@ fn import_dialog() -> Option<String> {
 fn open_dialog() -> Option<String> {
     let f = rfd::FileDialog::new()
         .add_filter(
-            "Parts and drawings",
-            &["fg", "dwg", "DWG", "FCStd", "fcstd", "FCSTD"],
+            "Parts, drawings and models",
+            &[
+                "fg", "dwg", "DWG", "step", "stp", "STEP", "STP", "igs", "iges", "x_t", "x_b", "brep", "stl",
+                "3mf", "obj", "FCStd", "fcstd", "FCSTD",
+            ],
         )
         .add_filter("Forge parts", &["fg"])
         .add_filter("DWG drawings", &["dwg", "DWG"])
+        .add_filter(
+            "Models: STEP, IGES, Parasolid, BREP, STL, 3MF, OBJ",
+            crate::gui::gui_docs::MODEL_EXTS,
+        )
         // imported (File > Import's dialog), not opened
         .add_filter("FreeCAD documents (.FCStd)", &["FCStd", "fcstd", "FCSTD"])
         .pick_file()?;
@@ -585,7 +651,7 @@ impl ApplicationHandler for App {
                     w.write_gen += 1;
                     w.exported += 1;
                 }
-                l.gui.shell.status = said;
+                l.gui.export_said(said);
                 l.window.request_redraw();
             }
         }
@@ -667,7 +733,8 @@ impl ApplicationHandler for App {
                 let taken = picture
                     && l.gui.shell.agent.tab == crate::shell::agent::SideTab::Agent
                     && std::fs::read(path).is_ok_and(|b| l.gui.agent_picture(b));
-                if !taken {
+                // over Home, Documents imports it (egui has the drop, and where it landed)
+                if !taken && !l.gui.shell.home_active() {
                     l.gui.open(&path.to_string_lossy());
                 }
                 redraw = true;

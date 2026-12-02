@@ -76,6 +76,9 @@ pub enum Kind {
     IdGroove,
     /// ID threading: a 60° insert on a bar, pointing +ρ.
     IdThread,
+    /// A driven (live) tool in the turret: a drill or end mill off the spindle, its section at
+    /// Y0 (forge_turn::live).
+    Live,
 }
 
 #[derive(Clone, Debug, PartialEq)]

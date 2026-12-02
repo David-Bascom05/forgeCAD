@@ -19,6 +19,7 @@ forge-cam-geom = { path = "../../kernel/forge-cam-geom" }
 forge-cam-3d = { path = "../../kernel/forge-cam-3d" }
 forge-memo = { path = "../../kernel/forge-memo" }
 forge-tooling = { path = "../../kernel/forge-tooling" }
+forge-machine-builder = { path = "../forge-machine-builder" }
 forge-workholding = { path = "../../kernel/forge-workholding" }
 forge-workholding-builder = { path = "../forge-workholding-builder" }
 forge-git = { path = "../../kernel/forge-git" }
@@ -29,6 +30,11 @@ forge-post = { path = "../../kernel/forge-post" }
 forge-model = { path = "../../kernel/forge-model" }
 forge-math = { path = "../../kernel/forge-math" }
 forge-sketch = { path = "../../kernel/forge-sketch" }
+# a chain's edges, read off the part's body
+forge-geom = { path = "../../kernel/forge-geom" }
+forge-topo = { path = "../../kernel/forge-topo" }
+# a side-face setup's part: its body moved rigidly (rigid_copy), exactly
+forge-asm = { path = "../../kernel/forge-asm" }
 
 [dev-dependencies]
 # cam_bench (research/cam-speed) times the turning documents on their own path

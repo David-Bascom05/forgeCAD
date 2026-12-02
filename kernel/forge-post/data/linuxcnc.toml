@@ -29,6 +29,7 @@ wcs_count = 6
 arc = "ijk"
 retract_home = ["G53 G0 Z0"]
 program_stop = "M0"
+optional_stop = "M1"
 coolant_flood = "M8"
 coolant_mist = "M7"
 coolant_off = "M9"
@@ -58,6 +59,8 @@ comp_corner_tolerance = 0.05
 # probe (skip) move: straight probe toward the point, error if it is reached untriggered
 probe_move = "G38.2 X{x} Y{y} Z{z} F{f}"
 
+# indexing (3+2): the rotary axes in one rapid block, the tool retracted first (retract_home)
+rotary_index = "G0 {abc}"
 [[dialect.cite]]
 key = "comp_left"
 source = "https://linuxcnc.org/docs/html/gcode/g-code.html"
@@ -106,3 +109,17 @@ source = "https://linuxcnc.org/docs/html/gcode/g-code.html"
 taken = "2026-11-24"
 where = "LinuxCNC G-code reference, G38.n Straight Probe"
 note = "G38.2: probe toward workpiece, stop on contact, signal error if failure; the axis words define the destination, at least one is used; the controlled point moves in a straight line at the current feed rate; #5061-#5069 hold the trip point in the current work coordinates and #5070 is 1 on success (read by PROBING, 2026-11-24)"
+
+[[dialect.cite]]
+key = "optional_stop"
+source = "https://tsapps.nist.gov/publication/get_pdf.cfm?pub_id=823374"
+taken = "2026-11-30"
+where = "Kramer, Proctor, Messina, The NIST RS274NGC Interpreter - Version 3, NISTIR 6556 (August 2000), §3.6.1 p. 38 and §2.2.3"
+note = "\"To stop a running program temporarily (but only if the optional stop switch is on), program M1.\" (the RS274/NGC LinuxCNC's interpreter descends from; read from the PDF's text by CAM gaps, 2026-11-30)"
+
+[[dialect.cite]]
+key = "rotary_index"
+source = "https://linuxcnc.org/docs/html/gcode/overview.html"
+taken = "2026-12-01"
+where = "G-code overview, Table 1 Words and their meanings; g-code.html 3. G0 Rapid Move"
+note = "\"A A axis of machine\", \"B B axis of machine\", \"C C axis of machine\"; \"Letters which refer to axis names are not valid on a machine which does not have the corresponding axis\"; \"G0 axes, where all the axis words are optional\". A rotary axis's units (degrees) are the configuration's: verify with yours"

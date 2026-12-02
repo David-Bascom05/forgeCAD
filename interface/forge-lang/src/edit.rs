@@ -24,6 +24,17 @@ pub(crate) fn param_stmt<'a>(prog: &'a [Stmt], key: &ParamKey) -> Option<&'a Stm
     })
 }
 
+/// Whether `e` reads a member or calls a method that measures the part.
+fn names_a_measure(e: &Expr) -> bool {
+    let mut found = false;
+    syntax::walk_expr(e, &mut |x| {
+        if let ExprKind::Attr(_, m) = &x.kind {
+            found |= crate::measured::WORDS.contains(&m.as_str());
+        }
+    });
+    found
+}
+
 fn rhs(s: &Stmt) -> &Expr {
     match &s.kind {
         StmtKind::Shared { value, .. } | StmtKind::Param { value, .. } => value,
@@ -177,7 +188,10 @@ pub fn reads_at(prog: &[Stmt], span: Span) -> bool {
 }
 
 /// `bound`'s names, borrowed, into `out`.
-pub fn bound_into<'a>(stmts: &'a [Stmt], out: &mut std::collections::HashSet<&'a str>) {
+pub fn bound_into<'a, S: std::hash::BuildHasher>(
+    stmts: &'a [Stmt],
+    out: &mut std::collections::HashSet<&'a str, S>,
+) {
     for s in stmts {
         match &s.kind {
             StmtKind::Assign { name, .. }
@@ -456,6 +470,7 @@ fn precheck(prog: &[Stmt], op: &Op, dim_of: &dyn Fn(&ParamKey) -> Option<Dim>) -
         Op::SetArg { id, arg, text } => crate::edit_ops::precheck_set_arg(prog, id, arg, text),
         Op::Rename { from, to } => crate::edit_ops::precheck_rename(prog, from, to),
         Op::SetProperty { .. } | Op::Suppress { .. } | Op::Unsuppress { .. } | Op::Respell { .. } => Ok(()),
+        Op::ReplaceOccurrence { .. } => Ok(()),
         Op::AddFeature { before, text } => {
             let new = syntax::parse(text)?;
             let names = bound(&new);
@@ -617,12 +632,34 @@ pub fn apply_with(src: &str, op: &Op, dim_of: &dyn Fn(&ParamKey) -> Option<Dim>)
     if let Op::Respell { span, to } = op {
         return crate::edit_ops::apply_respell(src, *span, to);
     }
+    if let Op::ReplaceOccurrence { id, file, remap } = op {
+        return crate::replace::apply(src, id, file, remap);
+    }
     if let Op::Unsuppress { id } = op {
         return crate::edit_ops::apply_unsuppress(src, id);
     }
     let prog = syntax::parse(src)?;
     if let Op::Suppress { id } = op {
         return crate::edit_ops::apply_suppress(src, &prog, id);
+    }
+    // a measured param (`shared gap = a.distance(b)`) follows the part: a value set would cut it
+    // off it. Its text names a measure; the evaluation (no kernel) says it measured
+    if let Op::SetParam { param, .. } = op
+        && let Some(s) = param_stmt(&prog, param)
+        && names_a_measure(rhs(s))
+        && crate::run(
+            src,
+            crate::Options {
+                build: false,
+                ..crate::Options::default()
+            },
+            Default::default(),
+        )
+        .0
+        .measured
+        .contains(param)
+    {
+        return Err(Error::MeasuredParam { param: param.clone() });
     }
 
     // a feature of a component its placements read from outside (`l1.plate` where l1 places
@@ -838,6 +875,7 @@ fn apply_in(src: &str, prog: &[Stmt], op: &Op, end: Option<u32>) -> R<String> {
         Op::Suppress { id } => crate::edit_ops::apply_suppress(src, &prog, id),
         Op::Unsuppress { id } => crate::edit_ops::apply_unsuppress(src, id),
         Op::Respell { span, to } => crate::edit_ops::apply_respell(src, *span, to),
+        Op::ReplaceOccurrence { id, file, remap } => crate::replace::apply(src, id, file, remap),
         Op::SetParam { param, value } => {
             let s = param_stmt(&prog, param).ok_or(Error::UnknownParam { param: param.clone() })?;
             let r = rhs(s).span;
@@ -1034,6 +1072,7 @@ pub fn apply_ast_at(src: &str, op: &Op, at: &At) -> R<Vec<Stmt>> {
                 | Op::Suppress { .. }
                 | Op::Unsuppress { .. }
                 | Op::Respell { .. }
+                | Op::ReplaceOccurrence { .. }
                 | Op::SetParamText { .. }
         )
     {
@@ -1081,6 +1120,7 @@ fn ast_in(prog: &mut Vec<Stmt>, op: &Op) -> R<()> {
         | Op::Suppress { .. }
         | Op::Unsuppress { .. }
         | Op::Respell { .. }
+        | Op::ReplaceOccurrence { .. }
         | Op::SetParamText { .. } => {
             unreachable!("parsed from its text above")
         }

@@ -59,13 +59,22 @@ pub const CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval';
      img-src 'self' blob: data:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; \
      base-uri 'none'; frame-ancestors 'none'";
 
-/// [`CSP`], with the hosted sync server's origin (`--sync`) as the one other place the page may
-/// connect to: its WebSocket (research/hosted). Nothing else is widened.
+/// [`CSP`], with the hosted sync server (`--sync`) as the one other place the page may connect
+/// to: its WebSocket, and the same host's API over http(s) (Home's listings and uploads, with the
+/// session cookie; research/hosted/HOME.md §3.5). Nothing else is widened.
 pub fn csp(sync: Option<&str>) -> String {
     match sync {
-        Some(o) => CSP.replace("connect-src 'self'", &format!("connect-src 'self' {o}")),
+        Some(o) => CSP.replace(
+            "connect-src 'self'",
+            &format!("connect-src 'self' {}", sync_sources(o)),
+        ),
         None => CSP.to_string(),
     }
+}
+
+/// The sync server's origin as connect-src sources: `ws://H:P http://H:P` (`wss`: `https`).
+fn sync_sources(o: &str) -> String {
+    format!("{o} {}", o.replacen("ws", "http", 1))
 }
 
 /// `--sync`'s URL as a CSP origin (`ws://HOST:PORT`, `wss://HOST:PORT`), parsed strictly: a
@@ -1279,7 +1288,11 @@ fn static_file(c: &Config, path: &str) -> Response {
                 && let Ok(t) = String::from_utf8(b.clone())
             {
                 b = t
-                    .replacen("connect-src 'self'", &format!("connect-src 'self' {o}"), 1)
+                    .replacen(
+                        "connect-src 'self'",
+                        &format!("connect-src 'self' {}", sync_sources(o)),
+                        1,
+                    )
                     .into_bytes();
             }
             Response {
@@ -1361,8 +1374,14 @@ mod tests {
             assert!(e.contains("wss://"), "{remote}: {e}");
         }
         let c = csp(Some("ws://127.0.0.1:7878"));
-        assert!(c.contains("connect-src 'self' ws://127.0.0.1:7878;"), "{c}");
-        assert_eq!(c.replace(" ws://127.0.0.1:7878", ""), CSP);
+        assert!(
+            c.contains("connect-src 'self' ws://127.0.0.1:7878 http://127.0.0.1:7878;"),
+            "{c}"
+        );
+        assert_eq!(c.replace(" ws://127.0.0.1:7878 http://127.0.0.1:7878", ""), CSP);
+        assert!(
+            csp(Some("wss://cad.example:443")).contains("wss://cad.example:443 https://cad.example:443;")
+        );
         assert_eq!(csp(None), CSP);
     }
 
@@ -1524,10 +1543,11 @@ mod tests {
     #[test]
     fn a_write_never_goes_through_a_link_planted_beside_it() {
         let (at, root) = started(None, true);
+        // its own file: nothing_outside_the_folder_is_reached writes and removes the plain name
         let outside = root
             .parent()
             .unwrap()
-            .join(format!("forgecad-web-outside-{}", forge_dirs::process_id()));
+            .join(format!("forgecad-web-outside-write-{}", forge_dirs::process_id()));
         std::fs::write(&outside, "untouched").unwrap();
         // every name the old scheme could have used, and then some
         for name in [

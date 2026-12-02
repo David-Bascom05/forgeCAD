@@ -32,8 +32,10 @@ pub(crate) struct Model {
 
 const FONT_KINDS: &[&str] = &["ttf", "otf"];
 pub(crate) const SOLID_KINDS: &[&str] = &[
-    "step", "stp", "brep", "igs", "iges", "x_t", "x_b", "xmt_txt", "xmt_bin",
+    "step", "stp", "brep", "igs", "iges", "x_t", "x_b", "xmt_txt", "xmt_bin", "stl", "3mf", "obj",
 ];
+/// Meshes among them: a closed one is made a faceted solid (`forge_step::mesh`).
+const MESH_KINDS: &[&str] = &["stl", "3mf", "obj"];
 /// The most a file may be: larger ones are refused unread.
 /// Largest media asset that a Forge document can reopen.
 pub const MAX_ASSET_BYTES: u64 = 64 << 20;
@@ -159,6 +161,33 @@ fn is_font(head: &[u8], len: u64) -> bool {
 
 /// Whether a file is a model of the kind its extension says: STEP's header, an
 /// IGES start line, an OpenCascade BREP's banner, a Parasolid transmit file's header or flag.
+/// An STL, 3MF or OBJ as one body: each object a faceted solid.
+fn mesh_solid(ext: &str, data: &[u8]) -> Result<Body, FileProblem> {
+    let bad = |why: String| FileProblem::Unreadable(why);
+    let objects = match ext {
+        "stl" => forge_mesh::read_stl(data)
+            .map(|o| o.0)
+            .map_err(|e| bad(format!("couldn't be read as an STL: {e:?}")))?,
+        "3mf" => forge_mesh::read_3mf(data)
+            .map(|s| s.objects)
+            .map_err(|e| bad(format!("couldn't be read as a 3MF: {e:?}")))?,
+        _ => {
+            let text = std::str::from_utf8(data).map_err(|_| bad("an OBJ is text".into()))?;
+            forge_mesh::read_obj(text).map_err(|e| bad(format!("couldn't be read as an OBJ: {e:?}")))?
+        }
+    };
+    if objects.is_empty() {
+        return Err(bad("no mesh in it".into()));
+    }
+    let mut body = Body::new();
+    for (k, o) in objects.iter().enumerate() {
+        let s = forge_step::mesh::solid(&o.positions, &o.triangles, &forge_step::Limits::default())
+            .map_err(|why| bad(format!("its mesh {} is no solid: {why}", k + 1)))?;
+        body.append(&s);
+    }
+    Ok(body)
+}
+
 fn is_model(ext: &str, head: &[u8]) -> bool {
     match ext {
         "step" | "stp" => {
@@ -306,9 +335,21 @@ fn model(dir: Option<&Path>, root: Option<&Path>, file: &str, span: Span) -> R<A
         "step" | "stp" => "STEP",
         "igs" | "iges" => "IGES",
         "brep" => "BREP",
+        "stl" => "STL",
+        "3mf" => "3MF",
+        "obj" => "OBJ",
         _ => "Parasolid",
     };
     cached(&SOLIDS, p, kind, |data| {
+        // a mesh: each of its objects a faceted solid, refused unless closed and oriented
+        if MESH_KINDS.contains(&ext.as_str()) {
+            // (no entities: `solids:` names none of a mesh's)
+            return mesh_solid(&ext, data).map(|body| Model {
+                whole: Arc::new(body),
+                solids: Vec::new(),
+                chosen: Mutex::new(HashMap::new()),
+            });
+        }
         // its kind by what it holds (the format's header), else never parsed
         if !is_model(&ext, data) {
             return Err(FileProblem::WrongKind);
@@ -524,6 +565,10 @@ pub fn text_member(ev: &mut Eval, f: &std::rc::Rc<Feat>, name: &str, span: Span)
 }
 
 pub fn import(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
+    // in a sketch: a DXF's curves, fixed where they lie
+    if ev.sketch_ref().is_some() {
+        return sketch_import(ev, args, span);
+    }
     not_in_sketch(ev, "import", span)?;
     let id = ev.take_id("import", span)?;
     let a = Args::bind(ev, "import", &["file", "op", "bodies", "solids"], args, span)?;
@@ -643,6 +688,139 @@ pub fn entity(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
         });
     }
     Ok(Value::Edges(std::rc::Rc::new(edges)))
+}
+
+const DXF_KINDS: &[&str] = &["dxf"];
+
+/// `import("plate.dxf", layer: "CUT")` in a sketch: the DXF's lines, arcs, circles, polylines,
+/// ellipses and splines (on that layer, or those layers, or all) laid on the sketch, every point
+/// fixed where it lies, in millimetres whatever the file's units. One curve is that entity; more
+/// are a group (`outline[0]`, ..), as `project` gives.
+fn sketch_import(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
+    use forge_draw::dxf_read::Curve;
+    use forge_sketch::project::Flat;
+    let sk = crate::builtins::in_sketch(ev, "import", span)?;
+    let a = Args::bind(ev, "import", &["file", "layer"], args, span)?;
+    // read in the check too (a DXF is cheap): a sketch holding only it isn't empty there
+    if a.poisoned() || (!ev.b.building && ev.dir.is_none()) {
+        return Ok(Value::Unresolved);
+    }
+    let file = string(&a, "file")?;
+    let layers: Option<Vec<String>> = match a.opt("layer") {
+        None => None,
+        Some(Value::Str(s)) => Some(vec![s.to_string()]),
+        Some(Value::List(xs)) | Some(Value::Tuple(xs)) => Some(
+            xs.iter()
+                .map(|x| match x {
+                    Value::Str(s) => Ok(s.to_string()),
+                    o => Err(Error::WrongType {
+                        span: a.span("layer"),
+                        what: "a layer's name",
+                        want: Ty::Str,
+                        found: o.ty(),
+                    }),
+                })
+                .collect::<R<Vec<_>>>()?,
+        ),
+        Some(o) => {
+            return Err(Error::WrongType {
+                span: a.span("layer"),
+                what: "a layer's name",
+                want: Ty::Str,
+                found: o.ty(),
+            });
+        }
+    };
+    let fspan = a.span("file");
+    let path = find(ev.dir.as_deref(), ev.root.as_deref(), &file, DXF_KINDS, fspan)?;
+    let unreadable = |why: String| -> Error {
+        FeatError::File {
+            span: fspan,
+            file: file.clone(),
+            problem: FileProblem::Unreadable(why),
+        }
+        .into()
+    };
+    let bytes = forge_dirs::fs::read(&path).map_err(|e| unreadable(e.to_string()))?;
+    let text = String::from_utf8_lossy(&bytes);
+    let d = forge_draw::dxf_read::read(&text).map_err(unreadable)?;
+    let wanted: Vec<&Curve> = d
+        .curves
+        .iter()
+        .filter(|(l, _)| {
+            layers
+                .as_ref()
+                .is_none_or(|ls| ls.iter().any(|w| w.eq_ignore_ascii_case(l)))
+        })
+        .map(|(_, c)| c)
+        .collect();
+    if wanted.is_empty() {
+        let have: std::collections::BTreeSet<&str> = d.curves.iter().map(|(l, _)| l.as_str()).collect();
+        return Err(unreadable(match &layers {
+            Some(ls) => format!(
+                "nothing on layer {}; its layers are {}",
+                ls.join(", "),
+                have.into_iter().collect::<Vec<_>>().join(", ")
+            ),
+            None => "no lines, arcs, circles, polylines, ellipses or splines in it".into(),
+        }));
+    }
+    let name = crate::builtins::pending_name(ev, span);
+    let n = wanted.len();
+    let mut made = vec![];
+    for (k, c) in wanted.into_iter().enumerate() {
+        let flat = match c {
+            Curve::Point(p) => Flat::Point(*p),
+            Curve::Line(a, b) => Flat::Line(*a, *b),
+            Curve::Circle(c, r) => Flat::Circle(*c, *r),
+            Curve::Arc { center, start, end } => Flat::Arc {
+                center: *center,
+                start: *start,
+                end: *end,
+                ccw: true,
+            },
+            Curve::Ellipse {
+                center,
+                major,
+                ratio,
+                t0,
+                t1,
+            } => {
+                let m = forge_math::Point2::new(center.x + major.x, center.y + major.y);
+                let len = (major.x * major.x + major.y * major.y).sqrt();
+                let full = (t1 - t0).abs() >= std::f64::consts::TAU - 1e-9;
+                // the ends at their parameters, on the major (u) and minor (v) axes
+                let at = |t: f64| {
+                    let (u, v) = (forge_math::dmath::cos(t), forge_math::dmath::sin(t));
+                    forge_math::Point2::new(
+                        center.x + major.x * u - major.y * ratio * v,
+                        center.y + major.y * u + major.x * ratio * v,
+                    )
+                };
+                Flat::Ellipse {
+                    center: *center,
+                    major: m,
+                    b: len * ratio,
+                    ends: (!full).then(|| (at(*t0), at(*t1), true)),
+                }
+            }
+            Curve::Spline(pts, closed) => Flat::Spline(pts.clone(), *closed),
+        };
+        let nm = name
+            .as_ref()
+            .map(|nm| if n == 1 { nm.clone() } else { format!("{nm}.{k}") });
+        made.push(crate::project::laid(&sk, flat, nm.as_deref(), span)?);
+    }
+    Ok(match made[..] {
+        [one] => crate::builtins::mk_ent(&sk, one),
+        _ => Value::Ent(crate::eval::Ent {
+            sk: sk.clone(),
+            id: made[0],
+            kind: crate::error::EntKind::Loop,
+            loop_segs: std::rc::Rc::new(made),
+            at: forge_math::Point2::ORIGIN,
+        }),
+    })
 }
 
 #[cfg(test)]

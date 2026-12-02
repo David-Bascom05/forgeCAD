@@ -58,6 +58,8 @@ pub struct Zip<'a> {
     data: &'a [u8],
     /// name: (method, offset of the local header, compressed size, size)
     members: HashMap<String, (u16, usize, usize, usize)>,
+    /// Members a Unix writer marked as symbolic links (never written out as files).
+    links: std::collections::HashSet<String>,
 }
 
 fn u16_at(d: &[u8], i: usize) -> Option<u16> {
@@ -113,6 +115,7 @@ impl<'a> Zip<'a> {
         }
         let mut at = usize::try_from(cd).map_err(|_| short.clone())?;
         let mut members = HashMap::new();
+        let mut links = std::collections::HashSet::new();
         let mut total = 0u64;
         for _ in 0..n {
             if u32_at(data, at) != Some(0x0201_4b50) {
@@ -128,6 +131,12 @@ impl<'a> Zip<'a> {
             let name_at = at + 46;
             let name =
                 String::from_utf8_lossy(data.get(name_at..name_at + nl).ok_or(short.clone())?).into_owned();
+            // made on Unix (the high byte of "version made by" is 3): the mode is the external
+            // attributes' high half, and a link is S_IFLNK
+            let unix = data.get(at + 5) == Some(&3);
+            if unix && (f(38)? >> 16) & 0o170_000 == 0o120_000 {
+                links.insert(name.clone());
+            }
             // ZIP64's extra field: the 8-byte values of those left all ones, in this order
             let mut x = name_at + nl;
             let xend = x + xl;
@@ -168,7 +177,19 @@ impl<'a> Zip<'a> {
             members.insert(name, (method, off as usize, csize as usize, size as usize));
             at = xend + cl;
         }
-        Ok(Zip { data, members })
+        Ok(Zip { data, members, links })
+    }
+
+    /// Every member's name, sorted.
+    pub fn names(&self) -> Vec<&str> {
+        let mut v: Vec<&str> = self.members.keys().map(String::as_str).collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// The member is a symbolic link (as a Unix writer marks one).
+    pub fn is_link(&self, name: &str) -> bool {
+        self.links.contains(name)
     }
 
     pub fn has(&self, name: &str) -> bool {
