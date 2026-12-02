@@ -327,7 +327,8 @@ impl MachineView {
                     x.2 = x.2.max(g.t0 + g.t_stop.max(g.t_min));
                     x.3 += 1;
                     // a hit anywhere makes the contact's verdict a hit
-                    if matches!(c.verdict, Verdict::Hit { .. }) && !matches!(x.0.verdict, Verdict::Hit { .. }) {
+                    if matches!(c.verdict, Verdict::Hit { .. }) && !matches!(x.0.verdict, Verdict::Hit { .. })
+                    {
                         x.0 = c;
                     }
                 }
@@ -343,14 +344,29 @@ impl MachineView {
             };
             let (s, word) = match c.verdict {
                 Verdict::Hit { s, .. } => (s, "hits".to_string()),
-                Verdict::Near { s0, gap_lo, .. } if gap_lo < 0.0 => (s0, format!("may reach {} mm into", one(-gap_lo))),
-                Verdict::Near { s0, .. } => (s0, format!("comes within {} mm of", one(self.run.def.clearance))),
+                Verdict::Near { s0, gap_lo, .. } if gap_lo < 0.0 => {
+                    (s0, format!("may reach {} mm into", one(-gap_lo)))
+                }
+                Verdict::Near { s0, .. } => {
+                    (s0, format!("comes within {} mm of", one(self.run.def.clearance)))
+                }
                 Verdict::Clear => continue,
             };
             // what meets the machine first, the machine's body after it (as certification says it)
-            let (job, body) = if mine(&c.a) && !mine(&c.b) { (&c.b, &c.a) } else { (&c.a, &c.b) };
-            let (b, a) = (self.run.called(job), format!("the machine's {}", self.run.called(body)));
-            let moves = if n == 1 { String::new() } else { format!(", in {n} moves") };
+            let (job, body) = if mine(&c.a) && !mine(&c.b) {
+                (&c.b, &c.a)
+            } else {
+                (&c.a, &c.b)
+            };
+            let (b, a) = (
+                self.run.called(job),
+                format!("the machine's {}", self.run.called(body)),
+            );
+            let moves = if n == 1 {
+                String::new()
+            } else {
+                format!(", in {n} moves")
+            };
             out.push(Marker {
                 op: op_at(t),
                 setup: self.setup,
@@ -366,7 +382,10 @@ impl MachineView {
                     _ => tip_at(c.segment, s),
                 },
                 t,
-                text: format!("line {}: {b} {word} {a}{moves} (posted program on {machine})", c.line),
+                text: format!(
+                    "line {}: {b} {word} {a}{moves} (posted program on {machine})",
+                    c.line
+                ),
                 row: format!("line {} \u{b7} {b} {word} {a}{moves}", c.line),
                 tool: String::new(),
                 part: String::new(),

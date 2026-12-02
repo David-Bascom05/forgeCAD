@@ -56,8 +56,8 @@ async function same(a, b, what, min = 0) {
   fs.writeFileSync(path.join(dir, "plate.fg"), PART);
   // the page's CSP lets it connect to its own origin and the sync server named by --sync only:
   // both ports are chosen first, the sync server started, then the page's server with --sync
-  const wport = 20000 + Math.floor(Math.random() * 20000);
-  const sport = 40000 + Math.floor(Math.random() * 10000);
+  const wport = await t.port();
+  const sport = await t.port();
   const { ws, proc: srv } = await startServer(dir, `http://localhost:${wport}`, sport);
   let web, b;
   try {

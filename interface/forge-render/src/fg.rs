@@ -1080,7 +1080,12 @@ pub fn step_offer(
     };
     let files = forge_lang::export::step_as(&run, &stem, schema)?;
     let (name, kind, ext, bytes) = match files.as_slice() {
-        [one] => (format!("{stem}.step"), "STEP", "step", one.text.clone().into_bytes()),
+        [one] => (
+            format!("{stem}.step"),
+            "STEP",
+            "step",
+            one.text.clone().into_bytes(),
+        ),
         many => {
             let members: Vec<(String, Vec<u8>)> = many
                 .iter()
@@ -2399,7 +2404,9 @@ impl Session {
     /// the server's text is seen to match the file's.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn resync(&mut self) -> Result<(), String> {
-        let Some(path) = self.path.clone() else { return Ok(()) };
+        let Some(path) = self.path.clone() else {
+            return Ok(());
+        };
         let Some(link) = crate::sync_link::open(&path, self.part_waker.clone(), None).transpose()? else {
             return Ok(());
         };
@@ -2439,17 +2446,23 @@ impl Session {
     fn sync_parts(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(path) = &self.path
-            && let Some(rx) =
-                crate::sync_link::fetch_missing(path, &self.src, &mut self.parts_asked, self.part_waker.clone())
+            && let Some(rx) = crate::sync_link::fetch_missing(
+                path,
+                &self.src,
+                &mut self.parts_asked,
+                self.part_waker.clone(),
+            )
         {
             self.part_rx.push(rx);
         }
         let mut got = vec![];
-        self.part_rx.retain(|rx| loop {
-            match rx.try_recv() {
-                Ok(f) => got.push(f),
-                Err(std::sync::mpsc::TryRecvError::Empty) => break true,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => break false,
+        self.part_rx.retain(|rx| {
+            loop {
+                match rx.try_recv() {
+                    Ok(f) => got.push(f),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break true,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => break false,
+                }
             }
         });
         if got.is_empty() {
@@ -2477,10 +2490,13 @@ impl Session {
     /// True if `file` (a path the app would open) is a part this user may not open: shared as
     /// built geometry only.
     pub fn is_restricted(&self, file: &str) -> bool {
-        let dir = self.path.as_deref().and_then(|p| std::path::Path::new(p).parent());
-        self.restricted.iter().any(|lit| {
-            dir.is_some_and(|d| d.join(lit) == std::path::Path::new(file)) || lit == file
-        })
+        let dir = self
+            .path
+            .as_deref()
+            .and_then(|p| std::path::Path::new(p).parent());
+        self.restricted
+            .iter()
+            .any(|lit| dir.is_some_and(|d| d.join(lit) == std::path::Path::new(file)) || lit == file)
     }
 
     /// Takes a refused edit off the refusal list (None: all of them).
@@ -3205,4 +3221,3 @@ mod undrawn_tests {
         );
     }
 }
-

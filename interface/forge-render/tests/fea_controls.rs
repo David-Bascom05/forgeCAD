@@ -61,6 +61,8 @@ fn at(size: (f32, f32)) -> bool {
         eprintln!("no GPU adapter: skipped");
         return false;
     };
+    // every click's frame runs twice, the second pass with no input
+    h.discard_on_release();
     let dir = forge_dirs::temp_dir().join(format!(
         "forge-fea-controls-{}-{}",
         forge_dirs::process_id(),
@@ -169,6 +171,8 @@ fn sizes_here_and_on_a_cad_edge_are_written_and_mesh_as_saved() {
             eprintln!("no GPU adapter: skipped");
             return;
         };
+        // every click's frame runs twice, the second pass with no input
+        h.discard_on_release();
         let dir =
             forge_dirs::temp_dir().join(format!("forge-fea-sizes-{}-{}", forge_dirs::process_id(), size.0));
         fs::create_dir_all(&dir).unwrap();
@@ -253,6 +257,8 @@ fn a_solid_face_size_is_written_from_a_picked_face_and_meshes_as_saved() {
             eprintln!("no GPU adapter: skipped");
             return;
         };
+        // every click's frame runs twice, the second pass with no input
+        h.discard_on_release();
         let dir = forge_dirs::temp_dir().join(format!(
             "forge-fea-face-size-{}-{}",
             forge_dirs::process_id(),
@@ -309,6 +315,8 @@ fn a_large_solid_says_it_solves_iteratively() {
         eprintln!("no GPU adapter: skipped");
         return;
     };
+    // every click's frame runs twice, the second pass with no input
+    h.discard_on_release();
     let dir = forge_dirs::temp_dir().join(format!("forge-fea-large-{}", forge_dirs::process_id()));
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("blind_pocket.fg"), POCKET).unwrap();

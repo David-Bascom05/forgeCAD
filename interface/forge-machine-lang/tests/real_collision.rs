@@ -185,7 +185,10 @@ fn a_graze_is_reported_and_the_envelope_clears_what_the_hull_does_not() {
     // record's primitives; 9 mm from its envelope boxes)
     let side = "G90 G21\nT1 M06\nG54\nG43 H1\nG0 X100. Y222. Z50.\nZ-5.\nX-100.\nZ50.\n";
     let tl = sim::simulate(side, &s).unwrap();
-    assert!(!table_contacts(&tool_pairs(&sp, &tl, &collide::Trees::new())).is_empty(), "the hull's contact");
+    assert!(
+        !table_contacts(&tool_pairs(&sp, &tl, &collide::Trees::new())).is_empty(),
+        "the hull's contact"
+    );
     let real = tool_pairs(&s, &tl, &trees);
     assert!(table_contacts(&real).is_empty(), "{:?}", real.contacts);
     // what the sag leaves unproven: the same tool 5 mm down the table's 16 mm T-slot, 5 mm from
@@ -195,7 +198,11 @@ fn a_graze_is_reported_and_the_envelope_clears_what_the_hull_does_not() {
     let tl = sim::simulate(slot, &s).unwrap();
     let real = tool_pairs(&s, &tl, &trees);
     let v = table_contacts(&real);
-    assert!(!v.is_empty() && v.iter().all(|v| !matches!(v, Verdict::Hit { .. })), "{:?}", real.contacts);
+    assert!(
+        !v.is_empty() && v.iter().all(|v| !matches!(v, Verdict::Hit { .. })),
+        "{:?}",
+        real.contacts
+    );
     // and the check on the envelope never claims a Hit from a primitive's witness
     let real_graze = tool_pairs(&s, &sim::simulate(&graze, &s).unwrap(), &trees);
     assert!(

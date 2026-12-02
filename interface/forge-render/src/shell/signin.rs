@@ -208,7 +208,11 @@ impl Shell {
                 self.places.push(("signin:own-ca".into(), own.rect));
                 if let Some(e) = &f.error {
                     ui.add_space(4.0);
-                    ui.label(egui::RichText::new(super::collab::sentence(e)).font(theme::small()).color(t.error));
+                    ui.label(
+                        egui::RichText::new(super::collab::sentence(e))
+                            .font(theme::small())
+                            .color(t.error),
+                    );
                 }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {

@@ -161,7 +161,6 @@ fn asm_groups(s: &Shell) -> Option<Vec<Group>> {
                 )],
                 vec![],
             ),
-        
             g(
                 "Simplify",
                 vec![go(
@@ -301,8 +300,10 @@ fn groups(s: &Shell) -> Vec<Group> {
         // the Drawing environment's: a tool it has not got is drawn off
         let tool = |(c, icon): (super::drawing::DwgCmd, &'static str)| {
             if c == super::drawing::DwgCmd::BreakOut
-                || (matches!(c, super::drawing::DwgCmd::FlatView | super::drawing::DwgCmd::BendTable)
-                    && env.sheet_model().is_none())
+                || (matches!(
+                    c,
+                    super::drawing::DwgCmd::FlatView | super::drawing::DwgCmd::BendTable
+                ) && env.sheet_model().is_none())
             {
                 off(c.name(), icon)
             } else {
@@ -616,7 +617,11 @@ fn groups(s: &Shell) -> Vec<Group> {
                     name,
                     icon: mode.icon(),
                     action: fg_open.then_some(Action::Fg(FgCmd::Files(mode))),
-                    on: s.fg.as_ref().and_then(|f| f.files.as_ref()).is_some_and(|f| f.mode == mode),
+                    on: s
+                        .fg
+                        .as_ref()
+                        .and_then(|f| f.files.as_ref())
+                        .is_some_and(|f| f.mode == mode),
                 };
                 g(
                     "Files",

@@ -193,21 +193,13 @@ fn families() -> Vec<(&'static str, Vec<String>, Model)> {
             arms(BEND, "fn call(&mut self, name: &str, f: &str"),
             Model::Closed,
         ),
-        (
-            "urdf-assign",
-            arms(URDF, "match fname.as_str() {"),
-            Model::Closed,
-        ),
+        ("urdf-assign", arms(URDF, "match fname.as_str() {"), Model::Closed),
         (
             "urdf-stmt",
             arms(URDF, "fn statement(r: &mut Setup"),
             Model::Closed,
         ),
-        (
-            "urdf-value",
-            arms(URDF, "fn value(&self, f: &str"),
-            Model::Closed,
-        ),
+        ("urdf-value", arms(URDF, "fn value(&self, f: &str"), Model::Closed),
         ("urdf-constants", owned(&urdf::RESERVED), Model::Own),
     ]
 }
@@ -800,18 +792,23 @@ fn lean_family_lists_are_the_rusts() {
         "Families.urdfAssign"
     );
     assert_eq!(lean(&src, "urdfStmt"), rust("urdf-stmt"), "Families.urdfStmt");
-    assert_eq!(
-        lean(&src, "urdfValue"),
-        rust("urdf-value"),
-        "Families.urdfValue"
-    );
+    assert_eq!(lean(&src, "urdfValue"), rust("urdf-value"), "Families.urdfValue");
     assert_eq!(lean(&src, "drawingFns"), rust("drawing"), "Families.drawingFns");
     // forge_lang::urdf's word lists are the reader's arms: STATEMENTS the statement calls (an
     // assignment's or a bare one's, `shared` read as its own statement kind), VALUES the values'
     let arm: BTreeSet<String> = rust("urdf-assign").union(&rust("urdf-stmt")).cloned().collect();
-    let stmts: BTreeSet<String> = owned(&forge_lang::urdf::STATEMENTS).into_iter().filter(|w| w != "shared").collect();
+    let stmts: BTreeSet<String> = owned(&forge_lang::urdf::STATEMENTS)
+        .into_iter()
+        .filter(|w| w != "shared")
+        .collect();
     assert_eq!(stmts, arm, "urdf::STATEMENTS vs the reader's statement arms");
-    assert_eq!(owned(&forge_lang::urdf::VALUES).into_iter().collect::<BTreeSet<_>>(), rust("urdf-value"), "urdf::VALUES");
+    assert_eq!(
+        owned(&forge_lang::urdf::VALUES)
+            .into_iter()
+            .collect::<BTreeSet<_>>(),
+        rust("urdf-value"),
+        "urdf::VALUES"
+    );
     let hd: BTreeSet<String> = lean(&src, "headers");
     let words: BTreeSet<String> = headers().into_iter().map(|h| h.0).collect();
     assert!(hd.is_subset(&words), "Families.headers: {hd:?} vs {words:?}");

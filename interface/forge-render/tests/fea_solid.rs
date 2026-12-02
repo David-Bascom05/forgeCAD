@@ -38,6 +38,8 @@ fn isolate_pick_split_and_resize_a_real_solid_study() {
         eprintln!("no GPU adapter: skipped");
         return;
     };
+    // every click's frame runs twice, the second pass with no input
+    h.discard_on_release();
     let dir = std::env::temp_dir().join(format!("forge-solid-inspector-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("bracket.fg"), CAD).unwrap();

@@ -31,6 +31,8 @@ fn open(study: &Path, size: (f32, f32), ready: impl Fn(&forge_render::gui::Gui) 
             return None;
         }
     };
+    // every click's frame runs twice, the second pass with no input
+    h.discard_on_release();
     h.step();
     h.gui.open(study.to_str().unwrap());
     assert!(

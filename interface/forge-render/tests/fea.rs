@@ -31,6 +31,8 @@ fn study_tab_remeshes_the_changed_part_and_retains_its_undo_across_tabs() {
         eprintln!("no GPU adapter: skipped");
         return;
     };
+    // every click's frame runs twice, the second pass with no input
+    h.discard_on_release();
     let dir = std::env::temp_dir().join(format!("forge-fea-tab-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let part = dir.join("shell_plate.fg");
@@ -104,6 +106,8 @@ fn desktop_allows_successive_local_edits_while_a_different_cell_fails_quality() 
         eprintln!("no GPU adapter: skipped");
         return;
     };
+    // every click's frame runs twice, the second pass with no input
+    h.discard_on_release();
     let dir = std::env::temp_dir().join(format!("forge-fea-edge-edit-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let study = dir.join("draft.fg");

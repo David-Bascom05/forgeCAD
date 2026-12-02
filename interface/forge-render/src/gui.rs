@@ -60,8 +60,6 @@ pub mod gui_markup;
 mod gui_overlay;
 #[path = "gui_record.rs"]
 pub mod gui_record;
-#[path = "gui_urdf.rs"]
-pub mod gui_urdf;
 #[path = "gui_sheet.rs"]
 mod gui_sheet;
 #[path = "gui_simplify.rs"]
@@ -72,6 +70,8 @@ pub mod gui_speech;
 mod gui_studio;
 #[path = "gui_thermo.rs"]
 mod gui_thermo;
+#[path = "gui_urdf.rs"]
+pub mod gui_urdf;
 #[path = "gui_versions.rs"]
 pub mod gui_versions;
 
@@ -1690,7 +1690,9 @@ impl Gui {
                     crate::shell::fea_ribbon::Kind::Shell
                 };
                 gui_fea_view::press(ui.ctx(), shell.fea_tools.kind, keys);
-                fea_action = if session.is_solid_assembly() {
+                // egui may run this closure twice in a frame (a discard pass), the second with
+                // the input already taken: a press is in the first pass's answer, kept
+                let shown = if session.is_solid_assembly() {
                     gui_fea_assembly_view::solids::show(ui, shell.view_rect, session, &mut shell.places)
                 } else if session.is_assembly() {
                     gui_fea_assembly_view::show(ui, shell.view_rect, session, &mut shell.places)
@@ -1699,6 +1701,9 @@ impl Gui {
                 } else {
                     gui_fea_view::show(ui, shell.view_rect, session, &mut shell.places)
                 };
+                if shown.is_some() {
+                    fea_action = shown;
+                }
                 shell.fea_tools.state = gui_fea_view::reported(ui.ctx());
             }
         });
@@ -1933,7 +1938,15 @@ impl Gui {
                 let c = self.shell.theme.accent;
                 let c = [c.r(), c.g(), c.b()].map(|x| x as f32 / 255.0);
                 let eye = gui_camsim::eye_of(&v.nav.camera, v.size);
-                gui_camsim::part_lines(st, &eye, &setup, lines, [c[0], c[1], c[2], 1.0], &mut world, &mut behind);
+                gui_camsim::part_lines(
+                    st,
+                    &eye,
+                    &setup,
+                    lines,
+                    [c[0], c[1], c[2], 1.0],
+                    &mut world,
+                    &mut behind,
+                );
             }
             let marks = {
                 let quiet = self
@@ -2334,8 +2347,32 @@ pub struct Headless {
     pub frame_log: Option<Vec<[f64; 5]>>,
 }
 
+/// Asks egui for a discard pass at the end of every pass that saw a pointer button go down or come
+/// up: the second pass runs with the input taken, as a layout change in a click's frame makes it run.
+#[cfg(not(target_arch = "wasm32"))]
+struct DiscardOnRelease;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl egui::Plugin for DiscardOnRelease {
+    fn debug_name(&self) -> &'static str {
+        "discard on release"
+    }
+
+    fn on_end_pass(&mut self, ui: &mut egui::Ui) {
+        if ui.input(|i| i.pointer.any_pressed() || i.pointer.any_released()) {
+            ui.ctx().request_discard("a test's discard pass on a click");
+        }
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 impl Headless {
+    /// From now on every click's frame runs twice, the second pass with no input: a test's
+    /// presses must survive it (they do in a real frame whose layout changed).
+    pub fn discard_on_release(&mut self) {
+        self.gui.ctx.add_plugin(DiscardOnRelease);
+    }
+
     pub fn new(size: (f32, f32), scale: f32) -> Result<Headless, String> {
         // One headless GPU set-up at a time in a process: the instance, adapter and device
         // together. Tests make one each, at once. On lavapipe (CI's software Vulkan),
@@ -2822,7 +2859,10 @@ impl Gui {
             .find(|&e| forge_agent::select::describe(body, e) == describe)
             .ok_or_else(|| format!("no edge of the part is `{describe}`"))?;
         let name = forge_agent::select::name(body, e);
-        let handle = forge_agent::select::handles(body).get(&name).cloned().ok_or("the edge has no handle")?;
+        let handle = forge_agent::select::handles(body)
+            .get(&name)
+            .cloned()
+            .ok_or("the edge has no handle")?;
         let w = self.shell.cam.as_mut().ok_or("no machining document open")?;
         if w.op_dlg.is_none() {
             return Err("no op dialog".into());
@@ -3269,9 +3309,15 @@ impl Gui {
                                 .restricted
                                 .iter()
                                 .find(|l| {
-                                    o.file == **l || o.file == format!("?{l}") || o.file.ends_with(&format!("/{l}"))
+                                    o.file == **l
+                                        || o.file == format!("?{l}")
+                                        || o.file.ends_with(&format!("/{l}"))
                                 })
-                                .map(|l| crate::shell::fgasm::restricted_hint(s.restricted_at.get(l).map(String::as_str))),
+                                .map(|l| {
+                                    crate::shell::fgasm::restricted_hint(
+                                        s.restricted_at.get(l).map(String::as_str),
+                                    )
+                                }),
                         })
                         .collect(),
                     dir,
@@ -3292,7 +3338,11 @@ impl Gui {
                 }
                 ap.bom_spec = a.bom_spec.clone();
                 ap.explode_views = a.explodes.clone();
-                if ap.explode_view.as_ref().is_some_and(|n| !a.explodes.iter().any(|v| &v.name == n)) {
+                if ap
+                    .explode_view
+                    .as_ref()
+                    .is_some_and(|n| !a.explodes.iter().any(|v| &v.name == n))
+                {
                     ap.explode_view = None;
                 }
                 ap.expects = a.expects.clone();

@@ -889,7 +889,10 @@ pub fn call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> Opti
         // there, so a part's calls take the path they took before
         if ev.asm.is_some()
             && OWN.contains(&name)
-            && (name != "cut" || args.iter().any(|a| a.name.as_ref().is_some_and(|n| n.0 == "through")))
+            && (name != "cut"
+                || args
+                    .iter()
+                    .any(|a| a.name.as_ref().is_some_and(|n| n.0 == "through")))
         {
             return Some(asm_call(ev, name, args, span));
         }
@@ -1167,7 +1170,11 @@ fn asm_call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
                     .iter()
                     .map(|x| inst_of(x, a.span("through"), "an occurrence a cut goes through"))
                     .collect::<R<Vec<_>>>()?,
-                x => vec![inst_of(&x, a.span("through"), "an occurrence a cut goes through")?],
+                x => vec![inst_of(
+                    &x,
+                    a.span("through"),
+                    "an occurrence a cut goes through",
+                )?],
             };
             if through.contains(&tool) {
                 return Err(Error::BadValue {
@@ -1201,10 +1208,20 @@ fn asm_call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
                 let v = ev.expr(&x.value)?;
                 let sp = x.value.span;
                 let Value::Tuple(t) = &v else {
-                    return Err(wrong(sp, "an exploded view's step: (occurrences, direction, distance)", Ty::Tuple, &v));
+                    return Err(wrong(
+                        sp,
+                        "an exploded view's step: (occurrences, direction, distance)",
+                        Ty::Tuple,
+                        &v,
+                    ));
                 };
                 if t.len() != 3 {
-                    return Err(wrong(sp, "an exploded view's step: (occurrences, direction, distance)", Ty::Tuple, &v));
+                    return Err(wrong(
+                        sp,
+                        "an exploded view's step: (occurrences, direction, distance)",
+                        Ty::Tuple,
+                        &v,
+                    ));
                 }
                 let occs = match &t[0] {
                     Value::List(xs) | Value::Tuple(xs) => xs
@@ -1234,7 +1251,10 @@ fn asm_call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
                     arg: "step",
                 });
             }
-            doc(ev).more().explodes.push(crate::explode::View { name: id.clone(), steps });
+            doc(ev).more().explodes.push(crate::explode::View {
+                name: id.clone(),
+                steps,
+            });
             Ok(asm(AsmVal::Item(id)))
         }
         "bom" => {
@@ -1279,7 +1299,10 @@ fn asm_call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
                     Value::Str(s) if &**s == "flat" => crate::bom::Level::Flat,
                     Value::Str(s) if &**s == "top" => crate::bom::Level::Top,
                     Value::Str(s) => {
-                        return Err(bad(a.span("level"), format!("no level \"{s}\": \"top\" or \"flat\"")));
+                        return Err(bad(
+                            a.span("level"),
+                            format!("no level \"{s}\": \"top\" or \"flat\""),
+                        ));
                     }
                     o => return Err(wrong(a.span("level"), "a BOM's level", Ty::Str, o)),
                 };
@@ -2668,7 +2691,10 @@ fn provided_load(p: &ProvidedPart, refs: &[String], mesh: bool) -> PartLoad {
     out.body = Some(p.body.clone());
     for r in refs {
         let got = p.refs.iter().find(|(n, _)| n == r).map(|x| x.1);
-        out.refs.insert(r.clone(), got.ok_or(fa::AnchorFault::EntityGone { entity: r.clone() }));
+        out.refs.insert(
+            r.clone(),
+            got.ok_or(fa::AnchorFault::EntityGone { entity: r.clone() }),
+        );
     }
     if mesh {
         out.mesh = out.body.as_ref().and_then(interference_mesh);
@@ -3351,24 +3377,35 @@ pub fn part_anchors(text: &str, dir: Option<std::path::PathBuf>) -> Vec<(String,
 /// with a part it provides as built geometry.
 pub fn part_refs(text: &str, dir: Option<std::path::PathBuf>) -> Vec<(String, fa::Reference)> {
     let p = load_part_with(text, dir, None, &[], &[], false, (false, false));
-    p.refs.into_iter().filter_map(|(n, r)| r.ok().map(|r| (n, r))).collect()
+    p.refs
+        .into_iter()
+        .filter_map(|(n, r)| r.ok().map(|r| (n, r)))
+        .collect()
 }
 
 /// A part's built geometry as exact-as-STEP-allows text, with its anchors: the server's side of
 /// [`provide_part`] (the source never leaves the server). Err: the part does not build.
-pub fn part_as_step(text: &str, dir: Option<std::path::PathBuf>) -> Result<(String, Vec<(String, fa::Reference)>), String> {
+pub fn part_as_step(
+    text: &str,
+    dir: Option<std::path::PathBuf>,
+) -> Result<(String, Vec<(String, fa::Reference)>), String> {
     let opts = crate::Options {
         dir: dir.clone(),
         ..crate::Options::default()
     };
     let (run, _) = crate::run(text, opts, Default::default());
     let body = run.body.as_ref().ok_or("the part builds no body")?;
-    let e = forge_step::write::export(body, &forge_step::write::Options::default()).map_err(|e| format!("{e:?}"))?;
+    let e = forge_step::write::export(body, &forge_step::write::Options::default())
+        .map_err(|e| format!("{e:?}"))?;
     Ok((e.text, part_refs(text, dir)))
 }
 
 /// The client's side: a provided part made from the server's STEP text and anchors.
-pub fn provided_from_step(step: &[u8], refs: Vec<(String, fa::Reference)>, hash: u64) -> Result<ProvidedPart, String> {
+pub fn provided_from_step(
+    step: &[u8],
+    refs: Vec<(String, fa::Reference)>,
+    hash: u64,
+) -> Result<ProvidedPart, String> {
     let im = forge_step::read::import(step, &Default::default()).map_err(|e| format!("{e:?}"))?;
     let mut solids = im.solids.into_iter();
     let mut body = solids.next().ok_or("the STEP holds no solid")?.body;
@@ -3381,7 +3418,15 @@ pub fn provided_from_step(step: &[u8], refs: Vec<(String, fa::Reference)>, hash:
 /// One reference's frame on a part file (`plate.end`, `bore.axis`), in the part's own space, as
 /// an assembly's joint would read it; or why not.
 pub fn part_ref_frame(text: &str, dir: Option<std::path::PathBuf>, reference: &str) -> Result<Frame, String> {
-    let p = load_part_with(text, dir, None, &[reference.to_string()], &[], false, (false, false));
+    let p = load_part_with(
+        text,
+        dir,
+        None,
+        &[reference.to_string()],
+        &[],
+        false,
+        (false, false),
+    );
     match p.refs.get(reference) {
         Some(Ok(r)) => Ok(r.frame),
         Some(Err(e)) => Err(format!("{e:?}")),
@@ -4686,44 +4731,46 @@ pub fn finish(
             {
                 l
             } else {
-            let Some(text) = text else {
-                // located and read but no Forge file, or never located
-                let problem = match std::path::Path::new(&path) {
-                    p if p.is_absolute() && forge_dirs::fs::symlink_metadata(p).is_ok() => read_problem(p),
-                    _ => named.map_or(FileProblem::Missing, |i| not_located(&dir, &fence, &i.file)),
+                let Some(text) = text else {
+                    // located and read but no Forge file, or never located
+                    let problem = match std::path::Path::new(&path) {
+                        p if p.is_absolute() && forge_dirs::fs::symlink_metadata(p).is_ok() => {
+                            read_problem(p)
+                        }
+                        _ => named.map_or(FileProblem::Missing, |i| not_located(&dir, &fence, &i.file)),
+                    };
+                    ev.errors
+                        .push(note(span, Issue::PartFile { file: shown, problem }));
+                    continue;
                 };
-                ev.errors
-                    .push(note(span, Issue::PartFile { file: shown, problem }));
-                continue;
-            };
-            let ck = (
-                file.clone(),
-                text_hash(&text),
-                refs.clone(),
-                bodies.clone(),
-                fence.clone(),
-                (opts.cosmetic_threads, opts.meshes, opts.comp_anchors),
-            );
-            match cache.parts.get(&ck).filter(|l| l.inputs.files.current()) {
-                Some(l) => {
-                    l.inputs.replay();
-                    l.clone()
+                let ck = (
+                    file.clone(),
+                    text_hash(&text),
+                    refs.clone(),
+                    bodies.clone(),
+                    fence.clone(),
+                    (opts.cosmetic_threads, opts.meshes, opts.comp_anchors),
+                );
+                match cache.parts.get(&ck).filter(|l| l.inputs.files.current()) {
+                    Some(l) => {
+                        l.inputs.replay();
+                        l.clone()
+                    }
+                    None => {
+                        let l = Arc::new(make_load(
+                            &text,
+                            &path,
+                            variant,
+                            &fence,
+                            &refs,
+                            &bodies,
+                            (opts.cosmetic_threads, opts.meshes, opts.comp_anchors),
+                        ));
+                        cache.parts.insert(ck, l.clone());
+                        t.built += 1;
+                        l
+                    }
                 }
-                None => {
-                    let l = Arc::new(make_load(
-                        &text,
-                        &path,
-                        variant,
-                        &fence,
-                        &refs,
-                        &bodies,
-                        (opts.cosmetic_threads, opts.meshes, opts.comp_anchors),
-                    ));
-                    cache.parts.insert(ck, l.clone());
-                    t.built += 1;
-                    l
-                }
-            }
             }
         };
         loads.push(Arc::clone(&load));
@@ -5133,8 +5180,12 @@ pub fn finish(
     out.more.explodes = more.explodes.clone();
     // the assembly's cuts: each tool's posed solid out of the occurrences it goes through
     for c in &more.cuts {
-        let Some(t) = out.occurrences.iter().position(|o| o.0 == c.tool) else { continue };
-        let Some(tp) = out.occ_part.get(t).copied().flatten() else { continue };
+        let Some(t) = out.occurrences.iter().position(|o| o.0 == c.tool) else {
+            continue;
+        };
+        let Some(tp) = out.occ_part.get(t).copied().flatten() else {
+            continue;
+        };
         let (tool_body, tool_pose) = (out.parts[tp].clone(), out.occurrences[t].2);
         let mut cut = vec![];
         for k in 0..out.occurrences.len() {
@@ -5142,7 +5193,9 @@ pub fn finish(
             if k == t || !c.through.iter().any(|x| crate::explode::moves_with(&path, x)) {
                 continue;
             }
-            let Some(p) = out.occ_part.get(k).copied().flatten() else { continue };
+            let Some(p) = out.occ_part.get(k).copied().flatten() else {
+                continue;
+            };
             // the tool in the part's own space
             let rel = out.occurrences[k].2.inverse().compose(&tool_pose);
             // every face of the tool moved rigidly: the tool where the part sees it
@@ -5150,8 +5203,13 @@ pub fn finish(
             let made = forge_ops::direct::move_faces(&tool_body, &faces, &rel, &[])
                 .map_err(|e| format!("{e:?}"))
                 .and_then(|tool| {
-                    forge_bool::boolean(&out.parts[p], &tool, forge_bool::Op::Subtract, 0xC07_0000 + k as u64)
-                        .map_err(|e| format!("{e:?}"))
+                    forge_bool::boolean(
+                        &out.parts[p],
+                        &tool,
+                        forge_bool::Op::Subtract,
+                        0xC07_0000 + k as u64,
+                    )
+                    .map_err(|e| format!("{e:?}"))
                 });
             match made {
                 Ok(b) => {
