@@ -1350,7 +1350,11 @@ impl Session {
     /// are a ZIP of `NAME.sdf` (or `NAME.xml`) and `meshes/*.stl`.
     fn export_sim(&mut self, a: &Args) -> Result<Reply, String> {
         use forge_urdf::sim;
-        let format = if a.words[0] == "sdf" { sim::Format::Sdf } else { sim::Format::Mjcf };
+        let format = if a.words[0] == "sdf" {
+            sim::Format::Sdf
+        } else {
+            sim::Format::Mjcf
+        };
         let words: Vec<String> = a.words[1..].to_vec();
         let o = forge_urdf::Options::parse(&words)?;
         let (path, src) = self.read(&a.file)?;
@@ -1391,7 +1395,10 @@ impl Session {
             text: format!("error {kind}: {message}"),
             json: Json::obj(vec![
                 ("ok", false.into()),
-                ("error", Json::obj(vec![("kind", kind.into()), ("message", message.as_str().into())])),
+                (
+                    "error",
+                    Json::obj(vec![("kind", kind.into()), ("message", message.as_str().into())]),
+                ),
             ]),
             png: None,
         };

@@ -816,7 +816,10 @@ impl AsmTree {
             None => type_label(&i.file),
         };
         // a hosted part shared with this user as built geometry only: a lock, and the words
-        let hint = cx.index.get(i.path.as_str()).and_then(|&k| cx.occ[k].restricted.clone());
+        let hint = cx
+            .index
+            .get(i.path.as_str())
+            .and_then(|&k| cx.occ[k].restricted.clone());
         let restricted = hint.is_some();
         let label = if restricted {
             format!("{label} · {RESTRICTED_WORDS}")
@@ -2117,7 +2120,11 @@ impl Shell {
                 let (r, resp) = ui.allocate_exact_size(vec2(list.width(), super::ROW_H), Sense::click());
                 let on = a.selected.as_deref() == Some(n.key.as_str());
                 resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::TreeItem, true, on, &n.label));
-                let resp = if n.hint.is_empty() { resp } else { resp.on_hover_text(&n.hint) };
+                let resp = if n.hint.is_empty() {
+                    resp
+                } else {
+                    resp.on_hover_text(&n.hint)
+                };
                 let p = ui.painter();
                 // a relationship lit in the view lights its rows too
                 let lit = matches!(n.kind, NodeKind::Link(l) if a.hover_link == Some(l));

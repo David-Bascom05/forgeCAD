@@ -44,8 +44,7 @@ impl<T: std::io::Read + std::io::Write + Send> Duplex for T {}
 
 /// Makes a TLS client connection over `tcp` to the server named `name`, checking its certificate
 /// (against `ca` too, if given); the handshake done.
-pub type Tls =
-    Arc<dyn Fn(&str, Option<&Path>, TcpStream) -> std::io::Result<Box<dyn Duplex>> + Send + Sync>;
+pub type Tls = Arc<dyn Fn(&str, Option<&Path>, TcpStream) -> std::io::Result<Box<dyn Duplex>> + Send + Sync>;
 
 static TLS: Mutex<Option<Tls>> = Mutex::new(None);
 
@@ -64,7 +63,12 @@ fn tls() -> std::io::Result<Tls> {
 /// A `wss://` server reached as a plain local socket: a TLS connection to `addr` (the host's
 /// TLS), pumped to a private loopback pair, so the WebSocket runs over a `TcpStream` as for
 /// `ws://`. Shutting the returned socket down ends the TLS connection.
-fn tls_tunnel(addr: std::net::SocketAddr, name: &str, ca: Option<&Path>, timeout: Duration) -> std::io::Result<TcpStream> {
+fn tls_tunnel(
+    addr: std::net::SocketAddr,
+    name: &str,
+    ca: Option<&Path>,
+    timeout: Duration,
+) -> std::io::Result<TcpStream> {
     let tcp = TcpStream::connect_timeout(&addr, timeout)?;
     tcp.set_read_timeout(Some(timeout))?;
     tcp.set_write_timeout(Some(timeout))?;
@@ -77,7 +81,9 @@ fn tls_tunnel(addr: std::net::SocketAddr, name: &str, ca: Option<&Path>, timeout
     let (far, peer) = l.accept()?;
     drop(l);
     if peer != near.local_addr()? {
-        return Err(std::io::Error::other("another program took the local end of the TLS tunnel"));
+        return Err(std::io::Error::other(
+            "another program took the local end of the TLS tunnel",
+        ));
     }
     far.set_nonblocking(true)?;
     std::thread::Builder::new()
@@ -119,7 +125,11 @@ fn pump(mut secure: Box<dyn Duplex>, mut far: TcpStream, raw: TcpStream) {
                     break;
                 }
             }
-            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                ) => {}
             Err(_) => break,
         }
     }
@@ -129,7 +139,12 @@ fn pump(mut secure: Box<dyn Duplex>, mut far: TcpStream, raw: TcpStream) {
 
 /// A connection to the remote's server: TLS through the host's [`set_tls`] for `wss://`,
 /// plain TCP for `ws://`.
-fn dial(url: &str, ca: Option<&Path>, address: std::net::SocketAddr, timeout: Duration) -> std::io::Result<TcpStream> {
+fn dial(
+    url: &str,
+    ca: Option<&Path>,
+    address: std::net::SocketAddr,
+    timeout: Duration,
+) -> std::io::Result<TcpStream> {
     if url.starts_with("wss://") {
         let (host, _) = split_url(url).map_err(std::io::Error::other)?;
         tls_tunnel(address, host_name(&host), ca, timeout)
@@ -319,7 +334,11 @@ fn split_url(url: &str) -> Result<(String, String), String> {
     let has_port = host
         .rsplit_once(':')
         .is_some_and(|(_, p)| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
-    let host = if tls && !has_port { format!("{host}:443") } else { host.to_string() };
+    let host = if tls && !has_port {
+        format!("{host}:443")
+    } else {
+        host.to_string()
+    };
     Ok((host, path))
 }
 
@@ -448,13 +467,19 @@ fn encode(s: &str) -> String {
 /// The part `part` (its document path on the server) as the assembly `doc` places it, built by
 /// the server: for a part the user cannot read, so the assembly builds and mates to it.
 pub fn fetch_part(remote: &Remote, doc: &str, part: &str) -> Result<FetchedPart, String> {
-    let (status, body) = http_get(remote, &format!("/api/part?doc={}&part={}", encode(doc), encode(part)))?;
+    let (status, body) = http_get(
+        remote,
+        &format!("/api/part?doc={}&part={}", encode(doc), encode(part)),
+    )?;
     let j = forge_sync::wire::read(&body).map_err(|_| format!("{part}: the server's answer is not JSON"))?;
     if status != 200 {
         let why = j.get("error").and_then(|v| v.str()).unwrap_or("refused");
         return Err(format!("{part}: {why}"));
     }
-    let step = j.get("step").and_then(|v| v.str()).ok_or("no geometry in the answer")?;
+    let step = j
+        .get("step")
+        .and_then(|v| v.str())
+        .ok_or("no geometry in the answer")?;
     let refs = j
         .get("anchors")
         .and_then(forge_sync::provided::refs_from)
@@ -512,7 +537,8 @@ pub fn sign_in(url: &str, ca: Option<&Path>, name: &str, password: &str) -> Resu
         ("client", "desktop".into()),
     ]));
     let (status, text) = http(&r, "POST", "/api/signin", Some(&body))?;
-    let j = forge_sync::wire::read(&text).map_err(|_| format!("the server's answer ({status}) is not JSON"))?;
+    let j =
+        forge_sync::wire::read(&text).map_err(|_| format!("the server's answer ({status}) is not JSON"))?;
     if status != 200 {
         return Err(j
             .get("error")
@@ -538,7 +564,10 @@ pub fn remember(name: &str, url: &str, token: &str, ca: Option<&Path>, project: 
     let project = std::fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
     let proj = project.to_string_lossy().into_owned();
     let ca_s = ca.map(|c| c.to_string_lossy().into_owned());
-    if [name, url, token, &proj].iter().any(|v| bad(v)) || ca_s.as_deref().is_some_and(bad) || name.contains(']') {
+    if [name, url, token, &proj].iter().any(|v| bad(v))
+        || ca_s.as_deref().is_some_and(bad)
+        || name.contains(']')
+    {
         return Err("a quote or line break cannot be kept in remotes.toml".into());
     }
     let old = std::fs::read_to_string(&file).unwrap_or_default();
@@ -547,7 +576,12 @@ pub fn remember(name: &str, url: &str, token: &str, ca: Option<&Path>, project: 
         .ok()
         .and_then(|ss| ss.into_iter().find(|(h, _)| *h == format!("remote.{name}")))
         .and_then(|(_, m)| m.get("projects").cloned())
-        .map(|l| l.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect())
+        .map(|l| {
+            l.split(',')
+                .map(|p| p.trim().to_string())
+                .filter(|p| !p.is_empty())
+                .collect()
+        })
         .unwrap_or_default();
     // signed in from Home, with no project open: the folders it served before, unchanged
     if !proj.is_empty() && !projects.contains(&proj) {
@@ -1429,21 +1463,38 @@ mod address_tests {
 
     #[test]
     fn a_typed_address_becomes_the_sync_url() {
-        assert_eq!(sync_url("forge.example.com").unwrap(), "wss://forge.example.com/sync");
-        assert_eq!(sync_url(" https://forge.example.com/ ").unwrap(), "wss://forge.example.com/sync");
-        assert_eq!(sync_url("wss://forge.example.com:8443/sync").unwrap(), "wss://forge.example.com:8443/sync");
-        assert_eq!(sync_url("http://127.0.0.1:8080").unwrap(), "ws://127.0.0.1:8080/sync");
+        assert_eq!(
+            sync_url("forge.example.com").unwrap(),
+            "wss://forge.example.com/sync"
+        );
+        assert_eq!(
+            sync_url(" https://forge.example.com/ ").unwrap(),
+            "wss://forge.example.com/sync"
+        );
+        assert_eq!(
+            sync_url("wss://forge.example.com:8443/sync").unwrap(),
+            "wss://forge.example.com:8443/sync"
+        );
+        assert_eq!(
+            sync_url("http://127.0.0.1:8080").unwrap(),
+            "ws://127.0.0.1:8080/sync"
+        );
         assert!(sync_url("").is_err());
         assert!(sync_url("ftp://x").is_err());
         assert!(sync_url("a b").is_err());
-        assert_eq!(split_url("wss://h.example/sync").unwrap(), ("h.example:443".into(), "/sync".into()));
+        assert_eq!(
+            split_url("wss://h.example/sync").unwrap(),
+            ("h.example:443".into(), "/sync".into())
+        );
         assert_eq!(host_name("[::1]:8443"), "::1");
         assert_eq!(host_name("h.example:443"), "h.example");
     }
 
     #[test]
     fn what_a_sign_in_fixes() {
-        assert!(wants_sign_in("sign in: a valid token is needed (this one is unknown, revoked or expired)"));
+        assert!(wants_sign_in(
+            "sign in: a valid token is needed (this one is unknown, revoked or expired)"
+        ));
         assert!(wants_sign_in(
             "x/remote.toml: this project is served by the remote \"acme\", which is not in your remotes.toml: add .."
         ));

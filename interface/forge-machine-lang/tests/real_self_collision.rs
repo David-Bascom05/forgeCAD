@@ -112,7 +112,9 @@ fn sweep(m: &MachineDef, first: Option<&str>) -> Vec<(Found, Vec<Vec<f64>>)> {
             }
             // a pair proven apart on the meshes (`apart_meshes`) is its proof's (tests/
             // apart_proofs.rs): not swept here
-            if a.apart_meshes.iter().any(|(o, _)| *o == b.name) || b.apart_meshes.iter().any(|(o, _)| *o == a.name) {
+            if a.apart_meshes.iter().any(|(o, _)| *o == b.name)
+                || b.apart_meshes.iter().any(|(o, _)| *o == a.name)
+            {
                 continue;
             }
             let (ca, cb) = (chain(&a.link), chain(&b.link));
@@ -190,12 +192,20 @@ fn sweep(m: &MachineDef, first: Option<&str>) -> Vec<(Found, Vec<Vec<f64>>)> {
             // without proving the grazing approach to it span by span (minutes for the UMC-750's
             // cradle under its head). A move where no sampled pose meets is checked whole
             let sampled = segs.iter().find_map(|seg| {
-                let k = (0..=SAMPLES).find(|&k| !collide::check_pose(&d2, &seg.at(k as f64 / SAMPLES as f64)).is_empty())?;
+                let k = (0..=SAMPLES)
+                    .find(|&k| !collide::check_pose(&d2, &seg.at(k as f64 / SAMPLES as f64)).is_empty())?;
                 let s = k as f64 / SAMPLES as f64;
-                Some((0..=POSES).map(|i| seg.at(s + (1.0 - s) * i as f64 / POSES as f64)).collect::<Vec<_>>())
+                Some(
+                    (0..=POSES)
+                        .map(|i| seg.at(s + (1.0 - s) * i as f64 / POSES as f64))
+                        .collect::<Vec<_>>(),
+                )
             });
             if let Some(poses) = sampled {
-                found.push(((m.name.clone(), a.name.clone(), b.name.clone(), "Near".to_string()), poses));
+                found.push((
+                    (m.name.clone(), a.name.clone(), b.name.clone(), "Near".to_string()),
+                    poses,
+                ));
                 continue;
             }
             for seg in segs {
@@ -211,7 +221,10 @@ fn sweep(m: &MachineDef, first: Option<&str>) -> Vec<(Found, Vec<Vec<f64>>)> {
                     let poses = (0..=POSES)
                         .map(|i| tl.segments[0].at(s + (1.0 - s) * i as f64 / POSES as f64))
                         .collect();
-                    found.push(((m.name.clone(), a.name.clone(), b.name.clone(), v.to_string()), poses));
+                    found.push((
+                        (m.name.clone(), a.name.clone(), b.name.clone(), v.to_string()),
+                        poses,
+                    ));
                     break;
                 }
             }
@@ -291,7 +304,12 @@ fn sweep_machine(name: &str, first: Option<&str>) {
     // computer): each body's envelope boxes, else its real part
     let (trees, how) = forge_machine_lang::collision_trees(&m, &forge_machine_lang::HostMeshes::new());
     for b in m.bodies.iter().filter(|b| b.check) {
-        assert!(trees.contains_key(&b.name), "{name} {}: no collision geometry ({:?})", b.name, how.get(&b.name));
+        assert!(
+            trees.contains_key(&b.name),
+            "{name} {}: no collision geometry ({:?})",
+            b.name,
+            how.get(&b.name)
+        );
     }
     // the geometry lies inside the primitives (the envelope boxes in their hull: tools/machines/
     // haas.py; a real part in its envelope: tests/parts.rs), so a pair the primitives' sweep
@@ -322,7 +340,11 @@ fn sweep_machine(name: &str, first: Option<&str>) {
         // inside them)
         if !meshes.is_empty() && v.is_none() {
             for q in poses {
-                assert_eq!(at_pose(&m, &on_meshes, a, b, q), None, "{name}: {a} vs {b} at {q:?} on the meshes");
+                assert_eq!(
+                    at_pose(&m, &on_meshes, a, b, q),
+                    None,
+                    "{name}: {a} vs {b} at {q:?} on the meshes"
+                );
             }
         }
     }
@@ -481,7 +503,11 @@ fn a_mesh_proof_stands_on_the_shipped_meshes_and_only_on_them() {
     assert_eq!(stale, [("cradle".to_string(), "base".to_string())]);
     let c = def.bodies.iter().find(|b| b.name == "cradle").unwrap();
     assert!(c.apart.is_empty() && c.apart_meshes.is_empty());
-    assert!(!def.bodies.iter().any(|b| b.name == "base" && b.apart.iter().any(|x| x == "cradle")));
+    assert!(
+        !def.bodies
+            .iter()
+            .any(|b| b.name == "base" && b.apart.iter().any(|x| x == "cradle"))
+    );
 }
 
 /// The UMC-750's base model is split where the cradle is borne (its left trunnion support, its
@@ -494,13 +520,24 @@ fn the_umc_750_checks_its_base_against_its_table_and_head() {
         if ["cradle", "platter", "head"].contains(&b.name.as_str()) {
             assert!(!b.ignore.iter().any(|x| x == "base"), "{}", b.name);
             assert!(
-                !b.apart.iter().any(|x| x == "base") || m.cites.iter().any(|c| c.path == format!("apart.{}.base", b.name)),
+                !b.apart.iter().any(|x| x == "base")
+                    || m.cites.iter().any(|c| c.path == format!("apart.{}.base", b.name)),
                 "{}",
                 b.name
             );
         }
     }
     let base = m.bodies.iter().find(|b| b.name == "base").unwrap();
-    assert!(!base.ignore.iter().any(|x| ["cradle", "platter", "head"].contains(&x.as_str())));
-    assert!(m.bodies.iter().find(|b| b.name == "support-l").is_some_and(|b| !b.envelope.is_empty()));
+    assert!(
+        !base
+            .ignore
+            .iter()
+            .any(|x| ["cradle", "platter", "head"].contains(&x.as_str()))
+    );
+    assert!(
+        m.bodies
+            .iter()
+            .find(|b| b.name == "support-l")
+            .is_some_and(|b| !b.envelope.is_empty())
+    );
 }

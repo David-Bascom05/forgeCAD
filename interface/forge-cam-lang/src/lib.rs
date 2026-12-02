@@ -13121,7 +13121,11 @@ impl Cam {
                     let motion = |i: &usize| {
                         matches!(
                             q.recs[*i],
-                            QRec::Rapid(_) | QRec::Line(..) | QRec::Arc { .. } | QRec::Cycle { .. } | QRec::Probe(..)
+                            QRec::Rapid(_)
+                                | QRec::Line(..)
+                                | QRec::Arc { .. }
+                                | QRec::Cycle { .. }
+                                | QRec::Probe(..)
                         )
                     };
                     po.path_lines = spans

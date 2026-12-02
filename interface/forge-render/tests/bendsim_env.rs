@@ -1294,7 +1294,9 @@ fn a_staged_clip() {
             Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?))
         })
         .unwrap_or((1400.0, 860.0));
-    let Ok(mut h) = Headless::new(size, 1.0) else { return };
+    let Ok(mut h) = Headless::new(size, 1.0) else {
+        return;
+    };
     h.step();
     open(&mut h, &part);
     click(&mut h, "tab:Environments");
@@ -1669,12 +1671,27 @@ fn no_feasible_order_is_said_and_bend_one_has_no_previous() {
         "bystronic-xpert-pro-100-3100",
         Some(&["bystronic/P6_RF-A_H175_R1.0"]),
     );
-    assert!(!h.gui.shell.sheet.bend_sim.as_ref().unwrap().sim.as_ref().unwrap().plan.feasible);
+    assert!(
+        !h.gui
+            .shell
+            .sheet
+            .bend_sim
+            .as_ref()
+            .unwrap()
+            .sim
+            .as_ref()
+            .unwrap()
+            .plan
+            .feasible
+    );
     for tool in ["tool:Simulate Again", "tool:Suggest Order"] {
         h.gui.shell.status.clear();
         click(&mut h, tool);
         let st = h.gui.shell.status.clone();
-        assert!(st.starts_with("No feasible order: left fails: ") && st.contains("it closes on the punch"), "{tool}: {st:?}");
+        assert!(
+            st.starts_with("No feasible order: left fails: ") && st.contains("it closes on the punch"),
+            "{tool}: {st:?}"
+        );
     }
     shot(&mut h, "ux-no-feasible-order");
     let b = h.gui.shell.sheet.bend_sim.as_mut().unwrap();
@@ -1693,7 +1710,10 @@ fn no_feasible_order_is_said_and_bend_one_has_no_previous() {
 #[test]
 fn the_overview_labels_its_stations_and_a_chip_selects_one() {
     let Some(mut h) = headless() else { return };
-    let part = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/sheetmetal/load_tray.fg");
+    let part = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/sheetmetal/load_tray.fg"
+    );
     open(&mut h, part);
     click(&mut h, "tab:Environments");
     click(&mut h, "tool:Bend Simulation");
@@ -1708,7 +1728,13 @@ fn the_overview_labels_its_stations_and_a_chip_selects_one() {
         let sim = h.gui.shell.sheet.bend_sim.as_ref().unwrap().sim.as_ref().unwrap();
         let n = sim.tooling.stations.len();
         // the last station's first bend
-        (n, sim.plan.steps.iter().position(|s| s.station == Some(n.saturating_sub(1))))
+        (
+            n,
+            sim.plan
+                .steps
+                .iter()
+                .position(|s| s.station == Some(n.saturating_sub(1))),
+        )
     };
     assert!(n >= 2, "stations: {n}");
     click(&mut h, "tool:Press Overview");
@@ -1719,7 +1745,9 @@ fn the_overview_labels_its_stations_and_a_chip_selects_one() {
     // the press's body hiding the tool row is seen through; no tool is
     let ghosts = h.gui.bend.ghosted_names();
     assert!(
-        ghosts.iter().any(|g| g.starts_with("frame:") || g == "ram" || g == "bed"),
+        ghosts
+            .iter()
+            .any(|g| g.starts_with("frame:") || g == "ram" || g == "bed"),
         "the press body ghosted: {ghosts:?}"
     );
     assert!(
@@ -1727,7 +1755,10 @@ fn the_overview_labels_its_stations_and_a_chip_selects_one() {
         "a tool ghosted: {ghosts:?}"
     );
     for k in 1..=n {
-        assert!(h.placed(&format!("env:bendsim:station:{k}")).is_some(), "station {k}'s chip");
+        assert!(
+            h.placed(&format!("env:bendsim:station:{k}")).is_some(),
+            "station {k}'s chip"
+        );
     }
     let want = want.unwrap();
     click(&mut h, &format!("env:bendsim:station:{n}"));
@@ -1744,7 +1775,10 @@ fn a_480_px_window_enters_without_a_panic() {
         return;
     };
     h.step();
-    let part = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/sheetmetal/load_tray.fg");
+    let part = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/sheetmetal/load_tray.fg"
+    );
     open(&mut h, part);
     // the ribbon folds at this width: into the environment as its button would
     h.gui
@@ -1775,7 +1809,10 @@ fn a_480_px_window_enters_without_a_panic() {
 #[test]
 fn the_eye_goes_to_every_station() {
     let Some(mut h) = headless() else { return };
-    let part = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/sheetmetal/load_tray.fg");
+    let part = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/sheetmetal/load_tray.fg"
+    );
     open(&mut h, part);
     click(&mut h, "tab:Environments");
     click(&mut h, "tool:Bend Simulation");
@@ -1815,7 +1852,10 @@ fn the_eye_goes_to_every_station() {
     {
         let sim = h.gui.shell.sheet.bend_sim.as_ref().unwrap().sim.as_ref().unwrap();
         let (first, list) = forge_render::shell::bendsim::why_tools(sim, None, 0);
-        assert!(first.starts_with("chosen from ") && first.contains("setups tried"), "{first}");
+        assert!(
+            first.starts_with("chosen from ") && first.contains("setups tried"),
+            "{first}"
+        );
         assert!(!list.is_empty());
         let (second, _) = forge_render::shell::bendsim::why_tools(sim, None, 1);
         assert!(second.starts_with("kept: station 1"), "{second}");
@@ -1836,7 +1876,12 @@ fn the_eye_goes_to_every_station() {
     let stations: std::collections::BTreeSet<usize> = seen.values().map(|x| x.0).collect();
     assert!(stations.len() >= 3, "{seen:?}");
     for (k, (s, y, eye)) in &seen {
-        assert!((eye - y).abs() < 15.0, "step {} at S{}: the eye at y {eye:.0}, the station at {y:.0}", k + 1, s + 1);
+        assert!(
+            (eye - y).abs() < 15.0,
+            "step {} at S{}: the eye at y {eye:.0}, the station at {y:.0}",
+            k + 1,
+            s + 1
+        );
     }
 }
 
@@ -1849,7 +1894,10 @@ fn a_stations_tools_are_changed_by_hand() {
     let Some(mut h) = headless() else { return };
     let d = scratch("pickers");
     let f = d.join("load_tray.fg");
-    let src = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/sheetmetal/load_tray.fg");
+    let src = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/sheetmetal/load_tray.fg"
+    );
     std::fs::copy(src, &f).unwrap();
     open(&mut h, f.to_str().unwrap());
     click(&mut h, "tab:Environments");
@@ -1864,14 +1912,19 @@ fn a_stations_tools_are_changed_by_hand() {
     b.write_doc().expect("written");
     b.reload();
     let file = b.companion();
-    let stations = |b: &forge_render::shell::bendsim::BendSimUi| b.sim.as_ref().unwrap().tooling.stations.len();
+    let stations =
+        |b: &forge_render::shell::bendsim::BendSimUi| b.sim.as_ref().unwrap().tooling.stations.len();
     let n0 = stations(b);
     // swap station 1's punch for another the simulation has
     let sim = b.sim.as_ref().unwrap();
     let s1 = &sim.tooling.stations[0];
     let cur = sim.tooling.punches[s1.punch].id.clone();
     // a punch the library has that is on no station yet (the pickers offer the library's)
-    let cat = b.catalog.as_ref().and_then(|c| c.as_ref().ok()).expect("the library");
+    let cat = b
+        .catalog
+        .as_ref()
+        .and_then(|c| c.as_ref().ok())
+        .expect("the library");
     let on_bed: Vec<String> = sim.tooling.punches.iter().map(|p| p.id.clone()).collect();
     let other = cat
         .punches
@@ -1881,8 +1934,12 @@ fn a_stations_tools_are_changed_by_hand() {
         .next()
         .expect("another Trumpf punch");
     let name = b.doc.as_ref().unwrap().stations[0].clone();
-    b.doc_op(&Op::SetArg { id: name.clone(), arg: "punch".into(), text: format!("{other:?}") })
-        .expect("the punch swapped");
+    b.doc_op(&Op::SetArg {
+        id: name.clone(),
+        arg: "punch".into(),
+        text: format!("{other:?}"),
+    })
+    .expect("the punch swapped");
     let sim = b.sim.as_ref().expect("simulated again");
     assert_eq!(sim.tooling.punches[sim.tooling.stations[0].punch].id, other);
     // the pickers as the user sees them, after the swap (Machine & Tools)
@@ -1895,7 +1952,10 @@ fn a_stations_tools_are_changed_by_hand() {
     let first_bend = b.doc.as_ref().unwrap().bends.first().cloned();
     b.doc_op(&Op::AddFeature {
         before: first_bend,
-        text: format!("s9 = station(punch: {other:?}, die: {:?}, y: 1200, punch_length: 100, die_length: 100)", sim.tooling.dies[0].id),
+        text: format!(
+            "s9 = station(punch: {other:?}, die: {:?}, y: 1200, punch_length: 100, die_length: 100)",
+            sim.tooling.dies[0].id
+        ),
     })
     .expect("added");
     assert_eq!(stations(b), n0 + 1);
@@ -1956,7 +2016,10 @@ fn a_collision_is_drawn_on_the_part_where_it_is() {
             .count()
     };
     // through the bend: drawn at some instant; before the bend (the gauge), never
-    let during = (0..=14).map(|i| at(&mut h, 0.4 + 0.35 * i as f64 / 14.0)).max().unwrap();
+    let during = (0..=14)
+        .map(|i| at(&mut h, 0.4 + 0.35 * i as f64 / 14.0))
+        .max()
+        .unwrap();
     assert!(during > 0, "no proven collision drawn through the bend");
     // the shot: at 45 degrees of the turn (where the flange closes on the punch), framed on the work
     at(&mut h, 0.4 + 0.35 * 0.5);
@@ -1987,10 +2050,14 @@ fn a_replans_first_frame_draws_its_own_plan() {
                 press: Some("trumpf-trubend-5130".into()),
                 stations_auto: true,
                 punches: Some(
-                    ["trumpf/OW222-K", "wila/BIU-041", "wila/HU-001+INZU-002-Z6"].map(String::from).to_vec(),
+                    ["trumpf/OW222-K", "wila/BIU-041", "wila/HU-001+INZU-002-Z6"]
+                        .map(String::from)
+                        .to_vec(),
                 ),
                 dies: Some(
-                    ["trumpf/EV002_30deg", "wila/OZU-384", "wila/HU-006+INZU-002-Z6"].map(String::from).to_vec(),
+                    ["trumpf/EV002_30deg", "wila/OZU-384", "wila/HU-006+INZU-002-Z6"]
+                        .map(String::from)
+                        .to_vec(),
                 ),
                 ..Choice::default()
             },
@@ -2019,7 +2086,13 @@ fn a_replans_first_frame_draws_its_own_plan() {
         for _ in 0..4 {
             h.step();
         }
-        h.gui.shell.sheet.bend_sim.as_mut().unwrap().redo(choice, "std-eu");
+        h.gui
+            .shell
+            .sheet
+            .bend_sim
+            .as_mut()
+            .unwrap()
+            .redo(choice, "std-eu");
         for _ in 0..4 {
             h.step();
         }
@@ -2031,8 +2104,18 @@ fn a_replans_first_frame_draws_its_own_plan() {
             sim.plan.feasible && sim.plan.steps.iter().all(|s| s.pass()),
             "{part}: the showcase's plan passes"
         );
-        let red: Vec<String> = h.gui.bend.drawn().iter().filter(|x| x.hit).map(|x| x.name.clone()).collect();
-        assert!(red.is_empty(), "{part}: frame 0 draws {red:?} red, every check passing");
+        let red: Vec<String> = h
+            .gui
+            .bend
+            .drawn()
+            .iter()
+            .filter(|x| x.hit)
+            .map(|x| x.name.clone())
+            .collect();
+        assert!(
+            red.is_empty(),
+            "{part}: frame 0 draws {red:?} red, every check passing"
+        );
     }
 }
 
@@ -2043,12 +2126,19 @@ fn a_replans_first_frame_draws_its_own_plan() {
 #[test]
 fn a_pickers_clip() {
     use forge_lang::error::Op;
-    let Ok(dir) = std::env::var("BENDSIM_PICKERS_CLIP") else { return };
-    let Ok(mut h) = Headless::new((1920.0, 1080.0), 1.0) else { return };
+    let Ok(dir) = std::env::var("BENDSIM_PICKERS_CLIP") else {
+        return;
+    };
+    let Ok(mut h) = Headless::new((1920.0, 1080.0), 1.0) else {
+        return;
+    };
     h.step();
     let d = scratch("pickers-clip");
     let f = d.join("load_tray.fg");
-    let src = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/sheetmetal/load_tray.fg");
+    let src = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/sheetmetal/load_tray.fg"
+    );
     std::fs::copy(src, &f).unwrap();
     open(&mut h, f.to_str().unwrap());
     click(&mut h, "tab:Environments");
@@ -2066,14 +2156,15 @@ fn a_pickers_clip() {
         b.follow = true;
     }
     let mut k = 0usize;
-    let mut hold = |h: &mut Headless, frames: usize, set: &dyn Fn(&mut forge_render::shell::bendsim::BendSimUi)| {
-        for _ in 0..frames {
-            set(h.gui.shell.sheet.bend_sim.as_mut().unwrap());
-            h.step();
-            std::fs::write(format!("{dir}/frame-{k:04}.ppm"), h.ppm()).unwrap();
-            k += 1;
-        }
-    };
+    let mut hold =
+        |h: &mut Headless, frames: usize, set: &dyn Fn(&mut forge_render::shell::bendsim::BendSimUi)| {
+            for _ in 0..frames {
+                set(h.gui.shell.sheet.bend_sim.as_mut().unwrap());
+                h.step();
+                std::fs::write(format!("{dir}/frame-{k:04}.ppm"), h.ppm()).unwrap();
+                k += 1;
+            }
+        };
     // as planned: Machine & Tools, bend 1 being made, every check passing
     hold(&mut h, 75, &|b| {
         b.pane = forge_render::shell::bendsim::Pane::Setup;
@@ -2085,14 +2176,21 @@ fn a_pickers_clip() {
     {
         let b = h.gui.shell.sheet.bend_sim.as_mut().unwrap();
         let name = b.doc.as_ref().unwrap().stations[0].clone();
-        b.doc_op(&Op::SetArg { id: name, arg: "punch".into(), text: "\"trumpf/OW200-K\"".into() })
-            .expect("the punch picked");
+        b.doc_op(&Op::SetArg {
+            id: name,
+            arg: "punch".into(),
+            text: "\"trumpf/OW200-K\"".into(),
+        })
+        .expect("the punch picked");
     }
     let at = {
         let b = h.gui.shell.sheet.bend_sim.as_ref().unwrap();
         let st = &b.sim.as_ref().unwrap().plan.steps[0];
         let phimax = st.angle + st.overbend;
-        st.failures().iter().find_map(|c| c.phi).map_or(0.6, |p| 0.4 + 0.35 * (p / phimax).clamp(0.0, 1.0))
+        st.failures()
+            .iter()
+            .find_map(|c| c.phi)
+            .map_or(0.6, |p| 0.4 + 0.35 * (p / phimax).clamp(0.0, 1.0))
     };
     hold(&mut h, 105, &|b| {
         b.playing = false;
@@ -2122,14 +2220,20 @@ fn a_pickers_clip() {
         });
     }
     let b = h.gui.shell.sheet.bend_sim.as_ref().unwrap();
-    eprintln!("pickers clip: {k} frames; re-planned feasible {:?}; note {:?}", b.sim.as_ref().map(|s| s.plan.feasible), b.note);
+    eprintln!(
+        "pickers clip: {k} frames; re-planned feasible {:?}; note {:?}",
+        b.sim.as_ref().map(|s| s.plan.feasible),
+        b.note
+    );
 }
 
 /// Whether segment eye→p passes through any of a body's triangles (short of p by half a mm):
 /// the oracle's own ray test, written apart from the view's.
 fn oracle_hides(m: &forge_brake::scene::Mesh, eye: [f32; 3], p: [f32; 3]) -> bool {
     let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-    let dot = |a: [f32; 3], b: [f32; 3]| a[0] as f64 * b[0] as f64 + a[1] as f64 * b[1] as f64 + a[2] as f64 * b[2] as f64;
+    let dot = |a: [f32; 3], b: [f32; 3]| {
+        a[0] as f64 * b[0] as f64 + a[1] as f64 * b[1] as f64 + a[2] as f64 * b[2] as f64
+    };
     let cross = |a: [f32; 3], b: [f32; 3]| {
         [
             a[1] * b[2] - a[2] * b[1],
@@ -2221,7 +2325,11 @@ fn the_ghosts_are_what_hides_the_bend_from_this_eye() {
         // the eye still: the set holds
         for _ in 0..6 {
             h.step();
-            assert_eq!(h.gui.bend.ghosted_names(), ghosted, "{name}: the ghosts changed with the eye still");
+            assert_eq!(
+                h.gui.bend.ghosted_names(),
+                ghosted,
+                "{name}: the ghosts changed with the eye still"
+            );
         }
         let g = &h.gui.bend;
         let eye = h.gui.view.as_ref().unwrap().nav.camera.eye();
@@ -2231,14 +2339,29 @@ fn the_ghosts_are_what_hides_the_bend_from_this_eye() {
         let mut aims: Vec<[f32; 3]> = drawn
             .iter()
             .filter(|x| x.look == Look::BendZone)
-            .flat_map(|x| x.mesh.pos.iter().zip(&x.mesh.nrm).filter(|(_, n)| n[2] > 0.3).map(|(p, _)| *p))
+            .flat_map(|x| {
+                x.mesh
+                    .pos
+                    .iter()
+                    .zip(&x.mesh.nrm)
+                    .filter(|(_, n)| n[2] > 0.3)
+                    .map(|(p, _)| *p)
+            })
             .collect();
         let tips: Vec<&forge_brake::scene::Body> = drawn
             .iter()
             .filter(|x| x.name.starts_with("punch:") && x.name.ends_with("/tip"))
             .collect();
-        let low = tips.iter().flat_map(|x| x.mesh.pos.iter()).map(|p| p[2]).fold(f32::MAX, f32::min);
-        aims.extend(tips.iter().flat_map(|x| x.mesh.pos.iter().copied()).filter(|p| p[2] <= low + 1.0));
+        let low = tips
+            .iter()
+            .flat_map(|x| x.mesh.pos.iter())
+            .map(|p| p[2])
+            .fold(f32::MAX, f32::min);
+        aims.extend(
+            tips.iter()
+                .flat_map(|x| x.mesh.pos.iter().copied())
+                .filter(|p| p[2] <= low + 1.0),
+        );
         assert!(aims.len() > 100, "{name}: {} points of the bend", aims.len());
         let mut lines = Vec::new();
         for x in drawn {
@@ -2252,7 +2375,10 @@ fn the_ghosts_are_what_hides_the_bend_from_this_eye() {
             }
             // a point the body touches it does not hide (the tool on the part, a joined piece)
             let touches = |p: [f32; 3]| {
-                x.mesh.pos.iter().any(|q| (0..3).map(|k| (p[k] - q[k]).ipow(2)).sum::<f32>() < 0.0625)
+                x.mesh
+                    .pos
+                    .iter()
+                    .any(|q| (0..3).map(|k| (p[k] - q[k]).ipow(2)).sum::<f32>() < 0.0625)
             };
             let n = aims
                 .iter()
@@ -2260,7 +2386,11 @@ fn the_ghosts_are_what_hides_the_bend_from_this_eye() {
                 .count();
             let share = n as f32 / aims.len() as f32;
             let gh = ghosted.contains(&x.name);
-            lines.push(format!("{:40} hides {:5.1} % ghosted {gh}", x.name, share * 100.0));
+            lines.push(format!(
+                "{:40} hides {:5.1} % ghosted {gh}",
+                x.name,
+                share * 100.0
+            ));
             // a clear share hidden: seen through; none: solid (between, the view's sampling
             // decides)
             assert!(
@@ -2284,7 +2414,10 @@ fn the_ghosts_are_what_hides_the_bend_from_this_eye() {
                 std::hint::black_box(forge_render::gui::gui_bendsim::roi_blocked(&x.mesh, eye, &aims));
             }
         }
-        eprintln!("XRAY {name}: {:.2} ms a derivation", t0.elapsed().as_secs_f64() * 1000.0 / 20.0);
+        eprintln!(
+            "XRAY {name}: {:.2} ms a derivation",
+            t0.elapsed().as_secs_f64() * 1000.0 / 20.0
+        );
         ghosted_somewhere += ghosted.len();
         // the outline: the ghosts' silhouettes from this eye, and nothing else
         let want: usize = drawn
@@ -2292,7 +2425,11 @@ fn the_ghosts_are_what_hides_the_bend_from_this_eye() {
             .filter(|x| ghosted.contains(&x.name))
             .map(|x| silhouette(&x.mesh, eye).len())
             .sum();
-        assert_eq!(g.outline().len(), want, "{name}: the outline is the ghosts' from this eye");
+        assert_eq!(
+            g.outline().len(),
+            want,
+            "{name}: the outline is the ghosts' from this eye"
+        );
         assert_eq!(ghosted.is_empty(), g.outline().is_empty());
     }
     assert!(ghosted_somewhere > 0, "something hides the bend from some eye");

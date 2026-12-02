@@ -155,7 +155,11 @@ fn export_stl(h: &mut Headless, file: &Path) -> Result<String, String> {
 /// with the fix as a button; the fix clicked, the part builds and the export succeeds.
 fn failed_build_then_fixed(size: (f32, f32), tag: &str) {
     // its own folder: the invalid-solid tests run beside it with the same size tags
-    let Some((mut h, file)) = open(&format!("refused-{tag}"), size, &[("cross.fg", CROSSING.to_string())]) else {
+    let Some((mut h, file)) = open(
+        &format!("refused-{tag}"),
+        size,
+        &[("cross.fg", CROSSING.to_string())],
+    ) else {
         return;
     };
     let dir = file.parent().unwrap().to_path_buf();

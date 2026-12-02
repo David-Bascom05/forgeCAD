@@ -1021,7 +1021,13 @@ fn command(cmd: &str, argv: &[String]) -> ExitCode {
             "export" if a.words.first().is_some_and(|w| w == "stl") => "stl",
             "export" if a.words.first().is_some_and(|w| w == "3mf") => "3mf",
             "export" if a.words.first().is_some_and(|w| w == "obj") => "obj",
-            "export" if a.words.first().is_some_and(|w| w == "urdf" || w == "sdf" || w == "mjcf") => "zip",
+            "export"
+                if a.words
+                    .first()
+                    .is_some_and(|w| w == "urdf" || w == "sdf" || w == "mjcf") =>
+            {
+                "zip"
+            }
             "export" if a.words.first().is_some_and(|w| w == "bom") => {
                 if a.words.iter().any(|w| w == "xlsx") {
                     "xlsx"
@@ -1039,7 +1045,9 @@ fn command(cmd: &str, argv: &[String]) -> ExitCode {
         let stem = a.file.trim_end_matches(".fg");
         // a URDF is a directory (the robot and its meshes), or the ZIP as it is with `-o X.zip`
         if cmd == "export"
-            && a.words.first().is_some_and(|w| w == "urdf" || w == "sdf" || w == "mjcf")
+            && a.words
+                .first()
+                .is_some_and(|w| w == "urdf" || w == "sdf" || w == "mjcf")
             && !out.as_deref().is_some_and(|o| o.ends_with(".zip"))
         {
             let fmt = a.words.first().map_or("urdf", String::as_str);
