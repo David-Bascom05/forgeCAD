@@ -1589,7 +1589,7 @@ fn cert_words(server: &str) -> String {
             return "not known: sign in to the server again".into();
         };
         if r.url.starts_with("ws://") {
-            return "none: this computer reaches the server over plain http (this machine or a test only)"
+            return "None: this computer reaches the server over plain http (this machine or a test only)"
                 .into();
         }
         let host = r
