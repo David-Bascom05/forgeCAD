@@ -104,7 +104,19 @@ const drop = (p, files, x, y) =>
     const src = t.tmpdir("home-web-src");
     fs.writeFileSync(path.join(src, "jig.fg"), PART);
     fs.writeFileSync(path.join(src, "notes.docx"), "not a document");
-    const chooser = p.waitForEvent("filechooser");
+    // Import on for pump before the pick (an editor there), and the picker's console kept: if
+    // the page's chooser never comes, the state and what the page said are the failure's words
+    await wait(p, (h) => h.import_to?.on, "Import on for pump");
+    const said = [];
+    p.on("console", (m) => said.push(m.text().slice(0, 300)));
+    const chooser = p.waitForEvent("filechooser", { timeout: 30000 }).catch(async (e) => {
+      const s = await p.evaluate(() => window.forgecad?.state()).catch(() => null);
+      const at = s?.places?.find((x) => x.name === "docs:import");
+      throw new Error(
+        `${e.message}; import_to ${JSON.stringify(s?.home?.import_to)}, docs:import at ` +
+          `${JSON.stringify(at?.rect)}, status "${s?.status}", console: ${JSON.stringify(said.slice(-10))}`,
+      );
+    });
     await click(p, "docs:import");
     await (await chooser).setFiles([path.join(src, "jig.fg"), path.join(src, "notes.docx")]);
     let h = await wait(p, done, "the picked files imported");
