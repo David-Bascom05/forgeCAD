@@ -1,7 +1,30 @@
 # Flexible subassemblies (gap 4f): design
 
-Status: design, as the plan sizes it (XL, design first). Nothing is built for it in PR B. This
-note is the design the next round implements.
+Status: built in PR C. It follows the design below, with these changes:
+
+- **The flag** is `Assembly::flexible: Vec<InstanceId>`, not a field of `Component`, so every
+  `Component` match and `Instance` literal stays as it was.
+- **Inlining** happens in `Plan::new` (`kernel/forge-asm/src/flex.rs`). Inlined ids mix the
+  subassembly instance's id with the body's or joint's id. `Plan::flex` keeps each inlined body's
+  nested path (so occurrences stay `[door, leaf]`) and each subassembly's carrier, so the
+  subassembly keeps a pose of its own.
+- **Where each body starts:** the parent is first solved with its flexible subassemblies rigid,
+  and each inlined body starts where that rigid solve put it. A subassembly then moves only as far
+  as the parent asks. A door placed by a parent joint on it as a whole carries its leaf with it,
+  as the rigid one does, instead of the leaf's free hinge leaving it behind. That pre-solve runs
+  only when something is flexible.
+- **The app** keeps the last solve only when nothing but drives changed. That comparison now
+  includes `flexible`.
+- **UI:** a subassembly's row in the browser has Make Flexible / Make Rigid on its menu (a
+  `SetArg` of `flexible`), and a flexible one says `· flexible` beside its file.
+- **Not built:** driving a subassembly's own joint from the parent (`door.hinge.turn`) and listing
+  those joints under Drive…. The sub's joints are solved in the parent but keep no name there.
+  That is the follow-up.
+
+Tests: `kernel/forge-asm/tests/flexible.rs` (invariance, motion, placement as a whole, nothing
+grounded, threads), `interface/forge-lang/tests/flexible_sub.rs`, and
+`interface/forge-render/tests/flexible_ui.rs`. Lean: `Extension.flexible_args` and
+`flexible_was_refused`.
 
 ## Where it is now
 

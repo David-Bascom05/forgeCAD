@@ -85,6 +85,33 @@ Follow-ups, not in PR B:
 - 5f: cells are written as tuples; a `title_block NAME { cell(..) }` block, and a title block in a
   file of its own, are follow-ups.
 
+## Status (PR C: file exchange and data management)
+
+From `claude/repo-review-mbdrlj-gaps-files`, stacked on PR B. `forge_lang::files` is also PR #140
+(its own, for the hosted Home).
+
+| # | Done as | Tests |
+|---|---|---|
+| 4f | `subassembly(.., flexible: true)`: its joints solve in the parent (`forge_asm::flex`), its occurrences keep their names (`door.leaf`), typed refusal on a part, the warning `FlexibleRigid` (with why) when it stays rigid; Make Flexible / Make Rigid on the Sub row (design: `flexible-subassemblies.md`) | forge-asm `flexible.rs`, `flexible_sub.rs`, GUI `flexible_ui.rs` |
+| 6a | File › Export STEP… (AP214 or AP242), named and coloured; a download on the web | GUI `export_step_ui.rs` |
+| 6b | Open… takes `.step`/`.stp` (and `.stl`/`.3mf`/`.obj`): copied beside a new stub `.fg` that imports it | GUI `open_step_ui.rs` |
+| 6c | STEP colours both ways: written from the material's colour (`STYLED_ITEM` chain), read to `Solid.colour`; the import report names each body's colour | forge-step `colour.rs`, `step_colour.rs` |
+| 6d | `import("f.dxf", layer:)` in a sketch (LINE, ARC, CIRCLE, LWPOLYLINE with bulges, POLYLINE, SPLINE, ELLIPSE; units from `$INSUNITS`); 3D Model › Import DXF; STL, 3MF and OBJ as faceted solids (`forge_step::mesh`, refused when open or not oriented) | forge-draw tests, `dxf_import.rs`, `mesh_import.rs`, GUI `dxf_ui.rs` |
+| 6e | research: `native-formats.md` | |
+| 7a | Save As… for any `.fg`, references fixed for the new place (`files::plan_copy`) | `files.rs`, GUI `files_ui.rs` |
+| 7b | Where-used (`files::where_used`, `uses_of`); `forgecad files used\|uses`; Manage › Files › Where Used | `files.rs`, `files_cli.rs`, GUI |
+| 7c | Move and rename with references rewritten, all or nothing (`plan_move`, `apply`, `Stale`, rollback); Manage › Files › Move; one history save | `files.rs`, forge-history test, GUI |
+| 7d | Pack and Go (`files::pack`, `pack_zip`): flatten, prefix/suffix, drawings; File › Pack and Go… | `files.rs`, `files_cli.rs`, GUI |
+| 7e | design: `branch-merge.md`; built: the statement merge (`forge_lang::merge`, typed conflicts, `Broken` when it doesn't build), `Repo::merge_base`, `forgecad merge` (git's merge driver) | `merge.rs`, forge-git `merge_base.rs`, `files_cli.rs` |
+
+The CLI's `forgecad files ..` and the MCP tool `files` carry 7b–7d for agents.
+
+Follow-ups, not in PR C:
+- 4f: driving a flexible subassembly's own joints from the parent's tree (its drives are its own).
+- 6c: imported colours are read and reported; drawing a body in its imported colour is a follow-up.
+- 7e: branches in the app (New Branch, Switch), merge commits and the conflict review in Compare.
+- 7f, 7g: design note only (`sharing-permissions.md`), waiting for the owner.
+
 Paths below are abbreviated:
 
 | Short | Path |

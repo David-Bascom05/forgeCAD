@@ -91,6 +91,15 @@ query F ik LINK to X Y Z [rpy R P Y] [tool X Y Z] [from J V]..
                             or why not (OutOfReach, JointLimits, Singular, NoConvergence); typed;
                             over MCP also the `ik` tool (link, target [x,y,z], rpy, tool, from
                             {joint: v}), the same reply
+files used|uses ROOT PATH  where-used: each use with its kind, call and line
+files move|copy ROOT FROM TO | rm|mkdir ROOT PATH [--dry-run]
+                            a file or folder moved (copied: Save As, --retarget F) with every
+                            reference to it and from it rewritten, all or nothing; rm warns of
+                            its users (--force)
+files pack ROOT DOC [-o OUT.zip|DIR] [--flatten] [--drawings] [--prefix P] [--suffix S]
+                            Pack and Go: the document and every file it reads
+merge BASE OURS THEIRS [-o OUT]  three-way, by statement (git's merge driver); exit 1 lists
+                            conflicts, ours kept; a merge that doesn't build is Broken
 help forge
 ```
 SEL: `faces|edges|verts`, then filters: plane cyl cone .. | line circle | convex concave |

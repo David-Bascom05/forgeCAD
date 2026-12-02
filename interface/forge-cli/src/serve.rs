@@ -20,6 +20,26 @@ type Tool = (
 
 const TOOLS: &[Tool] = &[
     (
+        "files",
+        "A project's files with their references kept true: used PATH (where-used), uses FILE, move FROM TO, copy FROM TO (Save As; retarget: users to point at the copy), rm PATH (force: though used), mkdir PATH, pack DOC (Pack and Go: out .zip or folder; options \"flatten drawings prefix P suffix S\"). Paths are under the session's root; dry_run plans only",
+        2,
+        &[
+            ("cmd", "used|uses|move|copy|rm|mkdir|pack"),
+            ("path", "the file or folder (pack: the document)"),
+            ("to", "move, copy: where it goes"),
+            (
+                "retarget",
+                "copy: files (comma-separated) that should use the copy",
+            ),
+            ("out", "pack: the .zip or folder to write, under the root"),
+            (
+                "options",
+                "pack: \"flatten drawings prefix P suffix S\"; rm: \"force\"",
+            ),
+            ("dry_run", "true: the plan only, nothing changed"),
+        ],
+    ),
+    (
         "plan_fulfillment",
         "Confirm a typed candidate on an existing hand-drawn circuit. Returns one checked edit and the source version.",
         5,
@@ -483,10 +503,86 @@ fn version_tool(name: &str, p: &Json) -> Reply {
     }
 }
 
+/// `files`: the project's files, references kept true (`forge_lang::files::tool`), in the root.
+fn files_tool(p: &Json) -> Reply {
+    let s = |k: &str| p.get(k).and_then(Json::str).map(str::to_string);
+    // the reply's text is its JSON, the preview a person reads inside it
+    let reply = |ok: bool, json: Json, text: String| {
+        let json = match json {
+            Json::Obj(mut f) => {
+                f.push(("text".into(), text.into()));
+                Json::Obj(f)
+            }
+            j => j,
+        };
+        Reply {
+            ok,
+            text: json.to_string(),
+            json,
+            png: None,
+        }
+    };
+    let Some((root, writable)) = FENCE.get() else {
+        return fg::fail("no session root");
+    };
+    let cmd = s("cmd").unwrap_or_default();
+    let dry = s("dry_run").as_deref() == Some("true")
+        || p.get("dry_run").is_some_and(|v| matches!(v, Json::Bool(true)));
+    if !writable && !dry && !matches!(cmd.as_str(), "used" | "uses") {
+        return fg::fail("the session is read-only");
+    }
+    let mut a: Vec<String> = vec![cmd.clone(), ".".into()];
+    a.extend(s("path"));
+    a.extend(s("to"));
+    for r in s("retarget")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+    {
+        a.push("--retarget".into());
+        a.push(r.into());
+    }
+    let opts = s("options").unwrap_or_default();
+    let mut words = opts.split_whitespace();
+    while let Some(w) = words.next() {
+        match w {
+            "flatten" | "drawings" | "force" => a.push(format!("--{w}")),
+            "prefix" | "suffix" => {
+                a.push(format!("--{w}"));
+                a.push(words.next().unwrap_or_default().into());
+            }
+            other => {
+                return fg::fail(format!(
+                    "no option {other:?} (flatten drawings prefix P suffix S force)"
+                ));
+            }
+        }
+    }
+    if cmd == "pack" {
+        let out = s("out").unwrap_or_else(|| "pack.zip".into());
+        if let Err(e) = out_place(root, &out) {
+            return fg::fail(e);
+        }
+        a.push("-o".into());
+        a.push(out);
+    }
+    if dry {
+        a.push("--dry-run".into());
+    }
+    match forge_lang::files::tool(&a, root) {
+        Ok((j, text)) => reply(true, j, text),
+        Err((j, text)) => reply(false, j, text),
+    }
+}
+
 /// A tool call: the version tools, help, or the part session.
 fn call(forge: &mut fg::Session, name: &str, p: &Json) -> Reply {
     if VERSION_TOOLS.contains(&name) {
         return version_tool(name, p);
+    }
+    if name == "files" {
+        return files_tool(p);
     }
     let mut a = args(p);
     if name == "new_schematic" {

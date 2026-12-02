@@ -530,11 +530,18 @@ fn import_dialog() -> Option<String> {
 fn open_dialog() -> Option<String> {
     let f = rfd::FileDialog::new()
         .add_filter(
-            "Parts and drawings",
-            &["fg", "dwg", "DWG", "FCStd", "fcstd", "FCSTD"],
+            "Parts, drawings and models",
+            &[
+                "fg", "dwg", "DWG", "step", "stp", "STEP", "STP", "igs", "iges", "x_t", "x_b", "brep", "stl", "3mf", "obj",
+                "FCStd", "fcstd", "FCSTD",
+            ],
         )
         .add_filter("Forge parts", &["fg"])
         .add_filter("DWG drawings", &["dwg", "DWG"])
+        .add_filter(
+            "Models: STEP, IGES, Parasolid, BREP, STL, 3MF, OBJ",
+            crate::gui::gui_docs::MODEL_EXTS,
+        )
         // imported (File > Import's dialog), not opened
         .add_filter("FreeCAD documents (.FCStd)", &["FCStd", "fcstd", "FCSTD"])
         .pick_file()?;

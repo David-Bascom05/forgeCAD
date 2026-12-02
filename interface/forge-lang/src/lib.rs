@@ -47,6 +47,7 @@ pub mod look;
 pub mod measured;
 pub mod media;
 pub mod meshfile;
+pub mod merge;
 pub mod par;
 pub mod patterns;
 pub mod pcb;

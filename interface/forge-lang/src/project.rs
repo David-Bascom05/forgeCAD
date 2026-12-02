@@ -117,7 +117,7 @@ fn sources(ev: &mut Eval, v: Value, span: Span) -> R<Vec<Source>> {
 }
 
 /// The flat image as sketch entities, every point fixed where it lies.
-fn laid(sk: &Rc<RefCell<Sk>>, f: Flat, name: Option<&str>, span: Span) -> R<EntityId> {
+pub(crate) fn laid(sk: &Rc<RefCell<Sk>>, f: Flat, name: Option<&str>, span: Span) -> R<EntityId> {
     let mut s = sk.borrow_mut();
     let pin = |s: &mut Sk, p: Point2| s.point(p, true, None, span);
     Ok(match f {
