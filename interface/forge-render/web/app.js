@@ -88,7 +88,7 @@ function openDialog() {
   const list = files().filter((p) => /\.(fg|dwg)$/i.test(p)).sort();
   d.innerHTML = `<form method="dialog"><h3 style="margin:0 0 8px">Open</h3>
     <div id="forge-open-list"></div>
-    <p><label>From this computer: <input type="file" id="forge-open-file" multiple accept=".fg,.dwg,.ttf,.otf,.step,.stp,.zip,.FCStd,.fcstd"></label></p>
+    <p><label>From this computer: <input type="file" id="forge-open-file" multiple accept=".fg,.dwg,.ttf,.otf,.step,.stp,.stl,.3mf,.obj,.zip,.FCStd,.fcstd"></label></p>
     <p><label>A folder: <input type="file" id="forge-open-dir" webkitdirectory></label></p>
     <p><button value="export" id="forge-export">Export the project (.zip)</button> <button value="cancel">Cancel</button></p></form>`;
   const ul = d.querySelector("#forge-open-list");

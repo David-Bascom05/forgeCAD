@@ -159,6 +159,8 @@ pub(crate) struct Plan {
     /// Size of the assembly, for scaling angles to lengths.
     pub size: f64,
     pub rank: BTreeMap<u64, u64>,
+    /// Its flexible subassemblies, inlined (`flex.rs`): where their bodies' occurrences are.
+    pub flex: Option<Box<crate::flex::Inlined>>,
 }
 
 pub(crate) struct Uf(Vec<usize>);
@@ -275,6 +277,23 @@ impl Plan {
         stack: &mut Vec<DocId>,
     ) -> Plan {
         let mut diags = Vec::new();
+        // flexible subassemblies solved here, inlined first; each body starts where the parent
+        // solved with them rigid puts it, so a sub moves only as far as the parent asks
+        let flex = if asm.flexible.is_empty() {
+            None
+        } else {
+            let rigid = Assembly {
+                flexible: Vec::new(),
+                ..asm.clone()
+            };
+            let plan = Plan::new(&rigid, parts, subs, stack);
+            let sol = crate::solve::run(&plan, &crate::solve::Options { threads: 1 }, None);
+            *subs = plan.subs;
+            let start: BTreeMap<Path, Frame> =
+                sol.occurrences.into_iter().map(|o| (o.path, o.pose)).collect();
+            crate::flex::inline(asm, parts, &mut diags, &start).map(Box::new)
+        };
+        let asm = flex.as_ref().map_or(asm, |f| &f.asm);
         let (mut bodies, of, reference, suppressed) = level(asm, parts, subs, stack, &mut diags);
         let mut joints = resolve_links(asm, parts, &bodies, &of, &suppressed, subs, &mut diags);
 
@@ -549,6 +568,7 @@ impl Plan {
             subs: std::mem::take(subs),
             size,
             rank: asm.rank.clone(),
+            flex,
         }
     }
 }

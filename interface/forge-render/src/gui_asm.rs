@@ -77,6 +77,16 @@ impl Gui {
                     Err(e) => self.shell.status = e.text(),
                 }
             }
+            FgAct::Ops(ops) => {
+                let Some(s) = &mut self.fg else { return };
+                let n = ops.len();
+                match s.apply_all_here(ops) {
+                    Ok(()) => {
+                        self.shell.status = format!("{n} edit{} applied", if n == 1 { "" } else { "s" })
+                    }
+                    Err(e) => self.shell.status = e.text(),
+                }
+            }
             FgAct::AsmPreview(ops) => {
                 let Some(s) = &mut self.fg else { return };
                 if ops.is_some() || s.previewing {

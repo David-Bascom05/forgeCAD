@@ -3612,16 +3612,22 @@ fn rim(ev: &mut Eval, f: &Feat, o: Point3, d: UnitVec3, span: Span, only: Option
     let n = ev.b.built();
     let origin = ev.b.origin(n);
     let body = ev.b.body().expect("built");
-    let made = |x: FaceId| {
-        let n = body.face(x).name;
-        origin.get(&n).is_some_and(|o| o.contains(&f.idx)) && only.is_none_or(|ns| ns.contains(&n))
-    };
+    // (each face's verdict once, by index: an edge asks of each of its faces twice)
+    let made_by: Vec<bool> = body
+        .faces
+        .iter()
+        .map(|fc| {
+            let n = fc.name;
+            origin.get(&n).is_some_and(|o| o.contains(&f.idx)) && only.is_none_or(|ns| ns.contains(&n))
+        })
+        .collect();
+    let made = |x: FaceId| made_by[x.index()];
     // the boundary: one face the feature's, the other not
     let mut bound: Vec<(EdgeId, f64)> = vec![];
     for e in body.edge_ids() {
-        let fs = select::faces_of_edge(body, e);
-        if fs.iter().any(|&x| made(x)) && fs.iter().any(|&x| !made(x)) {
-            let edge = body.edge(e);
+        let edge = body.edge(e);
+        let fs = || edge.coedges.iter().map(|&c| body.coedge_face(c));
+        if fs().any(made) && fs().any(|x| !made(x)) {
             let mid = forge_geom::CurveGeom::eval(&edge.curve, edge.range.mid());
             bound.push((e, (mid - o).dot(d.get())));
         }
@@ -3846,16 +3852,42 @@ fn selection(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<V
     }
     let mut es: Vec<EdgeId> = body.edge_ids().collect();
     if let Some(of) = &of {
-        es.retain(|&e| select::faces_of_edge(body, e).into_iter().any(|f| made(f, of)));
+        // (each face's verdict once, by index, and an edge's faces walked without a Vec)
+        let by_face: Vec<bool> = (0..body.faces.len())
+            .map(|i| made(FaceId(i as u32), of))
+            .collect();
+        es.retain(|&e| {
+            body.edge(e)
+                .coedges
+                .iter()
+                .any(|&c| by_face[body.coedge_face(c).index()])
+        });
     }
     if let Some((x, y)) = &between {
         let by = |f: FaceId, b: &By| match b {
             By::Feats(fs) => made(f, fs),
             By::Faces(ns) => ns.contains(&body.face(f).name),
         };
-        es.retain(|&e| match &select::faces_of_edge(body, e)[..] {
-            [f, g] => (by(*f, x) && by(*g, y)) || (by(*f, y) && by(*g, x)),
-            _ => false,
+        // (each face's verdicts once, by index; an edge's faces as `faces_of_edge` gives them,
+        // consecutive repeats dropped, read without a Vec)
+        let on = |b: &By| -> Vec<bool> { (0..body.faces.len()).map(|i| by(FaceId(i as u32), b)).collect() };
+        let (bx, byy) = (on(x), on(y));
+        es.retain(|&e| {
+            let mut fs = [FaceId(0); 2];
+            let mut n = 0;
+            for &c in body.edge(e).coedges.iter() {
+                let f = body.coedge_face(c);
+                if n > 0 && fs[n - 1] == f {
+                    continue;
+                }
+                if n == 2 {
+                    return false;
+                }
+                fs[n] = f;
+                n += 1;
+            }
+            let (f, g) = (fs[0].index(), fs[1].index());
+            n == 2 && ((bx[f] && byy[g]) || (byy[f] && bx[g]))
         });
     }
     let v = Value::Edges(Rc::new(es.iter().map(|&e| body.edge(e).name).collect()));

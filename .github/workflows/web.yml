@@ -241,31 +241,37 @@ jobs:
         with:
           name: web-threads
           path: target/web/threads
-      - run: chmod +x bin/forgecad bin/forge-parity bin/forge-server
+      - id: ready
+        run: chmod +x bin/forgecad bin/forge-parity bin/forge-server
       - name: end to end
-        if: matrix.test == 'e2e'
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && (matrix.test == 'e2e') }}
         working-directory: interface/forge-render
         run: |
+          bash "$GITHUB_WORKSPACE/tools/ci/each.sh" <<'EOF'
           node web/tests/e2e.cjs "$GITHUB_WORKSPACE/target/web"
           node web/tests/idle.cjs "$GITHUB_WORKSPACE/target/web"
           node web/tests/cam.cjs "$GITHUB_WORKSPACE/target/web"
           # schematic and board in the page: File > New PCB, place, route, check, save, reopen
           node web/tests/electronics.cjs "$GITHUB_WORKSPACE/target/web"
+          EOF
       # the Render Studio's tracer on WebGPU against the native golden picture; its live view
       # within a frame budget, its samples going on
       - name: render studio
-        if: matrix.test == 'e2e' && !matrix.threaded
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && (matrix.test == 'e2e' && !matrix.threaded) }}
         working-directory: interface/forge-render
         run: |
+          bash "$GITHUB_WORKSPACE/tools/ci/each.sh" <<'EOF'
           node web/tests/studio.cjs "$GITHUB_WORKSPACE/target/web"
           node web/tests/studio_live.cjs "$GITHUB_WORKSPACE/target/web"
+          EOF
       # the paths that reached std's browser panics (Versions, Agent, Check Forming) are clicked
       # through, parts of any size are drawn shaded, history is kept where the project is, and
       # frames keep up with the mouse
       - name: no panics, shaded, history, pace
-        if: matrix.test == 'e2e'
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && (matrix.test == 'e2e') }}
         working-directory: interface/forge-render
         run: |
+          bash "$GITHUB_WORKSPACE/tools/ci/each.sh" <<'EOF'
           node web/tests/nopanic.cjs "$GITHUB_WORKSPACE/target/web"
           node web/tests/shade.cjs "$GITHUB_WORKSPACE/target/web"
           node web/tests/history.cjs "$GITHUB_WORKSPACE/target/web"
@@ -288,11 +294,13 @@ jobs:
           node web/tests/clipboard.cjs "$GITHUB_WORKSPACE/target/web"
           node web/tests/view_state.cjs "$GITHUB_WORKSPACE/target/web"
           node web/tests/urdf.cjs "$GITHUB_WORKSPACE/target/web"
+          EOF
       # hosted collaboration: two tabs on one part served by forge-server (research/hosted)
       - name: served
-        if: matrix.test == 'e2e'
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && (matrix.test == 'e2e') }}
         working-directory: interface/forge-render
         run: |
+          bash "$GITHUB_WORKSPACE/tools/ci/each.sh" <<'EOF'
           node web/tests/served.cjs "$GITHUB_WORKSPACE/target/web"
           node web/tests/hosted_cookie.cjs "$GITHUB_WORKSPACE/target/web"
           # Home's Import into a server folder: the picker and a drop, uploaded with the cookie
@@ -304,13 +312,16 @@ jobs:
           node web/tests/stock_deploy.cjs "$GITHUB_WORKSPACE/target/web"
           # the server's own page at / (sign in, a reset code, the way into the app), in Chromium
           node ../forge-server/console/tests/console.cjs
+          EOF
       # Photo and Record: a PNG, and an MP4 by WebCodecs into the app's muxer, ffprobe'd
       - name: record
-        if: matrix.test == 'e2e' && !matrix.threaded
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && (matrix.test == 'e2e' && !matrix.threaded) }}
         working-directory: interface/forge-render
         run: |
+          bash "$GITHUB_WORKSPACE/tools/ci/each.sh" <<'EOF'
           sudo apt-get install -y -q ffmpeg >/dev/null || true
           node web/tests/record.cjs "$GITHUB_WORKSPACE/target/web"
+          EOF
       - name: parity (shard ${{ matrix.test }} of 3)
         if: matrix.test != 'e2e'
         working-directory: interface/forge-render
@@ -319,9 +330,12 @@ jobs:
         run: node web/tests/parity.cjs "$GITHUB_WORKSPACE/target/web"
       # the threaded artifact: the page never blocks for a build
       - name: responsive
-        if: matrix.threaded && matrix.test == 'e2e'
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && (matrix.threaded && matrix.test == 'e2e') }}
         working-directory: interface/forge-render
-        run: node web/tests/responsive.cjs "$GITHUB_WORKSPACE/target/web"
+        run: |
+          bash "$GITHUB_WORKSPACE/tools/ci/each.sh" <<'EOF'
+          node web/tests/responsive.cjs "$GITHUB_WORKSPACE/target/web"
+          EOF
 
   # the one check a pull request waits on, as before the split: every job above passed
   web:

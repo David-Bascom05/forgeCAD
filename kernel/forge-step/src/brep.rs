@@ -1243,6 +1243,7 @@ pub fn import(text: &[u8], lim: &Limits) -> Result<Imported, ImportError> {
         let proto = std::mem::take(&mut r.p);
         match finish(proto, 1e-3, lim, &mut r.stats) {
             Ok((body, mass)) => solids.push(Solid {
+                colour: None,
                 entity: c.shape as u32,
                 name: String::new(),
                 body,

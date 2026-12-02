@@ -228,7 +228,8 @@ pub struct Cache {
     /// Each stage's lineage worked out so far (`Builder::origin`), by position (as `stages`).
     origins: Vec<Rc<Lineage>>,
     /// Each sketch's solve, by its id (`Sk::finish`).
-    sketches: HashMap<String, Rc<crate::sketch::Solved>>,
+    sketches:
+        HashMap<String, Rc<crate::sketch::Solved>, std::hash::BuildHasherDefault<crate::eval::NameHasher>>,
     /// The last run's text and its tree: the next run patches the tree where its text differs
     /// only within one number (`syntax::reparse_number`), not parsing again.
     pub(crate) parsed: Option<(String, Vec<crate::syntax::Stmt>)>,
@@ -398,7 +399,8 @@ pub struct Builder {
     steps: Vec<Option<Rc<Step>>>,
     switches: Rc<str>,
     /// This run's sketch solves, by sketch id: what the next run takes where a sketch is the same.
-    sketches: HashMap<String, Rc<crate::sketch::Solved>>,
+    sketches:
+        HashMap<String, Rc<crate::sketch::Solved>, std::hash::BuildHasherDefault<crate::eval::NameHasher>>,
     /// The datum of the last feature pushed, a work feature placed as it was pushed: what
     /// `work::work` would work out again (`take_datum`).
     datum: Option<(usize, forge_model::work::Datum)>,
@@ -412,7 +414,7 @@ impl Builder {
             stages: vec![],
             building,
             origins: vec![],
-            sketches: HashMap::new(),
+            sketches: HashMap::default(),
             datum: None,
             cache,
             reuse: true,
@@ -919,6 +921,16 @@ fn lineage(body: Work<'_>, prev: Option<(Work<'_>, &Lineage)>, i: usize) -> Line
 /// step made has its pieces gone before this one, so only this step's are found.
 pub(crate) fn merges(body: &Body, was: impl Fn(Name) -> bool) -> Vec<(Name, Name)> {
     if body.joins.aliases.is_empty() {
+        return Vec::new();
+    }
+    // a piece that was a face before, first (most aliases are older merges: none of them); no
+    // copy is made of them, and the body's names are sorted only when there is one
+    if !body
+        .joins
+        .aliases
+        .iter()
+        .any(|&(piece, whole)| piece != whole && was(piece))
+    {
         return Vec::new();
     }
     // (the body's own names: `face_by_name` would follow the alias to the whole)

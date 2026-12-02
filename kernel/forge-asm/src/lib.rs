@@ -14,6 +14,7 @@
 pub mod bom;
 pub mod check;
 pub mod diag;
+mod flex;
 mod joint;
 pub mod model;
 mod plan;

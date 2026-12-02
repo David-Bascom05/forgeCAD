@@ -317,6 +317,8 @@ pub struct Issue {
 #[derive(Clone, Debug, PartialEq)]
 pub enum FgAct {
     Apply(Op),
+    /// Ops applied together, all or none: one undo step (a dialog's statements and their params).
+    Ops(Vec<Op>),
     /// A served part: release it, for this reason (the server signs the tag).
     Release(String),
     /// A served part: take a refused edit off the list (None: all of them).
@@ -492,6 +494,10 @@ pub struct FgPanel {
     pub params_open: bool,
     /// Manage > In Context, open.
     pub in_context: Option<super::incontext_ui::InContextUi>,
+    /// Manage › Save As, Rename, Where Used or Pack and Go, open.
+    pub files: Option<super::files_ui::FilesUi>,
+    /// 3D Model › Import DXF, open.
+    pub dxf: Option<super::dxf_ui::DxfUi>,
     /// The weldments' cut list, as the last build had it; its panel up.
     pub cutlist: super::weld_ui::CutList,
     /// Why the cut list may not be exported: the last build failed or is no valid solid
