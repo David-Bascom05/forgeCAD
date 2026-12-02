@@ -791,7 +791,10 @@ mod decode_tests {
 
     #[test]
     fn percent_escapes_decode_and_bad_ones_are_refused() {
-        assert_eq!(percent_decode("acme%2Fbolt%20M6.fg").as_deref(), Some("acme/bolt M6.fg"));
+        assert_eq!(
+            percent_decode("acme%2Fbolt%20M6.fg").as_deref(),
+            Some("acme/bolt M6.fg")
+        );
         assert_eq!(percent_decode("a+b").as_deref(), Some("a b"));
         assert_eq!(percent_decode("caf%C3%A9").as_deref(), Some("café"));
         assert_eq!(percent_decode("plain").as_deref(), Some("plain"));

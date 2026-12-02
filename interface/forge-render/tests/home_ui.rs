@@ -203,7 +203,10 @@ fn what_is_said_while_a_document_opens_under_home_stays_said() {
     assert!(!h.gui.shell.home_active());
     let st = h.gui.shell.status.clone();
     // the words said, or the build's summary after them: never the empty line
-    assert!(!st.is_empty(), "what was said while the part opened went with Home");
+    assert!(
+        !st.is_empty(),
+        "what was said while the part opened went with Home"
+    );
     // Home again: its own line; the part again: the part's
     h.gui.shell.home.show();
     h.step();
@@ -868,7 +871,11 @@ fn account_and_a_server_place() {
     // one column beside the side column: Sign out is below, scrolled to as a person would
     h.move_to(900.0, 500.0);
     for _ in 0..20 {
-        if h.gui.shell.place("account:signout").is_some_and(|r| r.bottom() < 800.0) {
+        if h.gui
+            .shell
+            .place("account:signout")
+            .is_some_and(|r| r.bottom() < 800.0)
+        {
             break;
         }
         h.wheel(-200.0);

@@ -105,10 +105,28 @@ use Tab::{Geometry, Heights, Linking, Passes};
 
 const TOOL: Field = req("tool", "Tool", Tab::Tool, Kind::Tool);
 /// A stop before a milling op, with the operator's message (M00), or an optional one (M01).
-const STOP: Field = f("stop", "Stop (M00)", Tab::Linking, Kind::Words, "none; the message");
-const OSTOP: Field = f("optional_stop", "Optional stop (M01)", Tab::Linking, Kind::Words, "none; the message");
+const STOP: Field = f(
+    "stop",
+    "Stop (M00)",
+    Tab::Linking,
+    Kind::Words,
+    "none; the message",
+);
+const OSTOP: Field = f(
+    "optional_stop",
+    "Optional stop (M01)",
+    Tab::Linking,
+    Kind::Words,
+    "none; the message",
+);
 /// A milling op's own coolant (over the program's).
-const COOL: Field = f("coolant", "Coolant", Tab::Tool, Kind::Choice(&["flood", "mist", "through", "off"]), "the program's");
+const COOL: Field = f(
+    "coolant",
+    "Coolant",
+    Tab::Tool,
+    Kind::Choice(&["flood", "mist", "through", "off"]),
+    "the program's",
+);
 
 pub const OPS: &[OpSpec] = &[
     OpSpec {
@@ -573,10 +591,34 @@ const LIVE_RPM: Field = req("rpm", "Live tool speed", Tab::Tool, Kind::Num("rpm"
 const LIVE_FEED: Field = req("feed", "Feed", Tab::Tool, Kind::Num("mm/min"));
 const LTOOL: Field = req("tool", "Tool", Tab::Tool, Kind::Tool);
 /// A turning op's own cutting data and coolant (over the tool's and the stock's data).
-const LFEED: Field = f("feed", "Feed per revolution", Tab::Tool, Kind::Num("mm/rev"), "the tool's data");
-const LVC: Field = f("vc", "Surface speed", Tab::Tool, Kind::Num("m/min"), "the tool's data");
-const LRPM: Field = f("rpm", "Spindle speed (fixed)", Tab::Tool, Kind::Num("rpm"), "constant surface speed");
-const LCOOL: Field = f("coolant", "Coolant", Tab::Tool, Kind::Choice(&["flood", "mist", "through", "off"]), "none");
+const LFEED: Field = f(
+    "feed",
+    "Feed per revolution",
+    Tab::Tool,
+    Kind::Num("mm/rev"),
+    "the tool's data",
+);
+const LVC: Field = f(
+    "vc",
+    "Surface speed",
+    Tab::Tool,
+    Kind::Num("m/min"),
+    "the tool's data",
+);
+const LRPM: Field = f(
+    "rpm",
+    "Spindle speed (fixed)",
+    Tab::Tool,
+    Kind::Num("rpm"),
+    "constant surface speed",
+);
+const LCOOL: Field = f(
+    "coolant",
+    "Coolant",
+    Tab::Tool,
+    Kind::Choice(&["flood", "mist", "through", "off"]),
+    "none",
+);
 
 /// Turning (forge-turn-lang, docs/cam-turning.md): z along the spindle, diameters across it.
 pub const TURN_OPS: &[OpSpec] = &[

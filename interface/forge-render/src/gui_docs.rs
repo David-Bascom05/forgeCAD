@@ -884,7 +884,9 @@ pub(crate) fn root_of(path: &str) -> Option<PathBuf> {
                 .is_some_and(|line| {
                     line.trim_end_matches(['\r', '\n'])
                         .strip_prefix("gitdir: ")
-                        .is_some_and(|target| !target.is_empty() && forge_dirs::fs::is_file(a.join(target).join("HEAD")))
+                        .is_some_and(|target| {
+                            !target.is_empty() && forge_dirs::fs::is_file(a.join(target).join("HEAD"))
+                        })
                 })
         })
         .map(Path::to_path_buf);

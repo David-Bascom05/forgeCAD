@@ -362,10 +362,7 @@ mod string_tests {
         assert_eq!(s("b"), "x\"y\\z\n\tw");
         assert_eq!(s("c"), "a # b");
         assert_eq!(s("d"), "");
-        assert_eq!(
-            t["e"],
-            Val::Arr(vec![Val::Str("µ".into()), Val::Str("é".into())])
-        );
+        assert_eq!(t["e"], Val::Arr(vec![Val::Str("µ".into()), Val::Str("é".into())]));
         assert!(parse("f = \"open\n").is_err());
     }
 }

@@ -98,8 +98,8 @@ class Peer {
   const srvDir = path.join(base, "server");
   fs.mkdirSync(srvDir);
   fs.writeFileSync(path.join(srvDir, "plate.fg"), PART);
-  const wport = 20000 + Math.floor(Math.random() * 20000);
-  const sport = 40000 + Math.floor(Math.random() * 10000);
+  const wport = await t.port();
+  const sport = await t.port();
   const origin = `http://localhost:${wport}`;
   let { ws, proc: srv } = await startServer(srvDir, sport, origin);
   const shots = process.env.FORGE_WEB_SHOTS;

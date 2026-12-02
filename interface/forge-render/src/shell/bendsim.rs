@@ -1174,9 +1174,17 @@ pub fn layout_ui(ui: &mut egui::Ui, t: &Theme, st: &mut BendSimUi) {
             };
             if let Some(c) = cat {
                 let more: Vec<String> = if is_punch {
-                    c.punches.iter().filter(|r| r.punch.is_ok()).map(|r| r.id.clone()).collect()
+                    c.punches
+                        .iter()
+                        .filter(|r| r.punch.is_ok())
+                        .map(|r| r.id.clone())
+                        .collect()
                 } else {
-                    c.dies.iter().filter(|r| r.die.is_ok()).map(|r| r.id.clone()).collect()
+                    c.dies
+                        .iter()
+                        .filter(|r| r.die.is_ok())
+                        .map(|r| r.id.clone())
+                        .collect()
                 };
                 for id in more {
                     if !ids.contains(&id) {
@@ -1617,7 +1625,9 @@ pub fn why_tools(sim: &Sim, cat: Option<&fb::catalog::Catalog>, k: usize) -> (St
 pub fn stroke_words(sim: &Sim, s: &fb::Step) -> String {
     match s.stroke {
         fb::Stroke::Air => String::new(),
-        fb::Stroke::Offset { k } => format!(" · offset with {}", sim.names.get(k).map_or("?", |x| x.as_str())),
+        fb::Stroke::Offset { k } => {
+            format!(" · offset with {}", sim.names.get(k).map_or("?", |x| x.as_str()))
+        }
         other => format!(" · {}", other.word()),
     }
 }
@@ -1655,7 +1665,9 @@ pub const HANDLING_METHOD: &str = "The part itself carried through the operator'
 fn tally(checks: &[fb::Check]) -> Vec<(String, egui::Color32)> {
     let n = |f: &dyn Fn(&fb::Check) -> bool| checks.iter().filter(|c| !c.pass && f(c)).count();
     let fail = n(&|c| c.severity == fb::Severity::Error);
-    let warn = n(&|c| c.severity == fb::Severity::Warning && c.unchecked.is_none() && c.near.is_none() && !not_proven(c));
+    let warn = n(&|c| {
+        c.severity == fb::Severity::Warning && c.unchecked.is_none() && c.near.is_none() && !not_proven(c)
+    });
     let unproven = n(&not_proven);
     let unchecked = n(&|c| c.unchecked.is_some());
     let near = n(&|c| c.near.is_some());
@@ -1758,15 +1770,18 @@ pub fn bend_sheet(ui: &mut egui::Ui, t: &Theme, st: &mut BendSimUi) -> Option<St
         let fits = {
             let p = ui.painter();
             let words: Vec<String> = tally(&s.checks).into_iter().map(|x| x.0).collect();
-            let badge = p
-                .layout_no_wrap(
-                    format!("{} · {}", if plan.feasible { "Passes" } else { "Step 00 passes" }, words.join(" · ")),
+            let badge =
+                p.layout_no_wrap(
+                    format!(
+                        "{} · {}",
+                        if plan.feasible { "Passes" } else { "Step 00 passes" },
+                        words.join(" · ")
+                    ),
                     egui::FontId::proportional(12.0),
                     t.ink,
                 )
                 .size()
-                .x
-                + 24.0;
+                .x + 24.0;
             let head = p
                 .layout_no_wrap(title.clone(), super::theme::semi(14.0), t.ink)
                 .size()
@@ -1774,53 +1789,57 @@ pub fn bend_sheet(ui: &mut egui::Ui, t: &Theme, st: &mut BendSimUi) -> Option<St
             head + badge + 12.0 <= ui.available_width()
         };
         let badge = |ui: &mut egui::Ui| {
-                // the outline amber once anything warns (UX-LEAD); a pass's green otherwise
-                let warns = s.checks.iter().any(|c| {
-                    !c.pass
-                        && c.severity == fb::Severity::Warning
-                        && c.unchecked.is_none()
-                        && c.near.is_none()
-                        && !not_proven(c)
-                });
-                let c = if !ok {
-                    look::FAIL
-                } else if warns {
-                    look::WARN
-                } else {
-                    look::PASS
-                };
-                egui::Frame::new()
-                    .fill(c.gamma_multiply(0.18))
-                    .stroke(egui::Stroke::new(1.0, c))
-                    .corner_radius(9.0)
-                    .inner_margin(egui::Margin::symmetric(8, 2))
-                    .show(ui, |ui| {
-                        // laid out right to left (the badge's row): the near after the word
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            // nothing that is not a pass hidden behind the word (UX-LEAD), the
-                            // worst first: right to left, so the last first
-                            for (w, col) in tally(&s.checks).into_iter().rev() {
-                                ui.label(egui::RichText::new(format!("· {w}")).color(col).size(12.0));
-                            }
-                            // the word in its own colour (a feasible step passes), the outline warning
-                            ui.label(
-                                // with no feasible order, said of this step only (UX-LEAD: not the
-                                // program passing)
-                                egui::RichText::new(match (plan.feasible, ok) {
-                                    (true, true) => "Passes".to_string(),
-                                    (true, false) => "Fails".to_string(),
-                                    (false, true) => format!("Step {} passes", st.step + 1),
-                                    (false, false) => format!("Step {} fails", st.step + 1),
-                                })
-                                    .color(if ok { look::PASS } else { look::FAIL })
-                                    .size(12.0),
-                            );
-                        });
+            // the outline amber once anything warns (UX-LEAD); a pass's green otherwise
+            let warns = s.checks.iter().any(|c| {
+                !c.pass
+                    && c.severity == fb::Severity::Warning
+                    && c.unchecked.is_none()
+                    && c.near.is_none()
+                    && !not_proven(c)
+            });
+            let c = if !ok {
+                look::FAIL
+            } else if warns {
+                look::WARN
+            } else {
+                look::PASS
+            };
+            egui::Frame::new()
+                .fill(c.gamma_multiply(0.18))
+                .stroke(egui::Stroke::new(1.0, c))
+                .corner_radius(9.0)
+                .inner_margin(egui::Margin::symmetric(8, 2))
+                .show(ui, |ui| {
+                    // laid out right to left (the badge's row): the near after the word
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        // nothing that is not a pass hidden behind the word (UX-LEAD), the
+                        // worst first: right to left, so the last first
+                        for (w, col) in tally(&s.checks).into_iter().rev() {
+                            ui.label(egui::RichText::new(format!("· {w}")).color(col).size(12.0));
+                        }
+                        // the word in its own colour (a feasible step passes), the outline warning
+                        ui.label(
+                            // with no feasible order, said of this step only (UX-LEAD: not the
+                            // program passing)
+                            egui::RichText::new(match (plan.feasible, ok) {
+                                (true, true) => "Passes".to_string(),
+                                (true, false) => "Fails".to_string(),
+                                (false, true) => format!("Step {} passes", st.step + 1),
+                                (false, false) => format!("Step {} fails", st.step + 1),
+                            })
+                            .color(if ok { look::PASS } else { look::FAIL })
+                            .size(12.0),
+                        );
                     });
+                });
         };
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(&title).font(super::theme::semi(14.0)).color(t.ink));
+            ui.label(
+                egui::RichText::new(&title)
+                    .font(super::theme::semi(14.0))
+                    .color(t.ink),
+            );
             if fits {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), badge);
             }
@@ -2556,9 +2575,10 @@ pub fn overlay(ui: &egui::Ui, rect: egui::Rect, st: &mut BendSimUi) {
         ));
         // the part moved to another station (its tools, its stacks): said while it goes there and
         // is set to the stop, brief (David: each new tool shown)
-        let moved = s.station.filter(|_| matches!(stage, Stage::Handle | Stage::Gauge | Stage::Approach)).filter(|&j| {
-            st.step == 0 || sim.plan.steps[st.step - 1].station != Some(j)
-        });
+        let moved = s
+            .station
+            .filter(|_| matches!(stage, Stage::Handle | Stage::Gauge | Stage::Approach))
+            .filter(|&j| st.step == 0 || sim.plan.steps[st.step - 1].station != Some(j));
         if let Some(j) = moved {
             let ss = &sim.tooling.stations[j];
             hovers.push((
@@ -2596,7 +2616,10 @@ pub fn overlay(ui: &egui::Ui, rect: egui::Rect, st: &mut BendSimUi) {
                         .as_deref()
                         .map_or("a press body".to_string(), |t| cards::body_words(cat, t));
                     if move_meets(c) {
-                        (format!("operator handling: the planned move meets {of}"), look::WARN)
+                        (
+                            format!("operator handling: the planned move meets {of}"),
+                            look::WARN,
+                        )
                     } else if c.near.is_some() {
                         (
                             format!("operator handling: near {of}, within the check's resolution"),
@@ -2623,9 +2646,7 @@ pub fn overlay(ui: &egui::Ui, rect: egui::Rect, st: &mut BendSimUi) {
                     f.to_degrees()
                 ))
             );
-            let same = |l: &str| {
-                l.split(" at ").next() == line.split(" at ").next()
-            };
+            let same = |l: &str| l.split(" at ").next() == line.split(" at ").next();
             if lines.iter().any(|(l, _): &(String, egui::Color32)| same(l)) {
                 continue;
             }
@@ -2645,8 +2666,12 @@ pub fn overlay(ui: &egui::Ui, rect: egui::Rect, st: &mut BendSimUi) {
         let plate = egui::Rect::from_min_size(at, g.size()).expand2(egui::vec2(6.0, 2.0));
         p.rect_filled(plate, 4.0, egui::Color32::from_black_alpha(170));
         if let Some((_, h)) = hovers.iter().find(|x| x.0 == i) {
-            ui.interact(plate, egui::Id::unique("bendsim-caption").with(i), egui::Sense::hover())
-                .on_hover_text(h);
+            ui.interact(
+                plate,
+                egui::Id::unique("bendsim-caption").with(i),
+                egui::Sense::hover(),
+            )
+            .on_hover_text(h);
         }
         y += g.size().y + 6.0;
         p.galley(at, g, c);

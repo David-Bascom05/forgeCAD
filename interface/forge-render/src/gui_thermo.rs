@@ -276,9 +276,7 @@ impl Gui {
                 // the body itself a valid solid, or no file
                 let problems = forge_topo::check(body).len();
                 if problems > 0 {
-                    return format!(
-                        "Not exported: the {what} isn't a valid solid ({problems} problems)"
-                    );
+                    return format!("Not exported: the {what} isn't a valid solid ({problems} problems)");
                 }
                 (
                     format!("{stem}-{id}-{what}.step"),

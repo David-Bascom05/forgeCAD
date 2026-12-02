@@ -1520,9 +1520,7 @@ fn handle(r: &mut std::io::BufReader<TcpStream>, q: &forge_ws::Request, api: &Ap
         ("GET", ["why"]) => {
             let p = who()?;
             let sh = api.sharing.ok_or_else(|| err(404, "sharing is off"))?;
-            let path = q
-                .query_text("path")
-                .unwrap_or_default();
+            let path = q.query_text("path").unwrap_or_default();
             let rows: Vec<(u64, String, SiteRole)> = all_accounts(api, &p)?
                 .into_iter()
                 .filter(|a| !a.disabled)
@@ -1672,10 +1670,7 @@ fn handle(r: &mut std::io::BufReader<TcpStream>, q: &forge_ws::Request, api: &Ap
             // a part shared with this account only through an assembly it can see: the server
             // builds it and sends its geometry (STEP) and named anchors, never its source
             let p = who()?;
-            let dec = |k: &str| {
-                q.query_text(k)
-                    .unwrap_or_default()
-            };
+            let dec = |k: &str| q.query_text(k).unwrap_or_default();
             let (asm, part) = (dec("doc"), dec("part"));
             let sh = api.sharing;
             let sees = |d: &str| sh.is_none_or(|sh| sh.role(&p, d).is_some());

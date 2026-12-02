@@ -340,7 +340,13 @@ pub fn part_lines(
             let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-6);
             v.map(|x| x / l)
         };
-        let k = 2.0 * eye.mm_px * if eye.parallel { 1.0 } else { (q[0] - eye.at[0]).hypot(q[1] - eye.at[1]).hypot(q[2] - eye.at[2]) };
+        let k = 2.0
+            * eye.mm_px
+            * if eye.parallel {
+                1.0
+            } else {
+                (q[0] - eye.at[0]).hypot(q[1] - eye.at[1]).hypot(q[2] - eye.at[2])
+            };
         [q[0] - d[0] * k, q[1] - d[1] * k, q[2] - d[2] * k]
     };
     // where the stock or a body covers it, seen dimly through

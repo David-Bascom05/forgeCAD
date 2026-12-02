@@ -527,7 +527,8 @@ pub fn ship(
         let mut piece = whole.decimated(c / first.scale);
         // what the decimation lost (a small part folded away): every triangle of the model with
         // a corner farther than two cells from the decimated mesh, put back as it was
-        let tris = |p: &Piece| -> Vec<[V3; 3]> { p.tri.iter().map(|t| t.map(|i| p.pos[i as usize])).collect() };
+        let tris =
+            |p: &Piece| -> Vec<[V3; 3]> { p.tri.iter().map(|t| t.map(|i| p.pos[i as usize])).collect() };
         let reach = 2.0 * c / first.scale;
         let grid = Grid::new(tris(&piece), (4.0 * reach).max(1e-6));
         let lost: Vec<[V3; 3]> = tris(&whole)
@@ -1038,7 +1039,9 @@ pub fn envelope(
     for m in shipped.iter_mut() {
         m.envelope.clear();
         m.hull.clear();
-        let (Some(b), Some(sag)) = (m.body.clone(), m.sag) else { continue };
+        let (Some(b), Some(sag)) = (m.body.clone(), m.sag) else {
+            continue;
+        };
         if except.contains(&b) {
             continue;
         }
@@ -1046,8 +1049,14 @@ pub fn envelope(
             continue;
         };
         let d = Piece::join(&read_file(&shipped_dir.join(&m.file))?);
-        let tris: Vec<[V3; 3]> = d.tri.iter().map(|t| t.map(|i| m.place(d.pos[i as usize]))).collect();
-        let Some((lo, hi)) = models::bounds(tris.iter().flatten().copied()) else { continue };
+        let tris: Vec<[V3; 3]> = d
+            .tri
+            .iter()
+            .map(|t| t.map(|i| m.place(d.pos[i as usize])))
+            .collect();
+        let Some((lo, hi)) = models::bounds(tris.iter().flatten().copied()) else {
+            continue;
+        };
         let top = def
             .mounts
             .iter()
@@ -1057,7 +1066,11 @@ pub fn envelope(
             .fold(f64::INFINITY, f64::min);
         // a body named `fine` at half the cell (bodies that pass close: a trunnion in its base),
         // its hull's cells the same size as the others'
-        let (cell, group) = if fine.contains(&b) { (0.5 * cell, 2 * group) } else { (cell, group) };
+        let (cell, group) = if fine.contains(&b) {
+            (0.5 * cell, 2 * group)
+        } else {
+            (cell, group)
+        };
         // the hull few enough for the record: its cell grown until it is
         let mut g = group.max(1);
         let (boxes, hull) = loop {
@@ -1156,12 +1169,24 @@ fn voxel_boxes(
                 stack.push(y);
             }
         };
-        if i > 0 { go(i - 1, j, k) }
-        if i + 1 < n[0] { go(i + 1, j, k) }
-        if j > 0 { go(i, j - 1, k) }
-        if j + 1 < n[1] { go(i, j + 1, k) }
-        if k > 0 { go(i, j, k - 1) }
-        if k + 1 < n[2] { go(i, j, k + 1) }
+        if i > 0 {
+            go(i - 1, j, k)
+        }
+        if i + 1 < n[0] {
+            go(i + 1, j, k)
+        }
+        if j > 0 {
+            go(i, j - 1, k)
+        }
+        if j + 1 < n[1] {
+            go(i, j + 1, k)
+        }
+        if k > 0 {
+            go(i, j, k - 1)
+        }
+        if k + 1 < n[2] {
+            go(i, j, k + 1)
+        }
     }
     for (f, o) in full.iter_mut().zip(&out) {
         *f |= !o;
@@ -1182,7 +1207,11 @@ fn voxel_boxes(
         }
     }
     for (&(i, j), ts) in &cols {
-        let p = [o[0] + (i as f64 + 0.4142) * cell, o[1] + (j as f64 + 0.5773) * cell, o[2] - cell];
+        let p = [
+            o[0] + (i as f64 + 0.4142) * cell,
+            o[1] + (j as f64 + 0.5773) * cell,
+            o[2] - cell,
+        ];
         let mut zs = Vec::new();
         let mut called = true;
         for &ti in ts {
@@ -1479,7 +1508,10 @@ mod tests {
         assert_eq!(models::load_in(&to).unwrap()[0].sag, Some(r[0].sag));
         let _ = forge_dirs::fs::remove_dir_all(&tmp);
         // one 30 mm off the mesh: at least that
-        let (tmp, to, from) = sag_fixture("sag-out", &[cube, box_piece([130.0, 40.0, 40.0], [140.0, 60.0, 60.0])]);
+        let (tmp, to, from) = sag_fixture(
+            "sag-out",
+            &[cube, box_piece([130.0, 40.0, 40.0], [140.0, 60.0, 60.0])],
+        );
         let r = sag(&to, &tmp.join("user"), &from, 2.0, &["table".into()]).unwrap();
         assert!(r[0].far >= 30.0 && r[0].sag >= 32.0, "{r:?}");
         let _ = forge_dirs::fs::remove_dir_all(&tmp);
@@ -1500,7 +1532,10 @@ mod tests {
         let r = envelope(&def, &tmp, 10.0, 5, &[], &[]).unwrap();
         assert_eq!(r.len(), 1);
         let ms = models::load_in(&tmp).unwrap();
-        let inside = |bs: &[[f64; 6]], p: V3| bs.iter().any(|b| (0..3).all(|k| b[k] <= p[k] && p[k] <= b[k + 3]));
+        let inside = |bs: &[[f64; 6]], p: V3| {
+            bs.iter()
+                .any(|b| (0..3).all(|k| b[k] <= p[k] && p[k] <= b[k + 3]))
+        };
         for bs in [&ms[0].envelope, &ms[0].hull] {
             // every point within the sag of the cube, and its whole inside, up to the datum
             for x in [-54.0, -30.0, 0.0, 30.0, 53.9] {
@@ -1513,11 +1548,16 @@ mod tests {
             assert!(!inside(bs, [0.0, 0.0, 0.1]));
         }
         // close: not past the sag and a cell, and the hull holds the envelope
-        assert!(!inside(&ms[0].envelope, [-75.0, 0.0, -50.0]) && !inside(&ms[0].envelope, [0.0, 0.0, -125.0]));
+        assert!(
+            !inside(&ms[0].envelope, [-75.0, 0.0, -50.0]) && !inside(&ms[0].envelope, [0.0, 0.0, -125.0])
+        );
         for b in &ms[0].envelope {
             assert!(inside(&ms[0].hull, [b[0], b[1], b[2]]) && inside(&ms[0].hull, [b[3], b[4], b[5]]));
         }
-        assert!(r[0].hull <= r[0].boxes && r[0].hull_litres >= r[0].litres, "{r:?}");
+        assert!(
+            r[0].hull <= r[0].boxes && r[0].hull_litres >= r[0].litres,
+            "{r:?}"
+        );
         let _ = forge_dirs::fs::remove_dir_all(&tmp);
     }
 }

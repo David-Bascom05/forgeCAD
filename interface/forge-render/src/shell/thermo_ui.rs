@@ -665,11 +665,7 @@ pub(super) fn button(
     .fill(if strong { super::theme::PRIMARY } else { t.raised })
     .stroke(Stroke::new(
         1.0,
-        if strong {
-            super::theme::PRIMARY
-        } else {
-            t.line
-        },
+        if strong { super::theme::PRIMARY } else { t.line },
     ))
     .min_size(vec2(72.0, 30.0));
     let r = ui.add(b);

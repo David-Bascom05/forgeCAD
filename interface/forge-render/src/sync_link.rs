@@ -212,7 +212,13 @@ pub fn fetch_missing(
             }
         }
         let part_doc = parts.join("/");
-        let (remote, doc, at, tx, waker) = (remote.clone(), doc.clone(), dir.join(&lit), tx.clone(), waker.clone());
+        let (remote, doc, at, tx, waker) = (
+            remote.clone(),
+            doc.clone(),
+            dir.join(&lit),
+            tx.clone(),
+            waker.clone(),
+        );
         std::thread::spawn(move || {
             let got = forge_remote::fetch_part(&remote, &doc, &part_doc).map(|f| {
                 forge_lang::asm::provide_part(at, Some(f.part));

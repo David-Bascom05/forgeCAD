@@ -32,8 +32,8 @@
 //! - a panic in a document's actor quarantines that document; a panic of the hub marks the
 //!   server dead (no more accepting): the binary then exits with 70.
 
-pub mod fsx;
 pub mod files;
+pub mod fsx;
 pub mod git;
 pub mod store;
 
@@ -984,7 +984,10 @@ fn connection(
         _ => token,
     };
     let Some(author) = author_of(c, &token) else {
-        return fail(&mut w, "sign in: a valid token is needed (this one is unknown, revoked or expired)");
+        return fail(
+            &mut w,
+            "sign in: a valid token is needed (this one is unknown, revoked or expired)",
+        );
     };
     let principal = principal_of(c, &token);
     if proto != forge_sync::PROTOCOL {

@@ -5,20 +5,19 @@
 
 pub mod agent;
 pub mod agent_settings;
+pub mod asmcut;
 pub mod asmdrag;
 pub mod asmglyph;
-pub mod asmcut;
 pub mod asmpart;
 pub mod asmreplace;
 pub mod asmtools;
 mod banner;
-pub mod collab;
-pub mod signin;
 pub mod bendsim;
 mod bendsim_cards;
 mod bendsim_env;
 pub mod cam;
 pub mod capture;
+pub mod collab;
 pub mod content;
 pub mod dialog;
 pub mod docs;
@@ -31,11 +30,12 @@ pub mod dwgdoc;
 mod dwgdoc_edit_ui;
 mod dwgdoc_ui;
 pub mod dwgprops;
+pub mod dxf_ui;
 pub mod eda;
 pub mod electronics;
-pub mod fea_ribbon;
 pub(crate) mod empty;
 pub mod env;
+pub mod fea_ribbon;
 pub mod fg;
 pub mod fgasm;
 pub mod fgdecal;
@@ -46,14 +46,13 @@ pub mod fgsketch;
 pub mod fgsketch3d;
 pub mod fgspace;
 pub mod fgtool;
-pub mod harness_look;
-pub mod home;
-pub mod harness_ui;
-pub mod icons;
-pub mod incontext_ui;
 pub mod files_ui;
-pub mod dxf_ui;
+pub mod harness_look;
+pub mod harness_ui;
+pub mod home;
+pub mod icons;
 pub mod import_ui;
+pub mod incontext_ui;
 pub mod inspect;
 pub mod lib_form;
 pub mod machine;
@@ -72,11 +71,11 @@ pub mod pcb;
 pub(crate) mod placed;
 mod ribbon;
 mod rule_policy;
-pub mod urdf;
 pub mod settings;
 pub mod sheet;
-pub mod simplify;
 mod sheetui;
+pub mod signin;
+pub mod simplify;
 pub mod sketching;
 pub mod studio_env;
 pub mod studio_model;
@@ -85,6 +84,7 @@ pub mod thermo;
 pub mod thermo_material;
 pub mod thermo_ui;
 mod tree;
+pub mod urdf;
 pub mod ux;
 pub mod vendorui;
 pub mod versions;
@@ -737,9 +737,9 @@ impl Shell {
         // short of the view cube: a narrow view (a small window, the properties column open)
         // shows the switches that fit left of it (all of them stay in Settings)
         let ppp = ctx.pixels_per_point();
-        let limit = self
-            .cube_place
-            .map_or(self.view_rect.right(), |c| self.view_rect.min.x + c.at.0 / ppp - 8.0);
+        let limit = self.cube_place.map_or(self.view_rect.right(), |c| {
+            self.view_rect.min.x + c.at.0 / ppp - 8.0
+        });
         let r = egui::Area::new(egui::Id::unique("view-toolbar"))
             .fixed_pos(at)
             .order(egui::Order::Middle)
@@ -790,7 +790,12 @@ impl Shell {
     /// whose words are kept a while first (UX-LEAD: a reply is never swallowed by a state).
     pub fn state_status(&mut self, ctx: &egui::Context, state: String) {
         let now = ctx.input(|i| i.time);
-        let pressed = ctx.input(|i| i.pointer.any_pressed() || i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. })));
+        let pressed = ctx.input(|i| {
+            i.pointer.any_pressed()
+                || i.events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::Key { pressed: true, .. }))
+        });
         if self.status != self.status_state && !self.status.trim().is_empty() {
             self.status_event = Some((self.status.clone(), now));
         } else if pressed || self.status_event.as_ref().is_some_and(|(_, at)| now - at > 4.0) {
@@ -1053,7 +1058,11 @@ impl Shell {
             self.column_shown = true;
         }
         self.view_hidden = self.props_alternate && self.column_shown;
-        let view_right = if self.props_alternate { s.width() } else { s.width() - props_w };
+        let view_right = if self.props_alternate {
+            s.width()
+        } else {
+            s.width() - props_w
+        };
         self.view_rect = Rect::from_min_max(
             pos2(snap(side_w + 1.0), snap(top)),
             pos2(snap(view_right), snap(bottom)),
@@ -1385,7 +1394,12 @@ impl Shell {
                 continue;
             }
             let name: String = match k {
-                k if self.fea_open => if k == fea_ribbon::MANAGE_TAB { "Manage" } else { "Structural Study" }.into(),
+                k if self.fea_open => if k == fea_ribbon::MANAGE_TAB {
+                    "Manage"
+                } else {
+                    "Structural Study"
+                }
+                .into(),
                 k if self.pcb.is_some() => match k {
                     0 => "PCB Layout",
                     1 => "Inspect",
@@ -1479,7 +1493,13 @@ impl Shell {
         if open || resp.hovered() {
             p.rect_filled(more, up, t.hover);
         }
-        p.text(more.center(), Align2::CENTER_CENTER, "\u{00bb}", sans(15.0), t.ink);
+        p.text(
+            more.center(),
+            Align2::CENTER_CENTER,
+            "\u{00bb}",
+            sans(15.0),
+            t.ink,
+        );
         self.note("tabs:more", more);
         if resp.clicked() {
             ui.data_mut(|d| d.insert_temp(open_id, !open));
@@ -1854,14 +1874,25 @@ impl Shell {
             && let Some(w) = self.cam.as_mut()
         {
             let (errors, warnings) = cam::issue_counts(w);
-            let text = format!("{} \u{b7} {}", fg::plural(errors, "error"), fg::plural(warnings, "warning"));
+            let text = format!(
+                "{} \u{b7} {}",
+                fg::plural(errors, "error"),
+                fg::plural(warnings, "warning")
+            );
             let g = ui.fonts_mut(|f| f.layout_no_wrap(text, sans(12.0), Color32::WHITE));
             let right = Self::units_chip(&units, &units_hover, ui, &p, st) - theme::S2;
-            let r = Rect::from_min_max(pos2(right - g.size().x - 22.0, st.top() + 2.0), pos2(right, st.bottom() - 2.0));
+            let r = Rect::from_min_max(
+                pos2(right - g.size().x - 22.0, st.top() + 2.0),
+                pos2(right, st.bottom() - 2.0),
+            );
             let resp = ui
                 .interact(r, ui.scope_id().with("status-cam-issues"), Sense::click())
                 .on_hover_text("The refusals and the ops not certified: Simulation > Checks");
-            p.rect_filled(r, theme::R1, Color32::from_white_alpha(if resp.hovered() { 32 } else { 14 }));
+            p.rect_filled(
+                r,
+                theme::R1,
+                Color32::from_white_alpha(if resp.hovered() { 32 } else { 14 }),
+            );
             let ink = if errors > 0 {
                 t.error
             } else if warnings > 0 {
@@ -1869,7 +1900,14 @@ impl Shell {
             } else {
                 Color32::WHITE
             };
-            icons::draw(&p, pos2(r.left() + 3.0, r.center().y - 7.0), 14.0, "warning", 1.5, ink);
+            icons::draw(
+                &p,
+                pos2(r.left() + 3.0, r.center().y - 7.0),
+                14.0,
+                "warning",
+                1.5,
+                ink,
+            );
             p.galley(pos2(r.left() + 20.0, r.center().y - g.size().y * 0.5), g, ink);
             self.places.push(("cam:issues".into(), r));
             if resp.clicked() {
@@ -1924,7 +1962,10 @@ impl Shell {
             );
             if checking {
                 let at = Rect::from_center_size(pos2(r.left() + 20.0 + 6.0, r.center().y), vec2(12.0, 12.0));
-                egui::Spinner::new().size(12.0).color(Color32::WHITE).paint_at(ui, at);
+                egui::Spinner::new()
+                    .size(12.0)
+                    .color(Color32::WHITE)
+                    .paint_at(ui, at);
             }
             p.galley(
                 pos2(r.left() + 20.0 + spin, r.center().y - g.size().y * 0.5),
@@ -2043,7 +2084,12 @@ impl Shell {
             self.prefs.open = false;
         } else if self.import_escape() {
             // File > Import's dialog: as its ×
-        } else if let Some(b) = self.sheet.bend_sim.as_mut().filter(|b| b.pending_replace.is_some()) {
+        } else if let Some(b) = self
+            .sheet
+            .bend_sim
+            .as_mut()
+            .filter(|b| b.pending_replace.is_some())
+        {
             // the bend simulation's re-plan question: Esc is Keep mine (UX-LEAD)
             b.pending_replace = None;
         } else if let Some(w) = self.cam.as_mut().filter(|w| w.escape_level()) {
@@ -2079,7 +2125,12 @@ impl Shell {
             self.inspect.props = None;
         } else if self.inspect.section_open {
             self.inspect.section_open = false;
-        } else if let Some(a) = self.fg.as_mut().and_then(|p| p.asm.as_mut()).filter(|a| a.explode_open) {
+        } else if let Some(a) = self
+            .fg
+            .as_mut()
+            .and_then(|p| p.asm.as_mut())
+            .filter(|a| a.explode_open)
+        {
             // as its own close: the parts go back with the dialog (its button reads the dialog)
             a.explode_open = false;
             a.explode = 0.0;
@@ -2100,7 +2151,12 @@ impl Shell {
             p.weld_edit = None;
         } else if let Some(p) = self.fg.as_mut().filter(|p| p.cutlist_open) {
             p.cutlist_open = false;
-        } else if let Some(a) = self.fg.as_mut().and_then(|p| p.asm.as_mut()).filter(|a| a.bom_open) {
+        } else if let Some(a) = self
+            .fg
+            .as_mut()
+            .and_then(|p| p.asm.as_mut())
+            .filter(|a| a.bom_open)
+        {
             a.bom_open = false;
         } else if let Some(p) = self.fg.as_mut().filter(|p| p.occ_edit.is_some()) {
             p.occ_edit = None;
@@ -2376,7 +2432,14 @@ impl Shell {
                 let page = cfg!(target_arch = "wasm32");
                 for (label, ap242) in [
                     (if page { "Export STEP" } else { "Export STEP…" }, false),
-                    (if page { "Export STEP AP242" } else { "Export STEP AP242…" }, true),
+                    (
+                        if page {
+                            "Export STEP AP242"
+                        } else {
+                            "Export STEP AP242…"
+                        },
+                        true,
+                    ),
                 ] {
                     items.push((label, model_open.then_some(Action::ExportStep(ap242))));
                 }
@@ -2657,7 +2720,10 @@ pub fn brief(s: &str) -> String {
             let path = (core.starts_with('/') || core.starts_with("~/") || core.get(1..3) == Some(":\\"))
                 && core.len() > 1
                 || (core.matches('/').count() >= 1
-                    && core.rsplit('/').next().is_some_and(|f| f.contains('.') && !f.ends_with('.'))
+                    && core
+                        .rsplit('/')
+                        .next()
+                        .is_some_and(|f| f.contains('.') && !f.ends_with('.'))
                     && !core.contains("://"));
             match core.rsplit(['/', '\\']).next() {
                 // a file's name has letters (not a ratio like 1/2.5)
@@ -2773,11 +2839,20 @@ mod brief_tests {
 
     #[test]
     fn a_path_is_said_by_its_file_name() {
-        assert_eq!(brief("Saved /tmp/fg-ui-audit-5005/sketch/run/plate.fg"), "Saved plate.fg");
+        assert_eq!(
+            brief("Saved /tmp/fg-ui-audit-5005/sketch/run/plate.fg"),
+            "Saved plate.fg"
+        );
         assert_eq!(brief("Wrote out/a.nc, out/b.nc"), "Wrote a.nc, b.nc");
-        assert_eq!(brief("Saved weldments/gate_frame-cutlist.csv"), "Saved gate_frame-cutlist.csv");
+        assert_eq!(
+            brief("Saved weldments/gate_frame-cutlist.csv"),
+            "Saved gate_frame-cutlist.csv"
+        );
         // not paths: units, ratios, links
         assert_eq!(brief("F 3726 mm/min · 1/2.5 turn"), "F 3726 mm/min · 1/2.5 turn");
-        assert_eq!(brief("see https://example.com/a.html"), "see https://example.com/a.html");
+        assert_eq!(
+            brief("see https://example.com/a.html"),
+            "see https://example.com/a.html"
+        );
     }
 }

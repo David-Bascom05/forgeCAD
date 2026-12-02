@@ -142,11 +142,22 @@ fn the_chain_is_the_views_kinematics_anywhere() {
             at.insert(v.joints[k].name.clone(), 0.3 + 0.17 * n as f64);
         }
     }
-    let q: Vec<f64> = path.iter().map(|&k| at.get(&v.joints[k].name).copied().unwrap_or(0.0)).collect();
+    let q: Vec<f64> = path
+        .iter()
+        .map(|&k| at.get(&v.joints[k].name).copied().unwrap_or(0.0))
+        .collect();
     let want = v.place(&at)["tool0"];
     let got = chain.tool_at(&q);
     for (n, &k) in path.iter().enumerate() {
-        eprintln!("{} {:?} {:?} q {}", v.joints[k].name, v.joints[k].kind, chain.joints[n].kind, q[n]);
+        eprintln!(
+            "{} {:?} {:?} q {}",
+            v.joints[k].name, v.joints[k].kind, chain.joints[n].kind, q[n]
+        );
     }
-    assert!((got.origin - want.origin).length() < 1e-9, "{:?} vs {:?}", got.origin, want.origin);
+    assert!(
+        (got.origin - want.origin).length() < 1e-9,
+        "{:?} vs {:?}",
+        got.origin,
+        want.origin
+    );
 }

@@ -484,7 +484,11 @@ impl Editor {
             .map(|w| {
                 let (core, tail) = w.split_at(w.trim_end_matches([',', ';', ':']).len());
                 let said = if let Some(p) = b.layout.pads.get(core) {
-                    let r = b.layout.placements.get(&p.placement).map_or(&*p.placement, |x| &x.reference);
+                    let r = b
+                        .layout
+                        .placements
+                        .get(&p.placement)
+                        .map_or(&*p.placement, |x| &x.reference);
                     format!("{r} pad {}", p.number)
                 } else if let Some(p) = b.layout.placements.get(core) {
                     p.reference.clone()

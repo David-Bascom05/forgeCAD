@@ -22,7 +22,10 @@ pub fn ensure(root: &Path) -> Result<(), String> {
     let mut h = history(root)?;
     // the server is the history's git identity (a release's tagger), set once in its own config
     let config = h.repo.common.join("config");
-    if !std::fs::read_to_string(&config).unwrap_or_default().contains("[user]") {
+    if !std::fs::read_to_string(&config)
+        .unwrap_or_default()
+        .contains("[user]")
+    {
         h.set_identity(TAGGER.0, TAGGER.1).map_err(|e| format!("{e:?}"))?;
     }
     Ok(())
@@ -45,8 +48,17 @@ pub fn sign_release(
     let h = history(root)?;
     let full = format!("refs/tags/{tag}");
     let e = |e: forge_git::Error| format!("{e:?}");
-    let old = h.repo.refs.resolve(&full).map_err(e)?.ok_or("the release tag is gone")?;
-    let mut t = h.repo.read_tag(&old).map_err(e)?.ok_or("the release ref is not a tag")?;
+    let old = h
+        .repo
+        .refs
+        .resolve(&full)
+        .map_err(e)?
+        .ok_or("the release tag is gone")?;
+    let mut t = h
+        .repo
+        .read_tag(&old)
+        .map_err(e)?
+        .ok_or("the release ref is not a tag")?;
     if !t.message.ends_with('\n') {
         t.message.push('\n');
     }

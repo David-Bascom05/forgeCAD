@@ -1016,13 +1016,17 @@ fn print_mapped_maps_each_record_to_its_lines() {
             match r {
                 // (a dialect that writes no comments, Mach4's, writes nothing for it)
                 QRec::Comment(c) if c == "mapped here" && txt.contains("mapped here") => {
-                    assert!(own.first().is_some_and(|l| l.contains("mapped here")), "{name}: {own:?}");
+                    assert!(
+                        own.first().is_some_and(|l| l.contains("mapped here")),
+                        "{name}: {own:?}"
+                    );
                 }
                 QRec::Comment(c) if c == "mapped here" => assert!(own.is_empty(), "{name}: {own:?}"),
                 QRec::ToolChange { t, .. } => {
                     // a T word, or (GRBL: changed by hand) the comment naming the tool
                     assert!(
-                        own.iter().any(|l| l.contains(&format!("T{t}")) || l.contains(&format!("TOOL {t}"))),
+                        own.iter()
+                            .any(|l| l.contains(&format!("T{t}")) || l.contains(&format!("TOOL {t}"))),
                         "{name} T{t}: {own:?}"
                     );
                 }
@@ -1060,7 +1064,13 @@ fn quantize_mapped_maps_a_dropped_record_to_the_next() {
         want.push(at);
         assert_eq!(map, want, "{name}");
         assert_eq!(q.recs.len(), at, "{name}");
-        assert!(name != "heidenhain" || map[0] == map[1], "{name}: the offset written as nothing");
-        assert!(matches!(&q.recs[map[1]], QRec::Comment(c) if c == "after the offset"), "{name}");
+        assert!(
+            name != "heidenhain" || map[0] == map[1],
+            "{name}: the offset written as nothing"
+        );
+        assert!(
+            matches!(&q.recs[map[1]], QRec::Comment(c) if c == "after the offset"),
+            "{name}"
+        );
     }
 }

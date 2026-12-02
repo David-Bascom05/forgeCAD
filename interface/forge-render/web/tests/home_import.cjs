@@ -69,8 +69,8 @@ const drop = (p, files, x, y) =>
     encoding: "utf8",
   });
   assert.equal(add.status, 0, add.stderr);
-  const wport = 20000 + Math.floor(Math.random() * 20000);
-  const sport = 40000 + Math.floor(Math.random() * 10000);
+  const wport = await t.port();
+  const sport = await t.port();
   const srv = spawn(server, [srvDir, "--accounts", "--port", String(sport), "--origin", `http://localhost:${wport}`], {
     stdio: ["ignore", "ignore", "pipe"],
   });

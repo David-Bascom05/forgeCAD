@@ -172,7 +172,11 @@ fn up_brings_back_what_was_sent_and_the_turn_says_what_it_took() {
         }
         std::fs::create_dir_all(&shots).unwrap();
         let png = h.png().unwrap();
-        std::fs::write(Path::new(&shots).join("polish2-1400-dark-markdown-usage.png"), png).unwrap();
+        std::fs::write(
+            Path::new(&shots).join("polish2-1400-dark-markdown-usage.png"),
+            png,
+        )
+        .unwrap();
         h.gui.shell.agent.entries.pop();
         h.gui.shell.agent.limit = None;
     }
