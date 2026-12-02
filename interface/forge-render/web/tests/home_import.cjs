@@ -35,9 +35,12 @@ const wait = async (p, f, what, ms = 60000) => {
 /// Into a folder of the listing (double-clicked until the app is in it: its row is drawn a
 /// frame after the listing comes).
 const into = async (p, name) => {
-  for (let k = 0; k < 100 && (await home(p)).dir !== name; k++) {
+  for (let k = 0; k < 20 && (await home(p)).dir !== name; k++) {
     await click(p, `docs:row:${name}`, true);
-    await new Promise((r) => setTimeout(r, 100));
+    // the folder taken before another double-click: one landing after it, on the row now drawn
+    // where this one was (frame.fg), would open that document
+    const t0 = Date.now();
+    while (Date.now() - t0 < 2000 && (await home(p)).dir !== name) await new Promise((r) => setTimeout(r, 50));
   }
 };
 const done = (h) => h.import.rows.length > 0 && !h.import.running;
@@ -117,7 +120,12 @@ const drop = (p, files, x, y) =>
           `${JSON.stringify(at?.rect)}, status "${s?.status}", console: ${JSON.stringify(said.slice(-10))}`,
       );
     });
-    await click(p, "docs:import");
+    // a person's click, not the app's injected one: a page may show its file chooser only with
+    // a user's activation (Chromium: "File chooser dialog can only be shown with a user
+    // activation"), which an injected click never gives
+    const st = await p.evaluate(() => window.forgecad.state());
+    const [x, y, w, hgt] = st.places.find((x) => x.name === "docs:import").rect;
+    await p.mouse.click(x + w / 2, y + hgt / 2);
     await (await chooser).setFiles([path.join(src, "jig.fg"), path.join(src, "notes.docx")]);
     let h = await wait(p, done, "the picked files imported");
     const jig = h.import.rows.find((r) => r.name === "jig.fg");
