@@ -15,6 +15,7 @@ fn builtin_machines_parse_and_have_their_kinds() {
             ("generic-vmc3", Kind::Vmc3),
             ("generic-trunnion-bc", Kind::TableTable),
             ("generic-lathe", Kind::Lathe),
+            ("generic-live-lathe", Kind::MillTurn),
             ("generic-mill-turn", Kind::MillTurn),
         ]
     );

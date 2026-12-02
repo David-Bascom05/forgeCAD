@@ -46,5 +46,5 @@ fn builtin_parts_lie_in_their_envelopes() {
             }
         }
     }
-    assert_eq!(n, 19);
+    assert_eq!(n, 22);
 }

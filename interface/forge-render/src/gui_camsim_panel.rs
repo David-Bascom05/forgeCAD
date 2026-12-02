@@ -1356,7 +1356,10 @@ fn source(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::Theme) {
             .map(|(l, v)| format!("{l} {}", mm(*v)))
             .collect::<Vec<_>>()
             .join("  ");
-        let contacts = r.contacts.contacts.len();
+        // the contacts that are issues (a tool's body near the stock as first given is G2/G3's,
+        // certified against the in-process stock: counted apart)
+        let contacts = mv.markers.iter().filter(|m| m.rule == "machine_collision").count();
+        let left = r.contacts.contacts.len().saturating_sub(contacts);
         let lines = [
             format!(
                 "{} lines of {} code · {} motions · {}",
@@ -1372,7 +1375,12 @@ fn source(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::Theme) {
                     "Work offset G54: {offset} mm (assumed: the setup isn't placed, so the stock is centred on the table)"
                 )
             },
-            if contacts == 0 && r.tl.violations.is_empty() {
+            if contacts == 0 && r.tl.violations.is_empty() && left > 0 {
+                format!(
+                    "Machine, tool and workholding checked through every motion: no contact, no limit ({left} move{} of a tool near the stock as first given: checked against the stock as it is cut)",
+                    if left == 1 { "" } else { "s" }
+                )
+            } else if contacts == 0 && r.tl.violations.is_empty() {
                 "Machine, tool and workholding checked through every motion: no contact, no limit".into()
             } else {
                 format!(
@@ -1445,7 +1453,15 @@ fn program(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::Theme) {
                         .as_deref()
                         .map(|f| format!(", in {f}"))
                         .unwrap_or_default(),
-                    if s.turned.is_some() { ", turned over" } else if s.pose.is_some() { ", posed on its side (the stock shown as its box)" } else { "" }
+                    if s.turned.is_some() {
+                        ", turned over".to_string()
+                    } else if s.pose.is_some() {
+                        ", posed on its side (the stock shown as its box)".to_string()
+                    } else if let Some((_, w)) = &s.tilt {
+                        format!(", indexed {w} (the stock shown as its box)")
+                    } else {
+                        String::new()
+                    }
                 );
                 ui.label(egui::RichText::new(st_desc).size(11.0).color(t.ink2));
                 for &k in &ops {
@@ -2247,10 +2263,16 @@ pub fn duration(secs: f64) -> String {
 /// the table (applied to the document), the setup's dialog.
 fn machine_lines(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::Theme) {
     let notes = st.sim.cam.machines.clone();
+    // what it was checked against, once: setups on one machine checked alike say it once
+    let mut said: Vec<(String, String)> = vec![];
     for (k, n) in notes.iter().enumerate() {
         let words = machine_chip(n);
         let c = if n.gaps.is_empty() { t.ink2 } else { t.warn };
-        ui.label(egui::RichText::new(&words).size(11.0).color(c)).on_hover_text(n.words());
+        let hover = n.words();
+        if !said.iter().any(|(w, h)| *w == words && *h == hover) {
+            ui.label(egui::RichText::new(&words).size(11.0).color(c)).on_hover_text(&hover);
+            said.push((words, hover));
+        }
         if !n.contacts.is_empty() {
             let hit: Vec<String> = n.contacts.iter().map(|(b, w)| format!("{w} into the {b}")).collect();
             ui.label(egui::RichText::new(format!("Machine collision: {}", hit.join("; "))).size(11.0).color(t.error));

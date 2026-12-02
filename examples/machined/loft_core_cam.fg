@@ -1,0 +1,12 @@
+machining
+# loft_core.fg, 3-axis from the top: a parallel finish with a 6 mm ball over the loft's walls,
+# which are the kernel's ruled surfaces (procedural faces): each taken as a patch, known by the
+# kernel's guaranteed boxes and its 1-Lipschitz implicit, and every move certified on them.
+shared tol = 0.01
+
+f     = part("loft_core.fg", group: "N")
+m     = machine("generic-vmc3")
+t2    = tool("ball-6", t: 2, stickout: 40, holder: "bt40-er32")
+op1   = setup(f, machine: m, stock: box(margin: (0, 0, 1)), origin: "top-center", tol: tol, at: (-200, -150, -250))
+fin   = parallel(op1, tool: t2, stepover: 4, area: (-20, -12, 20, 12))
+prog  = program(op1, post: "fanuc", number: 1003)

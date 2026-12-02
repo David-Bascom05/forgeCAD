@@ -1864,13 +1864,17 @@ name = "forge-turn-lang"
 version = "0.1.0"
 dependencies = [
  "forge-agent",
+ "forge-asm",
+ "forge-cam",
  "forge-cam-geom",
  "forge-dirs",
  "forge-lang",
  "forge-material",
+ "forge-math",
  "forge-memo",
  "forge-post",
  "forge-tooling",
+ "forge-topo",
  "forge-turn",
 ]
 

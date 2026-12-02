@@ -16,6 +16,7 @@ examples/machined/bracket.fg#1 agree
 examples/machined/clamp_bar.fg#1 agree
 examples/machined/clamp_bar.fg#7 agree
 examples/machined/flange.fg#1 agree
+examples/machined/loft_core.fg#1 agree
 examples/machined/manifold.fg#1 agree
 examples/machined/manifold.fg#21 agree
 examples/machined/manifold.fg#7 agree
@@ -23,6 +24,7 @@ examples/machined/manifold.fg#9 agree
 examples/machined/mold_core.fg#1 agree
 examples/machined/mold_core.fg#3 agree
 examples/machined/nameplate.fg#1 agree
+examples/machined/pin.fg#3 agree
 examples/machined/plate_break.fg#1 agree
 examples/machined/plate_mark.fg#1 agree
 examples/machined/plate_mark.fg#3 agree
@@ -30,6 +32,7 @@ examples/machined/pump_cover.fg#1 agree
 examples/machined/sensor_mount.fg#1 agree
 examples/machined/sensor_mount.fg#3 agree
 examples/machined/slot_plate.fg#1 agree
+examples/machined/tilted.fg#1 agree
 examples/machined/two_wells.fg#1 agree
 examples/machined/two_wells.fg#3 agree
 examples/machined/two_wells.fg#4 agree
@@ -481,6 +484,8 @@ kernel/forge-machine/parts/fryer/fryer-sl-12/headstock.fg#1 agree
 kernel/forge-machine/parts/fryer/fryer-sl-8/headstock.fg#1 agree
 kernel/forge-machine/parts/generic/generic-lathe/chuck.fg#3 agree
 kernel/forge-machine/parts/generic/generic-lathe/headstock.fg#1 agree
+kernel/forge-machine/parts/generic/generic-live-lathe/chuck.fg#3 agree
+kernel/forge-machine/parts/generic/generic-live-lathe/headstock.fg#1 agree
 kernel/forge-machine/parts/generic/generic-mill-turn/bhead.fg#3 agree
 kernel/forge-machine/parts/generic/generic-mill-turn/headstock.fg#1 agree
 kernel/forge-machine/parts/generic/generic-mill-turn/subhead.fg#1 agree

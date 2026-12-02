@@ -325,9 +325,10 @@ pub fn part_lines(
         return;
     };
     let map = |p: [f64; 3]| -> [f32; 3] {
-        let q = match (s.turned, s.pose) {
-            (Some(h), _) => [p[0], -p[1], h - p[2]],
-            (None, Some(r)) => forge_cam::pose::apply(&r, p),
+        let q = match (s.turned, s.pose, &s.tilt) {
+            (Some(h), _, _) => [p[0], -p[1], h - p[2]],
+            (None, Some(r), _) => forge_cam::pose::apply(&r, p),
+            (None, None, Some((t, _))) => t.apply(p),
             _ => p,
         };
         let q = q.map(|x| x as f32);

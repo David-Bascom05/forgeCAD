@@ -1143,6 +1143,18 @@ fn home_json(g: &Gui) -> Json {
         ("place", format!("{:?}", d.place).into()),
         ("dir", d.dir.clone().map_or(Json::Null, Json::from)),
         ("dir_role", d.dir_role.clone().map_or(Json::Null, Json::from)),
+        // where Import would put files now, or why it is off (a test waits on it before a pick)
+        (
+            "import_to",
+            match g.shell.import_dest() {
+                crate::shell::home::import::Dest::Here(_, w) | crate::shell::home::import::Dest::Server(_, _, w) => {
+                    Json::obj(vec![("on", true.into()), ("words", w.into())])
+                }
+                crate::shell::home::import::Dest::Off(why) => {
+                    Json::obj(vec![("on", false.into()), ("words", why.into())])
+                }
+            },
+        ),
         ("offline", d.offline.clone().map_or(Json::Null, Json::from)),
         ("section", format!("{:?}", h.section).into()),
         ("grid", d.grid.into()),
@@ -1470,6 +1482,8 @@ fn state_json(g: &Gui, canvas: Json) -> String {
                     .iter()
                     .filter(|(n, _)| {
                         n.starts_with("cam:")
+                            // Home's Import, where a test's pick clicks
+                            || n == "docs:import"
                             || n.starts_with("fea:")
                             || n.starts_with("tab:")
                             || n.starts_with("tool:")

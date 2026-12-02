@@ -30,6 +30,7 @@ coolant_off = "M09"
 home = ["G28 U0. W0."]
 thread = "G32"
 thread_word = "F"
+live_why = "on a Fanuc lathe the live-tool and C-axis codes are the machine builder's M codes, and no manual for them has been read: post on linuxcnc-lathe, or give the codes with their source"
 source = "forgecad, restated from common Fanuc lathe practice"
 taken = "2026-11-23"
 note = "verify with your control's manual"

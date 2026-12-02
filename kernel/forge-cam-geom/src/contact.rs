@@ -460,6 +460,8 @@ pub fn lower(c: &Capsule, f: &Face, a: V3, b: V3) -> Option<f64> {
     let d = sub(iv(b), iv(a));
     let e = [Ival::pt(0.0), Ival::pt(0.0), Ival::pt(c.z1).sub(Ival::pt(c.zc))];
     let dist = match f.surf {
+        // refused by inputs_ok
+        Surf::Patch => return None,
         Surf::Sphere { o, x, y, ax, r } => {
             let q = Quad {
                 w0: sub(base, iv(o)),
@@ -608,6 +610,8 @@ fn inputs_ok(c: &Capsule, f: &Face, a: V3, b: V3) -> bool {
                 && small(cm)
                 && small(sm)
         }
+        // no closed form for a patch
+        Surf::Patch => false,
     };
     surf && small3(a)
         && small3(b)
@@ -630,8 +634,11 @@ pub fn clear(body: &Body, f: &Face, mv: &Move, limit: f64) -> Option<Verdict> {
         return None;
     }
     let c = capsule(body)?;
-    let lo = lower(&c, f, a, b)?;
     let lim_clear = Ival::pt(limit).add(Ival::pt(f.mu)).hi;
+    let lo = match &f.patch {
+        Some(pr) => patch_lower(&c, pr, f.p, f.q, a, b, lim_clear)?,
+        None => lower(&c, f, a, b)?,
+    };
     if lo >= lim_clear {
         Some(Verdict::Clear {
             lower: Ival::pt(lo).sub(Ival::pt(f.mu)).lo,
@@ -639,6 +646,147 @@ pub fn clear(body: &Body, f: &Face, mv: &Move, limit: f64) -> Option<Verdict> {
     } else {
         None
     }
+}
+
+/// The capsule along a line move, against a patch with a distance bound (`Patch::dist_lower`),
+/// proven at least `target` from the body (the core's distance less rho), or None. The core swept
+/// along a→b is the parallelogram a + t (b − a) + (0, 0, zc + s (z1 − zc)), t, s in [0, 1]; over
+/// a cell of it every point is within half the cell's diagonal h of the centre, and the distance
+/// to the surface is 1-Lipschitz, so it is at least dist_lower(centre) − h. Cells are halved on
+/// their longer side until each proves the target, on a budget of cells; any cell that cannot
+/// (smaller than 1e-7 of the move or past the budget) leaves it unproven. A ball's capsule only
+/// (a disc capsule's core is not a segment).
+fn patch_lower(
+    c: &Capsule,
+    pr: &crate::check::PatchRef,
+    pd: Ival,
+    qd: Ival,
+    a: V3,
+    b: V3,
+    target: f64,
+) -> Option<f64> {
+    if c.a != 0.0 || !(target.is_finite()) {
+        return None;
+    }
+    let ok = |v: f64| v.is_finite() && v.abs() <= 1e9;
+    if !(a.iter().chain(b.iter()).all(|v| ok(*v)) && ok(c.zc) && ok(c.z1) && ok(c.rho)) {
+        return None;
+    }
+    let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    let h_ax = (c.z1 - c.zc).abs();
+    // the rounding of a centre's coordinates (a few operations on numbers below `big`)
+    let big = a
+        .iter()
+        .chain(b.iter())
+        .fold(c.z1.abs().max(c.zc.abs()), |m, v| m.max(v.abs()));
+    let eps = 16.0 * f64::EPSILON * (1.0 + big);
+    let need = Ival::pt(target).add(Ival::pt(c.rho)).hi;
+    let p = &*pr.0;
+    let mut cells = vec![(0.0f64, 1.0f64, 0.0f64, 1.0f64)];
+    let mut least = f64::INFINITY;
+    let mut spent = 0usize;
+    while let Some((t0, t1, s0, s1)) = cells.pop() {
+        spent += 1;
+        if spent > 20_000 {
+            return None;
+        }
+        let (tm, sm) = (0.5 * (t0 + t1), 0.5 * (s0 + s1));
+        let x = [
+            a[0] + tm * d[0],
+            a[1] + tm * d[1],
+            a[2] + tm * d[2] + c.zc + sm * (c.z1 - c.zc),
+        ];
+        let half = 0.5 * ((t1 - t0) * len + (s1 - s0) * h_ax) * (1.0 + 4.0 * f64::EPSILON) + eps;
+        let l = p.dist_lower(x)?;
+        let bound = Ival::pt(l).sub(Ival::pt(half)).lo;
+        if bound >= need {
+            least = least.min(Ival::pt(bound).sub(Ival::pt(c.rho)).lo);
+            continue;
+        }
+        let (wt, ws) = ((t1 - t0) * len, (s1 - s0) * h_ax);
+        // the surface it lies on, extended past the face, may come nearer than the face (a
+        // wall's foot under a ball on the floor beside it): a small cell whose centre itself is
+        // that near is taken against the face itself, by its boxes over its own parameters
+        // (`box_clear`). One whose centre is far enough fails only by its own size: it is split
+        // (a ball on the face's own surface, the finishing case)
+        if wt.max(ws) <= 0.25 * c.rho && l < need {
+            let cb = [
+                Ival::new(x[0] - half, x[0] + half),
+                Ival::new(x[1] - half, x[1] + half),
+                Ival::new(x[2] - half, x[2] + half),
+            ];
+            if let Some(d) = box_clear(pr, pd, qd, cb, need, 1000) {
+                least = least.min(Ival::pt(d).sub(Ival::pt(c.rho)).lo);
+                continue;
+            }
+        }
+        if wt.max(ws) < 1e-7 * (1.0 + len + h_ax) {
+            return None;
+        }
+        if wt >= ws {
+            cells.push((t0, tm, s0, s1));
+            cells.push((tm, t1, s0, s1));
+        } else {
+            cells.push((t0, t1, s0, sm));
+            cells.push((t0, t1, sm, s1));
+        }
+    }
+    least.is_finite().then_some(least)
+}
+
+/// The least distance from the box `cb` to the face over (pd, qd), proven at least `need`, or
+/// None: the face's parameter box halved on the side its image is widest, a cell dropped once its
+/// enclosure is `need` from `cb` (the gap between two boxes is at most the distance between any
+/// two of their points), on a budget of cells and down to images 1e-6 wide.
+pub fn box_clear(
+    pr: &crate::check::PatchRef,
+    pd: Ival,
+    qd: Ival,
+    cb: [Ival; 3],
+    need: f64,
+    budget: usize,
+) -> Option<f64> {
+    let p = &*pr.0;
+    let gap = |e: &[Ival; 3]| -> f64 {
+        let mut g2 = Ival::pt(0.0);
+        for k in 0..3 {
+            let d = if e[k].hi < cb[k].lo {
+                Ival::pt(cb[k].lo).sub(Ival::pt(e[k].hi))
+            } else if cb[k].hi < e[k].lo {
+                Ival::pt(e[k].lo).sub(Ival::pt(cb[k].hi))
+            } else {
+                Ival::pt(0.0)
+            };
+            g2 = g2.add(d.sqr());
+        }
+        g2.sqrt().lo
+    };
+    // the patch's own cells (PatchRef's tree: the same splits and enclosures for every query)
+    let root = pr.1.root(p, pd, qd);
+    let mut cells: Vec<&crate::check::PCell> = vec![&root];
+    let mut least = f64::INFINITY;
+    let mut spent = 0usize;
+    while let Some(cell) = cells.pop() {
+        spent += 1;
+        if spent > budget {
+            return None;
+        }
+        let e = &cell.e;
+        let g = gap(e);
+        if g >= need {
+            least = least.min(g);
+            continue;
+        }
+        let w = |i: Ival| i.hi - i.lo;
+        if w(e[0]).max(w(e[1])).max(w(e[2])) < 1e-6 {
+            return None;
+        }
+        let [lo, hi] = cell.kids(p);
+        cells.push(lo);
+        cells.push(hi);
+    }
+    least.is_finite().then_some(least)
 }
 
 /// A level arc (`Move::Arc`) clear by its chords, or None. The arc is cut into n pieces evenly in
@@ -986,7 +1134,7 @@ mod tests {
                 for j in 0..=n {
                     let p = f.p.lo + (f.p.hi - f.p.lo) * i as f64 / n as f64;
                     let q = f.q.lo + (f.q.hi - f.q.lo) * j as f64 / n as f64;
-                    let y = f.surf.eval(Ival::pt(p), Ival::pt(q));
+                    let y = f.eval(Ival::pt(p), Ival::pt(q));
                     let y = [y[0].mid(), y[1].mid(), y[2].mid()];
                     for m in 0..=20 {
                         let s = m as f64 / 20.0;
@@ -1108,7 +1256,7 @@ mod tests {
             for j in 0..=40 {
                 let p = f.p.lo + (f.p.hi - f.p.lo) * i as f64 / 200.0;
                 let q = f.q.lo + (f.q.hi - f.q.lo) * j as f64 / 40.0;
-                let y = f.surf.eval(Ival::pt(p), Ival::pt(q));
+                let y = f.eval(Ival::pt(p), Ival::pt(q));
                 let sd = b
                     .sd(
                         Ival::pt(y[0].mid() - a[0]),
@@ -1198,7 +1346,7 @@ mod tests {
                 while j <= n {
                     let p = f.p.lo + (f.p.hi - f.p.lo) * i as f64 / n as f64;
                     let q = f.q.lo + (f.q.hi - f.q.lo) * j as f64 / n as f64;
-                    let y = f.surf.eval(Ival::pt(p), Ival::pt(q));
+                    let y = f.eval(Ival::pt(p), Ival::pt(q));
                     let y = [y[0].mid(), y[1].mid(), y[2].mid()];
                     let mut m = 0;
                     while m <= 10 {
@@ -1291,7 +1439,7 @@ mod tests {
                     for j in 0..=n {
                         let p = f.p.lo + (f.p.hi - f.p.lo) * i as f64 / n as f64;
                         let q = f.q.lo + (f.q.hi - f.q.lo) * j as f64 / n as f64;
-                        let w = f.surf.eval(Ival::pt(p), Ival::pt(q));
+                        let w = f.eval(Ival::pt(p), Ival::pt(q));
                         let w = [w[0].mid(), w[1].mid(), w[2].mid()];
                         for m in 0..=40 {
                             let t = t0 + (t1 - t0) * m as f64 / 40.0;
@@ -1678,7 +1826,7 @@ mod tests {
             while j <= n {
                 let p = f.p.lo + (f.p.hi - f.p.lo) * i as f64 / n as f64;
                 let q = f.q.lo + (f.q.hi - f.q.lo) * j as f64 / n as f64;
-                let y = f.surf.eval(Ival::pt(p), Ival::pt(q));
+                let y = f.eval(Ival::pt(p), Ival::pt(q));
                 let y = [y[0].mid(), y[1].mid(), y[2].mid()];
                 let mut m = 0;
                 while m <= 10 {

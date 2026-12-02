@@ -7,6 +7,9 @@ use crate::ival::Ival;
 /// The arithmetic the parametrisations are written in, once, for both types.
 pub trait Num: Copy {
     fn c(x: f64) -> Self;
+    /// A quantity known only to lie in `v` (a patch's enclosure): its derivatives unknown, so a
+    /// mean-value form over it falls back to the natural enclosure.
+    fn enclosing(v: Ival) -> Self;
     fn add(self, o: Self) -> Self;
     fn sub(self, o: Self) -> Self;
     fn mul(self, o: Self) -> Self;
@@ -18,6 +21,10 @@ impl Num for Ival {
     #[inline]
     fn c(x: f64) -> Ival {
         Ival::pt(x)
+    }
+    #[inline]
+    fn enclosing(v: Ival) -> Ival {
+        v
     }
     #[inline]
     fn add(self, o: Ival) -> Ival {
@@ -65,6 +72,14 @@ impl Num for D {
             v: Ival::pt(x),
             g: [Z; 3],
         }
+    }
+    #[inline]
+    fn enclosing(v: Ival) -> D {
+        let all = Ival {
+            lo: f64::NEG_INFINITY,
+            hi: f64::INFINITY,
+        };
+        D { v, g: [all; 3] }
     }
     #[inline]
     fn add(self, o: D) -> D {

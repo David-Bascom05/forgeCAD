@@ -453,7 +453,8 @@ def camExpr : List Name := ["box", "vise", "workholding", "cylinder", "tube", "s
 /-- forge-turn-lang: `Turn::call`'s arms. -/
 def turnStmt : List Name :=
   ["part", "lathe_tool", "lathe_setup", "turn_face", "turn_rough", "bore_rough", "turn_finish",
-    "turn_groove", "turn_thread", "part_off", "turn_drill", "lathe_program"]
+    "turn_groove", "turn_thread", "part_off", "turn_drill", "live_tool", "cross_hole", "face_hole",
+    "cross_flat", "lathe_program"]
 
 /-- forge-turn-lang: `Turn::eval`'s built-ins. -/
 def turnExpr : List Name := ["chuck"]

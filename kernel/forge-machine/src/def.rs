@@ -1373,7 +1373,10 @@ impl MachineDef {
             let b = bodies.last_mut().expect("just pushed");
             if !b.envelope.is_empty() {
                 b.solid = crate::mesh::Tree::solid(
-                    b.envelope.iter().map(|e| ([e[0], e[1], e[2]], [e[3], e[4], e[5]])).collect(),
+                    b.envelope
+                        .iter()
+                        .map(|e| ([e[0], e[1], e[2]], [e[3], e[4], e[5]]))
+                        .collect(),
                 )
                 .ok()
                 .map(std::sync::Arc::new);

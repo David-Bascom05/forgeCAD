@@ -1,0 +1,18 @@
+machining
+# tilted.fg on a trunnion (the Haas UMC-750 record), one program, two indexed setups on one vise:
+# `top` at B 0° · C 0° faces the top; `side` turns the slope's hole up the spindle (3+2: up: the
+# hole's axis, the solver's B and C), faces the slope (at z 52.9904 in that frame: 80 sin 30° +
+# 15 cos 30°) and drills the hole. The work offsets are computed from the
+# record's pivots at each setup's rotaries (each setup's `rotary.at`), the stock centred on the
+# platter. Posted on linuxcnc: RS274/NGC's rotary words, `G0 B.. C..`, after a retract to Z home.
+shared tol = 0.01
+
+f    = part("tilted.fg", group: "N")
+m    = machine("haas-umc-750")
+t1   = tool("face-50", t: 1, stickout: 40, holder: "bt40-er32")
+top  = setup(f, machine: m, up: "+z", stock: box(margin: (2, 2, 1), below: 20), origin: "top-corner", tol: tol, fixture: vise("generic-vise-150", across: "y", clamp: 6))
+skim = facing(top, tool: t1, to: 30, step: 0.5)
+side = setup(f, machine: m, up: f.bore, stock: box(margin: (2, 2, 1), below: 20), tol: tol, wcs: 1, fixture: vise("generic-vise-150", across: "y", clamp: 6))
+slope = facing(side, tool: t1, to: 52.991, step: 2)
+bore = drill(side, f.bore, plan: "drill")
+prog = program([top, side], post: "linuxcnc", number: 1)

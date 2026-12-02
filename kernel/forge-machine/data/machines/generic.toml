@@ -406,6 +406,147 @@ r = 150
 h = 80
 
 # ---------------------------------------------------------------------------------------------
+# A 2-axis lathe with live tools: the generic lathe plus a C axis on its spindle, a Y axis on the
+# turret and a driven-tool drive (forge_turn::live: cross holes, holes in the face, flats). It
+# speaks LinuxCNC's lathe dialect, whose live-tool words are cited (lathe-linuxcnc.toml).
+[[machine]]
+name = "generic-live-lathe"
+kind = "mill-turn"
+control = "linuxcnc-lathe"
+coolants = ["flood"]
+clearance = 1.0
+source = "forgecad generic lathe with C, Y and live tools; placeholders, not a real machine"
+taken = "2026-12-01"
+note = "verify travel, rates, the C axis's sense and the live drive against your machine's manual before trusting a verdict: the C sign decides where on the part a cross hole lands"
+
+[[machine.joint]]
+name = "Z"
+parent = "base"
+side = "head"
+type = "linear"
+axis = [0, 0, 1]
+range = [-30, 400]
+home = 400
+rapid = 24000
+max_feed = 5000
+accel = 4000
+
+[[machine.joint]]
+name = "X"
+parent = "Z"
+side = "head"
+type = "linear"
+axis = [1, 0, 0]
+range = [-10, 250]
+home = 250
+rapid = 20000
+max_feed = 5000
+accel = 4000
+diameter = true
+
+[[machine.joint]]
+name = "Y"
+parent = "X"
+side = "head"
+type = "linear"
+axis = [0, 1, 0]
+range = [-50, 50]
+home = 0
+rapid = 10000
+max_feed = 5000
+accel = 4000
+
+[[machine.joint]]
+name = "C"
+parent = "base"
+side = "table"
+type = "rotary"
+axis = [0, 0, 1]
+pivot = [0, 0, 0]
+range = [-360, 360]
+home = 0
+rapid = 18000
+max_feed = 18000
+cyclic = true
+
+[[machine.spindle]]
+name = "main"
+link = "C"
+kind = "turning"
+axis = [0, 0, 1]
+nose = [0, 0, 0]
+rpm = [50, 4500]
+curve_rpm = [0, 800, 4500]
+curve_kw = [0, 11, 11]
+max = [300, 400]
+interface = "A2-6"
+c_joint = "C"
+
+[[machine.spindle]]
+name = "live"
+link = "Y"
+kind = "milling"
+axis = [1, 0, 0]
+nose = [0, 0, 0]
+rpm = [100, 6000]
+max = [150, 20]
+interface = "VDI30"
+
+[[machine.turret]]
+name = "T1"
+link = "Y"
+stations = 12
+index_s = 0.3
+center = [270, 0, 0]
+index_axis = [0, 0, 1]
+live = "live"
+
+[[machine.mount]]
+name = "turret"
+kind = "tool"
+link = "Y"
+at = [120, 0, 0]
+dir = [-1, 0, 0]
+
+[[machine.mount]]
+name = "chuck"
+kind = "part"
+link = "C"
+at = [0, 0, 0]
+dir = [0, 0, 1]
+xdir = [1, 0, 0]
+
+[[machine.body]]
+name = "headstock"
+link = "base"
+part = "parts/generic/generic-live-lathe/headstock.fg"
+ignore = ["chuck"]
+[[machine.body.box]]
+min = [-200, -200, -400]
+max = [200, 200, -80]
+
+[[machine.body]]
+name = "chuck"
+link = "C"
+part = "parts/generic/generic-live-lathe/chuck.fg"
+ignore = ["headstock"]
+[[machine.body.cyl]]
+base = [0, 0, -80]
+axis = [0, 0, 1]
+r = 100
+h = 80
+
+[[machine.body]]
+name = "turret"
+link = "Y"
+part = "parts/generic/generic-live-lathe/turret.fg"
+[[machine.body.cyl]]
+base = [270, 0, -40]
+axis = [0, 0, 1]
+r = 150
+h = 80
+
+# ---------------------------------------------------------------------------------------------
 # A mill-turn: main spindle (C) at the origin, a sub-spindle (Z2, C2) facing it, and a B-axis
 # milling head on X Y Z. Z along the spindles, X radial (a diameter), Y across.
 [[machine]]
