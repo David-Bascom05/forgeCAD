@@ -583,3 +583,24 @@ The UX lead's rules hold throughout:
   link) the page doesn't open its project's first document, and Home comes up there whatever is
   open. The ask is taken at the first real frame (not the warm-up frame a Gui draws with a shell
   it throws away).
+- **H2-19. A stock deploy's console is the app, proven by installing it.**
+  `web/tests/stock_deploy.cjs` installs with `deploy/install.sh` into a fresh prefix and starts
+  the installed binary with `forge-server.service`'s flags (on loopback, without `--proxy`,
+  `--db` and `--origin`, which need the proxy, Postgres and a public name), with no `--web`: the
+  web build beside it is served at `/console/`, the page at `/` links into it, and the app opens
+  on Organization (`shots/console-stock-deploy-*.png`). A copy without a web build says so in
+  words on `/` (the admin screens aren't here; install with the web build, or use the desktop app
+  or the command line), the flags in its small print and on hover.
+- **H2-20. The audit log reads in words.** Each action the server writes has a sentence ("Invited
+  cy", "Granted viewer at pump/ to cy", "Set cy's role to admin", "Added cy to machining"…), its
+  code on hover; the detail keeps the rest, its times (an invite's expiry) local with the zone.
+  The time, who and what don't wrap; the detail takes the rest of the row.
+- **H2-21. Server settings lead with words**, their mechanism on hover: "Not measured by the
+  server: check with df on the machine" (the server's reason on hover); the TLS check as "No
+  proxy: this server answers this machine only, over plain http" (the server's note and the
+  `--proxy` flag on hover); the app in a browser as served or not, its folder on hover.
+- **H2-22. Saving says what in natural words**: "Saved: lengths in inches. It applies on this
+  computer, for you."; a project's "Saved: new documents' lengths in centimetres". Permissions:
+  "because the account was granted viewer at pump/", "because the team buyers was granted …".
+- **H2-23. The where row's dot is green while signed in** (its word green too), grey with
+  "Checking…" only while the server's answer is awaited, amber when Offline.

@@ -309,18 +309,100 @@ pub fn model_of(j: &Json) -> Model {
 pub fn reason(b: &Json) -> String {
     let role = api::text(b, "role");
     if api::yes(b, "site") {
-        return format!("{role}: a site owner or admin, everywhere");
+        return "the account is a site owner or admin: admin everywhere".into();
     }
-    let scope = api::text(b, "scope");
-    let at = if scope.is_empty() {
-        "the whole server".to_string()
-    } else {
-        scope
-    };
+    let at = shown_scope(&api::text(b, "scope"));
     match b.get("team").and_then(Json::str) {
-        Some(t) => format!("{role}: granted at {at} to the team {t}"),
-        None => format!("{role}: granted at {at} to the account"),
+        Some(t) => format!("the team {t} was granted {role} at {at}"),
+        None => format!("the account was granted {role} at {at}"),
     }
+}
+
+/// An audit record in words (what was done, and the rest of its detail), its times local with
+/// the zone. Every action the server writes (forge-server's `audit(..)` calls) has its words;
+/// one it adds later reads as its code.
+pub fn audit_words(r: &Record, m: Option<&Model>) -> (String, String) {
+    let (t, d) = (r.target.as_str(), r.detail.as_str());
+    let team = |id: &str| -> String {
+        id.parse::<u64>()
+            .ok()
+            .and_then(|i| m.map(|m| m.team(i)))
+            .unwrap_or_else(|| format!("team {id}"))
+    };
+    // the detail's first word and the rest ("editor bo", "4 cy")
+    let (first, rest) = d.split_once(' ').unwrap_or((d, ""));
+    let s = |x: &str| x.to_string();
+    match r.action.as_str() {
+        "signin" => (s("Signed in"), d.replace("password ", "with a password, from ")),
+        "signin-failed" => (format!("Sign-in refused for {t}"), format!("from {d}")),
+        "display" => (s("Changed their display name"), format!("to \u{201c}{d}\u{201d}")),
+        "account-add" => (format!("Added {t} as {}", article(d)), String::new()),
+        "account-reset" => (format!("Made a reset code for {t}"), String::new()),
+        "account-disable" => (format!("Disabled {t}"), s("their sessions ended")),
+        "account-enable" => (format!("Enabled {t}"), String::new()),
+        "account-role" => (format!("Set {t}'s role to {d}"), String::new()),
+        "token-mint" => (
+            format!("Made a device token for {t}"),
+            format!("\u{201c}{d}\u{201d}"),
+        ),
+        "token-revoke" => (
+            format!("Revoked a device token of {t}"),
+            format!("\u{201c}{d}\u{201d}"),
+        ),
+        "invite-add" => (format!("Invited {t}"), times(&format!("gives {d}"))),
+        "invite-revoke" => (format!("Revoked the invite for {t}"), String::new()),
+        "invite-accept" => (format!("Joined by invite as {t}"), times(d)),
+        "release-key-rotate" => (s("Rotated the release key"), format!("now {t}; {d}")),
+        "project-settings" => (format!("Changed the settings of {t}"), d.to_string()),
+        "files-new-folder" => (format!("Made the folder {t}/"), String::new()),
+        "files-copy" => (format!("Copied to {t}"), d.to_string()),
+        "files-remove" => (format!("Deleted {t}"), d.to_string()),
+        "files-write" => (format!("Added files at {t}"), d.to_string()),
+        "grant" => (
+            format!("Granted {first} at {} to {rest}", shown_scope(t)),
+            String::new(),
+        ),
+        "revoke" => (
+            format!("Revoked a grant at {}", shown_scope(t)),
+            format!("grant {d}"),
+        ),
+        "restrict" => (
+            format!("Restricted {d}/"),
+            s("grants made above it no longer reach in"),
+        ),
+        "unrestrict" => (format!("Lifted the restriction on {d}/"), String::new()),
+        "team-add" => (format!("Made the team {d}"), String::new()),
+        "team-join" => (format!("Added {rest} to {}", team(first)), String::new()),
+        "team-leave" => (format!("Took {rest} out of {}", team(first)), String::new()),
+        "team-remove" => (format!("Removed {}", team(d)), s("and its grants")),
+        _ => (format!("{} {t}", r.action), d.to_string()),
+    }
+}
+
+/// A detail's times ("expires 1796772585") in local time with the zone.
+pub fn times(d: &str) -> String {
+    let mut out = vec![];
+    let mut words = d.split(' ').peekable();
+    while let Some(w) = words.next() {
+        out.push(w.to_string());
+        if matches!(w.trim_end_matches(':'), "expires" | "expired" | "at" | "until")
+            && let Some(n) = words.peek()
+            && let Some(secs) = n
+                .trim_end_matches([';', ','])
+                .parse::<f64>()
+                .ok()
+                .filter(|v| *v > 1e9)
+        {
+            let tail = if n.ends_with(';') || n.ends_with(',') {
+                &n[n.len() - 1..]
+            } else {
+                ""
+            };
+            out.push(format!("{}{tail}", when::local(secs as u64)));
+            words.next();
+        }
+    }
+    out.join(" ")
 }
 
 fn why_of(j: &Json) -> Why {
@@ -2025,6 +2107,7 @@ fn audit(ui: &mut egui::Ui, t: &theme::Theme, o: &mut Org, now: u64, places: &mu
         }
     });
     let kept: Vec<&Record> = records.iter().filter(|r| f.keeps(r, now)).collect();
+    let model = o.data.as_ref().and_then(|d| d.model.as_ref().ok().cloned());
     let (_, zone) = when::zone_at(now);
     let l = ui.label(
         RichText::new(format!(
@@ -2046,11 +2129,16 @@ fn audit(ui: &mut egui::Ui, t: &theme::Theme, o: &mut Org, now: u64, places: &mu
             }
             ui.end_row();
             for r in kept.iter().take(200) {
-                let w = ui.label(when::local(r.at));
+                // the time, who and what on one line each; the detail takes the rest and wraps
+                let w = ui.add(egui::Label::new(when::local(r.at)).extend());
                 places.push((format!("org:audit:row:{}", r.seq), w.rect));
-                ui.label(&r.actor);
-                ui.label(format!("{} {}", r.action, r.target));
-                ui.label(RichText::new(&r.detail).color(t.ink2));
+                ui.add(egui::Label::new(&r.actor).extend());
+                let (what, detail) = audit_words(r, model.as_ref());
+                let l = ui
+                    .add(egui::Label::new(what).extend())
+                    .on_hover_text(format!("{} {}", r.action, r.target));
+                places.push((format!("org:audit:what:{}", r.seq), l.rect));
+                ui.add(egui::Label::new(RichText::new(detail).color(t.ink2)).wrap());
                 ui.end_row();
             }
         });
@@ -2100,6 +2188,51 @@ mod tests {
         assert_eq!(
             folders(&["pump/frame.fg".into(), "shared/spec.fg".into()], Some(&m)),
             ["", "pump", "pump/purchased", "shared"]
+        );
+    }
+
+    #[test]
+    fn the_audit_log_reads_in_words_with_local_times() {
+        let r = |action: &str, target: &str, detail: &str| Record {
+            action: action.into(),
+            target: target.into(),
+            detail: detail.into(),
+            ..Default::default()
+        };
+        let m = m();
+        let w = |x: Record| audit_words(&x, Some(&m));
+        assert_eq!(
+            w(r(
+                "invite-add",
+                "cy",
+                "member; viewer at pump; expires 1796772585"
+            ))
+            .0,
+            "Invited cy"
+        );
+        let d = w(r(
+            "invite-add",
+            "cy",
+            "member; viewer at pump; expires 1796772585",
+        ))
+        .1;
+        assert!(
+            !d.contains("1796772585") && d.contains("Dec") && d.starts_with("gives member"),
+            "{d}"
+        );
+        assert_eq!(
+            w(r("grant", "pump", "viewer cy")).0,
+            "Granted viewer at pump/ to cy"
+        );
+        assert_eq!(w(r("account-role", "cy", "admin")).0, "Set cy's role to admin");
+        assert_eq!(w(r("team-join", "", "9 cy")).0, "Added cy to buyers");
+        assert_eq!(
+            w(r("restrict", "pump", "pump/purchased")).0,
+            "Restricted pump/purchased/"
+        );
+        assert_eq!(
+            times("at 5; expires 1796772585;"),
+            format!("at 5; expires {};", when::local(1_796_772_585))
         );
     }
 

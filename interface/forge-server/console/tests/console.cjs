@@ -98,7 +98,7 @@ async function main() {
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await heading('Signed in');
     // no web build here: no way into the app, and the note says what is the admin instead
-    await page.getByText('does not serve the app').waitFor();
+    await page.getByText('The admin screens are not on this copy of the server.').waitFor();
     assert.strictEqual(await page.getByRole('navigation', { name: 'Into the app' }).count(), 0);
     // the old admin screens are gone: their addresses are this page
     for (const r of ['#/accounts', '#/teams', '#/sharing', '#/audit']) {

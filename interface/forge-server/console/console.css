@@ -117,3 +117,4 @@ td .cut { text-decoration-thickness: 1px; }
   background: var(--accent); color: #fff; font-weight: 600;
 }
 .into a.button:hover { filter: brightness(1.1); }
+.small { font-size: 0.85rem; }

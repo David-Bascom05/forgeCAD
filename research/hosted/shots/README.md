@@ -31,7 +31,8 @@ throwaway folder. Since H2 its admin screens are the app's Home › Organization
 `-permissions`, `-audit`, `-release-key`, `-member`) were removed with the screens.
 
 - `console-signin.png`: sign in (name and password; a passkey button when the server has its `--origin`).
-- `console-signed-in.png`: signed in on a server with no web build: the note that the app is not served and the CLI is the admin (with a web build: links into the app).
+- `console-signed-in.png`: signed in on a copy of the server with no web build: in words, that the admin screens are not on this copy, how to get them (install with the web build: the release package or the install script) and what to use until then (the desktop app or the command line); the paths in the small print, the flags on hover.
+- `console-stock-deploy-signed-in.png`, `console-stock-deploy-org.png` (1400×860): a stock deploy, installed with `deploy/install.sh` into a fresh prefix and started with `forge-server.service`'s flags on loopback and no `--web` (`interface/forge-render/web/tests/stock_deploy.cjs`): signed in at `/`, the page links into the app (Documents, Your account, Organization), and `/console/?home=org` is the app on Organization.
 - `console-reset.png`: a password set with a reset code.
 
 ## The desktop app's phase-2 UI (P4)

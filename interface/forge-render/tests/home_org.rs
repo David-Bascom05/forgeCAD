@@ -360,7 +360,7 @@ fn invite_accept_role_team_grant_and_why() {
     assert_eq!(cy.1, "admin");
     assert!(
         cy.2.iter()
-            .any(|r| r == "viewer: granted at pump/purchased to the account"),
+            .any(|r| r == "the account was granted viewer at pump/purchased/"),
         "{:?}",
         cy.2
     );
@@ -448,6 +448,28 @@ fn invite_accept_role_team_grant_and_why() {
     );
     let first = kept[0];
     assert!(h.placed(&format!("org:audit:row:{}", first.seq)).is_some());
+    // in words, the code on hover; the expiry a date with its zone, not seconds since 1970
+    let invited = kept.iter().find(|r| r.action == "invite-add").unwrap();
+    let (what, detail) = forge_render::shell::home::org::audit_words(invited, None);
+    assert_eq!(what, "Invited cy");
+    assert!(
+        detail.contains(&format!(
+            "expires {}",
+            forge_render::shell::home::when::local(invited.at + 7 * 86_400)
+                .split(',')
+                .next()
+                .unwrap()
+        )),
+        "{detail}"
+    );
+    assert!(
+        !detail.split(' ').any(|w| w
+            .trim_end_matches(';')
+            .parse::<u64>()
+            .is_ok_and(|n| n > 1_000_000_000)),
+        "{detail}"
+    );
+    assert!(h.placed(&format!("org:audit:what:{}", invited.seq)).is_some());
     let shown = forge_render::shell::home::when::local(first.at);
     let (_, zone) = forge_render::shell::home::when::zone_at(first.at);
     assert!(shown.ends_with(&format!(" {zone}")), "{shown}");

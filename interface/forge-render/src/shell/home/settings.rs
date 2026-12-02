@@ -425,7 +425,7 @@ fn changed_lines(was: &Settings, now: &Settings) -> Vec<String> {
     let (a, b) = (lines(was), lines(now));
     b.iter()
         .filter(|kv| !a.contains(kv))
-        .map(|(k, v)| format!("{} {v}", k.trim().replace('_', " ")))
+        .map(|(k, v)| setting_words(k.trim(), v))
         .take(3)
         .collect()
 }
@@ -499,8 +499,8 @@ impl Shell {
             self.capture.photo_size = z;
         }
         self.home.settings.said = Some(format!(
-            "Saved the {} size {}. It applies on this computer, for you.",
-            if video { "video" } else { "photo" },
+            "Saved: {} at {}. It applies on this computer, for you.",
+            if video { "videos" } else { "photos" },
             z.words()
         ));
     }
@@ -805,7 +805,10 @@ impl Shell {
             p.said = Some(if what.is_empty() {
                 "Saved. It applies on this computer, for you.".to_string()
             } else {
-                format!("Saved {}. It applies on this computer, for you.", what.join(", "))
+                format!(
+                    "Saved: {}. It applies on this computer, for you.",
+                    what.join(", ")
+                )
             });
         }
     }
@@ -935,7 +938,7 @@ impl Shell {
                     p.cam_dir.why = None;
                     crate::plat::kv_set("cam-export-dir", p.cam_dir.text.trim());
                     p.said =
-                        Some("Saved the CAM export folder. It applies on this computer, for you.".into());
+                        Some("Saved: the CAM export folder. It applies on this computer, for you.".into());
                 }
                 Err(w) => p.cam_dir.why = Some(w),
             }
@@ -962,7 +965,7 @@ impl Shell {
                     p.model_source.why = None;
                     crate::plat::kv_set("machine-model-source", &v);
                     p.said = Some(
-                        "Saved where machine models come from. It applies on this computer, for you.".into(),
+                        "Saved: where machine models come from. It applies on this computer, for you.".into(),
                     );
                 }
                 Err(w) => p.model_source.why = Some(w),
@@ -1096,7 +1099,7 @@ impl Shell {
         {
             pp.job = None;
             pp.busy = false;
-            let changed = r.as_ref().ok().map(|x| x.3.clone()).unwrap_or_default();
+            let before = pp.kept.clone();
             let saved = pp.kept.is_some();
             pp.kept = Some(r.map(|(l, a, rel, _)| (l, a, rel)));
             if let Some(Ok((l, a, r))) = &pp.kept {
@@ -1105,15 +1108,19 @@ impl Shell {
             if saved {
                 match &pp.kept {
                     Some(Ok(_)) => {
-                        self.home.settings.said = Some(format!(
-                            "Saved{}. It applies to {}.",
-                            if changed.is_empty() {
-                                String::new()
-                            } else {
-                                format!(" {changed}")
-                            },
-                            lower(&scope_words)
-                        ))
+                        let what = match (&before, &pp.kept) {
+                            (Some(Ok(a)), Some(Ok(b))) => project_words(a, b),
+                            _ => vec![],
+                        };
+                        self.home.settings.said = Some(if what.is_empty() {
+                            format!("Saved. It applies to {}.", lower(&scope_words))
+                        } else {
+                            format!(
+                                "Saved: {}. It applies to {}.",
+                                what.join(", "),
+                                lower(&scope_words)
+                            )
+                        })
                     }
                     Some(Err(e)) => self.home.settings.error = Some(e.clone()),
                     None => {}
@@ -1275,20 +1282,12 @@ impl Shell {
                         Ok(()) => {
                             let was = pp.kept.clone();
                             pp.kept = Some(Ok((pp.length.clone(), pp.angle.clone(), pp.release)));
-                            let mut what = vec![];
-                            if let Some(Ok((l, a, r))) = was {
-                                if l != pp.length {
-                                    what.push(format!("default length {}", pp.length));
-                                }
-                                if a != pp.angle {
-                                    what.push(format!("default angle {}", pp.angle));
-                                }
-                                if r != pp.release {
-                                    what.push(format!("release {}", pp.release.word()));
-                                }
-                            }
+                            let what = match (&was, &pp.kept) {
+                                (Some(Ok(a)), Some(Ok(b))) => project_words(a, b),
+                                _ => vec![],
+                            };
                             self.home.settings.said = Some(format!(
-                                "Saved {} in {FILE}. It applies to {}.",
+                                "Saved: {} (in {FILE}). It applies to {}.",
                                 what.join(", "),
                                 lower(&scope_words)
                             ));
@@ -1391,6 +1390,19 @@ impl Shell {
                         places.push((format!("settings:server:{key}"), l.rect));
                     });
                 };
+                // a row whose how-and-why (a flag, the server's own note) is on hover
+                let tipped = |ui: &mut egui::Ui,
+                              places: &mut Vec<(String, Rect)>,
+                              key: &str,
+                              label: &str,
+                              value: String,
+                              tip: String| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(label).color(t.ink2));
+                        let l = ui.label(value).on_hover_text(tip);
+                        places.push((format!("settings:server:{key}"), l.rect));
+                    });
+                };
                 group(ui, &t, "Version", NOTE);
                 row(
                     ui,
@@ -1417,11 +1429,17 @@ impl Shell {
                     ".forgecad/server",
                     format!("{} ({})", size(api::num(&srv, "total")), parts.join(", ")),
                 );
-                let free = match st.get("free").and_then(Json::num) {
-                    Some(f) => size(f as u64),
-                    None => format!("not shown: {}", api::text(&st, "free_why")),
-                };
-                row(ui, places, "free", "Free disk", free);
+                match st.get("free").and_then(Json::num) {
+                    Some(f) => row(ui, places, "free", "Free disk", size(f as u64)),
+                    None => tipped(
+                        ui,
+                        places,
+                        "free",
+                        "Free disk",
+                        "Not measured by the server: check with df on the machine.".into(),
+                        format!("Why: {}", api::text(&st, "free_why")),
+                    ),
+                }
                 group(ui, &t, "Backups", NOTE);
                 let b = j.get("backups").cloned().unwrap_or(Json::Null);
                 let stamp = |k: &str, never: &str| -> String {
@@ -1454,26 +1472,42 @@ impl Shell {
                 );
                 group(ui, &t, "TLS and proxy", NOTE);
                 let tls = j.get("tls").cloned().unwrap_or(Json::Null);
-                row(ui, places, "tls", "This request", api::text(&tls, "note"));
+                tipped(ui, places, "tls", "This request", tls_words(&tls), {
+                    let note = api::text(&tls, "note");
+                    format!(
+                        "{note} (--proxy is {})",
+                        if api::yes(&tls, "proxy") { "on" } else { "off" }
+                    )
+                });
                 let origins: Vec<String> = api::list(&tls, "origins").iter().filter_map(|o| o.str().map(str::to_string)).collect();
-                row(
+                tipped(
                     ui,
                     places,
                     "origins",
-                    "Origins (--origin)",
-                    if origins.is_empty() { "none: pages from other addresses are refused".into() } else { origins.join(", ") },
+                    "Other addresses allowed",
+                    if origins.is_empty() {
+                        "None: pages from other addresses are refused.".into()
+                    } else {
+                        origins.join(", ")
+                    },
+                    "The server's --origin list: the addresses whose pages may use it".into(),
                 );
                 row(ui, places, "certificate", "Certificate", cert_words(&sv));
                 let web = j.get("web").cloned().unwrap_or(Json::Null);
-                row(
+                tipped(
                     ui,
                     places,
                     "web",
-                    "The app at /console/",
+                    "The app in a browser",
                     if api::yes(&web, "served") {
-                        format!("served from {}", api::text(&web, "dir"))
+                        "Served at /console/: the admin screens in a browser.".into()
                     } else {
-                        "not served (--no-web, or no web build beside the server)".into()
+                        "Not served: this copy of the server has no web build beside it.".into()
+                    },
+                    if api::yes(&web, "served") {
+                        format!("From {}", api::text(&web, "dir"))
+                    } else {
+                        "Started with --no-web, or installed without share/forgecad/web (deploy/install.sh puts it there)".into()
                     },
                 );
                 group(ui, &t, "Release signing key", NOTE);
@@ -1578,6 +1612,95 @@ fn cert_words(server: &str) -> String {
     {
         let _ = server;
         "checked by your browser when it opened this page (a page is not told who issued it)".into()
+    }
+}
+
+/// How the request for the server's settings came, in words (§6.3: the TLS and proxy check).
+fn tls_words(tls: &Json) -> String {
+    let (proxy, via, https) = (
+        api::yes(tls, "proxy"),
+        api::yes(tls, "via_proxy"),
+        api::yes(tls, "https"),
+    );
+    if via && https {
+        "Through the proxy, over https: as it should be.".into()
+    } else if via {
+        "Through the proxy, but not over https: check the proxy's certificate.".into()
+    } else if proxy {
+        "Not through the proxy: this request reached the server on its own machine.".into()
+    } else {
+        "No proxy: this server answers this machine only, over plain http.".into()
+    }
+}
+
+/// A project's settings changed, in words: "new documents' lengths in centimetres".
+fn project_words(was: &(String, String, Release), now: &(String, String, Release)) -> Vec<String> {
+    let mut out = vec![];
+    if was.0 != now.0 {
+        out.push(format!(
+            "new documents' {}",
+            setting_words("units length", &now.0)
+        ));
+    }
+    if was.1 != now.1 {
+        out.push(format!("new documents' {}", setting_words("units angle", &now.1)));
+    }
+    if was.2 != now.2 {
+        out.push(match now.2 {
+            Release::Admins => "releases by admins only".into(),
+            Release::AnyoneEditor => "releases by anyone with editor".into(),
+        });
+    }
+    out
+}
+
+/// A setting's change in words: "lengths in inches", "the light theme".
+fn setting_words(key: &str, v: &str) -> String {
+    let unit = |u: &str| {
+        match u {
+            "mm" => "millimetres",
+            "cm" => "centimetres",
+            "m" => "metres",
+            "in" => "inches",
+            "ft" => "feet",
+            "deg" => "degrees",
+            "rad" => "radians",
+            other => other,
+        }
+        .to_string()
+    };
+    let on = |what: &str| format!("{what} {}", if v == "true" { "on" } else { "off" });
+    match key {
+        "units length" => format!("lengths in {}", unit(v)),
+        "units angle" => format!("angles in {}", unit(v)),
+        "units decimals" => format!("{v} decimal places"),
+        "appearance theme" => format!("the {v} theme"),
+        "appearance part_colours" => {
+            if v == "pastel" {
+                "a pastel colour per part".into()
+            } else {
+                "parts in neutral grey".into()
+            }
+        }
+        "appearance background" => format!("a {v} background"),
+        "appearance scheme" => format!("the {} colour scheme", v.replace('_', " ")),
+        "appearance lighting" => format!("{} lighting", v.replace('_', " ")),
+        "appearance environment" => format!("the {} environment", v.replace('_', " ")),
+        "display visual_style" => format!("the {} visual style", v.replace('_', " ")),
+        "display projection" => format!("{v} projection"),
+        "display tooltip_delay" => format!("tooltips after {v} s"),
+        "display tooltip_long" => format!("longer tooltips after {v} s"),
+        "mouse preset" => format!("the {} mouse", v.replace('_', " ")),
+        "mouse invert_zoom" => on("inverted zoom"),
+        _ => {
+            let (_, name) = key.split_once(' ').unwrap_or(("", key));
+            let name = name.replace('_', " ");
+            match v {
+                "true" | "false" => on(&name),
+                "" => format!("{name} cleared"),
+                _ => format!("{name}: {v}"),
+            }
+        }
     }
 }
 

@@ -314,7 +314,7 @@ fn search_jumps_a_typo_stays_and_saving_says_where() {
     assert_eq!(h.gui.shell.settings.length, "in");
     let said = h.gui.shell.home.settings.said.clone().unwrap();
     assert!(
-        said.contains("length in") && said.ends_with("on this computer, for you."),
+        said == "Saved: lengths in inches. It applies on this computer, for you.",
         "{said}"
     );
     // a typo stays in its field with the reason, and nothing is kept
@@ -437,7 +437,8 @@ fn a_local_projects_settings_and_files() {
     );
     let said = h.gui.shell.home.settings.said.clone().unwrap();
     assert!(
-        said.contains("default length cm") && said.contains(&format!("everyone who opens {}", d.display())),
+        said.contains("new documents' lengths in centimetres")
+            && said.contains(&format!("everyone who opens {}", d.display())),
         "{said}"
     );
     shot(&mut h, "home-settings-project");

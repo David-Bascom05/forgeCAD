@@ -241,8 +241,15 @@
   function appScreen() {
     var v = page('Signed in', 'You are signed in to this server as ' + S.me.name + '.');
     if (!S.app) {
-      v.appendChild(h('p', { class: 'note' }, 'This server does not serve the app (it was started with --no-web, or has no web build beside it). ' +
-        'Use the desktop app, or the server\'s command line: forge-server DIR user|token ...'));
+      // in words; the flags and paths only in the small print
+      v.appendChild(h('div', { class: 'note', role: 'note', 'aria-label': 'The admin screens' },
+        h('p', null, h('strong', null, 'The admin screens are not on this copy of the server.')),
+        h('p', null, 'It was installed without its web build, so it cannot show the app in a browser here. ' +
+          'To manage people, teams and sharing from a browser, install the server with its web build: ' +
+          'the release package, or the install script in the source. ' +
+          'Until then, use the ForgeCAD desktop app (Home › Organization) or the forgecad command line.'),
+        h('p', { class: 'small muted', title: 'forge-server serves <exe dir>/../share/forgecad/web at /console/; --web DIR names another folder; --no-web turns it off' },
+          'For the server\'s operator: deploy/install.sh puts the web build in share/forgecad/web beside the binary.')));
       return;
     }
     var links = [['documents', 'Open ForgeCAD'], ['account', 'Your account']];

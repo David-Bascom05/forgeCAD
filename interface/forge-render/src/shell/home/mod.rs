@@ -192,6 +192,11 @@ impl Home {
         !self.admins.is_empty()
     }
 
+    /// `server` is being asked (its first answer since Home read its servers not yet in).
+    pub fn checking(&self, server: &str) -> bool {
+        self.admin_jobs.iter().any(|(n, _)| n == server)
+    }
+
     /// The servers are still being asked whether the person is an admin there.
     pub fn admin_pending(&self) -> bool {
         !self.admin_asked || !self.admin_jobs.is_empty()
@@ -705,8 +710,12 @@ impl Shell {
             // a dot of 10 px and a word beside it: never colour alone. Offline (its last listing
             // could not reach it) wins over signed in: a green dot there would say it works
             let offline = sv.signed_in && self.home.docs.unreachable.contains(&sv.name);
+            // grey only while its answer is awaited
+            let checking = sv.signed_in && self.home.checking(&sv.name);
             let (colour, state) = if offline {
                 (t.warn, "Offline")
+            } else if checking {
+                (t.ink2, "Checking\u{2026}")
             } else if sv.signed_in {
                 (t.success, "Signed in")
             } else {
@@ -723,12 +732,13 @@ impl Shell {
                 let resp = ui.interact(row, ui.scope_id().with(("where", &sv.name)), Sense::click());
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &sv.name));
                 let resp = resp.on_hover_text(format!("{}: {state} at {}", sv.name, sv.web));
+                // the word in the dot's colour too: the state reads at a glance
                 p.text(
                     row.right_center(),
                     Align2::RIGHT_CENTER,
                     state,
                     theme::caption(),
-                    t.ink2,
+                    if checking { t.ink2 } else { colour },
                 );
                 self.note(format!("home:where:{}", sv.name), row);
                 if offline {
@@ -1062,7 +1072,10 @@ impl Shell {
         p.circle_filled(
             pos2(r.left() + S3, r.center().y),
             5.0,
-            if signed.is_some() { t.success } else { t.ink2 },
+            match &signed {
+                Some(n) if !self.home.checking(n) => t.success,
+                _ => t.ink2,
+            },
         );
         p.galley(
             pos2(r.left() + S3 + 10.0, r.center().y - g.size().y * 0.5),
