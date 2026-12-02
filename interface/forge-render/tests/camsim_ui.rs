@@ -430,11 +430,14 @@ fn the_tool_label_does_not_follow_the_tool() {
         h.placed("camsim:toolnote").is_none(),
         "paused, the pointer elsewhere: no label"
     );
-    h.gui.camsim_command("label=1").unwrap();
-    for _ in 0..4 {
-        h.step();
-    }
-    assert!(h.placed("camsim:toolnote").is_some(), "asked for: shown");
+    // back to the same moment, paused: how far it played above is the machine's speed (a frame's
+    // step is the clock's), and a tool left near the view's edge has no room beside it for the
+    // label. Then asked for, it is drawn the next frame; waited for by the clock all the same
+    h.gui.camsim_command("op=2;at=0.5;label=1").unwrap();
+    assert!(
+        h.until(|g| g.shell.place("camsim:toolnote").is_some()),
+        "asked for: shown"
+    );
     // a window of the workspace open over the view (the tool library here; an op dialog the
     // same): nothing of the simulation's floats behind it
     h.gui.shell.cam.as_mut().unwrap().tools_open = true;
