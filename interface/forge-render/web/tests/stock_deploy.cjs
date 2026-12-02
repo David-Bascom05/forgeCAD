@@ -40,7 +40,8 @@ const pause = (ms) => new Promise((r) => setTimeout(r, ms));
   assert.equal(add.status, 0, add.stderr);
   // forge-server.service's flags but --proxy, --db and --origin (they need the proxy, Postgres
   // and a public name); no --web: the stock default
-  const port = 40000 + Math.floor(Math.random() * 10000);
+  // a free port outside Linux's ephemeral range, never one given before in this run
+  const port = await t.port();
   const srv = spawn(bin, [dir, "--accounts", "--port", String(port), "--backup-stamps", stamps], {
     stdio: ["ignore", "ignore", "pipe"],
   });

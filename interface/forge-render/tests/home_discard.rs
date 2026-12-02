@@ -49,7 +49,10 @@ fn narrow_places_and_a_place_survive_a_discard_pass() {
     // the chip opens the list, once
     assert!(h.click("docs:places"));
     h.step();
-    assert!(h.gui.shell.home.docs.places_open, "the Places chip's press was lost");
+    assert!(
+        h.gui.shell.home.docs.places_open,
+        "the Places chip's press was lost"
+    );
     // a place in it: taken, and the list closed behind it
     let key = format!("docs:place:folder:{}", d.file_name().unwrap().to_string_lossy());
     assert!(h.placed(&key).is_some(), "the folder in the list");
@@ -86,7 +89,11 @@ fn new_and_its_part_survive_a_discard_pass() {
     for _ in 0..3 {
         h.step();
     }
-    assert!(h.gui.fg.is_some(), "New › Part's press was lost: {}", h.gui.shell.status);
+    assert!(
+        h.gui.fg.is_some(),
+        "New › Part's press was lost: {}",
+        h.gui.shell.status
+    );
     assert!(!h.gui.shell.home_active());
     assert!(forced() >= 2, "no discard pass was forced");
 }

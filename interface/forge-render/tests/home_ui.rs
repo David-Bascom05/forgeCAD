@@ -819,7 +819,10 @@ fn account_and_a_server_place() {
     assert!(h.click("account:passkey:add"));
     h.step();
     let opened = forge_render::plat::OPENED_URL.lock().unwrap().clone();
-    assert_eq!(opened, Some(format!("http://{}/console/?home=account", s.server.addr)));
+    assert_eq!(
+        opened,
+        Some(format!("http://{}/console/?home=account", s.server.addr))
+    );
     h.step();
     shot(&mut h, "home-account");
     // a refusal, worded: the wrong current password

@@ -969,10 +969,7 @@ impl Shell {
         // chosen: its Model again.
         if came {
             self.home.side_open = false;
-            if self.doc_tabs.is_empty()
-                && self.fg.is_none()
-                && self.agent.tab == agent::SideTab::Model
-            {
+            if self.doc_tabs.is_empty() && self.fg.is_none() && self.agent.tab == agent::SideTab::Model {
                 self.agent.tab = agent::SideTab::Agent;
                 self.home.agent_auto = true;
             }

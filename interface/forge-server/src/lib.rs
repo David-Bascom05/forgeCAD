@@ -1162,7 +1162,9 @@ fn connection(
                     &doc,
                     match &shared {
                         Some((sh, p)) => sh.role(p, &doc) == Some(sharing::Role::Admin),
-                        None => principal.as_ref().is_some_and(|p| p.role >= accounts::SiteRole::Admin),
+                        None => principal
+                            .as_ref()
+                            .is_some_and(|p| p.role >= accounts::SiteRole::Admin),
                     },
                 ) =>
             {

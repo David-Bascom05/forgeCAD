@@ -185,7 +185,8 @@ async function size(b, base, [w, h], k) {
     encoding: "utf8",
   });
   assert.equal(add.status, 0, add.stderr);
-  const port = 40000 + Math.floor(Math.random() * 10000);
+  // a free port outside Linux's ephemeral range, never one given before in this run
+  const port = await t.port();
   const srv = spawn(server, [dir, "--accounts", "--port", String(port), "--web", app], {
     stdio: ["ignore", "ignore", "pipe"],
   });
