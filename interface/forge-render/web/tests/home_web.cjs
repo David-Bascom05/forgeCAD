@@ -57,11 +57,15 @@ const waitPlaced = async (p, key, what) => {
 };
 /// A place in the side list (behind the Places chip when narrow), until the app is in it.
 const place = async (p, key, inPlace) => {
-  for (let k = 0; k < 100 && !inPlace(await home(p)); k++) {
-    if (await placed(p, "docs:places")) await click(p, "docs:places");
-    await pause(80);
-    await click(p, key);
-    await pause(120);
+  for (let k = 0; k < 40 && !inPlace(await home(p)); k++) {
+    // the chip only to open the list (it toggles: a second click on it closes what the first
+    // opened), and the place clicked only once it is drawn
+    if (!(await placed(p, key)) && (await placed(p, "docs:places"))) {
+      await click(p, "docs:places");
+      for (let j = 0; j < 20 && !(await placed(p, key)); j++) await pause(50);
+    }
+    if (await placed(p, key)) await click(p, key);
+    for (let j = 0; j < 10 && !inPlace(await home(p)); j++) await pause(50);
   }
   assert.ok(inPlace(await home(p)), `never in ${key}`);
 };
