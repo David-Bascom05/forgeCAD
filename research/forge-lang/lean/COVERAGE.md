@@ -288,6 +288,7 @@ scope).
 | not-names | `interface/forge-cam-lang/src/lib.rs::GEN3D` | | the 3D generator op kinds `Cam::prefetch` makes ahead (a subset of the `cam` family's op names, which name them), not names in scope | not a namespace |
 | not-names | `interface/forge-lang/src/configs.rs::STATE_KEYS` | | the keys of a configuration row that are a model state (`suppress`, `instances`), not values: keys of a map literal, never names in scope | map keys |
 | not-names | `interface/forge-lang/src/bom.rs::WORDS` | | an assembly's `bom(columns: [..])` column words, string values of a list argument; never names in scope | string values |
+| not-names | `interface/forge-lang/src/project_settings.rs::ANGLES` | | the angle units a project's `.forgecad/project.toml` may set for new documents (`units.angle`), read from that file, never from a `.fg`; not names in scope | settings values |
 | not-names | `interface/forge-lang/src/bom.rs::LEVELS` | | `bom(level: ..)`'s two values, strings; never names in scope | string values |
 | not-names | `interface/forge-lang/src/bom.rs::DEFAULT` | | the columns a BOM has when its document names none: string values, never names in scope | string values |
 | not-names | `interface/forge-lang/src/measured.rs::WORDS` | | member and method names on face, edge and vertex selections that measure the part (`F.area`, `A.distance(B)`), read by `edit::names_a_measure`; never names in scope | members (`Extension.measured_members`) |
