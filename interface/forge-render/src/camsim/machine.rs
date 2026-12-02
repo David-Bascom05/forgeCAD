@@ -252,8 +252,18 @@ impl MachineView {
             r: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             p: self.run.shift,
         };
-        // part (doc) → part (machine) → base, inverted
-        f.then(&shift).inverse()
+        // part (doc) → part (machine) → base, inverted; an indexed setup's doc frame is the
+        // part's turned (`MachineRun::turn`): setup → part as modelled first
+        match self.run.turn {
+            Some(t) => {
+                let back = Rigid {
+                    r: t.inverse().m,
+                    p: [0.0; 3],
+                };
+                f.then(&shift).then(&back).inverse()
+            }
+            None => f.then(&shift).inverse(),
+        }
     }
 
     /// The joints' values at t, by name, for the panel.
@@ -288,7 +298,23 @@ impl MachineView {
         // the machine's: a pair with a machine body (the tool against the stock and the
         // workholding is the certified checks', exact; as certification's machine check takes it)
         let mine = |x: &str| self.run.def.bodies.iter().any(|b| b.name == x);
-        for c in self.run.contacts.contacts.iter().filter(|c| mine(&c.a) || mine(&c.b)) {
+        // and any contact on an index's swing (no translation of the tool over the part: not
+        // G2/G3's)
+        let swing: Vec<usize> = self
+            .run
+            .text
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| forge_cam_lang::release::is_index_block(l))
+            .map(|(i, _)| i + 1)
+            .collect();
+        for c in self
+            .run
+            .contacts
+            .contacts
+            .iter()
+            .filter(|c| mine(&c.a) || mine(&c.b) || swing.contains(&c.line))
+        {
             let g = &segs[c.segment];
             let s = match c.verdict {
                 Verdict::Hit { s, .. } => s,

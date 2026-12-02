@@ -17,6 +17,11 @@ forge-tooling = { path = "../../kernel/forge-tooling" }
 # the certification taken from an earlier run of the same inputs
 forge-memo = { path = "../../kernel/forge-memo" }
 forge-material = { path = "../../kernel/forge-material" }
+# live tooling: the milling checker on the part turned to C, the part moved there
+forge-cam = { path = "../../kernel/forge-cam" }
+forge-asm = { path = "../../kernel/forge-asm" }
+forge-math = { path = "../../kernel/forge-math" }
+forge-topo = { path = "../../kernel/forge-topo" }
 
 [lints]
 workspace = true

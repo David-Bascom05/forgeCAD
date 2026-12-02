@@ -47,6 +47,7 @@ pub mod fgsketch3d;
 pub mod fgspace;
 pub mod fgtool;
 pub mod harness_look;
+pub mod home;
 pub mod harness_ui;
 pub mod icons;
 pub mod incontext_ui;
@@ -262,6 +263,8 @@ pub enum Action {
     Key(settings::KeyCmd),
     /// Manage > Settings.
     Settings,
+    /// Home (its tab, File › Home, Ctrl+Shift+H): documents and the account over the window.
+    ShowHome,
     /// The document tabs' asks.
     Doc(docs::DocCmd),
     /// Where an untitled document is to be saved: the host's file dialog, then `Gui::save_as`.
@@ -546,6 +549,8 @@ pub struct Shell {
     /// How far the strip is scrolled; the tab being dragged.
     doc_scroll: f32,
     doc_drag: Option<usize>,
+    /// Home: documents, account, organization, settings (`home/`).
+    pub home: home::Home,
 }
 
 impl Default for Shell {
@@ -632,6 +637,7 @@ impl Default for Shell {
             open_blocks: Vec::new(),
             doc_scroll: 0.0,
             doc_drag: None,
+            home: Default::default(),
         }
     }
 }
@@ -925,6 +931,34 @@ impl Shell {
         self.places.clear();
         self.view_blocks.clear();
         self.env_sync();
+        // Home's status line is its own: a document's ("valid · 14 cm³ ..") waits for it
+        let home_on = self.home_active();
+        // the first frame only notes where it starts: a status set before it (a refusal of the
+        // file the app was opened with) is the screen's own, not one to swap away
+        if !self.home.started {
+            self.home.started = true;
+            self.home.was_on = home_on;
+        } else if home_on != self.home.was_on {
+            self.home.was_on = home_on;
+            // a document shown with nothing said of its own yet: what was said while it opened
+            // under Home (its first build, a server's refusal) is its own, kept in place
+            if home_on || !self.home.other_status.is_empty() {
+                std::mem::swap(&mut self.status, &mut self.home.other_status);
+            }
+        }
+        // Home over everything but the title bar, the document strip and the status bar
+        if home_on {
+            ui.painter().rect_filled(ctx.content_rect(), 0.0, t.bg);
+            self.home_ui(ui);
+            // files added this frame (a drop, the picker) start at the next: drawn without waiting
+            // for another event
+            if self.home.docs.import.waiting() {
+                ctx.request_repaint();
+            }
+            // File > Import's dialog over Home too: a FreeCAD file opened from Home, or a page's
+            self.import_window(&ctx);
+            return;
+        }
         self.doc_keys(ui);
         self.voice_keys(&ctx);
         let s = ctx.content_rect();
@@ -1017,10 +1051,6 @@ impl Shell {
         if !self.view_owned {
             self.cube_words(ui, ppp);
         }
-        // nothing open: where to start
-        if self.fg.is_none() && self.cube_place.is_none() {
-            self.empty_state(ui);
-        }
         self.title_bar(ui, s.width());
         self.shortcuts(&ctx);
         self.escape_one_level(&ctx);
@@ -1040,6 +1070,7 @@ impl Shell {
             self.column_chip(ui);
         }
         self.side_splitter(ui, side, s.width());
+        self.view_drop_note(ui);
         self.docs_and_status(ui, s, bottom);
         if !self.view_owned {
             self.navbar(&ctx);
@@ -1233,7 +1264,9 @@ impl Shell {
         } else {
             self.drawing.is_none() && self.fg.as_ref().is_some_and(|f| f.dirty)
         };
-        let name = if dirty {
+        let name = if self.home_active() {
+            "Home".to_string()
+        } else if dirty {
             format!("{} (unsaved)", self.name)
         } else {
             self.name.clone()
@@ -1568,14 +1601,14 @@ impl Shell {
             t.surface,
         );
         p.hline(0.0..=s.width(), bottom, Stroke::new(1.0, t.line));
-        if !self.doc_tabs.is_empty() {
-            self.doc_strip(
-                ui,
-                Rect::from_min_size(pos2(0.0, bottom + 1.0), vec2(s.width(), DOCS_H - 1.0)),
-            );
-        } else if !self.name.is_empty() {
+        // Home's tab first, always; then the documents'
+        self.doc_strip(
+            ui,
+            Rect::from_min_size(pos2(0.0, bottom + 1.0), vec2(s.width(), DOCS_H - 1.0)),
+        );
+        if self.doc_tabs.is_empty() && !self.name.is_empty() && !self.home_active() {
             let g = ui.fonts_mut(|f| f.layout_no_wrap(self.name.clone(), mono(12.0), t.ink));
-            let d = Rect::from_min_size(pos2(8.0, bottom + 3.0), vec2(g.size().x + 24.0, 22.0));
+            let d = Rect::from_min_size(pos2(84.0, bottom + 3.0), vec2(g.size().x + 24.0, 22.0));
             p.rect_filled(d, 3.0, t.raised);
             p.rect_stroke(d, 3.0, Stroke::new(1.0, t.line), StrokeKind::Inside);
             p.galley(pos2(d.left() + 12.0, d.center().y - g.size().y * 0.5), g, t.ink);
@@ -1584,16 +1617,22 @@ impl Shell {
         p.rect_filled(st, 0.0, t.bar);
         let x = self.voice_status(ui, 6.0, st);
         // an environment owns the status bar too
-        let env_line = self.env_status();
-        let status = shown(&self.status);
+        let env_line = if self.home_active() {
+            None
+        } else {
+            self.env_status()
+        };
+        let status = shown(&self.status).to_string();
         // markup for the agent, on or off
         let mr = Rect::from_min_size(
             pos2(s.width() - 330.0, st.top() + 2.0),
             vec2(78.0, STATUS_H - 4.0),
         );
+        // an import running or with a result not seen: its chip, left of Markup
+        let mr_left = self.import_chip(ui, mr.left(), st);
         let full = if let Some(l) = &env_line {
             l.as_str()
-        } else if self.status.is_empty() && self.unshown {
+        } else if self.status.is_empty() && self.unshown && !self.home_active() {
             "This part built but some of it can't be drawn: fix or delete what the tree marks"
         } else {
             &*status
@@ -1616,7 +1655,7 @@ impl Shell {
         let fix_w = fix_g.as_ref().map_or(0.0, |g| 12.0 + g.size().x + 16.0);
         // the words on one row, short of the fix and Markup (in a narrow window they ran on under
         // Markup and the issues): cut between their parts (" · "), the details last, then "…"
-        let room = (mr.left() - theme::S2 - fix_w - (x + 4.0)).max(0.0);
+        let room = (mr_left - theme::S2 - fix_w - (x + 4.0)).max(0.0);
         // too little room for any of the words beside a fix (a narrow window): the fix alone, the
         // words on its hover (a lone "…" said nothing)
         let wordless = fix.is_some() && room < 60.0;
@@ -1755,6 +1794,10 @@ impl Shell {
         self.note("status:markup", mr);
         if m_resp.clicked() {
             self.agent.markup.toggle();
+        }
+        // Home: none of a document's chips (its issues, a comparison)
+        if self.home_active() {
+            return;
         }
         if self.versions.comparing.is_some() {
             self.compare_status(ui, st);
@@ -2267,6 +2310,7 @@ impl Shell {
             let at = pos2(8.0, TITLE_H + TABS_H);
             let model_open = self.fg.is_some() && self.drawing.is_none();
             let mut items = vec![
+                ("Home", Some(Action::ShowHome)),
                 ("New", Some(Action::New)),
                 ("New PCB", Some(Action::NewPcb)),
                 ("New Schematic", Some(Action::NewElectronics(false))),

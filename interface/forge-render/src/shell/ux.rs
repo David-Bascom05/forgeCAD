@@ -512,22 +512,35 @@ pub fn empty_state_with(
             ui.label(RichText::new(hint).font(theme::small()).color(t.ink2));
         }
         ui.add_space(theme::S2);
-        ui.horizontal_wrapped(|ui| {
-            if primary.is_some() {
-                ui.spacing_mut().item_spacing.x = theme::S2;
+        // the primary action, if one is named, in the accent colour
+        let button = |ui: &mut Ui, k: usize, a: &str| {
+            if primary == Some(k) {
+                ui.add(egui::Button::new(RichText::new(a).color(Color32::WHITE)).fill(theme::PRIMARY))
+            } else {
+                ui.button(a)
             }
-            for (k, a) in actions.iter().enumerate() {
-                let b = if primary == Some(k) {
-                    ui.add(egui::Button::new(RichText::new(*a).color(egui::Color32::WHITE)).fill(theme::PRIMARY))
-                } else {
-                    ui.button(*a)
-                };
-                places.push((format!("empty:{a}"), b.rect));
-                if b.clicked() {
-                    hit = Some(k);
+        };
+        // one action under the words, centred as they are; more wrap from the left
+        if let [a] = actions {
+            let b = button(ui, 0, a);
+            places.push((format!("empty:{a}"), b.rect));
+            if b.clicked() {
+                hit = Some(0);
+            }
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                if primary.is_some() {
+                    ui.spacing_mut().item_spacing.x = theme::S2;
                 }
-            }
-        });
+                for (k, a) in actions.iter().enumerate() {
+                    let b = button(ui, k, a);
+                    places.push((format!("empty:{a}"), b.rect));
+                    if b.clicked() {
+                        hit = Some(k);
+                    }
+                }
+            });
+        }
         ui.add_space(theme::S3);
     });
     hit

@@ -567,6 +567,10 @@ pub const OPS: &[OpSpec] = &[
     },
 ];
 
+/// A live op's tool (a `live_tool`), speed (rpm, required: the op's) and feed (mm/min).
+const LIVE_TOOL: Field = req("tool", "Live tool", Tab::Tool, Kind::Tool);
+const LIVE_RPM: Field = req("rpm", "Live tool speed", Tab::Tool, Kind::Num("rpm"));
+const LIVE_FEED: Field = req("feed", "Feed", Tab::Tool, Kind::Num("mm/min"));
 const LTOOL: Field = req("tool", "Tool", Tab::Tool, Kind::Tool);
 /// A turning op's own cutting data and coolant (over the tool's and the stock's data).
 const LFEED: Field = f("feed", "Feed per revolution", Tab::Tool, Kind::Num("mm/rev"), "the tool's data");
@@ -697,6 +701,56 @@ pub const TURN_OPS: &[OpSpec] = &[
         ],
     },
     OpSpec {
+        func: "cross_hole",
+        label: "Cross Hole",
+        group: "Live Tools",
+        icon: "cam_drill",
+        what: "A hole along X at a z, the spindle held at C, drilled by a live tool",
+        fields: &[
+            LIVE_TOOL,
+            req("z", "At Z", Geometry, Z),
+            f("c", "Spindle angle C", Geometry, Deg, "0"),
+            req("to", "To radius", Geometry, Len),
+            f("peck", "Peck", Passes, Len, "0 (none)"),
+            LIVE_RPM,
+            LIVE_FEED,
+        ],
+    },
+    OpSpec {
+        func: "face_hole",
+        label: "Face Hole",
+        group: "Live Tools",
+        icon: "cam_drill",
+        what: "A hole along Z in the face at a radius off the centre line, the spindle held at C",
+        fields: &[
+            LIVE_TOOL,
+            req("r", "At radius", Geometry, Len),
+            f("c", "Spindle angle C", Geometry, Deg, "0"),
+            req("to", "To Z", Geometry, Z),
+            f("peck", "Peck", Passes, Len, "0 (none)"),
+            LIVE_RPM,
+            LIVE_FEED,
+        ],
+    },
+    OpSpec {
+        func: "cross_flat",
+        label: "Flat",
+        group: "Live Tools",
+        icon: "cam_face",
+        what: "A flat at a distance from the axis between two z, with the end of an end mill, the spindle held at C (needs Y)",
+        fields: &[
+            LIVE_TOOL,
+            f("c", "Spindle angle C", Geometry, Deg, "0"),
+            req("x", "Distance from axis", Geometry, Len),
+            req("from", "From Z", Geometry, Z),
+            req("to", "To Z", Geometry, Z),
+            f("step", "Depth per level", Passes, Len, "half the cutter"),
+            f("over", "Stepover", Passes, Len, "half the cutter"),
+            LIVE_RPM,
+            LIVE_FEED,
+        ],
+    },
+    OpSpec {
         func: "part_off",
         label: "Part Off",
         group: "Turning",
@@ -713,6 +767,23 @@ pub fn spec(func: &str) -> Option<&'static OpSpec> {
 /// Whether an op built-in is turning's.
 pub fn is_turning_op(func: &str) -> bool {
     TURN_OPS.iter().any(|s| s.func == func)
+}
+
+/// Whether an op built-in is a live tool's (on a lathe, the spindle held at C).
+pub fn is_live_op(func: &str) -> bool {
+    matches!(func, "cross_hole" | "face_hole" | "cross_flat")
+}
+
+/// The tool statement an op takes: `live_tool` for a live op, `lathe_tool` for turning, `tool`
+/// for milling.
+pub fn tool_func(op: &str) -> &'static str {
+    if is_live_op(op) {
+        "live_tool"
+    } else if is_turning_op(op) {
+        "lathe_tool"
+    } else {
+        "tool"
+    }
 }
 
 /// The tabs `s` has fields on, in order.

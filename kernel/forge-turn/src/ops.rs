@@ -290,6 +290,9 @@ pub struct OpPath {
     pub removal: Option<Region>,
     /// The op's coolant (`coolant:` on the op), posted after its spindle; None: none written.
     pub coolant: Option<forge_post::Coolant>,
+    /// A live op (forge_turn::live): its own moves, posted after `start` with the spindle at C;
+    /// `steps` is then empty and `tool` the live tool's section.
+    pub live: Option<crate::live::Live>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -370,6 +373,7 @@ pub fn face(s: &Setup, tool: &TurnTool, t: u32, z_face: f64, ap: f64) -> Result<
         steps,
         removal: None,
         coolant: None,
+        live: None,
     })
 }
 
@@ -548,6 +552,7 @@ pub fn rough(
         steps,
         removal: None,
         coolant: None,
+        live: None,
     })
 }
 
@@ -642,6 +647,7 @@ pub fn rough_up(
         steps,
         removal: None,
         coolant: None,
+        live: None,
     })
 }
 
@@ -736,6 +742,7 @@ pub fn bore_rough(
         steps,
         removal: None,
         coolant: None,
+        live: None,
     })
 }
 
@@ -975,6 +982,7 @@ pub fn finish_skip(
         steps,
         removal: None,
         coolant: None,
+        live: None,
     })
 }
 
@@ -1100,6 +1108,7 @@ pub fn finish_up(
         steps,
         removal: None,
         coolant: None,
+        live: None,
     })
 }
 
@@ -1151,6 +1160,7 @@ pub fn groove(s: &Setup, tool: &TurnTool, t: u32, z0: f64, z1: f64, rho: f64) ->
         steps,
         removal: None,
         coolant: None,
+        live: None,
     })
 }
 
@@ -1213,6 +1223,7 @@ pub fn part_off(s: &Setup, tool: &TurnTool, t: u32, z_back: f64) -> Result<OpPat
         steps,
         removal: None,
         coolant: None,
+        live: None,
     })
 }
 
@@ -1279,6 +1290,7 @@ pub fn thread(
         steps,
         removal: Some(band),
         coolant: None,
+        live: None,
     })
 }
 
@@ -1346,6 +1358,7 @@ pub fn id_groove(
         steps,
         removal: None,
         coolant: None,
+        live: None,
     })
 }
 
@@ -1411,6 +1424,7 @@ pub fn id_thread(
         steps,
         removal: Some(band),
         coolant: None,
+        live: None,
     })
 }
 
@@ -1450,6 +1464,7 @@ pub fn drill(s: &Setup, tool: &TurnTool, t: u32, z_end: f64, peck: f64) -> Resul
         steps,
         removal: None,
         coolant: None,
+        live: None,
     })
 }
 

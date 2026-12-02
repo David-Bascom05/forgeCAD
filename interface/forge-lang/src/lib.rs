@@ -18,6 +18,7 @@ pub mod compare;
 pub mod configs;
 pub mod decal;
 pub mod deps;
+pub mod doc_kind;
 pub mod dfm;
 pub mod drawing;
 pub mod edit;

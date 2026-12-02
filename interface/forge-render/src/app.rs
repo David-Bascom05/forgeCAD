@@ -733,7 +733,8 @@ impl ApplicationHandler for App {
                 let taken = picture
                     && l.gui.shell.agent.tab == crate::shell::agent::SideTab::Agent
                     && std::fs::read(path).is_ok_and(|b| l.gui.agent_picture(b));
-                if !taken {
+                // over Home, Documents imports it (egui has the drop, and where it landed)
+                if !taken && !l.gui.shell.home_active() {
                     l.gui.open(&path.to_string_lossy());
                 }
                 redraw = true;

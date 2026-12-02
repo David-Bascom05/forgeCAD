@@ -40,6 +40,7 @@ pub mod cache;
 pub mod dragbench;
 pub mod fg;
 pub mod gui;
+pub mod home_thumb;
 pub mod gui_camsim_panel;
 pub mod import;
 pub mod inputcut;

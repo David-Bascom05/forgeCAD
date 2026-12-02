@@ -29,4 +29,7 @@ import ForgeCam.Comp
 import ForgeCam.Stops
 import ForgeCam.Chains
 import ForgeCam.Pose
+import ForgeCam.Rotated
+import ForgeCam.Indexed
+import ForgeCam.Patch
 import ForgeCam.TurnSecond

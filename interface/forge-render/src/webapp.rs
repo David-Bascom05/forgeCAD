@@ -1035,6 +1035,83 @@ fn agent_json(a: &crate::shell::agent::AgentTab) -> Json {
     ])
 }
 
+fn home_json(g: &Gui) -> Json {
+    use crate::shell::home::import::State;
+    let h = &g.shell.home;
+    let d = &h.docs;
+    let rows = d
+        .import
+        .rows
+        .iter()
+        .map(|r| {
+            let st = r.state();
+            let (state, why) = match &st {
+                State::Waiting => ("waiting", String::new()),
+                State::Working => ("working", String::new()),
+                State::Made { .. } => ("made", crate::shell::home::import::made_words(&st).0),
+                State::Refused { why, .. } => ("refused", why.clone()),
+                State::Cancelled => ("cancelled", String::new()),
+            };
+            Json::obj(vec![
+                ("name", r.name.as_str().into()),
+                ("target", r.target.as_str().into()),
+                ("state", state.into()),
+                ("words", why.into()),
+            ])
+        })
+        .collect();
+    Json::obj(vec![
+        ("active", g.shell.home_active().into()),
+        ("place", format!("{:?}", d.place).into()),
+        ("dir", d.dir.clone().map_or(Json::Null, Json::from)),
+        ("dir_role", d.dir_role.clone().map_or(Json::Null, Json::from)),
+        // where Import would put files now, or why it is off (a test waits on it before a pick)
+        (
+            "import_to",
+            match g.shell.import_dest() {
+                crate::shell::home::import::Dest::Here(_, w) | crate::shell::home::import::Dest::Server(_, _, w) => {
+                    Json::obj(vec![("on", true.into()), ("words", w.into())])
+                }
+                crate::shell::home::import::Dest::Off(why) => {
+                    Json::obj(vec![("on", false.into()), ("words", why.into())])
+                }
+            },
+        ),
+        ("offline", d.offline.clone().map_or(Json::Null, Json::from)),
+        ("section", format!("{:?}", h.section).into()),
+        ("grid", d.grid.into()),
+        ("new_folder", d.new_folder.is_some().into()),
+        (
+            "confirm",
+            d.confirm.as_ref().map_or(Json::Null, |c| {
+                Json::obj(vec![
+                    ("path", c.path.as_str().into()),
+                    (
+                        "users",
+                        Json::Arr(c.users.iter().map(|u| u.as_str().into()).collect()),
+                    ),
+                    (
+                        "lines",
+                        Json::Arr(c.lines.iter().map(|(s, _)| s.as_str().into()).collect()),
+                    ),
+                ])
+            }),
+        ),
+        (
+            "entries",
+            Json::Arr(d.entries.iter().map(|e| e.name.as_str().into()).collect()),
+        ),
+        (
+            "import",
+            Json::obj(vec![
+                ("running", d.import.running().into()),
+                ("summary", d.import.summary().into()),
+                ("rows", Json::Arr(rows)),
+            ]),
+        ),
+    ])
+}
+
 fn simplify_json(g: &Gui) -> Json {
     let s = &g.shell.simplify;
     let panel = s.panel.as_ref().map_or(Json::Null, |p| {
@@ -1194,6 +1271,8 @@ fn state_json(g: &Gui, canvas: Json) -> String {
             num(g.view.as_ref().map_or(0, |v| v.nav.selected.len()) as f64),
         ),
         ("status", crate::shell::shown(&g.shell.status).into_owned().into()),
+        // Home: shown or not, the listing, and an import's rows (a test reads them)
+        ("home", home_json(g)),
         // the open board, for the electronics tests: its footprints and tracks, its checks shown
         (
             "pcb",
@@ -1325,6 +1404,8 @@ fn state_json(g: &Gui, canvas: Json) -> String {
                     .iter()
                     .filter(|(n, _)| {
                         n.starts_with("cam:")
+                            // Home's Import, where a test's pick clicks
+                            || n == "docs:import"
                             || n.starts_with("fea:")
                             || n.starts_with("tab:")
                             || n.starts_with("tool:")
@@ -1858,6 +1939,115 @@ pub fn app_exported(text: String) {
 #[wasm_bindgen]
 pub fn app_say(text: String) {
     ask(Ask::Say(text));
+}
+
+/// Home (research/hosted/HOME.md §3): the server the page was told of (`?sync=`), at `base`
+/// (http), and whether its cookie signs in.
+#[wasm_bindgen]
+pub fn app_home_server(name: String, base: String, signed_in: bool) {
+    use crate::shell::home::web;
+    web::with(|w| {
+        w.servers.retain(|s| s.0 != name);
+        w.servers.push((name, base, signed_in));
+    });
+    web::told();
+    wake();
+}
+
+/// A server folder's listing the page fetched (`ok`: `text` is the answer; else why not).
+#[wasm_bindgen]
+pub fn app_home_listing(server: String, dir: String, ok: bool, text: String) {
+    use crate::shell::home::web;
+    web::with(|w| {
+        w.listings
+            .insert((server, dir), if ok { Ok(text) } else { Err(text) })
+    });
+    web::told();
+    wake();
+}
+
+/// Files the page read from Import's picker into the app's filesystem (a JSON list of paths).
+#[wasm_bindgen]
+pub fn app_home_import(paths: String) {
+    let list = paths_of(&paths);
+    crate::shell::home::web::with(|w| w.picked.push(list));
+    wake();
+}
+
+/// Files dropped on the page at (x, y) (points), read into the app's filesystem.
+#[wasm_bindgen]
+pub fn app_home_drop(paths: String, x: f32, y: f32) {
+    let list = paths_of(&paths);
+    crate::shell::home::web::with(|w| {
+        w.hover = None;
+        w.dropped.push((list, x, y));
+    });
+    wake();
+}
+
+/// Files held over the page at (x, y) (points); a negative x: none any more.
+#[wasm_bindgen]
+pub fn app_home_hover(x: f32, y: f32) {
+    crate::shell::home::web::with(|w| w.hover = (x >= 0.0).then_some((x, y)));
+    wake();
+}
+
+/// An upload's bytes done so far (`forge_upload`'s row).
+#[wasm_bindgen]
+pub fn app_import_progress(id: f64, done: f64) {
+    crate::shell::home::web::with(|w| w.progress.insert(id as u64, done as u64));
+    wake();
+}
+
+/// How an upload ended: `{made: [path], kept: [path], copied, converted, fold: [..]}`, `{refused, keep_both}`,
+/// or `{cancelled: true}`.
+#[wasm_bindgen]
+pub fn app_import_done(id: f64, json: String) {
+    use crate::shell::home::import::State;
+    let j = Json::parse(&json).unwrap_or(Json::Null);
+    let strs = |k: &str| -> Vec<String> {
+        match j.get(k) {
+            Some(Json::Arr(v)) => v.iter().filter_map(|x| x.str().map(str::to_string)).collect(),
+            _ => vec![],
+        }
+    };
+    let st = if matches!(j.get("cancelled"), Some(Json::Bool(true))) {
+        State::Cancelled
+    } else if let Some(why) = j.get("refused").and_then(Json::str) {
+        State::Refused {
+            why: why.to_string(),
+            keep_both: j.get("keep_both").and_then(Json::str).map(str::to_string),
+        }
+    } else {
+        State::Made {
+            made: strs("made")
+                .into_iter()
+                .map(|p| {
+                    let k = forge_lang::doc_kind::doc_kind_of(&p, b"");
+                    (p, k)
+                })
+                .collect(),
+            kept: strs("kept"),
+            copied: j.get("copied").and_then(Json::num).unwrap_or(0.0) as usize,
+            fold: strs("fold"),
+            converted: matches!(j.get("converted"), Some(Json::Bool(true))),
+        }
+    };
+    crate::shell::home::web::with(|w| w.done.insert(id as u64, st));
+    wake();
+}
+
+/// Whether an upload's row was cancelled: the page asks between chunks, and stops there.
+#[wasm_bindgen]
+pub fn app_import_cancelled(id: f64) -> bool {
+    crate::shell::home::web::with(|w| w.cancelled.contains(&(id as u64)))
+}
+
+fn paths_of(json: &str) -> Vec<String> {
+    match Json::parse(json) {
+        Ok(Json::Arr(v)) => v.iter().filter_map(|x| x.str().map(str::to_string)).collect(),
+        _ => vec![],
+    }
 }
 
 /// The app's next frame as `{width, height, rgba}`, through a callback (see `Host::pixels`).

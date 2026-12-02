@@ -1,0 +1,21 @@
+# A mould core with a freeform top (examples/machined/loft_core_cam.fg finishes it): a plate, and on it a smooth loft from a rectangle to a circle
+# (its walls are the kernel's skinned surfaces, procedural). Frame: z up, the plate's top at z = 8.
+shared L = 80
+shared W = 60
+shared H = 8
+shared h = 14
+
+sketch base(on: xy) {
+  o = rect(center: (0, 0), size: (L, W))
+}
+plate = extrude(base, H)
+sketch lo(on: plate.end) {
+  r = rect(center: (0, 0), size: (50, 36))
+}
+sketch hi(on: offset(lo.plane, h)) {
+  c = circle((0, 0), 10)
+}
+boss = loft([lo.r, hi.c], smooth: true)
+
+expect valid
+expect bodies = 1

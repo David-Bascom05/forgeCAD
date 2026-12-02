@@ -1,0 +1,25 @@
+machining
+# pin.fg on a lathe with live tools (generic-live-lathe: C on the spindle, Y, driven tools),
+# from a Ø22 bar: face and turn, then with the spindle held at C a flat, a hole into the flat and
+# a hole in the front face off the centre line. The turned part is pin.fg up to `body`; the rest
+# is the live ops', each checked on the finished part turned to its C. Posted on LinuxCNC's lathe dialect, whose live-tool
+# words are cited (Haas's and Fanuc's are not: those dialects refuse a live op). Placed (Z0 at
+# machine Z 100, every station's offsets 0): G5 is checked in full, the live moves' X, Y and Z too.
+shared bar = 22
+
+f     = part("pin.fg", turned: "body")
+t1    = lathe_tool("od-rough-cnmg", t: 1)
+t2    = lathe_tool("od-finish-dnmg", t: 2)
+dr    = live_tool("drill-6.6", t: 6)
+d5    = live_tool("drill-5", t: 8)
+em    = live_tool("flat-6", t: 7)
+jaws  = chuck(face: -60, grip: 15, jaw: 12)
+op1   = lathe_setup(f, bar: bar, front: 2, chuck: jaws, machine: "generic-live-lathe", at: 100,
+                    offsets: ((1, 0, 0), (2, 0, 0), (6, 0, 0), (7, 0, 0), (8, 0, 0)))
+face  = turn_face(op1, tool: t1, to: 0, step: 1)
+rough = turn_rough(op1, tool: t1, leave: 0.3, step: 1, to: -41)
+fin   = turn_finish(op1, tool: t2, to: -40)
+fl    = cross_flat(op1, tool: em, c: 0, x: 8, from: -35, to: -25, rpm: 4000, feed: 400)
+xh    = cross_hole(op1, tool: dr, z: -30, c: 0, to: 2, peck: 3, rpm: 1500, feed: 120)
+fh    = face_hole(op1, tool: d5, r: 5, c: -90, to: -8, peck: 3, rpm: 1800, feed: 100)
+prog  = lathe_program(op1, post: "linuxcnc-lathe", number: 1)

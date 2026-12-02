@@ -81,6 +81,8 @@ create table if not exists forge_passkeys (
   label text not null,
   created bigint not null
 );
+alter table forge_accounts add column if not exists display text;
+alter table forge_tokens add column if not exists addr text not null default '';
 ";
 
 pub struct Pg {
@@ -301,6 +303,7 @@ fn account_row(r: &postgres::Row) -> io::Result<Account> {
         phc: r.get("phc"),
         created: r.get::<_, i64>("created") as u64,
         disabled: r.get("disabled"),
+        display: r.get("display"),
     })
 }
 
@@ -317,6 +320,7 @@ fn token_row(r: &postgres::Row) -> io::Result<Token> {
         created: r.get::<_, i64>("created") as u64,
         expires: r.get::<_, Option<i64>>("expires").map(|e| e as u64),
         last_seen: r.get::<_, i64>("last_seen") as u64,
+        addr: r.get("addr"),
     })
 }
 
@@ -369,8 +373,16 @@ impl Db for PgDb {
             .0
             .c()
             .query_one(
-                "insert into forge_accounts (name, role, phc, created, disabled) values ($1, $2, $3, $4, $5) returning id",
-                &[&a.name, &a.role.word(), &a.phc, &(a.created as i64), &a.disabled],
+                "insert into forge_accounts (name, role, phc, created, disabled, display) \
+                 values ($1, $2, $3, $4, $5, $6) returning id",
+                &[
+                    &a.name,
+                    &a.role.word(),
+                    &a.phc,
+                    &(a.created as i64),
+                    &a.disabled,
+                    &a.display,
+                ],
             )
             .map_err(ioe)?;
         Ok(r.get::<_, i64>(0) as u64)
@@ -379,8 +391,16 @@ impl Db for PgDb {
         self.0
             .c()
             .execute(
-                "update forge_accounts set name = $2, role = $3, phc = $4, disabled = $5 where id = $1",
-                &[&(a.id as i64), &a.name, &a.role.word(), &a.phc, &a.disabled],
+                "update forge_accounts set name = $2, role = $3, phc = $4, disabled = $5, display = $6 \
+                 where id = $1",
+                &[
+                    &(a.id as i64),
+                    &a.name,
+                    &a.role.word(),
+                    &a.phc,
+                    &a.disabled,
+                    &a.display,
+                ],
             )
             .map_err(ioe)?;
         Ok(())
@@ -390,8 +410,8 @@ impl Db for PgDb {
             .0
             .c()
             .query_one(
-                "insert into forge_tokens (sha, account, kind, label, created, expires, last_seen) \
-                 values ($1, $2, $3, $4, $5, $6, $7) returning id",
+                "insert into forge_tokens (sha, account, kind, label, created, expires, last_seen, addr) \
+                 values ($1, $2, $3, $4, $5, $6, $7, $8) returning id",
                 &[
                     &t.sha.as_slice(),
                     &(t.account as i64),
@@ -400,6 +420,7 @@ impl Db for PgDb {
                     &(t.created as i64),
                     &t.expires.map(|e| e as i64),
                     &(t.last_seen as i64),
+                    &t.addr,
                 ],
             )
             .map_err(ioe)?;

@@ -1994,15 +1994,48 @@ A setup takes `up: "-y"` (the part's axis that points up the spindle) and `spin:
 turns about it) to machine a side: the part rotated exactly and checked as any setup; after
 `from:` the stock is carried, as its box alone after a side turn.
 
+On a machine with rotary axes (a trunnion, a 4th axis) `up:` indexes the setup (3+2): an axis
+word, a direction `(0.5, 0, 0.866)` or a hole's axis `f.bore`, solved to the rotaries (the
+setup's `rotary`: "B 30° · C 0°", its alternatives, its computed work offset `at`); `rotary:
+(-30, -180)` picks another solution. Stock and fixture are given as they sit on the table; the
+part is tilted in floating point, its faces' mu grown by the rotation's eps. Every setup of the
+program is indexed (`up: "+z"` for the top), each in its own `wcs:`:
+```
+top  = setup(f, machine: m, up: "+z", stock: box(margin: (2, 2, 1), below: 20), origin: "top-corner", fixture: vise(..))
+side = setup(f, machine: m, up: f.bore, stock: box(margin: (2, 2, 1), below: 20), wcs: 1, fixture: vise(..))
+prog = program([top, side], post: "linuxcnc", number: 1)
+```
+Posted on `linuxcnc` (`G0 B30 C0` after a retract) or `sinumerik-840d` (TRAORI and AROT frames,
+`program(.., coolant: "off")`); fanuc's G68.2, haas's G254, siemens's CYCLE800 and heidenhain's
+PLANE SPATIAL are refused, named (no source read). A direction on a 3-axis machine, a normal out
+of the rotaries' travel or reach, and `spin:` or `at:` on an indexed setup are refused, said why.
+
 A `lathe_setup(f, chuck: .., from: op1)` is a second operation: the parted-off piece turned end
 for end, gripped on a diameter the first turned, its stock what the first left (certified
 against it).
+
+On a lathe with live tools (its record has C on the spindle and a driven turret; a flat also
+needs Y), `part("pin.fg", turned: "body")` turns the part as it stood after `body`, and live ops
+make the rest with the spindle held at C, each checked on the finished part turned to C:
+```
+dr = live_tool("drill-6.6", t: 6)
+xh = cross_hole(op1, tool: dr, z: -30, c: 0, to: 2, peck: 3, rpm: 1500, feed: 120)
+fh = face_hole(op1, tool: dr, r: 5, c: -90, to: -8, rpm: 1800, feed: 100)
+fl = cross_flat(op1, tool: em, c: 0, x: 8, from: -35, to: -25, rpm: 4000, feed: 400)
+```
+Posted on `linuxcnc-lathe` (its cited live words); `fanuc-lathe` and `haas-lathe` refuse them
+(no source for their codes). A hole across the round is refused for now (the checker takes the
+trimmed round whole), said so; drill from a flat.
 
 A contour takes `chain: chain(PART, "EDGES")` to follow the part's own edges in place of the
 section's outline: the edges by the part's expression (`edges(of: boss)`, `'` for a quote) or by
 their handles (`@e1f2 @e3a4`, picked in the viewport or listed by `forgecad query F edges ..`).
 Lines and arcs in one horizontal plane, one closed loop; its height is the contour's default `to:`.
 An open, branching or tilted chain is refused, said where.
+
+A part's freeform faces (a loft's walls, blends, pipes, NURBS) are finished as patches: known by
+the kernel's guaranteed boxes and its 1-Lipschitz implicit, each move certified on them
+(examples/machined/loft_core_cam.fg); an undecided move is refused.
 
 Any milling op takes `stop: "message"` (M00 before it) or `optional_stop: "message"` (M01).
 

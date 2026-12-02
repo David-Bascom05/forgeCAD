@@ -290,6 +290,9 @@ export class Mirror {
   /// The app wrote (bytes) or removed (null) a file.
   changed(path, bytes, studyTicket = 0) {
     const rel = path.slice(this.mount.length + 1);
+    // a file operation's moment aside (forge_lang::files: `.x.fg.writing`, `.x.fg.removing`),
+    // renamed or removed straight after: never the project's, so never sent
+    if (/(^|\/)\.([^/]+\.)?(writing|removing\d*)$/.test(rel)) return;
     this.touched.add(rel);
     const copy = bytes ? bytes.slice() : null;
     const write = {};

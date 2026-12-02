@@ -189,6 +189,15 @@ pub fn of_milling(cam: &crate::Cam, file: String) -> Release {
             Ok(run) => {
                 let mut covered = 0usize;
                 let mut held = 0usize;
+                // the rotary index blocks (G0 and A, B, C words alone): a swing is no
+                // translation of the tool over the part, so G2/G3 do not cover it
+                let swing: Vec<usize> = run
+                    .text
+                    .lines()
+                    .enumerate()
+                    .filter(|(_, l)| is_index_block(l))
+                    .map(|(i, _)| i + 1)
+                    .collect();
                 // the posted program's op paths, by line (ProgramOut::path_lines)
                 let paths: &[(usize, usize, usize)] = cam
                     .programs
@@ -206,7 +215,8 @@ pub fn of_milling(cam: &crate::Cam, file: String) -> Release {
                         })
                     };
                     let stock = |n: &str| n == "stock (as given)";
-                    if (tool(&c.a) && stock(&c.b)) || (stock(&c.a) && tool(&c.b)) {
+                    let on_swing = swing.contains(&c.line);
+                    if !on_swing && ((tool(&c.a) && stock(&c.b)) || (stock(&c.a) && tool(&c.b))) {
                         covered += 1;
                         continue;
                     }
@@ -219,7 +229,8 @@ pub fn of_milling(cam: &crate::Cam, file: String) -> Release {
                             .iter()
                             .any(|w| w.name == n && w.role == forge_machine::collide::Role::Fixture)
                     };
-                    if ((tool(&c.a) && fixture(&c.b)) || (fixture(&c.a) && tool(&c.b)))
+                    if !on_swing
+                        && ((tool(&c.a) && fixture(&c.b)) || (fixture(&c.a) && tool(&c.b)))
                         && held_by_g2g3(&c.verdict, c.line, paths)
                     {
                         held += 1;
@@ -234,6 +245,13 @@ pub fn of_milling(cam: &crate::Cam, file: String) -> Release {
                             format!("{} and {} not proven clear (gap ≥ {gap_lo:.4} mm)", c.a, c.b)
                         }
                         forge_machine::collide::Verdict::Clear => continue,
+                    };
+                    let what = if on_swing {
+                        format!(
+                            "{what}, on the index swing: retract further before the index (a higher clear:), or index in another order"
+                        )
+                    } else {
+                        what
                     };
                     push(
                         &mut v,
@@ -349,14 +367,44 @@ pub fn of_turning(
     }
 }
 
+/// A rotary index block (an indexed setup's swing): a rapid with A, B or C words and no linear
+/// one (line numbers and comments aside).
+pub fn is_index_block(line: &str) -> bool {
+    let mut t = String::new();
+    let mut depth = 0;
+    for ch in line.chars() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ';' if depth == 0 => break,
+            _ if depth == 0 => t.push(ch),
+            _ => {}
+        }
+    }
+    let ws: Vec<String> = t.split_whitespace().map(|w| w.to_ascii_uppercase()).collect();
+    let rapid = ws.iter().any(|w| w == "G0" || w == "G00");
+    let rot = ws.iter().any(|w| w.starts_with(['A', 'B', 'C']));
+    rapid
+        && rot
+        && ws
+            .iter()
+            .all(|w| w.starts_with('N') || w == "G0" || w == "G00" || w.starts_with(['A', 'B', 'C']))
+}
+
 /// Whether a tool body's contact with the workholding's box on program line `line` is G2/G3's to
 /// decide: only a Near (a Hit is collide and the certifier disagreeing: shown, never hidden), and
 /// only on a line of an op's path (`paths`: ProgramOut::path_lines), where G2/G3 check every
 /// move. A tool change, a machine home, a move between setups or a rotary index is outside every
 /// path: its contact stays this gate's.
-pub fn held_by_g2g3(verdict: &forge_machine::collide::Verdict, line: usize, paths: &[(usize, usize, usize)]) -> bool {
+pub fn held_by_g2g3(
+    verdict: &forge_machine::collide::Verdict,
+    line: usize,
+    paths: &[(usize, usize, usize)],
+) -> bool {
     matches!(verdict, forge_machine::collide::Verdict::Near { .. })
-        && paths.iter().any(|&(_, first, last)| first <= line && line <= last)
+        && paths
+            .iter()
+            .any(|&(_, first, last)| first <= line && line <= last)
 }
 
 #[cfg(test)]
@@ -368,8 +416,15 @@ mod tests {
     /// machine home or a move between setups (outside every path), stays the gate's.
     #[test]
     fn only_a_near_inside_an_ops_path_is_held() {
-        let near = Verdict::Near { s0: 0.0, s1: 1.0, gap_lo: 0.5 };
-        let hit = Verdict::Hit { s: 0.5, witness: [0.0; 3] };
+        let near = Verdict::Near {
+            s0: 0.0,
+            s1: 1.0,
+            gap_lo: 0.5,
+        };
+        let hit = Verdict::Hit {
+            s: 0.5,
+            witness: [0.0; 3],
+        };
         let paths = [(0, 12, 40), (1, 46, 90)];
         assert!(held_by_g2g3(&near, 12, &paths) && held_by_g2g3(&near, 90, &paths));
         // the tool change between the two paths, and before the first

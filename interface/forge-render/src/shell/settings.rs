@@ -937,6 +937,8 @@ pub enum KeyCmd {
     /// Capture's Photo, and Record (or Stop while recording).
     Photo,
     Record,
+    /// Home (research/hosted/HOME.md §2): the Home tab brought up.
+    HomePage,
 }
 
 impl KeyCmd {
@@ -959,6 +961,7 @@ impl KeyCmd {
             "markup" => KeyCmd::Markup,
             "photo" => KeyCmd::Photo,
             "record" => KeyCmd::Record,
+            "home_page" => KeyCmd::HomePage,
             _ => return None,
         })
     }

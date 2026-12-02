@@ -83,7 +83,7 @@ per_doc!(
         theme, view, out, view_rect, places, cube_menu, cube_menu_fresh, cube_region, marking, window_box,
         view_blocks, props_alternate, column_shown, view_hidden, view_owned, side_px, overlays, file_menu, style_set, settings,
         prefs, doc_tabs, active_doc, close_ask, signin, open_paths, moved_paths, open_blocks, doc_scroll, doc_drag, agent,
-        machine, waiting, status_shown, offer, import,
+        machine, waiting, status_shown, home, offer, import,
     ]
 );
 
@@ -148,23 +148,32 @@ impl ShellDoc {
     }
 }
 
-/// What a document is, for its tab's icon.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum DocKind {
-    #[default]
-    Part,
-    Assembly,
-    Structural,
-    Drawing,
-    Schematic,
-    Pcb,
-    SymbolLibrary,
-    /// A DWG file.
-    Dwg,
+/// What a document is, for its tab's icon: forge_lang's one rule (research/hosted/HOME.md
+/// §3.2), so a tab and Home's listing never disagree.
+pub use forge_lang::doc_kind::DocKind;
+
+/// A kind's icon, in the tabs and in Home's listing.
+pub fn kind_icon(k: DocKind) -> &'static str {
+    match k {
+        DocKind::Part => "part",
+        DocKind::SheetMetal => "sheet",
+        DocKind::Assembly => "subasm",
+        DocKind::Drawing => "dwgbase",
+        DocKind::Pcb | DocKind::FootprintLibrary => "schchip",
+        DocKind::Schematic => "schwire",
+        DocKind::SymbolLibrary => "schpin",
+        DocKind::Urdf => "jrevolute",
+        DocKind::Structural => "part",
+        DocKind::Machining => "gear",
+        DocKind::Dwg | DocKind::Dxf => "polyline",
+        DocKind::Step => "import",
+        DocKind::Mesh => "solids",
+        DocKind::Other => "file",
+    }
 }
 
 /// A tab in the strip along the bottom.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DocTab {
     pub title: String,
     /// Changes not saved.
@@ -192,6 +201,7 @@ pub enum DocCmd {
 const TAB_H: f32 = 22.0;
 const TAB_GAP: f32 = 4.0;
 const TAB_MAX_W: f32 = 220.0;
+const HOME_TAB_W: f32 = 72.0;
 
 impl Shell {
     /// Ctrl+Tab and Ctrl+Shift+Tab go round the documents, Ctrl+W closes the one up.
@@ -230,6 +240,60 @@ impl Shell {
                 (w + 64.0).min(TAB_MAX_W)
             })
             .collect();
+        // Home, pinned first: never scrolled away, never closed (research/hosted/HOME.md §2)
+        let home_on = self.home_active();
+        let hw = HOME_TAB_W;
+        let home_r =
+            egui::Rect::from_min_size(pos2(r.left() + 8.0, r.center().y - TAB_H * 0.5), vec2(hw, TAB_H));
+        {
+            let resp = ui.interact(home_r, ui.scope_id().with("home-tab"), Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Tab, true, "Home"));
+            let r1 = super::theme::R1;
+            let fill = if home_on {
+                t.raised
+            } else if resp.hovered() {
+                t.hover
+            } else {
+                t.surface
+            };
+            p.rect_filled(home_r, r1, fill);
+            p.rect_stroke(home_r, r1, Stroke::new(1.0, t.line), StrokeKind::Inside);
+            if home_on {
+                let top = egui::Rect::from_min_size(home_r.min, vec2(home_r.width(), 2.0));
+                p.rect_filled(
+                    top,
+                    egui::CornerRadius {
+                        nw: r1,
+                        ne: r1,
+                        sw: 0,
+                        se: 0,
+                    },
+                    t.accent,
+                );
+            }
+            let ink = if home_on { t.ink } else { t.ink2 };
+            super::icons::draw(
+                &p,
+                pos2(home_r.left() + 6.0, home_r.center().y - 7.0),
+                14.0,
+                "home",
+                1.25,
+                ink,
+            );
+            p.text(
+                pos2(home_r.left() + 24.0, home_r.center().y),
+                Align2::LEFT_CENTER,
+                "Home",
+                font.clone(),
+                ink,
+            );
+            self.places.push(("home:tab".into(), home_r));
+            if resp.clicked() {
+                self.home.show();
+            }
+        }
+        let r = egui::Rect::from_min_max(pos2(home_r.right() + TAB_GAP, r.top()), r.max);
+        let p = p.with_clip_rect(r);
         let total: f32 = widths.iter().map(|w| w + TAB_GAP).sum::<f32>() + 8.0;
         let room = r.width();
         let strip = ui.interact(r, ui.scope_id().with("doc-strip"), Sense::hover());
@@ -238,7 +302,7 @@ impl Shell {
             self.doc_scroll -= d.x + d.y;
         }
         // the active tab always in sight
-        let mut x0 = 8.0;
+        let mut x0 = 0.0;
         for (k, w) in widths.iter().enumerate() {
             if k == self.active_doc {
                 if x0 - self.doc_scroll < 0.0 {
@@ -250,15 +314,17 @@ impl Shell {
             x0 += w + TAB_GAP;
         }
         self.doc_scroll = self.doc_scroll.clamp(0.0, (total - room).max(0.0));
-        let mut x = r.left() + 8.0 - self.doc_scroll;
+        let mut x = r.left() - self.doc_scroll;
         let mut asks = vec![];
+        let mut leave_home = false;
         let mut rects = vec![];
         for (k, d) in self.doc_tabs.iter().enumerate() {
             let w = widths[k];
             let tab = egui::Rect::from_min_size(pos2(x, r.center().y - TAB_H * 0.5), vec2(w, TAB_H));
             rects.push(tab);
             x += w + TAB_GAP;
-            let active = k == self.active_doc;
+            // while Home is up no document's tab is the one shown
+            let active = k == self.active_doc && !home_on;
             let id = ui.scope_id().with(("doc-tab", k));
             let resp = ui.interact(tab.intersect(r), id, Sense::click_and_drag());
             let close_r =
@@ -288,15 +354,7 @@ impl Shell {
                     t.accent,
                 );
             }
-            let icon = match d.kind {
-                DocKind::Part | DocKind::Structural => "part",
-                DocKind::Assembly => "subasm",
-                DocKind::Drawing => "dwgbase",
-                DocKind::Pcb => "schchip",
-                DocKind::Schematic => "schwire",
-                DocKind::SymbolLibrary => "schchip",
-                DocKind::Dwg => "polyline",
-            };
+            let icon = kind_icon(d.kind);
             let ink = if active { t.ink } else { t.ink2 };
             super::icons::draw(
                 &p,
@@ -333,12 +391,18 @@ impl Shell {
             self.places.push((format!("doc:close:{}", d.title), close_r));
             if close.clicked() || resp.middle_clicked() {
                 asks.push(DocCmd::Close(k));
-            } else if resp.clicked() && !active {
-                asks.push(DocCmd::Switch(k));
+            } else if resp.clicked() {
+                // out of Home by any document's tab, the one it was on too
+                if home_on {
+                    leave_home = true;
+                }
+                if k != self.active_doc {
+                    asks.push(DocCmd::Switch(k));
+                }
             }
             if resp.drag_started() {
                 self.doc_drag = Some(k);
-                if !active {
+                if k != self.active_doc {
                     asks.push(DocCmd::Switch(k));
                 }
             }
@@ -367,6 +431,9 @@ impl Shell {
             if self.doc_scroll < total - room {
                 fade(r.right() - 1.0, Align2::RIGHT_CENTER);
             }
+        }
+        if leave_home {
+            self.home.shown = false;
         }
         self.out.extend(asks.into_iter().map(super::Action::Doc));
     }

@@ -310,7 +310,7 @@ fn interpreter_agrees_with_forge_post_reader() {
     for (name, src) in forge_post::DIALECTS {
         let d = Dialect::get(name).unwrap();
         let def = &forge_machine::library::builtin()[0];
-        let c = Control::for_machine(def, src, 1).unwrap();
+        let c = named(Control::for_machine(def, src, 1).unwrap());
         for _ in 0..60 {
             let prog = fit(random_program(&mut r, name), &d);
             let q = forge_post::quantize(&prog, &d).unwrap();
@@ -390,7 +390,7 @@ fn interpreter_agrees_with_forge_post_reader_under_post_options() {
     for (name, src) in forge_post::DIALECTS {
         let d = Dialect::get(name).unwrap();
         let def = &forge_machine::library::builtin()[0];
-        let c = Control::for_machine(def, src, 1).unwrap();
+        let c = named(Control::for_machine(def, src, 1).unwrap());
         let opts = [
             PostOptions {
                 decimals: Some(d.decimals.saturating_sub(1)),
@@ -442,7 +442,7 @@ fn interpreter_agrees_with_forge_post_reader_in_inches() {
     for (name, src) in forge_post::DIALECTS {
         let d = Dialect::get(name).unwrap();
         let def = &forge_machine::library::builtin()[0];
-        let c = Control::for_machine(def, src, 1).unwrap();
+        let c = named(Control::for_machine(def, src, 1).unwrap());
         let Ok(di) = d.with(&PostOptions {
             inch: true,
             ..Default::default()
@@ -477,4 +477,13 @@ fn interpreter_agrees_with_forge_post_reader_in_inches() {
         }
     }
     assert!(n >= 20 * 8, "{n}");
+}
+
+/// A native 840D control names its tools in the setup's tool management: the posts' `T="T<n>"`
+/// (sinumerik-840d) are tools T1, T2, .. there.
+fn named(mut c: Control) -> Control {
+    if c.lex.native840d {
+        c.tool_names = (1..=99).map(|t| (format!("T{t}"), t)).collect();
+    }
+    c
 }
