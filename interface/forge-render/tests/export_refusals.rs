@@ -154,7 +154,8 @@ fn export_stl(h: &mut Headless, file: &Path) -> Result<String, String> {
 /// Shots 1 and 2: File > Export STL refused on a part that didn't build, the Issues window up
 /// with the fix as a button; the fix clicked, the part builds and the export succeeds.
 fn failed_build_then_fixed(size: (f32, f32), tag: &str) {
-    let Some((mut h, file)) = open(tag, size, &[("cross.fg", CROSSING.to_string())]) else {
+    // its own folder: the invalid-solid tests run beside it with the same size tags
+    let Some((mut h, file)) = open(&format!("refused-{tag}"), size, &[("cross.fg", CROSSING.to_string())]) else {
         return;
     };
     let dir = file.parent().unwrap().to_path_buf();
@@ -233,7 +234,7 @@ fn a_refused_mesh_export_at_480_px() {
 /// row names the check problem; File > Export STL is refused with the Issues window up.
 fn invalid_solid(size: (f32, f32), tag: &str) {
     let text = std::fs::read_to_string(Path::new(REPO).join(INVALID)).unwrap();
-    let Some((mut h, file)) = open(tag, size, &[("spring.fg", text)]) else {
+    let Some((mut h, file)) = open(&format!("invalid-{tag}"), size, &[("spring.fg", text)]) else {
         return;
     };
     let dir = file.parent().unwrap().to_path_buf();

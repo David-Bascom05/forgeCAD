@@ -1543,10 +1543,11 @@ mod tests {
     #[test]
     fn a_write_never_goes_through_a_link_planted_beside_it() {
         let (at, root) = started(None, true);
+        // its own file: nothing_outside_the_folder_is_reached writes and removes the plain name
         let outside = root
             .parent()
             .unwrap()
-            .join(format!("forgecad-web-outside-{}", forge_dirs::process_id()));
+            .join(format!("forgecad-web-outside-write-{}", forge_dirs::process_id()));
         std::fs::write(&outside, "untouched").unwrap();
         // every name the old scheme could have used, and then some
         for name in [
