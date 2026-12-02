@@ -1132,22 +1132,27 @@ impl CamWs {
             "turn_thread" => "thread",
             "part_off" => "cut",
             "turn_drill" => "drilling",
+            "cross_hole" => "xhole",
+            "face_hole" => "fhole",
+            "cross_flat" => "flat",
             f => f,
         };
         let name = doc::free_name(&self.stmts, base);
         let mut args = vec![];
         if spec.is_some_and(|s| s.fields.iter().any(|f| f.arg == "tool")) {
             // the last tool used in the setup, else the first tool
+            let want = schema::tool_func(func);
             let tool = self
                 .ops_of(setup)
                 .iter()
                 .rev()
-                .find_map(|s| s.arg("tool").map(str::to_string))
+                .filter_map(|s| s.arg("tool").map(str::to_string))
+                .find(|t| self.stmt(t).is_some_and(|x| x.func == want))
                 .or_else(|| {
-                    let lathe = schema::is_turning_op(func);
+                    let want = schema::tool_func(func);
                     self.tools()
                         .iter()
-                        .find(|s| (s.func == "lathe_tool") == lathe)
+                        .find(|s| s.func == want)
                         .map(|s| s.name.clone())
                 });
             if let Some(t) = tool {
@@ -1447,6 +1452,7 @@ impl CamWs {
             "fixture",
             "up",
             "spin",
+            "rotary",
         ] {
             out.push((k, get(k)));
         }

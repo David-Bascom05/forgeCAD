@@ -20,6 +20,9 @@ pub struct SimSetup {
     /// The part posed by a quarter turn for this setup (`setup(.., up:, spin:)`): its frame maps
     /// the part's point p to `forge_cam::pose::apply(pose, p)`. None: not posed.
     pub pose: Option<forge_cam::pose::Rot>,
+    /// The part tilted for an indexed setup (3+2): its frame maps the part's point p to
+    /// `Turn::apply(p)`, and the rotaries in words ("B 30° · C 0°"). None: not indexed.
+    pub tilt: Option<(forge_cam::pose::Turn, String)>,
     /// The part's box in this setup's frame.
     pub part_box: ([f64; 3], [f64; 3]),
     pub stock: Stock,
@@ -76,9 +79,19 @@ impl Cam {
                 let p = &self.parts[s.part];
                 let (src_part, turned) = match p.turn_of {
                     Some(k) => (&self.parts[k], Some(self.parts[k].h())),
-                    None => (p.pose_of.map_or(p, |(k, _)| &self.parts[k]), None),
+                    None => (
+                        p.pose_of
+                            .map(|x| x.0)
+                            .or(p.tilt_of.map(|x| x.0))
+                            .map_or(p, |k| &self.parts[k]),
+                        None,
+                    ),
                 };
                 let pose = p.pose_of.map(|x| x.1);
+                let tilt = s
+                    .index
+                    .as_ref()
+                    .map(|ix| (ix.turn, crate::rotary_words(&ix.joints)));
                 SimSetup {
                     name: s.name.clone(),
                     part_src: src_part.src.clone(),
@@ -86,6 +99,7 @@ impl Cam {
                     part_file: src_part.file.clone(),
                     turned,
                     pose,
+                    tilt,
                     part_box: p.bbox,
                     stock: s.stock,
                     origin: s.origin,
@@ -136,6 +150,9 @@ pub struct MachineRun {
     /// or placed here (the WCS origin over the datum, as above).
     pub wcs: Vec<f64>,
     pub wcs_given: bool,
+    /// An indexed setup: the part's frame to the setup's (the document's frame for the setup's
+    /// paths). The machine holds the part as modelled; `tip` answers in the setup's frame.
+    pub turn: Option<forge_cam::pose::Turn>,
     pub tools: Vec<forge_machine::sim::SimTool>,
     pub h: Vec<(u32, f64)>,
     pub control: forge_machine::gcode::Control,
@@ -194,7 +211,8 @@ impl MachineRun {
     /// The tool tip in the document's part frame at joint values q, tool t.
     pub fn tip(&self, q: &[f64], t: u32) -> Option<[f64; 3]> {
         let (p, _) = self.setup().tip_in_part(q, t)?;
-        Some([p[0] - self.shift[0], p[1] - self.shift[1], p[2] - self.shift[2]])
+        let p = [p[0] - self.shift[0], p[1] - self.shift[1], p[2] - self.shift[2]];
+        Some(self.turn.map_or(p, |t| t.apply(p)))
     }
 }
 
@@ -249,7 +267,21 @@ impl Cam {
             None => gcode::Control::for_dialect(&def, &prog.post, 1)?,
         };
         // an inch program is read by the control in inches (its inch decimals)
-        let control = if prog.inch { control.in_inches()? } else { control };
+        let mut control = if prog.inch { control.in_inches()? } else { control };
+        // a post that turns the program into an indexed setup's frame (TRAORI): its work
+        // offsets are read with the rotaries at 0 (`IndexIn::at_traori`); its tools by name,
+        // T="T<n>", as it names them
+        let frames = prog.post_file.is_none()
+            && forge_post::Dialect::get(&prog.post).is_ok_and(|d| !d.template("frame_rot").is_empty());
+        if frames {
+            control.tool_names = self.tools.iter().map(|t| (format!("T{}", t.t), t.t)).collect();
+        }
+        let at_of = |so: &crate::SetupIn| -> Option<[f64; 3]> {
+            match (&so.index, frames) {
+                (Some(ix), true) => Some(ix.at_traori),
+                _ => so.at,
+            }
+        };
         // the tools, as stacked cylinders from the tip; their gauge length is the assembly's top
         let mut tools = vec![];
         let mut h = vec![];
@@ -288,11 +320,17 @@ impl Cam {
             });
             h.push((tu.t, top));
         }
+        // an indexed setup: the part as it sits on the table, as modelled (its stock and
+        // workholding in the part's frame), placed where the setup's computed work offset says
+        let (stock_box, fixture) = match &s.index {
+            Some(ix) => ((ix.part_stock.min, ix.part_stock.max), ix.part_fixture.as_ref()),
+            None => ((s.stock.min, s.stock.max), s.fixture.as_ref()),
+        };
         // the part on the machine: centred on the datum, its lowest (stock or workholding) on it
-        let mut lo = s.stock.min;
-        let hi = s.stock.max;
+        let mut lo = stock_box.0;
+        let hi = stock_box.1;
         // (a library device stands on its table plane; an old record's boxes, on their lowest)
-        if let Some(f) = &s.fixture {
+        if let Some(f) = fixture {
             match f.table_z {
                 Some(z) => lo[2] = z,
                 None => {
@@ -311,7 +349,19 @@ impl Cam {
         setup.radius = tools.iter().map(|t| (t.t, 0.0)).collect();
         // the work offset: the setup's own, else the joint values that put the first tool's tip
         // on the WCS origin, less its length register (the linear X, Y, Z of a 3-axis head)
-        let (wcs, given) = match s.at {
+        let (wcs, given) = match at_of(s) {
+            // indexed: placed by the record (index_place), each setup's offset at its rotaries
+            // (or at 0, under TRAORI)
+            Some(a) if s.index.is_some() => {
+                shift = s.index.as_ref().expect("indexed").shift;
+                let mut w = vec![0.0; control.letters.len()];
+                for (k, l) in control.letters.iter().enumerate() {
+                    if let Some(i) = "XYZ".find(*l) {
+                        w[k] = a[i];
+                    }
+                }
+                (w, true)
+            }
             Some(a) => {
                 let mut w = vec![0.0; control.letters.len()];
                 for (k, l) in control.letters.iter().enumerate() {
@@ -385,14 +435,30 @@ impl Cam {
                 (w, false)
             }
         };
-        setup.wcs = vec![(54, wcs.clone())];
+        setup.wcs = vec![(if s.index.is_some() { 54 + s.wcs } else { 54 }, wcs.clone())];
+        // an indexed program: every setup's own offset (each computed where its part sits)
+        for &o in &prog.setups {
+            let so = &self.setups[o];
+            if o == si || so.index.is_none() {
+                continue;
+            }
+            if let Some(a) = at_of(so) {
+                let mut w = vec![0.0; control.letters.len()];
+                for (k, l) in control.letters.iter().enumerate() {
+                    if let Some(i) = "XYZ".find(*l) {
+                        w[k] = a[i];
+                    }
+                }
+                setup.wcs.push((54 + so.wcs, w));
+            }
+        }
         let mv = |p: [f64; 3]| [p[0] + shift[0], p[1] + shift[1], p[2] + shift[2]];
         let tl = sim::simulate(&text, &setup).map_err(|e| e.to_string())?;
         // the workholding only: the stock changes as it is cut, and its box would call every
         // rapid over a cleared region a hit; the tool against the in-process stock is the
         // certified checker's (G2, G3), not this one's
         let mut work = vec![];
-        if let Some(f) = &s.fixture {
+        if let Some(f) = fixture {
             for (i, (name, a, b)) in f.boxes().into_iter().enumerate() {
                 // named by the device (its name, then the piece's): a vise's `base` is not
                 // the machine's
@@ -419,8 +485,8 @@ impl Cam {
             &setup,
             "stock (as given)",
             &[forge_machine::def::Prim::Box {
-                min: mv(s.stock.min),
-                max: mv(s.stock.max),
+                min: mv(stock_box.0),
+                max: mv(stock_box.1),
             }],
             collide::Role::Stock,
         );
@@ -447,7 +513,7 @@ impl Cam {
         } else {
             collide::check_with(&setup, &tl, &checked, &trees)
         };
-        let holding = s.fixture.as_ref().map(|f| {
+        let holding = fixture.map(|f| {
             f.boxes().iter().fold(
                 ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]),
                 |(lo, hi), (_, a, b)| {
@@ -460,8 +526,8 @@ impl Cam {
         });
         // the table plane where the device gives one: an old record's boxes give none (their
         // lowest is the bed's slab, not the base on the table), so nothing is said of it
-        let seat = s.fixture.as_ref().and_then(|f| f.table_z).map(|z| z + shift[2]);
-        let holder = s.fixture.as_ref().map(|f| {
+        let seat = fixture.and_then(|f| f.table_z).map(|z| z + shift[2]);
+        let holder = fixture.map(|f| {
             let kind = self
                 .wh
                 .get(&f.name)
@@ -476,6 +542,7 @@ impl Cam {
             shift,
             wcs,
             wcs_given: given,
+            turn: s.index.as_ref().map(|ix| ix.turn),
             tools,
             h,
             control,
@@ -754,7 +821,10 @@ pub const MACHINE_SPANS: usize = 4_000_000;
 
 /// A machine body's label, else its name.
 fn called_body(d: &forge_machine::MachineDef, name: &str) -> String {
-    d.bodies.iter().find(|x| x.name == name).map_or(name.to_string(), |x| x.called().to_string())
+    d.bodies
+        .iter()
+        .find(|x| x.name == name)
+        .map_or(name.to_string(), |x| x.called().to_string())
 }
 
 impl Cam {
@@ -775,7 +845,8 @@ impl Cam {
             if said.insert(s.machine.to_string())
                 && let Some((_, how)) = forge_machine_builder::models::not_downloaded(&s.machine)
             {
-                let called = crate::machines::record(&s.machine).map_or(s.machine.to_string(), |d| d.called().to_string());
+                let called = crate::machines::record(&s.machine)
+                    .map_or(s.machine.to_string(), |d| d.called().to_string());
                 self.warnings.push(format!(
                     "{called}'s meshes (the maker's, Git LFS) are not downloaded: it is drawn and checked as the envelopes holding them, which may refuse what the meshes would clear (`{how}` gets them)"
                 ));
@@ -786,7 +857,10 @@ impl Cam {
                 && said.insert(format!("{} apart", s.machine))
             {
                 let mut def = d.clone();
-                for (a, b) in forge_machine_lang::apart::standing(&mut def, &forge_machine_lang::host_meshes(&s.machine)) {
+                for (a, b) in forge_machine_lang::apart::standing(
+                    &mut def,
+                    &forge_machine_lang::host_meshes(&s.machine),
+                ) {
                     self.warnings.push(format!(
                         "{}: its {} and {} were proven apart on meshes other than these, so they are checked against each other along the program (`forgecad machine model apart {} {a} {b}` proves them again)",
                         d.called(),
@@ -886,8 +960,14 @@ impl Cam {
             // a web page carries no machine meshes (its host supplies none): said, with where to
             // get them (a page cannot run `forgecad machine model fetch`)
             if cfg!(target_arch = "wasm32")
-                && run.geometry.values().any(|g| *g == forge_machine_lang::Geometry::Envelope)
-                && !self.warnings.iter().any(|w| w.starts_with(&format!("{machine}'s meshes")))
+                && run
+                    .geometry
+                    .values()
+                    .any(|g| *g == forge_machine_lang::Geometry::Envelope)
+                && !self
+                    .warnings
+                    .iter()
+                    .any(|w| w.starts_with(&format!("{machine}'s meshes")))
             {
                 self.warnings.push(format!(
                     "{machine}'s meshes are not in this page: it is drawn and checked as the envelopes holding them, which may refuse what the meshes would clear (the desktop app can fetch them)"

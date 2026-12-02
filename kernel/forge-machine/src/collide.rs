@@ -160,7 +160,11 @@ fn cells_clear(
         }
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        format!("{:?} {:?} {:?} {:?} {}", c.name, c.prims, c.link, c.role, c.superset).hash(&mut h);
+        format!(
+            "{:?} {:?} {:?} {:?} {}",
+            c.name, c.prims, c.link, c.role, c.superset
+        )
+        .hash(&mut h);
         c.tree.as_ref().map_or(0, |t| t.content_hash()).hash(&mut h);
         let v = h.finish();
         shapes.insert(c.name.clone(), v);
@@ -178,16 +182,19 @@ fn cells_clear(
     // the pair over the whole travel of those joints at once, first: proven, every move inside
     // the travel is
     let whole = q_span(seg, 0.0, 1.0);
-    let inside = js
-        .iter()
-        .all(|&j| def.joints[j].range.is_some_and(|r| r[0] <= whole[j].lo && whole[j].hi <= r[1]));
+    let inside = js.iter().all(|&j| {
+        def.joints[j]
+            .range
+            .is_some_and(|r| r[0] <= whole[j].lo && whole[j].hi <= r[1])
+    });
     if inside {
         let key: Key = (machine.clone(), sa, sb, clearance.to_bits(), vec![i64::MIN]);
         let hit = proven.lock().unwrap().get(&key).copied();
         let ok = match hit {
             Some(ok) => ok,
             None => {
-                let mut qb: Vec<Interval> = def.joints.iter().map(|j| Interval::new(j.home, j.home)).collect();
+                let mut qb: Vec<Interval> =
+                    def.joints.iter().map(|j| Interval::new(j.home, j.home)).collect();
                 for &j in &js {
                     let r = def.joints[j].range.expect("inside its range");
                     qb[j] = Interval::new(r[0], r[1]);
@@ -252,11 +259,12 @@ fn cells_clear(
         };
         // an enclosing cell on the primitives only (a wide pose on the trees costs more than
         // the cells it would spare)
-        let ok = pair_gap(&env(a), &ta, &env(b), &tb, clearance).0 >= clearance || level == 0 && {
-            let solid = |c: &CBody| c.tree.as_ref().is_none_or(|t| t.solid);
-            let apart = (solid(a) && solid(b)) || not_nested(a, b, &kin::pose(def, &mid));
-            apart && pair_gap(a, &ta, b, &tb, clearance).0 >= clearance
-        };
+        let ok = pair_gap(&env(a), &ta, &env(b), &tb, clearance).0 >= clearance
+            || level == 0 && {
+                let solid = |c: &CBody| c.tree.as_ref().is_none_or(|t| t.solid);
+                let apart = (solid(a) && solid(b)) || not_nested(a, b, &kin::pose(def, &mid));
+                apart && pair_gap(a, &ta, b, &tb, clearance).0 >= clearance
+            };
         proven.lock().unwrap().insert(key, ok);
         ok
     };
@@ -322,7 +330,9 @@ pub fn prove_apart(
     js.sort_unstable();
     let mut start = Vec::new();
     for &j in &js {
-        let Some(r) = def.joints[j].range else { return Err(home) };
+        let Some(r) = def.joints[j].range else {
+            return Err(home);
+        };
         start.push((r[0], r[1]));
     }
     let step = |j: usize| match def.joints[j].ty {
@@ -1202,7 +1212,15 @@ pub fn check_pairs(s: &Setup, tl: &Timeline, work: &[CBody], trees: &Trees, p: &
                 if real
                     && seg.q0 != seg.q1
                     && tl.after_skip.iter().all(|d| d.segment != si)
-                    && cells_clear(def, seg, a, b, pair_clearance(def, a, b), &mut rep.spans, &mut shapes)
+                    && cells_clear(
+                        def,
+                        seg,
+                        a,
+                        b,
+                        pair_clearance(def, a, b),
+                        &mut rep.spans,
+                        &mut shapes,
+                    )
                 {
                     continue;
                 }

@@ -30,6 +30,7 @@ const DOCS: &[&str] = &[
     "clamp_bar_cam",
     "flange_cam",
     "flange_shop_cam",
+    "loft_core_cam",
     "manifold_cam",
     "mold_core_cam",
     "mold_core_finish_cam",
@@ -39,6 +40,7 @@ const DOCS: &[&str] = &[
     "sensor_mount_cam",
     "sensor_mount_crash_cam",
     "slot_plate_cam",
+    "tilted_cam",
     "well_island_cam",
 ];
 
@@ -135,4 +137,14 @@ fn corpus_guard_sensor_mount() {
 #[test]
 fn corpus_guard_sensor_mount_crash() {
     guard("sensor_mount_crash_cam");
+}
+
+#[test]
+fn corpus_guard_loft_core() {
+    guard("loft_core_cam");
+}
+
+#[test]
+fn corpus_guard_tilted() {
+    guard("tilted_cam");
 }

@@ -294,11 +294,19 @@ mod tests {
     /// other boxes (or the same as a surface, not a solid) differently.
     #[test]
     fn a_content_hash_follows_what_a_tree_holds_not_where() {
-        let b = |x: f64| vec![([0.0, 0.0, 0.0], [x, 1.0, 1.0]), ([2.0, 0.0, 0.0], [3.0, 1.0, 1.0])];
+        let b = |x: f64| {
+            vec![
+                ([0.0, 0.0, 0.0], [x, 1.0, 1.0]),
+                ([2.0, 0.0, 0.0], [3.0, 1.0, 1.0]),
+            ]
+        };
         let one = super::Tree::solid(b(1.0)).unwrap();
         let again = std::sync::Arc::new(super::Tree::solid(b(1.0)).unwrap());
         assert_eq!(one.content_hash(), again.content_hash());
-        assert_ne!(one.content_hash(), super::Tree::solid(b(1.5)).unwrap().content_hash());
+        assert_ne!(
+            one.content_hash(),
+            super::Tree::solid(b(1.5)).unwrap().content_hash()
+        );
         let mut surface = super::Tree::solid(b(1.0)).unwrap();
         surface.solid = false;
         assert_ne!(one.content_hash(), surface.content_hash());
@@ -323,7 +331,10 @@ mod tests {
         // a mesh's face boxes (no parity of its own): near its surface it cannot say; away from
         // it, outside its fill is outside, inside the fill is not known
         let skin = Tree::new(
-            vec![([0.0, 0.0, 0.0], [10.0, 10.0, 0.5]), ([0.0, 0.0, 9.5], [10.0, 10.0, 10.0])],
+            vec![
+                ([0.0, 0.0, 0.0], [10.0, 10.0, 0.5]),
+                ([0.0, 0.0, 9.5], [10.0, 10.0, 10.0]),
+            ],
             vec![[0.0; 3]],
             Vec::new(),
         )

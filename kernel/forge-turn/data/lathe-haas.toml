@@ -29,6 +29,7 @@ coolant_off = "M09"
 home = ["G28 U0. W0."]
 thread = "G32"
 thread_word = "F"
+live_why = "Haas's pages for its live-tool and C-axis codes (M133, M135, M154, M155) refuse automated reads, so none is cited here: post on linuxcnc-lathe, or give the codes with their source"
 source = "forgecad, restated from public Haas lathe practice"
 taken = "2026-11-23"
 note = "verify with your control's manual"

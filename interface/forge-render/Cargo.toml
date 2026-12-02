@@ -69,6 +69,10 @@ forge-sheet = { path = "../../kernel/forge-sheet" }
 forge-brake = { path = "../../kernel/forge-brake" }
 forge-vendor = { path = "../../kernel/forge-vendor" }
 forge-step = { path = "../../kernel/forge-step" }
+# Home's Import (research/hosted/HOME.md §3.5) and File > Import: FreeCAD files (the translation
+# `forgecad import` runs), zipped projects, the shared model importer; its one third-party crate
+# (roxmltree) is the workspace's already
+forge-import = { path = "../forge-import" }
 # the Manufacture workspace: the machining document's run (forgecad.cam/1), its libraries and posts
 forge-cam-lang = { path = "../forge-cam-lang" }
 # a Fusion tool library brought into the project's cam/*.toml
@@ -93,8 +97,6 @@ forge-tooling-builder = { path = "../forge-tooling-builder" }
 forge-library = { path = "../forge-library" }
 forge-workholding = { path = "../../kernel/forge-workholding" }
 forge-workholding-builder = { path = "../forge-workholding-builder" }
-# File > Import: a FreeCAD .FCStd's bodies as part files, the translation `forgecad import` runs
-forge-import = { path = "../forge-import" }
 forge-brake-builder = { path = "../forge-brake-builder" }
 png = "=0.18.1"
 # a background image's file (zune: MIT OR Apache-2.0 OR Zlib), already in the lock

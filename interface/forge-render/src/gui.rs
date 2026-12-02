@@ -356,7 +356,7 @@ fn view_camera(center: [f32; 3], radius: f32, parallel: bool, size: (u32, u32)) 
 
 /// A .dwg file, by its name.
 pub fn is_dwg(path: &str) -> bool {
-    path.to_ascii_lowercase().ends_with(".dwg")
+    forge_lang::doc_kind::doc_kind_of(path, b"") == forge_lang::doc_kind::DocKind::Dwg
 }
 
 /// A file's name, as its tab and title show it.
@@ -540,74 +540,69 @@ impl Gui {
             }
             return true;
         }
+        // what the file is: forge_lang's one rule (its header; a part, assembly or sheet metal
+        // part by what it calls), read once
         if path.ends_with(".fg")
             && let Ok(src) = forge_dirs::fs::read_to_string(path)
         {
-            // a footprint library has no editor yet: said, not opened as an empty part
-            if forge_lang::pcb::is_document(&src) && !forge_lang::pcb::is_board(&src) {
-                self.shell.status = format!(
-                    "{} is a footprint library: the app can't show or edit one yet. Open a board that uses it, or edit its text",
-                    name_of(path)
-                );
-                return false;
-            }
-            if forge_lang::pcb::is_board(&src) {
-                return match crate::shell::pcb::Editor::open(Some(path), src) {
-                    Ok(e) => {
-                        self.shell.pcb = Some(e);
-                        self.shell.name = name_of(path);
-                        self.shell.tab = 0;
-                        true
-                    }
-                    Err(e) => {
-                        self.shell.status = e;
-                        false
-                    }
-                };
-            }
-            if forge_lang::schematic::is_document(&src) {
-                return match crate::shell::electronics::Editor::open(Some(path), src) {
-                    Ok(editor) => {
-                        self.shell.name = name_of(path);
-                        self.shell.electronics = Some(editor);
-                        self.shell.tab = 0;
-                        true
-                    }
-                    Err(msg) => {
-                        self.shell.status = msg;
-                        false
-                    }
-                };
-            }
-        }
-        // a drawing opens in the Drawing environment
-        if path.ends_with(".fg")
-            && forge_dirs::fs::read_to_string(path).is_ok_and(|s| forge_lang::drawing::is_drawing(&s))
-        {
-            match crate::shell::drawing::DrawingEnv::open(path) {
-                Ok(env) => self.shell.open_drawing(env),
-                Err(e) => {
-                    self.shell.status = e;
+            use forge_lang::doc_kind::DocKind as K;
+            match forge_lang::doc_kind::doc_kind(&src) {
+                // a footprint library has no editor yet: said, not opened as an empty part
+                K::FootprintLibrary => {
+                    self.shell.status = format!(
+                        "{} is a footprint library: the app can't show or edit one yet. Open a board that uses it, or edit its text",
+                        name_of(path)
+                    );
                     return false;
                 }
-            }
-            return true;
-        }
-        // a URDF setup: its source in the URDF environment
-        if path.ends_with(".fg")
-            && forge_dirs::fs::read_to_string(path).is_ok_and(|s| forge_lang::urdf::is_setup(&s))
-        {
-            return self.open_urdf(path);
-        }
-        // a machining document opens in the Manufacture workspace, over its part
-        if path.ends_with(".fg")
-            && let Ok(s) = forge_dirs::fs::read_to_string(path)
-        {
-            if forge_cam_lang::is_machining(&s) {
-                return self.open_cam(path, &s);
-            }
-            if gui_fea::is_structural(&s) {
-                return self.open_fea(path, &s);
+                K::Pcb => {
+                    return match crate::shell::pcb::Editor::open(Some(path), src) {
+                        Ok(e) => {
+                            self.shell.pcb = Some(e);
+                            self.shell.name = name_of(path);
+                            self.shell.tab = 0;
+                            true
+                        }
+                        Err(e) => {
+                            self.shell.status = e;
+                            false
+                        }
+                    };
+                }
+                K::Schematic | K::SymbolLibrary => {
+                    return match crate::shell::electronics::Editor::open(Some(path), src) {
+                        Ok(editor) => {
+                            self.shell.name = name_of(path);
+                            self.shell.electronics = Some(editor);
+                            self.shell.tab = 0;
+                            true
+                        }
+                        Err(msg) => {
+                            self.shell.status = msg;
+                            false
+                        }
+                    };
+                }
+                // a drawing opens in the Drawing environment
+                K::Drawing => {
+                    match crate::shell::drawing::DrawingEnv::open(path) {
+                        Ok(env) => self.shell.open_drawing(env),
+                        Err(e) => {
+                            self.shell.status = e;
+                            return false;
+                        }
+                    }
+                    return true;
+                }
+                // a URDF setup: its source in the URDF environment
+                K::Urdf => return self.open_urdf(path),
+                // a structural study opens in its own tab, over the parts it studies (its header as
+                // the study's own check reads it, as machining's is)
+                K::Structural if gui_fea::is_structural(&src) => return self.open_fea(path, &src),
+                // a machining document opens in the Manufacture workspace, over its part (its
+                // header as the CAM language reads it: a first statement `machining`)
+                K::Machining if forge_cam_lang::is_machining(&src) => return self.open_cam(path, &src),
+                _ => {}
             }
         }
         if path.ends_with(".fg") {
@@ -1033,6 +1028,10 @@ impl Gui {
             KeyCmd::Redo => return Some(Action::Redo),
             KeyCmd::Open => return Some(Action::Open),
             KeyCmd::Home => return Some(Action::Home),
+            KeyCmd::HomePage => {
+                self.shell.home.show();
+                return None;
+            }
             KeyCmd::FitAll => return Some(Action::FitAll),
             KeyCmd::Measure => {
                 if self.shell.fg.is_some() {
@@ -1148,6 +1147,10 @@ impl Gui {
                 },
                 Action::Settings => {
                     self.shell.prefs.open = !self.shell.prefs.open;
+                    continue;
+                }
+                Action::ShowHome => {
+                    self.shell.home.show();
                     continue;
                 }
                 Action::Look(g) => {
@@ -2284,6 +2287,22 @@ impl Drop for Headless {
     }
 }
 
+/// A file dropped on the headless window: its path, read when asked.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+struct PathDrop(std::path::PathBuf);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl egui::DroppedFile for PathDrop {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub struct Headless {
     pub gui: Gui,
@@ -2295,6 +2314,9 @@ pub struct Headless {
     queue: wgpu::Queue,
     time: f64,
     pending: Vec<egui::Event>,
+    /// Files dragged over the window, and dropped on it, for the next frame.
+    hovering: Vec<egui::HoveredFile>,
+    dropping: Vec<egui::DroppedFileHandle>,
     pointer: egui::Pos2,
     /// Each step's frame on the UI thread (ms, the GPU's wait after it left out), while `Some`:
     /// the big-model bench's (research/big-render).
@@ -2349,6 +2371,8 @@ impl Headless {
             queue,
             time: 0.0,
             pending: Vec::new(),
+            hovering: Vec::new(),
+            dropping: Vec::new(),
             pointer: egui::Pos2::ZERO,
             frame_log: None,
         })
@@ -2416,6 +2440,9 @@ impl Headless {
             time: Some(self.time),
             focused: true,
             events: std::mem::take(&mut self.pending),
+            // held over the window every frame until dropped (as a drag is)
+            hovered_files: self.hovering.clone(),
+            dropped_files: std::mem::take(&mut self.dropping),
             ..Default::default()
         };
         self.time += 1.0 / 60.0;
@@ -2585,6 +2612,27 @@ impl Headless {
     /// Ctrl+C and Ctrl+X, as the window turns them into egui's own events.
     pub fn copy(&mut self) {
         self.pending.push(egui::Event::Copy);
+    }
+
+    /// Files held over the window at the pointer from the next frame until dropped (as a drag
+    /// from outside); none: `hover_files(&[])`.
+    pub fn hover_files(&mut self, paths: &[&std::path::Path]) {
+        self.hovering = paths
+            .iter()
+            .map(|p| egui::HoveredFile {
+                path: Some(p.to_path_buf()),
+                ..Default::default()
+            })
+            .collect();
+    }
+
+    /// Files dropped on the window at the pointer, in the next frame.
+    pub fn drop_files(&mut self, paths: &[&std::path::Path]) {
+        self.hovering.clear();
+        self.dropping = paths
+            .iter()
+            .map(|p| -> egui::DroppedFileHandle { Arc::new(PathDrop(p.to_path_buf())) })
+            .collect();
     }
 
     pub fn cut(&mut self) {
@@ -2960,6 +3008,9 @@ impl Gui {
             self.signin_job = None;
             match got {
                 Ok(()) => {
+                    // Home's servers and account as remotes.toml has them now
+                    self.shell.home.servers = None;
+                    self.shell.home.account.reload();
                     let f = self.shell.signin.take();
                     let remote = f.as_ref().map(|f| f.remote.clone()).unwrap_or_default();
                     self.shell.status = format!("Signed in to {remote}");
@@ -4628,6 +4679,11 @@ impl Gui {
             Ok(()) => format!("Saved {path}"),
             Err(why) => why.clone(),
         };
+        if saved.is_ok() {
+            // Home's thumbnail, drawn off the UI thread from the text just written
+            crate::home_thumb::after_save(&path, &s.src);
+            self.shell.home.docs.rescan();
+        }
         if saved.is_ok() && !(cfg!(target_arch = "wasm32") && s.served()) {
             self.versions_saved(&path, None);
         }

@@ -542,7 +542,7 @@ fn cell_upper_side(
 ) -> Option<(f64, usize)> {
     let done = |best: f64| matches!(stop, Some(n) if best <= n);
     // natural enclosures and the monotone bound
-    let y = f.surf.eval(c.p, c.q);
+    let y = f.eval(c.p, c.q);
     let g = mv.at(c.s);
     let dx = y[0].sub(g[0]);
     let dy = y[1].sub(g[1]);
@@ -581,10 +581,10 @@ fn cell_upper_side(
     // per piece, the mean-value form about the cell's centre
     let x = [c.p, c.q, c.s];
     let (pc, qc, sc) = (Ival::pt(c.p.mid()), Ival::pt(c.q.mid()), Ival::pt(c.s.mid()));
-    let yc = f.surf.eval(pc, qc);
+    let yc = f.eval(pc, qc);
     let gc = mv.at(sc);
     let r2c = yc[0].sub(gc[0]).sqr().add(yc[1].sub(gc[1]).sqr());
-    let yd: [D; 3] = f.surf.eval_n(D::var(c.p, 0), D::var(c.q, 1));
+    let yd: [D; 3] = f.eval_n(D::var(c.p, 0), D::var(c.q, 1), c.p, c.q);
     let gd: [D; 3] = mv.at_n(D::var(c.s, 2));
     let r2d = yd[0].sub(gd[0]).sqr().add(yd[1].sub(gd[1]).sqr());
     let zd = yd[2];
@@ -627,8 +627,8 @@ fn cell_upper_side(
     let mut kmax = 0;
     let mut m = -1.0;
     let w = [
-        diam2(&f.surf.eval(c.p, qc)),
-        diam2(&f.surf.eval(pc, c.q)),
+        diam2(&f.eval(c.p, qc)),
+        diam2(&f.eval(pc, c.q)),
         // (mv.at(c.s))
         diam2(&g),
     ];
@@ -656,7 +656,7 @@ fn cell_lower(col: &Column, f: &Face, mv: &Move, c: &Cell) -> f64 {
     if f.holds(p, q) != 1 {
         return f64::NEG_INFINITY;
     }
-    let y = f.surf.eval(p, q);
+    let y = f.eval(p, q);
     let g = mv.at(c.s);
     let rho = y[0].sub(g[0]).sqr().add(y[1].sub(g[1]).sqr()).sqrt();
     if !(rho.hi <= col.r) {
@@ -673,7 +673,7 @@ fn side_lower(col: &Column, f: &Face, mv: &Move, c: &Cell) -> f64 {
     if f.holds(p, q) != 1 {
         return f64::NEG_INFINITY;
     }
-    let y = f.surf.eval(p, q);
+    let y = f.eval(p, q);
     let g = mv.at(c.s);
     let rho = y[0].sub(g[0]).sqr().add(y[1].sub(g[1]).sqr()).sqrt();
     -col.solid.sd_rz(rho, y[2].sub(g[2])).hi
@@ -2140,7 +2140,7 @@ fn gap_search(
                 cells,
             );
         }
-        let img = diam2(&f.surf.eval(c.p, c.q)).max(diam2(&mv.at(c.s)));
+        let img = diam2(&f.eval(c.p, c.q)).max(diam2(&mv.at(c.s)));
         if img <= res || (c.p.width() == 0.0 && c.q.width() == 0.0 && c.s.width() == 0.0) {
             if clear_only {
                 return (Gap::Unknown, cells);

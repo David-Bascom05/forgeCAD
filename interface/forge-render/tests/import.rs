@@ -508,6 +508,13 @@ fn flow(size: (f32, f32), shots: bool) {
     let dir = scratch(&format!("ui-{tag}"));
     let src = dir.join("Bracket.FCStd");
     std::fs::write(&src, bracket()).unwrap();
+    // Home first (no document open): a new part's title bar has the File menu
+    assert!(h.click("docs:new"), "no New on Home");
+    h.step();
+    assert!(h.click("docs:new:part"));
+    h.step();
+    h.step();
+    assert!(!h.gui.shell.home_active());
     // File > Import…: the host's picker asked for
     assert!(h.click("file"), "no File button");
     h.step();

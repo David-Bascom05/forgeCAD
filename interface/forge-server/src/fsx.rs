@@ -14,14 +14,64 @@ pub fn canonical_doc(root: &Path, doc: &str) -> Result<PathBuf, &'static str> {
     if doc.is_empty() || doc.len() > 512 || !doc.ends_with(".fg") {
         return Err("a document is a .fg path");
     }
-    if !doc
+    canonical_file(root, doc)
+}
+
+/// The file `rel` names (any extension: a DWG, a STEP), if `rel` is its one canonical spelling:
+/// the same checks as a document's.
+pub fn canonical_file(root: &Path, rel: &str) -> Result<PathBuf, &'static str> {
+    let (at, meta) = walk(root, rel)?;
+    if !meta.is_file() {
+        return Err("no such document");
+    }
+    // a hard link is a second name for a file that may be anywhere (a `.git/config`, say)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.nlink() != 1 {
+            return Err("a document's path stays inside the project (no links)");
+        }
+    }
+    inside(root, &at)?;
+    Ok(at)
+}
+
+/// The folder `rel` names (`""`: the project itself), if `rel` is its one canonical spelling.
+pub fn canonical_dir(root: &Path, rel: &str) -> Result<PathBuf, &'static str> {
+    if rel.is_empty() {
+        return Ok(root.to_path_buf());
+    }
+    let (at, meta) = walk(root, rel)?;
+    if !meta.is_dir() {
+        return Err("no such folder");
+    }
+    inside(root, &at)?;
+    Ok(at)
+}
+
+/// A path's name part may be listed and addressed: the characters a document's path allows.
+pub fn name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+}
+
+/// Each component of `rel` checked on disk (spelt exactly, no dot name, no link): the path and
+/// its metadata.
+fn walk(root: &Path, rel: &str) -> Result<(PathBuf, std::fs::Metadata), &'static str> {
+    if rel.is_empty() || rel.len() > 512 {
+        return Err("a document's path is 1-512 characters");
+    }
+    if !rel
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || b"_-./".contains(&b))
     {
         return Err("a document's path is letters, digits and _ - . /");
     }
     let mut at = root.to_path_buf();
-    for part in doc.split('/') {
+    for part in rel.split('/') {
         if part.is_empty() || part == "." || part == ".." || part.starts_with('.') {
             return Err("a document's path stays inside the project");
         }
@@ -40,24 +90,17 @@ pub fn canonical_doc(root: &Path, doc: &str) -> Result<PathBuf, &'static str> {
         }
     }
     let meta = std::fs::symlink_metadata(&at).map_err(|_| "no such document")?;
-    if !meta.is_file() {
-        return Err("no such document");
-    }
-    // a hard link is a second name for a file that may be anywhere (a `.git/config`, say)
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if meta.nlink() != 1 {
-            return Err("a document's path stays inside the project (no links)");
-        }
-    }
-    // and, belt and braces, the resolved file is inside the resolved folder
+    Ok((at, meta))
+}
+
+/// Belt and braces: the resolved path is inside the resolved folder.
+fn inside(root: &Path, at: &Path) -> Result<(), &'static str> {
     let real = at.canonicalize().map_err(|_| "no such document")?;
     let real_root = root.canonicalize().map_err(|_| "the project folder is gone")?;
     if !real.starts_with(&real_root) {
         return Err("a document's path stays inside the project");
     }
-    Ok(at)
+    Ok(())
 }
 
 /// A random name part (the OS's CSPRNG device where there is one).

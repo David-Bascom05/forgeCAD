@@ -32,3 +32,15 @@ thread_word = "K"
 source = "forgecad, restated from the LinuxCNC G-code reference"
 taken = "2026-11-23"
 note = "verify with your configuration; arcs state I as a radius increment (G7 leaves I, K unscaled): verify"
+# Live tooling (forge_turn::live), from LinuxCNC's G-code reference, read 2026-12-01:
+# m-code.html §5 "M3, M4, M5 Spindle Control" ("M3 [$n] - start the selected spindle clockwise
+# at the S speed", "M5 [$n] - stop the selected spindle", the example "S200 $1"); g-code.html §59
+# "G93, G94, G95 Feed Rate Mode" (G94 units per minute, G95 units per revolution); overview.html
+# Table 1 (C: "C axis of machine", Y: "Y axis of machine"). Spindle 1 as the live drive and the
+# main spindle as the C axis are your configuration's (HAL): c_on and c_off are left empty.
+c_on = []
+c_index = "G00 C{c}"
+live_on = ["G94", "S{rpm} $1", "M3 $1"]
+live_off = ["M5 $1", "G95"]
+c_off = []
+live_source = "linuxcnc.org/docs/html/gcode: m-code.html §5, g-code.html §59, overview.html Table 1 (read 2026-12-01)"

@@ -380,9 +380,9 @@
       return api('GET', 'accounts/' + encodeURIComponent(S.me.name) + '/tokens').then(function (r) {
         clear(tHold);
         if (!r.tokens.length) { tHold.appendChild(h('p', null, 'None.')); return; }
-        tHold.appendChild(table(['Kind', 'Label', 'Made', 'Ends', 'Last used', ''], r.tokens.map(function (t) {
-          return [t.kind + (t.this ? ' (this one)' : ''), t.label, when(t.created), t.expires ? when(t.expires) : 'never',
-            when(t.last_seen),
+        tHold.appendChild(table(['Kind', 'Label', 'From', 'Made', 'Ends', 'Last used', ''], r.tokens.map(function (t) {
+          return [t.kind + (t.this ? ' (this one)' : ''), t.label, t.address || '', when(t.created), t.expires ? when(t.expires) : 'never',
+            when(t.last_used || t.last_seen),
             button('Revoke', function () {
               return api('POST', 'accounts/' + encodeURIComponent(S.me.name) + '/tokens/' + t.id + '/revoke').then(function () {
                 if (t.this) return signOut();
@@ -394,7 +394,8 @@
       }, function (e) { clear(tHold); tHold.appendChild(h('p', { class: 'msg bad' }, e.message)); });
     }
     loadTokens();
-    if (siteAdmin()) {
+    // every account mints its own device tokens (an owner or admin also mints others')
+    {
       var out = h('div');
       var label = field('Device label', { required: true, placeholder: 'laptop' });
       var days = field('Days it works (empty: until revoked)', { type: 'number', min: '1' });

@@ -5,8 +5,10 @@
 //!   not a known breached password (a bundled list, `data/breached-15plus.txt`), not the account's
 //!   name, not one character repeated. No composition rules, no expiry.
 //! - **Sessions**: a 256-bit random token, 12 h absolute; the server keeps only its SHA-256.
-//! - **Device tokens**: minted by an owner or admin for scripts and CI, named, revocable, with an
-//!   optional expiry; also stored as SHA-256.
+//! - **Device tokens**: minted by an account for itself, or by an owner or admin for another, for
+//!   scripts, CI and the desktop; named, revocable, with an optional expiry; also stored as SHA-256.
+//! - **Display name**: an account's own, shown beside its fixed name (1-64 characters, no control
+//!   characters).
 //! - **Reset**: no email service, so an owner or admin makes a one-time reset code (1 h) and hands
 //!   it over; using it sets a new password and ends every session of that account.
 //! - **Passkeys** (optional): see `webauthn.rs`.
@@ -71,6 +73,24 @@ pub struct Account {
     pub phc: Option<String>,
     pub created: u64,
     pub disabled: bool,
+    /// The name the account shows (its own choice), if it set one.
+    pub display: Option<String>,
+}
+
+/// The most characters a display name has.
+pub const MAX_DISPLAY: usize = 64;
+
+/// A display name as kept (trimmed), or why it may not be one.
+pub fn display_ok(d: &str) -> Result<String, String> {
+    let t = d.trim();
+    let n = t.chars().count();
+    if n == 0 || n > MAX_DISPLAY {
+        return Err(format!("a display name is 1-{MAX_DISPLAY} characters"));
+    }
+    if t.chars().any(char::is_control) {
+        return Err("a display name has no control characters".into());
+    }
+    Ok(t.to_string())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,7 +135,10 @@ pub struct Token {
     pub label: String,
     pub created: u64,
     pub expires: Option<u64>,
+    /// When it was last used (updated at most once a minute).
     pub last_seen: u64,
+    /// The address it was made from (a session's sign-in; "" when not known).
+    pub addr: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -395,6 +418,7 @@ impl Accounts {
             phc,
             created: now_s(),
             disabled: false,
+            display: None,
         };
         a.id = self.db().insert_account(&a).map_err(store)?;
         Ok(a)
@@ -418,7 +442,13 @@ impl Accounts {
         let a = self.insert(name, role, password)?;
         let code = match password {
             Some(_) => None,
-            None => Some(self.issue(a.id, TokenKind::Reset, "set the first password", Some(RESET_SECS))?),
+            None => Some(self.issue(
+                a.id,
+                TokenKind::Reset,
+                "set the first password",
+                Some(RESET_SECS),
+                "",
+            )?),
         };
         Ok((a, code))
     }
@@ -429,6 +459,7 @@ impl Accounts {
         kind: TokenKind,
         label: &str,
         secs: Option<u64>,
+        addr: &str,
     ) -> Result<String, AuthError> {
         let (secret, sha) = new_secret(kind);
         let now = now_s();
@@ -442,6 +473,7 @@ impl Accounts {
                 created: now,
                 expires: secs.map(|s| now + s),
                 last_seen: now,
+                addr: addr.chars().take(64).collect(),
             })
             .map_err(store)?;
         Ok(secret)
@@ -483,12 +515,17 @@ impl Accounts {
             }
         };
         self.fails.lock().unwrap_or_else(|e| e.into_inner()).clear(&ka);
-        self.session_for(&a, client)
+        self.session_for(&a, client, addr)
     }
 
     /// A session for an account already proved (a password above, or a passkey).
-    pub fn session_for(&self, a: &Account, client: &str) -> Result<(String, Principal), AuthError> {
-        let secret = self.issue(a.id, TokenKind::Session, client, Some(SESSION_SECS))?;
+    pub fn session_for(
+        &self,
+        a: &Account,
+        client: &str,
+        addr: &str,
+    ) -> Result<(String, Principal), AuthError> {
+        let secret = self.issue(a.id, TokenKind::Session, client, Some(SESSION_SECS), addr)?;
         let p = self.verify(&secret)?;
         Ok((secret, p))
     }
@@ -525,7 +562,8 @@ impl Accounts {
         self.db().delete_token(p.token).map_err(store)
     }
 
-    /// An owner or admin mints a device token for `account` (scripts, CI); `days`: its lifetime.
+    /// A device token for `account` (scripts, CI, the desktop), minted by that account itself or
+    /// by an owner or admin; `days`: its lifetime.
     pub fn mint_device(
         &self,
         by: &Principal,
@@ -533,16 +571,30 @@ impl Accounts {
         label: &str,
         days: Option<u64>,
     ) -> Result<String, AuthError> {
-        if by.role < SiteRole::Admin {
-            return Err(AuthError::Forbidden("only an owner or admin mints device tokens"));
-        }
         let a = self.named(account)?;
-        if a.role > by.role {
-            return Err(AuthError::Forbidden(
-                "a device token for an owner is minted by an owner",
-            ));
+        if a.id != by.account {
+            if by.role < SiteRole::Admin {
+                return Err(AuthError::Forbidden(
+                    "only an owner or admin mints another account's device tokens",
+                ));
+            }
+            if a.role > by.role {
+                return Err(AuthError::Forbidden(
+                    "a device token for an owner is minted by an owner",
+                ));
+            }
         }
-        self.issue(a.id, TokenKind::Device, label, days.map(|d| d * 86400))
+        self.issue(a.id, TokenKind::Device, label, days.map(|d| d * 86400), "")
+    }
+
+    /// The signed-in account sets its own display name; returns it as kept.
+    pub fn set_display(&self, p: &Principal, display: &str) -> Result<String, AuthError> {
+        let d = display_ok(display).map_err(AuthError::Invalid)?;
+        let mut db = self.db();
+        let mut a = db.account(p.account).map_err(store)?.ok_or(AuthError::Denied)?;
+        a.display = Some(d.clone());
+        db.update_account(&a).map_err(store)?;
+        Ok(d)
     }
 
     /// A token revoked: by its account, or by an owner or admin.
@@ -604,7 +656,7 @@ impl Accounts {
         if a.role > by.role {
             return Err(AuthError::Forbidden("an owner's password is reset by an owner"));
         }
-        self.issue(a.id, TokenKind::Reset, "reset", Some(RESET_SECS))
+        self.issue(a.id, TokenKind::Reset, "reset", Some(RESET_SECS), "")
     }
 
     /// A reset code used: the new password set, every session and the code ended.
@@ -762,6 +814,8 @@ impl FileDb {
                 phc: s(a, "phc"),
                 created: n(a, "created")?,
                 disabled: a.get("disabled").and_then(crate::util::boolean).unwrap_or(false),
+                // (a file from before display names has none)
+                display: s(a, "display"),
             });
         }
         for t in crate::util::arr(j.get("tokens")?)? {
@@ -775,6 +829,7 @@ impl FileDb {
                 created: n(t, "created")?,
                 expires: n(t, "expires"),
                 last_seen: n(t, "last_seen")?,
+                addr: s(t, "addr").unwrap_or_default(),
             });
         }
         for p in crate::util::arr(j.get("passkeys")?)? {
@@ -809,6 +864,7 @@ impl FileDb {
                                 ("phc", a.phc.as_deref().map_or(Json::Null, Json::from)),
                                 ("created", num(a.created)),
                                 ("disabled", a.disabled.into()),
+                                ("display", a.display.as_deref().map_or(Json::Null, Json::from)),
                             ])
                         })
                         .collect(),
@@ -829,6 +885,7 @@ impl FileDb {
                                 ("created", num(t.created)),
                                 ("expires", t.expires.map_or(Json::Null, num)),
                                 ("last_seen", num(t.last_seen)),
+                                ("addr", t.addr.as_str().into()),
                             ])
                         })
                         .collect(),
@@ -936,8 +993,8 @@ impl Db for FileDb {
         if let Some(t) = self.tokens.iter_mut().find(|t| t.id == id) {
             t.last_seen = at;
         }
-        // (not saved on its own: last_seen is advisory, written with the next change)
-        Ok(())
+        // (verify touches a token at most once a minute, so this writes at most that often)
+        self.save()
     }
     fn insert_passkey(&mut self, p: &Passkey) -> io::Result<u64> {
         if self.passkeys.iter().any(|x| x.cred == p.cred) {
@@ -1058,15 +1115,18 @@ mod tests {
         );
         let (_, member) = acc.sign_in("bo", "a long walk by the harbour", "b", "t").unwrap();
         assert_eq!(member.account, bo.id);
-        // a member adds nobody, mints nothing, resets nobody
+        // a member adds nobody, mints nothing for another, resets nobody
         assert!(matches!(
             acc.create(&member, "cy", SiteRole::Member, Some(GOOD)),
             Err(AuthError::Forbidden(_))
         ));
         assert!(matches!(
-            acc.mint_device(&member, "bo", "ci", None),
+            acc.mint_device(&member, "ada", "ci", None),
             Err(AuthError::Forbidden(_))
         ));
+        // but mints its own
+        let own = acc.mint_device(&member, "bo", "laptop", Some(7)).unwrap();
+        assert_eq!(acc.verify(&own).unwrap().name, "bo");
         assert!(matches!(
             acc.reset_code(&member, "ada"),
             Err(AuthError::Forbidden(_))
@@ -1099,5 +1159,37 @@ mod tests {
             Err(AuthError::Forbidden(_))
         ));
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn display_names_sessions_addresses_and_an_older_file() {
+        assert_eq!(display_ok("  Ada Lovelace "), Ok("Ada Lovelace".into()));
+        assert!(display_ok("   ").is_err());
+        assert!(display_ok(&"é".repeat(65)).is_err());
+        assert_eq!(display_ok(&"é".repeat(64)), Ok("é".repeat(64)));
+        assert!(display_ok("a\u{7}b").is_err() && display_ok("a\nb").is_err());
+        let (acc, path) = accounts("display");
+        acc.bootstrap("ada", GOOD).unwrap();
+        let (tok, p) = acc.sign_in("ada", GOOD, "10.0.0.7", "desktop").unwrap();
+        assert_eq!(acc.set_display(&p, " Ada L. ").unwrap(), "Ada L.");
+        let again = Accounts::new(Box::new(FileDb::open(path.clone()).unwrap()));
+        assert_eq!(
+            again.account(p.account).unwrap().unwrap().display.as_deref(),
+            Some("Ada L.")
+        );
+        let ts = again.tokens_of(&p, "ada").unwrap();
+        let t = ts
+            .iter()
+            .find(|t| t.id == again.verify(&tok).unwrap().token)
+            .unwrap();
+        assert_eq!((t.label.as_str(), t.addr.as_str()), ("desktop", "10.0.0.7"));
+        // a file written before display names and addresses loads, with neither
+        let old = r#"{"next":3,"accounts":[{"id":1,"name":"bo","role":"owner","phc":null,"created":1,"disabled":false}],"tokens":[{"id":2,"sha":"00000000000000000000000000000000000000000000000000000000000000ff","account":1,"kind":"device","label":"ci","created":1,"expires":null,"last_seen":1}],"passkeys":[]}"#;
+        let p2 = path.with_extension("old.json");
+        std::fs::write(&p2, old).unwrap();
+        let o = Accounts::new(Box::new(FileDb::open(p2.clone()).unwrap()));
+        assert_eq!(o.account(1).unwrap().unwrap().display, None);
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(p2);
     }
 }

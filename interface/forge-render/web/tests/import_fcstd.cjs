@@ -112,6 +112,18 @@ const SIZES = process.env.FORGE_WEB_SHOTS ? [[1400, 860], [1600, 1000], [1024, 7
       await t.until(p, (st) => st.ready, "ready", 120000);
       await p.evaluate(() => window.forgecad.loaded);
       await p.evaluate(() => window.forgecad.fc.app_audit(true));
+      // with nothing open the app is Home (research/hosted/HOME.md §2), whose Import is its own
+      // tray; File > Import's dialog is a document's: a new part first, from Home's New > Part
+      await click(p, "docs:new");
+      await t.until(
+        p,
+        (st) => {
+          if (!st.path) click(p, "docs:new:part").catch(() => {});
+          return !!st.path && !st.home?.active;
+        },
+        "a new part from Home",
+        60000,
+      );
       // File: Import… under Open…
       await p.mouse.click(33, 55);
       let st = await placed(p, "file-menu:Import…");

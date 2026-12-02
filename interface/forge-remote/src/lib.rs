@@ -345,6 +345,24 @@ pub fn http_get(remote: &Remote, path: &str) -> Result<(u16, String), String> {
 
 /// One API request on the remote's server (with the remote's token, if any): (status, body).
 fn http(remote: &Remote, method: &str, path: &str, body: Option<&str>) -> Result<(u16, String), String> {
+    let (status, got) = http_raw(
+        remote,
+        method,
+        path,
+        body.map(|b| ("application/json", b.as_bytes())),
+    )?;
+    let (host, _) = split_url(&remote.url)?;
+    let text = String::from_utf8(got).map_err(|_| format!("{host}: the answer is not text"))?;
+    Ok((status, text))
+}
+
+/// One request with a body of any type (a thumbnail's PNG), its answer's bytes as they came.
+fn http_raw(
+    remote: &Remote,
+    method: &str,
+    path: &str,
+    body: Option<(&str, &[u8])>,
+) -> Result<(u16, Vec<u8>), String> {
     use std::io::{Read, Write};
     let (host, _) = split_url(&remote.url)?;
     let address = host
@@ -367,15 +385,18 @@ fn http(remote: &Remote, method: &str, path: &str, body: Option<&str>) -> Result
     if !remote.token.is_empty() {
         req.push_str(&format!("Authorization: Bearer {}\r\n", remote.token));
     }
-    if let Some(b) = body {
+    if let Some((kind, b)) = body {
         req.push_str(&format!(
-            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            "Content-Type: {kind}\r\nContent-Length: {}\r\n",
             b.len()
         ));
     }
     req.push_str("\r\n");
-    req.push_str(body.unwrap_or(""));
-    s.write_all(req.as_bytes()).map_err(|e| format!("{host}: {e}"))?;
+    let mut bytes = req.into_bytes();
+    if let Some((_, b)) = body {
+        bytes.extend_from_slice(b);
+    }
+    s.write_all(&bytes).map_err(|e| format!("{host}: {e}"))?;
     let mut got = vec![];
     s.take(MAX_HTTP as u64 + 1)
         .read_to_end(&mut got)
@@ -383,14 +404,32 @@ fn http(remote: &Remote, method: &str, path: &str, body: Option<&str>) -> Result
     if got.len() > MAX_HTTP {
         return Err(format!("{host}: the answer is over {} MiB", MAX_HTTP >> 20));
     }
-    let text = String::from_utf8(got).map_err(|_| format!("{host}: the answer is not text"))?;
-    let (head, body) = text.split_once("\r\n\r\n").ok_or_else(|| format!("{host}: no answer"))?;
+    let at = got
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| format!("{host}: no answer"))?;
+    let head = String::from_utf8_lossy(&got[..at]).into_owned();
     let status = head
         .split(' ')
         .nth(1)
         .and_then(|c| c.parse().ok())
         .ok_or_else(|| format!("{host}: not an HTTP answer"))?;
-    Ok((status, body.to_string()))
+    Ok((status, got[at + 4..].to_vec()))
+}
+
+/// One request whose body and answer are bytes (`PUT /api/thumbs` with a PNG, `GET` of one).
+pub fn http_bytes(
+    remote: &Remote,
+    method: &str,
+    path: &str,
+    body: Option<(&str, &[u8])>,
+) -> Result<(u16, Vec<u8>), String> {
+    http_raw(remote, method, path, body)
+}
+
+/// A query value, `%XX`-escaped.
+pub fn query_value(s: &str) -> String {
+    encode(s)
 }
 
 /// `%XX` for everything but unreserved characters (a query value).
@@ -510,7 +549,8 @@ pub fn remember(name: &str, url: &str, token: &str, ca: Option<&Path>, project: 
         .and_then(|(_, m)| m.get("projects").cloned())
         .map(|l| l.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect())
         .unwrap_or_default();
-    if !projects.contains(&proj) {
+    // signed in from Home, with no project open: the folders it served before, unchanged
+    if !proj.is_empty() && !projects.contains(&proj) {
         projects.push(proj);
     }
     // every line but the old entry's
@@ -538,9 +578,114 @@ pub fn remember(name: &str, url: &str, token: &str, ca: Option<&Path>, project: 
     if let Some(d) = file.parent() {
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
+    write_private(&file, &out)
+}
+
+/// A remote as the user's remotes.toml has it: what Home's "where" row and Account read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UserRemote {
+    pub name: String,
+    /// Its sync address (`wss://HOST/sync`).
+    pub url: String,
+    /// The token kept for it, if any (a `token_env` one is read from its variable).
+    pub token: Option<String>,
+    pub ca: Option<std::path::PathBuf>,
+    /// The project folders it serves.
+    pub projects: Vec<String>,
+}
+
+impl UserRemote {
+    /// Signed in: a token is kept for it.
+    pub fn signed_in(&self) -> bool {
+        self.token.as_deref().is_some_and(|t| !t.is_empty())
+    }
+
+    /// The [`Remote`] its API requests go to.
+    pub fn remote(&self) -> Remote {
+        Remote {
+            name: self.name.clone(),
+            url: self.url.clone(),
+            token: self.token.clone().unwrap_or_default(),
+            ca: self.ca.clone(),
+        }
+    }
+
+    /// Its web address (`https://HOST`, or `http://HOST:PORT` for a plain one): the page a
+    /// browser opens.
+    pub fn web(&self) -> String {
+        let (scheme, rest) = match (self.url.strip_prefix("wss://"), self.url.strip_prefix("ws://")) {
+            (Some(r), _) => ("https", r),
+            (None, Some(r)) => ("http", r),
+            _ => ("https", self.url.as_str()),
+        };
+        format!("{scheme}://{}", rest.split('/').next().unwrap_or_default())
+    }
+}
+
+/// Every remote in the user's remotes.toml, in the file's order (none if there is no file).
+pub fn user_remotes() -> Vec<UserRemote> {
+    let text = user_file()
+        .and_then(|u| std::fs::read_to_string(u).ok())
+        .unwrap_or_default();
+    let Ok(ss) = sections(&text) else {
+        return vec![];
+    };
+    ss.into_iter()
+        .filter_map(|(h, m)| {
+            let name = h.strip_prefix("remote.")?.to_string();
+            let token = match (m.get("token"), m.get("token_env")) {
+                (Some(t), _) => Some(t.clone()),
+                (None, Some(v)) if v.starts_with("FORGECAD_") => std::env::var(v).ok(),
+                _ => None,
+            };
+            Some(UserRemote {
+                name,
+                url: m.get("url").cloned().unwrap_or_default(),
+                token,
+                ca: m.get("ca").map(std::path::PathBuf::from),
+                projects: m
+                    .get("projects")
+                    .map(|l| {
+                        l.split(',')
+                            .map(|p| p.trim().to_string())
+                            .filter(|p| !p.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            })
+        })
+        .collect()
+}
+
+/// Forgets the token kept for the remote `name` in the user's remotes.toml (signing out here):
+/// its address and folders stay, so signing in again needs only the password.
+pub fn forget(name: &str) -> Result<(), String> {
+    let file = user_file().ok_or("no configuration folder for remotes.toml")?;
+    let old = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let head = format!("[remote.{name}]");
+    let mut out = String::new();
+    let mut inside = false;
+    for line in old.lines() {
+        let l = line.trim();
+        if l.starts_with('[') {
+            inside = l == head;
+        }
+        let key = l.split('=').next().unwrap_or("").trim();
+        if inside && (key == "token" || key == "token_env") {
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    write_private(&file, &out)
+}
+
+/// Writes the user's file through a temporary one, the user's alone (0600 where that means
+/// something).
+fn write_private(file: &Path, text: &str) -> Result<(), String> {
+    use std::io::Write;
     let tmp = file.with_extension("toml.tmp");
     {
-        use std::io::Write;
         let mut o = std::fs::OpenOptions::new();
         o.write(true).create(true).truncate(true);
         #[cfg(unix)]
@@ -549,9 +694,21 @@ pub fn remember(name: &str, url: &str, token: &str, ca: Option<&Path>, project: 
             o.mode(0o600);
         }
         let mut f = o.open(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        f.write_all(out.as_bytes()).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        f.write_all(text.as_bytes())
+            .map_err(|e| format!("{}: {e}", tmp.display()))?;
     }
-    std::fs::rename(&tmp, &file).map_err(|e| format!("{}: {e}", file.display()))
+    std::fs::rename(&tmp, file).map_err(|e| format!("{}: {e}", file.display()))
+}
+
+/// One API request (`GET`, or `POST` with a JSON body) on the remote's server, with its token:
+/// (status, body). What the app's Account page asks.
+pub fn http_send(
+    remote: &Remote,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+) -> Result<(u16, String), String> {
+    http(remote, method, path, body)
 }
 
 /// Whether a refusal or a remote's error is one a sign-in fixes (no credentials for the remote,
