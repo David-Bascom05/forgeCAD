@@ -1087,8 +1087,10 @@ fn what_is_drawn_against_what_is_checked() {
             // ledger (forge-machine-builder tests/shipped_models.rs), named by certification
             let ledgered = matches!(b.drawn, Source::Model(_))
                 && matches!(b.checked, Source::Part(_))
-                && forge_machine_builder::models::shipped_index(&def.name)
-                    .is_some_and(|ms| ms.iter().any(|m| m.body.as_deref() == Some(b.body.as_str()) && m.uncontained.is_some()));
+                && forge_machine_builder::models::shipped_index(&def.name).is_some_and(|ms| {
+                    ms.iter()
+                        .any(|m| m.body.as_deref() == Some(b.body.as_str()) && m.uncontained.is_some())
+                });
             if !same && !display && !ledgered {
                 gaps.push(format!(
                     "{} {}: drawn {:?}, checked {:?}",

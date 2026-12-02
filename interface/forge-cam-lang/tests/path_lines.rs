@@ -8,15 +8,26 @@ use std::path::Path;
 #[test]
 fn clamp_bar_s_jaw_contacts_are_on_its_contour_s_lines_and_no_tool_change_is_on_a_path() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/machined");
-    let cam = forge_cam_lang::run(&std::fs::read_to_string(dir.join("clamp_bar_cam.fg")).unwrap(), &dir);
+    let cam = forge_cam_lang::run(
+        &std::fs::read_to_string(dir.join("clamp_bar_cam.fg")).unwrap(),
+        &dir,
+    );
     assert!(cam.ok, "{:?}", cam.errors);
     let p = &cam.programs[0];
     let text = p.text.as_deref().unwrap();
     let lines: Vec<&str> = text.lines().collect();
     // one range per path, in the program's order, apart and within the text
     assert!(p.path_lines.len() >= p.ops.len(), "{:?}", p.path_lines);
-    assert!(p.path_lines.windows(2).all(|w| w[0].2 < w[1].1), "{:?}", p.path_lines);
-    assert!(p.path_lines.iter().all(|&(_, a, b)| 1 <= a && a <= b && b <= lines.len()));
+    assert!(
+        p.path_lines.windows(2).all(|w| w[0].2 < w[1].1),
+        "{:?}",
+        p.path_lines
+    );
+    assert!(
+        p.path_lines
+            .iter()
+            .all(|&(_, a, b)| 1 <= a && a <= b && b <= lines.len())
+    );
     let in_path = |l: usize| p.path_lines.iter().any(|&(_, a, b)| a <= l && l <= b);
     for (i, l) in lines.iter().enumerate() {
         if l.contains("M6") || l.contains("M06") || l.contains("G28") {
@@ -37,7 +48,10 @@ fn clamp_bar_s_jaw_contacts_are_on_its_contour_s_lines_and_no_tool_change_is_on_
         .collect();
     assert!(!jaw.is_empty(), "the contour passes over the jaw's box");
     for l in jaw {
-        assert!(ranges.iter().any(|&&(_, a, b)| a <= l && l <= b), "line {l}: {ranges:?}");
+        assert!(
+            ranges.iter().any(|&&(_, a, b)| a <= l && l <= b),
+            "line {l}: {ranges:?}"
+        );
     }
 }
 
@@ -54,10 +68,14 @@ fn clamp_bar_holds_the_same_jaw_contacts_where_the_work_offset_record_is_dropped
     for f in ["clamp_bar_cam.fg", "clamp_bar.fg"] {
         std::fs::copy(machined.join(f), dir.join(f)).unwrap();
     }
-    let fanuc = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kernel/forge-post/data/fanuc.toml")).unwrap();
-    let nowcs = fanuc
-        .replace("wcs = \"G{n}\"", "wcs = \"\"")
-        .replacen("name = \"fanuc\"", "name = \"nowcs\"", 1);
+    let fanuc = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kernel/forge-post/data/fanuc.toml"),
+    )
+    .unwrap();
+    let nowcs =
+        fanuc
+            .replace("wcs = \"G{n}\"", "wcs = \"\"")
+            .replacen("name = \"fanuc\"", "name = \"nowcs\"", 1);
     assert_ne!(nowcs, fanuc);
     std::fs::write(dir.join("cam/posts/nowcs.toml"), nowcs).unwrap();
     let src = std::fs::read_to_string(dir.join("clamp_bar_cam.fg")).unwrap();

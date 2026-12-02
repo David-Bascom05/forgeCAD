@@ -225,7 +225,10 @@ fn people_offline_refusals_and_release_in_the_app() {
     until(&mut h, &mut bo, "offline", |g| {
         collab(g).is_some_and(|c| c.offline)
     });
-    assert!(collab(&h.gui).unwrap().people.is_empty(), "no stale bubbles offline");
+    assert!(
+        collab(&h.gui).unwrap().people.is_empty(),
+        "no stale bubbles offline"
+    );
     h.gui
         .shell
         .fg

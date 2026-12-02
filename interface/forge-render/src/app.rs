@@ -532,8 +532,8 @@ fn open_dialog() -> Option<String> {
         .add_filter(
             "Parts, drawings and models",
             &[
-                "fg", "dwg", "DWG", "step", "stp", "STEP", "STP", "igs", "iges", "x_t", "x_b", "brep", "stl", "3mf", "obj",
-                "FCStd", "fcstd", "FCSTD",
+                "fg", "dwg", "DWG", "step", "stp", "STEP", "STP", "igs", "iges", "x_t", "x_b", "brep", "stl",
+                "3mf", "obj", "FCStd", "fcstd", "FCSTD",
             ],
         )
         .add_filter("Forge parts", &["fg"])

@@ -26,13 +26,16 @@ pub mod schema;
 pub mod toollib;
 pub mod turnview;
 mod ui;
-pub use ui::{Empty, check_project_post, empty_words, first_issue, issue_counts, new_project_post, project_posts, release_check};
 pub use ui::{
     Blocked, disabled_why, groups, release_block, release_words, status_fix, status_fix_tip, status_line,
 };
 pub use ui::{
     CYCLE_TIP, alt_clear_words, certified_words, check_lines, cycle_words, machine_gaps, on_envelopes,
     said_words, text_panel_h,
+};
+pub use ui::{
+    Empty, check_project_post, empty_words, first_issue, issue_counts, new_project_post, project_posts,
+    release_check,
 };
 
 use doc::{Edit, Role, Stmt};
@@ -750,7 +753,9 @@ impl CamWs {
         {
             return said.clone();
         }
-        let inner = val.find('"').map_or("", |q| val[q + 1..].split('"').next().unwrap_or(""));
+        let inner = val
+            .find('"')
+            .map_or("", |q| val[q + 1..].split('"').next().unwrap_or(""));
         let said = match self.parts.first() {
             Some(p) if !p.src.is_empty() => forge_cam_lang::chain_words(&p.src, &self.dir, inner),
             _ => (false, "the part is not read".to_string()),
@@ -769,7 +774,9 @@ impl CamWs {
         }
         let setup = d.setup.clone();
         if self.chain_drawn.as_ref().is_none_or(|(k, _)| *k != val) {
-            let inner = val.find('"').map_or("", |q| val[q + 1..].split('"').next().unwrap_or(""));
+            let inner = val
+                .find('"')
+                .map_or("", |q| val[q + 1..].split('"').next().unwrap_or(""));
             let lines = match self.parts.first() {
                 Some(p) if !p.src.is_empty() => forge_cam_lang::chain_lines(&p.src, &self.dir, inner),
                 _ => vec![],
@@ -812,7 +819,11 @@ impl CamWs {
                 // Simulation > Checks, at the first issue (the host opens the tab: `issue_at`)
                 // a refusal is the tab's first row (its top); else the first op not certified
                 let refused = self.run.as_ref().is_some_and(|r| !fixes::of_run(r).is_empty());
-                self.issue_at = Some(if refused { String::new() } else { ui::first_issue(self).unwrap_or_default() });
+                self.issue_at = Some(if refused {
+                    String::new()
+                } else {
+                    ui::first_issue(self).unwrap_or_default()
+                });
             }
             Cmd::ShowFix(k) => {
                 if let Some(f) = self
@@ -1416,7 +1427,16 @@ impl CamWs {
             let second = !get("from").is_empty();
             return LATHE_KW
                 .iter()
-                .map(|k| (*k, if second && matches!(*k, "bar" | "front") { String::new() } else { get(k) }))
+                .map(|k| {
+                    (
+                        *k,
+                        if second && matches!(*k, "bar" | "front") {
+                            String::new()
+                        } else {
+                            get(k)
+                        },
+                    )
+                })
                 .collect();
         }
         // a stock call of its keyword arguments that are given

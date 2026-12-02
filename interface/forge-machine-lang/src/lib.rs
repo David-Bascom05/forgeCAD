@@ -828,15 +828,15 @@ pub fn real_trees(
     (trees, left)
 }
 
-
 /// Mesh files a host supplies for a machine's shipped models (file name, as the shipped index
 /// lists it, to its bytes): forge_machine_builder::models::shipped_meshes natively, the same
 /// files fetched on the web. The check reads nothing itself, so native = wasm on the same bytes.
 pub type HostMeshes = std::collections::BTreeMap<String, Vec<u8>>;
 
 fn supplied() -> &'static std::sync::Mutex<std::collections::BTreeMap<String, std::sync::Arc<HostMeshes>>> {
-    static S: std::sync::OnceLock<std::sync::Mutex<std::collections::BTreeMap<String, std::sync::Arc<HostMeshes>>>> =
-        std::sync::OnceLock::new();
+    static S: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::BTreeMap<String, std::sync::Arc<HostMeshes>>>,
+    > = std::sync::OnceLock::new();
     S.get_or_init(Default::default)
 }
 
@@ -885,7 +885,9 @@ impl Geometry {
     pub fn words(&self) -> String {
         match self {
             Geometry::Mesh { sag } => format!("the maker's mesh grown by its measured sag ({sag} mm)"),
-            Geometry::Envelope => "its containing envelope (the maker's mesh grown by its sag, in boxes)".into(),
+            Geometry::Envelope => {
+                "its containing envelope (the maker's mesh grown by its sag, in boxes)".into()
+            }
             Geometry::Part => "its measured part".into(),
             Geometry::Prims => "its record's envelope".into(),
         }
@@ -901,7 +903,10 @@ impl Geometry {
 pub fn collision_trees(
     def: &MachineDef,
     meshes: &HostMeshes,
-) -> (forge_machine::collide::Trees, std::collections::BTreeMap<String, Geometry>) {
+) -> (
+    forge_machine::collide::Trees,
+    std::collections::BTreeMap<String, Geometry>,
+) {
     use std::sync::{Arc, Mutex, OnceLock};
     type Cache = Mutex<std::collections::HashMap<u64, Option<Arc<forge_machine::mesh::Tree>>>>;
     static CACHE: OnceLock<Cache> = OnceLock::new();
@@ -914,7 +919,11 @@ pub fn collision_trees(
         let Some(fill) = b.solid.clone() else {
             how.insert(
                 b.name.clone(),
-                if trees.contains_key(&b.name) { Geometry::Part } else { Geometry::Prims },
+                if trees.contains_key(&b.name) {
+                    Geometry::Part
+                } else {
+                    Geometry::Prims
+                },
             );
             continue;
         };
@@ -970,7 +979,7 @@ fn mesh_tree(
     sag: f64,
     fill: std::sync::Arc<forge_machine::mesh::Tree>,
 ) -> Result<forge_machine::mesh::Tree, String> {
-    use forge_machine_builder::model_files::{read, Piece};
+    use forge_machine_builder::model_files::{Piece, read};
     let piece = Piece::join(&read(&m.file, bytes)?);
     let mut boxes = Vec::with_capacity(piece.tri.len());
     for t in &piece.tri {

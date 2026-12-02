@@ -42,7 +42,11 @@ fn ready(g: &Gui) -> bool {
 
 #[test]
 fn a_restricted_part_shows_in_full_and_never_opens() {
-    let scale = if std::env::var("FORGE_SHOTS").is_ok() { 2.0 } else { 1.0 };
+    let scale = if std::env::var("FORGE_SHOTS").is_ok() {
+        2.0
+    } else {
+        1.0
+    };
     let Ok(mut h) = Headless::new((1280.0, 800.0), scale) else {
         eprintln!("no GPU adapter: skipped");
         return;
@@ -54,9 +58,15 @@ fn a_restricted_part_shows_in_full_and_never_opens() {
     for f in ["base.fg", "link.fg"] {
         std::fs::copy(Path::new(ROBOT).join(f), srv.join("acme").join(f)).unwrap();
     }
-    std::fs::copy(Path::new(ROBOT).join("finger.fg"), srv.join("acme/purchased/finger.fg")).unwrap();
+    std::fs::copy(
+        Path::new(ROBOT).join("finger.fg"),
+        srv.join("acme/purchased/finger.fg"),
+    )
+    .unwrap();
     // accounts: the owner, and ana, an editor of acme kept out of acme/purchased
-    let acc = Accounts::new(Box::new(FileDb::open(srv.join(".forgecad/server/accounts.json")).unwrap()));
+    let acc = Accounts::new(Box::new(
+        FileDb::open(srv.join(".forgecad/server/accounts.json")).unwrap(),
+    ));
     acc.bootstrap("owner", PW).unwrap();
     let (_, own) = acc.sign_in("owner", PW, "127.0.0.1", "test").unwrap();
     let (ana, _) = acc
@@ -109,7 +119,10 @@ fn a_restricted_part_shows_in_full_and_never_opens() {
     assert!(h.until(|g| !g.loading()));
     let s = h.gui.fg.as_ref().unwrap();
     assert_eq!(s.restricted, vec!["purchased/finger.fg".to_string()]);
-    assert!(!pa.join("acme/purchased/finger.fg").exists(), "no source came to the clone");
+    assert!(
+        !pa.join("acme/purchased/finger.fg").exists(),
+        "no source came to the clone"
+    );
     // the assembly built, the finger in place (no part-file error)
     let p = h.gui.shell.fg.as_ref().unwrap();
     assert!(
@@ -160,7 +173,9 @@ fn a_restricted_part_shows_in_full_and_never_opens() {
 }
 
 fn shot(h: &Headless, name: &str) {
-    let Ok(dir) = std::env::var("FORGE_SHOTS") else { return };
+    let Ok(dir) = std::env::var("FORGE_SHOTS") else {
+        return;
+    };
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(Path::new(&dir).join(format!("{name}.png")), h.png().unwrap()).unwrap();
 }

@@ -60,8 +60,6 @@ pub mod gui_markup;
 mod gui_overlay;
 #[path = "gui_record.rs"]
 pub mod gui_record;
-#[path = "gui_urdf.rs"]
-pub mod gui_urdf;
 #[path = "gui_sheet.rs"]
 mod gui_sheet;
 #[path = "gui_simplify.rs"]
@@ -72,6 +70,8 @@ pub mod gui_speech;
 mod gui_studio;
 #[path = "gui_thermo.rs"]
 mod gui_thermo;
+#[path = "gui_urdf.rs"]
+pub mod gui_urdf;
 #[path = "gui_versions.rs"]
 pub mod gui_versions;
 
@@ -1938,7 +1938,15 @@ impl Gui {
                 let c = self.shell.theme.accent;
                 let c = [c.r(), c.g(), c.b()].map(|x| x as f32 / 255.0);
                 let eye = gui_camsim::eye_of(&v.nav.camera, v.size);
-                gui_camsim::part_lines(st, &eye, &setup, lines, [c[0], c[1], c[2], 1.0], &mut world, &mut behind);
+                gui_camsim::part_lines(
+                    st,
+                    &eye,
+                    &setup,
+                    lines,
+                    [c[0], c[1], c[2], 1.0],
+                    &mut world,
+                    &mut behind,
+                );
             }
             let marks = {
                 let quiet = self
@@ -2851,7 +2859,10 @@ impl Gui {
             .find(|&e| forge_agent::select::describe(body, e) == describe)
             .ok_or_else(|| format!("no edge of the part is `{describe}`"))?;
         let name = forge_agent::select::name(body, e);
-        let handle = forge_agent::select::handles(body).get(&name).cloned().ok_or("the edge has no handle")?;
+        let handle = forge_agent::select::handles(body)
+            .get(&name)
+            .cloned()
+            .ok_or("the edge has no handle")?;
         let w = self.shell.cam.as_mut().ok_or("no machining document open")?;
         if w.op_dlg.is_none() {
             return Err("no op dialog".into());
@@ -3298,9 +3309,15 @@ impl Gui {
                                 .restricted
                                 .iter()
                                 .find(|l| {
-                                    o.file == **l || o.file == format!("?{l}") || o.file.ends_with(&format!("/{l}"))
+                                    o.file == **l
+                                        || o.file == format!("?{l}")
+                                        || o.file.ends_with(&format!("/{l}"))
                                 })
-                                .map(|l| crate::shell::fgasm::restricted_hint(s.restricted_at.get(l).map(String::as_str))),
+                                .map(|l| {
+                                    crate::shell::fgasm::restricted_hint(
+                                        s.restricted_at.get(l).map(String::as_str),
+                                    )
+                                }),
                         })
                         .collect(),
                     dir,
@@ -3321,7 +3338,11 @@ impl Gui {
                 }
                 ap.bom_spec = a.bom_spec.clone();
                 ap.explode_views = a.explodes.clone();
-                if ap.explode_view.as_ref().is_some_and(|n| !a.explodes.iter().any(|v| &v.name == n)) {
+                if ap
+                    .explode_view
+                    .as_ref()
+                    .is_some_and(|n| !a.explodes.iter().any(|v| &v.name == n))
+                {
                     ap.explode_view = None;
                 }
                 ap.expects = a.expects.clone();

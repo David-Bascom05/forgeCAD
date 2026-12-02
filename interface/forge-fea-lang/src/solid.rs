@@ -1,9 +1,9 @@
 //! CAD-bound Tet10 preprocessing shared by the CLI and interactive workbench.
 pub mod boundary;
-mod cases;
-mod face_size;
 pub mod calculix;
+mod cases;
 pub mod deck;
+mod face_size;
 pub mod results;
 pub use cases::set_active_case;
 pub use forge_fea::cell_faces;

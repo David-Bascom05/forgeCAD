@@ -486,7 +486,10 @@ mod tests {
     fn reasons_read_as_sentences() {
         assert_eq!(refusal_words("no param boss.d"), "boss has no parameter d.");
         assert_eq!(refusal_words("no param w"), "There is no parameter w.");
-        assert_eq!(refusal_words("you can view this part, not edit it"), "You can view this part, not edit it.");
+        assert_eq!(
+            refusal_words("you can view this part, not edit it"),
+            "You can view this part, not edit it."
+        );
         assert_eq!(
             sentence("the name or password is wrong, or the sign-in has ended"),
             "The name or password is wrong, or the sign-in has ended."

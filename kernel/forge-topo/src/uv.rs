@@ -606,7 +606,13 @@ mod tests {
             let raw = samples.iter().map(|&p| body.face(f).surface.project(p)).collect();
             let reference = draw(&body, f, raw);
             let bits = |uv: Point2| [uv.x.to_bits(), uv.y.to_bits()];
-            assert!(actual.0.into_iter().map(bits).eq(reference.0.into_iter().map(bits)));
+            assert!(
+                actual
+                    .0
+                    .into_iter()
+                    .map(bits)
+                    .eq(reference.0.into_iter().map(bits))
+            );
             assert_eq!(actual.1, reference.1);
         }
     }

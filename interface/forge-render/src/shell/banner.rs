@@ -161,7 +161,13 @@ impl Shell {
             f.layout_job(job)
         });
         let h = theme::CONTROL_H + 2.0 * S1 + 2.0;
-        let w = 2.0 * S3 + 18.0 + S2 + head.size().x + S2 + body.size().x + if sign { S2 + button_w } else { 0.0 };
+        let w = 2.0 * S3
+            + 18.0
+            + S2
+            + head.size().x
+            + S2
+            + body.size().x
+            + if sign { S2 + button_w } else { 0.0 };
         let top = v.top() + 10.0 + h + S2;
         let r = Rect::from_min_size(pos2(v.center().x - w * 0.5, top), vec2(w, h));
         let p = ui.painter().clone();
@@ -190,14 +196,23 @@ impl Shell {
         self.note("sync-banner", r);
         if sign {
             let b = Rect::from_min_size(
-                pos2(r.right() - S1 - 2.0 - button_w, r.center().y - theme::CONTROL_H * 0.5),
+                pos2(
+                    r.right() - S1 - 2.0 - button_w,
+                    r.center().y - theme::CONTROL_H * 0.5,
+                ),
                 vec2(button_w, theme::CONTROL_H),
             );
             let resp = ui.interact(b, ui.scope_id().with("sync-banner:signin"), Sense::click());
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Sign in…"));
             p.rect_filled(b, theme::R1, if resp.hovered() { t.hover } else { t.raised });
             p.rect_stroke(b, theme::R1, Stroke::new(1.0, t.line), StrokeKind::Inside);
-            p.text(b.center(), Align2::CENTER_CENTER, "Sign in…", theme::small(), t.ink);
+            p.text(
+                b.center(),
+                Align2::CENTER_CENTER,
+                "Sign in…",
+                theme::small(),
+                t.ink,
+            );
             self.note("sync-banner:signin", b);
             #[cfg(not(target_arch = "wasm32"))]
             if resp.clicked() && self.signin.is_none() {
