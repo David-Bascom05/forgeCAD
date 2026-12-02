@@ -1690,7 +1690,9 @@ impl Gui {
                     crate::shell::fea_ribbon::Kind::Shell
                 };
                 gui_fea_view::press(ui.ctx(), shell.fea_tools.kind, keys);
-                fea_action = if session.is_solid_assembly() {
+                // egui may run this closure twice in a frame (a discard pass), the second with
+                // the input already taken: a press is in the first pass's answer, kept
+                let shown = if session.is_solid_assembly() {
                     gui_fea_assembly_view::solids::show(ui, shell.view_rect, session, &mut shell.places)
                 } else if session.is_assembly() {
                     gui_fea_assembly_view::show(ui, shell.view_rect, session, &mut shell.places)
@@ -1699,6 +1701,9 @@ impl Gui {
                 } else {
                     gui_fea_view::show(ui, shell.view_rect, session, &mut shell.places)
                 };
+                if shown.is_some() {
+                    fea_action = shown;
+                }
                 shell.fea_tools.state = gui_fea_view::reported(ui.ctx());
             }
         });
