@@ -43,6 +43,12 @@ pub struct Built {
     pub tris: Vec<Tri>,
     pub instances: Vec<GpuInstance>,
     pub bounds: Option<Aabb>,
+    /// Each triangle's part and B-rep face, in `tris`'s order: what a decal is found by.
+    pub tri_faces: Vec<(u32, u32)>,
+    /// The decals (`decal.rs`) on the parts, and each triangle's bits of them (bit k: the k-th
+    /// decal lies on it); empty: none.
+    pub decals: Vec<crate::decal::DecalDraw>,
+    pub decal_mask: Vec<u32>,
 }
 
 /// An octahedral normal, as the mesh stores it, back to a unit vector.
@@ -140,8 +146,17 @@ impl Built {
                 .collect();
             let tree = Bvh::build(&boxes, bvh::LEAF);
             let (node0, tri0) = (out.nodes.len() as u32, out.tris.len() as u32);
+            let lod0 = &parts[p].lods[0];
             for &k in &tree.order {
                 let (c, n) = tris[k as usize];
+                // (a soup of triangles has no faces: none a decal names)
+                let at = lod0.faces.partition_point(|f| f.first_tri + f.tris <= k);
+                let face = lod0
+                    .faces
+                    .get(at)
+                    .filter(|f| f.first_tri <= k)
+                    .map_or(u32::MAX, |f| f.face);
+                out.tri_faces.push((p as u32, face));
                 out.tris.push(Tri {
                     p0: c[0],
                     e1: c[1] - c[0],
@@ -203,6 +218,34 @@ impl Built {
         }
         out.top = top;
         out
+    }
+
+    /// The decals of parts, in stacking order (the first `MAX_DECALS`): each triangle of their
+    /// faces gets its bit.
+    pub fn set_decals(&mut self, decals: &[(u32, &crate::decal::Decals)]) {
+        self.decals.clear();
+        let mut on: Vec<(u32, Vec<u32>)> = vec![];
+        for (part, d) in decals {
+            for x in &d.list {
+                if self.decals.len() < crate::decal::MAX_DECALS {
+                    self.decals.push(x.clone());
+                    on.push((*part, x.faces.clone()));
+                }
+            }
+        }
+        self.decal_mask = if on.is_empty() {
+            vec![]
+        } else {
+            self.tri_faces
+                .iter()
+                .map(|(p, f)| {
+                    on.iter()
+                        .enumerate()
+                        .filter(|(_, (q, fs))| q == p && fs.contains(f))
+                        .fold(0u32, |m, (k, _)| m | 1 << k)
+                })
+                .collect()
+        };
     }
 
     /// The nearest hit: distance, triangle, barycentrics, instance.

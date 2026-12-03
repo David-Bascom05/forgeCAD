@@ -41,6 +41,8 @@ fn collar() -> Setup {
         machine: None,
         place: None,
         fixtures: vec![],
+        start: None,
+        grip_r: None,
     }
 }
 

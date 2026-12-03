@@ -14,8 +14,19 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// The tools a part file takes, on the command line and over `serve`/`mcp`.
-pub const COMMANDS: [&str; 10] = [
-    "build", "check", "query", "measure", "render", "export", "edit", "diff", "cam", "bend",
+pub const COMMANDS: [&str; 12] = [
+    "build",
+    "check",
+    "query",
+    "measure",
+    "render",
+    "export",
+    "edit",
+    "diff",
+    "cam",
+    "bend",
+    "schematic",
+    "pcb",
 ];
 
 /// A tool's arguments: the file, and its words (a selector, the refs to measure, the view, the
@@ -33,6 +44,8 @@ pub struct Args {
     /// `edit`: the version (`version` in a reply) the ops were written against; refused if the
     /// file has moved on.
     pub base: Option<String>,
+    /// `build`, `check`: the configuration of a part family to build (its `configs` row).
+    pub config: Option<String>,
 }
 
 /// A tool's answer: plain text, its typed JSON, and the bytes of a picture or a file.
@@ -47,11 +60,12 @@ pub struct Reply {
 pub struct Session {
     root: Option<PathBuf>,
     writable: bool,
+    schematic: forge_lang::schematic::Cache,
     /// Each file's stages, by its real path.
     caches: HashMap<PathBuf, Cache>,
 }
 
-fn fail(msg: impl Into<String>) -> Reply {
+pub(crate) fn fail(msg: impl Into<String>) -> Reply {
     let msg = msg.into();
     Reply {
         ok: false,
@@ -70,6 +84,24 @@ fn typed(e: &Error, src: &str) -> Reply {
         json: Json::obj(vec![("ok", false.into()), ("error", j)]),
         png: None,
     }
+}
+
+/// An export refused (`forge_lang::export::refusal`): a failed build, naming the feature and with
+/// the build's fixes, or a body that is not a valid solid, with its check problems. No file.
+fn refused(run: &Run, src: &str) -> Option<Reply> {
+    let r = forge_lang::export::refusal(run)?;
+    let mut text = format!("error {}: {}", r.kind(), r.text());
+    for fx in r.fixes() {
+        let mut s = String::new();
+        fx.json().write(&mut s);
+        text.push_str(&format!("\n  fix: {s}"));
+    }
+    Some(Reply {
+        ok: false,
+        text,
+        json: Json::obj(vec![("ok", false.into()), ("error", r.json(src))]),
+        png: None,
+    })
 }
 
 fn obj_push(j: &mut Json, k: &str, v: Json) {
@@ -129,6 +161,67 @@ impl Session {
             root,
             writable,
             caches: HashMap::new(),
+            schematic: Default::default(),
+        }
+    }
+
+    fn pcb_reply(&self, path: &Path, src: &str, words: &[String]) -> Reply {
+        use forge_lang::pcb;
+        let mut json = pcb::query(src, path.parent(), self.root.as_deref(), words)
+            .unwrap_or_else(|err| err.json_for(pcb::SCHEMA));
+        obj_push(&mut json, "version", version(src).into());
+        Reply {
+            ok: json.get("ok") == Some(&Json::Bool(true)),
+            text: json.to_string(),
+            json,
+            png: None,
+        }
+    }
+
+    fn schematic_reply(&mut self, path: &Path, src: &str, words: &[String]) -> Reply {
+        if words == ["pdf"] {
+            let result = forge_lang::schematic::compile(src, path.parent(), self.root.as_deref())
+                .and_then(|(d, c)| forge_lang::schematic::sheet_pdf(&d, &c));
+            return match result {
+                Ok(bytes) => Reply {
+                    ok: true,
+                    text: format!("{} bytes", bytes.len()),
+                    json: Json::obj(vec![
+                        ("ok", true.into()),
+                        ("media_type", "application/pdf".into()),
+                        ("mime", "application/pdf".into()),
+                        ("format", "pdf".into()),
+                        ("version", version(src).into()),
+                    ]),
+                    png: Some(bytes),
+                },
+                Err(e) => Reply {
+                    ok: false,
+                    text: e.message.clone(),
+                    json: e.json(),
+                    png: None,
+                },
+            };
+        }
+        let result = self.schematic.query(path, self.root.as_deref(), src, words);
+        let ok = result.is_ok();
+        let mut json = result.unwrap_or_else(|err| err.json());
+        obj_push(&mut json, "version", version(src).into());
+        Reply {
+            ok,
+            text: json.to_string(),
+            json,
+            png: None,
+        }
+    }
+    fn edited_report(&mut self, path: &Path, text: &str) -> Reply {
+        if forge_lang::pcb::is_document(text) {
+            self.pcb_reply(path, text, &[])
+        } else if forge_lang::schematic::is_document(text) {
+            self.schematic_reply(path, text, &[])
+        } else {
+            let run = self.run_src(path, text, true);
+            Self::report(&run, text)
         }
     }
 
@@ -189,7 +282,8 @@ impl Session {
             );
         }
         Reply {
-            ok: run.ok(),
+            // a part that built but is no valid solid is a failed build
+            ok: run.succeeded(),
             text: report::text(run, src),
             json,
             png: None,
@@ -205,17 +299,36 @@ impl Session {
             return fail("--base goes with edit");
         }
         let r = match cmd {
-            "build"
-                if self
-                    .read(&a.file)
-                    .is_ok_and(|(_, src)| forge_lang::robot::is_robot(&src)) =>
-            {
-                self.build_robot(a)
-            }
-            "build" => self.built(&a.file).map(|(run, src)| Self::report(&run, &src)),
-            "check" => self.read(&a.file).map(|(p, src)| {
-                let run = self.run_src(&p, &src, false);
-                Self::report(&run, &src)
+            "build" | "check" => self.read(&a.file).and_then(|(path, src)| {
+                let src = match &a.config {
+                    None => src,
+                    Some(row) => forge_lang::configs::choose(&src, row).map_err(|e| e.to_string())?,
+                };
+                if forge_lang::pcb::is_document(&src) {
+                    return Ok(if cmd == "check" {
+                        self.pcb_reply(&path, &src, &["drc".into()])
+                    } else {
+                        self.pcb_reply(&path, &src, &a.words)
+                    });
+                }
+                if forge_lang::schematic::is_document(&src) {
+                    let mut r = self.schematic_reply(&path, &src, &a.words);
+                    if cmd == "check" && r.json.get("erc_ok") == Some(&Json::Bool(false)) {
+                        r.ok = false;
+                        if let Json::Obj(fields) = &mut r.json
+                            && let Some((_, ok)) = fields.iter_mut().find(|(k, _)| k == "ok")
+                        {
+                            *ok = false.into();
+                        }
+                        r.text = r.json.to_string();
+                    }
+                    return Ok(r);
+                }
+                if cmd == "build" && forge_lang::urdf::is_setup(&src) {
+                    return self.build_setup(a);
+                }
+                let run = self.run_src(&path, &src, cmd == "build");
+                Ok(Self::report(&run, &src))
             }),
             "query" => self.query(a),
             "measure" => self.measure(a),
@@ -225,12 +338,22 @@ impl Session {
             "diff" => self.diff(a),
             "cam" => self.cam(a),
             "bend" => self.bend(a),
+            "pcb" => self.read(&a.file).map(|(p, s)| self.pcb_reply(&p, &s, &a.words)),
+            "schematic" => self
+                .read(&a.file)
+                .map(|(path, src)| self.schematic_reply(&path, &src, &a.words)),
             _ => Err(format!(
                 "unknown command '{cmd}' ({}; a part changes by edit F OP)",
                 COMMANDS.join(" ")
             )),
         };
-        r.unwrap_or_else(fail)
+        let mut r = r.unwrap_or_else(fail);
+        // a refused or failed export, program or sheet carries no file: nothing to write, over
+        // MCP or on the command line (research/kernel-audit/export-integrity.md)
+        if !r.ok && matches!(cmd, "export" | "cam" | "bend") {
+            r.png = None;
+        }
+        r
     }
 
     /// `bend F [sheet]`: a bending document's reply (`forgecad.bending/1`): the press-brake
@@ -345,6 +468,10 @@ impl Session {
             }
             c => format!("certification: {c}\n"),
         });
+        // what each placed setup was checked against on its machine, and what that leaves out
+        for m in &cam.machines {
+            text.push_str(&format!("  {}: {}\n", m.setup, m.words()));
+        }
         let file = if a.words.first().is_some_and(|w| w == "sheet") {
             Some(cam.sheet().into_bytes())
         } else {
@@ -379,7 +506,11 @@ impl Session {
                     post: p.post.clone(),
                     text: p.text.clone(),
                     error: p.error.clone(),
-                    certified: if p.text.is_none() { "no".into() } else { cert.clone() },
+                    certified: if p.text.is_none() {
+                        "no".into()
+                    } else {
+                        cert.clone()
+                    },
                     setup: None,
                 })
                 .collect()
@@ -579,10 +710,33 @@ impl Session {
         if a.at.is_some()
             && matches!(
                 what,
-                "stat" | "check" | "file" | "handles" | "params" | "features"
+                "stat" | "check" | "file" | "handles" | "params" | "features" | "configs"
             )
         {
             return Err("--at goes with a selector, measure and render".into());
+        }
+        if what != "file" {
+            let (path, src) = self.read(&a.file)?;
+            if forge_lang::pcb::is_document(&src) {
+                if a.at.is_some() {
+                    return Err("--at is unsupported for PCB queries".into());
+                }
+                return Ok(self.pcb_reply(&path, &src, &a.words));
+            }
+            if forge_lang::schematic::is_document(&src) {
+                if a.at.is_some() {
+                    return Err("--at is unsupported for schematic queries".into());
+                }
+                let words = match what {
+                    "stat" => vec!["summary".into()],
+                    "check" => vec!["erc".into()],
+                    _ => a.words.clone(),
+                };
+                return Ok(self.schematic_reply(&path, &src, &words));
+            }
+        }
+        if what == "ik" {
+            return self.query_ik(a);
         }
         match what {
             "stat" => return self.built(&a.file).map(|(run, src)| Self::report(&run, &src)),
@@ -599,6 +753,50 @@ impl Session {
                         ("version", version(&src).into()),
                     ]),
                     text: src,
+                    png: None,
+                });
+            }
+            // a part family's table: its rows, each row's values, and the one built
+            "configs" => {
+                let (run, _) = self.built(&a.file)?;
+                let Some(t) = &run.props.configs else {
+                    return Ok(Reply {
+                        ok: true,
+                        text: "no configurations".into(),
+                        json: Json::obj(vec![("ok", true.into()), ("configs", Json::Arr(vec![]))]),
+                        png: None,
+                    });
+                };
+                let rows: Vec<Json> = t
+                    .rows
+                    .iter()
+                    .zip(&t.values)
+                    .map(|(r, vs)| {
+                        Json::obj(vec![
+                            ("name", r.as_str().into()),
+                            ("chosen", (*r == t.chosen).into()),
+                            (
+                                "values",
+                                Json::Obj(vs.iter().map(|(k, v)| (k.clone(), v.as_str().into())).collect()),
+                            ),
+                        ])
+                    })
+                    .collect();
+                let text = t
+                    .rows
+                    .iter()
+                    .zip(&t.values)
+                    .map(|(r, vs)| {
+                        let mark = if *r == t.chosen { "*" } else { " " };
+                        let vals: Vec<String> = vs.iter().map(|(k, v)| format!("{k}={v}")).collect();
+                        format!("{mark} {r}: {}", vals.join(" "))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                return Ok(Reply {
+                    ok: true,
+                    text,
+                    json: Json::obj(vec![("ok", true.into()), ("configs", Json::Arr(rows))]),
                     png: None,
                 });
             }
@@ -651,6 +849,7 @@ impl Session {
                 | "cutlist"
                 | "bendsim"
                 | "dfm"
+                | "campath"
         ) || (what == "faces"
             && !of_feature
             && a.words.get(1).map_or(a.at.is_none(), |w| w == "of" || w == "in"));
@@ -792,6 +991,62 @@ impl Session {
     /// STEP of the part, `stl|3mf|obj` its mesh (`export_mesh`), or `dxf [SHEET]`: a sheet's flat
     /// pattern. The file goes in the reply's bytes.
     fn export(&mut self, a: &Args) -> Result<Reply, String> {
+        if a.words.first().is_some_and(|w| w == "pcb-fab") {
+            if a.words.len() > 2 {
+                return Err("export FILE pcb-fab [VARIANT]".into());
+            }
+            let (path, src) = self.read(&a.file)?;
+            let files = forge_lang::pcb::compile(&src, path.parent(), self.root.as_deref())
+                .and_then(|b| b.fabrication_files(a.words.get(1).map(String::as_str)));
+            let files = match files {
+                Ok(f) => f,
+                Err(e) => {
+                    let json = e.json_for(forge_lang::pcb::SCHEMA);
+                    return Ok(Reply {
+                        ok: false,
+                        text: json.to_string(),
+                        json,
+                        png: None,
+                    });
+                }
+            };
+            let zip = forge_mesh::zip::write(
+                &files
+                    .iter()
+                    .map(|(n, data)| (n.as_str(), data.as_bytes()))
+                    .collect::<Vec<_>>(),
+            )
+            .map_err(|e| e.to_string())?;
+            let review = Json::parse(&files["review.json"]).map_err(|e| e.to_string())?;
+            let count = |v: Option<&Json>| match v {
+                Some(Json::Arr(list)) => list.len(),
+                _ => 0,
+            };
+            let findings = count(review.get("drc").and_then(|r| r.get("findings")));
+            let unplaced = count(review.get("unplaced"));
+            let json = Json::obj(vec![
+                ("ok", true.into()),
+                ("mime", "application/zip".into()),
+                ("drc_findings", findings.into()),
+                ("unplaced_components", unplaced.into()),
+                (
+                    "files",
+                    Json::Arr(files.keys().cloned().map(Into::into).collect()),
+                ),
+            ]);
+            return Ok(Reply {
+                ok: true,
+                text: format!(
+                    "{} files, {findings} DRC findings, {unplaced} unplaced components",
+                    files.len()
+                ),
+                json,
+                png: Some(zip),
+            });
+        }
+        if a.words.first().is_some_and(|w| w == "bom") {
+            return self.export_bom(a);
+        }
         if a.words
             .first()
             .is_some_and(|w| forge_lang::meshfile::Format::of(w).is_some())
@@ -801,7 +1056,14 @@ impl Session {
         if a.words.first().is_some_and(|w| w == "urdf") {
             return self.export_urdf(a);
         }
-        let (run, _) = self.built(&a.file)?;
+        if a.words.first().is_some_and(|w| w == "sdf" || w == "mjcf") {
+            return self.export_sim(a);
+        }
+        let (run, src) = self.built(&a.file)?;
+        // a failed build, or a body that is no valid solid, exports nothing (STEP, DXF, DWG)
+        if let Some(r) = refused(&run, &src) {
+            return Ok(r);
+        }
         if let Some(fmt) = a.words.first().filter(|w| *w == "dxf" || *w == "dwg") {
             let dwg = fmt == "dwg";
             let s = match a.words.get(1) {
@@ -884,10 +1146,75 @@ impl Session {
     /// `stl|3mf|obj [tol MM] [angle DEG] [ascii] [normals] [faces] [flat]`: the part's mesh, one
     /// object per solid (an assembly's: per part, placed at each occurrence), each checked closed,
     /// manifold and facing out.
+    /// `export F bom [csv|xlsx] [top|flat]`: an assembly's bill of materials, with the columns
+    /// and level its `bom(..)` asks for (a level word here overrides it).
+    fn export_bom(&mut self, a: &Args) -> Result<Reply, String> {
+        use forge_lang::bom;
+        let mut xlsx = false;
+        let (run, _) = self.built(&a.file)?;
+        let Some(out) = run.asm.as_ref() else {
+            return Err(format!(
+                "{} is a part: a bill of materials is an assembly's",
+                a.file
+            ));
+        };
+        let mut spec = out.more.bom_spec.clone();
+        for w in &a.words[1..] {
+            match w.as_str() {
+                "csv" => xlsx = false,
+                "xlsx" => xlsx = true,
+                "top" => spec.level = bom::Level::Top,
+                "flat" => spec.level = bom::Level::Flat,
+                o => return Err(format!("export FILE bom [csv|xlsx] [top|flat]: no {o:?}")),
+            }
+        }
+        let t = bom::table(out, &spec);
+        let name = Path::new(&a.file)
+            .file_stem()
+            .map_or_else(|| "BOM".into(), |n| n.to_string_lossy().into_owned());
+        let bytes = if xlsx {
+            bom::xlsx(&t, &name)
+        } else {
+            bom::csv(&t).into_bytes()
+        };
+        let json = Json::obj(vec![
+            ("ok", true.into()),
+            (
+                "mime",
+                if xlsx {
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                } else {
+                    "text/csv"
+                }
+                .into(),
+            ),
+            ("level", spec.level.word().into()),
+            (
+                "columns",
+                Json::Arr(spec.columns.iter().map(|c| c.word().into()).collect()),
+            ),
+            ("rows", t.rows.len().into()),
+        ]);
+        Ok(Reply {
+            ok: true,
+            text: format!(
+                "{} lines, {} columns, {}",
+                t.rows.len(),
+                t.headings.len(),
+                spec.level.word()
+            ),
+            json,
+            png: Some(bytes),
+        })
+    }
+
     fn export_mesh(&mut self, a: &Args) -> Result<Reply, String> {
         use forge_lang::meshfile;
         let o = meshfile::Options::parse(&a.words)?;
         let (mut run, src) = self.built(&a.file)?;
+        if let Some(r) = refused(&run, &src) {
+            return Ok(r);
+        }
         let path = self.path(&a.file)?;
         let dir = path.parent().map(Path::to_path_buf);
         // an assembly's parts' bodies are kept only when asked for
@@ -1000,9 +1327,7 @@ impl Session {
         use forge_urdf as urdf;
         let o = urdf::Options::parse(&a.words)?;
         let (path, src) = self.read(&a.file)?;
-        let name = Path::new(&a.file)
-            .file_stem()
-            .map_or_else(|| "part".into(), |n| n.to_string_lossy().into_owned());
+        let name = forge_urdf::setup::name_of(&a.file, &src);
         let r = self.urdf_of(&path, &src, &name, &o)?;
         Ok(match r {
             Ok(e) => Reply {
@@ -1020,9 +1345,92 @@ impl Session {
         })
     }
 
-    /// A part, an assembly or a robot document (`forge_lang::robot`) as URDF: a robot document's
-    /// source is built and its overrides applied. The outer error is the session's (a file it
-    /// cannot read), the inner the export's typed refusal.
+    /// `sdf|mjcf [the urdf words]`: the robot for Gazebo (SDFormat 1.6) or MuJoCo (MJCF), from
+    /// the same export as `urdf` (forge_urdf::sim), so the same refusals first. The reply's bytes
+    /// are a ZIP of `NAME.sdf` (or `NAME.xml`) and `meshes/*.stl`.
+    fn export_sim(&mut self, a: &Args) -> Result<Reply, String> {
+        use forge_urdf::sim;
+        let format = if a.words[0] == "sdf" {
+            sim::Format::Sdf
+        } else {
+            sim::Format::Mjcf
+        };
+        let words: Vec<String> = a.words[1..].to_vec();
+        let o = forge_urdf::Options::parse(&words)?;
+        let (path, src) = self.read(&a.file)?;
+        let name = forge_urdf::setup::name_of(&a.file, &src);
+        let refused = |e: forge_urdf::UrdfError| Reply {
+            ok: false,
+            text: format!("error {e}"),
+            json: Json::obj(vec![("ok", false.into()), ("error", e.json())]),
+            png: None,
+        };
+        Ok(match self.urdf_of(&path, &src, &name, &o)? {
+            Err(e) => refused(e),
+            Ok(ex) => match sim::export(&ex, format) {
+                Err(e) => refused(e),
+                Ok(s) => Reply {
+                    ok: true,
+                    text: s.text_summary(&ex),
+                    json: s.json(&ex),
+                    png: Some(s.zip),
+                },
+            },
+        })
+    }
+
+    /// `query F ik LINK to X Y Z [rpy R P Y] [tool X Y Z] [from J V]..`: the joint values that put
+    /// the link's tool point there within the joints' limits, or why none do (schema
+    /// `forgecad.ik/1`, forge_urdf::ik). The robot is the file's URDF (a part, an assembly or a
+    /// URDF setup), as `build` makes it: effort and velocity are not needed to solve.
+    fn query_ik(&mut self, a: &Args) -> Result<Reply, String> {
+        let (path, src) = self.read(&a.file)?;
+        let name = forge_urdf::setup::name_of(&a.file, &src);
+        let o = forge_urdf::Options {
+            placeholder: true,
+            ..Default::default()
+        };
+        let refused = |kind: &str, message: String| Reply {
+            ok: false,
+            text: format!("error {kind}: {message}"),
+            json: Json::obj(vec![
+                ("ok", false.into()),
+                (
+                    "error",
+                    Json::obj(vec![("kind", kind.into()), ("message", message.as_str().into())]),
+                ),
+            ]),
+            png: None,
+        };
+        let ex = match self.urdf_of(&path, &src, &name, &o)? {
+            Ok(e) => e,
+            Err(e) => {
+                return Ok(Reply {
+                    ok: false,
+                    text: format!("error {e}"),
+                    json: Json::obj(vec![("ok", false.into()), ("error", e.json())]),
+                    png: None,
+                });
+            }
+        };
+        let ask = match forge_urdf::ik::parse(&a.words[1..], Some(&ex.view)) {
+            Ok(x) => x,
+            Err(e) => return Ok(refused("Query", e)),
+        };
+        Ok(match forge_urdf::ik::answer(&ex.view, &ask) {
+            Ok((json, text)) => Reply {
+                ok: true,
+                text,
+                json,
+                png: None,
+            },
+            Err(e) => refused("NoChain", e),
+        })
+    }
+
+    /// A part, an assembly or a URDF setup (`forge_lang::urdf`) as URDF, by the path the app's
+    /// URDF environment takes too (`forge_urdf::setup::export`). The outer error is the
+    /// session's (a file it cannot read), the inner the export's typed refusal.
     fn urdf_of(
         &mut self,
         path: &Path,
@@ -1030,43 +1438,14 @@ impl Session {
         name: &str,
         o: &forge_urdf::Options,
     ) -> Result<Result<forge_urdf::Exported, forge_urdf::UrdfError>, String> {
-        use forge_urdf::{self as urdf, robot};
-        let doc_dir = path.parent().map(Path::to_path_buf);
-        let (robot, src_path, src_text) = if robot::is_robot(src) {
-            let r = match robot::read(src, doc_dir.as_deref()) {
-                Ok(r) => r,
-                Err(es) => {
-                    let t: Vec<String> = es.iter().map(ToString::to_string).collect();
-                    return Ok(Err(urdf::UrdfError::Robot(t.join("; "))));
-                }
-            };
-            let Some(sp) = r.source_path.clone() else {
-                return Ok(urdf::export_unlinked(name, o, &r));
-            };
-            let (sp, text) = self.read(&sp.to_string_lossy())?;
-            (Some(r), sp, text)
-        } else {
-            (None, path.to_path_buf(), src.to_string())
-        };
-        let dir = src_path.parent().map(Path::to_path_buf);
-        let opts = Options {
-            dir: dir.clone(),
-            root: self.root.clone(),
-            render: true,
-            kin: true,
-            overlap: false,
-            ..Options::default()
-        };
-        let run = forge_lang::run(&src_text, opts, Default::default()).0;
-        Ok(urdf::export_robot(&run, name, dir.as_deref(), o, robot.as_ref()))
+        let root = self.root.clone();
+        forge_urdf::setup::export(path, src, name, o, root, &mut |p| self.read(&p.to_string_lossy()))
     }
 
-    /// `build` of a robot document: the export's report, no file.
-    fn build_robot(&mut self, a: &Args) -> Result<Reply, String> {
+    /// `build` of a URDF setup: the export's report, no file.
+    fn build_setup(&mut self, a: &Args) -> Result<Reply, String> {
         let (path, src) = self.read(&a.file)?;
-        let name = Path::new(&a.file)
-            .file_stem()
-            .map_or_else(|| "robot".into(), |n| n.to_string_lossy().into_owned());
+        let name = forge_urdf::setup::name_of(&a.file, &src);
         // a build reports what is missing without refusing on it
         let o = forge_urdf::Options {
             placeholder: true,
@@ -1095,6 +1474,25 @@ impl Session {
         let Some(other) = a.words.first() else {
             return Err("diff takes two parts: diff A B [volume]".into());
         };
+        let (path, src) = self.read(&a.file)?;
+        if forge_lang::schematic::is_document(&src) {
+            let (other_path, other_src) = self.read(other)?;
+            let read = |p: &Path, s: &str| {
+                forge_lang::schematic::compile(s, p.parent(), self.root.as_deref())
+                    .map_err(|e| format!("{} · {}", e.kind, e.message))
+            };
+            let (old, oc) = read(&path, &src)?;
+            let (new, nc) = read(&other_path, &other_src)?;
+            let changes =
+                forge_lang::schematic::electrical_diff((&old, &oc), (&new, &nc)).map_err(|e| e.message)?;
+            let json = Json::obj(vec![("ok", true.into()), ("changes", changes)]);
+            return Ok(Reply {
+                ok: true,
+                text: json.to_string(),
+                json,
+                png: None,
+            });
+        }
         let side = |file: &str| -> Result<forge_lang::compare::Side, String> {
             let (p, text) = self.read(file)?;
             let opts = Options {
@@ -1171,8 +1569,7 @@ impl Session {
         if let Some(s) = step {
             let text = forge_lang::undo::step(&p, s)?;
             let _ = forge_lang::vtools::save(&p, &format!("{s:?}"), Some(&agent()));
-            let run = self.run_src(&p, &text, true);
-            let mut r = Self::report(&run, &text);
+            let mut r = self.edited_report(&p, &text);
             obj_push(
                 &mut r.json,
                 "applied",
@@ -1191,7 +1588,12 @@ impl Session {
                 dir: p.parent().map(Path::to_path_buf),
                 root: self.root.clone(),
             };
-            match edit::apply_checked_at(&text, op, &at) {
+            let result = if forge_lang::schematic::is_document(&src) || forge_lang::pcb::is_document(&src) {
+                edit::apply_at(&text, op, &at).map(|s| (s, None))
+            } else {
+                edit::apply_checked_at(&text, op, &at)
+            };
+            match result {
                 Ok((next, reach)) => {
                     let mut j = Json::obj(vec![("op", op.json())]);
                     if let Some(r) = reach {
@@ -1216,6 +1618,26 @@ impl Session {
                 }
             }
         }
+        if forge_lang::schematic::is_document(&src) || forge_lang::pcb::is_document(&src) {
+            let validated = if forge_lang::pcb::is_document(&src) {
+                self.pcb_reply(&p, &text, &[])
+            } else {
+                self.schematic_reply(&p, &text, &[])
+            };
+            if !validated.ok {
+                let mut json = validated.json;
+                if let Json::Obj(fields) = &mut json {
+                    fields.retain(|(k, _)| k != "version");
+                }
+                obj_push(&mut json, "version", now.into());
+                return Ok(Reply {
+                    text: json.to_string(),
+                    json,
+                    ok: false,
+                    png: None,
+                });
+            }
+        }
         // logged, so `{"op":"Undo"}` takes it back
         forge_lang::undo::write(&p, &src, &text).map_err(|_| format!("{}: cannot write", a.file))?;
         // an agent's edit is a save of its own, where the folder keeps history
@@ -1229,8 +1651,7 @@ impl Session {
             })
             .collect();
         let _ = forge_lang::vtools::save(&p, &kinds.join(", "), Some(&agent()));
-        let run = self.run_src(&p, &text, true);
-        let mut r = Self::report(&run, &text);
+        let mut r = self.edited_report(&p, &text);
         obj_push(&mut r.json, "applied", Json::Arr(done));
         r.text = format!("applied {} ops\n{}", ops.len(), r.text);
         Ok(r)

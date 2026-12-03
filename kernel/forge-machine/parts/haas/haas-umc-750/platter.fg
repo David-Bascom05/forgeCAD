@@ -1,17 +1,79 @@
-# haas-umc-750 platter: 500 mm published, 60 mm thick (estimate)
+# haas-umc-750 platter (envelope: Haas's model grown by its measured sag, 2.8 mm)
 # frame: the machine's base frame at the home pose (forgecad Haas approximation).
-shared cx = 0
-shared cy = 0
-shared z0 = -59
-shared R = 249
-shared H = 58
-shared rb = 20
+shared x1 = -169
+shared y1 = -269
+shared z1 = -109
+shared lx1 = 298
+shared ly1 = 498
+shared lz1 = 109
+shared x2 = -219
+shared y2 = -219
+shared z2 = -109
+shared lx2 = 48
+shared ly2 = 448
+shared lz2 = 109
+shared x3 = 131
+shared y3 = -219
+shared z3 = -109
+shared lx3 = 98
+shared ly3 = 398
+shared lz3 = 109
+shared x4 = -269
+shared y4 = -169
+shared z4 = -109
+shared lx4 = 48
+shared ly4 = 298
+shared lz4 = 109
+shared x5 = 231
+shared y5 = -119
+shared z5 = -109
+shared lx5 = 48
+shared ly5 = 248
+shared lz5 = 109
+shared x6 = 131
+shared y6 = 181
+shared z6 = -109
+shared lx6 = 48
+shared ly6 = 48
+shared lz6 = 109
+shared x7 = -119
+shared y7 = 231
+shared z7 = -109
+shared lx7 = 248
+shared ly7 = 48
+shared lz7 = 109
 
-sketch plan(on: offset(xy, z0)) {
-  outline = circle((cx, cy), R)
+sketch p1(on: offset(xy, z1)) {
+  outline = rect(corner: (x1, y1), size: (lx1, ly1))
 }
-body = extrude(plan.outline, H)
-sketch bb(on: body.end) {
-  c = circle((cx, cy), rb)
+b1 = extrude(p1, lz1)
+
+sketch p2(on: offset(xy, z2)) {
+  outline = rect(corner: (x2, y2), size: (lx2, ly2))
 }
-through = cut(bb.c, H)
+b2 = extrude(p2, lz2)
+
+sketch p3(on: offset(xy, z3)) {
+  outline = rect(corner: (x3, y3), size: (lx3, ly3))
+}
+b3 = extrude(p3, lz3)
+
+sketch p4(on: offset(xy, z4)) {
+  outline = rect(corner: (x4, y4), size: (lx4, ly4))
+}
+b4 = extrude(p4, lz4)
+
+sketch p5(on: offset(xy, z5)) {
+  outline = rect(corner: (x5, y5), size: (lx5, ly5))
+}
+b5 = extrude(p5, lz5)
+
+sketch p6(on: offset(xy, z6)) {
+  outline = rect(corner: (x6, y6), size: (lx6, ly6))
+}
+b6 = extrude(p6, lz6)
+
+sketch p7(on: offset(xy, z7)) {
+  outline = rect(corner: (x7, y7), size: (lx7, ly7))
+}
+b7 = extrude(p7, lz7)

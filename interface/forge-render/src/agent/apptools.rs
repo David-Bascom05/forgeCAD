@@ -159,7 +159,7 @@ impl AppTools {
 pub const NAMES: &[(&str, &str, &str, &[&str])] = &[
     (
         "environment",
-        "Enter an environment of the open document (manufacture, machine-builder, thermoform, flat-pattern, bendsim, robot, render, drawing, simulation) by key or name, or `exit` to go back to the design. With no name: the one active and each one's availability (and why not). An environment replaces the ribbon with its own tabs; one at a time.",
+        "Enter an environment of the open document (manufacture, machine-builder, thermoform, flat-pattern, bendsim, urdf, render, drawing, simulation) by key or name, or `exit` to go back to the design. With no name: the one active and each one's availability (and why not). An environment replaces the ribbon with its own tabs; one at a time.",
         r#"{"name":{"type":"string"}}"#,
         &[],
     ),
@@ -327,6 +327,12 @@ pub const NAMES: &[(&str, &str, &str, &[&str])] = &[
         "ONLY when asked to turn on history: initialize Git history in the current project folder (existing repositories are reused). confirmed must be true. Optional name and email must both be supplied and must be the user's own identity.",
         r#"{"confirmed":{"type":"boolean","const":true},"name":{"type":"string"},"email":{"type":"string"}}"#,
         &["confirmed"],
+    ),
+    (
+        "project_import",
+        "Import a FreeCAD document (.FCStd) or a model file (STEP, IGES, .brep, Parasolid .x_t/.x_b) of the project as part files, as File > Import and `forgecad import` do: a FreeCAD body each becomes `<file>.<body>.fg` (all bodies, or those named in `bodies`), translated feature by feature; a model becomes `<stem>.fg` reading it. Written to `folder` (default: the file's own folder). Answers each body as `forgecad import --json` does: status, why, the FreeCAD feature at fault, features translated, names, linked params, warnings.",
+        r#"{"file":{"type":"string"},"bodies":{"type":"array","items":{"type":"string"}},"folder":{"type":"string"}}"#,
+        &["file"],
     ),
     (
         "project_mkdir",

@@ -1,0 +1,13 @@
+# haas-tm-2 enclosure (display only: Haas's model drawn in its place)
+# frame: the machine's base frame at the home pose (forgecad Haas approximation).
+shared x0 = -972.7
+shared y0 = -617.4
+shared z0 = -680.7
+shared lx = 2975.1
+shared ly = 1882.3
+shared lz = 2515.9
+
+sketch plan(on: offset(xy, z0)) {
+  outline = rect(corner: (x0, y0), size: (lx, ly))
+}
+block = extrude(plan, lz)

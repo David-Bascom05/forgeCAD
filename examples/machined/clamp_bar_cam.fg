@@ -1,0 +1,29 @@
+machining
+# clamp_bar.fg on the Haas Mini Mill (Haas's own model of the machine), held in Haas's
+# 4 in vise (Haas Tooling 05-0405, `haas-vise-05-0405`, from Haas Tooling's model), one setup
+# from the top: face, cut the two adjusting slots along their centrelines with a 6 mm end mill
+# ramped in, engrave the marking line with a 60 degree V tool, profile the bar and drill the bolt
+# holes. 3-axis.
+# Real models: the machine's bodies are checked as Haas's meshes grown by their measured sag
+# where they are downloaded, else as the envelopes holding them (built into forgecad), and the
+# vise as Haas Tooling's model compiled (kernel/forge-workholding/data/check); the reply says
+# which. The meshes are Git LFS, left out of normal clones (.lfsconfig): `forgecad machine model
+# fetch haas-mini-mill`, or
+# git lfs pull --include="kernel/forge-machine/data/models/haas/haas-mini-mill/**,kernel/forge-workholding/data/models/haas-tooling/**".
+# Not fetched, it is said, not hidden: the reply warns that the machine's models are not
+# downloaded and how to get them, and the simulation draws the envelopes. This plan certifies
+# the same either way.
+shared tol = 0.01
+
+f    = part("clamp_bar.fg", material: "6061-T6")
+m    = machine("haas-mini-mill")
+t1   = tool("flat-10", t: 1, stickout: 32, holder: "bt40-er32")
+t2   = tool("flat-6", t: 2, stickout: 26, holder: "bt40-er32")
+t5   = tool("engrave-60", t: 5, stickout: 20, holder: "bt40-er32")
+op1  = setup(f, machine: m, stock: box(margin: (3, 3, 1), below: 6), origin: "top-corner", tol: tol, at: (-266, -197, -378.46), fixture: vise("haas-vise-05-0405", across: "x", clamp: 3))
+skim = facing(op1, tool: t1, to: 12, step: 1)
+slots = slot(op1, f.lines, tool: t2, depth: 5, step: 2.5, ramp: 3)
+mark = engrave(op1, f.mark, tool: t5, depth: 0.3, step: 0.15)
+prof = contour(op1, tool: t1, side: "outside", from: 12, to: -0.5, step: 4)
+bolts = drill(op1, f.bolts, plan: "auto")
+prog = program(op1, post: "haas", number: 2102)

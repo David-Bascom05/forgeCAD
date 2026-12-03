@@ -77,6 +77,22 @@ impl<'s, 'a> SurfDrop<'s, 'a> {
         ) {
             return true;
         }
+        // a patch (a procedural face, known by enclosures only) is not proven by the generator
+        // past its closed form: the piece is the drops' (upper bounds), and the certifier
+        // decides it once, on the path as posted (a split here would split again on boxes that
+        // narrow only with their size)
+        if let (Some(_), Move::Line { a, b }) = (&f.patch, mv) {
+            // not a proof: the chord kept within the slack of the dropped CL (its upper bound) at
+            // its quarter points, else split (the certifier decides the path as posted)
+            return [0.25, 0.5, 0.75].iter().all(|&t| {
+                let x = [
+                    a[0] + t * (b[0] - a[0]),
+                    a[1] + t * (b[1] - a[1]),
+                    a[2] + t * (b[2] - a[2]),
+                ];
+                x[2] >= self.sf.cl(x[0], x[1]).hi + limit
+            });
+        }
         // Over or undecided by the column: not proven. The generator splits the piece (short
         // pieces resolve by the closed forms), which is far cheaper than a branch and bound
         // here; the path's certification is the checker's, after. So only "Clear?" is asked

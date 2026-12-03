@@ -5,6 +5,7 @@ pub mod bench;
 pub mod bindings;
 pub mod camera;
 pub mod camsim;
+pub mod decal;
 pub mod dwgview;
 pub mod explode;
 pub mod frame;
@@ -40,6 +41,8 @@ pub mod dragbench;
 pub mod fg;
 pub mod gui;
 pub mod gui_camsim_panel;
+pub mod home_thumb;
+pub mod import;
 pub mod inputcut;
 pub mod live;
 pub mod load;
@@ -47,8 +50,11 @@ pub mod measure;
 pub mod snaps;
 pub mod speech;
 pub mod studio;
+pub mod sync_link;
 pub mod tess;
 pub mod thermo_view;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod tls;
 #[cfg(target_arch = "wasm32")]
 mod web;
 #[cfg(target_arch = "wasm32")]
@@ -57,3 +63,5 @@ mod webapp;
 mod webdwg;
 #[cfg(target_arch = "wasm32")]
 mod webinput;
+#[cfg(target_arch = "wasm32")]
+mod websync;

@@ -908,6 +908,19 @@ impl Ctx {
         Ctx::default()
     }
 
+    /// A context with room for `n` nodes before it grows: a caller that knows about how many it
+    /// will make skips the doublings (each a copy of every node so far) and the memo's rehashes.
+    pub fn with_capacity(n: usize) -> Ctx {
+        let mut memo = Memo::default();
+        memo.0.reserve(n);
+        Ctx {
+            nodes: Vec::with_capacity(n),
+            keys: Vec::with_capacity(n),
+            memo,
+            ..Ctx::default()
+        }
+    }
+
     #[inline]
     pub fn mark(&self) -> usize {
         self.nodes.len()

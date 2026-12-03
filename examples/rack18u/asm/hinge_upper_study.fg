@@ -1,0 +1,11 @@
+structural
+assembly = "rack.fg"
+occurrence = "f_brk_t"
+domain = "leg"
+support_bores = "screws.faces"
+supports = [("at_f_hscr_t[0]", "scr[2]", "f_hscr_t[0].head"), ("at_f_hscr_t[1]", "scr[3]", "f_hscr_t[1].head")]
+load_bore = "bore_cut.faces"
+load = ("f_at_spc_t", "pin", "f_spc_t.a")
+axis_tolerance_mm = 0.01
+load_carrier = "f_pin_t"
+carrier_joint = ("f_at_pin_t", "clamp", "f_door.pin_top")

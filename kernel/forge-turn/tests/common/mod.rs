@@ -108,6 +108,8 @@ pub fn setup() -> Setup {
         machine: None,
         place: None,
         fixtures: vec![],
+        start: None,
+        grip_r: None,
     }
 }
 
@@ -157,6 +159,8 @@ pub fn nut() -> Setup {
         machine: None,
         place: None,
         fixtures: vec![],
+        start: None,
+        grip_r: None,
     }
 }
 

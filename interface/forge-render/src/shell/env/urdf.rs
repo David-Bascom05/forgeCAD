@@ -1,0 +1,65 @@
+//! The URDF environment's wrapper: when it may be entered, into and out of it, its tab. Its
+//! content — ribbon, browser, sheet, what it draws over the view, commands — is `shell/robot/`
+//! (research/export/urdf-editor.md §6); this file only delegates.
+
+use super::super::ribbon::Group;
+use super::super::{Action, Shell, urdf as content};
+use super::{Entered, EnvId, Environment, URDF_TAB};
+use egui::{Rect, Ui};
+
+pub(super) struct Urdf;
+
+impl Environment for Urdf {
+    fn id(&self) -> EnvId {
+        EnvId::Urdf
+    }
+
+    fn available(&self, s: &Shell) -> Result<(), String> {
+        content::available(s)
+    }
+
+    fn enter(&self, s: &mut Shell) -> Result<Entered, String> {
+        content::enter(s)?;
+        Ok(Entered::Mode)
+    }
+
+    fn exit(&self, s: &mut Shell) {
+        content::exit(s);
+    }
+
+    fn tabs(&self) -> &'static [(usize, &'static str)] {
+        &[(URDF_TAB, "URDF")]
+    }
+
+    fn groups(&self, s: &Shell, _tab: usize) -> Vec<Group> {
+        content::groups(s, &|c| Action::Env(EnvId::Urdf, c))
+    }
+
+    fn browser(&self, s: &mut Shell, ui: &mut Ui, r: Rect) -> bool {
+        s.urdf_browser(ui, r)
+    }
+
+    fn status(&self, s: &Shell) -> Option<String> {
+        s.urdf_status()
+    }
+
+    fn properties_width(&self, s: &Shell) -> Option<f32> {
+        s.urdf_properties_width()
+    }
+
+    fn properties(&self, s: &mut Shell, ui: &mut Ui, r: Rect) {
+        s.urdf_properties(ui, r);
+    }
+
+    fn draw(&self, s: &mut Shell, ui: &mut Ui, view: Rect) -> bool {
+        s.urdf_draw(ui, view)
+    }
+
+    fn command(&self, s: &mut Shell, c: u16) {
+        content::command(s, c);
+    }
+
+    fn still(&self, s: &Shell) -> bool {
+        s.urdf.is_some()
+    }
+}

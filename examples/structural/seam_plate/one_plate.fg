@@ -1,0 +1,12 @@
+# One continuous sheet with the assembled geometry and no seam.
+shared gauge_mm = 2
+shared k = ratio(0.44)
+shared width = 60
+shared height = 40
+param pierce.x = 29
+param pierce.y = 19
+param pierce.r = 3
+sketch plan(on: xy) { outline = rect(corner: (0, 0), size: (width, height)) }
+plate = sheet(plan, t: gauge_mm, r: gauge_mm, bend: kfactor(k))
+sketch pierce(on: plate.top) { hole1 = circle((x, y), r) }
+bore = cutout(pierce, wall: plate)

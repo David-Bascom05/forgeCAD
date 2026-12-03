@@ -183,6 +183,39 @@ pub(crate) fn path_ents(v: Value, span: Span, out: &mut Vec<(Rc<RefCell<Sk>>, En
     }
 }
 
+/// A path of a sketch in space's curves (one, or a list of them): each piece with its ends.
+/// False: not one (a planar sketch's, which `path_ents` takes).
+fn space_pieces(v: &Value, span: Span, out: &mut Vec<(PathSeg, Point3, Point3)>) -> R<bool> {
+    match v {
+        Value::Space(s) => match crate::space::path_piece(s) {
+            Some(p) => {
+                out.push(p);
+                Ok(true)
+            }
+            None => Err(Error::WrongType {
+                span,
+                what: "a path (a space sketch's lines and arcs)",
+                want: Ty::Entity,
+                found: v.ty(),
+            }),
+        },
+        Value::List(xs) if xs.iter().any(|x| matches!(x, Value::Space(_))) => {
+            for x in xs.iter() {
+                if !space_pieces(x, span, out)? {
+                    return Err(Error::WrongType {
+                        span,
+                        what: "a path of one kind (a space sketch's curves, or a sketch's)",
+                        want: Ty::Entity,
+                        found: x.ty(),
+                    });
+                }
+            }
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
 /// One path piece in the world, its ends, as drawn.
 fn world_piece(sk: &Sk, id: EntityId) -> (PathSeg, Point3, Point3) {
     let plane = sk.frame;
@@ -269,6 +302,14 @@ fn chain<T>(pieces: Vec<(T, Point3, Point3)>, rev: impl Fn(T) -> T, span: Span) 
 /// A path value as kernel path pieces, chained; the first piece turned when it is the second
 /// that meets its start.
 pub fn path_of(v: Value, span: Span) -> R<Vec<PathSeg>> {
+    // a sketch in space's lines and arcs, in order
+    let mut space = vec![];
+    if space_pieces(&v, span, &mut space)? {
+        if space.is_empty() {
+            return Err(Error::EmptySelection { span });
+        }
+        return chain(space, reversed, span);
+    }
     let mut ents = vec![];
     path_ents(v, span, &mut ents)?;
     if ents.is_empty() {
@@ -300,7 +341,7 @@ fn sweep(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
         ev,
         "sweep",
         &[
-            "profile", "along", "extend", "upto", "offset", "cut", "keep", "new", "bodies",
+            "profile", "along", "extend", "upto", "offset", "cut", "keep", "new", "bodies", "corners",
         ],
         args,
         span,
@@ -358,11 +399,17 @@ fn sweep(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
         }
     };
     let op = combine(ev, &a, "sweep")?;
+    // where the path turns a corner: mitred (the default) or a ball for a round profile
+    let corners = match crate::wired::word(&a, "corners", &["miter", "round"])? {
+        Some("round") => forge_model::Corners::Round,
+        _ => forge_model::Corners::Miter,
+    };
     let f = Feature::Sweep(Box::new(Sweep {
         profile,
         path,
         ends,
         op,
+        corners,
     }));
     let f = crate::bodies::wrap_in(ev, &a, f)?;
     let (idx, hid) = ev.push_feature(&id, "sweep", f, span, dims)?;
@@ -804,7 +851,7 @@ pub fn loft(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
         "loft",
         &[
             "profiles", "smooth", "start", "end", "align", "seams", "rails", "centre", "cut", "keep", "new",
-            "bodies",
+            "bodies", "tangent",
         ],
         args,
         span,
@@ -826,9 +873,37 @@ pub fn loft(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
     let sp = a.span("profiles");
     let mut apex = [None, None];
     let mut profiles = vec![];
-    let mut sketches: Vec<Rc<RefCell<Sk>>> = vec![];
+    // each profile's sketch; none for a face of the part
+    let mut sketches: Vec<Option<Rc<RefCell<Sk>>>> = vec![];
+    // the faces at the loft's ends (first, last), for `tangent`
+    let mut face_ends: [Option<Name>; 2] = [None, None];
     let last = xs.len().saturating_sub(1);
     for (k, x) in xs.iter().enumerate() {
+        if let Value::Faces(f) = x {
+            // a flat face of the part as it stands: its outer loop
+            let [name] = f.names[..] else {
+                if f.names.is_empty() && !ev.b.building {
+                    return Ok(Value::Unresolved);
+                }
+                return Err(Error::FaceProfile {
+                    span: sp,
+                    why: "it picks other than one face",
+                });
+            };
+            let Some(body) = ev.b.body() else {
+                return Ok(Value::Unresolved);
+            };
+            let p = crate::faceprof::of(body, name).map_err(|why| Error::FaceProfile { span: sp, why })?;
+            if k == 0 {
+                face_ends[0] = Some(name);
+            }
+            if k == last {
+                face_ends[1] = Some(name);
+            }
+            profiles.push(p);
+            sketches.push(None);
+            continue;
+        }
         if let Some(ap) = apex_of(x) {
             if k != 0 && k != last {
                 return Err(Error::WrongType {
@@ -843,7 +918,7 @@ pub fn loft(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
         }
         let (sk, p, _) = profile_of(ev, x.clone(), sp)?;
         profiles.push(p);
-        sketches.push(sk);
+        sketches.push(Some(sk));
     }
     if profiles.is_empty() {
         return Err(Error::MissingArg {
@@ -870,8 +945,38 @@ pub fn loft(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
             None => Ok(None),
         }
     };
-    let start = weight("start", &mut dims)?;
-    let end = weight("end", &mut dims)?;
+    let mut start = weight("start", &mut dims)?;
+    let mut end = weight("end", &mut dims)?;
+    // tangent: each end that is a face of the part leaves tangent to the faces round it
+    if a.flag("tangent")? {
+        if !smooth {
+            return Err(Error::NotWith {
+                span: a.span("tangent"),
+                func: "loft",
+                arg: "tangent",
+                with: "a ruled loft (smooth: true leaves its ends tangent)",
+            });
+        }
+        if face_ends.iter().all(Option::is_none) {
+            return Err(Error::FaceProfile {
+                span: a.span("tangent"),
+                why: "tangent takes a first or last profile that is a face of the part",
+            });
+        }
+        let body = ev.b.body().expect("a face profile was read");
+        for (e, w) in [(0, &mut start), (1, &mut end)] {
+            let Some(n) = face_ends[e] else { continue };
+            // square to the face is tangent to neighbours that leave it square; leaning ones
+            // need a slope of their own at each point, which the loft does not take yet
+            if !crate::faceprof::neighbours_square(body, n) {
+                return Err(Error::FaceProfile {
+                    span: a.span("tangent"),
+                    why: "a face round it leans off square, and a loft tangent to leaning faces is not supported yet",
+                });
+            }
+            w.get_or_insert(1.0);
+        }
+    }
     let kind = if smooth {
         LoftKind::Smooth { start, end }
     } else {
@@ -897,11 +1002,15 @@ pub fn loft(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
             let e = ent_of(p.clone(), a.span("seams"), EntKind::Point)?;
             let k = sketches
                 .iter()
-                .position(|s| Rc::ptr_eq(s, &e.sk))
+                .position(|s| s.as_ref().is_some_and(|s| Rc::ptr_eq(s, &e.sk)))
                 .ok_or(Error::OtherSketch {
                     span: a.span("seams"),
                     sketch: e.sk.borrow().id.clone(),
-                    here: sketches[0].borrow().id.clone(),
+                    here: sketches
+                        .iter()
+                        .flatten()
+                        .next()
+                        .map_or(String::new(), |s| s.borrow().id.clone()),
                 })?;
             let pid = crate::builtins::point_ent(&e, a.span("seams"))?;
             seams[k] = Some(e.sk.borrow().pos(pid));
@@ -937,7 +1046,7 @@ pub fn loft(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
                     });
                 };
                 let e = ent_of(corner.clone(), a.span("rails"), EntKind::Point)?;
-                if !Rc::ptr_eq(&e.sk, &sketches[0]) {
+                if !sketches[0].as_ref().is_some_and(|s| Rc::ptr_eq(&e.sk, s)) {
                     return Err(Error::NotAVertex {
                         span: a.span("rails"),
                     });
@@ -981,7 +1090,7 @@ pub fn loft(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
     }));
     let f = crate::bodies::wrap_in(ev, &a, f)?;
     let (idx, hid) = ev.push_feature(&id, "loft", f, span, dims)?;
-    Ok(feat(id, "loft", idx, hid, sketches.into_iter().next()))
+    Ok(feat(id, "loft", idx, hid, sketches.into_iter().next().flatten()))
 }
 
 // ---- face edits -----------------------------------------------------------------------------

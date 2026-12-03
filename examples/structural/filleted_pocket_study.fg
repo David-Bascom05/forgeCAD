@@ -1,0 +1,14 @@
+structural
+part = "filleted_pocket.fg"
+domain = "revolved_quarter"
+fixed_z = "body.side(prof.back)"
+loaded = "body.side(prof.base_floor)"
+pressure_mpa = 10
+young_mpa = 210000
+poisson = 0.3
+size_mm = 4
+refine = "body.side(prof.fillet_arc)"
+local_mm = 0.8
+probe_wall = "body.side(prof.wall)"
+probe_offset_mm = 1
+probe_width_mm = 0.5

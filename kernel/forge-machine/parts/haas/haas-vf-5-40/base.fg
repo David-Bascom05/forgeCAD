@@ -1,0 +1,13 @@
+# haas-vf-5-40 base (display only: Haas's model drawn in its place)
+# frame: the machine's base frame at the home pose (forgecad Haas approximation).
+shared x0 = 18.3
+shared y0 = -322.4
+shared z0 = -938.8
+shared lx = 1233.4
+shared ly = 1941.1
+shared lz = 2456.4
+
+sketch plan(on: offset(xy, z0)) {
+  outline = rect(corner: (x0, y0), size: (lx, ly))
+}
+block = extrude(plan, lz)

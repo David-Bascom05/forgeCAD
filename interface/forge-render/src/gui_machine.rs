@@ -12,8 +12,8 @@ use forge_math::ipow::Powi as _;
 
 #[derive(Default)]
 pub struct MachHost {
-    /// The part's renderer and scene, while the machine is shown in their place.
-    taken: Option<(Renderer, Scene)>,
+    /// The part's renderer, scene and camera, while the machine is shown in their place.
+    taken: Option<(Renderer, Scene, crate::camera::Camera)>,
     /// No view was open: the builder made one, and closing drops it.
     made_view: bool,
     geom: u64,
@@ -232,24 +232,33 @@ impl Gui {
         self.shell.machine = Some(crate::shell::machine::MachineUi::new(project));
     }
 
+    /// The view the machine was shown in given back as it was: the part's renderer, scene and
+    /// camera (or the view the builder made dropped). As the builder closes, and before the
+    /// document under it is switched (the builder is the window's, not a document's: it is built
+    /// again in the next one's view, and the one left keeps its own part).
+    pub(crate) fn machine_give_back(&mut self) {
+        if self.mach.made_view {
+            self.mach.made_view = false;
+            self.view = None;
+            self.shell.view_tex = None;
+        } else if let (Some((r, s, c)), Some(v)) = (self.mach.taken.take(), &mut self.view) {
+            v.renderer = r;
+            v.scene = s;
+            v.nav.camera = c;
+            v.renderer.resize(v.size);
+            v.dirty = true;
+        }
+        self.mach.taken = None;
+        self.mach.geom = 0;
+        self.mach.pose = 0;
+        self.mach.fit = 0;
+    }
+
     /// Each frame: the scene follows the workspace (built when the bodies change, posed and tinted
     /// when the joints move), and the part comes back when it closes.
     pub(crate) fn machine_frame(&mut self) {
         let Some(m) = &self.shell.machine else {
-            if self.mach.made_view {
-                self.mach.made_view = false;
-                self.view = None;
-                self.shell.view_tex = None;
-            } else if let (Some((r, s)), Some(v)) = (self.mach.taken.take(), &mut self.view) {
-                v.renderer = r;
-                v.scene = s;
-                v.renderer.resize(v.size);
-                v.dirty = true;
-            }
-            self.mach.taken = None;
-            self.mach.geom = 0;
-            self.mach.pose = 0;
-            self.mach.fit = 0;
+            self.machine_give_back();
             return;
         };
         // a library record: its preview (its parts from its dimensions, its ghosts) is the scene
@@ -408,7 +417,7 @@ impl Gui {
                     let old_r = std::mem::replace(&mut v.renderer, renderer);
                     let old_s = std::mem::replace(&mut v.scene, scene);
                     if fresh {
-                        self.mach.taken = Some((old_r, old_s));
+                        self.mach.taken = Some((old_r, old_s, v.nav.camera));
                     }
                     if fresh || m.fit != self.mach.fit {
                         self.mach.fit = m.fit;

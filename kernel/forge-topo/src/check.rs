@@ -507,23 +507,34 @@ fn check_strays(body: &Body, out: &mut Vec<Problem>) {
 impl crate::topo::Sink for Vec<Problem> {
     #[inline]
     fn stray(&mut self, v: usize) {
-        self.push(Problem::StrayVertex { vertex: VertexId(v as u32) });
+        self.push(Problem::StrayVertex {
+            vertex: VertexId(v as u32),
+        });
     }
     #[inline]
     fn edge_uses(&mut self, e: usize, n: usize) {
-        self.push(Problem::EdgeUses { edge: EdgeId(e as u32), uses: n });
+        self.push(Problem::EdgeUses {
+            edge: EdgeId(e as u32),
+            uses: n,
+        });
     }
     #[inline]
     fn edge_same_way(&mut self, e: usize) {
-        self.push(Problem::EdgeUsesSameWay { edge: EdgeId(e as u32) });
+        self.push(Problem::EdgeUsesSameWay {
+            edge: EdgeId(e as u32),
+        });
     }
     #[inline]
     fn edge_degenerate(&mut self, e: usize) {
-        self.push(Problem::EdgeDegenerate { edge: EdgeId(e as u32) });
+        self.push(Problem::EdgeDegenerate {
+            edge: EdgeId(e as u32),
+        });
     }
     #[inline]
     fn face_no_loops(&mut self, f: usize) {
-        self.push(Problem::FaceNoLoops { face: FaceId(f as u32) });
+        self.push(Problem::FaceNoLoops {
+            face: FaceId(f as u32),
+        });
     }
     #[inline]
     fn loop_empty(&mut self, l: usize) {
@@ -531,15 +542,22 @@ impl crate::topo::Sink for Vec<Problem> {
     }
     #[inline]
     fn loop_broken(&mut self, l: usize, c: usize) {
-        self.push(Problem::LoopBroken { lp: LoopId(l as u32), after: CoedgeId(c as u32) });
+        self.push(Problem::LoopBroken {
+            lp: LoopId(l as u32),
+            after: CoedgeId(c as u32),
+        });
     }
     #[inline]
     fn shell_faces(&mut self, s: usize) {
-        self.push(Problem::ShellFaces { shell: ShellId(s as u32) });
+        self.push(Problem::ShellFaces {
+            shell: ShellId(s as u32),
+        });
     }
     #[inline]
     fn shell_disconnected(&mut self, s: usize) {
-        self.push(Problem::ShellDisconnected { shell: ShellId(s as u32) });
+        self.push(Problem::ShellDisconnected {
+            shell: ShellId(s as u32),
+        });
     }
     #[inline]
     fn back_link(&mut self, what: u8, id: usize) {
@@ -659,7 +677,10 @@ impl crate::topo_edges::EdgeTopo for View<'_> {
                 .period
                 .is_none_or(|p| (edge.range.width() - p).abs() > tol::ANGULAR * 10.0)
         } else {
-            edge.curve.eval(edge.range.lo).distance(edge.curve.eval(edge.range.hi)) <= tol::LINEAR
+            edge.curve
+                .eval(edge.range.lo)
+                .distance(edge.curve.eval(edge.range.hi))
+                <= tol::LINEAR
         }
     }
 }
@@ -675,7 +696,11 @@ pub struct ShellView<'a> {
 
 impl<'a> ShellView<'a> {
     pub fn of(body: &'a Body) -> ShellView<'a> {
-        ShellView { view: View::of(body), shells: &body.shells, face_shells: &body.faces }
+        ShellView {
+            view: View::of(body),
+            shells: &body.shells,
+            face_shells: &body.faces,
+        }
     }
 }
 
@@ -921,20 +946,32 @@ fn check_shell_euler(body: &Body, out: &mut Vec<Problem>) {
 impl crate::topo_euler::EulerSink for Vec<Problem> {
     #[inline]
     fn shell_euler(&mut self, s: usize, value: i64) {
-        self.push(Problem::ShellEuler { shell: crate::body::ShellId(s as u32), value });
+        self.push(Problem::ShellEuler {
+            shell: crate::body::ShellId(s as u32),
+            value,
+        });
     }
 }
 
 /// Round each vertex, coedge to coedge: from one leaving it, back along its loop to the one
 /// arriving, then across to that one's partner, which leaves it again. One cycle is one fan.
 fn check_fans(body: &Body, out: &mut Vec<Problem>) {
-    crate::topo_fans::fans(&FanView { view: View::of(body), body }, out);
+    crate::topo_fans::fans(
+        &FanView {
+            view: View::of(body),
+            body,
+        },
+        out,
+    );
 }
 
 impl crate::topo_fans::FanSink for Vec<Problem> {
     #[inline]
     fn vertex_fans(&mut self, v: usize, n: usize) {
-        self.push(Problem::VertexFans { vertex: VertexId(v as u32), fans: n });
+        self.push(Problem::VertexFans {
+            vertex: VertexId(v as u32),
+            fans: n,
+        });
     }
 }
 
@@ -1120,6 +1157,22 @@ pub fn sides_of(body: &Body, faces: &[FaceId]) -> Vec<Problem> {
     out
 }
 
+/// A crossing drawn at eight chords a sample, asked again finer: a chord of a long arc sags further
+/// than eight times the default leaves it (a 60 mm radius over 0.94 rad sags 3 µm in 48 chords), and
+/// a corner of another loop within that of the arc is crossed by the chord, not by the arc (Haas
+/// HBF-12 #24138: a corner 1.3e-4 off an arc a boolean's unify had joined whole). A real crossing
+/// stays one however finely it is drawn: it is believed only if it is still there at 64 and 512
+/// times. Cold: only where the loops' chords already cross steeply.
+#[cold]
+#[inline(never)]
+fn crosses_finer(body: &Body, f: FaceId, band: f64) -> bool {
+    let surface = &body.face(f).surface;
+    [64, 512].iter().all(|&k| {
+        let loops = face_uv_loops_with(body, f, |e| (k * default_segments(e)).min(1 << 16));
+        loops_cross_steeply(&loops, &|uv| surface.eval(uv), band)
+    })
+}
+
 fn check_sides_of(body: &Body, faces: &[FaceId], known: Option<&Known>, out: &mut Vec<Problem>) {
     for &f in faces {
         let loops = face_uv_loops_with(body, f, default_segments);
@@ -1139,21 +1192,25 @@ fn check_sides_of(body: &Body, faces: &[FaceId], known: Option<&Known>, out: &mu
             .map(|&c| edge_length(body, body.coedge(c).edge))
             .fold(f64::INFINITY, f64::min);
         // drawn finely before it is believed: two chords of curved loops close by may cross where the loops do not
+        // a file's edges meet within their tolerance; ours are to meet (asked only of a crossing)
+        let band = || {
+            if body.from_file {
+                loops
+                    .iter()
+                    .flat_map(|l| l.coedges.iter())
+                    .map(|&c| body.edge(body.coedge(c).edge).tol)
+                    .fold(tol::LINEAR, f64::max)
+            } else {
+                0.0
+            }
+        };
         if loops_cross(&loops)
             && loops_cross_steeply(
                 fine.get_or_init(|| face_uv_loops_with(body, f, |e| 8 * default_segments(e))),
                 &|uv| surface.eval(uv),
-                // a file's edges meet within their tolerance; ours are to meet
-                if body.from_file {
-                    loops
-                        .iter()
-                        .flat_map(|l| l.coedges.iter())
-                        .map(|&c| body.edge(body.coedge(c).edge).tol)
-                        .fold(tol::LINEAR, f64::max)
-                } else {
-                    0.0
-                },
+                band(),
             )
+            && crosses_finer(body, f, band())
         {
             out.push(Problem::LoopsCross { face: f });
         }
@@ -1517,9 +1574,23 @@ fn check_shells(body: &Body, known: &Known, out: &mut Vec<Problem>) {
     }
 }
 
+#[cfg(feature = "reference_sampling")]
 fn edge_length(body: &Body, e: EdgeId) -> f64 {
     let pts = body.edge_points(e, 16);
     pts.windows(2).map(|w| w[0].distance(w[1])).sum()
+}
+
+#[cfg(not(feature = "reference_sampling"))]
+fn edge_length(body: &Body, e: EdgeId) -> f64 {
+    let mut samples = body.edge_samples(e, 16);
+    let mut previous = samples.next().expect("the range includes sample zero");
+    samples
+        .map(|point| {
+            let length = previous.distance(point);
+            previous = point;
+            length
+        })
+        .sum()
 }
 
 fn check_names(body: &Body, out: &mut Vec<Problem>) {

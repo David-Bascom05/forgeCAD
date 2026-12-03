@@ -26,6 +26,7 @@ forge-math = { path = "../../kernel/forge-math" }
 forge-geom = { path = "../../kernel/forge-geom" }
 forge-topo = { path = "../../kernel/forge-topo" }
 forge-ops = { path = "../../kernel/forge-ops" }
+forge-simplify = { path = "../../kernel/forge-simplify" }
 forge-mesh = { path = "../../kernel/forge-mesh" }
 forge-model = { path = "../../kernel/forge-model" }
 forge-sketch = { path = "../../kernel/forge-sketch" }
@@ -46,8 +47,10 @@ forge-units = { path = "../forge-units" }
 forge-asm = { path = "../../kernel/forge-asm" }
 forge-draw = { path = "../../kernel/forge-draw" }
 
-[dev-dependencies]
+forge-cam-geom = { path = "../../kernel/forge-cam-geom" }
 forge-dwg = { path = "../../kernel/forge-dwg" }
+
+[dev-dependencies]
 forge-refold = { path = "../../verify/forge-refold" }
 
 [lints]

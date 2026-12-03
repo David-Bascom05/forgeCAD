@@ -1,0 +1,24 @@
+# forgeCAD behind Caddy (docs/deploy.md): HTTPS with automatic Let's Encrypt certificates, the
+# browser app as static files, and forge-server's API and sync socket on loopback.
+# Replace cad.example.com with the server's DNS name (an A/AAAA record pointing here, ports 80
+# and 443 open). Caddy gets and renews the certificate itself.
+cad.example.com {
+	encode zstd gzip
+
+	# forge-server: plain HTTP on this machine only; Caddy terminates TLS (WSS for /sync)
+	@forge path /sync /api/*
+	reverse_proxy @forge 127.0.0.1:7878 {
+		# the client's address, for sign-in throttling (forge-server --proxy reads the last hop)
+		header_up X-Forwarded-For {remote_host}
+	}
+
+	# the browser app (built by interface/forge-render/web/build.sh into /srv/forgecad/web)
+	root * /srv/forgecad/web
+	file_server
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+	}
+}

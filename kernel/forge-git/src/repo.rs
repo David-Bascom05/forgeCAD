@@ -196,6 +196,31 @@ impl Repo {
         walk::commit(&self.odb, id)
     }
 
+    /// The merge base of two commits: the nearest commit both reach (`a` and `b` themselves
+    /// included), walking `b`'s ancestors breadth first and taking the first `a` also reaches.
+    /// `None`: they share no history.
+    pub fn merge_base(&self, a: &Oid, b: &Oid) -> Result<Option<Oid>, Error> {
+        use std::collections::{BTreeSet, VecDeque};
+        let mut from_a: BTreeSet<Oid> = BTreeSet::new();
+        let mut q: VecDeque<Oid> = VecDeque::from([*a]);
+        while let Some(c) = q.pop_front() {
+            if from_a.insert(c) {
+                q.extend(self.commit(&c)?.parents);
+            }
+        }
+        let mut seen: BTreeSet<Oid> = BTreeSet::new();
+        let mut q: VecDeque<Oid> = VecDeque::from([*b]);
+        while let Some(c) = q.pop_front() {
+            if from_a.contains(&c) {
+                return Ok(Some(c));
+            }
+            if seen.insert(c) {
+                q.extend(self.commit(&c)?.parents);
+            }
+        }
+        Ok(None)
+    }
+
     /// A file's content at a commit.
     pub fn file_at(&self, commit: &Oid, path: &str) -> Result<Option<Vec<u8>>, Error> {
         let c = self.commit(commit)?;

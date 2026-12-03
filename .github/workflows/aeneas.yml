@@ -18,14 +18,22 @@ on:
       "research/kernel-audit/float-verification/**", "research/spline-loops/fp/**",
       "verify/forge-exact/**", "verify/forge-machine/**", "verify/forge-cam/**",
       "verify/forge-topo-check/**", "verify/sheet/**",
-      ".github/workflows/aeneas.yml"]
+      ".github/workflows/aeneas.yml",
+      # the Lake cache key (lake-cache.py) and Charon's cargo build of the translated crates (workspace manifest, lock, rustflags)
+      "tools/ci/lake-cache.py", "Cargo.toml", "Cargo.lock", ".cargo/**",
+      # verify/sheet (required by forge-sheet-core's Lean package) requires ../winding2d
+      "verify/winding2d/**"]
   pull_request:
     paths: ["kernel/**", "verify/aeneas/**", "verify/ieee754/**", "tools/aeneas/**",
       # what the verify/aeneas/*/lean packages require from outside verify/aeneas (lakefile paths)
       "research/kernel-audit/float-verification/**", "research/spline-loops/fp/**",
       "verify/forge-exact/**", "verify/forge-machine/**", "verify/forge-cam/**",
       "verify/forge-topo-check/**", "verify/sheet/**",
-      ".github/workflows/aeneas.yml"]
+      ".github/workflows/aeneas.yml",
+      # the Lake cache key (lake-cache.py) and Charon's cargo build of the translated crates (workspace manifest, lock, rustflags)
+      "tools/ci/lake-cache.py", "Cargo.toml", "Cargo.lock", ".cargo/**",
+      # verify/sheet (required by forge-sheet-core's Lean package) requires ../winding2d
+      "verify/winding2d/**"]
   workflow_dispatch:
 
 # A new push to a pull request cancels that pull request's runs still queued or running for its
@@ -34,8 +42,14 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# The full tier (docs: research/ci/tiers.md): on a pull request this runs only for a merge train
+# (claude/repo-review-mbdrlj-merge-*), which tests the exact tree that lands; on main, merge groups,
+# schedules and manual runs it runs as before. A single PR gets the smoke tier (train-gates' guards,
+# hidden, clippy and native on what the diff reaches; clippy.yml; the data guards) and its full run in
+# its train.
 jobs:
   translation-fresh:
+    if: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -77,6 +91,7 @@ jobs:
 
   # Every verify/aeneas/*/lean, as the loop over that glob built them one after the other.
   projects:
+    if: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-') }}
     runs-on: ubuntu-latest
     outputs:
       dirs: ${{ steps.list.outputs.dirs }}
@@ -89,6 +104,7 @@ jobs:
           echo "dirs=$dirs" >> "$GITHUB_OUTPUT"
 
   lean:
+    if: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-') }}
     needs: projects
     runs-on: ubuntu-latest
     timeout-minutes: 90

@@ -37,6 +37,11 @@ struct Tree {
     nodes: Vec<(Box3, u32, u32, (u32, u32))>,
     us: Vec<(f64, f64, usize)>,
     vs: Vec<(f64, f64, usize)>,
+    /// Each cell's grid of degree + 2 points each way (`nearest`'s second starts), cell (i, j) at
+    /// `i * vs.len() + j`, made the first time it is asked for: they depend on the cell alone.
+    grids: Vec<OnceLock<Box<[Point3]>>>,
+    /// Each cell's middle, wrapped, and the surface there: Newton's first start in it.
+    middles: Vec<OnceLock<(Point2, SurfDeriv)>>,
 }
 
 #[derive(Debug)]
@@ -273,6 +278,8 @@ impl Nurbs {
         Point2::new(w(uv.x, du, self.closed.0), w(uv.y, dv, self.closed.1))
     }
 
+    /// `eval_all(uv).p`, bit for bit and spending the same, without the derivatives: the same
+    /// basis values summed in the same order.
     fn point_at(&self, uv: Point2) -> Point3 {
         self.eval(uv, 0).p
     }
@@ -408,8 +415,13 @@ impl Nurbs {
 
     /// Newton on the distance from `start`, kept in the domain.
     fn newton(&self, p: Point3, start: Point2) -> (Point2, f64) {
-        let mut uv = self.wrap(start);
-        let mut d = self.eval_all(uv);
+        let uv = self.wrap(start);
+        self.newton_at(p, uv, self.eval_all(uv))
+    }
+
+    /// `newton` from the wrapped start `uv`, `d` its evaluation.
+    fn newton_at(&self, p: Point3, uv: Point2, d: SurfDeriv) -> (Point2, f64) {
+        let (mut uv, mut d) = (uv, d);
         let mut best = (uv, d.p.distance_sq(p));
         for _ in 0..12 {
             let r = d.p - p;
@@ -460,7 +472,16 @@ impl Nurbs {
             let (us, vs) = (spans(&self.u, self.p, self.nu), spans(&self.v, self.q, self.nv));
             let mut nodes = Vec::with_capacity(2 * us.len() * vs.len());
             self.build(&us, &vs, (0, us.len()), (0, vs.len()), &mut nodes);
-            Tree { nodes, us, vs }
+            let cells = us.len() * vs.len();
+            let grids = (0..cells).map(|_| OnceLock::new()).collect();
+            let middles = (0..cells).map(|_| OnceLock::new()).collect();
+            Tree {
+                nodes,
+                us,
+                vs,
+                grids,
+                middles,
+            }
         })
     }
 
@@ -517,6 +538,12 @@ impl Nurbs {
     /// The nearest point of the whole surface: cells in order of their boxes' distance, Newton
     /// from each middle, until no box left can beat what was found.
     fn nearest(&self, p: Point3) -> (Point2, f64) {
+        self.nearest_until(p, None)
+    }
+
+    /// `nearest`, but done as soon as its distance is known to be at most `stop`: the best so far
+    /// only shrinks, so `nearest(p).1.sqrt() <= stop` is then already true. Otherwise its answer.
+    fn nearest_until(&self, p: Point3, stop: Option<f64>) -> (Point2, f64) {
         let t = self.tree();
         let gap = |b: &Box3| {
             let d = |i: Interval, x: f64| (i.lo - x).max(x - i.hi).max(0.0);
@@ -547,20 +574,45 @@ impl Nurbs {
                 // than LINEAR: a tie, as at a closed span's two ends, keeps the middle's.
                 let (i, j) = (leaf.0 as usize, leaf.1 as usize);
                 let ((u0, u1), (v0, v1)) = ((t.us[i].0, t.us[i].1), (t.vs[j].0, t.vs[j].1));
-                let mut found = self.newton(p, Point2::new(0.5 * (u0 + u1), 0.5 * (v0 + v1)));
+                // the start a cell's alone, made once (each later use spending its evaluation)
+                let mut made = false;
+                let (uv, d) = *t.middles[i * t.vs.len() + j].get_or_init(|| {
+                    made = true;
+                    let uv = self.wrap(Point2::new(0.5 * (u0 + u1), 0.5 * (v0 + v1)));
+                    (uv, self.eval_all(uv))
+                });
+                if !made {
+                    forge_geom::budget::spend();
+                }
+                let mut found = self.newton_at(p, uv, d);
                 let lin = forge_math::tol::LINEAR;
                 if found.1.sqrt() > g.sqrt() + lin {
                     let (nu, nv) = (self.p + 1, self.q + 1);
+                    let at = |a: usize, c: usize| {
+                        Point2::new(
+                            u0 + (u1 - u0) * (a as f64 / nu as f64),
+                            v0 + (v1 - v0) * (c as f64 / nv as f64),
+                        )
+                    };
+                    // made once a cell; each later use spends what making it spent, so a budget
+                    // runs out where it did
+                    let mut made = false;
+                    let grid = t.grids[i * t.vs.len() + j].get_or_init(|| {
+                        made = true;
+                        (0..=nu)
+                            .flat_map(|a| (0..=nv).map(move |c| (a, c)))
+                            .map(|(a, c)| self.point_at(at(a, c)))
+                            .collect()
+                    });
+                    if !made {
+                        forge_geom::budget::spend_many(grid.len() as u64);
+                    }
                     let mut start = (found.0, found.1);
                     for a in 0..=nu {
                         for c in 0..=nv {
-                            let uv = Point2::new(
-                                u0 + (u1 - u0) * (a as f64 / nu as f64),
-                                v0 + (v1 - v0) * (c as f64 / nv as f64),
-                            );
-                            let d = self.point_at(uv).distance_sq(p);
+                            let d = grid[a * (nv + 1) + c].distance_sq(p);
                             if d < start.1 {
-                                start = (uv, d);
+                                start = (at(a, c), d);
                             }
                         }
                     }
@@ -574,6 +626,9 @@ impl Nurbs {
                 tries += 1;
                 if found.1 < best.1 {
                     best = found;
+                    if stop.is_some_and(|r| best.1.sqrt() <= r) {
+                        break;
+                    }
                 }
             } else {
                 let (gl, gr) = (gap(&t.nodes[*l as usize].0), gap(&t.nodes[*r as usize].0));
@@ -721,6 +776,30 @@ impl Procedural for Nurbs {
         let n = q.du.cross(q.dv);
         n.normalize().map_or(Vec3::ZERO, Vec3::from)
     }
+    /// `(implicit(p), gradient(p))` from one search: both take the same nearest point, so the
+    /// second's search is the first's again. What it would have spent is spent all the same, so
+    /// a budget runs out where it did.
+    fn implicit_gradient(&self, p: Point3) -> (f64, Vec3) {
+        let before = forge_geom::budget::left();
+        let (uv, d2) = self.nearest(p);
+        let q = self.eval_all(uv);
+        forge_geom::budget::spend_many(before - forge_geom::budget::left());
+        let n = q.du.cross(q.dv);
+        let side = n.dot(p - q.p);
+        let d = d2.sqrt();
+        (
+            if side < 0.0 { -d } else { d },
+            n.normalize().map_or(Vec3::ZERO, Vec3::from),
+        )
+    }
+    /// `implicit(p).abs() <= r`, the search stopped once a point that near is found, and no side
+    /// asked. Under a budget, `implicit`'s whole cost, as before.
+    fn within(&self, p: Point3, r: f64) -> bool {
+        if forge_geom::budget::limited() {
+            return self.implicit(p).abs() <= r;
+        }
+        self.nearest_until(p, Some(r)).1.sqrt() <= r
+    }
     fn transformed(&self, f: &Frame) -> Proc {
         let net = self
             .net
@@ -855,6 +934,120 @@ mod tests {
             Some(&w),
         )
         .unwrap()
+    }
+
+    /// A wavy rational patch of degrees (p, q), its knots clamped and uneven.
+    fn wavy(p: usize, q: usize) -> Nurbs {
+        let (nu, nv) = (p + 3, q + 2);
+        let knots = |d: usize, n: usize, len: f64| {
+            let mut k = vec![0.0; d + 1];
+            for i in 1..n - d {
+                k.push(len * (i as f64 + 0.3 * (i % 2) as f64) / (n - d) as f64);
+            }
+            k.extend(vec![len; d + 1]);
+            k
+        };
+        let (mut pts, mut w) = (Vec::new(), Vec::new());
+        for i in 0..nu {
+            for j in 0..nv {
+                let (x, y) = (i as f64 * 1.7, j as f64 * 2.3);
+                pts.push(Point3::new(x, y, ((i * 7 + j * 3) % 5) as f64 * 0.6 - 0.2 * y));
+                w.push(1.0 + 0.4 * ((i + 2 * j) % 3) as f64);
+            }
+        }
+        Nurbs::new(
+            (p, q),
+            (knots(p, nu, 1.0), knots(q, nv, 2.0)),
+            (nu, nv),
+            &pts,
+            Some(&w),
+        )
+        .unwrap()
+    }
+
+    fn same(a: SurfDeriv, b: SurfDeriv) -> bool {
+        let v = |x: Vec3| [x.x, x.y, x.z].map(f64::to_bits);
+        let p = |x: Point3| [x.x, x.y, x.z].map(f64::to_bits);
+        p(a.p) == p(b.p)
+            && [a.du, a.dv, a.duu, a.duv, a.dvv]
+                .iter()
+                .zip([b.du, b.dv, b.duu, b.duv, b.dvv].iter())
+                .all(|(x, y)| v(*x) == v(*y))
+    }
+
+    /// What a call spends of a budget.
+    fn spent<T>(f: impl FnOnce() -> T) -> (T, u64) {
+        let _b = forge_geom::budget::scoped(u64::MAX >> 1);
+        let before = forge_geom::budget::left();
+        let t = f();
+        (t, before - forge_geom::budget::left())
+    }
+
+    /// The scratch sized to the degree, the point alone, one search for the value and the
+    /// gradient, `within`'s early stop and the cells' kept starts: each the same bits as the whole
+    /// sums, the second search, the whole search and a cold surface, and each spending the same.
+    #[test]
+    fn the_short_ways_give_the_long_ways_bits() {
+        let points = [
+            Point3::new(3.1, 2.2, 0.4),
+            Point3::new(-1.0, 7.5, 3.0),
+            Point3::new(6.0, 0.1, -2.5),
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(4.4, 3.3, 1.9),
+        ];
+        for (p, q) in [(1, 1), (2, 3), (3, 2), (5, 4), (8, 6)] {
+            let n = wavy(p, q);
+            let uvs = (0..=12)
+                .flat_map(|i| (0..=12).map(move |j| Point2::new(i as f64 / 12.0, 2.0 * j as f64 / 12.0)));
+            for uv in uvs.chain([Point2::new(1.7, -0.3), Point2::new(0.41, 0.5)]) {
+                let (d, a) = spent(|| n.eval_all(uv));
+                let (e, b) = spent(|| n.eval_n::<{ MAX_DEGREE + 1 }>(uv, n.p, n.q, 2));
+                assert!(same(d, e), "({p}, {q}) {uv:?}");
+                let (x, c) = spent(|| n.point_at(uv));
+                assert_eq!(
+                    [x.x, x.y, x.z].map(f64::to_bits),
+                    [d.p.x, d.p.y, d.p.z].map(f64::to_bits)
+                );
+                assert_eq!((a, b, c), (1, 1, 1));
+            }
+            for &x in &points {
+                // a cold surface each time: no cell's start or grid kept from before
+                let cold = || wavy(p, q);
+                let ((f, g), a) = spent(|| cold().implicit_gradient(x));
+                let (f0, b) = spent(|| {
+                    let c = cold();
+                    (c.implicit(x), c.gradient(x))
+                });
+                assert_eq!(
+                    (f.to_bits(), [g.x, g.y, g.z].map(f64::to_bits)),
+                    (f0.0.to_bits(), [f0.1.x, f0.1.y, f0.1.z].map(f64::to_bits))
+                );
+                assert_eq!(a, b, "({p}, {q}) {x:?}");
+                // warm: the kept starts and grids, the same answers and spending
+                let warm = cold();
+                let first = spent(|| warm.nearest(x));
+                for _ in 0..2 {
+                    let again = spent(|| warm.nearest(x));
+                    assert_eq!(
+                        (again.0.0, again.0.1.to_bits(), again.1),
+                        (first.0.0, first.0.1.to_bits(), first.1)
+                    );
+                }
+                let d = f.abs();
+                for r in [0.0, d * 0.5, d, d * 1.0000001, d * 2.0, 1e9, -1.0, f64::NAN] {
+                    assert_eq!(
+                        warm.within(x, r),
+                        warm.implicit(x).abs() <= r,
+                        "({p}, {q}) {x:?} {r}"
+                    );
+                    assert_eq!(cold().within(x, r), d <= r, "({p}, {q}) {x:?} {r}");
+                    // under a budget, the whole cost
+                    let (w, s) = spent(|| cold().within(x, r));
+                    let (_, t) = spent(|| cold().implicit(x));
+                    assert_eq!((w, s), (d <= r, t));
+                }
+            }
+        }
     }
 
     #[test]

@@ -286,6 +286,25 @@ b = extrude(plan, L)
     assert!(matches!(e, Err(UrdfError::NoMaterial(_))), "{e:?}");
 }
 
+#[test]
+fn a_part_that_is_no_valid_solid_is_refused_not_exported() {
+    // research/kernel-audit/export-integrity.md: built, but its check found a problem
+    let d = dir("invalid");
+    let src = "shared L = 10
+sketch plan(on: xy) {
+  o = rect(corner: (0, 0), size: (L, L))
+}
+b = extrude(plan, L)
+";
+    let mut run = run_in(&d, src);
+    run.measure.as_mut().expect("measured").problems = 1;
+    let e = urdf::export(&run, "robot", Some(&d), &urdf::Options::default());
+    assert!(
+        matches!(&e, Err(UrdfError::NotBuilt(t)) if t.contains("isn't a valid solid")),
+        "{e:?}"
+    );
+}
+
 // ---- assemblies -------------------------------------------------------------------------------
 
 const ARM: &str = "assembly
@@ -584,7 +603,7 @@ fn the_examples_export() {
             "unified/hinged_box.fg",
             vec!["urdf", "effort", "2", "velocity", "1"],
         ),
-        ("robot/arm2.fg", vec!["urdf", "effort", "5", "velocity", "1"]),
+        ("urdf/arm2.fg", vec!["urdf", "effort", "5", "velocity", "1"]),
     ] {
         let p = root.join(file);
         let src = std::fs::read_to_string(&p).expect("the example");

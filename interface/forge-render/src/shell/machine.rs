@@ -2902,9 +2902,14 @@ fn tab_bodies(
                 }],
                 part: None,
                 ignore: Vec::new(),
+                apart: Vec::new(),
+                apart_meshes: Vec::new(),
                 clearance: None,
                 passes_stock: false,
                 check: true,
+                label: String::new(),
+                envelope: Default::default(),
+                solid: None,
             });
             touch.unknown.push(format!("body.{n}"));
             *pick = d.bodies.len() - 1;

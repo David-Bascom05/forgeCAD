@@ -2,9 +2,9 @@ use crate::rebuild::{RebuildError, rebuild_some, solve_point};
 use crate::selfx::crossing;
 use forge_geom::intersect::{CurveSurface, curve_surface};
 use forge_geom::{Cone, Curve, CurveGeom, Cylinder, Line, Plane, Sphere, Surface};
+use forge_math::hash::MixMap as HashMap;
 use forge_math::{Frame, Interval, Point3, UnitVec3, Vec3, dmath, tol};
 use forge_topo::{Body, CoedgeId, EdgeId, FaceId, Name, Problem, VertexId, check_against};
-use std::collections::HashMap;
 
 /// How far a chamfer cuts back from its edges.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -94,9 +94,9 @@ pub fn chamfer_with(
     let src = body.compact();
     let root = Name::feature(feature);
     let mut bevels: Vec<Bevel> = Vec::new();
-    let mut bevel_of: HashMap<EdgeId, usize> = HashMap::new();
+    let mut bevel_of: HashMap<EdgeId, usize> = HashMap::default();
     // corners: per vertex, (face, coedge arriving, coedge leaving) for each loop passing through it
-    let mut corners: HashMap<VertexId, Vec<(FaceId, CoedgeId, CoedgeId)>> = HashMap::new();
+    let mut corners: HashMap<VertexId, Vec<(FaceId, CoedgeId, CoedgeId)>> = HashMap::default();
     for l in src.loop_ids() {
         let lp = src.lp(l);
         for (i, c) in lp.coedges().enumerate() {
@@ -145,6 +145,10 @@ pub fn chamfer_with(
     }
 
     let mut out = Body::new();
+    // All source entities are copied below. Each bevel also adds one face and two contact edges.
+    out.vertices.reserve(src.vertices.len());
+    out.faces.reserve(src.faces.len() + bevels.len());
+    out.edges.reserve(src.edges.len() + 2 * bevels.len());
     out.joins = src.joins.clone();
     for v in &src.vertices {
         out.add_vertex(v.point, v.name);
@@ -170,10 +174,10 @@ pub fn chamfer_with(
         out,
         solve_v: Vec::new(),
         fit_e: Vec::new(),
-        end_vertex: HashMap::new(),
-        contact: HashMap::new(),
-        corner_path: HashMap::new(),
-        cap: HashMap::new(),
+        end_vertex: HashMap::default(),
+        contact: HashMap::default(),
+        corner_path: HashMap::default(),
+        cap: HashMap::default(),
         patches: Vec::new(),
         gone: Vec::new(),
         corner,
@@ -183,7 +187,7 @@ pub fn chamfer_with(
     }
 
     // contact edges, then every face's loops
-    let mut contact_edge: HashMap<(EdgeId, FaceId), EdgeId> = HashMap::new();
+    let mut contact_edge: HashMap<(EdgeId, FaceId), EdgeId> = HashMap::default();
     for b in &bevels {
         let e = src.edge(b.edge);
         // from the faces as wholes, unless both are pieces of one
@@ -222,7 +226,7 @@ pub fn chamfer_with(
             w.out.edges[e.index()].alive = false;
         }
     }
-    let mut used: HashMap<EdgeId, bool> = HashMap::new();
+    let mut used: HashMap<EdgeId, bool> = HashMap::default();
     for f in src.face_ids() {
         for &l in &src.face(f).loops {
             let mut uses: Path = Vec::new();
