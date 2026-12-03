@@ -2185,10 +2185,7 @@ pub(super) fn repair_slits_and_find_far_face(
 ) -> Option<(usize, f64)> {
     let gaps = measure_gaps(proto, stats);
     // Keep as-read statistics, then confirm candidate gaps on the repaired boundaries.
-    // (only in faces whose edges lie off their surface past it: a thin spike is not a slit)
-    let near = uncertainty.max(forge_math::tol::LINEAR);
-    let off: Vec<bool> = gaps.iter().map(|&g| g > near).collect();
-    proto.cancel_slits_in(near, Some(&off));
+    proto.cancel_slits(uncertainty.max(forge_math::tol::LINEAR));
     // a face whose edges lie far off its surface has the wrong surface in the file (VS-3 #478011:
     // a B-spline patch 5 m from its face's edges): nothing in the file says where it is
     let size = Box3::from_points(proto.verts.iter().map(|v| v.0)).diagonal();
