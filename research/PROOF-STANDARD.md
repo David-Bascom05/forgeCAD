@@ -68,6 +68,11 @@ Main and the branch are counted with the same valgrind, in exact mode.
 - The bench parts' seq and nary1 lines are diagnostic. They are reported, and flagged past 0.5%.
 - A line over the band is a real cost, and it is recovered before the change lands. A correctness
   fix that cannot recover it states the cost in its PR, for the owner to rule on.
+- **New and removed lines** (the owner, 2026-11-30: "just use it"): a line the branch has and main
+  lacks is a new benchmark. It is shown as NEW (candidate, not judged), kept out of the strict sum,
+  and fails only if it could not be counted. Once it is on main it is judged like any other line.
+  A line main has and the branch lacks fails: a benchmark is never dropped quietly. The same rule
+  holds in band.py, pre-verify's gate, gate.sh and wasm.sh; tools/speed/test_band.py tests it.
 - The check is `python3 tools/speed/band.py BASE NOW` (exit 0 = pass) over the two count files
   (`gate.sh --save` writes a tree's counts to tools/speed/baseline-valgrind.txt). Its output goes in the
   PR.

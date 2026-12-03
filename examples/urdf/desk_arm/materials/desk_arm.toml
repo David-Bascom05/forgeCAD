@@ -1,0 +1,36 @@
+# The desk arm's finishes: the kernel library's alloys and plastics with a rendering colour of
+# their own. Density and properties are the base material's (kernel/forge-material/data); the
+# colour is appearance only.
+
+[[material]]
+name = "6061-T6 anodised orange"
+aliases = ["anodised dyed aluminium"]
+family = "aluminium"
+density = 2700
+youngs = 68.9
+poisson = 0.33
+yield = 276
+uts = 310
+cte = 23.6
+colour = "#E8742A"
+source = "6061-T6 in kernel/forge-material/data/materials.toml (ASM Aerospace Specification Metals / MatWeb); colour an anodise's, appearance only"
+
+[[material]]
+name = "6061-T6 anodised graphite"
+aliases = ["anodised dyed aluminium"]
+family = "aluminium"
+density = 2700
+youngs = 68.9
+poisson = 0.33
+yield = 276
+uts = 310
+cte = 23.6
+colour = "#3A3D42"
+source = "6061-T6 in kernel/forge-material/data/materials.toml (ASM Aerospace Specification Metals / MatWeb); colour an anodise's, appearance only"
+
+[[material]]
+name = "PA66 black"
+family = "plastic"
+density = 1140
+colour = "#1E1F22"
+source = "PA66 in kernel/forge-material/data/materials.toml; colour appearance only"

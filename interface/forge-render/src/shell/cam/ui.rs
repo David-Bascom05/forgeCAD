@@ -34,7 +34,9 @@ pub fn status_look(t: &Theme, status: &str) -> (&'static str, &'static str, Colo
 /// The Checks tab's lines (CAM-SIM's panel shows them): each op's name and kind with its
 /// verdict's words and colour, and the run's warnings.
 pub fn check_lines(w: &CamWs, t: &Theme) -> (Vec<(String, String, Color32)>, Vec<String>) {
-    let Some(run) = &w.run else { return (vec![], vec![]) };
+    let Some(run) = &w.run else {
+        return (vec![], vec![]);
+    };
     let ops = run
         .ops
         .iter()
@@ -135,6 +137,8 @@ pub fn groups(s: &Shell) -> Vec<(&'static str, Vec<Button>, Vec<Button>)> {
         let t = of("Turning");
         let (big, small) = t.split_at(3.min(t.len()));
         out.push(("Turning", big.to_vec(), small.to_vec()));
+        // the spindle held at C: holes across and in the face, flats
+        out.push(("Live Tools", of("Live Tools"), vec![]));
         out.push((
             "View",
             vec![("Section View", "cam_lathe", a(Ask::SectionView), w.turnview.open)],
@@ -163,7 +167,9 @@ pub fn groups(s: &Shell) -> Vec<(&'static str, Vec<Button>, Vec<Button>)> {
                 (
                     "Post Process",
                     "cam_post",
-                    release_block(w).is_none().then_some(Action::Cam(Ask::PostProcess)),
+                    release_block(w)
+                        .is_none()
+                        .then_some(Action::Cam(Ask::PostProcess)),
                     w.post_dlg.is_some(),
                 ),
                 ("NC Programs", "cam_sheet", a(Ask::Programs), w.programs_open),
@@ -231,7 +237,12 @@ pub fn cycle_words((lo, est): (f64, f64)) -> String {
 /// time" (whose time and of what, said: UX-LEAD).
 pub fn alt_clear_words(clear: (f64, f64), own: (f64, f64)) -> String {
     let pct = (clear.1 / own.1 - 1.0) * 100.0;
-    format!("{} \u{b7} {:.0}% {} time", cycle_short(clear), pct.abs(), if pct < 0.0 { "less" } else { "more" })
+    format!(
+        "{} \u{b7} {:.0}% {} time",
+        cycle_short(clear),
+        pct.abs(),
+        if pct < 0.0 { "less" } else { "more" }
+    )
 }
 
 fn cycle_short((lo, est): (f64, f64)) -> String {
@@ -244,10 +255,16 @@ fn choice_words(arg: &str, word: &str) -> String {
     match (arg, word) {
         ("passes", "one_way") => "One direction".into(),
         ("passes", "two_way") => "Both directions".into(),
+        // cutter compensation (G41/G42): who offsets the tool
+        ("comp", "computer") => "Off: computer".into(),
+        ("comp", "wear") => "Wear (G41/G42)".into(),
+        ("comp", "inverse_wear") => "Inverse wear".into(),
         _ => {
             let w = word.replace('_', " ");
             let mut c = w.chars();
-            c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str())
+            c.next().map_or(String::new(), |f| {
+                f.to_uppercase().collect::<String>() + c.as_str()
+            })
         }
     }
 }
@@ -255,7 +272,10 @@ fn choice_words(arg: &str, word: &str) -> String {
 /// A default's value, where its words give one: a leading number ("0 (walls)", "60"), or a
 /// share of the tool's diameter ("half the tool's diameter", "0.4 × the tool's diameter").
 fn default_value(words: &str, tool_d: Option<f64>) -> Option<f64> {
-    let lead: String = words.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+    let lead: String = words
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
     if !lead.is_empty() && !words.contains("tool's diameter") {
         return lead.parse().ok();
     }
@@ -329,6 +349,14 @@ impl Shell {
                 let cert = match &w.run {
                     _ if w.running.is_some() => ("generating…".to_string(), t.accent),
                     Some(run) => match cert_of(run.ok, &run.certification) {
+                        // on a maker's measured bodies that leave regions of the real machine
+                        // out: certified, saying so (the regions on hover)
+                        Cert::Certified if machine_gaps(run) > 0 => {
+                            (format!("certified \u{b7} {} known machine gaps", machine_gaps(run)), t.ink2)
+                        }
+                        // checked without a machine's meshes, on the envelopes holding them:
+                        // certified, saying so (what and how to get the meshes on hover)
+                        Cert::Certified if on_envelopes(run) => ("certified \u{b7} on envelopes".into(), t.ink2),
                         Cert::Certified => ("certified".into(), t.success),
                         // not a failure: a rule this run does not decide (G4's leftover not
                         // computed; G5's travel by span only until a setup is placed)
@@ -346,6 +374,14 @@ impl Shell {
                 {
                     ui.interact(r, ui.scope_id().with("cam-cert"), Sense::hover())
                         .on_hover_text(unchecked_words(g));
+                }
+                if let Some(run) = &w.run
+                    && let Some(cam) = &run.cam
+                    && (machine_gaps(run) > 0 || on_envelopes(run))
+                {
+                    let words: Vec<String> = cam.machines.iter().map(|m| format!("{}: {}", m.setup, m.words())).collect();
+                    ui.interact(r, ui.scope_id().with("cam-cert-gaps"), Sense::hover())
+                        .on_hover_text(words.join("\n"));
                 }
                 let head = ui.painter().text(
                     pos2(r.left() + 32.0, r.center().y),
@@ -411,6 +447,10 @@ impl Shell {
                     let lathe = w.stmt(&su).is_some_and(|s| s.func == "lathe_setup");
                     let label = match w.run.as_ref().and_then(|r| r.setup(&su)) {
                         Some(_) if lathe => format!("{su}  ·  lathe"),
+                        // an indexed setup: its rotaries in place of the cycle time
+                        Some(s) if s.rotary.is_some() => {
+                            format!("{su}  ·  {}  ·  {}", wcs_word(s.offset), s.rotary.as_ref().map_or("", |r| r.words.as_str()))
+                        }
                         Some(s) => {
                             let tsum: f64 = w.run.as_ref().map_or(0.0, |r| r.ops.iter().filter(|o| o.setup == su).map(|o| o.time_s).sum());
                             if let Some(c) = w.run.as_ref().and_then(|r| r.setup_cycle(&su)) {
@@ -559,8 +599,63 @@ impl Shell {
                     }
                 }
                 if let Some(run) = &w.run {
-                    for e in &run.errors {
-                        note(ui, e, width, t.error);
+                    // a refusal this app reads: its words, its fix as a button, its field a
+                    // click away; any other error as it is said
+                    let fx = super::fixes::of_run(run);
+                    // what only follows from a refused statement (`unknown name `op1``) is one
+                    // line under its refusal, not one per statement
+                    let follows = |e: &str| {
+                        fx.iter().any(|f| f.error.is_some() && e.ends_with(&format!("unknown name `{}`", f.stmt)))
+                    };
+                    for (i, e) in run.errors.iter().enumerate() {
+                        match fx.iter().position(|f| f.error == Some(i)) {
+                            Some(k) => {
+                                refusal(ui, &t, k, &fx[k], width, &mut cmds, &mut places);
+                                let n = run
+                                    .errors
+                                    .iter()
+                                    .filter(|e| e.ends_with(&format!("unknown name `{}`", fx[k].stmt)))
+                                    .count();
+                                if n > 0 {
+                                    note(
+                                        ui,
+                                        &format!(
+                                            "{n} operation{} wait{} on {}'s fix",
+                                            if n == 1 { "" } else { "s" },
+                                            if n == 1 { "s" } else { "" },
+                                            fx[k].stmt
+                                        ),
+                                        width,
+                                        t.ink2,
+                                    );
+                                }
+                            }
+                            None if follows(e) => {}
+                            // a machine check's sentence, its details (line, program, the
+                            // document's syntax) on hover (UX-LEAD)
+                            None => match crate::gui_camsim_panel::machine_details(e) {
+                                Some(k) => {
+                                    let words = format!("{}.", &e[..k]);
+                                    let g = ui.painter().layout(words, sans(12.0), t.error, width - 28.0);
+                                    let (r, resp) = ui.allocate_exact_size(vec2(width, g.size().y + 4.0), Sense::hover());
+                                    ui.painter().galley(r.min + vec2(14.0, 2.0), g, t.error);
+                                    resp.on_hover_text(e.as_str());
+                                }
+                                None => {
+                                    let r0 = ui.cursor().min.y;
+                                    note(ui, e, width, t.error);
+                                    // the ops it names, as the document writes them, on hover
+                                    let codes = op_codes(e);
+                                    if !codes.is_empty() {
+                                        let r = Rect::from_min_max(pos2(area.left(), r0), pos2(area.left() + width, ui.cursor().min.y));
+                                        ui.interact(r, ui.scope_id().with(("cam-error", i)), Sense::hover()).on_hover_text(codes);
+                                    }
+                                }
+                            },
+                        }
+                    }
+                    for (k, f) in fx.iter().enumerate().filter(|(_, f)| f.program.is_some()) {
+                        refusal(ui, &t, k, f, width, &mut cmds, &mut places);
                     }
                 }
                 // why a program can't be released: one sentence, the next step; the code and the
@@ -660,6 +755,55 @@ impl Shell {
         }
         if w.text_open {
             blocks.extend(text_window(ctx, &t, v, &mut w, &mut places));
+        }
+        // the Issues chip with no simulation open: the Checks window
+        if self.camsim.is_none() && w.issue_at.take().is_some() {
+            w.close_windows();
+            w.checks_open = true;
+        }
+        // a refusal that leaves nothing to draw: the view says why, in the panel's words, the
+        // fix and its field a click away (UX-LEAD)
+        if w.op_dlg.is_none()
+            && w.setup_dlg.is_none()
+            && !w.tools_open
+            && let Some(Empty {
+                what,
+                more,
+                why,
+                buttons,
+            }) = empty_words(&w)
+        {
+            // the view less its tool strip on the right: the box never covers it
+            let free = Rect::from_min_max(v.min, pos2(v.right() - 64.0, v.bottom()));
+            let width = 480.0_f32.min(free.width() - 48.0).max(200.0);
+            let mut hit = None;
+            let r = egui::Area::new(egui::Id::unique("cam-empty-view"))
+                .order(egui::Order::Middle)
+                .pivot(egui::Align2::CENTER_CENTER)
+                .fixed_pos(free.center())
+                .show(ctx, |ui| {
+                    frame(&t).show(ui, |ui| {
+                        ui.set_width(width);
+                        let labels: Vec<&str> = buttons.iter().map(|b| b.0.as_str()).collect();
+                        // the fix primary, as in the browser panel
+                        let primary = buttons.iter().position(|b| matches!(b.1, Cmd::Fix(_)));
+                        hit = crate::shell::ux::empty_state_with(
+                            ui,
+                            &t,
+                            &what,
+                            &more,
+                            &labels,
+                            primary,
+                            &mut places,
+                        );
+                    });
+                });
+            // its code and the language's words (the line among them) on hover, as in the panel
+            places.push(("cam:empty".into(), r.response.rect));
+            r.response.on_hover_text(why);
+            if let Some(c) = hit.map(|k| buttons[k].1.clone()) {
+                w.command(c);
+            }
         }
         // the Section window's rect, for the view framed around it (Gui::cam_reframe)
         w.section_at = None;
@@ -842,6 +986,31 @@ fn details(
             };
             fact(ui, t, "Machine", &machine_words(&su.machine), width, t.ink);
             fact(ui, t, "Work offset", &wcs_word(su.offset), width, t.ink);
+            // an indexed setup: its rotaries, and the offset computed from the record's pivots
+            if let Some(rt) = &su.rotary {
+                fact(ui, t, "Rotaries", &rt.words, width, t.ink);
+                if let Some(p) = rt.at {
+                    fact(ui, t, "Offset (computed)", &offset_words(p), width, t.ink);
+                }
+            }
+            // after another setup in one program: the stop (or the index) before it
+            if let Some(words) = stop_words(w, id) {
+                let indexed = words.contains("No stop.");
+                let r = fact_r(
+                    ui,
+                    t,
+                    if indexed { "Before it" } else { "Program stop" },
+                    if indexed {
+                        "retract, index"
+                    } else {
+                        "M00 before it"
+                    },
+                    width,
+                    t.ink,
+                );
+                places.push(("cam:setup:stop".into(), r.rect));
+                note(ui, &words, width, t.ink2);
+            }
             if let Some(r) = run {
                 let ops: Vec<&super::run::OpRes> = r.ops.iter().filter(|o| o.setup == id).collect();
                 let total: f64 = ops.iter().map(|o| o.time_s).sum();
@@ -850,13 +1019,28 @@ fn details(
                     fact_tip(ui, t, "On the machine", &cycle_words(c), CYCLE_TIP, width, t.ink);
                     for o in &ops {
                         if let Some(oc) = r.cycle([o.name.as_str()]) {
-                            fact_tip(ui, t, &format!("  {} · {}", o.name, o.kind), &cycle_words(oc), CYCLE_TIP, width, t.ink2);
+                            fact_tip(
+                                ui,
+                                t,
+                                &format!("  {} · {}", o.name, o.kind),
+                                &cycle_words(oc),
+                                CYCLE_TIP,
+                                width,
+                                t.ink2,
+                            );
                         }
                     }
                 } else {
                     heading(ui, t, &format!("Feed time {}", time(total)), width);
                     for o in &ops {
-                        fact(ui, t, &format!("  {} · {}", o.name, o.kind), &time(o.time_s), width, t.ink2);
+                        fact(
+                            ui,
+                            t,
+                            &format!("  {} · {}", o.name, o.kind),
+                            &time(o.time_s),
+                            width,
+                            t.ink2,
+                        );
                     }
                     note(
                         ui,
@@ -965,7 +1149,15 @@ fn details(
                 note(ui, why.trim_end_matches(')'), width, t.ink2);
             }
             if let Some(e) = &p.error {
-                note(ui, e, width, t.error);
+                // its fix, where the app reads one (the program's or a setup's field)
+                let fx = run.map(super::fixes::of_run).unwrap_or_default();
+                match fx
+                    .iter()
+                    .position(|f| f.program.as_deref() == Some(p.name.as_str()))
+                {
+                    Some(k) => refusal(ui, t, k, &fx[k], width, cmds, places),
+                    None => note(ui, e, width, t.error),
+                }
             }
             ui.horizontal(|ui| {
                 ui.add_space(14.0);
@@ -1057,15 +1249,44 @@ fn details(
                 // and heights, so the faster can be chosen (TOOLPATH-QUALITY)
                 if o.kind == "adaptive" {
                     let tip = "Clear on the same setup, tool, heights and stock to leave, at clear's own defaults, measured on the machine's timeline as this op is. A tuned clear (fewer, deeper levels) may be faster still.";
-                    let ready = w.alt.as_ref().filter(|a| a.0 == o.name && run.is_some_and(|r| r.text == a.1));
+                    let ready = w
+                        .alt
+                        .as_ref()
+                        .filter(|a| a.0 == o.name && run.is_some_and(|r| r.text == a.1));
                     match (ready, own) {
                         (Some((_, _, Some(c))), Some(me)) => {
                             let words = alt_clear_words(*c, me);
-                            fact_tip(ui, t, "With clear instead", &words, tip, width, if c.1 < me.1 { t.warn } else { t.ink2 });
+                            fact_tip(
+                                ui,
+                                t,
+                                "With clear instead",
+                                &words,
+                                tip,
+                                width,
+                                if c.1 < me.1 { t.warn } else { t.ink2 },
+                            );
                         }
-                        (Some((_, _, Some(c))), None) => fact_tip(ui, t, "With clear instead", &cycle_short(*c), tip, width, t.ink2),
-                        (Some((_, _, None)), _) => fact_tip(ui, t, "With clear instead", "does not build here", tip, width, t.ink2),
-                        (None, _) => fact_tip(ui, t, "With clear instead", "measuring\u{2026}", tip, width, t.ink2),
+                        (Some((_, _, Some(c))), None) => {
+                            fact_tip(ui, t, "With clear instead", &cycle_short(*c), tip, width, t.ink2)
+                        }
+                        (Some((_, _, None)), _) => fact_tip(
+                            ui,
+                            t,
+                            "With clear instead",
+                            "does not build here",
+                            tip,
+                            width,
+                            t.ink2,
+                        ),
+                        (None, _) => fact_tip(
+                            ui,
+                            t,
+                            "With clear instead",
+                            "measuring\u{2026}",
+                            tip,
+                            width,
+                            t.ink2,
+                        ),
                     }
                 }
             }
@@ -1075,7 +1296,17 @@ fn details(
                 // one line, the reason on hover
                 let (words, tip) = if l.abs() <= tol + 1e-9 {
                     (
-                        format!("{} mm · on its wall", num(l)),
+                        // a slightly negative distance is the cutter on its wall, within the
+                        // setup's tolerance: said so, not read as a gouge
+                        if l < 0.0 {
+                            format!(
+                                "{} mm on its wall (within the {} mm tolerance)",
+                                num(l).replace('-', "\u{2212}"),
+                                num(tol)
+                            )
+                        } else {
+                            format!("{} mm · on its wall", num(l))
+                        },
                         format!(
                             "The cutter touches the wall it finishes, as a finishing pass is meant to; a gouge would be under −{} mm (the setup's tolerance).",
                             num(tol)
@@ -1141,7 +1372,15 @@ fn quality_facts(ui: &mut Ui, t: &Theme, q: &forge_cam_quality::OpQ, width: f32)
     heading(ui, t, "Toolpath quality", width);
     let cut_air = q.t_cut + q.t_air;
     if q.t_min > 0.0 {
-        fact_tip(ui, t, "Cycle time", &cycle_words((q.t_min, q.t_scurve.max(q.t_min))), CYCLE_TIP, width, t.ink);
+        fact_tip(
+            ui,
+            t,
+            "Cycle time",
+            &cycle_words((q.t_min, q.t_scurve.max(q.t_min))),
+            CYCLE_TIP,
+            width,
+            t.ink,
+        );
     }
     if cut_air > 0.0 {
         let air = q.t_air / cut_air;
@@ -1316,6 +1555,113 @@ fn arg_field(
     arg_field_tip(ui, t, label, v, hint, "", unit, key, places);
 }
 
+/// A refusal the run gives, for a person: its words, its fix as a button (`cam:fix:K`, the edit
+/// made and generated again) and a button to its field (`cam:fix:show:K`: the statement's dialog,
+/// the field highlighted).
+fn refusal(
+    ui: &mut Ui,
+    t: &Theme,
+    k: usize,
+    f: &super::fixes::Fix,
+    width: f32,
+    cmds: &mut Vec<Cmd>,
+    places: &mut Places,
+) {
+    let who = if f.stmt.is_empty() {
+        String::new()
+    } else {
+        format!("{}: ", f.stmt)
+    };
+    // the sentence; its code and the Forge syntax of its fix on hover (UX-LEAD)
+    let y0 = ui.cursor().min.y;
+    note(ui, &format!("{who}{}", f.person), width, t.error);
+    let r = Rect::from_min_max(
+        pos2(ui.min_rect().left(), y0),
+        pos2(ui.min_rect().left() + width, ui.cursor().min.y),
+    );
+    ui.interact(r, ui.scope_id().with(("cam-refusal", k)), Sense::hover())
+        .on_hover_text(format!("{} · {}", f.code, f.why));
+    places.push((format!("cam:refusal:{k}"), r));
+    if f.edit.is_none() && f.field.is_empty() {
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.add_space(14.0);
+        if f.edit.is_some() && button(ui, t, &f.label, true, format!("cam:fix:{k}"), places) {
+            cmds.push(Cmd::Fix(k));
+        }
+        if !f.field.is_empty()
+            && button(
+                ui,
+                t,
+                &format!("Show {}", super::fixes::words_of(&f.field)),
+                false,
+                format!("cam:fix:show:{k}"),
+                places,
+            )
+        {
+            cmds.push(Cmd::ShowFix(k));
+        }
+    });
+    ui.add_space(2.0);
+}
+
+/// The setups a program runs one after another: where `setup` comes in one (after another
+/// setup), the words for it: its own work offset, and the program stop before it.
+fn stop_words(w: &CamWs, setup: &str) -> Option<String> {
+    let run = w.run.as_ref()?;
+    run.programs.iter().find_map(|p| {
+        let k = p.setups.iter().position(|s| s == setup)?;
+        (k > 0).then(|| {
+            // two indexed setups of the part on one fixture: no stop, an index
+            let here = run.setup(setup);
+            let before = run.setup(&p.setups[k - 1]);
+            match (here, before) {
+                (Some(a), Some(b)) if a.rotary.is_some() && b.rotary.is_some() && a.fixture == b.fixture => format!(
+                    "In program {} it runs after {}, the part as it sits on the table: the tool retracts to Z home, the rotaries index to {}, then this setup's own work offset. No stop.",
+                    p.name,
+                    p.setups[k - 1],
+                    a.rotary.as_ref().map_or(String::new(), |r| r.words.clone())
+                ),
+                _ => format!(
+                    "In program {} it runs after {}: the program stops (M00, spindle and coolant off, Z home) for the part to be refixtured, then sets this setup's own work offset.",
+                    p.name, p.setups[k - 1]
+                ),
+            }
+        })
+    })
+}
+
+thread_local! {
+    /// The fields the dialog being drawn shows refused: place key (`cam:setup:clearance`) and the
+    /// refusal's words (`SetupDlg::flags`), set for the dialog's frame.
+    static FLAGS: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The dialog's refused fields for this frame, under its place keys `prefix` + field.
+fn set_flags(prefix: &str, flags: &[(String, String)]) {
+    FLAGS.with(|f| {
+        *f.borrow_mut() = flags
+            .iter()
+            .map(|(k, w)| (format!("{prefix}{k}"), w.clone()))
+            .collect()
+    });
+}
+
+/// The field at `key` highlighted, and the refusal's words under it, when the run refused it:
+/// a red outline (place `cam:flag:KEY`) and the words in the error colour.
+fn flag_field(ui: &mut Ui, t: &Theme, key: &str, r: Rect, places: &mut Places) -> Option<String> {
+    let why = FLAGS.with(|f| f.borrow().iter().find(|(k, _)| k == key).map(|x| x.1.clone()))?;
+    ui.painter().rect_stroke(
+        r.expand(1.5),
+        4.0,
+        Stroke::new(2.0, t.error),
+        egui::StrokeKind::Outside,
+    );
+    places.push((format!("cam:flag:{key}"), r));
+    Some(why)
+}
+
 /// As `arg_field`, with `tip` on hover (a default's rule).
 #[allow(clippy::too_many_arguments)]
 fn arg_field_tip(
@@ -1329,21 +1675,32 @@ fn arg_field_tip(
     key: &str,
     places: &mut Places,
 ) {
+    let mut why = None;
     row(ui, t, label, DLG_W, 30.0, |ui| {
+        // room for the unit as it measures (`mm/rev`, `m/min` are wider than `mm`), never cut
+        let uw = ui
+            .painter()
+            .layout_no_wrap(unit.to_string(), sans(12.0), t.ink2)
+            .size()
+            .x;
         let r = ui.add(
             egui::TextEdit::singleline(v)
                 .font(sans(13.0))
                 .hint_text(hint)
-                .desired_width(ui.available_width() - 40.0)
+                .desired_width(ui.available_width() - (uw + 12.0).max(40.0))
                 .margin(vec2(7.0, 5.0)),
         );
         if !tip.is_empty() {
             r.clone().on_hover_text(tip);
         }
         places.push((key.to_string(), r.rect));
+        why = flag_field(ui, t, key, r.rect, places);
         ui.add_space(4.0);
         ui.label(egui::RichText::new(unit).font(sans(12.0)).color(t.ink2));
     });
+    if let Some(w) = why {
+        note(ui, &w, DLG_W, t.error);
+    }
 }
 
 /// A choice among `items` (value, words); `now` the value as written.
@@ -1356,6 +1713,7 @@ fn arg_choice(
     key: &str,
     places: &mut Places,
 ) {
+    let mut why = None;
     row(ui, t, label, DLG_W, 30.0, |ui| {
         let shown = items
             .iter()
@@ -1379,11 +1737,19 @@ fn arg_choice(
             });
         // the Forge word it writes, on hover (an op's keyword choices)
         if let Some(arg) = key.strip_prefix("cam:op:arg:") {
-            let words = if v.is_empty() { "not written (the default)".to_string() } else { format!("{arg}: {v}") };
+            let words = if v.is_empty() {
+                "not written (the default)".to_string()
+            } else {
+                format!("{arg}: {v}")
+            };
             r.response.clone().on_hover_text(format!("Forge text: {words}"));
         }
         places.push((key.to_string(), r.response.rect));
+        why = flag_field(ui, t, key, r.response.rect, places);
     });
+    if let Some(w) = why {
+        note(ui, &w, DLG_W, t.error);
+    }
 }
 
 fn op_dialog(
@@ -1398,14 +1764,16 @@ fn op_dialog(
         w.text_open = true;
         return (false, None);
     };
+    set_flags("cam:op:arg:", &d.flags);
     let tabs_of = schema::tabs(spec);
     let (mut ok, mut cancel, mut apply, mut close) = (false, false, false, false);
+    // the tools of the op's family: a live op's live tools, a turning op's lathe tools, a mill's
+    let want = super::schema::tool_func(spec.func);
     let tools: Vec<(String, String)> = w
         .tools()
         .iter()
-        .map(|s| {
-            (s.name.clone(), tool_words(w, s))
-        })
+        .filter(|s| s.func == want)
+        .map(|s| (s.name.clone(), tool_words(w, s)))
         .collect();
     let part = w.parts.first().cloned().unwrap_or_default();
     let holes: Vec<(String, String)> = part
@@ -1436,6 +1804,23 @@ fn op_dialog(
         .map(|s| (format!("{}.{s}", part.name), s.clone()))
         .collect();
     let new = d.id.is_none();
+    // what the sheet still lacks: OK is off until it is given (the reason on hover)
+    let lacking: Vec<&str> = spec
+        .fields
+        .iter()
+        .filter(|f| f.required && d.get(f.arg).trim().is_empty())
+        .map(|f| f.label)
+        .collect();
+    let off: Option<String> = (!lacking.is_empty()).then(|| {
+        let mut l: Vec<String> = lacking.iter().map(|x| x.to_lowercase()).collect();
+        let last = l.pop().unwrap_or_default();
+        let list = if l.is_empty() {
+            last
+        } else {
+            format!("{} and {last}", l.join(", "))
+        };
+        format!("Give the {list}")
+    });
     let docked = w.dock.is_some();
     let r = dialog_host(w.dock, "cam-op-dialog", t, egui::Window::new("cam-op")
         .id(egui::Id::unique("cam-op-dialog"))
@@ -1479,6 +1864,9 @@ fn op_dialog(
             for f in spec.fields.iter().filter(|f| f.tab == tab) {
                 let key = format!("cam:op:arg:{}", f.arg);
                 let mut val = d.get(f.arg).to_string();
+                // a required field still empty: outlined, and OK is off until it is given
+                let empty_required = f.required && val.trim().is_empty();
+                let before = places.len();
                 // a default: its value where it is a number (or the tool's diameter gives one),
                 // "default" beside it, the rule on hover
                 let (hint, tip) = if f.required {
@@ -1494,7 +1882,46 @@ fn op_dialog(
                     Kind::Deg => arg_field_tip(ui, t, f.label, &mut val, &hint, &tip, "\u{b0}", &key, places),
                     Kind::Z => arg_field(ui, t, f.label, &mut val, &hint, "mm z", &key, places),
                     Kind::Count => arg_field(ui, t, f.label, &mut val, &hint, "", &key, places),
+                    Kind::Num(unit) => arg_field_tip(ui, t, f.label, &mut val, &hint, &tip, unit, &key, places),
                     Kind::Text => arg_field(ui, t, f.label, &mut val, &hint, "", &key, places),
+                    Kind::Words => {
+                        // shown as the words, written as a quoted string (no quote inside it)
+                        let mut words = super::doc::unquote(&val);
+                        let was = words.clone();
+                        arg_field(ui, t, f.label, &mut words, &hint, "", &key, places);
+                        if words != was {
+                            let w = words.replace('"', "'");
+                            val = if w.trim().is_empty() { String::new() } else { format!("\"{w}\"") };
+                        }
+                    }
+                    Kind::Chain => {
+                        // the picked edges' handles; the chain written as `chain(PART, "..")`
+                        let handles = super::chain_handles(&val);
+                        // what the chain is, in words under the label (a handle is a code: on hover)
+                        let (shown, ink) = if val.trim().is_empty() {
+                            (format!("None: the contour follows {}", f.default), t.ink2)
+                        } else {
+                            let (closed, words) = w.chain_words(&val);
+                            let words = if closed { words } else { format!("{words}. Pick more edges to close it; an open chain is not cut.") };
+                            (words, if closed { t.ink } else { t.warn })
+                        };
+                        let r = chain_fact(ui, t, f.label, &shown, DLG_W.min(ui.available_width()), ink);
+                        if !handles.is_empty() {
+                            r.on_hover_text(format!("Edge handles: {}", handles.join(" ")));
+                            ui.horizontal(|ui| {
+                                ui.add_space(146.0);
+                                if button(ui, t, "Clear Chain", false, "cam:op:chain-clear".into(), places) {
+                                    val = String::new();
+                                }
+                            });
+                        }
+                        note(
+                            ui,
+                            "Pick the part's edges in the view, one loop in one horizontal plane: each edge picked joins the chain, picked again leaves it. The contour follows the chain in place of the section, down to its height by default.",
+                            DLG_W,
+                            t.ink2,
+                        );
+                    }
                     Kind::Choice(words) => {
                         let mut items: Vec<(String, String)> = vec![];
                         if !f.required {
@@ -1526,10 +1953,32 @@ fn op_dialog(
                                 fact(ui, t, "Feed", &format!("{} mm/min", num(fd.round())), DLG_W, t.ink);
                             }
                             if let (Some(vc), Some(fz)) = (o.vc, o.fz) {
-                                fact(ui, t, "Cutting speed · per tooth", &format!("{} m/min · {} mm", num(vc.round()), num(fz)), DLG_W, t.ink);
+                                // a lathe's insert feeds per revolution, a mill's cutter per tooth
+                                if super::schema::is_turning_op(spec.func) {
+                                    fact(ui, t, "Cutting speed · per rev", &format!("{} m/min · {} mm/rev", num(vc.round()), num(fz)), DLG_W, t.ink);
+                                } else {
+                                    fact(ui, t, "Cutting speed · per tooth", &format!("{} m/min · {} mm", num(vc.round()), num(fz)), DLG_W, t.ink);
+                                }
                             }
                             if let Some(h) = o.hex {
                                 fact(ui, t, "Chip thickness (thinned)", &format!("{} mm", num(h)), DLG_W, t.ink);
+                            }
+                            // G8: the vise holds the part against this cut
+                            if let Some(held) = &o.held {
+                                let (word, rest) = held.split_once(": ").unwrap_or((held.as_str(), ""));
+                                let ink = match word {
+                                    "held" => t.ink,
+                                    "not held" => t.error,
+                                    _ => t.ink2,
+                                };
+                                let mut w = word.to_string();
+                                if let Some(c) = w.get(0..1) {
+                                    w = c.to_uppercase() + &w[1..];
+                                }
+                                fact(ui, t, "Part held (G8)", &w, DLG_W, ink);
+                                if !rest.is_empty() {
+                                    note(ui, rest, DLG_W, t.ink2);
+                                }
                             }
                         }
                     }
@@ -1550,6 +1999,11 @@ fn op_dialog(
                         arg_choice(ui, t, f.label, &mut val, &sketches, &key, places);
                         note(ui, "Or pick the sketch's face in the view.", DLG_W, t.ink2);
                     }
+                }
+                if empty_required
+                    && let Some((_, r)) = places[before..].iter().find(|(k, _)| *k == key)
+                {
+                    ui.painter().rect_stroke(r.expand(1.5), 4.0, Stroke::new(1.5, t.warn), egui::StrokeKind::Outside);
                 }
                 d.set(f.arg, val);
             }
@@ -1591,16 +2045,17 @@ fn op_dialog(
                 note(ui, e, DLG_W, t.error);
             }
             if !docked {
-                (ok, cancel, apply) = foot(ui, t, "cam:op", true, places);
+                (ok, cancel, apply) = foot_off(ui, t, "cam:op", true, off.as_deref(), places);
             }
         });
     let rect = r.map(|r| r.response.rect);
     // docked: the commit buttons pinned under the sheet's body, always in sight
     if let Some(dock) = w.dock {
-        (ok, cancel, apply) = docked_foot(ctx, t, dock, "cam:op", true, places);
+        (ok, cancel, apply) = docked_foot(ctx, t, dock, "cam:op", true, off.as_deref(), places);
     }
-    // Enter is OK (Esc cancels: the shell's one level back, CamWs::escape; Tab moves on)
-    ok |= ctx.input(|i| i.key_pressed(egui::Key::Enter));
+    // Enter is OK (Esc cancels: the shell's one level back, CamWs::escape; Tab moves on); not
+    // while the sheet lacks what it needs
+    ok |= off.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Enter));
     if ok || apply {
         let missing: Vec<&str> = spec
             .fields
@@ -1638,6 +2093,8 @@ fn setup_dialog(
     d: &mut SetupDlg,
     places: &mut Places,
 ) -> (bool, Option<Rect>) {
+    // the fields the last run refused, highlighted (the lathe's dialog writes the same keys)
+    set_flags("cam:setup:", &d.flags);
     if d.lathe {
         return lathe_dialog(ctx, t, v, w, d, places);
     }
@@ -1749,9 +2206,21 @@ fn setup_dialog(
                         .collect();
                     arg_choice(ui, t, "Work offset", &mut wcs, &offsets, "cam:setup:wcs", places);
                     set(d, "wcs", wcs);
-                    let mut at = get(d, "at");
-                    arg_field(ui, t, "Placed at (machine)", &mut at, "unplaced: G5 spans only", "", "cam:setup:at", places);
-                    set(d, "at", at);
+                    // in a program after another setup: each setup its own offset, a stop before
+                    if let Some(id) = &d.id
+                        && let Some(words) = stop_words(w, id)
+                    {
+                        let y0 = ui.cursor().min.y;
+                        note(ui, &words, DLG_W, t.ink2);
+                        let r = Rect::from_min_max(pos2(ui.min_rect().left(), y0), pos2(ui.min_rect().left() + DLG_W, ui.cursor().min.y));
+                        places.push(("cam:setup:dialog:stop".into(), r));
+                    }
+                    // (an indexed setup's work offset is computed from the record: shown below)
+                    if rotary_machine(w, &get(d, "machine")).is_none() {
+                        let mut at = get(d, "at");
+                        arg_field(ui, t, "Placed at (machine)", &mut at, "unplaced: G5 spans only", "", "cam:setup:at", places);
+                        set(d, "at", at);
+                    }
                     heading(ui, t, "Workholding", DLG_W);
                     let mut fx = get(d, "fixture");
                     arg_choice(ui, t, "Fixture", &mut fx, &fixtures, "cam:setup:fixture", places);
@@ -1759,6 +2228,58 @@ fn setup_dialog(
                     let mut fr = get(d, "from");
                     arg_choice(ui, t, "Continue from", &mut fr, &froms, "cam:setup:from", places);
                     set(d, "from", fr);
+                    heading(ui, t, "Part orientation", DLG_W);
+                    // on a machine with rotary axes the setup is indexed: the machine turns the
+                    // part (any direction, a hole's axis), the rotaries solved
+                    if let Some(rm) = rotary_machine(w, &get(d, "machine")) {
+                        indexed_orientation(ui, t, w, d, rm, places);
+                        return;
+                    }
+                    // which of the part's axes points up the spindle, and a quarter turn about it
+                    let ups: Vec<(String, String)> = [
+                        ("", "+z, as modelled (default)"),
+                        ("\"-z\"", "-z, upside down"),
+                        ("\"+x\"", "+x, on its side"),
+                        ("\"-x\"", "-x, on its side"),
+                        ("\"+y\"", "+y, on its side"),
+                        ("\"-y\"", "-y, on its side"),
+                    ]
+                    .iter()
+                    .map(|(a, b)| (a.to_string(), b.to_string()))
+                    .collect();
+                    let mut up = get(d, "up");
+                    arg_choice(ui, t, "Spindle points along", &mut up, &ups, "cam:setup:up", places);
+                    set(d, "up", up);
+                    let spins: Vec<(String, String)> = [("", "0° (default)"), ("90", "90°"), ("180", "180°"), ("270", "270°")]
+                        .iter()
+                        .map(|(a, b)| (a.to_string(), b.to_string()))
+                        .collect();
+                    let mut spin = get(d, "spin");
+                    arg_choice(ui, t, "Turned about it", &mut spin, &spins, "cam:setup:spin", places);
+                    set(d, "spin", spin);
+                    // an orientation not applied yet: the browser's ticks are for the setup as it stands
+                    let was = |k: &str| {
+                        d.id.as_ref()
+                            .and_then(|id| w.stmt(id))
+                            .and_then(|s| s.arg(k))
+                            .unwrap_or("")
+                            .trim()
+                            .to_string()
+                    };
+                    if d.id.is_some() && (get(d, "up").trim() != was("up") || get(d, "spin").trim() != was("spin")) {
+                        note(
+                            ui,
+                            "The checks run again for this orientation when you press OK; until then the ticks are for the setup as it stands.",
+                            DLG_W,
+                            t.warn,
+                        );
+                    }
+                    note(
+                        ui,
+                        "The part's axis named points up the spindle; the part is rotated exactly and checked as in any setup. Continuing from an earlier setup onto a side, the stock is carried as its box.",
+                        DLG_W,
+                        t.ink2,
+                    );
                 }
                 1 => {
                     let mut k = get(d, "stock_kind");
@@ -1780,7 +2301,7 @@ fn setup_dialog(
                                 set(d, key, s);
                             }
                         }
-                        "from" => note(ui, "The stock that setup provably left, turned over about x.", DLG_W, t.ink2),
+                        "from" => note(ui, "The stock that setup provably left, turned over about x, or posed as this setup sets the part (on a side: its box).", DLG_W, t.ink2),
                         "cylinder" | "tube" => {
                             let mut rows = vec![("d", "Diameter", "the part's reach + the radial margin")];
                             if k == "tube" {
@@ -1840,7 +2361,7 @@ fn setup_dialog(
     let rect = r.map(|r| r.response.rect);
     // docked: the commit buttons pinned under the sheet's body, always in sight
     if let Some(dock) = w.dock {
-        (ok, cancel, _) = docked_foot(ctx, t, dock, "cam:setup", false, places);
+        (ok, cancel, _) = docked_foot(ctx, t, dock, "cam:setup", false, None, places);
     }
     // Enter is OK (Esc cancels: the shell's one level back, CamWs::escape; Tab moves on)
     ok |= ctx.input(|i| i.key_pressed(egui::Key::Enter));
@@ -1943,10 +2464,24 @@ fn lathe_dialog(
                     arg_choice(ui, t, "Chuck", &mut c, &chucks, "cam:setup:chuck", places);
                     set(d, "chuck", c);
                     note(ui, "The chuck's face (z), grip length and jaw height: its envelope as it turns is what G2 keeps every tool body clear of.", DLG_W, t.ink2);
+                    // a second operation: the piece an earlier lathe setup parted off, end for end
+                    let mut froms: Vec<(String, String)> = vec![(String::new(), "none (from the bar)".into())];
+                    froms.extend(
+                        w.stmts
+                            .iter()
+                            .filter(|s| s.func == "lathe_setup" && Some(s.name.as_str()) != d.id.as_deref())
+                            .map(|s| (s.name.clone(), format!("{} (the piece it parts off, end for end)", s.name))),
+                    );
+                    let mut fr = get(d, "from");
+                    arg_choice(ui, t, "Continue from", &mut fr, &froms, "cam:setup:from", places);
+                    set(d, "from", fr);
+                    if !get(d, "from").is_empty() {
+                        note(ui, "A second operation: the jaws grip the widest of the piece in their band, which that setup must have turned; its stock is what it left.", DLG_W, t.ink2);
+                    }
                 }
                 1 => {
                     for (key, label, hint, unit) in [
-                        ("bar", "Bar diameter", "required", "mm"),
+                        ("bar", "Bar diameter", "required (optional after another setup)", "mm"),
                         ("front", "Front face at", "the bar's front face, z", "mm z"),
                     ] {
                         let mut x = get(d, key);
@@ -1954,6 +2489,30 @@ fn lathe_dialog(
                         set(d, key, x);
                     }
                     note(ui, "Z is the spindle axis, Z0 where the part puts it; the bar is the stock, its front face the first face cut.", DLG_W, t.ink2);
+                    // the part as turned: up to one of its features, the rest the live tools'
+                    if let Some(pi) = w.parts.first().cloned()
+                        && let Some(ps) = w.stmts.iter().find(|s| s.role == super::doc::Role::Part).cloned()
+                    {
+                        heading(ui, t, "Turned part", DLG_W);
+                        let mut items: Vec<(String, String)> = vec![(String::new(), "the whole part (it must be turned all over)".into())];
+                        items.extend(
+                            part_features(&pi.src)
+                                .into_iter()
+                                .map(|n| (format!("\"{n}\""), format!("Up to {n} (the features after it are made by live tools)"))),
+                        );
+                        let was = ps.arg("turned").unwrap_or("").to_string();
+                        let mut tu = was.clone();
+                        arg_choice(ui, t, "Turned up to", &mut tu, &items, "cam:setup:turned", places);
+                        if tu != was {
+                            let e = if tu.is_empty() {
+                                super::doc::Edit::Unset { id: ps.name.clone(), arg: "turned".into() }
+                            } else {
+                                super::doc::Edit::Set { id: ps.name.clone(), arg: "turned".into(), text: tu }
+                            };
+                            w.edit(&e);
+                        }
+                        note(ui, "A part with cross holes, holes in the face or flats is turned as it stood after this feature; the features after it are made by live tools (Live Tools in the ribbon), each checked on the finished part.", DLG_W, t.ink2);
+                    }
                 }
                 _ => {
                     for (key, label, hint) in [
@@ -1977,7 +2536,7 @@ fn lathe_dialog(
     let rect = r.map(|r| r.response.rect);
     // docked: the commit buttons pinned under the sheet's body, always in sight
     if let Some(dock) = w.dock {
-        (ok, cancel, _) = docked_foot(ctx, t, dock, "cam:setup", false, places);
+        (ok, cancel, _) = docked_foot(ctx, t, dock, "cam:setup", false, None, places);
     }
     // Enter is OK (Esc cancels: the shell's one level back, CamWs::escape; Tab moves on)
     ok |= ctx.input(|i| i.key_pressed(egui::Key::Enter));
@@ -2033,14 +2592,16 @@ fn post_window(ctx: &egui::Context, t: &Theme, v: Rect, w: &mut CamWs, places: &
             let mut post = s.arg("post").unwrap_or("").to_string();
             // a lathe's program posts with the lathe dialects (forge-turn's)
             let dialects: Vec<(String, String)> = if s.func == "lathe_program" {
-                ["fanuc-lathe", "haas-lathe", "linuxcnc-lathe"]
+                forge_turn::post::DIALECTS
                     .iter()
-                    .map(|n| (format!("\"{n}\""), (*n).to_string()))
+                    .map(|(n, _)| (format!("\"{n}\""), (*n).to_string()))
                     .collect()
             } else {
+                // the built-in posts, then the project's own (cam/posts/NAME.toml beside it)
                 forge_post::DIALECTS
                     .iter()
                     .map(|(n, _)| (format!("\"{n}\""), (*n).to_string()))
+                    .chain(project_posts(&w.path).into_iter().map(|n| (format!("\"{n}\""), format!("{n} (project post)"))))
                     .collect()
             };
             let was = post.clone();
@@ -2049,8 +2610,56 @@ fn post_window(ctx: &egui::Context, t: &Theme, v: Rect, w: &mut CamWs, places: &
                 edits.push(super::doc::Edit::Set {
                     id: id.clone(),
                     arg: "post".into(),
-                    text: post,
+                    text: post.clone(),
                 });
+            }
+            // the project's own posts: a copy of this one to make the shop's, and a check
+            if s.func != "lathe_program" {
+                let name = super::doc::unquote(&post);
+                let own = project_posts(&w.path).contains(&name);
+                ui.horizontal(|ui| {
+                    ui.add_space(146.0);
+                    if !own
+                        && forge_post::Dialect::builtin_src(&name).is_some()
+                        && button(ui, t, "New Post from This", false, "cam:post:new".into(), places)
+                    {
+                        match new_project_post(&w.path, &name) {
+                            Ok(n) => {
+                                w.said = Some(format!("Wrote cam/posts/{n}.toml: a copy of {name}, yours to change"));
+                                edits.push(super::doc::Edit::Set {
+                                    id: id.clone(),
+                                    arg: "post".into(),
+                                    text: format!("\"{n}\""),
+                                });
+                            }
+                            Err(e) => w.said = Some(format!("Could not write the post: {e}")),
+                        }
+                    }
+                    if own && button(ui, t, "Check Post", false, "cam:post:check".into(), places) {
+                        w.post_check = Some((name.clone(), check_project_post(&w.path, &name)));
+                    }
+                });
+                if let Some((n, r)) = &w.post_check
+                    && *n == name
+                {
+                    match r {
+                        Ok(lines) => note(
+                            ui,
+                            &format!("cam/posts/{n}.toml reads as data and its sample program reads back ({lines} lines)."),
+                            width,
+                            t.success,
+                        ),
+                        Err(e) => note(ui, &format!("cam/posts/{n}.toml is refused: {e}"), width, t.error),
+                    }
+                }
+                if own {
+                    note(
+                        ui,
+                        "A project post: its codes are yours, cited by no source; the program is read back and certified as with any post.",
+                        width,
+                        t.ink2,
+                    );
+                }
             }
             let mut number = s.arg("number").unwrap_or("").to_string();
             let was = number.clone();
@@ -2077,13 +2686,17 @@ fn post_window(ctx: &egui::Context, t: &Theme, v: Rect, w: &mut CamWs, places: &
                 .and_then(|r| r.program(&id));
             match &res {
                 Some(p) => {
-                    fact(
+                    fact_words_r(
                         ui,
                         t,
-                        "Lines · round trip",
-                        &format!("{} · {}", p.lines, if p.round_trip { "exact" } else { "no" }),
+                        "Program",
+                        &format!(
+                            "{} lines · {}",
+                            grouped(p.lines as f64),
+                            if p.round_trip { "read back exactly" } else { "does not read back" }
+                        ),
                         width,
-                        t.ink,
+                        if p.round_trip { t.ink } else { t.error },
                     );
                     fact(
                         ui,
@@ -2142,7 +2755,7 @@ fn post_window(ctx: &egui::Context, t: &Theme, v: Rect, w: &mut CamWs, places: &
                 if !text.is_empty() && button(ui, t, "Post", true, "cam:post:write".into(), places) {
                     post_it = Some(id.clone());
                 }
-                if !text.is_empty() && button(ui, t, "Export…", false, "cam:post:export".into(), places) {
+                if !text.is_empty() && button(ui, t, if PAGE { "Export" } else { "Export…" }, false, "cam:post:export".into(), places) {
                     export_it = Some(id.clone());
                 }
                 if button(ui, t, "Setup Sheet", false, "cam:post:sheet".into(), places)
@@ -2176,8 +2789,11 @@ fn tools_window(ctx: &egui::Context, t: &Theme, v: Rect, w: &mut CamWs, places: 
     let mut close = false;
     // within the view (a side panel takes its right): its left, as the other windows open
     // two panes (the list, the tool shown) where the view has room, else one over the other
-    let width = if w.turning() { 560.0_f32 } else { 860.0_f32 }.min(v.width() - 48.0).max(380.0);
+    let width = if w.turning() { 560.0_f32 } else { 860.0_f32 }
+        .min(v.width() - 48.0)
+        .max(380.0);
     let mut add: Option<String> = None;
+    let mut add_live: Option<String> = None;
     let r = egui::Window::new("cam-tools")
         .id(egui::Id::unique("cam-tools-window"))
         .title_bar(false)
@@ -2192,14 +2808,25 @@ fn tools_window(ctx: &egui::Context, t: &Theme, v: Rect, w: &mut CamWs, places: 
             close = head(ui, t, "cam_tools", "Tool Library", width, places, "cam:tools");
             let mut f = w.tools_filter.clone();
             row(ui, t, "Filter", width, 30.0, |ui| {
-                let r = ui.add(egui::TextEdit::singleline(&mut f).font(sans(13.0)).hint_text("type, id or diameter").desired_width(ui.available_width() - 6.0));
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut f)
+                        .font(sans(13.0))
+                        .hint_text("type, id or diameter")
+                        .desired_width(ui.available_width() - 6.0),
+                );
                 places.push(("cam:tools:filter".into(), r.rect));
             });
             w.tools_filter = f.clone();
             let f = f.to_lowercase();
-            let used: Vec<String> = w.tools().iter().filter_map(|s| s.pos(0).map(super::doc::unquote)).collect();
+            let used: Vec<String> = w
+                .tools()
+                .iter()
+                .filter_map(|s| s.pos(0).map(super::doc::unquote))
+                .collect();
             if w.turning() {
                 lathe_tools(ui, t, width, &f, &used, &mut add, places);
+                ui.add_space(8.0);
+                live_tools(ui, t, width, &f, &used, &w.lib, &mut add_live, places);
                 ui.add_space(8.0);
                 return;
             }
@@ -2223,6 +2850,24 @@ fn tools_window(ctx: &egui::Context, t: &Theme, v: Rect, w: &mut CamWs, places: 
             text: format!("{name} = lathe_tool(\"{id}\", t: {tn})"),
         });
         add = None;
+    }
+    if let Some(id) = add_live {
+        // a live tool at the next free station
+        let tn = (1..)
+            .find(|k| !w.tools().iter().any(|s| s.arg("t") == Some(&k.to_string())))
+            .unwrap_or(1);
+        let name = super::doc::free_name(&w.stmts, &format!("t{tn}"));
+        let before = w
+            .tools()
+            .last()
+            .and_then(|s| w.stmts.iter().position(|x| x.name == s.name))
+            .and_then(|k| w.stmts.get(k + 1))
+            .or_else(|| w.stmts.iter().find(|s| s.role == super::doc::Role::Setup))
+            .map(|s| s.name.clone());
+        w.edit(&super::doc::Edit::Add {
+            before,
+            text: format!("{name} = live_tool(\"{id}\", t: {tn})"),
+        });
     }
     if let Some(id) = add {
         add_mill_tool(w, id);
@@ -2283,10 +2928,19 @@ fn tools_page(ctx: &egui::Context, t: &Theme, v: Rect, w: &mut CamWs, places: &m
     let in_doc: Vec<(String, String, String)> = w
         .tools()
         .iter()
-        .filter_map(|s| Some((s.pos(0).map(super::doc::unquote)?, s.arg("t").unwrap_or("?").to_string(), s.name.clone())))
+        .filter_map(|s| {
+            Some((
+                s.pos(0).map(super::doc::unquote)?,
+                s.arg("t").unwrap_or("?").to_string(),
+                s.name.clone(),
+            ))
+        })
         .collect();
     if w.tools_sel.is_none() {
-        w.tools_sel = in_doc.first().map(|d| d.0.clone()).or_else(|| w.lib.tools.first().map(|x| x.id.clone()));
+        w.tools_sel = in_doc
+            .first()
+            .map(|d| d.0.clone())
+            .or_else(|| w.lib.tools.first().map(|x| x.id.clone()));
     }
     egui::Area::new(egui::Id::unique("cam-tools-page"))
         .fixed_pos(page.min)
@@ -2305,38 +2959,65 @@ fn tools_page(ctx: &egui::Context, t: &Theme, v: Rect, w: &mut CamWs, places: &m
             // the header
             let head = Rect::from_min_size(page.min, vec2(page.width(), 48.0));
             ui.painter().rect_filled(head, 0.0, t.surface);
-            ui.painter().hline(head.x_range(), head.bottom(), Stroke::new(1.0, t.line));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(head.shrink2(vec2(12.0, 8.0))), |ui| {
-                ui.horizontal_centered(|ui| {
-                    if button(ui, t, "Back to Manufacture", false, "cam:tools:back".into(), places) {
-                        back = true;
-                    }
-                    ui.add_space(16.0);
-                    ui.label(egui::RichText::new("Tool Library").font(medium(16.0)).color(t.ink));
-                    ui.add_space(8.0);
-                    ui.label(egui::RichText::new(format!("{} tools", w.lib.tools.len())).font(sans(12.0)).color(t.ink2));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        for (aux, word, key) in [(2u8, "Holders", "cam:tools:holders"), (1, "Import Fusion library\u{2026}", "cam:tools:import-open")] {
-                            if button(ui, t, word, false, key.into(), places) {
-                                w.tools_aux = if w.tools_aux == aux { 0 } else { aux };
-                                w.tools_form = None;
+            ui.painter()
+                .hline(head.x_range(), head.bottom(), Stroke::new(1.0, t.line));
+            ui.scope_builder(
+                egui::UiBuilder::new().max_rect(head.shrink2(vec2(12.0, 8.0))),
+                |ui| {
+                    ui.horizontal_centered(|ui| {
+                        if button(
+                            ui,
+                            t,
+                            "Back to Manufacture",
+                            false,
+                            "cam:tools:back".into(),
+                            places,
+                        ) {
+                            back = true;
+                        }
+                        ui.add_space(16.0);
+                        ui.label(
+                            egui::RichText::new("Tool Library")
+                                .font(medium(16.0))
+                                .color(t.ink),
+                        );
+                        ui.add_space(8.0);
+                        ui.label(
+                            egui::RichText::new(format!("{} tools", w.lib.tools.len()))
+                                .font(sans(12.0))
+                                .color(t.ink2),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            for (aux, word, key) in [
+                                (2u8, "Holders", "cam:tools:holders"),
+                                (1, "Import Fusion library\u{2026}", "cam:tools:import-open"),
+                            ] {
+                                if button(ui, t, word, false, key.into(), places) {
+                                    w.tools_aux = if w.tools_aux == aux { 0 } else { aux };
+                                    w.tools_form = None;
+                                }
                             }
-                        }
-                        if button(ui, t, "New tool\u{2026}", false, "cam:tools:new".into(), places) {
-                            w.tools_aux = 0;
-                            w.tools_form = Some(super::toollib::ToolForm::blank(&w.lib, forge_tooling::Kind::Flat));
-                        }
+                            if button(ui, t, "New tool\u{2026}", false, "cam:tools:new".into(), places) {
+                                w.tools_aux = 0;
+                                w.tools_form =
+                                    Some(super::toollib::ToolForm::blank(&w.lib, forge_tooling::Kind::Flat));
+                            }
+                        });
                     });
-                });
-            });
+                },
+            );
             let body = Rect::from_min_max(pos2(page.left(), head.bottom() + 1.0), page.max);
             let list_w = 360.0_f32.min(body.width() * 0.45);
             let left = Rect::from_min_max(body.min, pos2(body.left() + list_w, body.bottom()));
             let right = Rect::from_min_max(pos2(left.right() + 1.0, body.top()), body.max);
-            ui.painter().vline(left.right(), body.y_range(), Stroke::new(1.0, t.line));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(left.shrink2(vec2(0.0, 8.0))), |ui| {
-                finder(ui, t, w, left.width(), &in_doc, &mut add, places);
-            });
+            ui.painter()
+                .vline(left.right(), body.y_range(), Stroke::new(1.0, t.line));
+            ui.scope_builder(
+                egui::UiBuilder::new().max_rect(left.shrink2(vec2(0.0, 8.0))),
+                |ui| {
+                    finder(ui, t, w, left.width(), &in_doc, &mut add, places);
+                },
+            );
             ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
                 detail_pane(ui, t, w, right, &in_doc, &mut add, places);
             });
@@ -2379,24 +3060,27 @@ fn finder(
     // the type chips: one row, scrolled sideways where it does not fit
     ui.horizontal(|ui| {
         ui.add_space(12.0);
-        egui::ScrollArea::horizontal().id_salt("cam-tools-chips").max_width(width - 24.0).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                let all = ui.selectable_label(w.tools_find.kind.is_none(), "All");
-                places.push(("cam:tools:kind:all".into(), all.rect));
-                if all.clicked() {
-                    w.tools_find.kind = None;
-                }
-                for (k, (name, _)) in KIND_CHIPS.iter().enumerate() {
-                    let on = w.tools_find.kind == Some(k);
-                    let r = ui.selectable_label(on, *name);
-                    places.push((format!("cam:tools:kind:{}", name.to_lowercase()), r.rect));
-                    if r.clicked() {
-                        w.tools_find.kind = if on { None } else { Some(k) };
+        egui::ScrollArea::horizontal()
+            .id_salt("cam-tools-chips")
+            .max_width(width - 24.0)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let all = ui.selectable_label(w.tools_find.kind.is_none(), "All");
+                    places.push(("cam:tools:kind:all".into(), all.rect));
+                    if all.clicked() {
+                        w.tools_find.kind = None;
                     }
-                }
+                    for (k, (name, _)) in KIND_CHIPS.iter().enumerate() {
+                        let on = w.tools_find.kind == Some(k);
+                        let r = ui.selectable_label(on, *name);
+                        places.push((format!("cam:tools:kind:{}", name.to_lowercase()), r.rect));
+                        if r.clicked() {
+                            w.tools_find.kind = if on { None } else { Some(k) };
+                        }
+                    }
+                });
             });
-        });
     });
     ui.add_space(4.0);
     // "Ø from [ ] to [ ] mm", the material
@@ -2405,24 +3089,39 @@ fn finder(
         let word = |ui: &mut Ui, s: &str| ui.label(egui::RichText::new(s).font(sans(12.0)).color(t.ink2));
         word(ui, "\u{d8} from");
         ui.add_space(6.0);
-        let r = ui.add(egui::TextEdit::singleline(&mut w.tools_find.dmin).font(sans(12.0)).desired_width(40.0));
+        let r = ui.add(
+            egui::TextEdit::singleline(&mut w.tools_find.dmin)
+                .font(sans(12.0))
+                .desired_width(40.0),
+        );
         places.push(("cam:tools:dmin".into(), r.rect));
         ui.add_space(6.0);
         word(ui, "to");
         ui.add_space(6.0);
-        let r = ui.add(egui::TextEdit::singleline(&mut w.tools_find.dmax).font(sans(12.0)).desired_width(40.0));
+        let r = ui.add(
+            egui::TextEdit::singleline(&mut w.tools_find.dmax)
+                .font(sans(12.0))
+                .desired_width(40.0),
+        );
         places.push(("cam:tools:dmax".into(), r.rect));
         ui.add_space(6.0);
         word(ui, "mm");
         ui.add_space(6.0);
         let mats = toollib::materials(&w.lib);
-        let shown = if w.tools_find.material.is_empty() { "Any material".to_string() } else { w.tools_find.material.clone() };
-        let r = egui::ComboBox::from_id_salt("cam-tools-material").selected_text(shown).width(104.0).show_ui(ui, |ui| {
-            ui.selectable_value(&mut w.tools_find.material, String::new(), "Any material");
-            for m in mats {
-                ui.selectable_value(&mut w.tools_find.material, m.clone(), m);
-            }
-        });
+        let shown = if w.tools_find.material.is_empty() {
+            "Any material".to_string()
+        } else {
+            w.tools_find.material.clone()
+        };
+        let r = egui::ComboBox::from_id_salt("cam-tools-material")
+            .selected_text(shown)
+            .width(104.0)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut w.tools_find.material, String::new(), "Any material");
+                for m in mats {
+                    ui.selectable_value(&mut w.tools_find.material, m.clone(), m);
+                }
+            });
         places.push(("cam:tools:material".into(), r.response.rect));
     });
     if !w.tools_find.is_open() {
@@ -2435,48 +3134,62 @@ fn finder(
     }
     ui.add_space(4.0);
     let mut pick: Option<String> = None;
-    ui.spacing_mut().scroll = egui::style::ScrollStyle { foreground_color: true, ..egui::style::ScrollStyle::solid() };
+    ui.spacing_mut().scroll = egui::style::ScrollStyle {
+        foreground_color: true,
+        ..egui::style::ScrollStyle::solid()
+    };
     egui::ScrollArea::vertical()
         .id_salt("cam-tools-list")
         .auto_shrink([false, false])
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
         .show(ui, |ui| {
-        let shown: Vec<&forge_tooling::Tool> =
-            toollib::sorted(&w.lib.tools).into_iter().filter(|x| toollib::matches(&w.tools_find, x)).collect();
-        let doc: Vec<&forge_tooling::Tool> = shown.iter().copied().filter(|x| in_doc.iter().any(|d| d.0 == x.id)).collect();
-        let recent: Vec<&forge_tooling::Tool> = w
-            .tools_recent
-            .iter()
-            .filter_map(|id| shown.iter().copied().find(|x| &x.id == id))
-            .filter(|x| !in_doc.iter().any(|d| d.0 == x.id))
-            .collect();
-        let rest: Vec<&forge_tooling::Tool> = shown
-            .iter()
-            .copied()
-            .filter(|x| !in_doc.iter().any(|d| d.0 == x.id) && !w.tools_recent.contains(&x.id))
-            .collect();
-        if shown.is_empty() {
-            note(ui, "No tool matches: clear the search, or make one with New tool\u{2026}", width, t.ink2);
-        }
-        for (title, list) in [("In this document", doc), ("Recent", recent), ("Library", rest)] {
-            if list.is_empty() {
-                continue;
+            let shown: Vec<&forge_tooling::Tool> = toollib::sorted(&w.lib.tools)
+                .into_iter()
+                .filter(|x| toollib::matches(&w.tools_find, x))
+                .collect();
+            let doc: Vec<&forge_tooling::Tool> = shown
+                .iter()
+                .copied()
+                .filter(|x| in_doc.iter().any(|d| d.0 == x.id))
+                .collect();
+            let recent: Vec<&forge_tooling::Tool> = w
+                .tools_recent
+                .iter()
+                .filter_map(|id| shown.iter().copied().find(|x| &x.id == id))
+                .filter(|x| !in_doc.iter().any(|d| d.0 == x.id))
+                .collect();
+            let rest: Vec<&forge_tooling::Tool> = shown
+                .iter()
+                .copied()
+                .filter(|x| !in_doc.iter().any(|d| d.0 == x.id) && !w.tools_recent.contains(&x.id))
+                .collect();
+            if shown.is_empty() {
+                note(
+                    ui,
+                    "No tool matches: clear the search, or make one with New tool\u{2026}",
+                    width,
+                    t.ink2,
+                );
             }
-            heading(ui, t, &format!("{title} \u{b7} {}", list.len()), width - 12.0);
-            for x in list {
-                let badge = in_doc.iter().find(|d| d.0 == x.id).map(|d| format!("T{}", d.1));
-                let sel = w.tools_sel.as_deref() == Some(x.id.as_str());
-                let resp = tool_row(ui, t, x, width - 12.0, sel, badge.as_deref());
-                places.push((format!("cam:tools:row:{}", x.id), resp.rect));
-                if resp.clicked() {
-                    pick = Some(x.id.clone());
+            for (title, list) in [("In this document", doc), ("Recent", recent), ("Library", rest)] {
+                if list.is_empty() {
+                    continue;
                 }
-                if resp.double_clicked() && badge.is_none() {
-                    *add = Some(x.id.clone());
+                heading(ui, t, &format!("{title} \u{b7} {}", list.len()), width - 12.0);
+                for x in list {
+                    let badge = in_doc.iter().find(|d| d.0 == x.id).map(|d| format!("T{}", d.1));
+                    let sel = w.tools_sel.as_deref() == Some(x.id.as_str());
+                    let resp = tool_row(ui, t, x, width - 12.0, sel, badge.as_deref());
+                    places.push((format!("cam:tools:row:{}", x.id), resp.rect));
+                    if resp.clicked() {
+                        pick = Some(x.id.clone());
+                    }
+                    if resp.double_clicked() && badge.is_none() {
+                        *add = Some(x.id.clone());
+                    }
                 }
             }
-        }
-    });
+        });
     if let Some(id) = pick {
         if w.tools_sel.as_deref() != Some(id.as_str()) {
             w.tools_form = None;
@@ -2488,7 +3201,14 @@ fn finder(
 
 /// One tool in the list: its glyph, "Ø10 · Flat end mill", the id and what else matters under
 /// it, its number in the document on the right.
-fn tool_row(ui: &mut Ui, t: &Theme, x: &forge_tooling::Tool, w: f32, sel: bool, badge: Option<&str>) -> egui::Response {
+fn tool_row(
+    ui: &mut Ui,
+    t: &Theme,
+    x: &forge_tooling::Tool,
+    w: f32,
+    sel: bool,
+    badge: Option<&str>,
+) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(vec2(w, 36.0), Sense::click());
     let p = ui.painter();
     if sel {
@@ -2496,11 +3216,20 @@ fn tool_row(ui: &mut Ui, t: &Theme, x: &forge_tooling::Tool, w: f32, sel: bool, 
     } else if resp.hovered() {
         p.rect_filled(r, 4.0, t.hover);
     }
-    tool_glyph(p, Rect::from_center_size(pos2(r.left() + 22.0, r.center().y), vec2(12.0, 24.0)), x.kind, t.ink2);
+    tool_glyph(
+        p,
+        Rect::from_center_size(pos2(r.left() + 22.0, r.center().y), vec2(12.0, 24.0)),
+        x.kind,
+        t.ink2,
+    );
     p.text(
         pos2(r.left() + 40.0, r.top() + 10.0),
         Align2::LEFT_CENTER,
-        format!("\u{d8}{} \u{b7} {}", num(x.dc), super::toollib::kind_words(x.kind)),
+        format!(
+            "\u{d8}{} \u{b7} {}",
+            num(x.dc),
+            super::toollib::kind_words(x.kind)
+        ),
         sans(13.0),
         t.ink,
     );
@@ -2512,10 +3241,19 @@ fn tool_row(ui: &mut Ui, t: &Theme, x: &forge_tooling::Tool, w: f32, sel: bool, 
     if !x.material.is_empty() {
         more.push(x.material.clone());
     }
-    p.text(pos2(r.left() + 40.0, r.top() + 26.0), Align2::LEFT_CENTER, more.join(" \u{b7} "), sans(11.0), t.ink2);
+    p.text(
+        pos2(r.left() + 40.0, r.top() + 26.0),
+        Align2::LEFT_CENTER,
+        more.join(" \u{b7} "),
+        sans(11.0),
+        t.ink2,
+    );
     if let Some(b) = badge {
         let g = p.layout_no_wrap(b.to_string(), medium(11.0), t.on_ink);
-        let br = Rect::from_center_size(pos2(r.right() - 10.0 - g.size().x / 2.0 - 5.0, r.center().y), g.size() + vec2(10.0, 4.0));
+        let br = Rect::from_center_size(
+            pos2(r.right() - 10.0 - g.size().x / 2.0 - 5.0, r.center().y),
+            g.size() + vec2(10.0, 4.0),
+        );
         p.rect_filled(br, 4.0, t.on);
         p.galley(br.min + vec2(5.0, 2.0), g, t.on_ink);
     }
@@ -2537,56 +3275,83 @@ fn detail_pane(
 ) {
     let foot = Rect::from_min_max(pos2(r.left(), r.bottom() - FOOT_H - 8.0), r.max);
     let body = Rect::from_min_max(r.min, pos2(r.right(), foot.top()));
-    let x = w.tools_sel.as_ref().and_then(|id| w.lib.tools.iter().find(|x| &x.id == id)).cloned();
-    let doc_name = x.as_ref().and_then(|x| in_doc.iter().find(|d| d.0 == x.id)).map(|d| d.2.clone());
+    let x = w
+        .tools_sel
+        .as_ref()
+        .and_then(|id| w.lib.tools.iter().find(|x| &x.id == id))
+        .cloned();
+    let doc_name = x
+        .as_ref()
+        .and_then(|x| in_doc.iter().find(|d| d.0 == x.id))
+        .map(|d| d.2.clone());
     let inst_id = |name: &str| egui::Id::unique(("cam-tool-inst", name.to_string()));
     // the footer first (its buttons are read by the body below, this same frame)
     ui.painter().rect_filled(foot, 0.0, t.surface);
-    ui.painter().hline(foot.x_range(), foot.top(), Stroke::new(1.0, t.line));
+    ui.painter()
+        .hline(foot.x_range(), foot.top(), Stroke::new(1.0, t.line));
     let mut apply = false;
-    ui.scope_builder(egui::UiBuilder::new().max_rect(foot.shrink2(vec2(14.0, 8.0))), |ui| {
-        ui.horizontal_centered(|ui| {
-            if w.tools_aux != 0 {
-                if button(ui, t, "Close", false, "cam:tools:aux-close".into(), places) {
-                    w.tools_aux = 0;
-                }
-            } else if let Some(f) = w.tools_form.clone() {
-                let preview = f.toml(&w.lib);
-                if button(ui, t, "Save to project", preview.is_ok(), "cam:tools:save".into(), places) {
-                    match preview.and_then(|text| w.save_tool(&text, f.id.trim())) {
-                        Ok(m) => {
-                            w.said = Some(m);
-                            w.tools_sel = Some(f.id.trim().to_string());
-                            w.tools_form = None;
-                        }
-                        Err(e) => w.said = Some(e),
+    ui.scope_builder(
+        egui::UiBuilder::new().max_rect(foot.shrink2(vec2(14.0, 8.0))),
+        |ui| {
+            ui.horizontal_centered(|ui| {
+                if w.tools_aux != 0 {
+                    if button(ui, t, "Close", false, "cam:tools:aux-close".into(), places) {
+                        w.tools_aux = 0;
                     }
-                }
-                if button(ui, t, "Cancel", false, "cam:tools:cancel".into(), places) {
-                    w.tools_form = None;
-                }
-            } else if let Some(x) = &x {
-                match &doc_name {
-                    Some(name) => {
-                        let changed = ui.data(|d| d.get_temp::<(String, String, String)>(inst_id(name)).is_some());
-                        apply = button(ui, t, "Apply", changed, "cam:tools:apply".into(), places) && changed;
-                    }
-                    None => {
-                        if button(ui, t, "Add to document", true, "cam:tools:add".into(), places) {
-                            *add = Some(x.id.clone());
+                } else if let Some(f) = w.tools_form.clone() {
+                    let preview = f.toml(&w.lib);
+                    if button(
+                        ui,
+                        t,
+                        "Save to project",
+                        preview.is_ok(),
+                        "cam:tools:save".into(),
+                        places,
+                    ) {
+                        match preview.and_then(|text| w.save_tool(&text, f.id.trim())) {
+                            Ok(m) => {
+                                w.said = Some(m);
+                                w.tools_sel = Some(f.id.trim().to_string());
+                                w.tools_form = None;
+                            }
+                            Err(e) => w.said = Some(e),
                         }
                     }
+                    if button(ui, t, "Cancel", false, "cam:tools:cancel".into(), places) {
+                        w.tools_form = None;
+                    }
+                } else if let Some(x) = &x {
+                    match &doc_name {
+                        Some(name) => {
+                            let changed =
+                                ui.data(|d| d.get_temp::<(String, String, String)>(inst_id(name)).is_some());
+                            apply =
+                                button(ui, t, "Apply", changed, "cam:tools:apply".into(), places) && changed;
+                        }
+                        None => {
+                            if button(ui, t, "Add to document", true, "cam:tools:add".into(), places) {
+                                *add = Some(x.id.clone());
+                            }
+                        }
+                    }
+                    if button(
+                        ui,
+                        t,
+                        "Derive from this tool\u{2026}",
+                        false,
+                        "cam:tools:derive".into(),
+                        places,
+                    ) {
+                        w.tools_form = Some(super::toollib::ToolForm::derived(&w.lib, x));
+                    }
                 }
-                if button(ui, t, "Derive from this tool\u{2026}", false, "cam:tools:derive".into(), places) {
-                    w.tools_form = Some(super::toollib::ToolForm::derived(&w.lib, x));
+                if let Some(s) = &w.said {
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new(s).font(sans(12.0)).color(t.ink2));
                 }
-            }
-            if let Some(s) = &w.said {
-                ui.add_space(8.0);
-                ui.label(egui::RichText::new(s).font(sans(12.0)).color(t.ink2));
-            }
-        });
-    });
+            });
+        },
+    );
     let width = (body.width() - 8.0).min(640.0);
     ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
         // its bar always shown: what is below the pane's edge (the tool's table runs under the
@@ -2712,7 +3477,15 @@ fn sheet(ui: &mut Ui, t: &Theme, width: f32, body: impl FnOnce(&mut Ui, f32)) {
 
 /// A document tool's own words: its number, stick-out and holder, set in its statement when
 /// `apply` (the footer's Apply); the edits kept meanwhile under `id`.
-fn tool_instance(ui: &mut Ui, t: &Theme, w: &mut CamWs, name: &str, id: egui::Id, apply: bool, places: &mut Places) {
+fn tool_instance(
+    ui: &mut Ui,
+    t: &Theme,
+    w: &mut CamWs,
+    name: &str,
+    id: egui::Id,
+    apply: bool,
+    places: &mut Places,
+) {
     let Some(st) = w.stmt(name).cloned() else { return };
     let now = (
         st.arg("t").unwrap_or("").to_string(),
@@ -2720,26 +3493,68 @@ fn tool_instance(ui: &mut Ui, t: &Theme, w: &mut CamWs, name: &str, id: egui::Id
         st.arg("holder").map(super::doc::unquote).unwrap_or_default(),
     );
     let mut ed: (String, String, String) = ui.data_mut(|d| d.get_temp(id)).unwrap_or_else(|| now.clone());
-    arg_field(ui, t, "Tool number", &mut ed.0, "", "", &format!("cam:tools:inst:{name}:t"), places);
-    arg_field(ui, t, "Stick-out", &mut ed.1, "", "mm", &format!("cam:tools:inst:{name}:stickout"), places);
+    arg_field(
+        ui,
+        t,
+        "Tool number",
+        &mut ed.0,
+        "",
+        "",
+        &format!("cam:tools:inst:{name}:t"),
+        places,
+    );
+    arg_field(
+        ui,
+        t,
+        "Stick-out",
+        &mut ed.1,
+        "",
+        "mm",
+        &format!("cam:tools:inst:{name}:stickout"),
+        places,
+    );
     let holders: Vec<(String, String)> = std::iter::once((String::new(), "none".to_string()))
-        .chain(w.lib.holders.iter().map(|h| (h.id.clone(), format!("{} \u{b7} {}", h.id, h.interface))))
+        .chain(
+            w.lib
+                .holders
+                .iter()
+                .map(|h| (h.id.clone(), format!("{} \u{b7} {}", h.id, h.interface))),
+        )
         .collect();
-    arg_choice(ui, t, "Holder", &mut ed.2, &holders, &format!("cam:tools:inst:{name}:holder"), places);
+    arg_choice(
+        ui,
+        t,
+        "Holder",
+        &mut ed.2,
+        &holders,
+        &format!("cam:tools:inst:{name}:holder"),
+        places,
+    );
     let mut changed = ed != now;
     if apply && changed {
         let mut edits = vec![];
-        for (arg, new, old, quote) in [("t", &ed.0, &now.0, false), ("stickout", &ed.1, &now.1, false), ("holder", &ed.2, &now.2, true)] {
+        for (arg, new, old, quote) in [
+            ("t", &ed.0, &now.0, false),
+            ("stickout", &ed.1, &now.1, false),
+            ("holder", &ed.2, &now.2, true),
+        ] {
             if new == old {
                 continue;
             }
             edits.push(if new.trim().is_empty() {
-                super::doc::Edit::Unset { id: name.to_string(), arg: arg.into() }
+                super::doc::Edit::Unset {
+                    id: name.to_string(),
+                    arg: arg.into(),
+                }
             } else {
                 super::doc::Edit::Set {
                     id: name.to_string(),
                     arg: arg.into(),
-                    text: if quote { format!("\"{}\"", new.trim()) } else { new.trim().to_string() },
+                    text: if quote {
+                        format!("\"{}\"", new.trim())
+                    } else {
+                        new.trim().to_string()
+                    },
                 }
             });
         }
@@ -2812,7 +3627,16 @@ fn form_body(ui: &mut Ui, t: &Theme, w: &mut CamWs, width: f32, h: f32, places: 
     f.id = id;
     for (k, label, unit) in toollib::form_fields(f.kind) {
         let mut val = f.get(k).to_string();
-        arg_field(ui, t, label, &mut val, "", unit, &format!("cam:tools:form:{k}"), places);
+        arg_field(
+            ui,
+            t,
+            label,
+            &mut val,
+            "",
+            unit,
+            &format!("cam:tools:form:{k}"),
+            places,
+        );
         f.set(k, val);
     }
     if let Err(e) = &preview {
@@ -2825,7 +3649,12 @@ fn form_body(ui: &mut Ui, t: &Theme, w: &mut CamWs, width: f32, h: f32, places: 
 /// The Fusion import, on the page's right side.
 fn import_pane(ui: &mut Ui, t: &Theme, w: &mut CamWs, width: f32, places: &mut Places) {
     heading(ui, t, "Import a Fusion tool library", width);
-    note(ui, "A Fusion 360 tool library (its .json export) beside the document, converted into the project's cam/<name>.toml.", width, t.ink2);
+    note(
+        ui,
+        "A Fusion 360 tool library (its .json export) beside the document, converted into the project's cam/<name>.toml.",
+        width,
+        t.ink2,
+    );
     let mut ip = w.import_path.clone();
     let mut go = false;
     row(ui, t, "JSON file", width, 30.0, |ui| {
@@ -2896,12 +3725,28 @@ fn tool_profile(p: &egui::Painter, r: Rect, x: &forge_tooling::Tool, t: &Theme) 
             let re = (x.re as f32 * s).min(rd);
             pts.push(pos2(cx - rd, tip - re));
             let n0 = pts.len();
-            arc(&mut pts, pos2(cx - rd + re, tip - re), re, std::f32::consts::PI, std::f32::consts::FRAC_PI_2);
-            arc(&mut pts, pos2(cx + rd - re, tip - re), re, std::f32::consts::FRAC_PI_2, 0.0);
+            arc(
+                &mut pts,
+                pos2(cx - rd + re, tip - re),
+                re,
+                std::f32::consts::PI,
+                std::f32::consts::FRAC_PI_2,
+            );
+            arc(
+                &mut pts,
+                pos2(cx + rd - re, tip - re),
+                re,
+                std::f32::consts::FRAC_PI_2,
+                0.0,
+            );
             let _ = n0;
         }
         K::Drill | K::Spot | K::Countersink | K::Chamfer | K::Engrave => {
-            let th = if matches!(x.kind, K::Chamfer | K::Engrave) { hw(x.tip_d) } else { 0.0 };
+            let th = if matches!(x.kind, K::Chamfer | K::Engrave) {
+                hw(x.tip_d)
+            } else {
+                0.0
+            };
             let h = point(x.angle, th);
             pts.push(pos2(cx - rd, tip - h));
             pts.push(pos2(cx - th, tip));
@@ -2914,10 +3759,21 @@ fn tool_profile(p: &egui::Painter, r: Rect, x: &forge_tooling::Tool, t: &Theme) 
     }
     match x.kind {
         K::Drill | K::Spot | K::Countersink | K::Chamfer | K::Engrave => {
-            let th = if matches!(x.kind, K::Chamfer | K::Engrave) { hw(x.tip_d) } else { 0.0 };
+            let th = if matches!(x.kind, K::Chamfer | K::Engrave) {
+                hw(x.tip_d)
+            } else {
+                0.0
+            };
             pts.push(pos2(cx + rd, tip - point(x.angle, th)));
         }
-        K::Ball | K::Bull => pts.push(pos2(cx + rd, tip - if x.kind == K::Ball { rd } else { (x.re as f32 * s).min(rd) })),
+        K::Ball | K::Bull => pts.push(pos2(
+            cx + rd,
+            tip - if x.kind == K::Ball {
+                rd
+            } else {
+                (x.re as f32 * s).min(rd)
+            },
+        )),
         _ => {}
     }
     pts.push(pos2(cx + rd, lcf));
@@ -2927,16 +3783,34 @@ fn tool_profile(p: &egui::Painter, r: Rect, x: &forge_tooling::Tool, t: &Theme) 
     let lines = ((x.lcf as f32 * s) / 9.0).clamp(2.0, 14.0) as usize;
     for k in 1..lines {
         let yy = lcf + (tip - lcf) * k as f32 / lines as f32;
-        if yy > tip - rd * 0.9 && matches!(x.kind, K::Ball | K::Drill | K::Spot | K::Chamfer | K::Countersink | K::Engrave) {
+        if yy > tip - rd * 0.9
+            && matches!(
+                x.kind,
+                K::Ball | K::Drill | K::Spot | K::Chamfer | K::Countersink | K::Engrave
+            )
+        {
             break;
         }
-        let tilt = if matches!(x.kind, K::Tap | K::ThreadMill) { 0.0 } else { rd * 0.5 };
-        p.line_segment([pos2(cx - rd, yy + tilt), pos2(cx + rd, yy - tilt)], Stroke::new(1.0, t.ink2.gamma_multiply(0.6)));
+        let tilt = if matches!(x.kind, K::Tap | K::ThreadMill) {
+            0.0
+        } else {
+            rd * 0.5
+        };
+        p.line_segment(
+            [pos2(cx - rd, yy + tilt), pos2(cx + rd, yy - tilt)],
+            Stroke::new(1.0, t.ink2.gamma_multiply(0.6)),
+        );
     }
     // the marks: diameter under the tip, flute length and overall length on the right
     let mark = Stroke::new(1.0, t.ink2);
     let font = mono(11.0);
-    p.text(pos2(cx, tip + 8.0), Align2::CENTER_CENTER, format!("\u{d8}{}", num(x.dc)), font.clone(), t.ink2);
+    p.text(
+        pos2(cx, tip + 8.0),
+        Align2::CENTER_CENTER,
+        format!("\u{d8}{}", num(x.dc)),
+        font.clone(),
+        t.ink2,
+    );
     // flute length on the right, overall length on the left: the marks stay inside `r`
     let side = rd.max(rs) + 12.0;
     for (from, to, label, right) in [(tip, lcf, num(x.lcf), true), (tip, y(oal), num(x.oal), false)] {
@@ -2944,11 +3818,21 @@ fn tool_profile(p: &egui::Painter, r: Rect, x: &forge_tooling::Tool, t: &Theme) 
         p.line_segment([pos2(xx, from), pos2(xx, to)], mark);
         p.line_segment([pos2(xx - 4.0, from), pos2(xx + 4.0, from)], mark);
         p.line_segment([pos2(xx - 4.0, to), pos2(xx + 4.0, to)], mark);
-        let (at, al) = if right { (pos2(xx + 6.0, (from + to) / 2.0), Align2::LEFT_CENTER) } else { (pos2(xx - 6.0, (from + to) / 2.0), Align2::RIGHT_CENTER) };
+        let (at, al) = if right {
+            (pos2(xx + 6.0, (from + to) / 2.0), Align2::LEFT_CENTER)
+        } else {
+            (pos2(xx - 6.0, (from + to) / 2.0), Align2::RIGHT_CENTER)
+        };
         p.text(at, al, label, font.clone(), t.ink2);
     }
     if (x.dcon - x.dc).abs() > 1e-6 {
-        p.text(pos2(cx, y(oal) - 8.0), Align2::CENTER_CENTER, format!("shank \u{d8}{}", num(x.dcon)), font, t.ink2);
+        p.text(
+            pos2(cx, y(oal) - 8.0),
+            Align2::CENTER_CENTER,
+            format!("shank \u{d8}{}", num(x.dcon)),
+            font,
+            t.ink2,
+        );
     }
 }
 
@@ -3010,12 +3894,105 @@ fn lathe_tools(
                 }
             }
         });
+    // the table's file on hover, not in the words
+    let r0 = ui.cursor().min.y;
     note(
         ui,
-        "Inserts and holders decoded from their ISO codes (kernel/forge-turn/data/turning.toml); holder heads are generic: verify with the vendor.",
+        "Inserts and holders decoded from their ISO codes (ForgeCAD's turning table); holder heads are generic: verify with the vendor.",
         width,
         t.ink2,
     );
+    let r = Rect::from_min_max(
+        pos2(ui.min_rect().left(), r0),
+        pos2(ui.min_rect().left() + width, ui.cursor().min.y),
+    );
+    ui.interact(r, ui.scope_id().with("cam-turning-table"), Sense::hover())
+        .on_hover_text("kernel/forge-turn/data/turning.toml");
+}
+
+/// The tooling library's drills and flat end mills, driven in a lathe's turret: Add puts a
+/// `live_tool(..)` at the next free station.
+#[allow(clippy::too_many_arguments)]
+fn live_tools(
+    ui: &mut Ui,
+    t: &Theme,
+    width: f32,
+    f: &str,
+    used: &[String],
+    lib: &forge_tooling::Library,
+    add: &mut Option<String>,
+    places: &mut Places,
+) {
+    heading(ui, t, "Live tools", width);
+    let (r, _) = ui.allocate_exact_size(vec2(width, 150.0), Sense::hover());
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
+    egui::ScrollArea::vertical()
+        .id_salt("cam-live-tools")
+        .auto_shrink([false, false])
+        .show(&mut child, |ui| {
+            for tool in lib
+                .tools
+                .iter()
+                .filter(|x| matches!(x.kind, forge_tooling::Kind::Drill | forge_tooling::Kind::Flat))
+            {
+                let line = format!(
+                    "{}  \u{b7}  {} \u{d8}{}  \u{b7}  flutes {} mm",
+                    tool.id,
+                    kind_words(tool.kind),
+                    num(tool.dc),
+                    num(tool.lcf)
+                );
+                if !f.is_empty() && !line.to_lowercase().contains(f) {
+                    continue;
+                }
+                let (r, resp) = ui.allocate_exact_size(vec2(width - 12.0, 24.0), Sense::click());
+                if resp.hovered() {
+                    ui.painter().rect_filled(r, 0.0, t.hover);
+                }
+                let inu = used.contains(&tool.id);
+                ui.painter().text(
+                    pos2(r.left() + 14.0, r.center().y),
+                    Align2::LEFT_CENTER,
+                    &line,
+                    sans(12.0),
+                    t.ink,
+                );
+                ui.painter().text(
+                    pos2(r.right() - 10.0, r.center().y),
+                    Align2::RIGHT_CENTER,
+                    if inu { "in document" } else { "Add" },
+                    sans(12.0),
+                    if inu { t.ink2 } else { t.accent },
+                );
+                places.push((format!("cam:tools:live:{}", tool.id), r));
+                if resp.clicked() && !inu {
+                    *add = Some(tool.id.clone());
+                }
+            }
+        });
+    note(
+        ui,
+        "For a lathe with live tools: its record has a C axis on the spindle and a driven turret (a flat also needs Y). Cross holes, holes in the face and flats use them.",
+        width,
+        t.ink2,
+    );
+}
+
+/// A part's top-level features by name (the statements binding a call), in order: what the
+/// part can be turned up to.
+fn part_features(src: &str) -> Vec<String> {
+    use forge_lang::syntax::{ExprKind, StmtKind};
+    let Ok(p) = forge_lang::syntax::parse(src) else {
+        return vec![];
+    };
+    p.iter()
+        .filter_map(|st| match &st.kind {
+            StmtKind::Assign { name, value } if matches!(value.kind, ExprKind::Call(..)) => {
+                Some(name.clone())
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// The turning view's window (turnview.rs), at the view's bottom right.
@@ -3029,8 +4006,17 @@ fn section_window(
     let mut close = false;
     // half the view at most, and beside a floating window (620 wide at the view's left) when one
     // is open
-    let floating = w.programs_open || w.quality_open || w.tools_open || w.checks_open || w.text_open || w.post_dlg.is_some();
-    let room = if floating { v.width() - 620.0 - 64.0 } else { v.width() * 0.5 };
+    let floating = w.programs_open
+        || w.quality_open
+        || w.tools_open
+        || w.checks_open
+        || w.text_open
+        || w.post_dlg.is_some();
+    let room = if floating {
+        v.width() - 620.0 - 64.0
+    } else {
+        v.width() * 0.5
+    };
     let width = 560.0_f32.min(room).max(320.0);
     let r = egui::Window::new("cam-section")
         .id(egui::Id::unique("cam-section-window"))
@@ -3166,7 +4152,7 @@ fn programs_window(
                 {
                     cmds.push(Cmd::RepostStale);
                 }
-                if any && button(ui, t, "Export All…", false, "cam:programs:export".into(), places) {
+                if any && button(ui, t, if PAGE { "Export All" } else { "Export All…" }, false, "cam:programs:export".into(), places) {
                     cmds.push(Cmd::ExportNc(None));
                 }
                 // the column's width: the exports on a line of their own
@@ -3174,10 +4160,16 @@ fn programs_window(
                     ui.end_row();
                     ui.add_space(14.0);
                 }
-                if w.run.is_some() && button(ui, t, "Setup Sheet & Tools…", false, "cam:programs:sheet".into(), places) {
+                if w.run.is_some() && button(ui, t, if PAGE { "Setup Sheet & Tools" } else { "Setup Sheet & Tools…" }, false, "cam:programs:sheet".into(), places) {
                     cmds.push(Cmd::ExportSheet);
                 }
+                // the whole document as a release gate (`forgecad cam F certify`): every op, every
+                // program read back, each placed setup's program run on its machine
+                if w.run.is_some() && button(ui, t, "Release Check", false, "cam:programs:release".into(), places) {
+                    release_check(w);
+                }
             });
+            release_panel(ui, t, w, width, places);
             if let Some(s) = &w.said {
                 note(ui, s, width, t.ink2);
             }
@@ -3243,15 +4235,28 @@ fn program_row(
         Some(Posted::Refused) => t.error,
         _ => t.ink2,
     };
-    ui.painter().circle_filled(pos2(r.left() + 19.0, r.center().y), 4.0, ink);
-    ui.painter().text(pos2(r.left() + 30.0, r.center().y), Align2::LEFT_CENTER, &p.name, medium(14.0), t.ink);
+    ui.painter()
+        .circle_filled(pos2(r.left() + 19.0, r.center().y), 4.0, ink);
+    ui.painter().text(
+        pos2(r.left() + 30.0, r.center().y),
+        Align2::LEFT_CENTER,
+        &p.name,
+        medium(14.0),
+        t.ink,
+    );
     let words = match state {
         Some((_, s, _)) if states.len() > 1 => format!("{} files: {}", states.len(), s.words()),
         Some((_, s, path)) if !path.is_empty() => format!("{path}: {}", s.words()),
         Some((_, s, _)) => s.words().to_string(),
         None => "not generated".into(),
     };
-    ui.painter().text(pos2(r.right() - 14.0, r.center().y), Align2::RIGHT_CENTER, words, sans(12.0), ink);
+    ui.painter().text(
+        pos2(r.right() - 14.0, r.center().y),
+        Align2::RIGHT_CENTER,
+        words,
+        sans(12.0),
+        ink,
+    );
     places.push((format!("cam:programs:{}:state", p.name), r));
     // its setups: a check each (the first positional argument: one name or a list)
     let now = p.pos(0).unwrap_or("").to_string();
@@ -3280,13 +4285,24 @@ fn program_row(
     });
     if want != had && !want.is_empty() {
         let ordered: Vec<String> = setups.iter().filter(|s| want.contains(s)).cloned().collect();
-        let text = if ordered.len() == 1 { ordered[0].clone() } else { format!("[{}]", ordered.join(", ")) };
+        let text = if ordered.len() == 1 {
+            ordered[0].clone()
+        } else {
+            format!("[{}]", ordered.join(", "))
+        };
         // a program reads its setups: below the last of them first
         let at = |n: &str| w.stmts.iter().position(|x| x.name == n);
         if ordered.iter().any(|su| at(su) > at(&p.name)) {
-            edits.push(super::doc::Edit::Move { id: p.name.clone(), before: None });
+            edits.push(super::doc::Edit::Move {
+                id: p.name.clone(),
+                before: None,
+            });
         }
-        edits.push(super::doc::Edit::Set { id: p.name.clone(), arg: "#0".into(), text });
+        edits.push(super::doc::Edit::Set {
+            id: p.name.clone(),
+            arg: "#0".into(),
+            text,
+        });
     }
     // its ops: every op of its setups unless `ops:` names some (posted in the document's order)
     let ops: Vec<&super::doc::Stmt> = w
@@ -3303,7 +4319,11 @@ fn program_row(
                 .collect()
         });
         let on_now = |n: &str| named.as_ref().is_none_or(|v| v.iter().any(|x| x == n));
-        let mut pick: Vec<String> = ops.iter().filter(|o| on_now(&o.name)).map(|o| o.name.clone()).collect();
+        let mut pick: Vec<String> = ops
+            .iter()
+            .filter(|o| on_now(&o.name))
+            .map(|o| o.name.clone())
+            .collect();
         ui.horizontal_wrapped(|ui| {
             ui.add_space(14.0);
             ui.spacing_mut().item_spacing.x = 10.0;
@@ -3321,16 +4341,30 @@ fn program_row(
                 }
             }
         });
-        let was: Vec<String> = ops.iter().filter(|o| on_now(&o.name)).map(|o| o.name.clone()).collect();
+        let was: Vec<String> = ops
+            .iter()
+            .filter(|o| on_now(&o.name))
+            .map(|o| o.name.clone())
+            .collect();
         if pick.len() != was.len() && !pick.is_empty() {
-            let ordered: Vec<String> = ops.iter().filter(|o| pick.contains(&o.name)).map(|o| o.name.clone()).collect();
+            let ordered: Vec<String> = ops
+                .iter()
+                .filter(|o| pick.contains(&o.name))
+                .map(|o| o.name.clone())
+                .collect();
             if ordered.len() == ops.len() {
-                edits.push(super::doc::Edit::Unset { id: p.name.clone(), arg: "ops".into() });
+                edits.push(super::doc::Edit::Unset {
+                    id: p.name.clone(),
+                    arg: "ops".into(),
+                });
             } else {
                 // a program reads its ops: below the last of them first
                 let at = |n: &str| w.stmts.iter().position(|x| x.name == n);
                 if ordered.iter().any(|o| at(o) > at(&p.name)) {
-                    edits.push(super::doc::Edit::Move { id: p.name.clone(), before: None });
+                    edits.push(super::doc::Edit::Move {
+                        id: p.name.clone(),
+                        before: None,
+                    });
                 }
                 edits.push(super::doc::Edit::Set {
                     id: p.name.clone(),
@@ -3350,41 +4384,162 @@ fn program_row(
             None => "not generated".into(),
         }
     );
-    note(ui, &line, width, if res.as_ref().is_some_and(|r| r.text.is_some()) { t.ink } else { t.warn });
+    note(
+        ui,
+        &line,
+        width,
+        if res.as_ref().is_some_and(|r| r.text.is_some()) {
+            t.ink
+        } else {
+            t.warn
+        },
+    );
     if ops_changed && state.is_some_and(|s| s.1 == Posted::Current) {
-        note(ui, "Ops changed since the run: generate, then re-post.", width, t.warn);
+        note(
+            ui,
+            "Ops changed since the run: generate, then re-post.",
+            width,
+            t.warn,
+        );
     }
     // its file: name, folder, extension, header
     let ext_default = forge_cam_lang::export::ext_of(&p.arg_str("post").unwrap_or_default()).to_string();
     // its file and posting, one field a row (UX-LEAD's sheet pattern)
     prog_field(ui, t, "File", width, p, "file", &p.name, field, edits, places);
-    prog_field(ui, t, "Folder", width, p, "out", "beside the document", field, edits, places);
-    prog_field(ui, t, "Extension", width, p, "ext", &ext_default, field, edits, places);
-    prog_field(ui, t, "Comment", width, p, "comment", "a header line", field, edits, places);
-    prog_field(ui, t, "Decimals", width, p, "decimals", "the post's", field, edits, places);
-    prog_field(ui, t, "Feed decimals", width, p, "feed_decimals", "the post's", field, edits, places);
+    prog_field(
+        ui,
+        t,
+        "Folder",
+        width,
+        p,
+        "out",
+        "beside the document",
+        field,
+        edits,
+        places,
+    );
+    prog_field(
+        ui,
+        t,
+        "Extension",
+        width,
+        p,
+        "ext",
+        &ext_default,
+        field,
+        edits,
+        places,
+    );
+    prog_field(
+        ui,
+        t,
+        "Comment",
+        width,
+        p,
+        "comment",
+        "a header line",
+        field,
+        edits,
+        places,
+    );
+    prog_field(
+        ui,
+        t,
+        "Decimals",
+        width,
+        p,
+        "decimals",
+        "the post's",
+        field,
+        edits,
+        places,
+    );
+    prog_field(
+        ui,
+        t,
+        "Feed decimals",
+        width,
+        p,
+        "feed_decimals",
+        "the post's",
+        field,
+        edits,
+        places,
+    );
     let now = p.arg_str("coolant").unwrap_or_default();
     let mut pick = now.clone();
     row(ui, t, "Coolant", width, 30.0, |ui| {
         let r = egui::ComboBox::from_id_salt(format!("cam-programs-{}-coolant", p.name))
             .width(ui.available_width() - 6.0)
-            .selected_text(if pick.is_empty() { "the post's" } else { pick.as_str() })
+            .selected_text(if pick.is_empty() {
+                "the post's"
+            } else {
+                pick.as_str()
+            })
             .show_ui(ui, |ui| {
                 for c in ["", "flood", "mist", "through", "off"] {
-                    ui.selectable_value(&mut pick, c.to_string(), if c.is_empty() { "the post's" } else { c });
+                    ui.selectable_value(
+                        &mut pick,
+                        c.to_string(),
+                        if c.is_empty() { "the post's" } else { c },
+                    );
                 }
             });
         places.push((format!("cam:programs:{}:coolant", p.name), r.response.rect));
     });
     if pick != now {
         edits.push(if pick.is_empty() {
-            super::doc::Edit::Unset { id: p.name.clone(), arg: "coolant".into() }
+            super::doc::Edit::Unset {
+                id: p.name.clone(),
+                arg: "coolant".into(),
+            }
         } else {
-            super::doc::Edit::Set { id: p.name.clone(), arg: "coolant".into(), text: format!("\"{pick}\"") }
+            super::doc::Edit::Set {
+                id: p.name.clone(),
+                arg: "coolant".into(),
+                text: format!("\"{pick}\""),
+            }
+        });
+    }
+    // units: millimetres (the default, no argument) or inches (`units: "inch"`)
+    let inch = p.arg_str("units").as_deref() == Some("inch");
+    let mut pick_inch = inch;
+    row(ui, t, "Units", width, 30.0, |ui| {
+        let r = egui::ComboBox::from_id_salt(format!("cam-programs-{}-units", p.name))
+            .width(ui.available_width() - 6.0)
+            .selected_text(if pick_inch { "Inches" } else { "Millimetres" })
+            .show_ui(ui, |ui| {
+                for (k, (v, words)) in [(false, "Millimetres"), (true, "Inches")].into_iter().enumerate() {
+                    let r = ui.selectable_value(&mut pick_inch, v, words);
+                    places.push((format!("cam:programs:{}:units:{k}", p.name), r.rect));
+                }
+            });
+        r.response.clone().on_hover_text(if pick_inch {
+            "Forge text: units: \"inch\" (G20: lengths in inches, feeds in in/min)"
+        } else {
+            "Forge text: not written (millimetres, G21)"
+        });
+        places.push((format!("cam:programs:{}:units", p.name), r.response.rect));
+    });
+    if pick_inch != inch {
+        edits.push(if pick_inch {
+            super::doc::Edit::Set {
+                id: p.name.clone(),
+                arg: "units".into(),
+                text: "\"inch\"".into(),
+            }
+        } else {
+            super::doc::Edit::Unset {
+                id: p.name.clone(),
+                arg: "units".into(),
+            }
         });
     }
     // the checks, a row each
-    for (arg, words, on_text) in [("split", "One file per setup", "\"setup\""), ("tools", "Tool list in the header", "\"list\"")] {
+    for (arg, words, on_text) in [
+        ("split", "One file per setup", "\"setup\""),
+        ("tools", "Tool list in the header", "\"list\""),
+    ] {
         let had = match arg {
             "split" => p.arg_str("split").as_deref() == Some("setup"),
             _ => p.arg_str("tools").as_deref() == Some("list"),
@@ -3397,9 +4552,16 @@ fn program_row(
         });
         if on != had {
             edits.push(if on {
-                super::doc::Edit::Set { id: p.name.clone(), arg: arg.into(), text: on_text.into() }
+                super::doc::Edit::Set {
+                    id: p.name.clone(),
+                    arg: arg.into(),
+                    text: on_text.into(),
+                }
             } else {
-                super::doc::Edit::Unset { id: p.name.clone(), arg: arg.into() }
+                super::doc::Edit::Unset {
+                    id: p.name.clone(),
+                    arg: arg.into(),
+                }
             });
         }
     }
@@ -3408,13 +4570,38 @@ fn program_row(
     ui.horizontal_wrapped(|ui| {
         ui.add_space(14.0);
         let ok = res.as_ref().is_some_and(|r| r.text.is_some());
-        if ok && button(ui, t, "Post", true, format!("cam:programs:{}:post", p.name), places) {
+        if ok
+            && button(
+                ui,
+                t,
+                "Post",
+                true,
+                format!("cam:programs:{}:post", p.name),
+                places,
+            )
+        {
             cmds.push(Cmd::PostNc(Some(p.name.clone())));
         }
-        if ok && button(ui, t, "Export\u{2026}", false, format!("cam:programs:{}:export", p.name), places) {
+        if ok
+            && button(
+                ui,
+                t,
+                if PAGE { "Export" } else { "Export\u{2026}" },
+                false,
+                format!("cam:programs:{}:export", p.name),
+                places,
+            )
+        {
             cmds.push(Cmd::ExportNc(Some(p.name.clone())));
         }
-        if button(ui, t, "Post Process", false, format!("cam:programs:{}:open", p.name), places) {
+        if button(
+            ui,
+            t,
+            "Post Process",
+            false,
+            format!("cam:programs:{}:open", p.name),
+            places,
+        ) {
             cmds.push(Cmd::PostAt(k));
         }
     });
@@ -3464,13 +4651,20 @@ fn prog_field(
         let v = v.trim().replace(['"', '\\'], "");
         if v != now {
             edits.push(if v.is_empty() {
-                super::doc::Edit::Unset { id: p.name.clone(), arg: arg.into() }
+                super::doc::Edit::Unset {
+                    id: p.name.clone(),
+                    arg: arg.into(),
+                }
             } else {
                 super::doc::Edit::Set {
                     id: p.name.clone(),
                     arg: arg.into(),
                     // counts are numbers; names and folders are strings
-                    text: if NUMBER_ARGS.contains(&arg) { v.clone() } else { format!("\"{v}\"") },
+                    text: if NUMBER_ARGS.contains(&arg) {
+                        v.clone()
+                    } else {
+                        format!("\"{v}\"")
+                    },
                 }
             });
         }
@@ -3721,7 +4915,10 @@ fn text_window(ctx: &egui::Context, t: &Theme, v: Rect, w: &mut CamWs, places: &
     let mut apply = false;
     // a panel across the bottom of the view, above the simulation's timeline (UX-LEAD)
     let ph = text_panel_h(v.height());
-    let panel = Rect::from_min_max(pos2(v.left() + 8.0, v.bottom() - ph), pos2(v.right() - 8.0, v.bottom() - 4.0));
+    let panel = Rect::from_min_max(
+        pos2(v.left() + 8.0, v.bottom() - ph),
+        pos2(v.right() - 8.0, v.bottom() - 4.0),
+    );
     let width = panel.width() - 16.0;
     let win = egui::Window::new("cam-text")
         .id(egui::Id::unique("cam-text-window"))
@@ -3733,46 +4930,45 @@ fn text_window(ctx: &egui::Context, t: &Theme, v: Rect, w: &mut CamWs, places: &
         .frame(frame(t))
         .fade_in(false)
         .constrain_to(below_chips(v));
-    let r = dialog_host(aux_rect(Some(panel)), "text", t, win)
-        .show_placed(ctx, places, |ui, places| {
-            ui.set_max_width(width);
-            close = head(
-                ui,
-                t,
-                "cam_post",
-                &format!("{} · text", w.path.rsplit('/').next().unwrap_or("")),
-                width,
-                places,
-                "cam:text",
-            );
-            // the document's text changed from what the field was loaded with (an edit elsewhere,
-            // an undo, Apply itself): loaded again while the field is not being typed in
-            if w.text != w.text_base && !ui.memory(|m| m.has_focus(egui::Id::unique("cam-text-edit"))) {
-                w.text_edit = w.text.clone();
-                w.text_base = w.text.clone();
-            }
-            egui::ScrollArea::vertical()
-                .id_salt("cam-text-scroll")
-                .max_height(ph - 110.0)
-                .show(ui, |ui| {
-                    let r = ui.add(
-                        egui::TextEdit::multiline(&mut w.text_edit)
-                            .id(egui::Id::unique("cam-text-edit"))
-                            .font(mono(12.0))
-                            .code_editor()
-                            .desired_width(width - 28.0)
-                            .desired_rows(8),
-                    );
-                    // what is seen of it (a long text runs past the scroll's viewport, where a
-                    // click is clipped): a click by name lands on the field
-                    places.push(("cam:text:edit".into(), r.rect.intersect(ui.clip_rect())));
-                });
-            ui.horizontal(|ui| {
-                ui.add_space(14.0);
-                apply = button(ui, t, "Apply", true, "cam:text:apply".into(), places);
+    let r = dialog_host(aux_rect(Some(panel)), "text", t, win).show_placed(ctx, places, |ui, places| {
+        ui.set_max_width(width);
+        close = head(
+            ui,
+            t,
+            "cam_post",
+            &format!("{} · text", w.path.rsplit('/').next().unwrap_or("")),
+            width,
+            places,
+            "cam:text",
+        );
+        // the document's text changed from what the field was loaded with (an edit elsewhere,
+        // an undo, Apply itself): loaded again while the field is not being typed in
+        if w.text != w.text_base && !ui.memory(|m| m.has_focus(egui::Id::unique("cam-text-edit"))) {
+            w.text_edit = w.text.clone();
+            w.text_base = w.text.clone();
+        }
+        egui::ScrollArea::vertical()
+            .id_salt("cam-text-scroll")
+            .max_height(ph - 110.0)
+            .show(ui, |ui| {
+                let r = ui.add(
+                    egui::TextEdit::multiline(&mut w.text_edit)
+                        .id(egui::Id::unique("cam-text-edit"))
+                        .font(mono(12.0))
+                        .code_editor()
+                        .desired_width(width - 28.0)
+                        .desired_rows(8),
+                );
+                // what is seen of it (a long text runs past the scroll's viewport, where a
+                // click is clipped): a click by name lands on the field
+                places.push(("cam:text:edit".into(), r.rect.intersect(ui.clip_rect())));
             });
-            ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.add_space(14.0);
+            apply = button(ui, t, "Apply", true, "cam:text:apply".into(), places);
         });
+        ui.add_space(8.0);
+    });
     if apply {
         let s = w.text_edit.clone();
         w.command(Cmd::Text(s));
@@ -3786,8 +4982,128 @@ fn text_window(ctx: &egui::Context, t: &Theme, v: Rect, w: &mut CamWs, places: &
 /// What the workspace said, as shown: a file it wrote or exported by its own name, not its
 /// folders ("Wrote /a/b/bracket_cam-sheet.html" → "Wrote bracket_cam-sheet.html"), and whether it
 /// is a thing done (shown in the note's ink) rather than one refused or failed (amber).
+/// What the view says when a refusal leaves nothing to draw (no op certified, and the run refused
+/// with a refusal this app reads): the first refusal ("Setup op1 is refused: Clearance is −1
+/// mm. …"), "and 2 more: see Checks" when there are more, its code and the language's words for
+/// the hover, and its buttons (the fix, the field, Checks) with what each does.
+pub fn empty_words(w: &CamWs) -> Option<Empty> {
+    let run = w.run.as_ref()?;
+    let fx = super::fixes::of_run(run);
+    let f = fx.first()?;
+    if w.stmts.iter().any(|s| s.is_op() && w.status(&s.name) == "built") {
+        return None;
+    }
+    let kind = match w.stmt(&f.stmt).map(|s| s.role.clone()) {
+        Some(super::doc::Role::Setup) => "Setup",
+        Some(super::doc::Role::Program) => "Program",
+        Some(_) => "Operation",
+        None => "",
+    };
+    let what = if kind.is_empty() {
+        format!("Nothing to show: {}", f.person)
+    } else {
+        format!("{kind} {} is refused: {}", f.stmt, f.person)
+    };
+    let more = match fx.len() - 1 {
+        0 => String::new(),
+        n => format!("and {n} more: see Checks"),
+    };
+    let mut buttons = vec![];
+    if f.edit.is_some() {
+        buttons.push((f.label.clone(), Cmd::Fix(0)));
+    }
+    if !f.field.is_empty() {
+        buttons.push((
+            format!("Show {}", super::fixes::words_of(&f.field)),
+            Cmd::ShowFix(0),
+        ));
+    }
+    if fx.len() > 1 {
+        buttons.push(("Checks".to_string(), Cmd::IssueChecks));
+    }
+    Some(Empty {
+        what,
+        more,
+        why: format!("{} \u{b7} {}", f.code, f.why),
+        buttons,
+    })
+}
+
+/// The view's words when a refusal leaves nothing to draw (`empty_words`).
+#[derive(Clone, Debug)]
+pub struct Empty {
+    /// The first refusal, as the panel says it.
+    pub what: String,
+    /// "and 2 more: see Checks", or nothing.
+    pub more: String,
+    /// Its code and the language's words (the hover).
+    pub why: String,
+    /// Each button's words and what it does.
+    pub buttons: Vec<(String, Cmd)>,
+}
+
+/// The status bar's Issues chip in Manufacture: the run's refusals (its errors, an op refused) and
+/// the ops not certified (waiting on a fix, not posted, stale), as (errors, warnings).
+pub fn issue_counts(w: &CamWs) -> (usize, usize) {
+    let Some(run) = &w.run else { return (0, 0) };
+    let fx = super::fixes::of_run(run);
+    // what only follows from a refused statement is not counted again (the panel's one line)
+    let follows = |e: &str| {
+        fx.iter()
+            .any(|f| f.error.is_some() && e.ends_with(&format!("unknown name `{}`", f.stmt)))
+    };
+    let mut errors =
+        run.errors.iter().filter(|e| !follows(e)).count() + fx.iter().filter(|f| f.program.is_some()).count();
+    let mut warnings = 0;
+    for s in w.stmts.iter().filter(|s| s.is_op() && !s.suppressed) {
+        match w.status(&s.name) {
+            "built" | "generating" => {}
+            "refused" => errors += 1,
+            _ => warnings += 1,
+        }
+    }
+    (errors, warnings)
+}
+
+/// The first op the Checks tab should show for the chip: the first refused, else the first not
+/// certified.
+pub fn first_issue(w: &CamWs) -> Option<String> {
+    let ops: Vec<&super::doc::Stmt> = w.stmts.iter().filter(|s| s.is_op() && !s.suppressed).collect();
+    ops.iter()
+        .find(|s| w.status(&s.name) == "refused")
+        .or_else(|| {
+            ops.iter()
+                .find(|s| !matches!(w.status(&s.name), "built" | "generating"))
+        })
+        .map(|s| s.name.clone())
+}
+
+/// The ops a sentence names by their ribbon words ("Waterline", "3D Rough"), each with the
+/// function the document writes for it: "Waterline: `waterline(..)`", one a line.
+pub fn op_codes(s: &str) -> String {
+    // the longest words first, each taken out once found ("3D Rough" is not also "Rough")
+    let mut specs: Vec<&schema::OpSpec> = schema::OPS.iter().chain(schema::TURN_OPS).collect();
+    specs.sort_by_key(|x| std::cmp::Reverse(x.label.len()));
+    let mut left = s.to_string();
+    let mut out: Vec<(usize, String)> = vec![];
+    for spec in specs {
+        if let Some(at) = left.find(spec.label) {
+            left.replace_range(at..at + spec.label.len(), &" ".repeat(spec.label.len()));
+            out.push((at, format!("{}: `{}(..)`", spec.label, spec.func)));
+        }
+    }
+    out.sort();
+    out.into_iter().map(|x| x.1).collect::<Vec<_>>().join("\n")
+}
+
 pub fn said_words(s: &str) -> (String, bool) {
-    let name = |p: &str| p.trim_end_matches('/').rsplit(['/', '\\']).next().unwrap_or(p).to_string();
+    let name = |p: &str| {
+        p.trim_end_matches('/')
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(p)
+            .to_string()
+    };
     for done in ["Wrote ", "Exported ", "Downloaded "] {
         if let Some(rest) = s.strip_prefix(done) {
             // "Exported 3 files to /a/b": the folder by its name too
@@ -3816,7 +5132,10 @@ pub fn status_line(w: &CamWs) -> String {
         .run
         .as_ref()
         .map_or(0.0, |r| r.ops.iter().map(|o| o.time_s).sum());
-    let cycle = w.run.as_ref().and_then(|r| r.cycle(r.ops.iter().map(|o| o.name.as_str())));
+    let cycle = w
+        .run
+        .as_ref()
+        .and_then(|r| r.cycle(r.ops.iter().map(|o| o.name.as_str())));
     let machining = if let Some(c) = cycle {
         format!(" · {} machining", cycle_words(c))
     } else if time > 0.0 {
@@ -3825,13 +5144,20 @@ pub fn status_line(w: &CamWs) -> String {
         String::new()
     };
     // certified only as far as it is: a program that cannot be released says so
-    let cert = match (release_block(w), w.run.as_ref().map(|r| cert_of(r.ok, &r.certification))) {
-        (Some(_), _) => format!("{built}/{n} ops built \u{b7} not releasable: {}", release_short(w)),
+    let cert = match (
+        release_block(w),
+        w.run.as_ref().map(|r| cert_of(r.ok, &r.certification)),
+    ) {
+        (Some(_), _) => format!(
+            "{built}/{n} ops built \u{b7} not releasable: {}",
+            release_short(w)
+        ),
         (None, Some(Cert::Unchecked(g))) => format!("{built}/{n} ops certified \u{b7} {}", unchecked_chip(g)),
         _ => format!("{built}/{n} ops certified"),
     };
+    // the workspace named: the window and its tab show the part, the status the CAM document
     format!(
-        "{} \u{b7} {cert}{machining}{}",
+        "Manufacture \u{b7} {} \u{b7} {cert}{machining}{}",
         w.path.rsplit('/').next().unwrap_or(""),
         if w.dirty() { " \u{b7} unsaved" } else { "" }
     )
@@ -3875,10 +5201,24 @@ pub struct Blocked {
 pub fn release_words(w: &CamWs) -> Option<Blocked> {
     let detail = release_block(w)?;
     let r = w.run.as_ref()?;
-    let bad: Vec<&str> = r.programs.iter().filter(|p| p.certified != "full").map(|p| p.name.as_str()).collect();
-    let progs = if bad.len() == 1 { format!("Program {}", bad[0]) } else { format!("Programs {}", bad.join(", ")) };
+    let bad: Vec<&str> = r
+        .programs
+        .iter()
+        .filter(|p| p.certified != "full")
+        .map(|p| p.name.as_str())
+        .collect();
+    let progs = if bad.len() == 1 {
+        format!("Program {}", bad[0])
+    } else {
+        format!("Programs {}", bad.join(", "))
+    };
     let g5 = r.programs.iter().any(|p| p.certified.contains("G5"));
-    let unplaced: Vec<String> = w.setups().iter().filter(|s| s.arg("at").is_none()).map(|s| s.name.clone()).collect();
+    let unplaced: Vec<String> = w
+        .setups()
+        .iter()
+        .filter(|s| s.arg("at").is_none())
+        .map(|s| s.name.clone())
+        .collect();
     let (sentence, next) = if g5 && !unplaced.is_empty() {
         let who = if unplaced.len() == 1 {
             format!("setup {} isn't", unplaced[0])
@@ -3897,13 +5237,36 @@ pub fn release_words(w: &CamWs) -> Option<Blocked> {
             format!("{progs} can't be released: machine travel isn't checked in full."),
             "Choose a machine and place the setup, or allow uncertified output in NC Programs.".to_string(),
         )
+    } else if r
+        .programs
+        .iter()
+        .filter(|p| p.certified != "full")
+        .all(|p| p.certified.contains("G4"))
+    {
+        // certified, but the leftover (G4) is not computed: the true reason, as the status says
+        let wher = if r.setups.iter().any(|s| s.rotary.is_some()) {
+            "after a tilted setup"
+        } else {
+            "on 3D parts"
+        };
+        (
+            format!("{progs} can't be released: leftover stock isn't checked {wher} yet."),
+            "See Checks, or allow it in NC Programs.".to_string(),
+        )
     } else {
         (
-            format!("{progs} can't be released: {} isn't certified.", if bad.len() == 1 { "it" } else { "each" }),
+            format!(
+                "{progs} can't be released: {} isn't certified.",
+                if bad.len() == 1 { "it" } else { "each" }
+            ),
             "See Checks for why, or allow uncertified output in NC Programs.".to_string(),
         )
     };
-    Some(Blocked { sentence, next, detail })
+    Some(Blocked {
+        sentence,
+        next,
+        detail,
+    })
 }
 
 /// `release_block` in a few words, for the status line.
@@ -3929,7 +5292,10 @@ pub fn status_fix(w: &CamWs) -> Option<(&'static str, Action)> {
 
 /// The status bar's fix's hover, where it needs one.
 pub fn status_fix_tip(w: &CamWs) -> Option<&'static str> {
-    w.export_asked.as_ref().is_some_and(|a| a.waiting).then_some(super::nc::RETRY_TIP)
+    w.export_asked
+        .as_ref()
+        .is_some_and(|a| a.waiting)
+        .then_some(super::nc::RETRY_TIP)
 }
 
 /// Why a Manufacture tool is off, for its tooltip.
@@ -4014,7 +5380,10 @@ fn tool_glyph(p: &egui::Painter, r: Rect, k: forge_tooling::Kind, ink: Color32) 
         }
     }
     // flutes
-    p.line_segment([pos2(l, (top + tip) * 0.5), pos2(rt, (top + tip) * 0.5 + 3.0)], Stroke::new(0.8, ink));
+    p.line_segment(
+        [pos2(l, (top + tip) * 0.5), pos2(rt, (top + tip) * 0.5 + 3.0)],
+        Stroke::new(0.8, ink),
+    );
 }
 
 /// A document tool as a machinist reads it: "T1 · Flat end mill Ø10" (the library's kind and
@@ -4022,8 +5391,9 @@ fn tool_glyph(p: &egui::Painter, r: Rect, k: forge_tooling::Kind, ink: Color32) 
 fn tool_words(w: &CamWs, s: &super::doc::Stmt) -> String {
     let id = s.pos(0).map(super::doc::unquote).unwrap_or_default();
     let t = s.arg("t").unwrap_or("?");
+    let live = if s.func == "live_tool" { " · live" } else { "" };
     match w.lib.tools.iter().find(|x| x.id == id) {
-        Some(x) => format!("T{t} · {} Ø{}", kind_words(x.kind), num(x.dc)),
+        Some(x) => format!("T{t} · {} Ø{}{live}", kind_words(x.kind), num(x.dc)),
         // a lathe tool: from the built-in turning library's record
         None => match forge_turn::insert::builtin(&id) {
             Ok(x) => format!("T{t} · {}", lathe_tool_words(&x)),
@@ -4034,7 +5404,9 @@ fn tool_words(w: &CamWs, s: &super::doc::Stmt) -> String {
 
 /// A tool statement's library key, for the row's hover: `od-rough-cnmg`.
 fn tool_key(s: &super::doc::Stmt) -> String {
-    s.pos(0).map(super::doc::unquote).unwrap_or_else(|| s.name.clone())
+    s.pos(0)
+        .map(super::doc::unquote)
+        .unwrap_or_else(|| s.name.clone())
 }
 
 /// A lathe tool in words, from its record's fields: "OD turning · CNMG 12", "Thread 60°",
@@ -4052,6 +5424,8 @@ pub fn lathe_tool_words(x: &forge_turn::insert::TurnTool) -> String {
         Kind::IdThread => "ID thread 60\u{b0}".to_string(),
         // a drill keeps its diameter as its width (forge-turn drill_tool)
         Kind::Drill => format!("Drill \u{d8}{}", num(x.width)),
+        // a driven tool's section keeps its cutter's diameter as its width (forge_turn::live)
+        Kind::Live => format!("Live tool \u{d8}{}", num(x.width)),
     }
 }
 
@@ -4068,6 +5442,12 @@ fn insert_short(code: &str) -> String {
 
 /// A machine's id in words: "generic-vmc3" → "Generic 3-axis VMC".
 fn machine_words(id: &str) -> String {
+    // the record's own display name where it has one ("Haas UMC-750")
+    if let Some(m) = forge_cam_lang::machines::record(id)
+        && !m.label.is_empty()
+    {
+        return m.label.clone();
+    }
     let words: Vec<String> = id
         .split(['-', '_'])
         .filter(|w| !w.is_empty())
@@ -4078,11 +5458,17 @@ fn machine_words(id: &str) -> String {
             "hmc" | "vmc" | "cnc" => w.to_uppercase(),
             w => {
                 let mut c = w.chars();
-                c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+                c.next()
+                    .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+                    .unwrap_or_default()
             }
         })
         .collect();
-    if words.is_empty() { id.to_string() } else { words.join(" ") }
+    if words.is_empty() {
+        id.to_string()
+    } else {
+        words.join(" ")
+    }
 }
 
 /// A label and its value on one row, the value right-aligned; when the two do not fit side by
@@ -4092,6 +5478,47 @@ fn fact(ui: &mut Ui, t: &Theme, k: &str, v: &str, w: f32, ink: Color32) {
     fact_r(ui, t, k, v, w, ink);
 }
 
+/// A label with its value as a sentence under it, wrapped inside the row (never past its edge).
+fn chain_fact(ui: &mut Ui, t: &Theme, k: &str, v: &str, w: f32, ink: Color32) -> egui::Response {
+    let pad = 14.0;
+    let kg = ui.painter().layout_no_wrap(k.to_string(), sans(12.0), t.ink2);
+    let (r, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
+    ui.painter()
+        .galley(pos2(r.left() + pad, r.center().y - kg.size().y * 0.5), kg, t.ink2);
+    let wg = ui.painter().layout(v.to_string(), sans(12.0), ink, w - 2.0 * pad);
+    let (r, resp) = ui.allocate_exact_size(vec2(w, wg.size().y + 6.0), Sense::hover());
+    ui.painter().galley(pos2(r.left() + pad, r.top() + 2.0), wg, ink);
+    resp
+}
+
+/// `fact` whose value is a sentence: in the body font, wrapped under its label when long.
+fn fact_words_r(ui: &mut Ui, t: &Theme, k: &str, v: &str, w: f32, ink: Color32) -> egui::Response {
+    let pad = 14.0;
+    let kg = ui.painter().layout_no_wrap(k.to_string(), sans(12.0), t.ink2);
+    let vg = ui.painter().layout_no_wrap(v.to_string(), sans(12.0), ink);
+    if kg.size().x + vg.size().x + 16.0 <= w - 2.0 * pad {
+        let (r, resp) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
+        ui.painter()
+            .galley(pos2(r.left() + pad, r.center().y - kg.size().y * 0.5), kg, t.ink2);
+        ui.painter().galley(
+            pos2(r.right() - pad - vg.size().x, r.center().y - vg.size().y * 0.5),
+            vg,
+            ink,
+        );
+        return resp;
+    }
+    let (r, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
+    ui.painter()
+        .galley(pos2(r.left() + pad, r.center().y - kg.size().y * 0.5), kg, t.ink2);
+    let wg = ui.painter().layout(v.to_string(), sans(12.0), ink, w - 2.0 * pad);
+    let (r, resp) = ui.allocate_exact_size(vec2(w, wg.size().y + 6.0), Sense::hover());
+    ui.painter().galley(pos2(r.left() + pad, r.top() + 2.0), wg, ink);
+    resp
+}
+
+/// In a page an export downloads at once, with no file dialog: its button has no "…" (as File).
+const PAGE: bool = cfg!(target_arch = "wasm32");
+
 /// `fact`, its response (for a hover).
 fn fact_r(ui: &mut Ui, t: &Theme, k: &str, v: &str, w: f32, ink: Color32) -> egui::Response {
     let pad = 14.0;
@@ -4099,16 +5526,28 @@ fn fact_r(ui: &mut Ui, t: &Theme, k: &str, v: &str, w: f32, ink: Color32) -> egu
     let vg = ui.painter().layout_no_wrap(v.to_string(), mono(12.0), ink);
     if kg.size().x + vg.size().x + 16.0 <= w - 2.0 * pad {
         let (r, resp) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
-        ui.painter().galley(pos2(r.left() + pad, r.center().y - kg.size().y * 0.5), kg, t.ink2);
-        ui.painter().galley(pos2(r.right() - pad - vg.size().x, r.center().y - vg.size().y * 0.5), vg, ink);
+        ui.painter()
+            .galley(pos2(r.left() + pad, r.center().y - kg.size().y * 0.5), kg, t.ink2);
+        ui.painter().galley(
+            pos2(r.right() - pad - vg.size().x, r.center().y - vg.size().y * 0.5),
+            vg,
+            ink,
+        );
         return resp;
     }
     // the label, then the value under it (wrapped to the row)
-    let vg = ui.painter().layout(v.to_string(), mono(12.0), ink, w - 2.0 * pad - 12.0);
+    let vg = ui
+        .painter()
+        .layout(v.to_string(), mono(12.0), ink, w - 2.0 * pad - 12.0);
     let h = 20.0 + vg.size().y + 2.0;
     let (r, resp) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-    ui.painter().galley(pos2(r.left() + pad, r.top() + 10.0 - kg.size().y * 0.5), kg, t.ink2);
-    ui.painter().galley(pos2(r.right() - pad - vg.size().x, r.top() + 20.0), vg, ink);
+    ui.painter().galley(
+        pos2(r.left() + pad, r.top() + 10.0 - kg.size().y * 0.5),
+        kg,
+        t.ink2,
+    );
+    ui.painter()
+        .galley(pos2(r.right() - pad - vg.size().x, r.top() + 20.0), vg, ink);
     resp
 }
 
@@ -4122,18 +5561,28 @@ fn fact_tip(ui: &mut Ui, t: &Theme, k: &str, v: &str, tip: &str, w: f32, ink: Co
 fn forge_text(ui: &mut Ui, t: &Theme, text: &str, w: f32) {
     ui.add_space(4.0);
     let (r, _) = ui.allocate_exact_size(vec2(w, 16.0), Sense::hover());
-    ui.painter().text(pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, "Forge text", sans(11.0), t.ink2);
+    ui.painter().text(
+        pos2(r.left() + 14.0, r.center().y),
+        Align2::LEFT_CENTER,
+        "Forge text",
+        sans(11.0),
+        t.ink2,
+    );
     let g = ui.painter().layout(text.to_string(), mono(12.0), t.ink, w - 36.0);
     let (r, _) = ui.allocate_exact_size(vec2(w, g.size().y + 10.0), Sense::hover());
     let field = egui::Rect::from_min_max(pos2(r.left() + 12.0, r.top()), pos2(r.right() - 12.0, r.bottom()));
     ui.painter().rect_filled(field, 4.0, t.field);
-    ui.painter().galley(pos2(field.left() + 6.0, field.top() + 5.0), g, t.ink);
+    ui.painter()
+        .galley(pos2(field.left() + 6.0, field.top() + 5.0), g, t.ink);
 }
 
 /// The part of the view a floating window keeps inside: below the view's chip row (Axes, Grid,
 /// Planes, Anchors), 4 px in from the other edges.
 fn below_chips(v: Rect) -> Rect {
-    Rect::from_min_max(pos2(v.left() + 4.0, v.top() + 40.0), pos2(v.right() - 4.0, v.bottom() - 4.0))
+    Rect::from_min_max(
+        pos2(v.left() + 4.0, v.top() + 40.0),
+        pos2(v.right() - 4.0, v.bottom() - 4.0),
+    )
 }
 
 /// An op or setup dialog's host: docked in the Manufacture environment's properties column when
@@ -4171,6 +5620,7 @@ fn docked_foot(
     dock: Rect,
     key: &str,
     apply: bool,
+    off: Option<&str>,
     places: &mut Places,
 ) -> (bool, bool, bool) {
     let r = Rect::from_min_max(pos2(dock.left(), dock.bottom() - FOOT_H), dock.max);
@@ -4183,9 +5633,58 @@ fn docked_foot(
             ui.painter().rect_filled(r, 0.0, t.surface);
             ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, t.line));
             ui.add_space(2.0);
-            foot(ui, t, key, apply, places)
+            foot_off(ui, t, key, apply, off, places)
         })
         .inner
+}
+
+/// The commit buttons, OK off with the reason on hover while the sheet lacks what it needs (a
+/// required field empty): the sheet never offers OK on what it calls incomplete.
+fn foot_off(
+    ui: &mut Ui,
+    t: &Theme,
+    key: &str,
+    apply: bool,
+    off: Option<&str>,
+    places: &mut Places,
+) -> (bool, bool, bool) {
+    let Some(why) = off else {
+        return foot(ui, t, key, apply, places);
+    };
+    let (mut cancel, mut ap) = (false, false);
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.add_space(14.0);
+        let b = egui::Button::new(egui::RichText::new("OK").font(medium(13.0)).color(t.ink2))
+            .fill(t.raised)
+            .stroke(Stroke::new(1.0, t.line))
+            .min_size(vec2(72.0, 30.0));
+        let r = ui.add_enabled(false, b).on_disabled_hover_text(why);
+        places.push((format!("{key}:ok"), r.rect));
+        places.push((format!("{key}:ok:off"), r.rect));
+        cancel = button(ui, t, "Cancel", false, format!("{key}:cancel"), places);
+        if apply {
+            ap = button(ui, t, "Apply", false, format!("{key}:apply"), places);
+        }
+    });
+    ui.add_space(12.0);
+    (false, cancel, ap)
+}
+
+/// The known regions of the real machines a run's setups were not checked against (each setup's
+/// machine note's gaps, summed): what "certified" does not cover.
+pub fn machine_gaps(run: &super::run::Run) -> usize {
+    run.cam
+        .as_ref()
+        .map_or(0, |c| c.machines.iter().map(|m| m.gaps.len()).sum())
+}
+
+/// Whether a setup of the run was checked on a machine's containing envelopes (its meshes not
+/// here): "certified · on envelopes".
+pub fn on_envelopes(run: &super::run::Run) -> bool {
+    run.cam
+        .as_ref()
+        .is_some_and(|c| c.machines.iter().any(|m| m.on_envelopes()))
 }
 
 /// A run's certification as the Setups header and the Checks panel read it: refused only when
@@ -4218,10 +5717,16 @@ pub(crate) fn cert_of(ok: bool, certification: &str) -> Cert {
 pub fn certified_words(certification: &str) -> (String, Option<String>, bool) {
     match cert_of(true, certification) {
         // G5 unchecked: certified, but no program is releasable until the setup is placed (amber)
-        Cert::Unchecked(g) if g.contains("G5") => {
-            ("Certified \u{b7} not releasable: setup not placed".to_string(), Some(unchecked_words(g)), true)
-        }
-        Cert::Unchecked(g) => (format!("Certified \u{b7} {}", unchecked_chip(g)), Some(unchecked_words(g)), false),
+        Cert::Unchecked(g) if g.contains("G5") => (
+            "Certified \u{b7} not releasable: setup not placed".to_string(),
+            Some(unchecked_words(g)),
+            true,
+        ),
+        Cert::Unchecked(g) => (
+            format!("Certified \u{b7} {}", unchecked_chip(g)),
+            Some(unchecked_words(g)),
+            false,
+        ),
         _ => ("Certified".to_string(), None, false),
     }
 }
@@ -4249,9 +5754,351 @@ fn unchecked_words(g: &str) -> String {
     }
 }
 
+/// Release Check (`forgecad cam F certify`): the whole document as a release gate, every op,
+/// every program read back, each placed setup's program run on its machine.
+pub fn release_check(w: &mut CamWs) {
+    let Some(r) = w.run.as_ref() else { return };
+    let file = std::path::Path::new(&w.path)
+        .file_name()
+        .map_or_else(|| w.path.clone(), |f| f.to_string_lossy().into_owned());
+    let rel = if let Some(c) = &r.cam {
+        Some(forge_cam_lang::release::of_milling(c, file))
+    } else {
+        r.turn.as_ref().map(|tc| {
+            let ops: Vec<_> = tc
+                .ops
+                .iter()
+                .map(|o| (o.name.clone(), o.status.clone(), o.refusal.clone()))
+                .collect();
+            let progs: Vec<_> = tc
+                .programs
+                .iter()
+                .map(|p| (p.name.clone(), p.text.is_some(), p.error.clone()))
+                .collect();
+            forge_cam_lang::release::of_turning(file, tc.certification(), &tc.errors, &ops, &progs)
+        })
+    };
+    w.release = rel.map(|x| (r.text.clone(), x));
+}
+
+/// The last Release Check: its verdict in a word and colour, each violation (red) and what was
+/// not checked (grey), and "out of date" once the document has run again since.
+fn release_panel(ui: &mut Ui, t: &Theme, w: &CamWs, width: f32, places: &mut Places) {
+    let Some((ran_on, rel)) = &w.release else { return };
+    let stale = w.run.as_ref().is_none_or(|r| &r.text != ran_on);
+    heading(ui, t, "Release check", width);
+    let n = rel.violations.len();
+    let (words, colour) = match rel.exit(false) {
+        0 => ("Released · fully certified, no violations".to_string(), t.success),
+        3 => (
+            "In part · no violations, but not every check ran".to_string(),
+            t.warn,
+        ),
+        _ => (
+            format!(
+                "Refused · {} violation{}",
+                grouped(n as f64),
+                if n == 1 { "" } else { "s" }
+            ),
+            t.error,
+        ),
+    };
+    // sentences in the body font (§ type): the value column's mono is for numbers
+    let r = fact_words_r(ui, t, "Verdict", &words, width, colour);
+    places.push(("cam:release:verdict".into(), r.rect));
+    fact_words_r(ui, t, "Certification", &rel.certification, width, t.ink2);
+    for (su, prog, pairs, _) in &rel.machine {
+        fact_words_r(
+            ui,
+            t,
+            &format!("Machine run · {prog}"),
+            &format!(
+                "{su} · no contact ({} body pairs checked)",
+                grouped(*pairs as f64)
+            ),
+            width,
+            t.ink2,
+        );
+    }
+    for v in &rel.violations {
+        note(ui, &format!("{} · {}: {}", v.at, v.rule, v.what), width, t.error);
+    }
+    for n in &rel.not_checked {
+        note(ui, &format!("Not checked: {n}"), width, t.ink2);
+    }
+    if stale {
+        note(ui, "The document has changed since: check again.", width, t.warn);
+    }
+}
+
+/// The project's own posts beside the document: each `cam/posts/NAME.toml`'s NAME, sorted.
+pub fn project_posts(doc: &str) -> Vec<String> {
+    let dir = std::path::Path::new(doc)
+        .parent()
+        .map(|d| d.join("cam").join("posts"));
+    let mut out: Vec<String> = dir
+        .and_then(|d| forge_dirs::fs::read_dir(d).ok())
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| {
+                    let p = e.path();
+                    if p.extension().and_then(|x| x.to_str()) != Some("toml") {
+                        return None;
+                    }
+                    p.file_stem().and_then(|x| x.to_str()).map(str::to_string)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort();
+    out
+}
+
+/// A copy of the built-in post `from` as the project's own, `cam/posts/FROM-shop.toml` (or
+/// FROM-shop2, ..), its name its file's: the name written.
+pub fn new_project_post(doc: &str, from: &str) -> Result<String, String> {
+    let src = forge_post::Dialect::builtin_src(from).ok_or("not a built-in post")?;
+    let dir = std::path::Path::new(doc)
+        .parent()
+        .ok_or("the document has no folder")?
+        .join("cam")
+        .join("posts");
+    let have = project_posts(doc);
+    let name = (1..)
+        .map(|k| {
+            if k == 1 {
+                format!("{from}-shop")
+            } else {
+                format!("{from}-shop{k}")
+            }
+        })
+        .find(|n| !have.contains(n) && forge_post::Dialect::builtin_src(n).is_none())
+        .expect("a free name");
+    let text = src.replacen(&format!("name = \"{from}\""), &format!("name = \"{name}\""), 1);
+    forge_dirs::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    forge_dirs::fs::write(dir.join(format!("{name}.toml")), text).map_err(|e| e.to_string())?;
+    Ok(name)
+}
+
+/// `forgecad post check` on a project post: read as data (the sandbox), its name its file's,
+/// and the sample program posted and read back: its lines, or why it is refused.
+pub fn check_project_post(doc: &str, name: &str) -> Result<usize, String> {
+    let p = std::path::Path::new(doc)
+        .parent()
+        .ok_or("no folder")?
+        .join("cam")
+        .join("posts")
+        .join(format!("{name}.toml"));
+    let src = forge_dirs::fs::read_to_string(&p).map_err(|e| e.to_string())?;
+    let d = forge_post::Dialect::user(&src).map_err(|e| match e {
+        forge_post::PostError::Dialect(w) => w,
+        e => format!("{e:?}"),
+    })?;
+    if d.name != name {
+        return Err(format!(
+            "name = \"{}\": a post's name is its file's (`{name}`)",
+            d.name
+        ));
+    }
+    forge_post::check_user(&d).map(|t| t.lines().count())
+}
+
+/// The machine record a setup's `machine:` names, when it has rotary axes to index (not a lathe).
+fn rotary_machine(w: &CamWs, expr: &str) -> Option<&'static forge_machine::MachineDef> {
+    let e = expr.trim();
+    let name = match e.strip_prefix("machine(") {
+        Some(r) => super::doc::unquote(r.trim_end_matches(')')),
+        None => w
+            .stmts
+            .iter()
+            .find(|s| s.role == super::doc::Role::Machine && s.name == e)
+            .and_then(|s| s.pos(0))
+            .map(super::doc::unquote)?,
+    };
+    forge_cam_lang::machines::record(&name).filter(|m| {
+        !m.kind.turns()
+            && m.joints
+                .iter()
+                .any(|j| j.ty == forge_machine::def::JointType::Rotary)
+    })
+}
+
+/// The setup dialog's orientation on a machine with rotary axes: what points up the spindle (an
+/// axis, a hole's axis, a direction), the rotaries the run solved for it and the other
+/// solutions, and the work offsets it computed. Spin and the placement are the rotaries' and
+/// the record's here, so they are not asked.
+fn indexed_orientation(
+    ui: &mut egui::Ui,
+    t: &Theme,
+    w: &CamWs,
+    d: &mut SetupDlg,
+    m: &forge_machine::MachineDef,
+    places: &mut Places,
+) {
+    let get = |d: &SetupDlg, k: &str| {
+        d.args
+            .iter()
+            .find(|a| a.0 == k)
+            .map(|a| a.1.clone())
+            .unwrap_or_default()
+    };
+    let set = |d: &mut SetupDlg, k: &str, v: String| match d.args.iter_mut().find(|a| a.0 == k) {
+        Some(a) => a.1 = v,
+        None => d.args.push((k.to_string(), v)),
+    };
+    let rot: Vec<&str> = m
+        .joints
+        .iter()
+        .filter(|j| j.ty == forge_machine::def::JointType::Rotary)
+        .map(|j| j.name.as_str())
+        .collect();
+    let mut ups: Vec<(String, String)> = [
+        ("", "+z, as modelled (default)"),
+        ("\"+z\"", "+z, indexed home"),
+        ("\"-z\"", "-z, upside down"),
+        ("\"+x\"", "+x"),
+        ("\"-x\"", "-x"),
+        ("\"+y\"", "+y"),
+        ("\"-y\"", "-y"),
+    ]
+    .iter()
+    .map(|(a, b)| (a.to_string(), b.to_string()))
+    .collect();
+    let part = w.parts.first().cloned().unwrap_or_default();
+    for h in &part.holes {
+        ups.push((
+            format!("{}.{}", part.name, h.name),
+            format!("hole {}: along its axis", h.name),
+        ));
+    }
+    let mut up = get(d, "up");
+    let is_dir = up.trim_start().starts_with('(');
+    ups.push((
+        if is_dir { up.clone() } else { "(0, 0, 1)".into() },
+        "A direction (x, y, z)".into(),
+    ));
+    arg_choice(
+        ui,
+        t,
+        "Spindle points along",
+        &mut up,
+        &ups,
+        "cam:setup:up",
+        places,
+    );
+    if up.trim_start().starts_with('(') {
+        arg_field(
+            ui,
+            t,
+            "Direction (x, y, z)",
+            &mut up,
+            "(0, 0, 1)",
+            "",
+            "cam:setup:up:text",
+            places,
+        );
+    }
+    set(d, "up", up);
+    set(d, "spin", String::new());
+    set(d, "at", String::new());
+    // the rotaries as the last run solved them for this setup, and the other solutions
+    let res = d.id.as_ref().and_then(|id| {
+        w.run
+            .as_ref()?
+            .setups
+            .iter()
+            .find(|s| &s.name == id)?
+            .rotary
+            .clone()
+    });
+    let words = |js: &[(String, f64)]| -> String {
+        js.iter()
+            .map(|(n, v)| format!("{n} {}°", num(*v).replace('-', "\u{2212}")))
+            .collect::<Vec<_>>()
+            .join(" · ")
+    };
+    match &res {
+        Some(r) => {
+            let mut items: Vec<(String, String)> =
+                vec![(String::new(), format!("{} (solved)", words(&r.joints)))];
+            for a in &r.alternatives {
+                let v = format!(
+                    "({})",
+                    a.iter().map(|(_, x)| num(*x)).collect::<Vec<_>>().join(", ")
+                );
+                items.push((v, words(a)));
+            }
+            let mut rv = get(d, "rotary");
+            if !rv.is_empty() && !items.iter().any(|i| i.0 == rv) {
+                items.push((rv.clone(), format!("{} (as written)", rv)));
+            }
+            arg_choice(
+                ui,
+                t,
+                &format!("Rotaries ({})", rot.join(", ")),
+                &mut rv,
+                &items,
+                "cam:setup:rotary",
+                places,
+            );
+            set(d, "rotary", rv);
+            // the Indexed note here, under the angles it explains
+            note(
+                ui,
+                "Indexed (3+2): the machine turns the part so the spindle points along it and holds the rotaries there. Stock and fixture are as they sit on the table; every setup of the program is indexed, each in its own work offset.",
+                DLG_W,
+                t.ink2,
+            );
+            let off = |p: Option<[f64; 3]>| p.map_or("?".into(), offset_words);
+            let r0 = ui.cursor().min.y;
+            note(
+                ui,
+                &format!(
+                    "Work offset, computed from the {}'s pivots with the stock centred on the table: {} (on a SINUMERIK with 5-axis transformation: {}).",
+                    short_machine(m),
+                    off(r.at),
+                    off(r.at_traori)
+                ),
+                DLG_W,
+                t.ink2,
+            );
+            let rr = Rect::from_min_max(
+                pos2(ui.min_rect().left(), r0),
+                pos2(ui.min_rect().left() + DLG_W, ui.cursor().min.y),
+            );
+            ui.interact(rr, ui.scope_id().with("cam-setup-offsets"), Sense::hover()).on_hover_text(
+                "The second offset is the one a SINUMERIK reads under TRAORI (its 5-axis transformation, with the rotaries at 0): the `sinumerik-840d` post's. The first is for a post that writes the rotary words alone (`linuxcnc`).",
+            );
+        }
+        None => note(
+            ui,
+            &format!(
+                "The {} turns the part on {}: the rotaries are solved when you press OK. Indexed (3+2): the machine holds them there while the setup's ops run.",
+                short_machine(m),
+                rot.join(" and ")
+            ),
+            DLG_W,
+            t.ink2,
+        ),
+    }
+}
+
+/// A computed work offset in words: each axis in mm at the app's precision.
+fn offset_words(p: [f64; 3]) -> String {
+    let v = |x: f64| format!("{} mm", num((x * 100.0).round() / 100.0).replace('-', "\u{2212}"));
+    format!("X {} · Y {} · Z {}", v(p[0]), v(p[1]), v(p[2]))
+}
+
+/// A machine as a sentence names it: its display name less the maker ("UMC-750"), else its id.
+fn short_machine(m: &forge_machine::MachineDef) -> String {
+    let l = m.called();
+    l.split_once(' ')
+        .map_or(l.to_string(), |(_, rest)| rest.to_string())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Cert, cert_of, choice_words, default_value, unchecked_chip, unchecked_words};
+    use super::{Cert, cert_of, choice_words, default_value, op_codes, unchecked_chip, unchecked_words};
 
     /// A run whose ops and programs all certify reads certified, naming what it leaves
     /// unchecked (mold_core_cam: "full except G4 (leftover not computed)" read "refused"); only a
@@ -4259,7 +6106,10 @@ mod tests {
     #[test]
     fn a_certified_run_with_a_rule_unchecked_is_not_refused() {
         assert_eq!(cert_of(true, "full"), Cert::Certified);
-        assert_eq!(cert_of(true, "full except G4 (leftover not computed)"), Cert::Unchecked("G4"));
+        assert_eq!(
+            cert_of(true, "full except G4 (leftover not computed)"),
+            Cert::Unchecked("G4")
+        );
         assert_eq!(cert_of(true, "except G5"), Cert::Unchecked("G5"));
         assert_eq!(
             cert_of(true, "except G4 and G5 (leftover not computed; no `at:`)"),
@@ -4281,10 +6131,22 @@ mod tests {
     /// A file written or exported is said by its name, its folders on hover; a refusal stays whole.
     #[test]
     fn what_was_done_is_said_by_the_files_name() {
-        assert_eq!(super::said_words("Wrote /tmp/x/customer-acme/cam/bracket_cam-sheet.html"), ("Wrote bracket_cam-sheet.html".to_string(), true));
-        assert_eq!(super::said_words("Exported /home/u/out/prog.nc"), ("Exported prog.nc".to_string(), true));
-        assert_eq!(super::said_words("Exported 3 files to /home/u/nc"), ("Exported 3 files to nc".to_string(), true));
-        assert_eq!(super::said_words("Downloaded prog.nc"), ("Downloaded prog.nc".to_string(), true));
+        assert_eq!(
+            super::said_words("Wrote /tmp/x/customer-acme/cam/bracket_cam-sheet.html"),
+            ("Wrote bracket_cam-sheet.html".to_string(), true)
+        );
+        assert_eq!(
+            super::said_words("Exported /home/u/out/prog.nc"),
+            ("Exported prog.nc".to_string(), true)
+        );
+        assert_eq!(
+            super::said_words("Exported 3 files to /home/u/nc"),
+            ("Exported 3 files to nc".to_string(), true)
+        );
+        assert_eq!(
+            super::said_words("Downloaded prog.nc"),
+            ("Downloaded prog.nc".to_string(), true)
+        );
         assert!(super::said_words("Export cancelled").1);
         let r = "Program prog can't be released: setup op1 isn't placed on the machine.";
         assert_eq!(super::said_words(r), (r.to_string(), false));
@@ -4303,7 +6165,10 @@ mod tests {
 
     #[test]
     fn the_simulations_header_reads_as_the_chip() {
-        assert_eq!(super::certified_words("full"), ("Certified".to_string(), None, false));
+        assert_eq!(
+            super::certified_words("full"),
+            ("Certified".to_string(), None, false)
+        );
         let (w, h, amber) = super::certified_words("full except G4 (leftover not computed)");
         assert_eq!(w, "Certified \u{b7} leftover not checked");
         assert!(h.is_some_and(|h| h.starts_with("G4:")) && !amber);
@@ -4317,13 +6182,26 @@ mod tests {
     /// header reads "certified · G4 unchecked".
     #[test]
     fn mold_core_reads_certified_with_g4_unchecked() {
-        let dir =
-            std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/machined"));
+        let dir = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/machined"));
         let text = std::fs::read_to_string(dir.join("mold_core_cam.fg")).expect("the example");
         let r = crate::shell::cam::run::run(&text, &dir);
         assert!(r.ok, "{:?}", r.errors);
         assert!(r.ops.iter().all(|o| o.status == "built"));
-        assert_eq!(cert_of(r.ok, &r.certification), Cert::Unchecked("G4"), "{}", r.certification);
+        assert_eq!(
+            cert_of(r.ok, &r.certification),
+            Cert::Unchecked("G4"),
+            "{}",
+            r.certification
+        );
+    }
+
+    #[test]
+    fn a_sentence_s_ops_by_their_functions() {
+        assert_eq!(
+            op_codes("use a 3D op for that height, Waterline or 3D Rough"),
+            "Waterline: `waterline(..)`\n3D Rough: `zlevel(..)`"
+        );
+        assert_eq!(op_codes("the tool is too short"), "");
     }
 
     #[test]

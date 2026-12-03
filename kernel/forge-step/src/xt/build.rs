@@ -898,6 +898,7 @@ pub(crate) fn import(b: &[u8], lim: &Limits, place: bool) -> Result<Imported, Im
             match built {
                 Ok(()) => match finish(proto, res, lim, &mut stats).and_then(|(b, m)| cross_check(b, m)) {
                     Ok((body, mass)) => solids.push(Solid {
+                        colour: None,
                         entity: pl.body,
                         name: pl.name.clone(),
                         body,
@@ -931,6 +932,7 @@ pub(crate) fn import(b: &[u8], lim: &Limits, place: bool) -> Result<Imported, Im
         refusals,
         // each instance is placed as its own solid already (`import`); none with `import_unplaced`
         occurrences: Vec::new(),
+        products: Vec::new(),
         schema: s.header.schema.clone(),
         system,
         stats,

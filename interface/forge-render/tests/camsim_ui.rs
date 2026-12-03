@@ -39,14 +39,32 @@ fn open(file: &Path, size: (f32, f32), sim: bool) -> Option<Headless> {
     };
     h.step();
     h.gui.open(file.to_str().unwrap());
+    // Waited by progress, not by a fixed clock. The run and then its simulation are built on
+    // worker threads, which a busy machine starves: this binary's other tests run at once, and
+    // lavapipe draws every frame on the same CPUs. A fixed 2 min once ran out on the mould
+    // core's finishing simulation (the gpu job of PR #91: 199 s for this file, 76 s on another
+    // run), and the test then failed far from here with "no machining document is open". This
+    // waits while a worker is still busy, up to a 10 min cap that still catches a hang, and says
+    // here which wait never ended.
     let t = std::time::Instant::now();
-    while t.elapsed().as_secs_f64() < 120.0 {
-        let ready = |g: &Gui| run_done(g) && (!sim || g.shell.camsim.is_some());
-        if h.until(ready) {
+    let ready = |g: &Gui| run_done(g) && (!sim || g.shell.camsim.is_some());
+    while !h.until(ready) {
+        let busy = !run_done(&h.gui) || h.gui.shell.camsim_job.running.is_some();
+        if !busy || t.elapsed().as_secs_f64() > 600.0 {
             break;
         }
     }
     assert!(run_done(&h.gui), "never ran: {}", h.gui.shell.status);
+    assert!(
+        !sim || h.gui.shell.camsim.is_some(),
+        "the run was never simulated ({:.0} s, a simulation {})",
+        t.elapsed().as_secs_f64(),
+        if h.gui.shell.camsim_job.running.is_some() {
+            "still running"
+        } else {
+            "not started"
+        }
+    );
     for _ in 0..6 {
         h.step();
     }
@@ -412,11 +430,14 @@ fn the_tool_label_does_not_follow_the_tool() {
         h.placed("camsim:toolnote").is_none(),
         "paused, the pointer elsewhere: no label"
     );
-    h.gui.camsim_command("label=1").unwrap();
-    for _ in 0..4 {
-        h.step();
-    }
-    assert!(h.placed("camsim:toolnote").is_some(), "asked for: shown");
+    // back to the same moment, paused: how far it played above is the machine's speed (a frame's
+    // step is the clock's), and a tool left near the view's edge has no room beside it for the
+    // label. Then asked for, it is drawn the next frame; waited for by the clock all the same
+    h.gui.camsim_command("op=2;at=0.5;label=1").unwrap();
+    assert!(
+        h.until(|g| g.shell.place("camsim:toolnote").is_some()),
+        "asked for: shown"
+    );
     // a window of the workspace open over the view (the tool library here; an op dialog the
     // same): nothing of the simulation's floats behind it
     h.gui.shell.cam.as_mut().unwrap().tools_open = true;

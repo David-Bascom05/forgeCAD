@@ -34,6 +34,7 @@ pub mod machines;
 pub use forge_memo as memo;
 pub mod probing;
 pub mod prof;
+pub mod release;
 pub mod sim;
 pub mod toollog;
 pub mod toolstore;
@@ -52,6 +53,11 @@ use std::path::{Path, PathBuf};
 /// the skip's differential test). Off by default.
 #[doc(hidden)]
 pub static FULL_STOCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Runs the G5 machine check (`Cam::machine_checks`). Off only in tests/stock_skip.rs: G5 reads the
+/// posted text, not the staged stock, and the test compares the text. On by default.
+#[doc(hidden)]
+pub static MACHINE_CHECK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// The peck retract and chip-break lift (mm) the posted cycles are read with: the controls'
 /// usual values by default; tests/peck.rs sets others to show the verdicts do not depend on them.
@@ -231,9 +237,19 @@ enum V {
         z: f64,
         off: f64,
     },
+    /// A closed chain of a part's edges (`chain(f, "edges(of: boss)")`): one loop of lines and
+    /// arcs in the horizontal plane at `z`, counter-clockwise, in part `part`'s frame.
+    Chain {
+        part: usize,
+        z: f64,
+        region: Region,
+    },
     #[allow(dead_code)]
     Op(usize),
 }
+
+/// G8's answer for an op: the words, and when not held, the refusal and its fix.
+type Holding = (String, Option<(String, String)>);
 
 #[derive(Clone, Debug)]
 struct HoldSpec {
@@ -283,6 +299,12 @@ struct PartIn {
     hold: Option<forge_cam::fixture::Fixture>,
     /// This is part `k` turned over about x (a later setup's view of it).
     turn_of: Option<usize>,
+    /// This is part `k` posed by a quarter turn (`setup(.., up:, spin:)`): its frame is the
+    /// rotation of k's, exactly (forge_cam::pose).
+    pose_of: Option<(usize, forge_cam::pose::Rot)>,
+    /// This is part `k` tilted (an indexed setup, 3+2): its frame is k's moved by the turn, in
+    /// floating point, its faces' mu grown by the turn's eps (forge_cam::pose::Turn).
+    tilt_of: Option<(usize, forge_cam::pose::Turn)>,
     file: String,
     faces: Vec<Face>,
     /// `faces`' full text, made once (the certification memo's key for them): `faces` is not
@@ -310,6 +332,31 @@ struct PartIn {
     prepared: Option<std::sync::Arc<forge_lang::query::Prepared>>,
 }
 
+/// An indexed setup: the machine turns the part (or the head) so the tool points along the
+/// setup's up, and holds the rotaries there while the setup's ops run (research/cam/5axis.md §2).
+#[derive(Clone, Debug)]
+pub struct IndexIn {
+    /// The rotary joints' values (deg, as posted: to 0.001), in the machine's joint order.
+    pub joints: Vec<(String, f64)>,
+    /// The other solutions (each the joints' values).
+    pub alternatives: Vec<Vec<(String, f64)>>,
+    /// The part's frame to the setup's (the machine's X, Y, Z at those values).
+    pub turn: forge_cam::pose::Turn,
+    /// The stock and the workholding in the part's frame, as they sit on the table.
+    pub part_stock: Stock,
+    pub part_fixture: Option<forge_cam::fixture::Fixture>,
+    /// The part's frame to the part mount's (the placement on the table): a shift.
+    pub shift: [f64; 3],
+    /// The programmable frame that turns the part's frame on the table into the setup's, as
+    /// SINUMERIK's AROT blocks (each about the frame's own axis as it stands), when the
+    /// machine's rotaries all turn the table about X, Y or Z; else why not.
+    pub arot: Result<Vec<(char, f64)>, String>,
+    /// The work offset under TRAORI (the WCS zero in the table's frame with the rotaries at 0):
+    /// the X, Y, Z (gauge point, as G54 holds them) over the setup's origin as it sits on the
+    /// table at home.
+    pub at_traori: [f64; 3],
+}
+
 struct SetupIn {
     name: String,
     part: usize,
@@ -329,6 +376,11 @@ struct SetupIn {
     stock_kind: &'static str,
     /// The workholding, if the setup names one.
     fixture: Option<forge_cam::fixture::Fixture>,
+    /// An indexed setup (3+2 or a 4th axis): the rotary joints' values, the part's turn into the
+    /// setup's frame, and the stock and workholding as they sit on the table.
+    index: Option<IndexIn>,
+    /// The vise holding the part (`fixture: vise("NAME", ..)`), for G8.
+    vise: Option<String>,
     /// The setup this one continues, the part turned over.
     from: Option<usize>,
     /// The fixture's memo key (`fixture_key`) and its faces, worked out once: every op of the
@@ -429,6 +481,20 @@ pub struct OpOut {
     pub finish: Option<Finish>,
     /// A probing op's points and what it measures (None for a cutting op).
     pub probe: Option<probing::ProbeOut>,
+    /// The op's own coolant (`coolant:` on the op): over the program's and the path's own.
+    pub coolant: Option<forge_post::Coolant>,
+    /// Cutter radius compensation (`contour(.., comp: "wear", wear: W)`): the side the control
+    /// puts the tool on, and the most the wear register may hold (mm). The path posted is the
+    /// tool centre's; certified as posted, and again with every body grown by what the register
+    /// can move it (`comp_check`).
+    pub comp: Option<(forge_post::CompSide, f64)>,
+    /// A stop the user placed before the op (`stop: "message"`, M00; `optional_stop:`, M01):
+    /// optional or not, and the message for the operator.
+    pub stop: Option<(bool, String)>,
+    /// G8, the part held (research/cam/gaps-plan.md 3b): the vise's friction at both jaws
+    /// against the op's peak tangential cutting force, as words ("held: ..." or "not checked:
+    /// why"). None where no vise holds the setup's part. A part not held refuses the op.
+    pub held: Option<String>,
 }
 
 /// `Cam::check`'s answer for one op: clear only if it was posted and every check passed.
@@ -452,12 +518,21 @@ pub struct ProgramOut {
     pub post: String,
     pub text: Option<String>,
     pub lines: usize,
+    /// Each op path's lines in `text` (op, first, last; 1-based): from its first motion to its
+    /// last (its approach, cuts and retract), not the tool change, spindle, coolant or machine
+    /// home around it, nor what comes between setups (forge_post::print_mapped).
+    pub path_lines: Vec<(usize, usize, usize)>,
     /// Why it is not released, for a person.
     pub error: Option<String>,
     /// The error's typed code, for a program (`UnknownPost`, `OutOfRange`, `NotReleased`,
     /// `OutOfOrder`, ..).
     pub code: Option<String>,
     pub round_trip: bool,
+    /// In inches (`units: "inch"`): lengths in 10^-decimals inch, feeds in inch/min.
+    pub inch: bool,
+    /// Posted with the user's own post (a project's `cam/posts/NAME.toml`): its file, relative
+    /// to the document, and its source (the machine run and the timing read the program with it).
+    pub post_file: Option<(String, String)>,
 }
 
 /// Each built-in's arguments: keywords, and `#0`, `#1`.. for positionals. `named_of` refuses any
@@ -509,6 +584,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "retract",
             "fixture",
             "from",
+            "up",
+            "spin",
+            "rotary",
         ],
     ),
     (
@@ -536,6 +614,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "max_deflection",
             "min_feed",
             "max_feed",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -567,6 +648,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "max_deflection",
             "min_feed",
             "max_feed",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -600,6 +684,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "max_deflection",
             "min_feed",
             "max_feed",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -646,6 +733,12 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "max_deflection",
             "min_feed",
             "max_feed",
+            "coolant",
+            "comp",
+            "wear",
+            "stop",
+            "optional_stop",
+            "chain",
         ],
     ),
     (
@@ -678,6 +771,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "max_deflection",
             "min_feed",
             "max_feed",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -696,6 +792,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "tap_vc",
             "tap_rpm",
             "allowance",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -726,6 +825,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "max_deflection",
             "min_feed",
             "max_feed",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -757,6 +859,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "max_deflection",
             "min_feed",
             "max_feed",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -788,6 +893,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "max_deflection",
             "min_feed",
             "max_feed",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -815,6 +923,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "max_deflection",
             "min_feed",
             "max_feed",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -846,6 +957,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "max_deflection",
             "min_feed",
             "max_feed",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -871,13 +985,16 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "split",
             "decimals",
             "feed_decimals",
-            "coolant",
+            "units",
             // read by CAM-UI's export (cam/ui-3 export.rs)
             "file",
             "ext",
             "out",
             "comment",
             "tools",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     // the 3-axis ops (`step` the step-down, `down` its old name until the next train; parallel
@@ -915,6 +1032,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "ramp",
             "grid",
             "fit",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -951,6 +1071,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "ramp",
             "stepover",
             "fit",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -986,6 +1109,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "min_feed",
             "max_feed",
             "ramp",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -1026,6 +1152,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "max_feed",
             "ramp",
             "stepover",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -1065,6 +1194,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "min_feed",
             "max_feed",
             "ramp",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -1108,6 +1240,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "min_feed",
             "max_feed",
             "ramp",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -1151,6 +1286,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "min_feed",
             "max_feed",
             "ramp",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -1193,6 +1331,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "min_feed",
             "max_feed",
             "ramp",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -1234,6 +1375,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "min_feed",
             "max_feed",
             "ramp",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -1274,6 +1418,9 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "min_feed",
             "max_feed",
             "ramp",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     (
@@ -1313,12 +1460,16 @@ pub const ARGS: &[(&str, &[&str])] = &[
             "min_feed",
             "max_feed",
             "ramp",
+            "coolant",
+            "stop",
+            "optional_stop",
         ],
     ),
     ("box", &["margin", "below", "min", "max"]),
     ("cylinder", &["d", "margin", "below"]),
     ("tube", &["d", "id", "margin", "below"]),
     ("solid", &["#0"]),
+    ("chain", &["#0", "#1"]),
     ("vise", &["#0", "across", "clamp", "parallel", "clearance"]),
     ("workholding", &["#0", "at", "turn", "clearance"]),
     ("probe", &["#0", "t", "ball", "length", "stem", "body"]),
@@ -1416,12 +1567,15 @@ fn edit_distance(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
-/// A program's own post options (`program(.., decimals:, feed_decimals:, coolant:)`).
+/// A program's own post options (`program(.., decimals:, feed_decimals:, coolant:, units:)`).
 #[derive(Clone, Copy, Debug, Default)]
 struct PostOpts {
     decimals: Option<u32>,
     feed_decimals: Option<u32>,
     coolant: Option<forge_post::Coolant>,
+    /// `units: "inch"`: lengths in inches and feeds in inch/min, at the dialect's inch decimals,
+    /// under its cited inch code (refused where it has none).
+    inch: bool,
 }
 
 /// A leftover's boxes, why, radius and lowest tip (as `Leftover` holds them).
@@ -1466,9 +1620,14 @@ pub struct SetupView<'a> {
     /// What holds the stock (its bodies as the checker sees them; for a workholding library
     /// device, the table plane and the placement too), if the setup names a fixture.
     pub fixture: Option<&'a forge_cam::fixture::Fixture>,
+    /// An indexed setup's rotary values and turn.
+    pub index: Option<&'a IndexIn>,
 }
 
 pub struct Cam {
+    /// Per placed setup on a machine forge-machine defines, what its machine check took
+    /// (sim::MachineNote): the geometry, and what of the real machine it does not hold.
+    pub machines: Vec<sim::MachineNote>,
     pub leftover: Vec<Leftover>,
     pub leftover_done: bool,
     pub ok: bool,
@@ -1499,6 +1658,9 @@ pub struct Cam {
     /// of (`frames_wanted`): such a part is loaded with its anchors and those sketches asked,
     /// so the ops' sketch frames come from that run. Empty for most documents.
     frames: BTreeMap<String, Vec<String>>,
+    /// The project's own posts (`cam/posts/*.toml` beside the document), by file stem: the file
+    /// (relative) and its text, read as data when a program names one (`forge_post::Dialect::user`).
+    posts: BTreeMap<String, (String, String)>,
     /// Set on the prefetch pass only (`prefetch`): the 3D ops' generator calls recorded, not
     /// made; every op stops before its generation.
     prefetch: Option<Vec<Prefetch>>,
@@ -1574,8 +1736,19 @@ impl PartIn {
 /// whole-number limit (< 2^53) times 10^k is an integer, compared with q in u128 (10^22 · 2^53
 /// < 2^127), so F exactly at the limit passes; any other limit scaled in outward-rounded
 /// arithmetic (its lower end), so a pass is never a rounding.
-fn feed_over(q: i64, k: u32, max_feed: f64) -> bool {
+fn feed_over(q: i64, k: u32, inch: bool, max_feed: f64) -> bool {
     let k = k.min(22);
+    if inch {
+        // q · 10^-k inch/min = q · 254 / 10^(k+1) mm/min: over when q · 254 > max · 10^(k+1)
+        if max_feed >= 0.0 && max_feed.fract() == 0.0 && max_feed < 9007199254740992.0 && k < 22 {
+            return q > 0 && (q as u128) * 254 > (max_feed as u128) * 10u128.pow(k + 1);
+        }
+        // otherwise enclosed: over if it may be (q · 254 against max · 10^(k+1), each an interval)
+        let iv = forge_cam_geom::ival::Ival::pt;
+        let fq = iv(q as f64).mul(iv(254.0)).hi;
+        let fmax = iv(max_feed).mul(iv(10f64.ipow(k as i32 + 1))).lo;
+        return fq > fmax || fmax.is_nan();
+    }
     if max_feed >= 0.0 && max_feed.fract() == 0.0 && max_feed < 9007199254740992.0 {
         return q > 0 && (q as u128) > (max_feed as u128) * 10u128.pow(k);
     }
@@ -1621,6 +1794,242 @@ fn probe_end(from: [f64; 3], to: [f64; 3], over: f64) -> [f64; 3] {
     }
 }
 
+/// A box turned by `t`: the box of its turned corners, grown by the turn's eps (more than the
+/// turned box, never less).
+fn turned_box(t: &forge_cam::pose::Turn, st: Stock) -> Stock {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    let mut reach = 0.0f64;
+    for c in 0..8 {
+        let p = [0, 1, 2].map(|k| if c >> k & 1 == 1 { st.max[k] } else { st.min[k] });
+        reach = reach.max(p.iter().fold(0.0f64, |m, x| m.max(x.abs())));
+        let q = t.apply(p);
+        for k in 0..3 {
+            lo[k] = lo[k].min(q[k]);
+            hi[k] = hi[k].max(q[k]);
+        }
+    }
+    let e = t.eps(3f64.sqrt() * reach);
+    Stock {
+        min: lo.map(|x| x - e),
+        max: hi.map(|x| x + e),
+    }
+}
+
+/// A workholding turned by `t` (an indexed setup): each piece's faces turned (exactly as the
+/// part's are, mu grown by the turn's eps, near-axis directions snapped), so the check meets the
+/// pieces where they are, not their boxes; its jaws' top the highest piece's.
+fn turned_fixture(
+    f: &forge_cam::fixture::Fixture,
+    t: &forge_cam::pose::Turn,
+) -> Result<forge_cam::fixture::Fixture, String> {
+    let mut shaped: Vec<(String, Vec<Face>)> = vec![];
+    let pieces = f
+        .pieces
+        .iter()
+        .map(|(n, b)| (n.clone(), b.faces()))
+        .chain(f.shaped.iter().cloned());
+    for (n, fs) in pieces {
+        let mut moved = forge_cam::pose::turn_faces(&fs, t).ok_or_else(|| {
+            format!("fixture: `{n}` of `{}` is a body known by enclosures only, not turned onto an indexed setup's frame in this release", f.name)
+        })?;
+        forge_cam::pose::snap(&mut moved);
+        shaped.push((n, moved));
+    }
+    let mut out = forge_cam::fixture::Fixture {
+        name: f.name.clone(),
+        pieces: vec![],
+        shaped,
+        jaw_top: f.jaw_top,
+        axis: f.axis,
+        clearance: f.clearance,
+        table_z: None,
+        enveloped: f.enveloped.clone(),
+        placed: None,
+    };
+    let top = out
+        .boxes()
+        .iter()
+        .map(|(_, _, hi)| hi[2])
+        .fold(f64::NEG_INFINITY, f64::max);
+    if top.is_finite() {
+        out.jaw_top = top;
+    }
+    Ok(out)
+}
+
+/// The placement's shift, the work offset at the rotaries, the work offset at 0 (TRAORI's).
+type Placed3 = ([f64; 3], [f64; 3], [f64; 3]);
+
+/// An indexed setup's placement on the table and its work offset: the stock (as given, in the
+/// part's frame) centred on the part mount, its lowest (or the workholding's base) on it, as
+/// an unplaced setup is placed for the machine check; and the X, Y, Z (as G54 holds them: the
+/// spindle's gauge point, the tool's length from H) that put the setup's origin under the
+/// spindle at the rotary values.
+fn index_place(
+    d: &forge_machine::def::MachineDef,
+    ix: &IndexIn,
+    origin: [f64; 3],
+) -> Result<Placed3, String> {
+    use forge_machine::def::MountKind;
+    use forge_machine::kin;
+    let mut lo = ix.part_stock.min;
+    let hi = ix.part_stock.max;
+    if let Some(f) = &ix.part_fixture {
+        match f.table_z {
+            Some(z) => lo[2] = z,
+            None => {
+                for (_, a, _) in f.boxes() {
+                    lo[2] = lo[2].min(a[2]);
+                }
+            }
+        }
+    }
+    let shift = [-0.5 * (lo[0] + hi[0]), -0.5 * (lo[1] + hi[1]), -lo[2]];
+    let o = ix.turn.inverse().apply(origin);
+    let target = [o[0] + shift[0], o[1] + shift[1], o[2] + shift[2]];
+    let mount = |k: MountKind| d.mounts.iter().find(|m| m.kind == k).map(|m| m.name.clone());
+    let pm = mount(MountKind::Part).ok_or("no part mount")?;
+    let tm = mount(MountKind::Tool).ok_or("no tool mount")?;
+    let js: Vec<usize> = ["X", "Y", "Z"]
+        .iter()
+        .map(|l| d.joint_index(l).ok_or("indexing needs X, Y and Z"))
+        .collect::<Result<_, _>>()?;
+    // the X, Y, Z putting the gauge point on the target with the rotaries at `rot` (the indexed
+    // values, or 0 as TRAORI's work offset is read)
+    let offset = |rot: &[(String, f64)]| -> Result<[f64; 3], String> {
+        let mut q: Vec<f64> = d.joints.iter().map(|j| j.home).collect();
+        for (n, v) in rot {
+            q[d.joint_index(n).ok_or("no such joint")?] = *v;
+        }
+        let tip = |q: &[f64]| kin::tip_in_part(d, q, &tm, &pm, 0.0).map(|t| t.0);
+        let base = tip(&q).ok_or("no tool tip")?;
+        let mut m = [[0.0; 3]; 3];
+        for (c, &j) in js.iter().enumerate() {
+            let mut q1 = q.clone();
+            q1[j] += 1.0;
+            let p = tip(&q1).ok_or("no tool tip")?;
+            for r in 0..3 {
+                m[r][c] = p[r] - base[r];
+            }
+        }
+        let x = solve3x3(m, [target[0] - base[0], target[1] - base[1], target[2] - base[2]])
+            .ok_or("the machine's X, Y and Z do not span space")?;
+        Ok([0, 1, 2].map(|c| {
+            let v = q[js[c]] + x[c];
+            (v * 1e6).round() / 1e6
+        }))
+    };
+    let at = offset(&ix.joints)?;
+    let zero: Vec<(String, f64)> = ix.joints.iter().map(|(n, _)| (n.clone(), 0.0)).collect();
+    let at_traori = offset(&zero)?;
+    Ok((shift, at, at_traori))
+}
+
+/// The AROT blocks that turn the table's frame (the part's, on the table at home) into an
+/// indexed setup's: the inverse of the part mount's rotation at the rotary values, one block
+/// per rotary joint on the part's chain, last joint first, each about the frame's own axis
+/// (PGsl 12.4: additive, about the geometry axis). Exact where every such joint turns about X, Y
+/// or Z and the mount is square: checked against the turn, as the reader composes them. Else
+/// why not (a head's rotary, an inclined axis).
+fn frame_rots(
+    d: &forge_machine::def::MachineDef,
+    part_mount: &str,
+    joints: &[(String, f64)],
+    turn: &forge_cam::pose::Turn,
+) -> Result<Vec<(char, f64)>, String> {
+    use forge_machine::def::JointType;
+    let m = d.mount(part_mount).ok_or("no part mount")?;
+    if m.dir != [0.0, 0.0, 1.0] || m.xdir != [1.0, 0.0, 0.0] {
+        return Err(format!("`{}`'s part mount is not square to its base", d.name));
+    }
+    let chain = d.chain(&m.link).unwrap_or_default();
+    for (n, _) in joints {
+        let j = d.joint_index(n).ok_or("no such joint")?;
+        if !chain.contains(&j) {
+            return Err(format!(
+                "`{}`'s {n} turns the head, not the table: TRAORI's frames are posted for a table's rotaries",
+                d.name
+            ));
+        }
+    }
+    let mut out = vec![];
+    for &j in chain.iter().rev() {
+        let jt = &d.joints[j];
+        if jt.ty != JointType::Rotary {
+            continue;
+        }
+        let v = joints.iter().find(|(n, _)| *n == jt.name).map_or(0.0, |x| x.1);
+        let k = (0..3)
+            .find(|&k| jt.axis[k].abs() == 1.0 && (0..3).all(|i| i == k || jt.axis[i] == 0.0))
+            .ok_or_else(|| format!("`{}`'s {} is not about X, Y or Z", d.name, jt.name))?;
+        let a = -jt.axis[k] * v;
+        if a != 0.0 {
+            out.push((['X', 'Y', 'Z'][k], if a == 0.0 { 0.0 } else { a }));
+        }
+    }
+    // the frame as the reader composes it (each AROT on the right), against the turn's inverse
+    let rot = |ax: char, deg: f64| -> [[f64; 3]; 3] {
+        let (s, c) = forge_machine::kin::sin_cos_deg(deg);
+        match ax {
+            'X' => [[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]],
+            'Y' => [[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]],
+            _ => [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]],
+        }
+    };
+    let mut f = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    for (ax, deg) in &out {
+        let r = rot(*ax, *deg);
+        let mut g = [[0.0; 3]; 3];
+        for i in 0..3 {
+            for j in 0..3 {
+                g[i][j] = (0..3).map(|k| f[i][k] * r[k][j]).sum();
+            }
+        }
+        f = g;
+    }
+    let inv = turn.inverse();
+    let off = (0..3)
+        .flat_map(|i| (0..3).map(move |j| (i, j)))
+        .map(|(i, j)| (f[i][j] - inv.m[i][j]).abs())
+        .fold(0.0f64, f64::max);
+    if off > 1e-12 {
+        return Err(format!(
+            "the AROT frame of `{}`'s rotaries is {off:e} off the setup's turn",
+            d.name
+        ));
+    }
+    Ok(out)
+}
+
+fn solve3x3(m: [[f64; 3]; 3], b: [f64; 3]) -> Option<[f64; 3]> {
+    let det = |m: [[f64; 3]; 3]| {
+        m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
+    };
+    let dd = det(m);
+    if dd.abs() < 1e-12 {
+        return None;
+    }
+    let mut x = [0.0; 3];
+    for (k, xk) in x.iter_mut().enumerate() {
+        let mut mk = m;
+        for r in 0..3 {
+            mk[r][k] = b[r];
+        }
+        *xk = det(mk) / dd;
+    }
+    Some(x)
+}
+
+/// Rotary values in words: "B 30° · C 90°".
+pub(crate) fn rotary_words(js: &[(String, f64)]) -> String {
+    js.iter()
+        .map(|(n, v)| format!("{n} {}°", mm(*v)))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
 fn tuple3(v: &V) -> Option<[f64; 3]> {
     match v {
         V::Tuple(t) if t.len() == 3 => Some([num(&t[0])?, num(&t[1])?, num(&t[2])?]),
@@ -1660,6 +2069,83 @@ impl Cam {
             part: i,
             z: frame.origin.z,
             off: 0.0,
+        })
+    }
+
+    /// G8 for an op with tool ti in a setup with this vise (its name and record): a vise holds the part by friction at both jaws,
+    /// 2 μ F (F its clamp force, the record's), against the peak tangential cutting force at the
+    /// op's resolved cut, Fc = 2 M / D (M the torque, D the tool's diameter), with a safety factor:
+    /// held when 2 μ F ≥ SF · Fc. μ = 0.1 (dry steel on aluminium or steel is 0.2 or more: half of
+    /// it, so a smooth or oily jaw is covered) and SF = 2. What is not known (no clamp force in
+    /// the record, no resolved torque) is "not checked", never passed. None: no vise.
+    fn holding(
+        &self,
+        vise: Option<&(String, Option<forge_workholding::Record>)>,
+        ti: usize,
+        rs: Option<&resolve::Resolved>,
+    ) -> Result<Option<Holding>, String> {
+        const MU: f64 = 0.1;
+        const SF: f64 = 2.0;
+        let Some((name, rec)) = vise else {
+            return Ok(None);
+        };
+        let Some(clamp) = rec.as_ref().and_then(|r| r.vals.get("clamp_force").copied()) else {
+            return Ok(Some((
+                format!("not checked: `{name}` states no clamp force (add `clamp_force` in N to its record)"),
+                None,
+            )));
+        };
+        let d = self.tools[ti].tool.dc;
+        let Some(m) = rs.map(|r| r.feeds.torque).filter(|m| m.is_finite() && *m >= 0.0) else {
+            return Ok(Some(("not checked: the cut's torque is not known".into(), None)));
+        };
+        if d.is_nan() || d <= 0.0 {
+            return Ok(Some((
+                "not checked: the tool's diameter is not known".into(),
+                None,
+            )));
+        }
+        let fc = 2.0 * m / (d / 1000.0);
+        let hold = 2.0 * MU * clamp;
+        let words = format!(
+            "{} N at the jaws (2 × μ {MU} × {} N clamp) against {} N cutting force × {SF}",
+            mm(hold),
+            mm(clamp),
+            mm(fc)
+        );
+        if hold >= SF * fc {
+            return Ok(Some((format!("held: {words}"), None)));
+        }
+        Ok(Some((
+            format!("not held: {words}"),
+            Some((
+                format!(
+                    "the part is not held: the vise holds {} N by friction (2 × μ {MU} × its {} N clamp) and the cut pushes {} N; with a safety factor of {SF} it needs {} N",
+                    mm(hold),
+                    mm(clamp),
+                    mm(fc),
+                    mm(SF * fc)
+                ),
+                "lower the cut (`ap`, `ae`, `fz` or `max_torque:`), or hold the part harder (a vise with more clamp force, soft jaws or a fixture)".into(),
+            )),
+        )))
+    }
+
+    /// A chain of part i's edges as a contour's loop: `text` is the part's own expression for
+    /// them (`edges(of: boss)`, a `'` standing for a `"`), asked on the finished part, or the
+    /// edges' handles (`@e1f2 @e3a4`, as picked in the viewport or listed by `query`). They must
+    /// be lines and arcs of circles in one horizontal plane, joined end to end into one closed
+    /// loop; it is turned counter-clockwise.
+    fn model_chain(&self, i: usize, text: &str) -> Result<V, String> {
+        let p = &self.parts[i];
+        if p.turn_of.is_some() || p.pose_of.is_some() || p.tilt_of.is_some() {
+            return Err("chain(..): of the part as modelled, not turned over".into());
+        }
+        let (lp, z, _) = chain_of(&p.src, &p.pdir, text)?;
+        Ok(V::Chain {
+            part: i,
+            z,
+            region: Region { loops: vec![lp] },
         })
     }
 
@@ -1836,10 +2322,74 @@ impl Cam {
                     z
                 } else if self.parts[sp].turn_of == Some(part) {
                     self.parts[part].h() - z
+                } else if let Some((o, r)) = self.parts[sp].pose_of
+                    && o == part
+                {
+                    // a horizontal face of the part: horizontal here when the pose keeps z or
+                    // reverses it
+                    match r[2] {
+                        [0, 0, 1] => z,
+                        [0, 0, -1] => -z,
+                        _ => {
+                            return Err(format!(
+                                "`{k}`: that face of the part is not horizontal in this setup (posed with up:): give the height as a number"
+                            ));
+                        }
+                    }
+                } else if self.parts[sp].tilt_of.is_some_and(|(o, _)| o == part) {
+                    return Err(format!(
+                        "`{k}`: that face of the part is not horizontal in this setup (indexed with up:): give the height as a number in the setup's frame"
+                    ));
                 } else {
                     return Err(format!("`{k}`: a height of another part than the setup's"));
                 };
                 *v = V::Num(zs + off);
+            } else if let V::Chain { part, z, region } = v {
+                if k != "chain" {
+                    return Err(format!("`{k}` does not take a chain"));
+                }
+                if sp == *part {
+                } else if self.parts[sp].turn_of == Some(*part) {
+                    // turned over about x: y and z change sign (z from the top), and so the
+                    // loop's turning: reversed, it is counter-clockwise again
+                    let h = self.parts[*part].h();
+                    let fl = |q: P2| p2(q.x, -q.y);
+                    let flipped = Loop {
+                        segs: region.loops[0]
+                            .segs
+                            .iter()
+                            .map(|sg| match *sg {
+                                Seg::Line { a, b } => Seg::Line { a: fl(a), b: fl(b) },
+                                Seg::Arc { a, b, c, ccw } => Seg::Arc {
+                                    a: fl(a),
+                                    b: fl(b),
+                                    c: fl(c),
+                                    ccw: !ccw,
+                                },
+                            })
+                            .collect(),
+                    };
+                    *region = Region {
+                        loops: vec![flipped.reversed()],
+                    };
+                    *z = h - *z;
+                    *part = sp;
+                } else if let Some((o, r)) = self.parts[sp].pose_of
+                    && o == *part
+                    && (r[2] == [0, 0, 1] || r[2] == [0, 0, -1])
+                {
+                    *region = forge_cam::pose::map_region(&r, region);
+                    *z *= r[2][2] as f64;
+                    *part = sp;
+                } else if self.parts[sp].pose_of.is_some_and(|(o, _)| o == *part)
+                    || self.parts[sp].tilt_of.is_some_and(|(o, _)| o == *part)
+                {
+                    return Err(format!(
+                        "`{k}`: the chain is not horizontal in this setup (posed with up:)"
+                    ));
+                } else {
+                    return Err(format!("`{k}`: a chain of another part than the setup's"));
+                }
             }
         }
         Ok(out)
@@ -1849,7 +2399,10 @@ impl Cam {
     /// the turned part, which carries p's holes in its frame).
     fn holds(&self, su: usize, p: usize) -> bool {
         let sp = self.setups[su].part;
-        sp == p || self.parts[sp].turn_of == Some(p)
+        sp == p
+            || self.parts[sp].turn_of == Some(p)
+            || self.parts[sp].pose_of.is_some_and(|x| x.0 == p)
+            || self.parts[sp].tilt_of.is_some_and(|x| x.0 == p)
     }
 
     /// The part turned over about x, made once.
@@ -1867,6 +2420,8 @@ impl Cam {
             pdir: p.pdir.clone(),
             hold: None,
             turn_of: Some(i),
+            pose_of: None,
+            tilt_of: None,
             file: p.file.clone(),
             faces,
             faces_text: std::sync::OnceLock::new(),
@@ -1894,6 +2449,412 @@ impl Cam {
         };
         self.parts.push(turned);
         Ok(self.parts.len() - 1)
+    }
+
+    /// The part as modelled that part i is a view of (i itself, or the part turned or posed).
+    fn original(&self, i: usize) -> usize {
+        let p = &self.parts[i];
+        p.turn_of
+            .or(p.pose_of.map(|x| x.0))
+            .or(p.tilt_of.map(|x| x.0))
+            .unwrap_or(i)
+    }
+
+    /// Part i posed by the quarter turn `r` (a side-face setup's view of it), made once: its
+    /// body moved rigidly (each coordinate one of the part's, negated or not: exact) and lowered
+    /// again, its holes and box moved with it.
+    fn posed_part(&mut self, i: usize, r: forge_cam::pose::Rot) -> Result<usize, String> {
+        use forge_cam::pose;
+        if r == pose::IDENTITY {
+            return Ok(i);
+        }
+        if let Some(k) = self.parts.iter().position(|p| p.pose_of == Some((i, r))) {
+            return Ok(k);
+        }
+        let p = &self.parts[i];
+        if p.src.is_empty() {
+            return Err(format!(
+                "setup(.., up:): `{}` is not a modelled part, so it cannot be posed",
+                p.file
+            ));
+        }
+        let (run, _) = forge_lang::run(
+            &p.src,
+            forge_lang::Options {
+                dir: Some(p.pdir.clone()),
+                ..Default::default()
+            },
+            Default::default(),
+        );
+        let body = run.body.ok_or("setup(.., up:): the part did not build")?;
+        let col = |j: usize| forge_math::Vec3::new(r[0][j] as f64, r[1][j] as f64, r[2][j] as f64);
+        // the frame whose axes are where the part's x, y and z go: point_to_world is the rotation
+        let frame = forge_math::Frame::from_axes(forge_math::Point3::ORIGIN, col(0), col(1), col(2))
+            .ok_or("setup(.., up:): not a rotation")?;
+        let moved = forge_asm::check::rigid_copy(&body, &frame);
+        let faces = match forge_cam::lower::lower(&moved) {
+            Ok(f) => f,
+            Err(e) => forge_cam::lower3d::lower_surfacing(&moved)
+                .map(|x| x.0)
+                .map_err(|_| e.refusal("The part posed for this setup cannot be machined yet"))?,
+        };
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for fc in &faces {
+            for k in 0..3 {
+                lo[k] = lo[k].min(fc.bbox[k].lo + fc.mu);
+                hi[k] = hi[k].max(fc.bbox[k].hi - fc.mu);
+            }
+        }
+        let posed = PartIn {
+            src: p.src.clone(),
+            pdir: p.pdir.clone(),
+            hold: None,
+            turn_of: None,
+            pose_of: Some((i, r)),
+            tilt_of: None,
+            file: p.file.clone(),
+            faces,
+            faces_text: std::sync::OnceLock::new(),
+            // the holes moved with the part, their direction too: a hole that opens on the face
+            // turned up is drilled from above here
+            holes: p
+                .holes
+                .iter()
+                .map(|hl| {
+                    let mut t = hl.clone();
+                    t.places = hl.places.iter().map(|q| pose::apply(&r, *q)).collect();
+                    t.dir = pose::apply(&r, hl.dir);
+                    t
+                })
+                .collect(),
+            bbox: (lo, hi),
+            group: p.group.clone(),
+            material: p.material.clone(),
+            family: p.family.clone(),
+            hardness: p.hardness,
+            material_note: p.material_note.clone(),
+            stock: p.stock.clone(),
+            prepared: None,
+        };
+        self.parts.push(posed);
+        Ok(self.parts.len() - 1)
+    }
+
+    /// An indexed setup's rotary values on machine `d` for part `part` (`up:` a direction, an
+    /// axis word or a face's normal, in the part's frame; `rotary:` one of the solutions), and
+    /// the part's turn into the setup's frame: the machine's X, Y and Z at those values (so the
+    /// program's words are the machine's own, with no rotation in the post). The stock, the
+    /// workholding and the placement are filled in by the setup.
+    fn index_setup(
+        &self,
+        d: &forge_machine::def::MachineDef,
+        part: usize,
+        a: &BTreeMap<String, V>,
+    ) -> Result<IndexIn, String> {
+        use forge_machine::def::MountKind;
+        use forge_machine::{kin, orient};
+        if self.parts[part].src.is_empty() {
+            return Err(format!(
+                "setup(.., up:): `{}` is not a modelled part, so it cannot be indexed",
+                self.parts[part].file
+            ));
+        }
+        if self.parts[part].turn_of.is_some() || self.parts[part].pose_of.is_some() {
+            return Err("setup(.., up:): index the part as modelled".into());
+        }
+        if let Some(v) = a.get("spin")
+            && num(v) != Some(0.0)
+        {
+            return Err(format!(
+                "spin: on an indexed setup the rotaries set the turn about up: (the setup's x is `{}`'s X once indexed): drop spin:, or choose another of the machine's solutions with rotary: (..)",
+                d.name
+            ));
+        }
+        let up: [f64; 3] = match a.get("up") {
+            None => [0.0, 0.0, 1.0],
+            Some(V::Str(w)) => forge_cam::pose::axis(w)
+                .ok_or_else(|| {
+                    format!("up: \"{w}\": an axis word (\"+x\", .., \"-z\") or a direction (x, y, z)")
+                })?
+                .map(|c| c as f64),
+            // a hole's axis: the direction it opens toward (the drill comes down it)
+            Some(V::Holes(p, n)) if *p == part => {
+                let h = self.parts[part]
+                    .holes
+                    .iter()
+                    .find(|h| &h.name == n)
+                    .ok_or_else(|| format!("up: the part has no hole `{n}`"))?;
+                let l = (h.dir[0] * h.dir[0] + h.dir[1] * h.dir[1] + h.dir[2] * h.dir[2]).sqrt();
+                [-h.dir[0] / l, -h.dir[1] / l, -h.dir[2] / l]
+            }
+            Some(V::Holes(..)) => return Err("up: a hole of the setup's part".into()),
+            Some(v) => {
+                let t = tuple3(v).ok_or("up: an axis word (\"+x\", .., \"-z\"), a direction (x, y, z) in the part's frame, or a hole of the part (its axis)")?;
+                let l = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
+                if l.is_nan() || l <= 1e-9 {
+                    return Err("up: (0, 0, 0) has no direction".into());
+                }
+                [t[0] / l, t[1] / l, t[2] / l]
+            }
+        };
+        let mount = |k: MountKind| d.mounts.iter().find(|m| m.kind == k).map(|m| m.name.clone());
+        let pm = mount(MountKind::Part).ok_or_else(|| format!("`{}` has no part mount", d.name))?;
+        let tm = mount(MountKind::Tool).ok_or_else(|| format!("`{}` has no tool mount", d.name))?;
+        // a plane whose z is up
+        let x0 = if up[0].abs() < 0.9 {
+            [1.0, 0.0, 0.0]
+        } else {
+            [0.0, 1.0, 0.0]
+        };
+        let dt = up[0] * x0[0] + up[1] * x0[1] + up[2] * x0[2];
+        let x = [x0[0] - dt * up[0], x0[1] - dt * up[1], x0[2] - dt * up[2]];
+        let lx = (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt();
+        let x = [x[0] / lx, x[1] / lx, x[2] / lx];
+        let y = kin::cross(up, x);
+        let plane = [[x[0], y[0], up[0]], [x[1], y[1], up[1]], [x[2], y[2], up[2]]];
+        let upw = format!("({}, {}, {})", mm(up[0]), mm(up[1]), mm(up[2]));
+        let o = orient::solve(d, &pm, &tm, &plane).map_err(|e| match e {
+            orient::OrientError::OutOfRange(c) => format!(
+                "up: {upw} needs {}: outside `{}`'s travel ({}). Choose a face the machine can turn up, or another machine",
+                c.iter()
+                    .map(|(js, _)| rotary_words(js))
+                    .collect::<Vec<_>>()
+                    .join(" or "),
+                d.name,
+                d.joints
+                    .iter()
+                    .filter(|j| j.ty == forge_machine::def::JointType::Rotary && !j.cyclic)
+                    .filter_map(|j| j.range.map(|r| format!("{} {}° to {}°", j.name, mm(r[0]), mm(r[1]))))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            orient::OrientError::Unreachable(w) => format!(
+                "up: {upw}: no rotary values of `{}` turn it up the spindle ({w})",
+                d.name
+            ),
+            e => format!("up: {upw}: {e}"),
+        })?;
+        let round = |js: &[(String, f64)]| -> Vec<(String, f64)> {
+            js.iter()
+                .map(|(n, v)| {
+                    let r = (v * 1000.0).round() / 1000.0;
+                    (n.clone(), if r == 0.0 { 0.0 } else { r })
+                })
+                .collect()
+        };
+        // the same pose a whole turn round on a cyclic joint is one solution (the least turned)
+        let key = |js: &[(String, f64)]| -> Vec<i64> {
+            js.iter()
+                .map(|(n, v)| {
+                    let cyc = d.joint_index(n).is_some_and(|j| d.joints[j].cyclic);
+                    let v = if cyc { v.rem_euclid(360.0) } else { *v };
+                    (v * 1000.0).round() as i64
+                })
+                .collect()
+        };
+        let mut sols: Vec<Vec<(String, f64)>> = vec![round(&o.chosen.joints)];
+        let mut alts: Vec<Vec<(String, f64)>> = o.alternatives.iter().map(|p| round(&p.joints)).collect();
+        alts.sort_by(|a, b| {
+            let t = |v: &Vec<(String, f64)>| v.iter().map(|x| x.1.abs()).sum::<f64>();
+            t(a).total_cmp(&t(b))
+        });
+        for r in alts {
+            if !sols.iter().any(|s| key(s) == key(&r)) {
+                sols.push(r);
+            }
+        }
+        let joints = match a.get("rotary") {
+            None => sols[0].clone(),
+            Some(v) => {
+                let want: Vec<f64> = match v {
+                    V::Tuple(xs) => xs.iter().map(num).collect::<Option<_>>(),
+                    v => num(v).map(|x| vec![x]),
+                }
+                .ok_or("rotary: the rotary joints' values in degrees, in the machine's order")?;
+                let names: Vec<&str> = sols[0].iter().map(|(n, _)| n.as_str()).collect();
+                let hit = sols.iter().find(|s| {
+                    s.len() == want.len() && s.iter().zip(&want).all(|((_, a), b)| (a - b).abs() <= 5e-4)
+                });
+                match hit {
+                    Some(s) => s.clone(),
+                    None => {
+                        return Err(format!(
+                            "rotary: ({}) for {} does not turn up {upw} up the spindle on `{}`. Its solutions: {} (SetArg rotary: ({}))",
+                            want.iter().map(|x| mm(*x)).collect::<Vec<_>>().join(", "),
+                            names.join(", "),
+                            d.name,
+                            sols.iter()
+                                .map(|s| rotary_words(s))
+                                .collect::<Vec<_>>()
+                                .join("; "),
+                            sols[0].iter().map(|(_, v)| mm(*v)).collect::<Vec<_>>().join(", ")
+                        ));
+                    }
+                }
+            }
+        };
+        let alternatives: Vec<Vec<(String, f64)>> = sols.into_iter().filter(|s| *s != joints).collect();
+        let mut q: Vec<f64> = d.joints.iter().map(|j| j.home).collect();
+        for (n, v) in &joints {
+            q[d.joint_index(n).ok_or("a rotary joint the record lacks")?] = *v;
+        }
+        let pf = kin::part_frame(d, &kin::pose(d, &q), &pm).ok_or("no part frame")?;
+        let turn = forge_cam::pose::Turn { m: pf.r };
+        if !turn.is_rotation() {
+            return Err("the machine's part frame at those values is not a rotation".into());
+        }
+        // the program's X, Y and Z: the tool's motion over the part per unit of each joint, in
+        // the setup's frame, must be the setup's x, y and z
+        let tip = |q: &[f64]| kin::tip_in_part(d, q, &tm, &pm, 0.0).map(|t| t.0);
+        let t0 = tip(&q).ok_or("no tool tip in the part's frame")?;
+        for (k, l) in ["X", "Y", "Z"].iter().enumerate() {
+            let j = d
+                .joint_index(l)
+                .ok_or_else(|| format!("`{}` has no {l} axis: indexing needs X, Y and Z", d.name))?;
+            let mut q1 = q.clone();
+            q1[j] += 1.0;
+            let t1 = tip(&q1).ok_or("no tool tip")?;
+            let dv = turn.apply([t1[0] - t0[0], t1[1] - t0[1], t1[2] - t0[2]]);
+            let mut e = [0.0; 3];
+            e[k] = 1.0;
+            if (0..3).any(|i| (dv[i] - e[i]).abs() > 1e-9) {
+                return Err(format!(
+                    "`{}`: its {l} does not run along the indexed frame's {} (a head whose linear axes turn with it): not indexed in this release",
+                    d.name,
+                    l.to_lowercase()
+                ));
+            }
+        }
+        let arot = frame_rots(d, &pm, &joints, &turn);
+        Ok(IndexIn {
+            joints,
+            alternatives,
+            turn,
+            part_stock: Stock {
+                min: [0.0; 3],
+                max: [0.0; 3],
+            },
+            part_fixture: None,
+            shift: [0.0; 3],
+            arot,
+            at_traori: [0.0; 3],
+        })
+    }
+
+    /// Part i tilted by `t` (an indexed setup's frame), made once: lowered from the part moved
+    /// in floating point, its faces' mu grown by the turn's eps.
+    fn tilted_part(&mut self, i: usize, t: forge_cam::pose::Turn) -> Result<usize, String> {
+        if t == forge_cam::pose::Turn::of(&forge_cam::pose::IDENTITY) {
+            return Ok(i);
+        }
+        if let Some(k) = self.parts.iter().position(|p| p.tilt_of == Some((i, t))) {
+            return Ok(k);
+        }
+        let p = &self.parts[i];
+        let (run, _) = forge_lang::run(
+            &p.src,
+            forge_lang::Options {
+                dir: Some(p.pdir.clone()),
+                ..Default::default()
+            },
+            Default::default(),
+        );
+        let body = run.body.ok_or("setup(.., up:): the part did not build")?;
+        let col = |j: usize| forge_math::Vec3::new(t.m[0][j], t.m[1][j], t.m[2][j]);
+        let frame = forge_math::Frame::from_axes(forge_math::Point3::ORIGIN, col(0), col(1), col(2))
+            .ok_or("setup(.., up:): the indexed frame is not a rotation")?;
+        let moved = forge_asm::check::rigid_copy(&body, &frame);
+        let mut faces = match forge_cam::lower::lower(&moved) {
+            Ok(f) => f,
+            Err(e) => forge_cam::lower3d::lower_surfacing(&moved)
+                .map(|x| x.0)
+                .map_err(|_| e.refusal("The part tilted for this setup cannot be machined yet"))?,
+        };
+        forge_cam::pose::grow(&mut faces, &t);
+        forge_cam::pose::snap(&mut faces);
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for fc in &faces {
+            for k in 0..3 {
+                lo[k] = lo[k].min(fc.bbox[k].lo + fc.mu);
+                hi[k] = hi[k].max(fc.bbox[k].hi - fc.mu);
+            }
+        }
+        // a direction's component within rounding of 0 (or of ±1) is taken as exact, so a hole
+        // turned up the spindle reads as drilled from above
+        let snap = |v: [f64; 3]| {
+            v.map(|x| {
+                if x.abs() < 1e-12 {
+                    0.0
+                } else if (x.abs() - 1.0).abs() < 1e-12 {
+                    x.signum()
+                } else {
+                    x
+                }
+            })
+        };
+        let posed = PartIn {
+            src: p.src.clone(),
+            pdir: p.pdir.clone(),
+            hold: None,
+            turn_of: None,
+            pose_of: None,
+            tilt_of: Some((i, t)),
+            file: p.file.clone(),
+            faces,
+            faces_text: std::sync::OnceLock::new(),
+            holes: p
+                .holes
+                .iter()
+                .map(|hl| {
+                    let mut h = hl.clone();
+                    h.places = hl.places.iter().map(|q| t.apply(*q)).collect();
+                    h.dir = snap(t.apply(hl.dir));
+                    h
+                })
+                .collect(),
+            bbox: (lo, hi),
+            group: p.group.clone(),
+            material: p.material.clone(),
+            family: p.family.clone(),
+            hardness: p.hardness,
+            material_note: p.material_note.clone(),
+            stock: p.stock.clone(),
+            prepared: None,
+        };
+        self.parts.push(posed);
+        Ok(self.parts.len() - 1)
+    }
+
+    /// Setup k's stock in the frame of the part as modelled (an indexed setup's `from:`).
+    fn part_stock(&self, k: usize) -> Result<Stock, String> {
+        let s = &self.setups[k];
+        let p = &self.parts[s.part];
+        match &s.index {
+            Some(ix) => Ok(ix.part_stock),
+            None if p.turn_of.is_none() && p.pose_of.is_none() && p.tilt_of.is_none() => Ok(s.stock),
+            None => Err(
+                "from: an indexed setup continues a setup of the part as modelled, or another indexed setup"
+                    .into(),
+            ),
+        }
+    }
+
+    /// What setup k left of the stock, in the frame of the part as modelled.
+    fn ip_modelled(&self, k: usize) -> forge_cam::stock::InProcess {
+        let s = &self.setups[k];
+        let p = &self.parts[s.part];
+        if let Some(o) = p.turn_of {
+            s.ip.turned(self.parts[o].h())
+        } else if let Some((_, r)) = p.pose_of {
+            s.ip.rotated(&forge_cam::pose::inverse(&r))
+        } else if let Some(ix) = &s.index {
+            // an indexed setup's leftover is not carried exactly: the stock it started from
+            forge_cam::stock::InProcess::new(ix.part_stock.min, ix.part_stock.max)
+        } else {
+            s.ip.clone()
+        }
     }
 
     fn eval(&self, e: &Expr, env: &BTreeMap<String, V>) -> Result<V, String> {
@@ -2046,6 +3007,13 @@ impl Cam {
                         below,
                     }));
                 }
+                if fname == "chain" {
+                    let a = self.named_of("chain", args, env)?;
+                    return match (a.get("#0"), a.get("#1")) {
+                        (Some(V::Part(i)), Some(V::Str(t))) => self.model_chain(*i, t),
+                        _ => Err(CHAIN_USE.into()),
+                    };
+                }
                 if fname == "solid" {
                     let a = self.named_of("solid", args, env)?;
                     return match a.get("#0") {
@@ -2078,7 +3046,7 @@ impl Cam {
                         name,
                         at,
                         quarters: q as i32,
-                        clearance: get_num(&a, "clearance", Some(1.0))?,
+                        clearance: get_limit(&a, "clearance", 1.0, 1000.0)?,
                     }));
                 }
                 if fname == "vise" {
@@ -2123,7 +3091,7 @@ impl Cam {
                             Some(_) => return Err("`clamp` must be a number".into()),
                         },
                         parallel: get_num(&a, "parallel", Some(6.0))?,
-                        clearance: get_num(&a, "clearance", Some(1.0))?,
+                        clearance: get_limit(&a, "clearance", 1.0, 1000.0)?,
                     }));
                 }
                 return Err(format!(
@@ -2184,6 +3152,47 @@ fn surf3d(kind: &str) -> bool {
     )
 }
 
+/// An op's numbers, before any is used: none may be infinite or NaN (a NaN passes every
+/// comparison it meets), and the steps, feeds and speeds are more than 0 (a step of 0 once
+/// asked for an endless list of passes and aborted the run; a feed or speed of 0 or less is no
+/// cut a control makes). Refused, typed (`BadValue`), with the fix.
+fn check_op_numbers(a: &BTreeMap<String, V>) -> Result<(), String> {
+    const POSITIVE: [&str; 18] = [
+        "step",
+        "down",
+        "stepover",
+        "finish_step",
+        "step_length",
+        "f",
+        "feed",
+        "fz",
+        "chip",
+        "rpm",
+        "vc",
+        "link_feed",
+        "plunge_feed",
+        "ramp_feed",
+        "lead_in_feed",
+        "min_feed",
+        "max_feed",
+        "pitch",
+    ];
+    for (k, v) in a {
+        let V::Num(x) = v else { continue };
+        if !x.is_finite() {
+            return Err(format!(
+                "BadValue: `{k}: {x}` is not a finite number. SetArg {k}: a number"
+            ));
+        }
+        if POSITIVE.contains(&k.as_str()) && *x <= 0.0 {
+            return Err(format!(
+                "BadValue: `{k}: {x}` must be more than 0. SetArg {k}: a value over 0, or leave it out for the default"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// A 3-axis op's step-down: `step:`, or its old name `down:` (both given is refused by op()).
 fn step_down(a: &BTreeMap<String, V>, default: f64) -> Result<f64, String> {
     if a.contains_key("step") {
@@ -2211,6 +3220,25 @@ fn arc_min_r(machine: &str, f: f64) -> f64 {
     let v = f / 60.0;
     let r = (v * v / acc).max((v * v * v / sc.jerk[0]).sqrt());
     if r.is_finite() { (1.5 * r).max(0.05) } else { 0.05 }
+}
+
+/// A clearance or tolerance: a finite length of at least zero (and at most `most`), its default
+/// `default`. Anything else is refused, typed (`BadLimit`), with the fix: a negative clearance
+/// is not slack, a NaN passes every comparison, and a tolerance as large as a feature lets the
+/// check pass a cutter that far into the part.
+fn get_limit(m: &BTreeMap<String, V>, k: &str, default: f64, most: f64) -> Result<f64, String> {
+    let v = get_num(m, k, Some(default))?;
+    // a clearance is more than 0: every clearance statement the checks rest on (verify/forge-cam:
+    // clear_of_frontier, G2open_of_closedForm, G3_of_closedForm, turn_clear) assumes 0 < c, and
+    // at c = 0 none of them says anything; a tolerance may be 0
+    let tol = k == "tol";
+    if v.is_finite() && (v > 0.0 || tol && v == 0.0) && v <= most {
+        return Ok(v);
+    }
+    Err(format!(
+        "BadLimit: `{k}: {v}` must be a length {} {most} mm: a check never takes a negative, zero, infinite or NaN limit as slack. SetArg {k}: {default}",
+        if tol { "from 0 to" } else { "over 0 and at most" }
+    ))
 }
 
 fn get_num(m: &BTreeMap<String, V>, k: &str, default: Option<f64>) -> Result<f64, String> {
@@ -2490,6 +3518,37 @@ fn get_str(m: &BTreeMap<String, V>, k: &str, default: Option<&str>) -> Result<St
     }
 }
 
+/// The project's own posts: each `cam/posts/NAME.toml` beside the document, its text by NAME
+/// (only files of at most `forge_post::USER_MAX` bytes are read; a bigger one is kept as a text
+/// over the limit, so `Dialect::user` refuses it by its size when a program names it). Through
+/// forge_dirs::fs (the browser has no std file system). Nothing is read unless the folder is.
+fn user_posts(dir: &Path) -> BTreeMap<String, (String, String)> {
+    let mut out = BTreeMap::new();
+    let pdir = dir.join("cam").join("posts");
+    let Ok(rd) = forge_dirs::fs::read_dir(&pdir) else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.extension().and_then(|x| x.to_str()) != Some("toml") {
+            continue;
+        }
+        let Some(stem) = p.file_stem().and_then(|x| x.to_str()) else {
+            continue;
+        };
+        let small = e
+            .metadata()
+            .is_ok_and(|m| m.len() as usize <= forge_post::USER_MAX);
+        let text = if small {
+            forge_dirs::fs::read_to_string(&p).unwrap_or_default()
+        } else {
+            "#".repeat(forge_post::USER_MAX + 1)
+        };
+        out.insert(stem.to_string(), (format!("cam/posts/{stem}.toml"), text));
+    }
+    out
+}
+
 /// The workholding library a document sees: the built-in set (read once, shared), with the
 /// project's `cam/workholding/*.toml` beside the document on top when there are any. A project
 /// file that does not read leaves the built-in set, and says why (the second value), so a
@@ -2604,6 +3663,7 @@ fn run_shared(src: &str, dir: &Path, lib: std::sync::Arc<Library>) -> Cam {
         ok: true,
         errors: vec![],
         error_codes: vec![],
+        machines: vec![],
         warnings: vec![],
         parts: vec![],
         tools: vec![],
@@ -2615,6 +3675,7 @@ fn run_shared(src: &str, dir: &Path, lib: std::sync::Arc<Library>) -> Cam {
         jaws: vec![],
         wh: wh_lib,
         frames: BTreeMap::new(),
+        posts: user_posts(dir),
         prefetch: None,
     };
     if let Some(w) = wh_why {
@@ -2731,6 +3792,12 @@ fn run_shared(src: &str, dir: &Path, lib: std::sync::Arc<Library>) -> Cam {
             ));
         }
     }
+    {
+        let _sp = prof::span(|| "machine\t-\t-".to_string());
+        if MACHINE_CHECK.load(std::sync::atomic::Ordering::Relaxed) {
+            cam.machine_checks();
+        }
+    }
     if cam.ops.iter().any(|o| o.status != "built") || cam.programs.iter().any(|p| p.error.is_some()) {
         cam.ok = false;
     }
@@ -2765,6 +3832,7 @@ impl Cam {
             ok: true,
             errors: vec![],
             error_codes: vec![],
+            machines: vec![],
             warnings: vec![],
             parts: vec![],
             tools: vec![],
@@ -2776,6 +3844,7 @@ impl Cam {
             wh: self.wh.clone(),
             jaws: vec![],
             frames: self.frames.clone(),
+            posts: self.posts.clone(),
             prefetch: Some(Vec::new()),
         };
         prof::muted(|| pre.exec(prog, src, dir));
@@ -2844,6 +3913,21 @@ impl Cam {
                             let _sp = prof::span(|| format!("stmt\t{fname}\t{name}"));
                             self.call(name, fname, &a, dir)?
                         };
+                        // a contour's cutter radius compensation (`comp:`, `wear:`)
+                        if let V::Op(i) = &v
+                            && self.ops[*i].kind == "contour"
+                        {
+                            self.ops[*i].comp = comp_of(&a)?;
+                        }
+                        // a stop the user placed before an op (`stop:` M00, `optional_stop:` M01)
+                        if let V::Op(i) = &v {
+                            self.ops[*i].stop = stop_of(&a)?;
+                        }
+                        // an op's own coolant, over the program's (`coolant:` on any op)
+                        if let (V::Op(i), Some(c)) = (&v, a.get("coolant")) {
+                            let m = self.setups[self.ops[*i].setup].machine.clone();
+                            self.ops[*i].coolant = Some(coolant_of(c, &self.lib, &[m.as_str()])?);
+                        }
                         if let Some(t0) = t0 {
                             eprintln!("{name}: {:?}", t0.elapsed());
                         }
@@ -2890,9 +3974,237 @@ impl Cam {
     }
 }
 
+/// The records' setups kept apart: each op's span (`spans`: op, path, first and end record)
+/// runs under its setup's work offset (`of(op)`: the setup and its offset number), the one the
+/// last `Wcs` record before it set, and a `Stop` comes between the spans of two setups. A
+/// dialect that writes no work offset has one datum: then the program has one setup.
+fn setup_records(
+    recs: &[forge_post::QRec],
+    spans: &[(usize, usize, usize, usize)],
+    of: impl Fn(usize) -> (usize, u32, Option<Vec<(char, i64, bool)>>),
+    turn: i64,
+) -> Result<(), String> {
+    // a modulo axis's position within one turn (as a dialect with `rotary_modulo` writes it)
+    let norm = |v: &[(char, i64, bool)]| -> Vec<(char, i64)> {
+        v.iter()
+            .map(|(c, q, cyc)| (*c, if *cyc { q.rem_euclid(turn) } else { *q }))
+            .collect()
+    };
+    use forge_post::QRec;
+    let mut order: Vec<&(usize, usize, usize, usize)> = spans.iter().collect();
+    order.sort_by_key(|s| s.2);
+    let mut wcs: Option<u32> = None;
+    let mut stopped = false;
+    let mut setup: Option<usize> = None;
+    let mut seen: Vec<(usize, u32)> = vec![];
+    let mut at = 0;
+    // the rotaries as the last index left them
+    let mut indexed: Option<Vec<(char, i64)>> = None;
+    for &&(oi, _, a, b) in &order {
+        let mut new_index = false;
+        for r in &recs[at..a] {
+            match r {
+                QRec::Wcs(n) => wcs = Some(*n),
+                QRec::Stop => stopped = true,
+                QRec::Index(v) => {
+                    indexed = Some(norm(v));
+                    new_index = true;
+                }
+                _ => {}
+            }
+        }
+        let (su, n, want) = of(oi);
+        let want = want.map(|w| norm(&w));
+        // an indexed setup runs at its own rotaries, indexed at its start (the index then
+        // parts it from the setup before, as a stop does)
+        if let Some(w) = &want {
+            if indexed.as_ref() != Some(w) {
+                return Err(format!("setup {su} runs at rotaries other than its own"));
+            }
+            if setup != Some(su) && new_index {
+                stopped = true;
+            }
+        }
+        if let Some(prev) = setup
+            && prev != su
+            && !stopped
+        {
+            return Err(format!("no program stop between setups {prev} and {su}"));
+        }
+        if setup != Some(su) {
+            stopped = false;
+        }
+        if setup.is_some() && setup != Some(su) && wcs.is_none() {
+            return Err("two setups on one datum".into());
+        }
+        if wcs.is_some_and(|w| w != n) {
+            return Err(format!(
+                "op {oi} runs under work offset {} of another setup",
+                wcs.unwrap()
+            ));
+        }
+        if let Some(w) = wcs
+            && let Some((other, _)) = seen.iter().find(|(s, x)| *x == w && *s != su)
+        {
+            return Err(format!("setups {other} and {su} share work offset {w}"));
+        }
+        if let Some(w) = wcs {
+            seen.push((su, w));
+        }
+        if recs[a..b].iter().any(|r| matches!(r, QRec::Wcs(_) | QRec::Stop)) {
+            return Err(format!("op {oi}'s path changes the work offset or stops"));
+        }
+        setup = Some(su);
+        at = b;
+    }
+    Ok(())
+}
+
+/// A rapid from `from` to `to` as the posted legs (each a Rec::Rapid's end, the last `to`). Wholly
+/// at or above `zs` (`Cam::safe_z`) it is one move: clear in any axis order. Below it, one axis at
+/// a time, so a control's dog-leg G00 (each axis at its own rate) moves along the same lines that
+/// are certified: up first, then X, then Y; or X, then Y, then down.
+pub fn rapid_legs(from: [f64; 3], to: [f64; 3], zs: f64) -> Vec<[f64; 3]> {
+    if from[2] >= zs && to[2] >= zs {
+        return vec![to];
+    }
+    let z = from[2].max(to[2]);
+    let mut out: Vec<[f64; 3]> = vec![];
+    let mut at = from;
+    for p in [[from[0], from[1], z], [to[0], from[1], z], [to[0], to[1], z], to] {
+        if p != at {
+            out.push(p);
+            at = p;
+        }
+    }
+    if out.is_empty() {
+        out.push(to);
+    }
+    out
+}
+
 /// z-level's default floor over a bare support: one posting step above it (0.0001 in, the
 /// coarsest common post's step: a metric post's 0.001 mm rounds it up, an inch post's is it).
 const ZLEVEL_SUPPORT_STEP: f64 = 0.00254;
+
+/// A stop the user placed before an op: `stop: "message"` (a program stop, M00) or
+/// `optional_stop: "message"` (M01, only with the control's optional-stop switch on); the
+/// message is the operator's, written as a comment before it. Not both.
+fn stop_of(a: &BTreeMap<String, V>) -> Result<Option<(bool, String)>, String> {
+    let word = |k: &str| -> Result<Option<String>, String> {
+        match a.get(k) {
+            None => Ok(None),
+            Some(V::Str(m)) if !m.trim().is_empty() => Ok(Some(m.trim().to_string())),
+            Some(_) => Err(format!(
+                "`{k}:` is the message for the operator: `{k}: \"turn the part over\"`"
+            )),
+        }
+    };
+    match (word("stop")?, word("optional_stop")?) {
+        (Some(_), Some(_)) => Err("`stop:` or `optional_stop:`, not both".into()),
+        (Some(m), None) => Ok(Some((false, m))),
+        (None, Some(m)) => Ok(Some((true, m))),
+        (None, None) => Ok(None),
+    }
+}
+
+/// A contour's cutter radius compensation: `comp: "computer"` (the default: the tool centre's
+/// path, no G41/G42), `"wear"` (the same path under G41/G42 with the tool's number as D, so the
+/// control adds only what its wear register holds: at most `wear:`, default 0.1 mm), or
+/// `"inverse_wear"` (the other side, the register's sign reversed). `"control"` (the part's edge
+/// posted, the control offsetting by the whole radius) is refused: its path is the control's to
+/// compute, not certified here. Wear needs each loop's leads to begin and end with a line longer
+/// than the wear (the control's entry and exit move), and no tabs (a tab's vertical move has no
+/// XY motion, which compensation cannot follow).
+fn comp_of(a: &BTreeMap<String, V>) -> Result<Option<(forge_post::CompSide, f64)>, String> {
+    let words = "comp: \"computer\", \"wear\" or \"inverse_wear\"";
+    let mode = match a.get("comp") {
+        None => {
+            if a.contains_key("wear") {
+                return Err("`wear:` is for `comp: \"wear\"` (or \"inverse_wear\")".into());
+            }
+            return Ok(None);
+        }
+        Some(V::Str(m)) => m.as_str(),
+        Some(_) => return Err(words.into()),
+    };
+    let inverse = match mode {
+        "computer" => return Ok(None),
+        "wear" => false,
+        "inverse_wear" => true,
+        "control" => {
+            return Err("comp: \"control\" (the part's edge posted, the control offsetting by the whole tool radius) is not certified: the path would be the control's to compute. Use comp: \"wear\" (the tool centre's path posted; the register holds the wear)".into());
+        }
+        _ => return Err(words.into()),
+    };
+    let wear = get_num(a, "wear", Some(0.1))?;
+    if !(wear.is_finite() && wear > 0.0 && wear <= 5.0) {
+        return Err("wear: the most the wear register may hold, mm, over 0 and at most 5".into());
+    }
+    // the leads: the control enters on the lead-in's line and leaves on the lead-out's
+    let lead = get_str(a, "lead", Some("none"))?;
+    let need = format!(
+        "comp: \"{mode}\" needs a lead whose line is longer than the wear ({wear} mm): add `lead: \"line\"`, or `lead: \"arc\", lead_length: L` with L over {wear} (and lead_radius over it)"
+    );
+    match lead.as_str() {
+        "line" => {
+            if a.get("lead_length").and_then(num).is_some_and(|l| l <= wear) {
+                return Err(need);
+            }
+        }
+        "arc" => {
+            let l = a.get("lead_length").and_then(num).unwrap_or(0.0);
+            let r = a.get("lead_radius").and_then(num);
+            if l <= wear || r.is_some_and(|r| r <= wear) {
+                return Err(need);
+            }
+        }
+        _ => return Err(need),
+    }
+    for k in ["tabs", "tab_spacing", "tab_at"] {
+        if a.contains_key(k) {
+            return Err(format!(
+                "comp: \"{mode}\" and `{k}:`: a tab's vertical move has no XY motion, which the control cannot compensate; cut the tabs without compensation"
+            ));
+        }
+    }
+    // climb puts the part on the tool's right: the tool left of its path (G41)
+    let climb = !matches!(a.get("direction"), Some(V::Str(s)) if s == "conventional");
+    let left = climb != inverse;
+    Ok(Some((
+        if left {
+            forge_post::CompSide::Left
+        } else {
+            forge_post::CompSide::Right
+        },
+        wear,
+    )))
+}
+
+/// A `coolant:` word, checked against each named machine's coolants ("off" always taken).
+fn coolant_of(v: &V, lib: &Library, machines: &[&str]) -> Result<forge_post::Coolant, String> {
+    let words = "coolant: \"flood\", \"mist\", \"through\" or \"off\"";
+    let V::Str(c) = v else { return Err(words.into()) };
+    let k = match c.as_str() {
+        "flood" => forge_post::Coolant::Flood,
+        "mist" => forge_post::Coolant::Mist,
+        "through" => forge_post::Coolant::Through,
+        "off" => forge_post::Coolant::Off,
+        _ => return Err(words.into()),
+    };
+    for m in machines {
+        if let Ok(mr) = lib.machine(m)
+            && c != "off"
+            && !mr.coolants.iter().any(|x| x == c)
+        {
+            return Err(format!(
+                "coolant: the machine `{m}` has no {c} coolant (it has: {})",
+                mr.coolants.join(", ")
+            ));
+        }
+    }
+    Ok(k)
+}
 
 fn line_of(src: &str, at: usize) -> usize {
     src[..at.min(src.len())].bytes().filter(|b| *b == b'\n').count() + 1
@@ -3223,6 +4535,8 @@ impl Cam {
                     pdir: path.parent().map(|p| p.to_path_buf()).unwrap_or_default(),
                     hold: None,
                     turn_of: None,
+                    pose_of: None,
+                    tilt_of: None,
                     file,
                     faces,
                     faces_text: std::sync::OnceLock::new(),
@@ -3283,7 +4597,7 @@ impl Cam {
                 let from = match a.get("from") {
                     None => None,
                     Some(V::Setup(k)) => {
-                        if self.setups[*k].part != part {
+                        if self.original(self.setups[*k].part) != part {
                             return Err("from: a setup of the same part".into());
                         }
                         Some(*k)
@@ -3292,14 +4606,114 @@ impl Cam {
                         return Err("from: SETUP (the setup this one continues, the part turned over)".into());
                     }
                 };
-                if from.is_some() {
-                    part = self.turned_part(part)?;
-                }
                 let machine = match a.get("machine") {
                     Some(V::Machine(m)) => m.clone(),
                     _ => "generic-vmc3".into(),
                 };
-                let (plo, phi) = self.parts[part].bbox;
+                // an indexed setup: on a machine with rotary axes, `up:` (or `rotary:`) has the
+                // machine turn the part so the tool points along it (3+2, a 4th axis)
+                let rdef = crate::machines::record(&machine).filter(|d| {
+                    !d.kind.turns()
+                        && d.joints
+                            .iter()
+                            .any(|j| j.ty == forge_machine::def::JointType::Rotary)
+                });
+                let indexing = match rdef {
+                    Some(d) if a.contains_key("up") || a.contains_key("rotary") => {
+                        Some(self.index_setup(d, part, a)?)
+                    }
+                    _ => {
+                        if a.contains_key("rotary") {
+                            return Err(format!(
+                                "rotary: `{machine}` has no rotary axes to index (a trunnion, a 4th axis): drop rotary:, or choose such a machine"
+                            ));
+                        }
+                        if matches!(a.get("up"), Some(V::Tuple(_))) {
+                            return Err(format!(
+                                "up: a direction tilts the part off the machine's axes: `{machine}` has no rotary axes to hold it there. Choose a machine with them (machine: \"haas-umc-750\", a trunnion, or a 4th axis), or give up: an axis word (\"+x\", \"-y\", ..: a quarter turn, the part refixtured)"
+                            ));
+                        }
+                        None
+                    }
+                };
+                // a side-face setup: the part posed so that its `up:` points up the spindle,
+                // turned `spin:` about it (a quarter turn each 90); else, after another setup,
+                // turned over about x as before
+                let pose = match (a.get("up"), a.get("spin")) {
+                    _ if indexing.is_some() => None,
+                    (None, None) => None,
+                    (up, _) => {
+                        let up = match up {
+                            None => [0, 0, 1],
+                            Some(V::Str(w)) => forge_cam::pose::axis(w).ok_or_else(|| {
+                                format!("up: \"{w}\": the part's axis that points up the spindle, one of \"+x\", \"-x\", \"+y\", \"-y\", \"+z\", \"-z\"")
+                            })?,
+                            Some(_) => return Err("up: \"+x\", \"-x\", \"+y\", \"-y\", \"+z\" or \"-z\" (quoted)".into()),
+                        };
+                        let deg = get_num(a, "spin", Some(0.0))?;
+                        let q = deg / 90.0;
+                        if q.fract() != 0.0 {
+                            return Err(format!(
+                                "spin: {deg}: a whole number of quarter turns (0, 90, 180, 270)"
+                            ));
+                        }
+                        Some(forge_cam::pose::from_up(up, q as i32))
+                    }
+                };
+                let original = part;
+                if let Some(ix) = &indexing {
+                    part = self.tilted_part(part, ix.turn)?;
+                } else if let Some(r) = pose {
+                    part = self.posed_part(part, r)?;
+                } else if let Some(k) = from {
+                    let prev = &self.parts[self.setups[k].part];
+                    if prev.pose_of.is_some() {
+                        return Err(
+                            "setup(.., from:): the setup it continues is posed (up:, spin:); say how the part sits here with up: (and spin:)"
+                                .into(),
+                        );
+                    }
+                    // turned over: from the part as modelled, turned; from it turned, back
+                    part = if prev.turn_of.is_some() {
+                        original
+                    } else {
+                        self.turned_part(part)?
+                    };
+                }
+                // what the earlier setup left, in this setup's frame
+                let carried = from.filter(|_| indexing.is_none()).map(|k| {
+                    let prev = &self.parts[self.setups[k].part];
+                    let here = &self.parts[part];
+                    if prev.turn_of.is_none() && prev.pose_of.is_none() && here.turn_of.is_some() {
+                        // as before: turned over from the part as modelled
+                        self.setups[k].ip.turned(here.h())
+                    } else {
+                        let m = self.ip_modelled(k);
+                        match (here.turn_of, here.pose_of) {
+                            (Some(o), _) => m.turned(self.parts[o].h()),
+                            (_, Some((_, r))) => m.rotated(&r),
+                            _ => m,
+                        }
+                    }
+                });
+                // an indexed setup's stock and workholding are given as they sit on the table,
+                // in the part's frame as modelled; this setup sees them turned
+                let (plo, phi) = if indexing.is_some() {
+                    self.parts[original].bbox
+                } else {
+                    self.parts[part].bbox
+                };
+                if indexing.is_some() {
+                    if matches!(
+                        a.get("stock"),
+                        Some(V::Stock(StockSpec::Round { .. } | StockSpec::Solid(_)))
+                    ) {
+                        return Err("stock: an indexed setup takes a box stock (box(margin: ..) or box(min:, max:)) in this release: a bar or a modelled stock is not turned onto the tilted frame yet".into());
+                    }
+                    if a.contains_key("at") {
+                        return Err("at: an indexed setup's work offset is computed from the machine record's pivots at its rotary values (its result's `at`): drop at:".into());
+                    }
+                }
                 let mut shape: Option<Region> = None;
                 let stock_kind = match a.get("stock") {
                     Some(V::Stock(StockSpec::Round { id: Some(_), .. })) => "tube",
@@ -3308,8 +4722,12 @@ impl Cam {
                     _ => "box",
                 };
                 let stock = match a.get("stock") {
+                    None if from.is_some() && indexing.is_some() => {
+                        let k = from.expect("from");
+                        self.part_stock(k)?
+                    }
                     None if from.is_some() => {
-                        let ip = self.setups[from.unwrap()].ip.turned(self.parts[part].h());
+                        let ip = carried.clone().expect("from");
                         Stock {
                             min: ip.min,
                             max: ip.max,
@@ -3334,6 +4752,12 @@ impl Cam {
                 // rounded, up to half a step to the wrong side of it. A stated origin is the
                 // user's, kept as given.
                 let snap = |v: [f64; 3]| v.map(|x| (x * 1000.0).round() / 1000.0);
+                // an indexed setup: the stock as given (in the part's frame) turned, its box
+                let part_stock = stock;
+                let stock = match &indexing {
+                    Some(ix) => turned_box(&ix.turn, part_stock),
+                    None => stock,
+                };
                 let origin = match a.get("origin") {
                     Some(V::Str(s)) if s == "top-center" => snap([
                         0.5 * (stock.min[0] + stock.max[0]),
@@ -3349,6 +4773,10 @@ impl Cam {
                         stock.max[2],
                     ]),
                 };
+                let vise = match a.get("fixture") {
+                    Some(V::Vise(v)) => Some(v.name.clone()),
+                    _ => None,
+                };
                 let fixture = match a.get("fixture") {
                     None => self.parts[part].hold.clone(),
                     Some(V::Vise(v)) => {
@@ -3357,14 +4785,14 @@ impl Cam {
                             .clamp
                             .ok_or("fixture: vise(.., clamp: MM): how much of the stock the jaws grip")?;
                         match self.vise_record(&v.name)? {
-                            Some(r) => Some(library_vise(&v, &r, &stock, clamp)?),
+                            Some(r) => Some(library_vise(&v, &r, &part_stock, clamp)?),
                             None => {
                                 let size = self.vise_size(&v.name)?;
                                 Some(
                                     forge_cam::fixture::vise(
                                         &v.name,
                                         size,
-                                        &stock,
+                                        &part_stock,
                                         v.axis,
                                         clamp,
                                         v.parallel,
@@ -3392,6 +4820,39 @@ impl Cam {
                         );
                     }
                 };
+                // an indexed setup: the workholding as it sits on the table, turned (each piece's box
+                // turned, its box: more than the piece, never less), and the work offset and the
+                // placement on the table from the machine record
+                let (fixture, index) = match indexing {
+                    Some(mut ix) => {
+                        let turned = match &fixture {
+                            Some(f) => Some(turned_fixture(f, &ix.turn)?),
+                            None => None,
+                        };
+                        ix.part_stock = part_stock;
+                        ix.part_fixture = fixture;
+                        (turned, Some(ix))
+                    }
+                    None => (fixture, None),
+                };
+                let (at, index) = match index {
+                    Some(mut ix) => {
+                        let (shift, at, at_traori) =
+                            index_place(rdef.expect("indexed on a record"), &ix, origin)?;
+                        ix.shift = shift;
+                        ix.at_traori = at_traori;
+                        (Some(at), Some(ix))
+                    }
+                    None => (
+                        match a.get("at") {
+                            None => None,
+                            Some(v) => Some(
+                                tuple3(v).ok_or("at: (x, y, z), the WCS origin in machine coordinates")?,
+                            ),
+                        },
+                        None,
+                    ),
+                };
                 let clear = stock.max[2] + get_num(a, "clear", Some(10.0))?;
                 let retract = stock.max[2] + get_num(a, "retract", Some(3.0))?;
                 self.setups.push(SetupIn {
@@ -3400,19 +4861,21 @@ impl Cam {
                     machine,
                     stock,
                     origin,
-                    wcs: get_num(a, "wcs", Some(0.0))? as u32,
-                    at: match a.get("at") {
-                        None => None,
-                        Some(v) => {
-                            Some(tuple3(v).ok_or("at: (x, y, z), the WCS origin in machine coordinates")?)
+                    wcs: match get_num(a, "wcs", Some(0.0))? {
+                        w if w.fract() == 0.0 && (0.0..=5.0).contains(&w) => w as u32,
+                        w => {
+                            return Err(format!(
+                                "BadWcs: `wcs: {w}` is the work offset's number from 0 (G54) to 5 (G59). SetArg wcs: 0"
+                            ));
                         }
                     },
-                    tol: get_num(a, "tol", Some(0.01))?,
-                    clearance: get_num(a, "clearance", Some(0.1))?,
+                    at,
+                    tol: get_limit(a, "tol", 0.01, 0.5)?,
+                    clearance: get_limit(a, "clearance", 0.1, 1000.0)?,
                     heights: Heights { clear, retract },
                     ip: match from {
                         // what the earlier setup provably cleared, turned over, inside this stock
-                        Some(k) if a.get("stock").is_none() => self.setups[k].ip.turned(self.parts[part].h()),
+                        Some(_) if a.get("stock").is_none() => carried.clone().expect("from"),
                         _ => match &shape {
                             Some(o) => forge_cam::stock::InProcess::shaped(stock.min, stock.max, o)?,
                             None => forge_cam::stock::InProcess::new(stock.min, stock.max),
@@ -3420,6 +4883,8 @@ impl Cam {
                     },
                     stock_kind,
                     fixture,
+                    index,
+                    vise,
                     from,
                     fkey: std::sync::OnceLock::new(),
                     ffaces: std::sync::OnceLock::new(),
@@ -3513,35 +4978,22 @@ impl Cam {
                 };
                 let coolant = match a.get("coolant") {
                     None => None,
-                    Some(V::Str(c)) => {
-                        let k = match c.as_str() {
-                            "flood" => forge_post::Coolant::Flood,
-                            "mist" => forge_post::Coolant::Mist,
-                            "through" => forge_post::Coolant::Through,
-                            "off" => forge_post::Coolant::Off,
-                            _ => return Err("coolant: \"flood\", \"mist\", \"through\" or \"off\"".into()),
-                        };
-                        // the machine must have it
-                        for &si in &su {
-                            let m = &self.setups[si].machine;
-                            if let Ok(mr) = self.lib.machine(m)
-                                && c != "off"
-                                && !mr.coolants.iter().any(|x| x == c)
-                            {
-                                return Err(format!(
-                                    "coolant: the machine `{m}` has no {c} coolant (it has: {})",
-                                    mr.coolants.join(", ")
-                                ));
-                            }
-                        }
-                        Some(k)
+                    Some(v) => {
+                        let ms: Vec<&str> = su.iter().map(|&si| self.setups[si].machine.as_str()).collect();
+                        Some(coolant_of(v, &self.lib, &ms)?)
                     }
-                    Some(_) => return Err("coolant: \"flood\", \"mist\", \"through\" or \"off\"".into()),
+                };
+                let inch = match a.get("units") {
+                    None => false,
+                    Some(V::Str(u)) if u == "mm" => false,
+                    Some(V::Str(u)) if u == "inch" => true,
+                    Some(_) => return Err("units: \"mm\" or \"inch\"".into()),
                 };
                 let opts = PostOpts {
                     decimals: digits("decimals", 6.0)?,
                     feed_decimals: digits("feed_decimals", 4.0)?,
                     coolant,
+                    inch,
                 };
                 // `split: "setup"`: one program per setup, `NAME/SETUP`, numbered on from `number`
                 match a.get("split") {
@@ -4048,6 +5500,8 @@ impl Cam {
             pdir: Default::default(),
             hold: Some(sj.hold.clone()),
             turn_of: None,
+            pose_of: None,
+            tilt_of: None,
             file: format!("{name} (soft jaws, {})", bl.name),
             faces: sj.part.clone(),
             faces_text: std::sync::OnceLock::new(),
@@ -6038,6 +7492,10 @@ impl Cam {
             deepest: f64::INFINITY,
             finish: None,
             probe: None,
+            coolant: None,
+            comp: None,
+            held: None,
+            stop: None,
         };
         let built = match normal {
             // inspect: one point along its own normal
@@ -6084,11 +7542,23 @@ impl Cam {
             _ => return Err(format!("{kind}(SETUP, ..)")),
         };
         let resolved;
-        let a = if a.values().any(|v| matches!(v, V::Height { .. })) {
+        let a = if a
+            .values()
+            .any(|v| matches!(v, V::Height { .. } | V::Chain { .. }))
+        {
             resolved = self.heights_in(su, a)?;
             &resolved
         } else {
             a
+        };
+        check_op_numbers(a)?;
+        // G8's vise record, read (and cached) before the setup is borrowed
+        let vise = match self.setups[su].vise.clone() {
+            Some(n) => {
+                let rec = self.vise_record(&n).ok().flatten();
+                Some((n, rec))
+            }
+            None => None,
         };
         let s = &self.setups[su];
         let part = &self.parts[s.part];
@@ -6147,6 +7617,10 @@ impl Cam {
             finish: None,
             posted: vec![],
             probe: None,
+            coolant: None,
+            comp: None,
+            held: None,
+            stop: None,
         };
         let mut voids: Vec<(Option<Region>, f64)> = vec![];
         let paths: Result<Vec<OpPath>, String> = match kind {
@@ -6325,6 +7799,17 @@ impl Cam {
                 }
                 out.feeds = rs.as_ref().map(|r| r.feeds);
                 out.resolved = rs;
+                // G8: the vise holds the part against the cut
+                if out.status != "refused"
+                    && let Some((held, refusal)) = self.holding(vise.as_ref(), ti, out.resolved.as_ref())?
+                {
+                    out.held = Some(held);
+                    if let Some((why, fix)) = refusal {
+                        out.status = "refused";
+                        out.refusal = Some(why);
+                        out.fix = Some(fix);
+                    }
+                }
                 if out.status == "refused" {
                     // as a path refusal: not released, and it cuts nothing from the stock
                     self.ops.push(out);
@@ -6565,8 +8050,16 @@ impl Cam {
                         Ok(vec![p])
                     }
                     "contour" => {
+                        // a chain of the part's edges, in the setup's frame: its loop in place of
+                        // the section's, and its height the default bottom
+                        let chain = match a.get("chain") {
+                            None => None,
+                            Some(V::Chain { z, region, .. }) => Some((*z, region.clone())),
+                            Some(_) => return Err(format!("`chain:` takes {CHAIN_USE}")),
+                        };
                         let top = get_num(a, "from", Some(part.bbox.1[2]))?;
-                        let bottom = get_num(a, "to", Some(part.bbox.0[2]))? + ax;
+                        let bottom =
+                            get_num(a, "to", Some(chain.as_ref().map_or(part.bbox.0[2], |c| c.0)))? + ax;
                         let side = get_str(a, "side", Some("outside"))?;
                         let leave = get_num(a, "leave", Some(0.0))?;
                         let passes = contour_passes(a, d)?;
@@ -6574,11 +8067,16 @@ impl Cam {
                             leads: contour_leads(a, d)?,
                             tabs: contour_tabs(a, d, top - bottom)?,
                         };
-                        let zmid = 0.5 * (top + bottom);
-                        let sec = part
-                            .section(zmid, 1e-5)
-                            .map_err(|e| e.refusal(&format!("At z = {} mm", mm(zmid))))?;
-                        let rg = outer_or_inner(&sec, side == "outside")?;
+                        let rg = match chain {
+                            Some((_, rg)) => rg,
+                            None => {
+                                let zmid = 0.5 * (top + bottom);
+                                let sec = part
+                                    .section(zmid, 1e-5)
+                                    .map_err(|e| e.refusal(&format!("At z = {} mm", mm(zmid))))?;
+                                outer_or_inner(&sec, side == "outside")?
+                            }
+                        };
                         if side == "outside" {
                             // the band the loop sweeps is cleared
                             let r = 0.5 * d;
@@ -9039,7 +10537,7 @@ impl Words for forge_cam::section::SectionError {
     fn words(&self) -> String {
         match self {
             forge_cam::section::SectionError::NotPrism { face } => format!(
-                "the part's face {face} is not straight-sided (a wall along z) there, so a 2.5D op cannot cut it: use a 3D op (zlevel) for that height"
+                "the part's face {face} is not straight-sided (a wall along z) there, so a 2.5D op cannot cut it: use a 3D op for that height, Waterline or 3D Rough"
             ),
             forge_cam::section::SectionError::Open { at } => format!(
                 "the part's section there does not close into loops (it is open near ({}, {}))",
@@ -9172,6 +10670,10 @@ fn mm(x: f64) -> String {
 /// it must keep, and where (the move, its kind, the point). The check itself stays in `checks`,
 /// typed, and its rule is the op's `code`.
 fn check_words(c: &CheckOut) -> String {
+    // the compensation pass's own refusal: no tool grown by the wear could be made exactly
+    if c.rule == "compensation" {
+        return c.other.clone();
+    }
     let kind = match c.phase {
         "cut" => "a cutting move",
         "plunge" => "a plunge",
@@ -9863,6 +11365,293 @@ fn thread_params(a: &BTreeMap<String, V>) -> Result<ThreadParams, String> {
 /// loops directly inside an outer one), as a region. An island standing in a hole (a loop two
 /// deep, counter-clockwise like an outline) is neither: taken as an outline it made the region
 /// refused (a sense at the wrong depth), and a hole in such an island is not the part's hole.
+/// A chain of a part's edges (its source `src`, read beside `pdir`) joined into one closed loop,
+/// counter-clockwise: the loop, its height and how many edges it has. `text` is the part's own
+/// expression for them (`edges(of: boss)`, a `'` standing for a `"`), asked on the finished
+/// part, or the edges' handles (`@e1f2 @e3a4`, as picked in the viewport or listed by `query`).
+/// They must be lines and arcs of circles in one horizontal plane, joined end to end.
+fn chain_of(src: &str, pdir: &Path, text: &str) -> Result<(Loop, f64, usize), String> {
+    use forge_agent::select::{self, Ent};
+    use forge_geom::curve::Curve;
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let by_handle = !words.is_empty() && words.iter().all(|w| w.starts_with('@'));
+    let ask = text.replace('\'', "\"");
+    let opts = forge_lang::Options {
+        dir: Some(pdir.to_path_buf()),
+        asks: if by_handle { vec![] } else { vec![ask] },
+        ..Default::default()
+    };
+    let (run, _) = forge_lang::run(src, opts, Default::default());
+    let body = run.body.as_ref().ok_or("chain(..): the part did not build")?;
+    let mut ids = vec![];
+    if by_handle {
+        let hs = select::handles(body);
+        for w in &words {
+            let e = body
+                .edge_ids()
+                .find(|&e| hs.get(&select::name(body, Ent::Edge(e))).is_some_and(|h| h == w))
+                .ok_or_else(|| format!("chain(..): `{w}` is not an edge of the part"))?;
+            if !ids.contains(&e) {
+                ids.push(e);
+            }
+        }
+    } else {
+        match run.asked.first().map(|(_, a)| a) {
+            Some(forge_lang::anchors::Asked::Edges(names)) => {
+                for n in names {
+                    if let Some(e) = body.edge_ids().find(|&e| body.edge(e).name == *n)
+                        && !ids.contains(&e)
+                    {
+                        ids.push(e);
+                    }
+                }
+            }
+            Some(forge_lang::anchors::Asked::Nothing) | None => {
+                return Err(format!("chain(..): `{text}` is not in the part"));
+            }
+            Some(_) => {
+                return Err(format!("chain(..): `{text}` is not edges; {CHAIN_USE}"));
+            }
+        }
+    }
+    if ids.is_empty() {
+        return Err(format!("chain(..): `{text}` names no edge"));
+    }
+    // each edge a segment in the plane, with its height
+    let mut segs = vec![];
+    let mut z0: Option<f64> = None;
+    for &id in &ids {
+        let e = body.edge(id);
+        let (a, b) = (body.vertex(e.start).point, body.vertex(e.end).point);
+        let mut zs = vec![a.z, b.z];
+        let sg = match &e.curve {
+            Curve::Line(_) => Seg::Line {
+                a: p2(a.x, a.y),
+                b: p2(b.x, b.y),
+            },
+            Curve::Circle(c) => {
+                let n = c.frame.z().get();
+                if !(n.x == 0.0 && n.y == 0.0 && n.z.abs() == 1.0) {
+                    return Err(format!(
+                        "chain(..): an arc of the chain is not horizontal (its axis {:.3}, {:.3}, {:.3}): a chain lies in one horizontal plane",
+                        n.x, n.y, n.z
+                    ));
+                }
+                zs.push(c.frame.origin.z);
+                Seg::Arc {
+                    a: p2(a.x, a.y),
+                    b: p2(b.x, b.y),
+                    c: p2(c.frame.origin.x, c.frame.origin.y),
+                    // an edge runs the way its circle's angle grows: about the circle's z
+                    ccw: n.z > 0.0,
+                }
+            }
+            _ => {
+                return Err(
+                    "chain(..): a chain takes lines and arcs of circles; one of its edges is another curve"
+                        .into(),
+                );
+            }
+        };
+        for z in zs {
+            let z0 = *z0.get_or_insert(z);
+            if (z - z0).abs() > 1e-6 {
+                return Err(format!(
+                    "chain(..): its edges are not at one height (z = {} and {} mm): a chain lies in one horizontal plane",
+                    mm(z0),
+                    mm(z)
+                ));
+            }
+        }
+        segs.push(sg);
+    }
+    let z = z0.unwrap_or(0.0);
+    let lp = chain_loop(segs)?;
+    let lp = if forge_cam::leads::area(&lp.segs) < 0.0 {
+        lp.reversed()
+    } else {
+        lp
+    };
+    let n = ids.len();
+    Ok((lp, z, n))
+}
+
+/// The edges a chain's handles name (`@e1f2 @e3a4`), each as a polyline in the part's frame, to
+/// draw them where they were picked (an arc in steps of at most 1/64 of a turn). An expression,
+/// or a handle the part does not have, draws nothing.
+pub fn chain_lines(src: &str, pdir: &Path, text: &str) -> Vec<Vec<[f64; 3]>> {
+    use forge_agent::select::{self, Ent};
+    use forge_geom::curve::Curve;
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if words.is_empty() || !words.iter().all(|w| w.starts_with('@')) {
+        return vec![];
+    }
+    let opts = forge_lang::Options {
+        dir: Some(pdir.to_path_buf()),
+        ..Default::default()
+    };
+    let (run, _) = forge_lang::run(src, opts, Default::default());
+    let Some(body) = run.body.as_ref() else {
+        return vec![];
+    };
+    let hs = select::handles(body);
+    let mut out = vec![];
+    for e in body.edge_ids() {
+        if !hs
+            .get(&select::name(body, Ent::Edge(e)))
+            .is_some_and(|h| words.contains(&h.as_str()))
+        {
+            continue;
+        }
+        let ed = body.edge(e);
+        let (a, b) = (body.vertex(ed.start).point, body.vertex(ed.end).point);
+        match &ed.curve {
+            Curve::Circle(c) => {
+                let (o, x, y) = (c.frame.origin, c.frame.x().get(), c.frame.y().get());
+                let ang = |p: forge_math::Point3| {
+                    let d = p - o;
+                    forge_math::dmath::atan2(d.dot(y), d.dot(x))
+                };
+                let t0 = ang(a);
+                let mut sweep = ang(b) - t0;
+                if sweep <= 1e-12 {
+                    sweep += std::f64::consts::TAU;
+                }
+                let n = ((sweep / std::f64::consts::TAU * 64.0).ceil() as usize).max(2);
+                out.push(
+                    (0..=n)
+                        .map(|k| {
+                            let t = t0 + sweep * k as f64 / n as f64;
+                            let p = o
+                                + x * (c.radius * forge_math::dmath::cos(t))
+                                + y * (c.radius * forge_math::dmath::sin(t));
+                            [p.x, p.y, p.z]
+                        })
+                        .collect(),
+                );
+            }
+            _ => out.push(vec![[a.x, a.y, a.z], [b.x, b.y, b.z]]),
+        }
+    }
+    out
+}
+
+/// A picked chain in words, for the op dialog: "4 edges · closed loop at z = 18 mm", or while
+/// it cannot be cut, how many edges and what is missing ("1 edge · not a closed loop yet: open
+/// at (0, 0) and (60, 0)"). The bool: the chain is a closed loop a contour can follow.
+pub fn chain_words(src: &str, pdir: &Path, text: &str) -> (bool, String) {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let n = words.len();
+    let edges = |n: usize| {
+        if n == 1 {
+            "1 edge".to_string()
+        } else {
+            format!("{n} edges")
+        }
+    };
+    // an expression (`edges(of: boss)`) names a number of edges only the part knows
+    let count = |n: usize| {
+        if words.iter().all(|w| w.starts_with('@')) {
+            edges(n)
+        } else {
+            "the chain".to_string()
+        }
+    };
+    match chain_of(src, pdir, text) {
+        Ok((_, z, n)) => (
+            true,
+            format!("{} \u{b7} closed loop at z = {} mm", edges(n), mm(z)),
+        ),
+        Err(e) => {
+            let why = e.trim_start_matches("chain(..): ");
+            let why = why.strip_prefix("the chain ").unwrap_or(why);
+            let open = why.starts_with("is open");
+            let why = if open {
+                format!("not a closed loop yet: {}", why.trim_start_matches("is "))
+            } else {
+                why.to_string()
+            };
+            (false, format!("{} \u{b7} {why}", count(n)))
+        }
+    }
+}
+
+/// How `chain` is written.
+const CHAIN_USE: &str = "chain(PART, \"EDGES\"): the part's edges as one closed loop, as the part's own expression (`edges(of: boss)`, with ' for a quote) or their handles (`@e1f2 @e3a4`)";
+
+/// Segments joined end to end into one closed loop (each turned as it must be, its ends made
+/// those of its neighbours'): refused where the chain is open, branches, or makes more than one
+/// loop.
+fn chain_loop(mut segs: Vec<Seg>) -> Result<Loop, String> {
+    const NEAR: f64 = 1e-6;
+    let near = |p: P2, q: P2| (p.x - q.x).abs() <= NEAR && (p.y - q.y).abs() <= NEAR;
+    let rev = |s: Seg| match s {
+        Seg::Line { a, b } => Seg::Line { a: b, b: a },
+        Seg::Arc { a, b, c, ccw } => Seg::Arc {
+            a: b,
+            b: a,
+            c,
+            ccw: !ccw,
+        },
+    };
+    let with_start = |s: Seg, p: P2| match s {
+        Seg::Line { b, .. } => Seg::Line { a: p, b },
+        Seg::Arc { b, c, ccw, .. } => Seg::Arc { a: p, b, c, ccw },
+    };
+    let at = |p: P2| format!("({}, {})", mm(p.x), mm(p.y));
+    let first = segs.remove(0);
+    let mut out = vec![first];
+    // a full circle is a loop of its own
+    if near(first.start(), first.end()) {
+        if !segs.is_empty() {
+            return Err(format!(
+                "chain(..): its edges make more than one loop (a full circle and {} more): a chain is one",
+                segs.len()
+            ));
+        }
+        return Ok(Loop { segs: out });
+    }
+    while !segs.is_empty() {
+        let end = out.last().unwrap().end();
+        let found: Vec<usize> = (0..segs.len())
+            .filter(|&k| near(segs[k].start(), end) || near(segs[k].end(), end))
+            .collect();
+        match found[..] {
+            [] => {
+                if near(end, out[0].start()) {
+                    return Err(format!(
+                        "chain(..): its edges make more than one loop ({} edges left past the first): a chain is one",
+                        segs.len()
+                    ));
+                }
+                return Err(format!(
+                    "chain(..): the chain is open at {}: no edge of it continues there",
+                    at(end)
+                ));
+            }
+            [k] => {
+                let s = segs.remove(k);
+                let s = if near(s.start(), end) { s } else { rev(s) };
+                out.push(with_start(s, end));
+            }
+            _ => return Err(format!("chain(..): the chain branches at {}", at(end))),
+        }
+    }
+    let (end, start) = (out.last().unwrap().end(), out[0].start());
+    if !near(end, start) {
+        return Err(format!(
+            "chain(..): the chain is open at {} and {}",
+            at(start),
+            at(end)
+        ));
+    }
+    // closed exactly: the last segment ends where the first starts
+    let last = out.pop().unwrap();
+    let last = rev(with_start(rev(last), start));
+    out.push(last);
+    Ok(Loop { segs: out })
+}
+
 fn outer_or_inner(sec: &Region, outer: bool) -> Result<Region, String> {
     let mut cx = forge_cam_geom::real::Ctx::new();
     let ex = forge_cam_geom::region::validate(&mut cx, sec).map_err(|e| format!("{e:?}"))?;
@@ -10040,7 +11829,13 @@ impl Cam {
     /// `feed_decimals`, so F = q / 10^k exactly) at most its feed limit. Decided exactly: q and
     /// the limits are compared as integers and f64 values scaled in outward-rounded arithmetic
     /// (a limit's scaled lower end), so a pass is never a rounding. The first violation.
-    fn runtime_limits(&self, oi: usize, ms: &[forge_post::Motion], feed_decimals: u32) -> Option<CheckOut> {
+    fn runtime_limits(
+        &self,
+        oi: usize,
+        ms: &[forge_post::Motion],
+        feed_decimals: u32,
+        inch: bool,
+    ) -> Option<CheckOut> {
         let s = &self.setups[self.ops[oi].setup];
         let m = self.lib.machine(&s.machine).ok()?;
         let fail = |value: f64, limit: f64, what: String, i: usize| CheckOut {
@@ -10057,8 +11852,8 @@ impl Cam {
         };
         // 10^k exactly (k ≤ 22, so the power is an exact f64), then the limit times it
         let k = feed_decimals.min(22) as i32;
-        let fs = 10f64.ipow(k);
-        let over = |q: i64| feed_over(q, k as u32, m.max_feed);
+        let fs = if inch { 10f64.ipow(k) / 25.4 } else { 10f64.ipow(k) };
+        let over = |q: i64| feed_over(q, k as u32, inch, m.max_feed);
         for (i, mo) in ms.iter().enumerate() {
             match *mo {
                 // |q| < 2^53: the integer is the f64
@@ -10442,6 +12237,65 @@ impl Cam {
             s.clearance,
             surfacing,
         );
+        // under compensation (`comp: "wear"`) the control moves the tool sideways by what its
+        // wear register holds, at most w, and the cutter in it may be up to w larger: every body
+        // is checked again grown by what that can move it (the cutter by 2w, the rest by w; a
+        // body moved by d lies in it grown by d), against the in-process stock (which holds the
+        // part) and the fixture. The cutter's own cut is the nominal one (the register set to
+        // the cutter's size puts its edge on the posted path's): the pass above.
+        if let Some((_, w0)) = self.ops[oi].comp {
+            // the wear rounded up to a multiple of 2^-20 mm (a larger wear is checked: sound),
+            // so the radii it is added to stay exact
+            let w = (w0 * 1048576.0).ceil() / 1048576.0;
+            let grown = tool.shape.grown(2.0 * w, w).map(|shape| ops::ToolUse {
+                shape,
+                ..tool.clone()
+            });
+            match grown {
+                Some(g) => {
+                    let mut s2 = certify_memo(
+                        posted,
+                        &g,
+                        (
+                            &[],
+                            "none (compensation pass: the in-process stock holds the part)",
+                        ),
+                        (&stages, &stages_key),
+                        (ffaces.as_slice(), &fixture_key),
+                        fclear,
+                        s.tol,
+                        s.clearance,
+                        surfacing,
+                    );
+                    for c in &mut s2.checks {
+                        c.other = format!("under compensation (wear up to {} mm): {}", mm(w0), c.other);
+                    }
+                    sum.clear = sum.clear && s2.clear;
+                    sum.pairs += s2.pairs;
+                    sum.cells += s2.cells;
+                    sum.least = sum.least.min(s2.least);
+                    sum.checks.extend(s2.checks);
+                }
+                None => {
+                    sum.clear = false;
+                    sum.checks.push(ops::CheckOut {
+                        rule: "compensation",
+                        verdict: "undecided",
+                        value: w,
+                        limit: 0.0,
+                        at: [f64::NAN; 3],
+                        tool_part: "tool",
+                        other: format!(
+                            "Cutter compensation: the tool grown by the wear ({} mm) cannot be made exactly (a radius plus the wear rounds); give a wear such as 0.125.",
+                            mm(w0)
+                        ),
+                        phase: "path",
+                        move_index: 0,
+                        path: 0,
+                    });
+                }
+            }
+        }
         if let Some(f) = &s.fixture {
             for c in &mut sum.checks {
                 if c.rule == "fixture_collision"
@@ -10459,6 +12313,159 @@ impl Cam {
             }
         }
         sum
+    }
+
+    /// The height above which a tool tip (every tool body's lowest point) keeps the setup's
+    /// clearance from everything a move is checked against: the part, the stock and the fixture
+    /// (or the support), each face with its μ, plus room. A rapid wholly at or above it is clear
+    /// in any axis order (Heights.lean `apart_of_heights`), so a control's dog-leg G00 there is
+    /// safe; below it a rapid is posted one axis at a time.
+    fn safe_z(&self, su: usize) -> f64 {
+        use forge_cam_geom::ival::Ival;
+        let s = &self.setups[su];
+        let ffaces = s.ffaces.get_or_init(|| match &s.fixture {
+            Some(f) => f.faces(),
+            None => vec![support_face(&s.stock)],
+        });
+        let mut top = s.stock.max[2];
+        for f in self.parts[s.part].faces.iter().chain(ffaces.iter()) {
+            top = top.max(Ival::pt(f.bbox[2].hi).add(Ival::pt(f.mu)).hi);
+        }
+        Ival::pt(top).add(Ival::pt(s.clearance)).add(Ival::pt(1e-3)).hi
+    }
+
+    /// The clear height of each setup the ops run in is above everything a tool must miss
+    /// (`safe_z`): every path is entered from above at it, from a tool change's Z home or the last
+    /// path's end at or above it, in whatever order the control moves the axes (the hypothesis of
+    /// apart_of_heights). Refused, typed (`LowClear`) with the fix, after the ops' own checks.
+    fn clear_heights(&self, op_ids: &[usize]) -> Result<(), (&'static str, String)> {
+        let mut order: Vec<usize> = vec![];
+        for &oi in op_ids {
+            let su = self.ops[oi].setup;
+            if !order.contains(&su) {
+                order.push(su);
+            }
+        }
+        for &su in &order {
+            let (c, zs) = (self.setups[su].heights.clear, self.safe_z(su));
+            if c.partial_cmp(&zs).is_none_or(|o| o.is_lt()) {
+                let top = self.setups[su].stock.max[2];
+                return Err((
+                    "LowClear",
+                    format!(
+                        "Setup `{}`'s clear height (z = {}) is not above everything a tool must miss (the part, the stock and the workholding reach z = {}, with the clearance): a tool coming down from a tool change, or between paths, could meet them. SetArg clear: {} (mm above the stock's top)",
+                        self.setups[su].name,
+                        mm(c),
+                        mm(zs - self.setups[su].clearance),
+                        mm((zs - top).ceil().max(1.0))
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// A program of several setups (its ops' setups, in the order they run) runs each in its
+    /// own work offset with a program stop before each but the first: refused, typed with the
+    /// fix, where the setups share an offset or the dialect has no offsets or no stop.
+    /// Whether setups a and b are indexed setups of the part as it sits on the table, held
+    /// alike: one runs after the other with no refixturing, only an index.
+    fn same_hold(&self, a: usize, b: usize) -> bool {
+        let (sa, sb) = (&self.setups[a], &self.setups[b]);
+        match (&sa.index, &sb.index) {
+            (Some(x), Some(y)) => {
+                sa.machine == sb.machine
+                    && self.original(sa.part) == self.original(sb.part)
+                    && x.part_stock == y.part_stock
+                    && x.part_fixture.as_ref().map(|f| (&f.name, f.boxes()))
+                        == y.part_fixture.as_ref().map(|f| (&f.name, f.boxes()))
+            }
+            _ => false,
+        }
+    }
+
+    fn setup_sequence(
+        &self,
+        op_ids: &[usize],
+        post: &str,
+        d: &forge_post::Dialect,
+    ) -> Result<(), (&'static str, String)> {
+        let mut order: Vec<usize> = vec![];
+        for &oi in op_ids {
+            let su = self.ops[oi].setup;
+            if !order.contains(&su) {
+                order.push(su);
+            }
+        }
+        // indexed setups: a post that writes rotary words, and every setup of the program
+        // indexed (one left out would run where the last index left the rotaries)
+        if let Some(&ix) = order.iter().find(|&&i| self.setups[i].index.is_some()) {
+            if d.template("rotary_index").is_empty() {
+                return Err((
+                    "NoRotaryIndex",
+                    format!(
+                        "Setup `{}` is indexed ({}), and the `{post}` post does not write it: {}. Post it on `linuxcnc` (RS274/NGC's A, B, C words) or `sinumerik-840d`",
+                        self.setups[ix].name,
+                        rotary_words(&self.setups[ix].index.as_ref().expect("indexed").joints),
+                        forge_post::work_plane_why(d)
+                    ),
+                ));
+            }
+            if let Some(&u) = order.iter().find(|&&i| self.setups[i].index.is_none()) {
+                return Err((
+                    "NotIndexed",
+                    format!(
+                        "Setup `{}` is not indexed and `{}` is: in one program it would run with the rotaries where the last index left them. SetArg up: \"+z\" on setup `{}` (its rotaries indexed home), or post it as its own program",
+                        self.setups[u].name, self.setups[ix].name, self.setups[u].name
+                    ),
+                ));
+            }
+        }
+        if order.len() < 2 {
+            return Ok(());
+        }
+        let names = order
+            .iter()
+            .map(|&i| format!("`{}`", self.setups[i].name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if d.template("wcs").is_empty() {
+            return Err((
+                "NoWorkOffsets",
+                format!(
+                    "The `{post}` post writes no work offset, so the setups {names} cannot run in one program: post each setup as its own program."
+                ),
+            ));
+        }
+        if d.template("program_stop").is_empty() {
+            return Err((
+                "NoProgramStop",
+                format!(
+                    "The `{post}` post states no program stop to refixture the part between the setups {names}: post each setup as its own program."
+                ),
+            ));
+        }
+        for (k, &b) in order.iter().enumerate() {
+            if let Some(&a) = order[..k]
+                .iter()
+                .find(|&&a| self.setups[a].wcs == self.setups[b].wcs)
+            {
+                let used: Vec<u32> = order.iter().map(|&i| self.setups[i].wcs).collect();
+                let free = (0..6).find(|w| !used.contains(w)).unwrap_or(5);
+                return Err((
+                    "SameWorkOffset",
+                    format!(
+                        "Setups `{}` and `{}` both run in G{}: each setup of one program needs its own work offset, set where its part sits. SetArg wcs: {free} on setup `{}` (G{})",
+                        self.setups[a].name,
+                        self.setups[b].name,
+                        54 + self.setups[b].wcs,
+                        self.setups[b].name,
+                        54 + free
+                    ),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Posts the setups' ops, reads the text back, and certifies the path the text means.
@@ -10479,11 +12486,39 @@ impl Cam {
             post: post.into(),
             text: None,
             lines: 0,
+            path_lines: vec![],
             error: None,
             code: None,
             round_trip: false,
+            inch: opts.inch,
+            post_file: None,
         };
-        let mut d = match forge_post::Dialect::get(post) {
+        // a built-in post by name, else the project's own `cam/posts/NAME.toml` (data only,
+        // sandboxed: forge_post::Dialect::user), its name its file's
+        let got = match forge_post::Dialect::get(post) {
+            Err(forge_post::PostError::UnknownDialect { name, mut known }) => match self.posts.get(post) {
+                Some((file, src)) => match forge_post::Dialect::user(src) {
+                    Ok(d) if d.name == post => {
+                        po.post_file = Some((file.clone(), src.clone()));
+                        Ok(d)
+                    }
+                    Ok(d) => Err(forge_post::PostError::Dialect(format!(
+                        "{file} names itself `{}`: a post's name is its file's (`{post}`)",
+                        d.name
+                    ))),
+                    Err(forge_post::PostError::Dialect(why)) => {
+                        Err(forge_post::PostError::Dialect(format!("{file}: {why}")))
+                    }
+                    Err(e) => Err(e),
+                },
+                None => {
+                    known.extend(self.posts.keys().cloned());
+                    Err(forge_post::PostError::UnknownDialect { name, known })
+                }
+            },
+            r => r,
+        };
+        let mut d = match got {
             Ok(d) => d,
             Err(e) => {
                 let (c, w) = post_words(&e, post);
@@ -10492,6 +12527,28 @@ impl Cam {
                 return po;
             }
         };
+        if let Some((f, _)) = &po.post_file {
+            self.warnings.push(format!(
+                "program `{name}` is posted with your own post {f}: its codes are yours, cited by no source; the text is read back and certified as with any post"
+            ));
+        }
+        // inches: the dialect's cited inch code and its inch number formats (refused, with the
+        // fix, where no source gives the code); the text is quantised in inches exactly and read
+        // back to mm exactly (mm_per_unit) before it is certified
+        if opts.inch {
+            d = match d.with(&forge_post::PostOptions {
+                inch: true,
+                ..Default::default()
+            }) {
+                Ok(d) => d,
+                Err(e) => {
+                    let (c, w) = post_words(&e, post);
+                    po.code = Some(c.into());
+                    po.error = Some(w);
+                    return po;
+                }
+            };
+        }
         // the program's own number formats: the text is quantised, read back and certified at
         // them, as at the dialect's
         if let Some(k) = opts.decimals {
@@ -10500,17 +12557,37 @@ impl Cam {
         if let Some(k) = opts.feed_decimals {
             d.feed_decimals = k;
         }
+        // an inch step coarser than a setup's tolerance: a coordinate exact in mm (a floor, a
+        // wall) may post up to half a step past it, which the certifier then refuses; say why
+        if d.inch {
+            let step = 254.0 / (10.0 * 10f64.ipow(d.decimals as i32));
+            for &si in setups {
+                let tol = self.setups[si].tol;
+                if step > tol {
+                    self.warnings.push(format!(
+                        "program `{name}`: in inches `{post}` writes {} decimals, a step of {step} mm, coarser than setup `{}`'s tol: {tol} mm: a cut may post past the tolerance and be refused (tol: {} or more, or units: \"mm\")",
+                        d.decimals,
+                        self.setups[si].name,
+                        (2.0 * step * 1000.0).ceil() / 1000.0
+                    ));
+                }
+            }
+        }
         let mut recs = vec![];
         // a control with no cited probe move but cited probing macros (Renishaw Inspection
         // Plus on Haas): a probe path is written with the macros
         let macros = d.template("probe_move").is_empty() && !d.template("probe_surface").is_empty();
         // posting errors found while writing the records (a probe move the macros cannot say)
         let mut refused: Option<String> = None;
+        // a canned cycle traversing between holes under `safe_z` (refused after the checks)
+        let mut low_cycle: Option<String> = None;
         let mut current_tool: Option<u32> = None;
         // where the last path left the tool, in the part's frame
         let mut last: Option<(usize, [f64; 3])> = None;
         // each op's records, and which records are whose
         let mut spans: Vec<(usize, usize, usize, usize)> = vec![];
+        // each index record and its setup (a frames dialect's frames follow from them)
+        let mut index_recs: Vec<(usize, usize)> = vec![];
         let op_ids: Vec<usize> = (0..self.ops.len())
             .filter(|&i| {
                 setups.contains(&self.ops[i].setup)
@@ -10519,14 +12596,89 @@ impl Cam {
             })
             .collect();
         po.ops = op_ids.clone();
+        // several setups in one program: each runs in its own work offset (the control has one
+        // per setup, each set where its part sits), with a program stop before each one but
+        // the first (to refixture), or none is posted
+        if let Err((c, e)) = self.setup_sequence(&op_ids, post, &d) {
+            po.code = Some(c.into());
+            po.error = Some(e);
+            return po;
+        }
+        let mut cur_setup: Option<usize> = None;
         for &oi in &op_ids {
             let op = &self.ops[oi];
             let s = &self.setups[op.setup];
             let o = s.origin;
             let w = |p: [f64; 3]| [p[0] - o[0], p[1] - o[1], p[2] - o[2]];
+            if let Some(cs) = cur_setup
+                && cs != op.setup
+            {
+                // the last setup's end: spindle and coolant off, Z home, and the stop; the next
+                // setup's tool is called afresh (spindle and coolant with it). Between two
+                // indexed setups of the part as it sits on the table: no stop, the index below
+                if current_tool.is_some() {
+                    recs.push(Rec::SpindleStop);
+                    recs.push(Rec::Coolant(forge_post::Coolant::Off));
+                }
+                if post != "grbl" {
+                    recs.push(Rec::Home);
+                }
+                if !self.same_hold(cs, op.setup) {
+                    recs.push(Rec::Comment(format!(
+                        "setup {}: refixture the part, set its work offset G{}, then cycle start",
+                        s.name,
+                        54 + s.wcs
+                    )));
+                    recs.push(Rec::Stop);
+                }
+                current_tool = None;
+                last = None;
+            }
+            // a stop the user placed before the op: spindle and coolant off and Z home, as at a
+            // setup's end, the message, then M00 (or M01); the tool is called afresh after it
+            if let Some((optional, msg)) = &op.stop {
+                if current_tool.is_some() {
+                    recs.push(Rec::SpindleStop);
+                    recs.push(Rec::Coolant(forge_post::Coolant::Off));
+                }
+                if post != "grbl" {
+                    recs.push(Rec::Home);
+                }
+                recs.push(Rec::Comment(msg.clone()));
+                recs.push(if *optional { Rec::OptionalStop } else { Rec::Stop });
+                current_tool = None;
+                last = None;
+            }
+            // an indexed setup's start: the tool retracted, the rotaries turned (one rapid
+            // block), its work offset
+            if cur_setup != Some(op.setup)
+                && let Some(ix) = &s.index
+            {
+                if cur_setup.is_none() && post != "grbl" {
+                    recs.push(Rec::Home);
+                }
+                recs.push(Rec::Comment(format!(
+                    "setup {}: index {}",
+                    s.name,
+                    rotary_words(&ix.joints)
+                )));
+                let cyclic = |n: &str| {
+                    crate::machines::record(&s.machine)
+                        .and_then(|d| d.joint_index(n).map(|j| d.joints[j].cyclic))
+                        .unwrap_or(false)
+                };
+                index_recs.push((recs.len(), op.setup));
+                recs.push(Rec::Index(
+                    ix.joints
+                        .iter()
+                        .map(|(n, v)| (n.chars().next().unwrap_or('?'), *v, cyclic(n)))
+                        .collect(),
+                ));
+            }
             recs.push(Rec::Comment(format!("{} ({})", op.name, op.kind)));
-            if current_tool.is_none() {
+            if cur_setup != Some(op.setup) {
                 recs.push(Rec::Wcs(s.wcs));
+                cur_setup = Some(op.setup);
             }
             // a hole plan's several tools: one path each
             for (pi, p) in op.paths.iter().enumerate() {
@@ -10574,7 +12726,16 @@ impl Cam {
                     recs.push(Rec::Coolant(forge_post::Coolant::Off));
                 } else {
                     recs.push(Rec::Spindle { rpm, cw: true });
-                    recs.push(Rec::Coolant(opts.coolant.unwrap_or(p.coolant)));
+                    // the op's own, else the program's, else the path's
+                    recs.push(Rec::Coolant(op.coolant.or(opts.coolant).unwrap_or(p.coolant)));
+                }
+                // in from above: to the clear height over the start (the move from the tool change
+                // or the last path, at or above it, is clear by heights), then down to the start,
+                // a move of this path, checked
+                let clear = s.heights.clear;
+                let zs = self.safe_z(op.setup);
+                if p.start[2] < clear {
+                    recs.push(Rec::Rapid(w([p.start[0], p.start[1], clear])));
                 }
                 recs.push(Rec::Rapid(w(p.start)));
                 let mut cur = p.start;
@@ -10592,7 +12753,9 @@ impl Cam {
                         let from = cur;
                         match *m {
                             PMove::Rapid { to } => {
-                                recs.push(Rec::Rapid(w(to)));
+                                for l in rapid_legs(cur, to, zs) {
+                                    recs.push(Rec::Rapid(w(l)));
+                                }
                                 cur = to;
                             }
                             PMove::Line { to, f, .. } => {
@@ -10630,6 +12793,11 @@ impl Cam {
                             }
                         }
                     }
+                    // out to the clear height, a move of this path (checked), before Z home
+                    if cur[2] < clear {
+                        cur = [cur[0], cur[1], clear];
+                        recs.push(Rec::Rapid(w(cur)));
+                    }
                     recs.push(Rec::ProbeOn(false));
                     recs.push(Rec::Home);
                     last = Some((op.setup, cur));
@@ -10648,7 +12816,49 @@ impl Cam {
                         }
                     )
                 };
+                // cutter radius compensation (`comp: "wear"`): on before each loop's lead-in line
+                // (the first feed in XY after its plunge), off before its lead-out's last line
+                // (forge-post's rule: comp switches only before a straight feed in XY)
+                let mut comp_on = false;
+                let comp = op.comp.map(|(side, _)| (side, self.tools[p.tool].t));
                 for (mi, m) in p.moves.iter().enumerate() {
+                    if let Some((side, dnum)) = comp {
+                        let cut_line = matches!(
+                            m,
+                            PMove::Line {
+                                phase: Phase::Cut,
+                                ..
+                            }
+                        );
+                        let after_plunge = mi > 0
+                            && matches!(
+                                p.moves[mi - 1],
+                                PMove::Line {
+                                    phase: Phase::Plunge,
+                                    ..
+                                }
+                            );
+                        let loop_ends = matches!(
+                            p.moves.get(mi + 1),
+                            None | Some(PMove::Rapid { .. })
+                                | Some(PMove::Line {
+                                    phase: Phase::Link,
+                                    ..
+                                })
+                        );
+                        if cut_line && after_plunge && !comp_on {
+                            recs.push(Rec::Comp(Some((side, dnum))));
+                            comp_on = true;
+                        } else if cut_line && loop_ends && comp_on {
+                            recs.push(Rec::Comp(None));
+                            comp_on = false;
+                        } else if comp_on && !matches!(m, PMove::Line { .. } | PMove::Arc { .. }) {
+                            refused.get_or_insert(format!(
+                                "{}: cutter compensation is on through a move that is not a feed (comp: \"wear\" needs each loop entered and left by its leads' lines)",
+                                op.name
+                            ));
+                        }
+                    }
                     if is_hop(m) && (mi == 0 || !is_hop(&p.moves[mi - 1])) {
                         let n = p.moves[mi..].iter().take_while(|m| is_hop(m)).count();
                         recs.push(Rec::Comment(format!("HOP {n}")));
@@ -10678,13 +12888,20 @@ impl Cam {
                         cur = from;
                         continue;
                     }
-                    recs.push(match *m {
+                    let rec = match *m {
                         // the control searches as far as the overtravel past the contact
                         PMove::Probe { to, f, over, .. } => Rec::Probe {
                             to: w(probe_end(from, to, over)),
                             f,
                         },
-                        PMove::Rapid { to } => Rec::Rapid(w(to)),
+                        PMove::Rapid { to } => {
+                            let legs = rapid_legs(from, to, zs);
+                            let (last, before) = legs.split_last().expect("a rapid has an end");
+                            for l in before {
+                                recs.push(Rec::Rapid(w(*l)));
+                            }
+                            Rec::Rapid(w(*last))
+                        }
                         PMove::Line { to, f, .. } => Rec::Line(w(to), f),
                         PMove::Arc { to, c, cw, f } => Rec::Arc {
                             to: w(to),
@@ -10701,17 +12918,30 @@ impl Cam {
                             q,
                             dwell,
                             f,
-                        } => Rec::Cycle {
-                            kind,
-                            holes: vec![[holes[0] - o[0], holes[1] - o[1]]],
-                            z: z - o[2],
-                            r: r - o[2],
-                            clear: clear - o[2],
-                            q,
-                            dwell,
-                            f,
-                        },
-                    });
+                        } => {
+                            // the control traverses between holes at the cycle's clear height
+                            // in its own axis order: above everything, or not posted
+                            if clear.partial_cmp(&zs).is_none_or(|o| o.is_lt()) {
+                                low_cycle.get_or_insert(format!(
+                                    "op `{}`: its cycle traverses between holes at z = {}, below what a tool must miss (z = {}): SetArg retract: higher (a dog-leg traverse there is not checked)",
+                                    op.name,
+                                    mm(clear),
+                                    mm(zs)
+                                ));
+                            }
+                            Rec::Cycle {
+                                kind,
+                                holes: vec![[holes[0] - o[0], holes[1] - o[1]]],
+                                z: z - o[2],
+                                r: r - o[2],
+                                clear: clear - o[2],
+                                q,
+                                dwell,
+                                f,
+                            }
+                        }
+                    };
+                    recs.push(rec);
                 }
                 // where this path leaves the tool (the part's frame)
                 let mut at = p.start;
@@ -10725,6 +12955,12 @@ impl Cam {
                         }
                         PMove::Cycle { holes, clear, .. } => at = [holes[0], holes[1], clear],
                     }
+                }
+                // every path ends at or above the clear height, the way up a move of this path
+                // (checked): the next path, or a tool change's Z home, starts from above
+                if at[2] < clear {
+                    at = [at[0], at[1], clear];
+                    recs.push(Rec::Rapid(w(at)));
                 }
                 last = Some((op.setup, at));
                 spans.push((oi, pi, start, recs.len()));
@@ -10752,13 +12988,99 @@ impl Cam {
         if post != "grbl" {
             recs.push(Rec::Home);
         }
+        // a dialect that states no coolant code (SINUMERIK's are the machine maker's M codes):
+        // no coolant record is written; one the program asks for is refused, with the fix
+        if d.template("coolant_off").is_empty()
+            && let Some(c) = recs.iter().find_map(|r| match r {
+                Rec::Coolant(c) if *c != forge_post::Coolant::Off => Some(*c),
+                _ => None,
+            })
+        {
+            po.code = Some("NoCoolant".into());
+            po.error = Some(format!(
+                "The `{post}` post writes no coolant code (its control's coolant M codes are the machine maker's), and the program asks for {c:?} coolant: SetArg coolant: \"off\" on the program (and switch the coolant at the machine), or post on a dialect that writes it"
+            ));
+            return po;
+        }
+        let drop_coolant = d.template("coolant_off").is_empty();
+        // a dialect that turns the program into the indexed setup's frame (SINUMERIK TRAORI and
+        // AROT): the frame on before the first move after each index, tool change or home
+        // retract, and off before each home retract (neither a retract nor a tool change is
+        // read under TRAORI); the spans moved to match
+        let frames = !d.template("frame_rot").is_empty() && !index_recs.is_empty();
+        if frames || drop_coolant {
+            let mut out: Vec<Rec> = Vec::with_capacity(recs.len() + 8);
+            // where each old record went
+            let mut at: Vec<usize> = Vec::with_capacity(recs.len() + 1);
+            let mut cur: Option<&IndexIn> = None;
+            let mut on = false;
+            let mut want = false;
+            for (i, r) in recs.iter().enumerate() {
+                if let Some((_, su)) = index_recs.iter().find(|(k, _)| *k == i) {
+                    cur = self.setups[*su].index.as_ref();
+                    want = true;
+                }
+                let motion = matches!(
+                    r,
+                    Rec::Rapid(_) | Rec::Line(..) | Rec::Arc { .. } | Rec::Cycle { .. } | Rec::Probe { .. }
+                );
+                if drop_coolant && matches!(r, Rec::Coolant(_)) {
+                    at.push(out.len());
+                    continue;
+                }
+                match r {
+                    _ if !frames => {}
+                    Rec::Home if on => {
+                        out.push(Rec::Frame(None));
+                        on = false;
+                        want = true;
+                    }
+                    Rec::ToolChange { .. } => want = true,
+                    _ if motion && want && !on => {
+                        if let Some(ix) = cur {
+                            match &ix.arot {
+                                Ok(v) => out.push(Rec::Frame(Some(v.clone()))),
+                                Err(e) => {
+                                    po.code = Some("NoFrames".into());
+                                    po.error = Some(format!(
+                                        "The `{post}` post turns the program into the setup's frame (TRAORI, AROT), and it cannot here: {e}. Post it on `linuxcnc` (the rotary words alone)"
+                                    ));
+                                    return po;
+                                }
+                            }
+                            on = true;
+                        }
+                        want = false;
+                    }
+                    _ => {}
+                }
+                at.push(out.len());
+                out.push(r.clone());
+            }
+            at.push(out.len());
+            // a span's records stay its own: its end before whatever was put before the next
+            for sp in spans.iter_mut() {
+                let (a, b) = (sp.2, sp.3);
+                let end = if b < recs.len() { at[b] } else { out.len() };
+                // (a frame-off put before record b belongs before it, outside the span)
+                let end = if b < recs.len() && matches!(out.get(end.wrapping_sub(1)), Some(Rec::Frame(None)))
+                {
+                    end - 1
+                } else {
+                    end
+                };
+                *sp = (sp.0, sp.1, at[a], end.max(at[a]));
+            }
+            recs = out;
+        }
         let program = forge_post::Program {
             number,
             title: name.into(),
             recs,
         };
-        let q = match forge_post::quantize(&program, &d) {
-            Ok(q) => q,
+        // the quantised program, and where each of the program's records went in it
+        let (q, rec_map) = match forge_post::quantize_mapped(&program, &d) {
+            Ok(x) => x,
             Err(e) => {
                 let (c, w) = post_words(&e, post);
                 po.code = Some(c.into());
@@ -10790,20 +13112,102 @@ impl Cam {
                     }
                 }
                 po.lines = txt.lines().count();
+                // each path's lines, from its first motion record to its last: its records
+                // through quantize's map (a record written as nothing maps to the next), then the
+                // printer's (the same text, `print` being `print_mapped`'s)
+                if let Ok((mapped, starts)) = forge_post::print_mapped(&q, &d) {
+                    debug_assert_eq!(mapped, txt);
+                    use forge_post::QRec;
+                    let motion = |i: &usize| {
+                        matches!(
+                            q.recs[*i],
+                            QRec::Rapid(_)
+                                | QRec::Line(..)
+                                | QRec::Arc { .. }
+                                | QRec::Cycle { .. }
+                                | QRec::Probe(..)
+                        )
+                    };
+                    po.path_lines = spans
+                        .iter()
+                        .filter_map(|&(oi, _, s, e)| {
+                            let (s, e) = (rec_map[s], rec_map[e]);
+                            let first = (s..e).find(motion)?;
+                            let last = (s..e).rev().find(motion)?;
+                            Some((oi, starts[first], starts[last + 1] - 1))
+                        })
+                        .collect();
+                }
                 po.text = Some(txt);
             }
             Err(e) => {
                 po.code = Some("RoundTrip".into());
-                po.error = Some(format!(
-                    "The posted text does not read back as the path it was made from ({e}): a fault in the `{post}` post, not in the document; please report it."
-                ));
+                po.error = Some(match &po.post_file {
+                    // the user's own post: its templates write a text that reads back otherwise
+                    Some((f, _)) => format!(
+                        "The posted text does not read back as the path it was made from ({e}): your post {f} writes codes that mean something else; `forgecad post check {f}` shows where."
+                    ),
+                    None => format!(
+                        "The posted text does not read back as the path it was made from ({e}): a fault in the `{post}` post, not in the document; please report it."
+                    ),
+                });
                 return po;
             }
         }
+        // the text read back runs each op in its setup's work offset, and stops before each
+        // setup but the first (the round trip has made the text these records)
+        if let Err(e) = setup_records(
+            &q.recs,
+            &spans,
+            |oi| {
+                let s = &self.setups[self.ops[oi].setup];
+                let want = s.index.as_ref().map(|ix| {
+                    ix.joints
+                        .iter()
+                        .map(|(n, v)| {
+                            let cyc = crate::machines::record(&s.machine)
+                                .and_then(|m| m.joint_index(n).map(|j| m.joints[j].cyclic))
+                                .unwrap_or(false);
+                            (
+                                n.chars().next().unwrap_or('?'),
+                                forge_post::quant(*v, d.decimals).unwrap_or(i64::MIN),
+                                cyc,
+                            )
+                        })
+                        .collect()
+                });
+                (self.ops[oi].setup, s.wcs, want)
+            },
+            forge_post::quant(360.0, d.decimals).unwrap_or(360),
+        ) {
+            po.code = Some("SetupSequence".into());
+            po.error = Some(format!(
+                "The posted text does not run its setups apart ({e}): a fault in the `{post}` post, not in the document; please report it."
+            ));
+            po.text = None;
+            po.lines = 0;
+            po.round_trip = false;
+            return po;
+        }
         // certify what the text means: each op's records, quantised, as motion, back in the
         // part's frame
-        let scale = 10f64.ipow(d.decimals as i32);
-        let fscale = 10f64.ipow(d.feed_decimals as i32);
+        // one text unit in mm, exactly num / den: 10^-k mm, or 25.4 · 10^-k mm in inches (a
+        // length or feed q is then q · num / den mm, one rounding; for mm the division by 10^k
+        // it always was, bit for bit)
+        let (un, ud) = q.mm_per_unit();
+        let (fun, fud) = forge_post::QProgram {
+            number: 0,
+            title: String::new(),
+            recs: vec![],
+            decimals: d.feed_decimals,
+            feed_decimals: d.feed_decimals,
+            inch: q.inch,
+        }
+        .mm_per_unit();
+        let (un, ud, fun, fud) = (un as f64, ud as f64, fun as f64, fud as f64);
+        let scale = |x: i64| x as f64 * un / ud;
+        let fscale = |x: i64| x as f64 * fun / fud;
+        let to_units = |x: f64| x * ud / un;
         // each path read back and certified on its own (a function of the program's records
         // and the op, reading `self` only), on up to the threads there are; taken into the ops
         // after, in the paths' order, as before (the memos' state carried to the threads)
@@ -10838,9 +13242,9 @@ impl Cam {
                             phase: Phase::Hop,
                             ..
                         } => Some([
-                            (to[0] - o[0]) * scale,
-                            (to[1] - o[1]) * scale,
-                            (to[2] - o[2]) * scale,
+                            to_units(to[0] - o[0]),
+                            to_units(to[1] - o[1]),
+                            to_units(to[2] - o[2]),
                         ]),
                         _ => None,
                     })
@@ -10850,14 +13254,8 @@ impl Cam {
                     Err(k) => (vec![false; ms.len()], Some(k)),
                 };
                 // G5's runtime half: what the text commands the spindle and the feed, as read back
-                let runtime = self.runtime_limits(oi, &ms, d.feed_decimals);
-                let back = |p: [i64; 3]| {
-                    [
-                        p[0] as f64 / scale + o[0],
-                        p[1] as f64 / scale + o[1],
-                        p[2] as f64 / scale + o[2],
-                    ]
-                };
+                let runtime = self.runtime_limits(oi, &ms, d.feed_decimals, q.inch);
+                let back = |p: [i64; 3]| [scale(p[0]) + o[0], scale(p[1]) + o[1], scale(p[2]) + o[2]];
                 let path = &self.ops[oi].paths[pi];
                 // the planned probe moves' overtravel and window, in order (the text carries only
                 // the end of the search)
@@ -10889,25 +13287,21 @@ impl Cam {
                                     + (to[1] - at[1]).ipow(2)
                                     + (to[2] - at[2]).ipow(2))
                                 .sqrt();
-                                let fa = *f as f64 / fscale;
+                                let fa = fscale(*f);
                                 lc += l;
                                 time += if fa > 0.0 { l / fa * 60.0 } else { 0.0 };
                                 probe_from = None;
                                 at = to;
                                 continue;
                             }
-                            (
-                                to,
-                                if hop_at[mk] { Phase::Hop } else { Phase::Cut },
-                                *f as f64 / fscale,
-                            )
+                            (to, if hop_at[mk] { Phase::Hop } else { Phase::Cut }, fscale(*f))
                         }
                         forge_post::Motion::Arc { to, c, cw, f, full } => {
                             let t = back(*to);
                             if start.is_none() {
                                 start = Some(t);
                             }
-                            let cc = [c[0] as f64 / scale + o[0], c[1] as f64 / scale + o[1]];
+                            let cc = [scale(c[0]) + o[0], scale(c[1]) + o[1]];
                             let r = ((at[0] - cc[0]).ipow(2) + (at[1] - cc[1]).ipow(2)).sqrt();
                             // its length: the turn it sweeps (as the control reads it: a whole turn
                             // when `full`), with the height it climbs; its time at its feed
@@ -10926,13 +13320,13 @@ impl Cam {
                             }
                             let l = ((r * sweep).ipow(2) + (t[2] - at[2]).ipow(2)).sqrt();
                             lc += l;
-                            let fa = *f as f64 / fscale;
+                            let fa = fscale(*f);
                             time += if fa > 0.0 { l / fa * 60.0 } else { 0.0 };
                             moves.push(PMove::Arc {
                                 to: t,
-                                c: [c[0] as f64 / scale + o[0], c[1] as f64 / scale + o[1]],
+                                c: [scale(c[0]) + o[0], scale(c[1]) + o[1]],
                                 cw: *cw,
-                                f: *f as f64 / fscale,
+                                f: fscale(*f),
                             });
                             at = t;
                             column = None;
@@ -10942,16 +13336,14 @@ impl Cam {
                         // next protected move names every axis), a protected move is a feed move, a
                         // single-surface measure is a probe move that returns to its start
                         forge_post::Motion::ProbeOn(_) => continue,
-                        forge_post::Motion::ProbeProtected(p, f) => {
-                            (back(*p), Phase::Link, *f as f64 / fscale)
-                        }
+                        forge_post::Motion::ProbeProtected(p, f) => (back(*p), Phase::Link, fscale(*f)),
                         forge_post::Motion::ProbeSurface { axis, at: sv, q, .. } => {
                             let k = *axis as usize;
-                            let surf = *sv as f64 / scale + o[k];
+                            let surf = scale(*sv) + o[k];
                             let sgn = if surf >= at[k] { 1.0 } else { -1.0 };
                             let mut to = at;
                             to[k] = if k == 2 { surf } else { surf - sgn * ball_r };
-                            let over = *q as f64 / scale;
+                            let over = scale(*q);
                             let (_, entry) = planned_probes.next().unwrap_or((0.0, 0.0));
                             let l = (to[k] - at[k]).abs() + over;
                             lc += 2.0 * l;
@@ -10982,7 +13374,7 @@ impl Cam {
                                 at
                             };
                             // the search's time is at most its whole length at its feed
-                            let fa = *f as f64 / fscale;
+                            let fa = fscale(*f);
                             lc += l;
                             time += if fa > 0.0 { l / fa * 60.0 } else { 0.0 };
                             moves.push(PMove::Probe {
@@ -11212,6 +13604,11 @@ impl Cam {
                     }
                     "holder_collision" => "SetArg stickout: a longer stick-out, or a smaller holder".into(),
                     "rapid_clear" => "SetArg clear: a higher clearance height".into(),
+                    "bad_limit" => match c.other.as_str() {
+                        "tolerance" => "SetArg tol: 0.01 (the setup's), a length of at least 0 mm".into(),
+                        "fixture clearance" => "SetArg clearance: 1 (the fixture's), a length over 0 mm".into(),
+                        _ => "SetArg clearance: 0.1 (the setup's), a length over 0 mm".into(),
+                    },
                     _ => "SetArg leave: leave stock, or choose a smaller tool".into(),
                 });
             }
@@ -11222,6 +13619,18 @@ impl Cam {
             .filter(|o| setups.contains(&o.setup) && o.status != "built")
             .map(|o| o.name.as_str())
             .collect();
+        if refused.is_empty() {
+            // the moves between paths (and a cycle's between holes) are clear in any axis
+            // order only above everything: refused, with the fix, where they are not
+            let low = self
+                .clear_heights(&po.ops)
+                .and_then(|()| low_cycle.map_or(Ok(()), |e| Err(("LowClear", e))));
+            if let Err((c, e)) = low {
+                po.code = Some(c.into());
+                po.error = Some(e);
+                po.text = None;
+            }
+        }
         if !refused.is_empty() {
             po.code = Some("NotReleased".into());
             po.error = Some(format!(
@@ -11332,6 +13741,40 @@ impl Cam {
                             ("retract", n(s.heights.retract)),
                         ]),
                     ),
+                    (
+                        "rotary",
+                        match &s.index {
+                            None => Json::Null,
+                            Some(ix) => {
+                                let js = |v: &[(String, f64)]| {
+                                    Json::obj(v.iter().map(|(k, x)| (k.as_str(), n(*x))).collect())
+                                };
+                                Json::obj(vec![
+                                    ("joints", js(&ix.joints)),
+                                    ("words", Json::Str(rotary_words(&ix.joints))),
+                                    (
+                                        "alternatives",
+                                        Json::Arr(ix.alternatives.iter().map(|a| js(a)).collect()),
+                                    ),
+                                    ("at", s.at.map_or(Json::Null, v3)),
+                                    ("at_traori", v3(ix.at_traori)),
+                                    (
+                                        "frame",
+                                        match &ix.arot {
+                                            Ok(v) => Json::Str(
+                                                v.iter()
+                                                    .map(|(a, x)| format!("AROT {a}{}", mm(*x)))
+                                                    .collect::<Vec<_>>()
+                                                    .join("; "),
+                                            ),
+                                            Err(e) => Json::Str(format!("not posted: {e}")),
+                                        },
+                                    ),
+                                    ("up", v3([ix.turn.m[2][0], ix.turn.m[2][1], ix.turn.m[2][2]])),
+                                ])
+                            }
+                        },
+                    ),
                 ])
             })
             .collect();
@@ -11418,6 +13861,10 @@ impl Cam {
                     ("kind", Json::Str(o.kind.into())),
                     ("setup", Json::Str(self.setups[o.setup].name.clone())),
                     ("status", Json::Str(o.status.into())),
+                    (
+                        "held",
+                        o.held.as_ref().map_or(Json::Null, |h| Json::Str(h.clone())),
+                    ),
                     ("tool", tool.unwrap_or(Json::Null)),
                     (
                         "plan",
@@ -11528,6 +13975,13 @@ impl Cam {
                     ("post", Json::Str(p.post.clone())),
                     ("lines", n(p.lines as f64)),
                     ("round_trip", p.round_trip.into()),
+                    ("units", Json::Str(if p.inch { "inch" } else { "mm" }.into())),
+                    (
+                        "post_file",
+                        p.post_file
+                            .as_ref()
+                            .map_or(Json::Null, |(f, _)| Json::Str(f.clone())),
+                    ),
                     (
                         "certified",
                         Json::Str(
@@ -11573,6 +14027,44 @@ impl Cam {
             ("ops", Json::Arr(ops)),
             ("blocking", Json::Arr(blocking)),
             ("fixes", Json::Arr(fixes)),
+            (
+                "machines",
+                Json::Arr(
+                    self.machines
+                        .iter()
+                        .map(|m| {
+                            Json::obj(vec![
+                                ("setup", Json::Str(m.setup.clone())),
+                                ("machine", Json::Str(m.machine.clone())),
+                                ("checked_against", Json::Str(m.against.clone())),
+                                (
+                                    "geometry",
+                                    Json::Arr(
+                                        m.geometry
+                                            .iter()
+                                            .map(|(b, g)| {
+                                                Json::obj(vec![("body", Json::Str(b.clone())), ("on", Json::Str(g.clone()))])
+                                            })
+                                            .collect(),
+                                    ),
+                                ),
+                                (
+                                    "uncontained",
+                                    Json::Arr(
+                                        m.gaps
+                                            .iter()
+                                            .map(|(b, mm)| {
+                                                Json::obj(vec![("body", Json::Str(b.clone())), ("mm", Json::Num(*mm))])
+                                            })
+                                            .collect(),
+                                    ),
+                                ),
+                                ("words", Json::Str(m.words())),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
             ("suggestions", Json::Arr(suggestions)),
             ("programs", Json::Arr(programs)),
             (
@@ -11748,6 +14240,7 @@ impl Cam {
             clear: s.heights.clear,
             retract: s.heights.retract,
             fixture: s.fixture.as_ref(),
+            index: s.index.as_ref(),
         })
     }
 
@@ -11869,14 +14362,20 @@ mod feed_tests {
     /// outward-rounded bound.
     #[test]
     fn a_feed_at_the_limit_passes_and_one_step_over_fails() {
-        assert!(!feed_over(100_000, 1, 10_000.0));
-        assert!(feed_over(100_001, 1, 10_000.0));
-        assert!(!feed_over(10_000, 0, 10_000.0));
-        assert!(feed_over(10_001, 0, 10_000.0));
-        assert!(!feed_over(5_000_000, 3, 5_000.0));
-        assert!(feed_over(37_264, 1, 3726.3));
-        assert!(!feed_over(37_262, 1, 3726.3));
-        assert!(feed_over(1, 1, f64::NAN));
+        assert!(!feed_over(100_000, 1, false, 10_000.0));
+        assert!(feed_over(100_001, 1, false, 10_000.0));
+        assert!(!feed_over(10_000, 0, false, 10_000.0));
+        assert!(feed_over(10_001, 0, false, 10_000.0));
+        assert!(!feed_over(5_000_000, 3, false, 5_000.0));
+        assert!(feed_over(37_264, 1, false, 3726.3));
+        assert!(!feed_over(37_262, 1, false, 3726.3));
+        assert!(feed_over(1, 1, false, f64::NAN));
+        // inches: 393.7 in/min is 9999.98 mm/min, 393.8 is 10002.52
+        assert!(!feed_over(3937, 1, true, 10_000.0));
+        assert!(feed_over(3938, 1, true, 10_000.0));
+        assert!(!feed_over(3937, 1, true, 9999.99));
+        assert!(feed_over(3937, 1, true, 9999.979));
+        assert!(feed_over(1, 1, true, f64::NAN));
     }
 }
 

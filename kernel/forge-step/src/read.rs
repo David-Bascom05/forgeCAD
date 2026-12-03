@@ -18,6 +18,8 @@ use std::collections::BTreeMap;
 pub struct Solid {
     pub entity: u32,
     pub name: String,
+    /// Its colour as the file styles it (`STYLED_ITEM` down to `COLOUR_RGB`), 0..1 each.
+    pub colour: Option<[f64; 3]>,
     pub body: Body,
     /// The body's integrals as the read worked them out to check it (to 1e-6), where it could.
     pub mass: Option<forge_topo::mass::MassProps>,
@@ -53,6 +55,8 @@ pub struct Stats {
     /// What an assembly asks that is not done (`Body::unplaced`): parts moved from where they stand,
     /// and parts used more than once.
     pub assembly: usize,
+    /// The occurrence walk skipped a declared use or reached its traversal bound.
+    pub incomplete_placements: bool,
 }
 
 pub struct Imported {
@@ -60,6 +64,9 @@ pub struct Imported {
     pub refusals: Vec<Refusal>,
     /// Each use of a solid in the file's assembly, where it has one (`occurrences`).
     pub occurrences: Vec<Occurrence>,
+    /// The file's products as an assembly: each definition once, with its own solids and its uses
+    /// of others (`products`). Empty where the file has no product structure.
+    pub products: Vec<Product>,
     pub schema: String,
     pub system: String,
     pub stats: Stats,
@@ -1836,6 +1843,7 @@ pub(crate) fn curve_off_surface(text: &[u8], lim: &Limits) -> Result<f64, Import
 /// `only_measure`: as far as what the file's geometry misses by, and no bodies.
 fn read_file(text: &[u8], lim: &Limits, only_measure: bool) -> Result<Imported, ImportError> {
     let f = parse(text, lim).map_err(ImportError::Parse)?;
+    let styled = colours(&f);
     let mut stats = Stats::default();
     let mut refusals = Vec::new();
     let mut solids = Vec::new();
@@ -1885,11 +1893,11 @@ fn read_file(text: &[u8], lim: &Limits, only_measure: bool) -> Result<Imported, 
             ctx_of.entry(shell).or_insert(c);
         }
     }
-    let mut uses = Vec::new();
+    let (mut uses, mut products) = (Vec::new(), Vec::new());
     if let Some(u) = any_ctx.and_then(|c| units_of(&f, c)) {
         stats.assembly = assembly_asks(&f, &Reader { f: &f, u, depth: 0 });
         if !only_measure {
-            uses = occurrences(&f, &Reader { f: &f, u, depth: 0 });
+            (uses, products, stats.incomplete_placements) = occurrences(&f, &Reader { f: &f, u, depth: 0 });
         }
     }
     for (id, r) in roots {
@@ -1988,6 +1996,7 @@ fn read_file(text: &[u8], lim: &Limits, only_measure: bool) -> Result<Imported, 
                             solids.push(Solid {
                                 entity: id,
                                 name,
+                                colour: styled.get(&id).copied(),
                                 body,
                                 mass,
                             })
@@ -2011,6 +2020,7 @@ fn read_file(text: &[u8], lim: &Limits, only_measure: bool) -> Result<Imported, 
         solids,
         refusals,
         occurrences: uses,
+        products,
         schema: f.schema.clone(),
         system: f.system.clone(),
         stats,
@@ -2023,6 +2033,29 @@ fn read_file(text: &[u8], lim: &Limits, only_measure: bool) -> Result<Imported, 
 pub struct Occurrence {
     pub solid: u32,
     pub path: Vec<String>,
+    /// Product path with named uses (for example PCB reference designators) in place of
+    /// product names where provided by the exporter.
+    pub instance_path: Vec<String>,
+    pub frame: Frame,
+}
+
+/// One product definition of a file's assembly: its name, the solids its own shape holds, and its
+/// uses of other products (indices into the same list), each placed in this product's coordinates.
+#[derive(Clone, Debug)]
+pub struct Product {
+    pub name: String,
+    pub solids: Vec<u32>,
+    pub uses: Vec<Use>,
+    /// Used by no other product: a top of the file's assembly.
+    pub top: bool,
+}
+
+/// One use of a product inside another: the product used, the use's own name where the file gives
+/// one (else empty), and where it stands in the user's coordinates (mm).
+#[derive(Clone, Debug)]
+pub struct Use {
+    pub child: usize,
+    pub name: String,
     pub frame: Frame,
 }
 
@@ -2030,7 +2063,8 @@ pub struct Occurrence {
 /// its next_assembly_usage_occurrences, each placed by its context dependent shape
 /// representation's item defined transformation, to the solids each product's shape holds. Empty
 /// where the file has no product structure; a use whose placement cannot be read is left out.
-fn occurrences(f: &File<'_>, reader: &Reader<'_>) -> Vec<Occurrence> {
+fn occurrences(f: &File<'_>, reader: &Reader<'_>) -> (Vec<Occurrence>, Vec<Product>, bool) {
+    let mut incomplete = false;
     let refs = |r: &Record| -> Vec<u32> {
         f.args(r)
             .iter()
@@ -2045,7 +2079,7 @@ fn occurrences(f: &File<'_>, reader: &Reader<'_>) -> Vec<Occurrence> {
     let mut linked: BTreeMap<u32, Vec<u32>> = BTreeMap::new(); // representations related untransformed
     let mut shape_of: BTreeMap<u32, u32> = BTreeMap::new(); // product definition shape -> definition
     let mut sdr: Vec<(u32, u32)> = Vec::new(); // (product definition shape, representation)
-    let mut nauo: Vec<(u32, u32, u32)> = Vec::new(); // (id, parent definition, child definition)
+    let mut nauo = Vec::new(); // (id, parent definition, child definition, instance name)
     let mut cdsr: Vec<(u32, u32)> = Vec::new(); // (relationship, product definition shape)
     let mut rep_name: BTreeMap<u32, String> = BTreeMap::new();
     let mut pd_formation: BTreeMap<u32, u32> = BTreeMap::new();
@@ -2070,7 +2104,9 @@ fn occurrences(f: &File<'_>, reader: &Reader<'_>) -> Vec<Occurrence> {
                 }
                 "NEXT_ASSEMBLY_USAGE_OCCURRENCE" => {
                     if let (Some(Value::Ref(p)), Some(Value::Ref(c))) = (a.get(3), a.get(4)) {
-                        nauo.push((id, *p, *c));
+                        nauo.push((id, *p, *c, text(a.get(1))));
+                    } else {
+                        incomplete = true;
                     }
                 }
                 "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION" => {
@@ -2119,7 +2155,7 @@ fn occurrences(f: &File<'_>, reader: &Reader<'_>) -> Vec<Occurrence> {
         }
     }
     if nauo.is_empty() && sdr.is_empty() {
-        return Vec::new();
+        return (Vec::new(), Vec::new(), incomplete);
     }
     // each definition's representations; a representation's solids through untransformed links
     let mut reps_of: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
@@ -2191,10 +2227,12 @@ fn occurrences(f: &File<'_>, reader: &Reader<'_>) -> Vec<Occurrence> {
             a1.compose(&a2.inverse())
         })
     };
-    let children: BTreeMap<u32, Vec<(u32, u32)>> = nauo.iter().fold(BTreeMap::new(), |mut m, &(id, p, c)| {
-        m.entry(p).or_default().push((id, c));
-        m
-    });
+    let mut children: BTreeMap<u32, Vec<_>> = BTreeMap::new();
+    let mut unvisited = std::collections::BTreeSet::new();
+    for (id, p, c, label) in &nauo {
+        unvisited.insert(*id);
+        children.entry(*p).or_default().push((*id, *c, label.as_str()));
+    }
     let used: std::collections::BTreeSet<u32> = nauo.iter().map(|x| x.2).collect();
     let mut tops: Vec<u32> = reps_of
         .keys()
@@ -2204,14 +2242,68 @@ fn occurrences(f: &File<'_>, reader: &Reader<'_>) -> Vec<Occurrence> {
         .collect();
     tops.sort_unstable();
     tops.dedup();
+    // each definition reachable from a top once, its uses in its own coordinates
+    let mut products: Vec<Product> = Vec::new();
+    let mut index: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut queue: Vec<u32> = Vec::new();
+    for &d in &tops {
+        index.insert(d, products.len());
+        products.push(Product {
+            name: name_of(d),
+            solids: Vec::new(),
+            uses: Vec::new(),
+            top: true,
+        });
+        queue.push(d);
+    }
+    let mut k = 0;
+    while k < queue.len() {
+        let d = queue[k];
+        let me = index[&d];
+        let mut solids: Vec<u32> = reps_of
+            .get(&d)
+            .into_iter()
+            .flatten()
+            .flat_map(|&r| rep_solids(r))
+            .collect();
+        solids.sort_unstable();
+        solids.dedup();
+        let mut uses = Vec::new();
+        for &(id, c, label) in children.get(&d).into_iter().flatten() {
+            let Some(frame) = placement(id, c) else { continue };
+            let child = *index.entry(c).or_insert_with(|| {
+                products.push(Product {
+                    name: name_of(c),
+                    solids: Vec::new(),
+                    uses: Vec::new(),
+                    top: false,
+                });
+                queue.push(c);
+                products.len() - 1
+            });
+            let name = if label.starts_with("=>[") {
+                String::new()
+            } else {
+                label.to_owned()
+            };
+            uses.push(Use { child, name, frame });
+        }
+        products[me].solids = solids;
+        products[me].uses = uses;
+        k += 1;
+    }
     let mut out = Vec::new();
-    // (definition, path, frame), depth bounded: a file can make its uses circular
-    let mut todo: Vec<(u32, Vec<String>, Frame)> = tops
-        .into_iter()
-        .map(|d| (d, vec![name_of(d)], Frame::WORLD))
+    // Depth bounded: a file can make its uses circular.
+    let mut todo: Vec<_> = tops
+        .iter()
+        .map(|&d| {
+            let path = vec![name_of(d)];
+            (d, path.clone(), path, Frame::WORLD)
+        })
         .collect();
-    while let Some((d, path, frame)) = todo.pop() {
+    while let Some((d, path, instance_path, frame)) = todo.pop() {
         if out.len() > 1_000_000 || path.len() > 64 {
+            incomplete = true;
             break;
         }
         for &r in reps_of.get(&d).into_iter().flatten() {
@@ -2219,16 +2311,97 @@ fn occurrences(f: &File<'_>, reader: &Reader<'_>) -> Vec<Occurrence> {
                 out.push(Occurrence {
                     solid: s,
                     path: path.clone(),
+                    instance_path: instance_path.clone(),
                     frame,
                 });
             }
         }
-        for &(id, c) in children.get(&d).into_iter().flatten() {
-            let Some(p) = placement(id, c) else { continue };
-            let mut q = path.clone();
-            q.push(name_of(c));
-            todo.push((c, q, frame.compose(&p)));
+        for &(id, c, label) in children.get(&d).into_iter().flatten() {
+            unvisited.remove(&id);
+            let Some(p) = placement(id, c) else {
+                incomplete = true;
+                continue;
+            };
+            let name = name_of(c);
+            let mut products = path.clone();
+            products.push(name.clone());
+            let mut instances = instance_path.clone();
+            // Open CASCADE writes an internal reference of this form for unnamed uses.
+            instances.push(if label.is_empty() || label.starts_with("=>[") {
+                name
+            } else {
+                label.to_owned()
+            });
+            todo.push((c, products, instances, frame.compose(&p)));
         }
+    }
+    (out, products, incomplete || !unvisited.is_empty())
+}
+
+/// Each styled item's colour: a `STYLED_ITEM` (or `OVER_RIDING_STYLED_ITEM`) followed through
+/// its presentation styles to the first `COLOUR_RGB`, by the item's entity. A few levels deep at
+/// most, as the AP214 chain is (style assignment, usage, side style, fill area, fill colour).
+pub(crate) fn colours(f: &crate::part21::File<'_>) -> std::collections::BTreeMap<u32, [f64; 3]> {
+    use crate::part21::Value;
+    let mut out = std::collections::BTreeMap::new();
+    let refs_of = |vals: &[Value], into: &mut Vec<u32>| {
+        let mut stack: Vec<&Value> = vals.iter().collect();
+        while let Some(v) = stack.pop() {
+            match v {
+                Value::Ref(x) => into.push(*x),
+                Value::List(at, n) => stack.extend(f.run(*at, *n)),
+                _ => {}
+            }
+        }
+    };
+    let num = |v: Option<&Value>| match v {
+        Some(Value::Real(x)) => Some(*x),
+        Some(Value::Int(i)) => Some(*i as f64),
+        _ => None,
+    };
+    for &(id, a, n) in &f.ids {
+        let Some(r) = f
+            .records
+            .get(a as usize..(a + n) as usize)
+            .and_then(|r| r.first())
+        else {
+            continue;
+        };
+        let kind = f.name(r);
+        if kind != "STYLED_ITEM" && kind != "OVER_RIDING_STYLED_ITEM" {
+            continue;
+        }
+        let args = f.args(r);
+        let (Some(styles), Some(Value::Ref(item))) = (args.get(1), args.get(2)) else {
+            continue;
+        };
+        let mut frontier = vec![];
+        refs_of(std::slice::from_ref(styles), &mut frontier);
+        let mut found = None;
+        for _depth in 0..8 {
+            let mut next = vec![];
+            for x in frontier {
+                let Some(rr) = f.records_of(x).and_then(|r| r.first()) else {
+                    continue;
+                };
+                let a = f.args(rr);
+                if f.name(rr) == "COLOUR_RGB" {
+                    if let (Some(r), Some(g), Some(b)) = (num(a.get(1)), num(a.get(2)), num(a.get(3))) {
+                        found = Some([r, g, b].map(|c| c.clamp(0.0, 1.0)));
+                    }
+                    break;
+                }
+                refs_of(a, &mut next);
+            }
+            if found.is_some() || next.is_empty() {
+                break;
+            }
+            frontier = next;
+        }
+        if let Some(c) = found {
+            out.entry(*item).or_insert(c);
+        }
+        let _ = id;
     }
     out
 }

@@ -142,6 +142,15 @@ jobs:
         if: ${{ !cancelled() }}
         shell: bash
         run: cargo test --locked -p forge-lang --test bench_ports --test ports --test harness --test fuzz --test kernel_history_repros --test hash_inputs
+      - name: shell edits and assembly revisions reproduce reference geometry
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p forge-fea-lang --test edge_swap --test retained_edge_edit --test assembly_revision --test assembly_retained_inputs
+      - name: solid CAD revisions, quadratic mesh edits and bonded force transfer
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          cargo test --locked -p forge-fea --lib
+          cargo test --locked -p forge-fea-lang --lib --test solid_preview --test imported_solid --test solid_scene
       - name: the one-pass parser against the table parser, answers and errors, with overflow checks on
         if: ${{ !cancelled() }}
         shell: bash

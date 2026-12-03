@@ -83,7 +83,7 @@ pub fn unquote(t: &str) -> String {
 
 /// The op built-ins this workspace knows: forge-cam-lang's (milling), then forge-turn-lang's
 /// (turning).
-pub const OP_FUNCS: [&str; 24] = [
+pub const OP_FUNCS: [&str; 27] = [
     "facing",
     "clear",
     "adaptive",
@@ -108,13 +108,16 @@ pub const OP_FUNCS: [&str; 24] = [
     "turn_thread",
     "part_off",
     "turn_drill",
+    "cross_hole",
+    "face_hole",
+    "cross_flat",
 ];
 
 fn role_of(func: &str) -> Role {
     match func {
         "part" => Role::Part,
         "machine" => Role::Machine,
-        "tool" | "lathe_tool" => Role::Tool,
+        "tool" | "lathe_tool" | "live_tool" => Role::Tool,
         "setup" | "lathe_setup" => Role::Setup,
         "vise" | "soft_jaw" | "chuck" => Role::Fixture,
         "program" | "lathe_program" => Role::Program,

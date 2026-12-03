@@ -57,7 +57,7 @@ inductive Ex where
   | call : Name → List Ex → Ex
 
 /-- A statement: `x = e`, `x = f(args..)` with the statement's `param`s (evaluated first, seen by
-its arguments), `f(args..)` binding nothing (the robot document's statements, from a table of
+its arguments), `f(args..)` binding nothing (the URDF setup's statements, from a table of
 their own), or a statement the evaluator passes over (the header; in a CAM or turning document,
 any bare expression). -/
 inductive St where
@@ -448,12 +448,13 @@ def camStmt : List Name :=
     "probe", "probe_wcs", "inspect", "program"]
 
 /-- forge-cam-lang: `Cam::eval`'s built-ins (nested in an expression). -/
-def camExpr : List Name := ["box", "vise", "workholding", "cylinder", "tube", "solid"]
+def camExpr : List Name := ["box", "vise", "workholding", "cylinder", "tube", "solid", "chain"]
 
 /-- forge-turn-lang: `Turn::call`'s arms. -/
 def turnStmt : List Name :=
   ["part", "lathe_tool", "lathe_setup", "turn_face", "turn_rough", "bore_rough", "turn_finish",
-    "turn_groove", "turn_thread", "part_off", "turn_drill", "lathe_program"]
+    "turn_groove", "turn_thread", "part_off", "turn_drill", "live_tool", "cross_hole", "face_hole",
+    "cross_flat", "lathe_program"]
 
 /-- forge-turn-lang: `Turn::eval`'s built-ins. -/
 def turnExpr : List Name := ["chuck"]
@@ -463,20 +464,26 @@ built-in nests in an expression: `eval` has no call, so its table is empty). -/
 def bendStmt : List Name :=
   ["part", "press", "tooling", "station", "bend", "setup_sheet", "program"]
 
-/-- forge-lang's robot document (`robot.rs`): `x = f(..)`'s arms (`source`, `link`, `joint`,
+/-- forge-lang's URDF setup document (`urdf.rs`; header `urdf`): `x = f(..)`'s arms (`source`, `link`, `joint`,
 `frame`), falling through to the value built-ins. -/
-def robotAssign : List Name := ["source", "link", "joint", "frame"]
+def urdfAssign : List Name := ["source", "link", "joint", "frame"]
 
-/-- The robot document's `f(..)` statements (`statement`'s arms). -/
-def robotStmt : List Name :=
+/-- The URDF setup's `f(..)` statements (`statement`'s arms). -/
+def urdfStmt : List Name :=
   ["root", "cut", "freeze", "merge", "drop", "visual", "collision", "collisions", "actuation",
     "inertial", "joint", "transmission"]
 
-/-- The robot document's value built-ins (`Reader::value`): nested, or an assignment's. -/
-def robotValue : List Name := ["pose", "box", "cylinder", "capsule", "sphere", "mesh"]
+/-- The URDF setup's value built-ins (`Reader::value`): nested, or an assignment's. -/
+def urdfValue : List Name := ["pose", "box", "cylinder", "capsule", "sphere", "mesh"]
+
+/-- Native electronics call heads. Checked against the compiler's signature table by lang_coverage. -/
+def schematicFns : List Name :=
+  ["role", "symbol", "pin", "line", "rect", "arc", "polyline", "circle", "text", "library",
+   "sheet", "place", "gate", "subsheet", "junction", "port", "wire", "label", "no_connect",
+   "note", "flow", "diff_pair", "bus", "fulfill", "waiver", "erc_rule", "variant", "function", "strap_table", "attribute_type", "annotation"]
 
 /-- The document headers that are names, not keywords (`drawing` and `harness` are keywords). -/
-def headers : List Name := ["machining", "assembly", "robot", "bending"]
+def headers : List Name := ["machining", "assembly", "urdf", "bending", "schematic", "symbol_library"]
 
 /-- A table of a family: each of its names with what it does. -/
 def tab {β : Type} (names : List Name) (impl : Name → β) : List (Name × β) :=
@@ -512,24 +519,24 @@ theorem bending_conservative (is : Name → S → List α → S × Except Err α
   have := run_ext_accepted P [] ME _ MT [] [] sts s ρ s' ρ' rs h ha
   simpa using this
 
-/-- The robot built-ins, likewise: its three tables (an assignment's arms then the value
+/-- The URDF setup's built-ins, likewise: its three tables (an assignment's arms then the value
 built-ins; the statements'; a nested call's, the value built-ins), extended by a later round's
 arms. The names `hull` and `none` (`RESERVED`), read before any binding, may not be bound
-(`ReservedName`), so the part namespace's argument covers them (COVERAGE.md, robot-constants). -/
-theorem robot_conservative (iv : Name → S → List α → Except Err α)
+(`ReservedName`), so the part namespace's argument covers them (COVERAGE.md, urdf-constants). -/
+theorem urdf_conservative (iv : Name → S → List α → Except Err α)
     (ia ix : Name → S → List α → S × Except Err α) (ME : ETab S α) (MT MX : TTab S α)
     (sts : List St) (s s' : S) (ρ ρ' : Env α) (rs : List (Except Err Unit))
-    (h : run P (tab robotValue iv) (tab robotAssign ia ++ tab robotValue (fun n s vs => (s, iv n s vs)))
-      (tab robotStmt ix) s ρ sts = (s', ρ', rs)) (ha : Accepted rs) :
-    run P (tab robotValue iv ++ ME)
-      ((tab robotAssign ia ++ tab robotValue (fun n s vs => (s, iv n s vs))) ++ MT)
-      (tab robotStmt ix ++ MX) s ρ sts = (s', ρ', rs) :=
+    (h : run P (tab urdfValue iv) (tab urdfAssign ia ++ tab urdfValue (fun n s vs => (s, iv n s vs)))
+      (tab urdfStmt ix) s ρ sts = (s', ρ', rs)) (ha : Accepted rs) :
+    run P (tab urdfValue iv ++ ME)
+      ((tab urdfAssign ia ++ tab urdfValue (fun n s vs => (s, iv n s vs))) ++ MT)
+      (tab urdfStmt ix ++ MX) s ρ sts = (s', ρ', rs) :=
   run_ext_accepted P _ ME _ MT _ MX sts s ρ s' ρ' rs h ha
 
 /-- forge-lang's drawing document (`drawing/doc.rs`): `x = f(..)` and a nested `f(..)` both call
 from `FUNCTIONS`, nothing else is callable, and a read is a binding's (closed). -/
 def drawingFns : List Name :=
-  ["part", "assembly", "sheet", "base_view", "projected", "section", "detail", "flat_view", "dim", "angle", "radius", "diameter", "hole_note", "ordinate", "baseline", "chain", "center_mark", "center_marks", "centerlines", "centerline", "leader", "note", "balloon", "auto_balloons", "fcf", "datum", "datum_target", "surface", "weld", "edge", "parts_list", "e", "f"]
+  ["part", "assembly", "sheet", "base_view", "projected", "section", "detail", "flat_view", "dim", "angle", "radius", "diameter", "hole_note", "ordinate", "baseline", "chain", "center_mark", "center_marks", "centerlines", "centerline", "leader", "note", "balloon", "auto_balloons", "fcf", "datum", "datum_target", "surface", "weld", "edge", "parts_list", "hole_table", "bend_table", "rev_table", "title_block", "e", "f"]
 
 /-- The drawing built-ins, extended by a later round's: every drawing accepted before means what
 it meant (one table for both a statement's call and a nested one; no bare call statements). -/
@@ -541,11 +548,12 @@ theorem drawing_conservative (ie : Name → S → List α → Except Err α)
   have := run_ext_accepted P _ ME _ MT [] [] sts s ρ s' ρ' rs h ha
   simpa using this
 
-/-- No built-in of the machining and robot families, and no header word, is a keyword: each
+set_option maxRecDepth 4096 in
+/-- No built-in of the machining, URDF and electronics families, and no header word, is a keyword: each
 lexes as an identifier, so the grammar and the proven parser are unchanged by them. -/
 theorem families_not_keywords :
-    ∀ n ∈ camStmt ++ camExpr ++ turnStmt ++ turnExpr ++ robotAssign ++ robotStmt ++ robotValue ++
-      ["hull", "none"] ++ bendStmt ++ headers, codes n ∉ LL1.Impl.keywords := by
+    ∀ n ∈ camStmt ++ camExpr ++ turnStmt ++ turnExpr ++ urdfAssign ++ urdfStmt ++ urdfValue ++
+      ["hull", "none"] ++ bendStmt ++ schematicFns ++ headers, codes n ∉ LL1.Impl.keywords := by
   decide
 
 end Families

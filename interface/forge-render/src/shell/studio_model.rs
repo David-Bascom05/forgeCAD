@@ -294,6 +294,268 @@ fn palette_ui(ui: &mut Ui, s: &Shell, st: &mut StudioUi, lib: &Appearances, pick
 
 /// The appearance part of the Model tab. Returns nothing: it changes `st`, whose looks the GUI
 /// reads.
+/// The document's looks (`look(..)` on faces): each with its swatch, faces and texture; the one
+/// chosen with its controls, each change one edit of the document (`st.look_ops`).
+fn looks_ui(ui: &mut Ui, s: &Shell, st: &mut StudioUi, lib: &Appearances) {
+    use forge_lang::error::Op;
+    let t = s.theme;
+    let looks: Vec<forge_lang::look::LookOut> = s.fg.as_ref().map_or_else(Vec::new, |f| f.looks.clone());
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Looks").font(super::theme::semi(13.0)).color(t.ink));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let n = looks.len();
+            ui.label(
+                RichText::new(if n == 1 {
+                    "1 in the document".into()
+                } else {
+                    format!("{n} in the document")
+                })
+                .font(super::theme::caption())
+                .color(t.ink2),
+            );
+        });
+    });
+    if looks.is_empty() {
+        ui.label(
+            RichText::new("None: choose an appearance, Paint Faces, and click faces in the view")
+                .font(super::theme::caption())
+                .color(t.ink2),
+        );
+        return;
+    }
+    let set = |st: &mut StudioUi, id: &str, arg: &str, text: String| {
+        st.look_ops.push(Op::SetArg {
+            id: id.to_string(),
+            arg: arg.into(),
+            text,
+        });
+    };
+    for l in &looks {
+        let on = st.look_sel.as_deref() == Some(l.id.as_str());
+        let swatch = l
+            .colour
+            .map(|c| Color32::from_rgb((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8))
+            .or_else(|| l.appearance.as_deref().and_then(|n| lib.find(n)).map(swatch))
+            .unwrap_or(t.ink2);
+        let what = match (&l.appearance, &l.texture) {
+            (Some(a), Some(tx)) => format!("{a} · {}", tx.file),
+            (Some(a), None) => a.clone(),
+            (None, Some(tx)) => tx.file.clone(),
+            (None, None) => "colour".into(),
+        };
+        let faces = if l.faces.is_empty() {
+            "faces gone".to_string()
+        } else if l.faces.len() == 1 {
+            "1 face".into()
+        } else {
+            format!("{} faces", l.faces.len())
+        };
+        let r = ui
+            .horizontal(|ui| {
+                let (c, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                ui.painter().circle_filled(c.center(), 6.0, swatch);
+                ui.add(
+                    egui::Button::new(RichText::new(&l.id).color(t.ink))
+                        .selected(on)
+                        .frame(false),
+                )
+                .on_hover_text(format!("{what} · {faces}"))
+            })
+            .inner;
+        if r.clicked() {
+            st.look_sel = if on { None } else { Some(l.id.clone()) };
+        }
+        ui.label(
+            RichText::new(format!("{what} · {faces}"))
+                .font(super::theme::caption())
+                .color(t.ink2),
+        );
+        if let Some(a) = &l.appearance
+            && lib.find(a).is_none()
+        {
+            ui.label(
+                RichText::new(format!(
+                    "\"{a}\" is not in the appearance library: its faces keep the part's"
+                ))
+                .font(super::theme::caption())
+                .color(t.warn),
+            );
+        }
+        if !on {
+            continue;
+        }
+        // the chosen look's controls
+        egui::Frame::new()
+            .fill(t.raised)
+            .stroke(Stroke::new(1.0, t.line))
+            .corner_radius(6.0)
+            .inner_margin(vec2(8.0, 6.0))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    field(ui, &t, "Appearance");
+                    let shown = l.appearance.clone().unwrap_or_else(|| "the part's".into());
+                    egui::ComboBox::from_id_salt(("look-appearance", &l.id))
+                        .selected_text(shown)
+                        .show_ui(ui, |ui| {
+                            for a in lib.all() {
+                                if ui
+                                    .selectable_label(l.appearance.as_deref() == Some(&a.name), &a.name)
+                                    .clicked()
+                                {
+                                    set(st, &l.id, "appearance", format!("{:?}", a.name));
+                                }
+                            }
+                        });
+                });
+                ui.horizontal(|ui| {
+                    field(ui, &t, "Colour");
+                    let mut c = l
+                        .colour
+                        .map_or([200u8, 200, 200], |c| c.map(|v| (v * 255.0).round() as u8));
+                    let before = c;
+                    let r = ui.color_edit_button_srgb(&mut c);
+                    if c != before && !r.dragged() {
+                        set(
+                            st,
+                            &l.id,
+                            "colour",
+                            format!("\"#{:02X}{:02X}{:02X}\"", c[0], c[1], c[2]),
+                        );
+                    }
+                });
+                // Roughness: its value, then the slider between its named ends on a line of its own
+                let mut r = l.rough.unwrap_or(0.5) as f32;
+                let mut done = false;
+                ui.horizontal(|ui| {
+                    field(ui, &t, "Roughness");
+                    let d = ui
+                        .add(
+                            egui::DragValue::new(&mut r)
+                                .range(0.0..=1.0)
+                                .speed(0.01)
+                                .fixed_decimals(2),
+                        )
+                        .on_hover_text("0 is a mirror gloss, 1 fully matte");
+                    done |= d.drag_stopped() || (d.changed() && !d.dragged());
+                });
+                ui.horizontal(|ui| {
+                    let end = |ui: &mut Ui, w: &str| {
+                        ui.label(RichText::new(w).font(super::theme::caption()).color(t.ink2))
+                    };
+                    end(ui, "Glossy");
+                    ui.spacing_mut().slider_width = (ui.available_width() - 44.0).max(60.0);
+                    let s = ui
+                        .add(egui::Slider::new(&mut r, 0.0..=1.0).show_value(false))
+                        .on_hover_text(format!("Roughness {r:.2}: 0 is a mirror gloss, 1 fully matte"));
+                    end(ui, "Matte");
+                    done |= s.drag_stopped() || (s.changed() && !s.dragged());
+                });
+                if done {
+                    set(st, &l.id, "rough", format!("{r:.2}"));
+                }
+                ui.horizontal(|ui| {
+                    let mut m = l.metal.unwrap_or(false);
+                    if ui.checkbox(&mut m, "Metal").changed() {
+                        set(st, &l.id, "metal", m.to_string());
+                    }
+                    ui.add_space(12.0);
+                    let mut c = l.coat.unwrap_or(false);
+                    if ui.checkbox(&mut c, "Clear coat").changed() {
+                        set(st, &l.id, "coat", c.to_string());
+                    }
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    field(ui, &t, "Texture");
+                    let name = l
+                        .texture
+                        .as_ref()
+                        .map_or("No texture".to_string(), |x| x.file.clone());
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(name).color(t.ink));
+                    ui.add_space(6.0);
+                    if ui
+                        .small_button("Choose…")
+                        .on_hover_text("a PNG or JPEG, referenced beside the part")
+                        .clicked()
+                        && let Some(f) = crate::plat::pick_file(None, "Image", &["png", "jpg", "jpeg"])
+                    {
+                        let dir = s
+                            .fg
+                            .as_ref()
+                            .and_then(|p| std::path::Path::new(&p.path).parent().map(|d| d.to_path_buf()));
+                        match beside(dir.as_deref(), &f) {
+                            Ok(name) => set(st, &l.id, "texture", format!("{name:?}")),
+                            Err(e) => st.said = e,
+                        }
+                    }
+                });
+                if let Some(tx) = &l.texture {
+                    ui.horizontal(|ui| {
+                        field(ui, &t, "Map");
+                        for m in forge_lang::look::TEX_MAPS {
+                            if ui.selectable_label(tx.map == *m, *m).clicked() && tx.map != *m {
+                                set(st, &l.id, "map", format!("{m:?}"));
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        field(ui, &t, "Repeat every");
+                        let mut v = tx.scale as f32;
+                        let d = ui.add(egui::DragValue::new(&mut v).range(0.1..=10000.0).suffix(" mm"));
+                        if d.drag_stopped() || (d.changed() && !d.dragged()) {
+                            set(st, &l.id, "scale", format!("{v}"));
+                        }
+                    });
+                }
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("Remove look")
+                        .on_hover_text("take this look out of the document")
+                        .clicked()
+                    {
+                        st.look_ops.push(Op::DeleteFeature { id: l.id.clone() });
+                        st.look_sel = None;
+                    }
+                });
+            });
+    }
+}
+
+/// A look's field name, in a column so the controls line up.
+fn field(ui: &mut Ui, t: &super::theme::Theme, name: &str) {
+    let at = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(vec2(86.0, 18.0), at, |ui| {
+        ui.set_min_width(86.0);
+        ui.label(RichText::new(name).font(super::theme::small()).color(t.ink2));
+    });
+}
+
+/// A picked image's name for the document: as it is when beside the part (or under its folder),
+/// else copied beside it first. Images are referenced, never embedded.
+fn beside(dir: Option<&std::path::Path>, picked: &str) -> Result<String, String> {
+    let p = std::path::Path::new(picked);
+    let Some(dir) = dir else {
+        return Err("save the part first: a texture is a file beside it".into());
+    };
+    if let Ok(rel) = p.strip_prefix(dir) {
+        return Ok(rel.to_string_lossy().replace('\\', "/"));
+    }
+    let name = p
+        .file_name()
+        .ok_or("an image file")?
+        .to_string_lossy()
+        .into_owned();
+    let to = dir.join(&name);
+    if !forge_dirs::fs::exists(&to) {
+        let bytes = forge_dirs::fs::read(p).map_err(|e| format!("{picked}: {e}"))?;
+        forge_dirs::fs::write(&to, bytes).map_err(|e| format!("{}: {e}", to.display()))?;
+    }
+    Ok(name)
+}
+
 pub(super) fn ui(ui: &mut Ui, s: &Shell, st: &mut StudioUi, lib: &Appearances) {
     let t = s.theme;
     // the brush
@@ -308,11 +570,31 @@ pub(super) fn ui(ui: &mut Ui, s: &Shell, st: &mut StudioUi, lib: &Appearances) {
     let narrow = ui.available_width() < 300.0;
     frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
-        let name = brush.map_or("No appearance chosen", |a| a.name.as_str());
-        let hint = if st.painting {
+        // none chosen: what the parts show now, their materials' own (a project's finishes named)
+        let finishes: std::collections::BTreeSet<&str> = st
+            .own
+            .iter()
+            .zip(&st.own_project)
+            .filter(|(_, p)| **p)
+            .filter_map(|(n, _)| n.as_deref())
+            .collect();
+        let current = match finishes.len() {
+            0 if st.own.iter().any(Option::is_some) => "Materials' own looks".to_string(),
+            0 => "No appearance chosen".to_string(),
+            1 => "Project materials · 1 finish".to_string(),
+            n => format!("Project materials · {n} finishes"),
+        };
+        let name = brush.map_or(current.as_str(), |a| a.name.as_str());
+        let hint = if st.painting && st.paint_faces {
+            "click faces in the view: each is written as a look · Esc stops"
+        } else if st.painting {
             "click parts in the view · Esc stops"
+        } else if brush.is_some() && st.paint_faces {
+            "Apply to faces, then click them in the view"
         } else if brush.is_some() {
             "Apply to parts, then click them in the view"
+        } else if st.own.iter().any(Option::is_some) {
+            "each part its material's look · choose one below to change it"
         } else {
             "choose one below"
         };
@@ -323,10 +605,12 @@ pub(super) fn ui(ui: &mut Ui, s: &Shell, st: &mut StudioUi, lib: &Appearances) {
             });
         };
         let mut button = |ui: &mut Ui| {
-            let r = ui.add_enabled(
-                brush.is_some(),
-                egui::Button::new("Apply to parts").selected(st.painting),
-            );
+            let label = if st.paint_faces {
+                "Apply to faces"
+            } else {
+                "Apply to parts"
+            };
+            let r = ui.add_enabled(brush.is_some(), egui::Button::new(label).selected(st.painting));
             if r.clicked() {
                 st.painting = !st.painting;
             }
@@ -347,6 +631,16 @@ pub(super) fn ui(ui: &mut Ui, s: &Shell, st: &mut StudioUi, lib: &Appearances) {
             ui.add_space(4.0);
             button(ui);
         }
+        // parts (this session's looks) or faces (looks written in the document)
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Paint").small().color(t.ink2));
+            ui.add_space(6.0);
+            ui.radio_value(&mut st.paint_faces, false, "Parts")
+                .on_hover_text("the whole part, for Render Studio's pictures");
+            ui.add_space(10.0);
+            ui.radio_value(&mut st.paint_faces, true, "Faces")
+                .on_hover_text("the faces clicked, saved in the document as look(..)");
+        });
     });
     let mut pick = None;
     palette_ui(ui, s, st, lib, &mut pick);
@@ -357,6 +651,8 @@ pub(super) fn ui(ui: &mut Ui, s: &Shell, st: &mut StudioUi, lib: &Appearances) {
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         st.painting = false;
     }
+
+    looks_ui(ui, s, st, lib);
 
     // the parts
     ui.add_space(6.0);
@@ -471,13 +767,19 @@ pub(super) fn ui(ui: &mut Ui, s: &Shell, st: &mut StudioUi, lib: &Appearances) {
             } else {
                 None
             };
-            chip(
-                ui,
-                c,
-                CHIP / 2.0,
-                look.as_deref().and_then(|n| lib.find(n)),
-                t.ink2,
-            );
+            let own_colour = match row {
+                Row::Part(k) => st.own_colour.get(*k).copied().flatten(),
+                _ => None,
+            };
+            match (look.as_deref().and_then(|n| lib.find(n)), own_colour) {
+                // its material's own look: that material's colour, not an empty ring
+                (None, Some(rgb)) if same => {
+                    let p = ui.painter();
+                    p.circle_filled(c, CHIP / 2.0, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+                    p.circle_stroke(c, CHIP / 2.0, Stroke::new(1.0, Color32::from_black_alpha(110)));
+                }
+                (a, _) => chip(ui, c, CHIP / 2.0, a, t.ink2),
+            }
             if !same {
                 ui.painter().circle_filled(c, 2.5, t.ink2);
             }
@@ -490,8 +792,15 @@ pub(super) fn ui(ui: &mut Ui, s: &Shell, st: &mut StudioUi, lib: &Appearances) {
                 Row::Part(k) => st.own.get(*k).cloned().flatten(),
                 _ => None,
             };
+            let project = match row {
+                Row::Part(k) => st.own_project.get(*k).copied().unwrap_or(false),
+                _ => false,
+            };
             let cr = cr.on_hover_text(match (&look, &own) {
                 (Some(l), _) => format!("{l} (click to change)"),
+                (None, Some(m)) if same && project => {
+                    format!("Material's own: {m} · Project (click to change)")
+                }
                 (None, Some(m)) if same => format!("Material's own: {m} (click to change)"),
                 (None, _) if same => "its material's own look (click to change)".into(),
                 _ => "mixed looks (click to set one)".into(),
@@ -540,6 +849,9 @@ pub(super) fn ui(ui: &mut Ui, s: &Shell, st: &mut StudioUi, lib: &Appearances) {
                         .cloned()
                         .unwrap_or_else(|| st.names[*k].clone());
                     match st.own.get(*k).cloned().flatten() {
+                        Some(m) if st.own_project.get(*k).copied().unwrap_or(false) => {
+                            format!("{file} · {m} · Project")
+                        }
                         Some(m) => format!("{file} · {m}"),
                         None => format!("{file} · no material named"),
                     }

@@ -1,0 +1,30 @@
+machining
+# sensor_mount.fg, cut 3-axis (B0 C0) on the Haas UMC-750 (Haas's own model of the machine),
+# held in Haas's 6 in vise (`haas-vise-05-0404`) turned along X, across the trunnions, on the
+# platter's centre: face, clear the sensor pocket to its floor with a 10 mm end mill (its r6
+# corners too), bore the cable hole from its hole feature with a 6 mm one, profile the block and
+# drill the mounting holes. The corrected plan of sensor_mount_crash_cam.fg (refused: its vise,
+# turned along Y and off centre, runs into a trunnion support): the vise turned a quarter turn
+# and centred, its screw end clear of both supports.
+# Real models: the machine's bodies are checked as Haas's meshes grown by their measured sag
+# where they are downloaded, else as the envelopes holding them (built into forgecad), and the
+# vise as Haas Tooling's model compiled (kernel/forge-workholding/data/check); the reply says
+# which. The meshes are Git LFS, left out of normal clones (.lfsconfig): `forgecad machine model
+# fetch haas-umc-750`, or
+# git lfs pull --include="kernel/forge-machine/data/models/haas/haas-umc-750/**,kernel/forge-workholding/data/models/haas-tooling/**".
+# Not fetched, it is said, not hidden: the reply warns that the machine's models are not
+# downloaded and how to get them, and the simulation draws the envelopes. This plan certifies
+# the same either way.
+shared tol = 0.01
+
+f    = part("sensor_mount.fg", material: "6061-T6")
+m    = machine("haas-umc-750")
+t1   = tool("flat-10", t: 1, stickout: 32, holder: "bt40-er32")
+t2   = tool("flat-6", t: 2, stickout: 26, holder: "bt40-er32")
+op1  = setup(f, machine: m, stock: box(margin: (3, 3, 2), below: 6), origin: "top-center", tol: tol, at: (-381, -254, -465.885), fixture: vise("haas-vise-05-0404", across: "x", clamp: 3))
+skim = facing(op1, tool: t1, to: 22, step: 1)
+rough = pocket(op1, tool: t1, from: 22, to: 14, stepover: 4, step: 2)
+cable = pocket(op1, f.cable_h, tool: t2, stepover: 1.5, step: 2)
+prof = contour(op1, tool: t1, side: "outside", from: 22, to: -0.5, step: 4)
+holes = drill(op1, f.mounts, plan: "auto")
+prog = program(op1, post: "haas", number: 2103)

@@ -47,7 +47,14 @@ pub fn face_line(f: &Face) -> String {
         return s;
     }
     let tail = |s: &mut String| nums(s, &[f.p.lo, f.p.hi, f.q.lo, f.q.hi, f.mu]);
+    // a patch is not a fixture model's: written by its digest, which `read` refuses
+    if let Some(pr) = &f.patch {
+        s.push_str(&format!("Q{:016x}", pr.0.digest()));
+        tail(&mut s);
+        return s;
+    }
     match f.surf {
+        Surf::Patch => unreachable!("a patch face is written above"),
         Surf::Plane { o, u, v } => {
             s.push('P');
             nums(&mut s, &o);
@@ -128,7 +135,12 @@ pub fn face_bits(f: &Face, out: &mut Vec<u8>) {
             out.extend_from_slice(&x.to_bits().to_le_bytes());
         }
     };
+    if let Some(pr) = &f.patch {
+        // a patch: its kind's length and its digest (the surface's points on a grid, bit for bit)
+        put(&[9.0, pr.0.kind().len() as f64, f64::from_bits(pr.0.digest())]);
+    }
     match f.surf {
+        Surf::Patch => {}
         Surf::Plane { o, u, v } => {
             put(&[0.0]);
             put(&o);
@@ -460,7 +472,17 @@ pub fn moved(f: &Face, rot: &Rot, t: V3, id: u32) -> Face {
         big = big.max(w.iter().fold(0.0f64, |m, x| m.max(x.abs())));
         [w[0] + t[0], w[1] + t[1], w[2] + t[2]]
     };
+    if f.patch.is_some() {
+        let big = t.iter().fold(0.0f64, |m, x| m.max(x.abs())).max(
+            f.bbox
+                .iter()
+                .fold(0.0f64, |m, b| m.max(b.lo.abs()).max(b.hi.abs())),
+        );
+        let perm = [(rot[0].0, rot[0].1), (rot[1].0, rot[1].1), (rot[2].0, rot[2].1)];
+        return crate::patch::mapped(f, perm, t, f.mu + 2.0 * f64::EPSILON * big, id).expect("a patch face");
+    }
     let surf = match f.surf {
+        Surf::Patch => unreachable!("a patch face is moved above"),
         Surf::Plane { o, u, v } => Surf::Plane {
             o: pt(o),
             u: r(u),

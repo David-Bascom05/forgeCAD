@@ -1,0 +1,3 @@
+structural
+assembly = "rack.fg"
+studies = ["hinge_lower_study.fg", "hinge_upper_study.fg"]

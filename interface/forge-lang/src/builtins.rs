@@ -642,6 +642,9 @@ pub fn point_of(_ev: &Eval, v: Value, span: Span) -> R<Point3> {
             crate::verts::point(_ev, n).ok_or(Error::EmptySelection { span })
         }
         Value::Wired(ref w) if w.point().is_some() => Ok(w.point().expect("checked")),
+        Value::Space(ref s) if crate::space::point(s).is_some() => {
+            Ok(crate::space::point(s).expect("checked"))
+        }
         Value::Ent(e) => {
             let id = point_ent(&e, span)?;
             let sk = e.sk.borrow();
@@ -761,6 +764,7 @@ pub(crate) fn mk_ent(sk: &Rc<RefCell<Sk>>, id: EntityId) -> Value {
         id,
         kind,
         loop_segs: Rc::new(vec![]),
+        at: forge_math::Point2::ORIGIN,
     })
 }
 
@@ -770,6 +774,7 @@ fn mk_loop(sk: &Rc<RefCell<Sk>>, segs: Vec<EntityId>) -> Value {
         id: segs[0],
         kind: EntKind::Loop,
         loop_segs: Rc::new(segs),
+        at: forge_math::Point2::ORIGIN,
     })
 }
 
@@ -1020,21 +1025,30 @@ pub fn call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
         "line" => line(ev, args, span),
         "arc" => {
             let sk = in_sketch(ev, name, span)?;
-            let a = Args::bind(ev, name, &["center", "from", "to", "cw"], args, span)?;
+            let a = Args::bind(
+                ev,
+                name,
+                &["center", "from", "to", "cw", "construction"],
+                args,
+                span,
+            )?;
             let c = p2_of(ev, a.req("center")?, a.span("center"))?;
             let f = p2_of(ev, a.req("from")?, a.span("from"))?;
             let t = p2_of(ev, a.req("to")?, a.span("to"))?;
             let cw = a.flag("cw")?;
+            let cons = a.flag("construction")?;
             let mut s = sk.borrow_mut();
             let (c, f, t) = (s.p2(c, span)?, s.p2(f, span)?, s.p2(t, span)?);
             let nm = pending_name(ev, span);
             let id = s.arc(c, f, t, !cw, nm.as_deref(), span)?;
+            s.construct(&[id], cons, span)?;
             drop(s);
             Ok(mk_ent(&sk, id))
         }
         "circle" => {
             let sk = in_sketch(ev, name, span)?;
-            let a = Args::bind(ev, name, &["center", "r"], args, span)?;
+            let a = Args::bind(ev, name, &["center", "r", "construction"], args, span)?;
+            let cons = a.flag("construction")?;
             let cv = a.req("center")?;
             let c = p2_of(ev, cv.clone(), a.span("center"))?;
             let r = a.req_num("r", LEN)?;
@@ -1043,6 +1057,7 @@ pub fn call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
             let c = s.p2(c, span)?;
             let nm = pending_name(ev, span);
             let id = s.circle(c, r.v, nm.as_deref(), span)?;
+            s.construct(&[id], cons, span)?;
             s.nums.push((id, "r", r.clone()));
             if let Value::Tuple(xy) = &cv
                 && let [Value::Num(x), Value::Num(y)] = &xy[..]
@@ -1054,7 +1069,8 @@ pub fn call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
         }
         "ellipse" => {
             let sk = in_sketch(ev, name, span)?;
-            let a = Args::bind(ev, name, &["center", "major", "b"], args, span)?;
+            let a = Args::bind(ev, name, &["center", "major", "b", "construction"], args, span)?;
+            let cons = a.flag("construction")?;
             let c = p2_of(ev, a.req("center")?, a.span("center"))?;
             let m = p2_of(ev, a.req("major")?, a.span("major"))?;
             let b = a.req_num("b", LEN)?;
@@ -1063,6 +1079,7 @@ pub fn call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
             let (c, m) = (s.p2(c, span)?, s.p2(m, span)?);
             let nm = pending_name(ev, span);
             let id = s.ellipse(c, m, b.v, nm.as_deref(), span)?;
+            s.construct(&[id], cons, span)?;
             s.nums.push((id, "b", b.clone()));
             drop(s);
             Ok(mk_ent(&sk, id))
@@ -1072,7 +1089,7 @@ pub fn call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
             let a = Args::bind(
                 ev,
                 name,
-                &["center", "major", "b", "from", "to", "cw"],
+                &["center", "major", "b", "from", "to", "cw", "construction"],
                 args,
                 span,
             )?;
@@ -1083,10 +1100,12 @@ pub fn call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
             let f = p2_of(ev, a.req("from")?, a.span("from"))?;
             let t = p2_of(ev, a.req("to")?, a.span("to"))?;
             let cw = a.flag("cw")?;
+            let cons = a.flag("construction")?;
             let mut s = sk.borrow_mut();
             let (c, m, f, t) = (s.p2(c, span)?, s.p2(m, span)?, s.p2(f, span)?, s.p2(t, span)?);
             let nm = pending_name(ev, span);
             let id = s.ellipse_arc(c, m, b.v, f, t, !cw, nm.as_deref(), span)?;
+            s.construct(&[id], cons, span)?;
             s.nums.push((id, "b", b.clone()));
             drop(s);
             Ok(mk_ent(&sk, id))
@@ -1095,7 +1114,14 @@ pub fn call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
         "rect" if ev.sketch_ref().is_none() => crate::sheet::call(ev, name, args, span),
         "rect" => {
             let sk = in_sketch(ev, name, span)?;
-            let a = Args::bind(ev, name, &["center", "size", "corner"], args, span)?;
+            let a = Args::bind(
+                ev,
+                name,
+                &["center", "size", "corner", "construction"],
+                args,
+                span,
+            )?;
+            let cons = a.flag("construction")?;
             let size = a.req("size")?;
             let (w, h) = match &size {
                 Value::Tuple(t) if t.len() == 2 => (
@@ -1129,25 +1155,43 @@ pub fn call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
             };
             let nm = pending_name(ev, span);
             let segs = sk.borrow_mut().rect(corner, w.v, h.v, nm.as_deref(), span)?;
+            sk.borrow_mut().construct(&segs, cons, span)?;
             Ok(mk_loop(&sk, segs))
         }
         "slot" | "hull" => {
             let sk = in_sketch(ev, name, span)?;
-            let items: Vec<(Value, Span, Option<Num>)> = if name == "slot" {
-                let a = Args::bind(ev, name, &["a", "b", "r"], args, span)?;
+            // `construction:` is the one named argument a hull takes
+            let is_cons = |x: &&Arg| x.name.as_ref().is_some_and(|(n, _)| n == "construction");
+            let (items, cons): (Vec<(Value, Span, Option<Num>)>, bool) = if name == "slot" {
+                let a = Args::bind(ev, name, &["a", "b", "r", "construction"], args, span)?;
                 let r = a.req_num("r", LEN)?;
                 positive(&r, a.span("r"), "a slot's radius")?;
-                vec![
+                let items = vec![
                     (a.req("a")?, a.span("a"), Some(r.clone())),
                     (a.req("b")?, a.span("b"), Some(r)),
-                ]
+                ];
+                (items, a.flag("construction")?)
             } else {
-                let mut v = vec![];
+                let (mut v, mut cons) = (vec![], false);
                 for x in args {
                     let val = ev.expr(&x.value)?;
-                    v.push((val, x.value.span, None));
+                    if is_cons(&x) {
+                        cons = match val {
+                            Value::Bool(b) => b,
+                            o => {
+                                return Err(Error::WrongType {
+                                    span: x.value.span,
+                                    what: "construction",
+                                    want: Ty::Bool,
+                                    found: o.ty(),
+                                });
+                            }
+                        };
+                    } else {
+                        v.push((val, x.value.span, None));
+                    }
                 }
-                v
+                (v, cons)
             };
             let mut hull = vec![];
             for (v, sp, r) in items {
@@ -1165,6 +1209,7 @@ pub fn call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
             }
             let nm = pending_name(ev, span);
             let segs = sk.borrow_mut().hull(&hull, nm.as_deref(), span)?;
+            sk.borrow_mut().construct(&segs, cons, span)?;
             Ok(mk_loop(&sk, segs))
         }
         "poly" | "spline" if ev.path_mut().is_none() || name == "poly" => {
@@ -1179,11 +1224,13 @@ pub fn call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
                     "weights",
                     "start_slope",
                     "end_slope",
+                    "construction",
                 ]
             } else {
-                &["points", "closed"]
+                &["points", "closed", "construction"]
             };
             let a = Args::bind(ev, name, keys, args, span)?;
+            let cons = a.flag("construction")?;
             // control vertices: a cubic B-spline the points pull, not one through them; a degree,
             // knots or weights make it one, open. End slopes make one through them open.
             let control = name == "spline" && CONTROL.iter().any(|k| a.opt(k).is_some());
@@ -1280,6 +1327,7 @@ pub fn call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
             if name == "poly" {
                 let nm = pending_name(ev, span);
                 let segs = sk.borrow_mut().polygon(&pts, closed, nm.as_deref(), span)?;
+                sk.borrow_mut().construct(&segs, cons, span)?;
                 Ok(mk_loop(&sk, segs))
             } else {
                 let mut s = sk.borrow_mut();
@@ -1314,6 +1362,7 @@ pub fn call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
                     }
                     id
                 };
+                s.construct(&[id], cons, span)?;
                 drop(s);
                 Ok(mk_ent(&sk, id))
             }
@@ -1726,6 +1775,10 @@ pub(crate) fn profile_of(
             let segs = s.borrow().ents.iter().map(|e| e.0).collect();
             Ok((s, p, segs))
         }
+        Value::Ent(e) if e.kind == EntKind::Region => {
+            let (p, ids) = e.sk.borrow().region(e.at, span)?;
+            Ok((e.sk.clone(), p, ids))
+        }
         Value::Ent(e) => {
             let ids: Vec<EntityId> = if e.loop_segs.is_empty() {
                 vec![e.id]
@@ -1749,6 +1802,34 @@ type Regions = (Rc<RefCell<Sk>>, Vec<forge_ops::Profile>, Vec<EntityId>);
 
 /// The regions a list of loops of one sketch (a sketch text) bound, only they.
 pub(crate) fn profiles_of(xs: &[Value], span: Span) -> R<Regions> {
+    // regions by their points (`[S.region(at: a), S.region(at: b)]`): each its own face
+    if !xs.is_empty()
+        && xs
+            .iter()
+            .all(|x| matches!(x, Value::Ent(e) if e.kind == EntKind::Region))
+    {
+        let (mut sk, mut ps, mut ids): (Option<Rc<RefCell<Sk>>>, Vec<forge_ops::Profile>, Vec<EntityId>) =
+            (None, vec![], vec![]);
+        for x in xs {
+            let Value::Ent(e) = x else {
+                unreachable!("all regions")
+            };
+            if let Some(s) = &sk
+                && !Rc::ptr_eq(s, &e.sk)
+            {
+                return Err(Error::OtherSketch {
+                    span,
+                    sketch: e.sk.borrow().id.clone(),
+                    here: s.borrow().id.clone(),
+                });
+            }
+            sk = Some(e.sk.clone());
+            let (p, more) = e.sk.borrow().region(e.at, span)?;
+            ps.push(p);
+            ids.extend(more.into_iter().filter(|m| !ids.contains(m)).collect::<Vec<_>>());
+        }
+        return Ok((sk.expect("a region"), ps, ids));
+    }
     let mut sk: Option<Rc<RefCell<Sk>>> = None;
     let mut ids = Vec::new();
     for x in xs.iter() {
@@ -2471,9 +2552,64 @@ fn chamfer(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
 fn shell(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
     not_in_sketch(ev, "shell", span)?;
     let id = ev.take_id("shell", span)?;
-    let a = Args::bind(ev, "shell", &["t", "open", "out"], args, span)?;
+    let a = Args::bind(ev, "shell", &["t", "open", "out", "walls"], args, span)?;
     let t = a.req_num("t", LEN)?;
     positive(&t, a.span("t"), "a wall")?;
+    let mut dims = vec![dim("wall", &t)];
+    // `walls: [(FACES, t), ..]`: those faces' walls their own thickness
+    let mut walls: Vec<(Name, f64)> = vec![];
+    if let Some(g) = a.opt("walls") {
+        let sp = a.span("walls");
+        let Value::List(xs) = g else {
+            return Err(Error::WrongType {
+                span: sp,
+                what: "walls",
+                want: Ty::List,
+                found: g.ty(),
+            });
+        };
+        for x in xs.iter() {
+            let Value::Tuple(p) = x else {
+                return Err(Error::WrongType {
+                    span: sp,
+                    what: "a wall (faces, thickness)",
+                    want: Ty::Tuple,
+                    found: x.ty(),
+                });
+            };
+            if p.len() != 2 {
+                return Err(Error::WrongType {
+                    span: sp,
+                    what: "a wall (faces, thickness)",
+                    want: Ty::Tuple,
+                    found: Ty::Tuple,
+                });
+            }
+            let w = num_of(p[1].clone(), LEN, sp, "a wall's thickness")?;
+            positive(&w, sp, "a wall")?;
+            match &p[0] {
+                Value::Faces(f) => {
+                    for &n in &f.names {
+                        if let Some(o) = walls.iter_mut().find(|o| o.0 == n) {
+                            o.1 = w.v;
+                        } else {
+                            walls.push((n, w.v));
+                        }
+                    }
+                }
+                Value::Unresolved => {}
+                o => {
+                    return Err(Error::WrongType {
+                        span: sp,
+                        what: "a wall's faces",
+                        want: Ty::Faces,
+                        found: o.ty(),
+                    });
+                }
+            }
+            dims.push(dim("wall", &w));
+        }
+    }
     let open = match a.opt("open") {
         None => vec![],
         Some(Value::Faces(f)) => f.names.clone(),
@@ -2491,8 +2627,9 @@ fn shell(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
         thickness: t.v,
         outward: a.flag("out")?,
         open,
+        walls,
     };
-    let (idx, hid) = ev.push_feature(&id, "shell", f, span, vec![dim("wall", &t)])?;
+    let (idx, hid) = ev.push_feature(&id, "shell", f, span, dims)?;
     Ok(Value::Feature(Rc::new(Feat {
         id,
         kind: "shell",
@@ -2995,6 +3132,7 @@ pub fn member(ev: &mut Eval, v: Value, name: &str, span: Span) -> R<Value> {
         member: name.into(),
     };
     match &v {
+        Value::Space(s) => crate::space::member(s, name, span),
         Value::Sheet(s) => crate::sheet::member(ev, &s.clone(), name, span),
         Value::Feature(f) => {
             if let Some(v) = feature_local(ev, &f.id, name, span) {
@@ -3051,6 +3189,7 @@ pub fn member(ev: &mut Eval, v: Value, name: &str, span: Span) -> R<Value> {
                     id,
                     kind: EntKind::Point,
                     loop_segs: Rc::new(vec![]),
+                    at: forge_math::Point2::ORIGIN,
                 })
             };
             use forge_sketch::Entity as E;
@@ -3104,6 +3243,8 @@ pub fn member(ev: &mut Eval, v: Value, name: &str, span: Span) -> R<Value> {
                 world: None,
             }))),
             "center" => face_center(ev, fs, span),
+            "area" => crate::measured::area(ev, &fs.names, span),
+            "radius" => crate::measured::radius(ev, v.clone(), span),
             "normal" => Ok(Value::Dir(plane_of(ev, v.clone(), span, "normal")?.z().get())),
             "edges" => {
                 if !ev.b.building || (fs.names.is_empty() && !ev.errors.is_empty()) {
@@ -3124,6 +3265,8 @@ pub fn member(ev: &mut Eval, v: Value, name: &str, span: Span) -> R<Value> {
             _ => Err(unknown(&v)),
         },
         Value::Edges(es) if matches!(name, "center" | "start" | "end") => edge_point(ev, es, name, span),
+        Value::Edges(es) if name == "length" => crate::measured::length(ev, es, span),
+        Value::Edges(_) if name == "radius" => crate::measured::radius(ev, v.clone(), span),
         Value::Tuple(t) if t.len() == 2 => match name {
             "x" => Ok(t[0].clone()),
             "y" => Ok(t[1].clone()),
@@ -3344,18 +3487,31 @@ pub fn side(ev: &mut Eval, f: &Feat, e: &Ent, span: Span) -> R<Value> {
         e.loop_segs.to_vec()
     };
     let root = Name::feature(f.hid);
-    let segs: Vec<u64> = ids.iter().map(|&i| sk.borrow().seg_id(i)).collect();
+    let mut segs: Vec<u64> = ids.iter().map(|&i| sk.borrow().seg_id(i)).collect();
+    // a curve cut into pieces (a region of crossing curves, `S.region(at:)`): each piece's face
+    const PIECE: u64 = 0xffff << 48;
+    if ev.regions_used
+        && let Some(Feature::Extrude { profile, .. } | Feature::Revolve { profile, .. }) =
+            crate::holes::kernel_feature(ev, f.idx)
+    {
+        let pieces: Vec<u64> = profile
+            .loops
+            .iter()
+            .flat_map(|l| l.segments.iter().map(|g| g.1))
+            .filter(|&g| g & forge_sketch::arrange::CUT != 0 && segs.contains(&(g & !PIECE)))
+            .collect();
+        segs.extend(pieces);
+    }
     let regions = region_roots(ev, f);
     let names: Vec<Name> = match crate::shapes::side_names(ev, f, &segs) {
         Some(n) => n,
-        None => ids
+        None => segs
             .iter()
-            .flat_map(|&i| {
-                let seg = sk.borrow().seg_id(i);
+            .flat_map(|&seg| {
                 // a several-region extrude's wall is named under its region's root
                 let root = regions
                     .as_ref()
-                    .and_then(|rs| rs.iter().find(|r| r.1.contains(&seg)))
+                    .and_then(|rs| rs.iter().find(|r| r.1.contains(&(seg & !PIECE))))
                     .map_or(root, |r| r.0);
                 // a revolve's faces are named per part of the turn as well
                 if f.kind == "revolve" {
@@ -3456,16 +3612,22 @@ fn rim(ev: &mut Eval, f: &Feat, o: Point3, d: UnitVec3, span: Span, only: Option
     let n = ev.b.built();
     let origin = ev.b.origin(n);
     let body = ev.b.body().expect("built");
-    let made = |x: FaceId| {
-        let n = body.face(x).name;
-        origin.get(&n).is_some_and(|o| o.contains(&f.idx)) && only.is_none_or(|ns| ns.contains(&n))
-    };
+    // (each face's verdict once, by index: an edge asks of each of its faces twice)
+    let made_by: Vec<bool> = body
+        .faces
+        .iter()
+        .map(|fc| {
+            let n = fc.name;
+            origin.get(&n).is_some_and(|o| o.contains(&f.idx)) && only.is_none_or(|ns| ns.contains(&n))
+        })
+        .collect();
+    let made = |x: FaceId| made_by[x.index()];
     // the boundary: one face the feature's, the other not
     let mut bound: Vec<(EdgeId, f64)> = vec![];
     for e in body.edge_ids() {
-        let fs = select::faces_of_edge(body, e);
-        if fs.iter().any(|&x| made(x)) && fs.iter().any(|&x| !made(x)) {
-            let edge = body.edge(e);
+        let edge = body.edge(e);
+        let fs = || edge.coedges.iter().map(|&c| body.coedge_face(c));
+        if fs().any(made) && fs().any(|x| !made(x)) {
             let mid = forge_geom::CurveGeom::eval(&edge.curve, edge.range.mid());
             bound.push((e, (mid - o).dot(d.get())));
         }
@@ -3690,16 +3852,42 @@ fn selection(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<V
     }
     let mut es: Vec<EdgeId> = body.edge_ids().collect();
     if let Some(of) = &of {
-        es.retain(|&e| select::faces_of_edge(body, e).into_iter().any(|f| made(f, of)));
+        // (each face's verdict once, by index, and an edge's faces walked without a Vec)
+        let by_face: Vec<bool> = (0..body.faces.len())
+            .map(|i| made(FaceId(i as u32), of))
+            .collect();
+        es.retain(|&e| {
+            body.edge(e)
+                .coedges
+                .iter()
+                .any(|&c| by_face[body.coedge_face(c).index()])
+        });
     }
     if let Some((x, y)) = &between {
         let by = |f: FaceId, b: &By| match b {
             By::Feats(fs) => made(f, fs),
             By::Faces(ns) => ns.contains(&body.face(f).name),
         };
-        es.retain(|&e| match &select::faces_of_edge(body, e)[..] {
-            [f, g] => (by(*f, x) && by(*g, y)) || (by(*f, y) && by(*g, x)),
-            _ => false,
+        // (each face's verdicts once, by index; an edge's faces as `faces_of_edge` gives them,
+        // consecutive repeats dropped, read without a Vec)
+        let on = |b: &By| -> Vec<bool> { (0..body.faces.len()).map(|i| by(FaceId(i as u32), b)).collect() };
+        let (bx, byy) = (on(x), on(y));
+        es.retain(|&e| {
+            let mut fs = [FaceId(0); 2];
+            let mut n = 0;
+            for &c in body.edge(e).coedges.iter() {
+                let f = body.coedge_face(c);
+                if n > 0 && fs[n - 1] == f {
+                    continue;
+                }
+                if n == 2 {
+                    return false;
+                }
+                fs[n] = f;
+                n += 1;
+            }
+            let (f, g) = (fs[0].index(), fs[1].index());
+            n == 2 && ((bx[f] && byy[g]) || (byy[f] && bx[g]))
         });
     }
     let v = Value::Edges(Rc::new(es.iter().map(|&e| body.edge(e).name).collect()));

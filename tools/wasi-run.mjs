@@ -10,6 +10,12 @@ import { readFile } from "node:fs/promises";
 import { WASI } from "node:wasi";
 import process from "node:process";
 
+// Rust CLI writes are synchronous. Node opens piped streams in nonblocking mode;
+// a report larger than the pipe buffer would otherwise fail midway with EAGAIN.
+for (const stream of [process.stdout, process.stderr]) {
+  stream._handle?.setBlocking?.(true);
+}
+
 const [file, ...args] = process.argv.slice(2);
 const wasi = new WASI({
   version: "preview1",

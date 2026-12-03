@@ -13,18 +13,30 @@ fn shot(h: &Headless, dir: &str, name: &str) {
 }
 
 fn stale(g: &Gui) -> bool {
-    g.shell.fg.as_ref().is_some_and(|f| f.issues.iter().any(|i| i.stale))
+    g.shell
+        .fg
+        .as_ref()
+        .is_some_and(|f| f.issues.iter().any(|i| i.stale))
 }
 
 fn checked_clash(g: &Gui) -> bool {
     g.fg.as_ref().is_some_and(|s| s.done == s.seq)
-        && g.shell.fg.as_ref().is_some_and(|f| f.issues.iter().any(|i| i.kind == "Interference" && !i.stale))
+        && g.shell
+            .fg
+            .as_ref()
+            .is_some_and(|f| f.issues.iter().any(|i| i.kind == "Interference" && !i.stale))
 }
 
 fn thread(h: &mut Headless, d: f64) {
     let op = Op::SetParam {
-        param: ParamKey { owner: vec![], name: "size_m6".into() },
-        value: Literal { value: d, dim: Dim::Length },
+        param: ParamKey {
+            owner: vec![],
+            name: "size_m6".into(),
+        },
+        value: Literal {
+            value: d,
+            dim: Dim::Length,
+        },
     };
     h.gui.fg.as_mut().unwrap().apply(op).expect("the edit applies");
 }
@@ -55,7 +67,10 @@ fn shots_of_shape_first() {
     copy(&hw, &tmp.join("hw"));
     let f = tmp.join("hw/tests/hinge_pin.fg");
     let text = std::fs::read_to_string(&f).unwrap();
-    let driven = text.replace("pin = part(\"../iso7379_8x12_m6.fg\")", "pin = part(\"../iso7379_8x12_m6.fg\", with: {d: size_m6})");
+    let driven = text.replace(
+        "pin = part(\"../iso7379_8x12_m6.fg\")",
+        "pin = part(\"../iso7379_8x12_m6.fg\", with: {d: size_m6})",
+    );
     assert_ne!(driven, text);
     std::fs::write(&f, driven).unwrap();
     h.gui.open(f.to_str().unwrap());

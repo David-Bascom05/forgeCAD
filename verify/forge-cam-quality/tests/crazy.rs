@@ -27,13 +27,20 @@ fn guard(stem: &str) {
 const DOCS: &[&str] = &[
     "block_m6_cam",
     "bracket_cam",
+    "clamp_bar_cam",
     "flange_cam",
+    "flange_shop_cam",
+    "loft_core_cam",
     "manifold_cam",
     "mold_core_cam",
     "mold_core_finish_cam",
     "plate_break_cam",
     "plate_mark_cam",
+    "pump_cover_cam",
+    "sensor_mount_cam",
+    "sensor_mount_crash_cam",
     "slot_plate_cam",
+    "tilted_cam",
     "well_island_cam",
 ];
 
@@ -72,6 +79,11 @@ fn corpus_guard_flange() {
 }
 
 #[test]
+fn corpus_guard_flange_shop() {
+    guard("flange_shop_cam");
+}
+
+#[test]
 fn corpus_guard_manifold() {
     guard("manifold_cam");
 }
@@ -104,4 +116,35 @@ fn corpus_guard_slot_plate() {
 #[test]
 fn corpus_guard_well_island() {
     guard("well_island_cam");
+}
+
+#[test]
+fn corpus_guard_pump_cover() {
+    guard("pump_cover_cam");
+}
+
+#[test]
+fn corpus_guard_clamp_bar() {
+    guard("clamp_bar_cam");
+}
+
+#[test]
+fn corpus_guard_sensor_mount() {
+    guard("sensor_mount_cam");
+}
+
+/// Refused by the machine (its program, not its ops): every op still built and measured.
+#[test]
+fn corpus_guard_sensor_mount_crash() {
+    guard("sensor_mount_crash_cam");
+}
+
+#[test]
+fn corpus_guard_loft_core() {
+    guard("loft_core_cam");
+}
+
+#[test]
+fn corpus_guard_tilted() {
+    guard("tilted_cam");
 }

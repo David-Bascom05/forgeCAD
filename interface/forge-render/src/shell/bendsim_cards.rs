@@ -64,7 +64,10 @@ pub fn tool_title(cat: Option<&fb::catalog::Catalog>, id: &str, punch: bool) -> 
 pub fn tool_short(cat: Option<&fb::catalog::Catalog>, id: &str, punch: bool) -> String {
     let found = cat.and_then(|c| {
         if punch {
-            c.punches.iter().find(|r| r.id == id).map(|r| format!("{} punch", r.prov.name))
+            c.punches
+                .iter()
+                .find(|r| r.id == id)
+                .map(|r| format!("{} punch", r.prov.name))
         } else {
             c.dies.iter().find(|r| r.id == id).map(|r| match &r.die {
                 Ok(_) if r.prov.name.contains('°') => format!("{} die", r.prov.name),
@@ -74,7 +77,11 @@ pub fn tool_short(cat: Option<&fb::catalog::Catalog>, id: &str, punch: bool) -> 
         }
     });
     found.unwrap_or_else(|| {
-        format!("{} {}", super::bendsim_env::tool_words(id), if punch { "punch" } else { "die" })
+        format!(
+            "{} {}",
+            super::bendsim_env::tool_words(id),
+            if punch { "punch" } else { "die" }
+        )
     })
 }
 

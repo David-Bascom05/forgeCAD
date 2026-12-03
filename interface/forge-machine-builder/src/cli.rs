@@ -43,6 +43,9 @@ forgecad machine model list|check MACHINE [--json]\n       \
 forgecad machine model remove MACHINE FILE\n       \
 forgecad machine model fetch MACHINE   (forgecad's own models of it, where a clone left them in Git LFS)\n       \
 forgecad machine model ship MACHINE DIR --source TEXT [--cell MM]   (its split models decimated into DIR, for forgecad's own library; display-only bodies 3x coarser)\n       \
+forgecad machine model ledger MACHINE DIR   (where each checked body's shipped mesh in DIR reaches outside it: `uncontained`, `outside`)\n       \
+forgecad machine model sag MACHINE DIR [--step MM]   (how far each body's real surface may lie from DIR's shipped meshes, measured against its split models; written as `sag`)\n       \
+forgecad machine model envelope MACHINE DIR [--cell MM] [--hull N] [--except BODY].. [--fine BODY]..   (each checked body's containing envelope: DIR's mesh grown by its `sag`, as boxes, and a coarse hull of them; written as `envelope`, `hull`; none for a body --except names, whose mesh is not the whole body; a body --fine names at half the cell)\n       \
 forgecad machine model split MACHINE FILE BODY|-..   (one per part, largest first; - drops it)\n       \
 forgecad machine model split MACHINE FILE PART=BODY..   (by name: the first PART in a part's name gives it BODY; - or no rule drops it)";
 
@@ -629,6 +632,99 @@ pub fn model(env: &Env, argv: &[String]) -> Out {
                             "{:.2} MB in {to}\n",
                             files.iter().map(|x| x.1).sum::<u64>() as f64 / 1e6
                         )))
+                        .collect(),
+                    err: String::new(),
+                },
+                Err(e) => fail(1, e),
+            }
+        }
+        "ledger" => {
+            // where each checked body's shipped mesh reaches outside it, into DIR's index
+            let Some(to) = argv.get(2) else { return usage() };
+            match mf::ledger(&def, Path::new(to)) {
+                Ok(rows) => Out {
+                    code: 0,
+                    out: rows
+                        .iter()
+                        .map(|(b, w, n)| format!("{b}: up to {w} mm outside its checked body, {n} regions\n"))
+                        .collect(),
+                    err: String::new(),
+                },
+                Err(e) => fail(1, e),
+            }
+        }
+        "envelope" => {
+            // each checked body's containing envelope, from DIR's mesh grown by its sag
+            let Some(to) = argv.get(2) else { return usage() };
+            let (mut cell, mut group) = (mf::ENVELOPE_CELL, mf::HULL_GROUP);
+            let mut except: Vec<String> = Vec::new();
+            let mut fine: Vec<String> = Vec::new();
+            let mut rest = argv[3..].iter();
+            while let Some(a) = rest.next() {
+                let v = rest.next().map(String::as_str).unwrap_or("");
+                if a == "--except" && !v.is_empty() {
+                    except.push(v.to_string());
+                    continue;
+                }
+                if a == "--fine" && !v.is_empty() {
+                    fine.push(v.to_string());
+                    continue;
+                }
+                match (a.as_str(), v.parse::<f64>()) {
+                    ("--cell", Ok(c)) if c > 0.0 => cell = c,
+                    ("--hull", Ok(g)) if g >= 1.0 && g.fract() == 0.0 => group = g as usize,
+                    ("--cell", _) => return fail(1, format!("--cell {v}: a size in mm")),
+                    ("--hull", _) => return fail(1, format!("--hull {v}: fine cells a side, 1 or more")),
+                    _ => return usage(),
+                }
+            }
+            match mf::envelope(&def, Path::new(to), cell, group, &except, &fine) {
+                Ok(rows) => Out {
+                    code: 0,
+                    out: rows
+                        .iter()
+                        .map(|h| {
+                            format!(
+                                "{}: {} boxes, {:.1} l; hull {} boxes, {:.1} l\n",
+                                h.body, h.boxes, h.litres, h.hull, h.hull_litres
+                            )
+                        })
+                        .collect(),
+                    err: String::new(),
+                },
+                Err(e) => fail(1, e),
+            }
+        }
+        "sag" => {
+            // how far each body's real surface may lie from DIR's shipped meshes, measured
+            // against the user's split (undecimated) models of the maker's file
+            let Some(to) = argv.get(2) else { return usage() };
+            let step = match (argv.get(3).map(String::as_str), argv.get(4)) {
+                (Some("--step"), Some(v)) => match v.parse::<f64>() {
+                    Ok(c) if c > 0.0 => c,
+                    _ => return fail(1, format!("--step {v}: a spacing in mm")),
+                },
+                (None, _) => 2.0,
+                _ => return usage(),
+            };
+            // the collision-checked bodies (a display-only one is drawn only)
+            let checked: Vec<String> = def
+                .bodies
+                .iter()
+                .filter(|b| b.check)
+                .map(|b| b.name.clone())
+                .collect();
+            match mf::sag(Path::new(to), &dir, &ms, step, &checked) {
+                Ok(rows) => Out {
+                    code: 0,
+                    out: rows
+                        .iter()
+                        .map(|r| {
+                            format!(
+                                "{}: sag {} mm (farthest {:.3}, step {}, chord {:.3}; {} samples)\n",
+                                r.body, r.sag, r.far, r.step, r.chord, r.samples
+                            )
+                        })
                         .collect(),
                     err: String::new(),
                 },

@@ -662,18 +662,10 @@ pub(super) fn button(
             .font(if strong { medium(13.0) } else { sans(13.0) })
             .color(if strong { Color32::WHITE } else { t.ink }),
     )
-    .fill(if strong {
-        Color32::from_rgb(0x2f, 0x6f, 0x4f)
-    } else {
-        t.raised
-    })
+    .fill(if strong { super::theme::PRIMARY } else { t.raised })
     .stroke(Stroke::new(
         1.0,
-        if strong {
-            Color32::from_rgb(0x2f, 0x6f, 0x4f)
-        } else {
-            t.line
-        },
+        if strong { super::theme::PRIMARY } else { t.line },
     ))
     .min_size(vec2(72.0, 30.0));
     let r = ui.add(b);

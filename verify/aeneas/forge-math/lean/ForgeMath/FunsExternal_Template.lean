@@ -338,25 +338,25 @@ axiom alloc.vec.Vec.clear
   {T : Type _} (A : Type _) : alloc.vec.Vec T → Result (alloc.vec.Vec T)
 
 /-- [forge_math::predicates::cross_big]:
-    Source: 'kernel/forge-math/src/predicates.rs', lines 264:0-270:1 -/
+    Source: 'kernel/forge-math/src/predicates.rs', lines 267:0-273:1 -/
 axiom predicates.cross_big : F64 → F64 → F64 → F64 → Result F64
 
 /-- [forge_math::predicates::exact_diffs]:
-    Source: 'kernel/forge-math/src/predicates.rs', lines 398:0-411:1 -/
+    Source: 'kernel/forge-math/src/predicates.rs', lines 401:0-414:1 -/
 axiom predicates.exact_diffs
   {N : Std.Usize} : Array (F64 × F64) N → Result (Option (Array F64 N))
 
 /-- [forge_math::predicates::orient2d_big]:
-    Source: 'kernel/forge-math/src/predicates.rs', lines 466:0-474:1 -/
+    Source: 'kernel/forge-math/src/predicates.rs', lines 469:0-477:1 -/
 axiom predicates.orient2d_big
   : vec.Point2 → vec.Point2 → vec.Point2 → Result F64
 
 /-- [forge_math::predicates::dot3_big]:
-    Source: 'kernel/forge-math/src/predicates.rs', lines 564:0-571:1 -/
+    Source: 'kernel/forge-math/src/predicates.rs', lines 567:0-574:1 -/
 axiom predicates.dot3_big : vec.Vec3 → vec.Vec3 → Result F64
 
 /-- [forge_math::predicates::incircle]:
-    Source: 'kernel/forge-math/src/predicates.rs', lines 679:0-714:1
+    Source: 'kernel/forge-math/src/predicates.rs', lines 682:0-717:1
     Visibility: public -/
 axiom predicates.incircle
   : vec.Point2 → vec.Point2 → vec.Point2 → vec.Point2 → Result F64

@@ -28,6 +28,14 @@ MODEL_SRC = {
     "haas-vf-2": MODEL_REPO + "haas-vf-2 (Haas solid model VF-2_STEP__1_2023.step)",
     "haas-umc-750": MODEL_REPO + "haas-umc-750 (Haas solid model rpl_modular_umc-750_09-2026 1.STEP)",
 }
+# Machines converted by tools/machines/import_haas.py's automatic mode: Haas's model file, and the
+# measures it took of the placed model (research/cam/machines/haas/model-measures.json): the table
+# box, the saddle, base and enclosure boxes (display-only bodies here), and the spindle at home
+# where the model stands at home.
+AUTO_MODELS = {"haas-vf-1", "haas-tm-1", "haas-dm-1", "haas-vf-3", "haas-vf-4", "haas-mini-mill", "haas-tm-2",
+               "haas-dm-2", "haas-dt-2", "haas-vf-2yt", "haas-vf-5-40"}
+MEASURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../research/cam/machines/haas/model-measures.json")
+MEASURED = json.load(open(MEASURES)) if os.path.exists(MEASURES) else {}
 # measured: the spindle axis (x, y) at home where the model stands at home (the VF-2's does: its nose
 # face is 609.6 mm over the table, the published 610), the nose (radius, height over the nose face),
 # the head housing above it, and a table-table's tilt axis height, cradle and supports
@@ -44,6 +52,15 @@ MODEL = {
                                    "r+": [([-270, 370, -320], [270, 400, 130]), ([-270, 560, -320], [270, 675, 310])]},
                          column=([-47, 539, 500], [803, 1319, 2212])),
 }
+for _n in sorted(AUTO_MODELS):
+    _m = MEASURED.get(_n)
+    MODEL_SRC[_n] = MODEL_REPO + f"{_n} (Haas solid model {(_m or {}).get('file', '')})"
+    if _m:
+        MODEL.setdefault(_n, {})
+        if _m.get("at_home") and _m.get("spindle_xy"):
+            MODEL[_n]["spindle_xy"] = tuple(_m["spindle_xy"])
+        if "table" in _m.get("bodies", {}):
+            MODEL[_n]["table"] = tuple(_m["bodies"]["table"])
 # Records whose own bodies can meet within published travel (tests/collide.rs pins those contacts):
 # they cite `zones` unknown (train 4b, d6d9c62d).
 ZONES_UNPUBLISHED = {"haas-umc-750", "haas-st-10", "haas-st-20", "haas-st-30", "haas-st-10y", "haas-st-20y",
@@ -293,6 +310,13 @@ def shrink_box(lo, hi, d=1.0):
     return [a + d for a in lo], [b - d for b in hi]
 
 
+def seat_box(lo, hi, d=1.0):
+    """shrink_box moved up by `d`: a table's top is the part mount's datum exactly (drawn = checked,
+    forge-machine-lang tests/datum.rs), its sides inside the envelope by `d`, its bottom by 2d."""
+    lo, h = shrink_box(lo, hi, d)
+    return lo[:2] + [lo[2] + d], h[:2] + [hi[2]]
+
+
 # ---------------------------------------------------------------------------------------------
 # kinds
 
@@ -310,7 +334,7 @@ def vmc(r, kind_note, changer_note=""):
     ax, ay = MODEL.get(r.name, {}).get("spindle_xy", (tx / 2, ty / 2))
     centred = CENTRED if "spindle_xy" not in MODEL.get(r.name, {}) else (
         f"measured on {MODEL_SRC.get(r.name)} at home: ({ax:g}, {ay:g})")
-    table(r, "machine", name=r.name, kind="vmc3", control="haas", real=True, length_joint="Z",
+    table(r, "machine", name=r.name, label=machine_label(r.name), kind="vmc3", control="haas", real=True, length_joint="Z",
           coolants=["flood"], clearance=1.0,
           source=r.url + " (restating haascnc.com; see the cites)", taken=TAKEN,
           note=("forgecad's Haas record from public spec data; every value cited, estimates and unknowns "
@@ -372,8 +396,16 @@ def vmc(r, kind_note, changer_note=""):
     if "table" in mdl:
         lo, hi = [float(x) for x in mdl["table"][0]], [float(x) for x in mdl["table"][1]]
     slot = (0, 0, tl, 16, 14)
+    if r.name == "haas-vf-2":
+        # the first table put on its datum (CAM-SIM): the envelope's bottom margin kept instead
+        # of moving the box, the form its tests and digests were taken with
+        t_fg = fg_box(f"{r.name} table: {tl:g} x {tw:g} published, thickness estimated; one T-slot. Its top is the part\n"
+                      "# mount's datum (z 0): drawn where parts sit, the envelope with no margin on that face",
+                      shrink_box(lo, hi)[0], [hi[0] - 1, hi[1] - 1, hi[2]], cut=slot)
+    else:
+        t_fg = fg_box(f"{r.name} table: {tl:g} x {tw:g} published, thickness estimated; one T-slot", *seat_box(lo, hi), cut=slot)
     body(r, "table", "X", [("box", lo, hi)],
-         fg_box(f"{r.name} table: {tl:g} x {tw:g} published, thickness estimated; one T-slot", *shrink_box(lo, hi), cut=slot),
+         t_fg,
          status="published", source=r.url, value=f"Table Size: {r.f('Table Size')}",
          basis="")
     if "table" in mdl:
@@ -412,7 +444,7 @@ def umc(r):
     bt = [float(x) for x in re.findall(r"-?\d+", r.f("B Axis Travel"))]
     blo, bhi = min(bt), max(bt)
     ax, ay = tx / 2, ty / 2
-    table(r, "machine", name=r.name, kind="table-table", control="haas", real=True, length_joint="Z",
+    table(r, "machine", name=r.name, label=machine_label(r.name), kind="table-table", control="haas", real=True, length_joint="Z",
           coolants=["flood"], clearance=1.0, source=r.url + " (restating haascnc.com; see the cites)", taken=TAKEN,
           note=("forgecad's Haas record from public spec data; every value cited, estimates and unknowns marked. "
                 "Base frame = platter top centre at home (every joint 0), B and C at 0; +x right, +y toward the "
@@ -498,7 +530,7 @@ def umc(r):
     # bodies: platter (C), cradle (B), the two trunnion supports (base), the head (Z)
     pr = pd / 2
     body(r, "platter", "C", [("cyl", [0, 0, -60], [0, 0, 1], pr, 60)],
-         fg_cyl_z(f"{r.name} platter: {pd:g} mm published, 60 mm thick (estimate)", 0, 0, -59, pr - 1, 58, bore=20),
+         fg_cyl_z(f"{r.name} platter: {pd:g} mm published, 60 mm thick (estimate)", 0, 0, -58, pr - 1, 58, bore=20),  # top on the datum
          ignore=["cradle"], status="published", source=r.url, value=f"Platter Diameter: {r.f('Platter Diameter')}")
     r.cite("body.platter", "estimate", basis="platter thickness 60 mm unpublished")
     msrc = dict(status="published", source=MODEL_SRC.get(r.name, ""), taken=MODEL_TAKEN)
@@ -549,6 +581,27 @@ def umc(r):
              status="unknown", basis="no head dimensions published; the VMC head stand-in (errs large)")
 
 
+def model_bodies(r):
+    """Display-only bodies for the parts of Haas's model a record has no body for (saddle, base and
+    castings, enclosure), boxes measured on the placed model; none where the model has no such part."""
+    if r.name not in AUTO_MODELS:
+        return
+    have = {b[0] for b in r.bodies}
+    m = MEASURED.get(r.name, {}).get("bodies", {})
+    for bname, link, what in (("saddle", "Y", "the saddle"), ("base", "base", "the base and column castings"),
+                              ("enclosure", "base", "the enclosure, doors and panels")):
+        if bname in have:
+            continue
+        if bname in m:
+            lo, hi = [float(x) for x in m[bname][0]], [float(x) for x in m[bname][1]]
+            body(r, bname, link, [("box", lo, hi)],
+                 fg_box(f"{r.name} {bname} (display only: Haas's model drawn in its place)", *shrink_box(lo, hi)),
+                 check=False, status="published", source=MODEL_SRC[r.name], taken=MODEL_TAKEN,
+                 value=f"{what}: {lo} .. {hi} mm, the box of Haas's model placed in the record's frame")
+        # none where Haas's model has no such part to measure (the VF-5/40's saddle): a stand-in
+        # box would be drawn as if it were the machine's
+
+
 def frame_bodies(r, kind):
     """The structure the sim draws around the work zone (base, column, saddle), for the machines whose
     Haas Machine Layout Drawing we have (research/cam/machines/haas/layout-drawings-2026-11-24.json,
@@ -572,7 +625,9 @@ def frame_bodies(r, kind):
         top = floor + v["top_of_enclosure_window_h"]["v"]
         tl, tw = [float(x.replace(",", "")) for x in re.findall(r"[\d.,]+", re.search(r"\((.*)\)", r.f("Table Size")).group(1))[:2]]
         # saddle (Y): under the table, from the base top to the table's underside (-90)
-        s_lo, s_hi = [-(tl / 2 - 60), -(tw / 2 + 20), base_top], [tl / 2 - 60, tw / 2 + 20, -91.0]
+        # centred in X at the travel's middle (ax), as the column is: the table's centre is at x 0
+        # at home (X 0, its end), and Haas's VF-2 model has its saddle and base centred at x ax
+        s_lo, s_hi = [ax - (tl / 2 - 60), -(tw / 2 + 20), base_top], [ax + tl / 2 - 60, tw / 2 + 20, -91.0]
         lbody(r, "saddle", "Y", [("box", s_lo, s_hi)],
              fg_box(f"{r.name} saddle (envelope: unpublished casting)", *shrink_box(s_lo, s_hi)),
              ignore=["table", "base"], status="estimate", source=src("base_top_h"), value=v["base_top_h"]["stated"],
@@ -580,7 +635,7 @@ def frame_bodies(r, kind):
                     f"({v['base_top_h']['stated'].split(' (')[0]} above the floor; floor = table top - {v['table_h_floor']['stated'].split(' Table')[0]}) "
                     f"to the table underside, {s_hi[0]-s_lo[0]:g} x {s_hi[1]-s_lo[1]:g} mm (inside the table outline in X, 20 mm past it in Y)"))
         # base (fixed): from the floor to the base top, under the saddle's whole Y travel
-        b_lo, b_hi = [-(tl / 2), -(tw / 2 + 60), floor], [tl / 2, head_back + 600, base_top - 1]
+        b_lo, b_hi = [ax - tl / 2, -(tw / 2 + 60), floor], [ax + tl / 2, head_back + 600, base_top - 1]
         lbody(r, "base", "base", [("box", b_lo, b_hi)],
              fg_box(f"{r.name} base (envelope: floor to the published base-top height)", *shrink_box(b_lo, b_hi)),
              ignore=["saddle", "column"], status="estimate", source=src("base_top_h"), value=v["base_top_h"]["stated"],
@@ -648,7 +703,7 @@ def frame_bodies(r, kind):
 
 
 def lathe_common(r, kind, control_note):
-    table(r, "machine", name=r.name, kind=kind, control="fanuc-lathe", real=True,
+    table(r, "machine", name=r.name, label=machine_label(r.name), kind=kind, control="fanuc-lathe", real=True,
           length_joint=None, coolants=["flood"] if r.has("Coolant Capacity") else [], clearance=1.0,
           source=r.url + " (restating haascnc.com; see the cites)", taken=TAKEN,
           note=("forgecad's Haas record from public spec data; every value cited, estimates and unknowns marked. "
@@ -720,7 +775,8 @@ def chuck_body(r, name, link, chuck_d, z_face, toward):
     L = 110.0
     z0 = z_face - L if toward > 0 else z_face
     body(r, name, link, [("cyl", [0, 0, z0], [0, 0, 1], rr, L)],
-         fg_cyl_z(f"{r.name} {name}: {chuck_d:g} mm chuck (published) + 5 mm, {L:g} mm long (estimate)", 0, 0, z0 + 1, rr - 1, L - 2, bore=15),
+         fg_cyl_z(f"{r.name} {name}: {chuck_d:g} mm chuck (published) + 5 mm, {L:g} mm long (estimate)",
+                  0, 0, z0 + 1 + toward, rr - 1, L - 2, bore=15),
          ignore=[], status="published", source=r.url, value=f"Chuck Size: {r.f('Chuck Size') if name == 'chuck' else r.f('Sub Spindle Chuck Size')}")
     r.cite(f"body.{name}", "estimate", basis=f"chuck length {L:g} mm and a 5 mm radial margin for jaws are unpublished stand-ins; jaws standing past the face are not modelled")
 
@@ -831,7 +887,7 @@ def millturn(r, sub=False, note=""):
         L = 110.0
         zs = mm(r.f("Z-Axis Travel")) + 250.0
         body(r, "subchuck", "C2", [("cyl", [0, 0, zs], [0, 0, 1], rr, L)],
-             fg_cyl_z(f"{r.name} sub chuck: {sd:g} mm (published) + 5 mm, {L:g} mm (estimate)", 0, 0, zs + 1, rr - 1, L - 2, bore=15),
+             fg_cyl_z(f"{r.name} sub chuck: {sd:g} mm (published) + 5 mm, {L:g} mm (estimate)", 0, 0, zs, rr - 1, L - 2, bore=15),  # its face on the datum
              status="published", source=r.url, value=f"Sub Spindle Chuck Size: {r.f('Sub Spindle Chuck Size')}")
         r.cite("body.subchuck", "estimate", basis="length and jaw margin unpublished stand-ins")
     turret_body(r, tip, rmax)
@@ -897,15 +953,157 @@ VMC_NOTES = {
 }
 
 
+# What a person calls each body (`label`): the names Haas's manuals use, in words.
+BODY_LABELS = {"table": "table", "head": "spindle head", "saddle": "saddle", "base": "base", "column": "column",
+               "enclosure": "enclosure", "waycovers": "way covers", "cradle": "trunnion cradle", "platter": "platter",
+               "support-l": "left trunnion support", "support-r": "right trunnion support", "chuck": "chuck",
+               "subchuck": "sub-spindle chuck", "turret": "turret"}
+
+
+def machine_label(name):
+    """Haas's own name for a record: haas-umc-750 is "Haas UMC-750", haas-vf-5-40 "Haas VF-5/40"."""
+    model = name.removeprefix("haas-")
+    words = {"mini-mill": "Mini Mill", "super-mini-mill": "Super Mini Mill"}
+    if model in words:
+        return "Haas " + words[model]
+    model = re.sub(r"^(vf-\d+)-(40|50)$", r"\1/\2", model)
+    return "Haas " + model.upper()
+
+
+MODELS_DIR = os.path.join(ROOT, "kernel/forge-machine/data/models/haas")
+
+
+def shipped_hulls(name):
+    """Each body's `hull` in the machine's shipped models index (`forgecad machine model envelope`:
+    coarse boxes holding Haas's model grown by its measured sag), as [(lo, hi)], its sag, and its
+    `envelope` (the fine boxes, flat); {} without."""
+    path = os.path.join(MODELS_DIR, name, "models.toml")
+    if not os.path.exists(path):
+        return {}
+    out = {}
+    for block in open(path).read().split("[[model]]")[1:]:
+        b = re.search(r'^body = "(.*)"$', block, re.M)
+        h = re.search(r"^hull = \[(.*)\]$", block, re.M)
+        e = re.search(r"^envelope = \[(.*)\]$", block, re.M)
+        sag = re.search(r"^sag = (.*)$", block, re.M)
+        if b and h and e:
+            v = [float(x) for x in h.group(1).split(",")]
+            fine = [float(x) for x in e.group(1).split(",")]
+            out[b.group(1)] = ([(v[i:i + 3], v[i + 3:i + 6]) for i in range(0, len(v), 6)], float(sag.group(1)), fine)
+    return out
+
+
+def fg_hull(title, boxes, top):
+    """A body's containing envelope as a part: each box shrunk 1 mm (inside the record's, apart from
+    its neighbours), a top on the part mount's datum `top` kept there."""
+    s = [f"# {title}", "# frame: the machine's base frame at the home pose (forgecad Haas approximation)."]
+    for i, (lo, hi) in enumerate(boxes, 1):
+        l, h = shrink_box(lo, hi)
+        if top is not None and hi[2] == top:
+            h[2] = top
+        s += [f"shared x{i} = {tv(l[0])}", f"shared y{i} = {tv(l[1])}", f"shared z{i} = {tv(l[2])}",
+              f"shared lx{i} = {tv(h[0] - l[0])}", f"shared ly{i} = {tv(h[1] - l[1])}", f"shared lz{i} = {tv(h[2] - l[2])}"]
+    for i in range(1, len(boxes) + 1):
+        s += ["", f"sketch p{i}(on: offset(xy, z{i})) {{", f"  outline = rect(corner: (x{i}, y{i}), size: (lx{i}, ly{i}))", "}",
+              f"b{i} = extrude(p{i}, lz{i})"]
+    return "\n".join(s) + "\n"
+
+
+def contain(r):
+    """Each collision-checked body with a shipped model: its envelope is the hull of Haas's model
+    grown by the sag measured against Haas's own file, so it holds the real body (the meshes, where
+    a host has them, are checked inside it: forge_machine_lang::collision_trees)."""
+    r.envelopes = {}
+    hulls = shipped_hulls(r.name)
+    if not hulls:
+        return
+    for i, (bname, link, prims, ignore, part) in enumerate(r.bodies):
+        if "__display__" in ignore or bname not in hulls:
+            continue
+        boxes, sag, fine = hulls[bname]
+        r.envelopes[bname] = fine
+        top = max(hi[2] for _, hi in boxes)
+        r.bodies[i] = (bname, link, [("box", list(lo), list(hi)) for lo, hi in boxes], ignore,
+                       fg_hull(f"{r.name} {bname} (envelope: Haas's model grown by its measured sag, {sag} mm)",
+                               boxes, top if bname in ("table", "platter") else None))
+        # the part mount's body is cut at its datum (envelope): its top stays there, drawn = checked;
+        # its cite replaced where it stood
+        c = dict(path=f"body.{bname}", status="published", source=MODEL_SRC.get(r.name, MODEL_REPO + r.name),
+                 taken=MODEL_TAKEN,
+                 value=f"{len(boxes)} boxes holding Haas's model of the {BODY_LABELS[bname]} grown by {sag} mm, "
+                       f"the farthest its real surface lies from the model (forgecad machine model sag, envelope)")
+        at = next((j for j, x in enumerate(r.cites) if x["path"] == c["path"]), None)
+        if at is None:
+            r.cites.append(c)
+        else:
+            r.cites[at] = c
+
+
+# Pairs of bodies Haas's construction keeps clear through the whole travel, proven so on their
+# envelopes over the joints' whole travel (forge-machine collide::prove_apart), whose coarse hulls
+# (the record's primitives) meet: `apart`, not checked again per job; re-proven by
+# forge-machine-lang tests/real_self_collision.rs (fast ones) and tests/apart_proofs.rs (slow
+# ones, the slow proof job: .github/workflows/machine-proofs.yml). The UMC-750's pairs that meet
+# in travel (its head against its cradle, platter and right support) are not here: checked per job.
+APART = {"haas-vf-2": {"table": ["base", "column"], "saddle": ["column"]},
+         "haas-umc-750": {"head": ["base", "support-l"], "platter": ["base", "support-l", "support-r"]}}
+# Pairs proven apart on Haas's meshes grown by their sag where their envelopes are too padded to
+# prove (forgecad machine model apart): research/cam/machines/haas/apart-proofs.json, each with the
+# meshes' hashes it stands on (`apart_meshes`).
+APART_PROOFS = os.path.join(ROOT, "research/cam/machines/haas/apart-proofs.json")
+
+
+def mesh_proofs(name):
+    """The pairs of machine `name` proven apart on its meshes: {a: [proof]}."""
+    out = {}
+    for p in json.load(open(APART_PROOFS))["proofs"]:
+        if p["machine"] == name:
+            out.setdefault(p["a"], []).append(p)
+    return out
+
+
+def apart_of(name, bname):
+    """The bodies `bname` of machine `name` is kept apart from: on envelopes, then on meshes."""
+    return APART.get(name, {}).get(bname, []) + [p["b"] for p in mesh_proofs(name).get(bname, [])]
+
+
+def cite_apart(r):
+    """Each `apart` pair's cite (`apart.A.B`): how it was proven, over what travel."""
+    for a, bs in APART.get(r.name, {}).items():
+        for b in bs:
+            r.cites.append(dict(path=f"apart.{a}.{b}", status="estimate",
+                                basis=f"proven apart on the two bodies' containing envelopes (Haas's models grown by "
+                                      f"their measured sag) over the whole travel of the joints between them, at least "
+                                      f"the record's clearance apart (forge-machine collide::prove_apart; re-proven by "
+                                      f"forge-machine-lang's tests). Not published by Haas"))
+    for a, ps in mesh_proofs(r.name).items():
+        for p in ps:
+            files = ", ".join(f"{f} {h}" for f, h in p["meshes"])
+            r.cites.append(dict(path=f"apart.{a}.{p['b']}", status="estimate",
+                                basis=f"proven apart on Haas's meshes, each grown by its measured sag ({a} {p['sags'][0]} mm, "
+                                      f"{p['b']} {p['sags'][1]} mm), over {p['joint']} {p['range'][0]} to {p['range'][1]}: "
+                                      f"at least {p['least']} mm beyond the record's {p['clearance']} mm clearance "
+                                      f"everywhere; the nearest {p['nearest']} mm, at {p['joint']} {p['at']} "
+                                      f"(forgecad machine model apart, {p['pieces']} pieces). It stands on the meshes "
+                                      f"{files} (FNV-1a): with others, the pair is checked per job. Not published by Haas"))
+
+
 def prim_toml(r, bname, link, prims, ignore, part):
-    out = [f"[[machine.body]]", f"name = {tv(bname)}", f"link = {tv(link)}",
+    out = [f"[[machine.body]]", f"name = {tv(bname)}", f"label = {tv(BODY_LABELS[bname])}", f"link = {tv(link)}",
            f"part = {tv(f'parts/haas/{r.name}/{bname}.fg')}"]
     display = "__display__" in ignore
     ignore = [i for i in ignore if i != "__display__"]
     if ignore:
         out.append(f"ignore = {tv(ignore)}")
+    if apart_of(r.name, bname):
+        out.append(f"apart = {tv(apart_of(r.name, bname))}")
+    on = [f"{p['b']} " + " ".join(f"{f}={h}" for f, h in p["meshes"]) for p in mesh_proofs(r.name).get(bname, [])]
+    if on:
+        out.append(f"apart_meshes = {tv(on)}")
     if display:  # drawn, never collision-checked (CAM-MACHINE's `check = false`)
         out.append("check = false")
+    if bname in getattr(r, "envelopes", {}):  # the boxes holding Haas's model grown by its sag
+        out.append(f"envelope = {tv(r.envelopes[bname])}")
     for p in prims:
         if p[0] == "box":
             out += ["[[machine.body.box]]", f"min = {tv(p[1])}", f"max = {tv(p[2])}"]
@@ -937,6 +1135,7 @@ def main():
         if kind == "vmc":
             vmc(r, VMC_NOTES.get(name, ""))
             frame_bodies(r, "vmc")
+            model_bodies(r)
         elif kind == "umc":
             umc(r)
             frame_bodies(r, "umc")
@@ -946,6 +1145,8 @@ def main():
             millturn(r)
         else:
             millturn(r, sub=True)
+        contain(r)
+        cite_apart(r)
         text.append("# " + "-" * 93)
         text += r.lines
         os.makedirs(os.path.join(PARTS, name), exist_ok=True)

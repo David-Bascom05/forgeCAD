@@ -86,6 +86,8 @@ pub struct Props {
     pub bodies: Vec<(String, String)>,
     /// The statement, if there is one.
     pub span: Option<Span>,
+    /// Its configurations (`configs(..)`), if it has a table of them.
+    pub configs: Option<Box<crate::configs::Table>>,
 }
 
 impl Props {
@@ -291,14 +293,13 @@ pub fn material(ev: &Eval, name: &str, span: Span, at: MaterialAt) -> R<Material
     })
 }
 
-/// The material libraries a document sees: its project's, the user's, ForgeCAD's.
+/// The material libraries a document sees: its project's, the user's, ForgeCAD's. A session kept
+/// to its root reads its project's library inside the root, as it reads its other files there
+/// (each file's real path under the root, links resolved), and never the user's.
 pub fn libraries(ev: &Eval) -> std::sync::Arc<forge_material::Libraries> {
-    // a session kept to its root reads no library file: ForgeCAD's own only
-    if ev.root.is_some() {
-        return std::sync::Arc::new(forge_material::Libraries::builtin());
-    }
-    crate::deps::materials(ev.dir.as_deref());
-    let libs = forge_material::Libraries::cached(ev.dir.as_deref());
+    let fence = ev.root.as_deref();
+    crate::deps::materials_fenced(ev.dir.as_deref(), fence);
+    let libs = forge_material::Libraries::cached_fenced(ev.dir.as_deref(), fence);
     let used = forge_material::Libraries::sources(ev.dir.as_deref());
     crate::deps::libraries_used(used.iter().map(|(f, h)| (f, h)));
     libs
