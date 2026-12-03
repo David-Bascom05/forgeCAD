@@ -106,14 +106,6 @@ pub struct Ent {
     pub at: forge_math::Point2,
 }
 
-impl Ent {
-    /// Points and individual curves all have the same empty segment list.
-    pub(crate) fn no_segments() -> Rc<Vec<EntityId>> {
-        thread_local! { static EMPTY: Rc<Vec<EntityId>> = Rc::new(Vec::new()); }
-        EMPTY.with(Rc::clone)
-    }
-}
-
 impl std::fmt::Debug for Ent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Ent({:?} {:?})", self.kind, self.id)
@@ -1944,7 +1936,7 @@ impl<'s> Eval<'s> {
                             sk: en.sk.clone(),
                             id,
                             kind,
-                            loop_segs: Ent::no_segments(),
+                            loop_segs: Rc::new(vec![]),
                             at: forge_math::Point2::ORIGIN,
                         }));
                     }

@@ -161,7 +161,7 @@ pub fn text(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
                     }
                 };
                 segs.push(e);
-                sk_ref.text_segs.push((e, g.index, part));
+                sk_ref.push_text_seg((e, g.index, part));
                 at_pt = end;
             }
         }

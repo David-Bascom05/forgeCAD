@@ -763,7 +763,7 @@ pub(crate) fn mk_ent(sk: &Rc<RefCell<Sk>>, id: EntityId) -> Value {
         sk: sk.clone(),
         id,
         kind,
-        loop_segs: Ent::no_segments(),
+        loop_segs: Rc::new(vec![]),
         at: forge_math::Point2::ORIGIN,
     })
 }
@@ -1865,7 +1865,7 @@ pub(crate) fn profiles_of(xs: &[Value], span: Span) -> R<Regions> {
         found: Ty::List,
     })?;
     let sketch = sk.borrow();
-    let ps = if sketch.text_segs.is_empty() {
+    let ps = if sketch.text_segs().is_empty() {
         sketch.profiles_among(&ids, span)?
     } else {
         let elements = xs.iter().filter_map(|x| match x {
@@ -3199,7 +3199,7 @@ pub fn member(ev: &mut Eval, v: Value, name: &str, span: Span) -> R<Value> {
                     sk: e.sk.clone(),
                     id,
                     kind: EntKind::Point,
-                    loop_segs: Ent::no_segments(),
+                    loop_segs: Rc::new(vec![]),
                     at: forge_math::Point2::ORIGIN,
                 })
             };
