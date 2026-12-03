@@ -381,9 +381,10 @@ fn chain_samples(
     }
     let room = chord - c.sag;
     let cos_turn = forge_math::dmath::cos(0.5 * max_angle);
-    // each chain point's unit normal on each surface, for the points any chord can reach
+    // each chain point's unit normal on each surface, for the points any chord can reach (a
+    // chord's far end, `lo + dt * n`, can round past `hi`: its ceiling one point further)
     let first = (lo.floor() as usize).min(links);
-    let last = (hi.ceil() as usize).min(links);
+    let last = (hi.ceil() as usize).saturating_add(1).min(links);
     let unit = |v: forge_math::Vec3| {
         let l = v.length();
         (l > 0.0 && l.is_finite()).then(|| v * (1.0 / l))
