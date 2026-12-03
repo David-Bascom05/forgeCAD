@@ -394,7 +394,25 @@ impl FgTool {
                 let mut odd = 0;
                 for (k, p) in t.params.iter_mut().enumerate() {
                     match got.iter().find(|g| g.0 == Hole::Param(k)) {
-                        Some(g) => odd += usize::from(!field(p, &g.1, id, src)),
+                        Some(g) => {
+                            odd += usize::from(!field(p, &g.1, id, src));
+                            // a percentage's field from the ratio written (`ratio(0.8)`: 80)
+                            if super::fgtool::percent(t.kind, p.name)
+                                && let Ok(v) = p
+                                    .text
+                                    .trim()
+                                    .strip_prefix("ratio(")
+                                    .and_then(|x| x.strip_suffix(')'))
+                                    .unwrap_or(&p.text)
+                                    .trim()
+                                    .parse::<f64>()
+                            {
+                                p.text = short(v * 100.0);
+                                if p.expr.take().is_some() {
+                                    odd -= 1;
+                                }
+                            }
+                        }
                         None => {
                             if let Some(d) = defaults.iter().find(|d| d.name == p.name) {
                                 p.text = d.text.clone();
@@ -504,8 +522,15 @@ mod tests {
         assert_eq!(e.slots[0].picks, ["a.edges", "b.edges"]);
         assert!(!e.flag("tangent chain"));
         let l = read("l = loft([p.a, p.b, p.c], smooth: true)\n", "l");
-        assert_eq!(l.slots[0].picks, ["p.a", "p.b", "p.c"]);
+        let slot = |t: &FgTool, label: &str| t.slots.iter().find(|s| s.label == label).unwrap().picks.clone();
+        assert_eq!(slot(&l, "Profiles"), ["p.a", "p.b", "p.c"]);
         assert!(l.flag("smooth"));
+        // a loft from a face of the part, tangent: read back as its form writes it
+        let l = read("l = loft([base.end, top], smooth: true, tangent: true)\n", "l");
+        assert_eq!(
+            l.text().unwrap(),
+            "l = loft([base.end, top], smooth: true, tangent: true)\n"
+        );
     }
 
     #[test]

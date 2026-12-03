@@ -154,6 +154,11 @@ pub enum Diagnostic {
     CyclicAssembly {
         doc: DocId,
     },
+    /// A subassembly asked to be flexible that stays rigid, and why.
+    FlexibleRigid {
+        id: InstanceId,
+        why: &'static str,
+    },
     /// A part whose built hash differs from its pin.
     PartChanged {
         part: PartRef,
@@ -197,6 +202,7 @@ impl Diagnostic {
         match self {
             Diagnostic::Redundant { .. }
             | Diagnostic::PartChanged { .. }
+            | Diagnostic::FlexibleRigid { .. }
             | Diagnostic::Interference { .. } => Severity::Warning,
             Diagnostic::IntendedContact { .. } => Severity::Info,
             Diagnostic::Inside { diagnostic, .. } => diagnostic.severity(),
@@ -219,6 +225,7 @@ impl Diagnostic {
             Diagnostic::WrongReference { .. } => "WrongReference",
             Diagnostic::SelfJoint { .. } => "SelfJoint",
             Diagnostic::CyclicAssembly { .. } => "CyclicAssembly",
+            Diagnostic::FlexibleRigid { .. } => "FlexibleRigid",
             Diagnostic::PartChanged { .. } => "PartChanged",
             Diagnostic::Inside { .. } => "Inside",
             Diagnostic::Interference { .. } => "Interference",

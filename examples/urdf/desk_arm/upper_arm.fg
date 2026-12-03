@@ -1,0 +1,36 @@
+# The desk arm's upper arm: a tapered beam between the shoulder (`a`, its axis this part's z) and
+# the elbow (`b`, on the elbow boss's face, where the forearm turns), pocketed both sides.
+shared reach = 170
+shared r_sh = 34
+shared r_el = 27
+shared w = 62
+shared r_boss = 30
+shared h_boss = 8
+shared inset = 46
+shared r_pocket = 11
+shared d_pocket = 4
+shared round = 3
+properties(part_number: "DA6-03", description: "desk arm upper arm", material: "6061-T6 anodised orange")
+
+sketch side(on: xy) {
+  o = hull(disc((0, 0), r_sh), disc((reach, 0), r_el))
+  sh = pt(0, 0)
+  ax = line((0, 0), (reach, 0), construction: true)
+}
+beam = extrude(side.o, sym(w))
+edge = fillet(edges(of: beam, crease: "convex"), round)
+sketch face(on: beam.end) {
+  p = slot((inset, 0), (reach - inset, 0), r_pocket)
+  el = circle((reach, 0), r_boss)
+}
+pocket = cut(face.p, d_pocket)
+boss = extrude(face.el, h_boss)
+sketch back(on: beam.start) {
+  p = slot((inset, 0), (reach - inset, 0), r_pocket)
+}
+pocket2 = cut(back.p, d_pocket)
+sketch top(on: boss.end) {
+  el = pt(reach, 0)
+}
+a = anchor(plane(at: side.sh, normal: side.plane.normal, x: side.ax.dir))
+b = anchor(plane(at: top.el, normal: side.plane.normal, x: side.ax.dir))

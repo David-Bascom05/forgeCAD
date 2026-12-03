@@ -17,11 +17,13 @@ per_doc!(
         back_image_was: Option<String>,
         view_file: Option<String>,
         fg: Option<crate::fg::Session>,
+        fea: Option<super::gui_fea::Session>,
         last_built: Option<crate::gui::LastBuilt>,
         fg_view: Option<Loaded>,
         fg_restage: Option<crate::gui::Restage>,
         fg_folded: Option<crate::mesh::PartMesh>,
         fg_flat: Option<crate::mesh::PartMesh>,
+        fg_decals: crate::decal::Decals,
         fg_sketch: Option<crate::shell::fgsketch::Opened>,
         fg_sheets: Vec<crate::fg::SheetInfo>,
         fg_walls: Vec<crate::thermo_view::Gfx>,
@@ -38,15 +40,20 @@ per_doc!(
         explode: gui_explode::Explode,
         body_rows: Option<crate::scene::Rows>,
         inspector: gui_inspect::Inspector,
+        simp: gui_simplify::SimplifyHost,
         fg_previewed: Option<String>,
         fg_marks_was: (Vec<u32>, Vec<crate::render::FaceColour>),
+        cam_chain_marks: (String, Vec<u32>),
         fg_then: Option<&'static str>,
+        view_click_last: Option<(f64, String)>,
+        tinted_pastel: Option<bool>,
     ],
     app [
         ctx, egui, shell, device, queue, adapter, waker, captured, over_view, pointer_px,
         pixels_per_point, warm_textures, target_px, mark_held, gpu_failed, settings_was, docs,
         active, watch, doc_later, agent, apps, markup_job, format, markup_wait, markup_occ, markup_occ_rx,
-        speech, env_asked, studio, mach, window_out, photo, recording, audit_shapes,
+        speech, env_asked, studio, mach, window_out, photo, recording, sync_note_at, signin_job,
+        audit_shapes, import_job,
     ]
 );
 
@@ -60,6 +67,10 @@ pub struct DocState {
 impl Gui {
     /// The active document out to `d`, and `d`'s in.
     pub fn swap_state(&mut self, d: &mut DocState) {
+        // what the window's own hosts put in the active document's view goes back first: the
+        // Studio's looks, the Machine Builder's scene (research/ui-audit/state-hunt.md)
+        self.studio_close();
+        self.machine_give_back();
         self.swap_doc(&mut d.gui);
         self.shell.swap_doc(&mut d.shell);
     }
@@ -90,7 +101,7 @@ impl OpenDoc {
             sub,
             title,
             dirty: false,
-            kind: Default::default(),
+            kind: DocKind::Part,
             used: 0,
             evicted: false,
             state: None,
@@ -99,17 +110,34 @@ impl OpenDoc {
 
     /// Its GPU picture is kept: it's up, or idle and not let go.
     pub fn resident(&self) -> bool {
-        self.state.as_ref().is_none_or(|s| s.gui.view.is_some())
+        self.state.as_ref().is_none_or(|s| {
+            s.gui.view.is_some() || s.gui.fea.as_ref().is_some_and(super::gui_fea::Session::resident)
+        })
     }
 
     /// The same file (and sub-document) as this path names.
     fn is(&self, path: &str, sub: Option<&str>) -> bool {
         let canon = |p: &str| forge_dirs::fs::canonicalize(p).unwrap_or_else(|_| p.into());
+        let study_path = |p: &str| {
+            let p = Path::new(p);
+            let dir = p
+                .parent()
+                .filter(|d| !d.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            let dir = forge_dirs::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+            dir.join(p.file_name().unwrap_or_default())
+        };
         self.sub.as_deref() == sub
-            && self
-                .path
-                .as_deref()
-                .is_some_and(|p| p == path || canon(p) == canon(path))
+            && self.path.as_deref().is_some_and(|p| {
+                p == path
+                    || if self.kind == DocKind::Structural {
+                        // A study alias is a different document base even if it points
+                        // at the same text. Relative CAD references follow that base.
+                        study_path(p) == study_path(path)
+                    } else {
+                        canon(p) == canon(path)
+                    }
+            })
     }
 }
 
@@ -138,7 +166,40 @@ impl Gui {
             _ => None,
         };
         let path = bench.as_deref().unwrap_or(path);
+        // another system's model (STEP, IGES, Parasolid, BREP): a part beside it that imports it
+        let made = if is_model_file(path) {
+            match model_part(path) {
+                Ok(p) => Some(p),
+                Err(why) => {
+                    self.shell.status = format!("Not opened: {why}");
+                    return None;
+                }
+            }
+        } else {
+            None
+        };
+        let model = path;
+        let path = made.as_deref().unwrap_or(path);
         let at = self.open_in(path, None, activate)?;
+        if made.is_some() {
+            // what happened, first: the model is read by a part made beside it
+            let name = |p: &str| {
+                Path::new(p)
+                    .file_name()
+                    .map_or(p.to_string(), |n| n.to_string_lossy().into_owned())
+            };
+            let said = format!(
+                "Opened {} as {}, a new part that imports it (save to keep the part)",
+                name(model),
+                name(path)
+            );
+            // kept in front of the first build's summary, as an edit's reply is
+            let seq = self.fg.as_ref().map(|s| s.seq);
+            if let Some(p) = self.shell.fg.as_mut() {
+                p.said = Some((said.clone(), seq));
+            }
+            self.shell.status = said;
+        }
         // a .fg's drawing blocks: a tab each beside its model, Onshape's way
         if path.ends_with(".fg")
             && let Ok(src) = forge_dirs::fs::read_to_string(path)
@@ -160,6 +221,8 @@ impl Gui {
         if let Some(i) = self.docs.iter().position(|d| d.is(path, sub)) {
             if activate {
                 self.activate(i);
+                // a document already open gets its tab, out of Home
+                self.shell.home.shown = false;
             }
             // opened again after it changed on disk: what's on disk now
             self.check_files();
@@ -211,6 +274,13 @@ impl Gui {
         }
         self.came_up();
         self.sync_tab();
+        // Home's Recent has it first; opening it leaves Home
+        if sub.is_none() {
+            self.shell.home_opened(path);
+        }
+        if activate {
+            self.shell.home.shown = false;
+        }
         let opened = self.active;
         if !activate {
             self.activate(was);
@@ -221,6 +291,10 @@ impl Gui {
     /// File > New: an untitled Forge part in a tab of its own, saved where asked on its first
     /// Save.
     pub fn new_document(&mut self) -> usize {
+        self.new_typed_document(DocKind::Part)
+    }
+    pub(super) fn new_typed_document(&mut self, kind: DocKind) -> usize {
+        self.shell.home.shown = false;
         if !self.docs.is_empty() {
             self.sync_tab();
             let mut st = Box::<DocState>::default();
@@ -229,11 +303,40 @@ impl Gui {
             self.after_switch();
         }
         let n = 1 + self.docs.iter().filter(|d| d.path.is_none()).count();
-        let name = format!("Part{n}.fg");
+        let prefix = match kind {
+            DocKind::Pcb => "Board",
+            DocKind::SymbolLibrary => "Symbols",
+            DocKind::Schematic => "Schematic",
+            _ => "Part",
+        };
+        let name = format!("{prefix}{n}.fg");
         let mut d = OpenDoc::new(None, None);
         d.title = name.clone();
         self.docs.push(d);
         self.active = self.docs.len() - 1;
+        if kind == DocKind::Pcb {
+            self.shell.pcb = Some(
+                crate::shell::pcb::Editor::open(None, crate::shell::pcb::NEW_BOARD.into()).expect("new PCB"),
+            );
+            self.shell.name = name;
+            self.shell.tab = 0;
+            self.sync_tab();
+            return self.active;
+        }
+        if matches!(kind, DocKind::SymbolLibrary | DocKind::Schematic) {
+            let src = if kind == DocKind::SymbolLibrary {
+                "symbol_library\n"
+            } else {
+                forge_lang::schematic::NEW_SCHEMATIC
+            };
+            self.shell.electronics = Some(
+                crate::shell::electronics::Editor::open(None, src.into()).expect("new electronics document"),
+            );
+            self.shell.name = name;
+            self.shell.tab = 0;
+            self.sync_tab();
+            return self.active;
+        }
         let gpu = crate::fg::gpu_of(&self.device, &self.queue, &self.adapter);
         let waker = self.waker.clone();
         let waker: Arc<dyn Fn() + Send + Sync> = Arc::new(move || waker());
@@ -250,12 +353,36 @@ impl Gui {
 
     /// Where the host's dialog said an untitled document goes: written there, its tab named so.
     pub fn save_as(&mut self, path: &str) {
+        self.shell.home_opened(path);
+        let saved = if let Some(e) = &mut self.shell.pcb {
+            Some(e.save(path))
+        } else {
+            self.shell.electronics.as_mut().map(|e| e.save(path))
+        };
+        if let Some(saved) = saved {
+            match saved {
+                Ok(()) => {
+                    self.shell.name = name_of(path);
+                    self.docs[self.active].path = Some(path.into());
+                    self.shell.status = format!("Saved {path}");
+                    self.sync_tab();
+                    self.versions_saved(path, None);
+                }
+                Err(why) => self.shell.status = why,
+            }
+            return;
+        }
         if let Some(d) = &mut self.shell.dwgdoc {
             d.save_as(path);
             self.shell.name = d.name.clone();
             if let Some(o) = self.docs.get_mut(self.active) {
                 o.path = d.path.clone();
             }
+            self.sync_tab();
+            return;
+        }
+        if self.fea.is_some() {
+            self.fea_save_to(path);
             self.sync_tab();
             return;
         }
@@ -285,6 +412,9 @@ impl Gui {
         self.after_switch();
         self.came_up();
         self.sync_tab();
+        if self.fea.is_some() {
+            (self.waker)();
+        }
     }
 
     /// The active document marked as used now; its picture made again if it was let go; others'
@@ -303,10 +433,10 @@ impl Gui {
             let idle: Vec<usize> = (0..self.docs.len())
                 .filter(|&i| {
                     i != self.active
-                        && self.docs[i]
-                            .state
-                            .as_ref()
-                            .is_some_and(|s| s.gui.view.is_some() && s.gui.fg.is_some())
+                        && self.docs[i].state.as_ref().is_some_and(|s| {
+                            (s.gui.view.is_some() && s.gui.fg.is_some())
+                                || s.gui.fea.as_ref().is_some_and(super::gui_fea::Session::resident)
+                        })
                 })
                 .collect();
             if idle.len() < RESIDENT_VIEWS {
@@ -318,6 +448,9 @@ impl Gui {
             let d = &mut self.docs[i];
             d.evicted = true;
             let st = d.state.as_mut().expect("an idle document's state");
+            if let Some(session) = &mut st.gui.fea {
+                session.evict();
+            }
             st.gui.fg_view = None;
             st.shell.view_tex = None;
             if let Some(v) = st.gui.view.take() {
@@ -338,6 +471,10 @@ impl Gui {
         self.mark_held = None;
         if let Some(v) = &mut self.view {
             v.dirty = true;
+        }
+        // Pastel changed while this document was away: its parts as the setting has them now
+        if self.view.is_some() && self.tinted_pastel.is_some_and(|p| p != self.shell.view.pastel) {
+            self.part_colours();
         }
     }
 
@@ -380,7 +517,14 @@ impl Gui {
         }
         if save {
             self.fg_save();
-            if self.fg.as_ref().is_some_and(|s| s.dirty()) {
+            if let Some(session) = self.fea.as_mut().filter(|s| s.saving()) {
+                session.close_when_saved();
+            }
+            if self.fg.as_ref().is_some_and(|s| s.dirty())
+                || self.fea.as_ref().is_some_and(|s| s.dirty())
+                || self.shell.pcb.as_ref().is_some_and(|e| e.dirty())
+                || self.shell.electronics.as_ref().is_some_and(|e| e.dirty())
+            {
                 return;
             }
         }
@@ -406,6 +550,45 @@ impl Gui {
     fn drop_state(&mut self, st: DocState) {
         if let Some(v) = &st.gui.view {
             self.egui.free_texture(&v.tex);
+        }
+    }
+
+    /// Acknowledge exactly one structural save, including when its tab is idle.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn store_study_result(&mut self, ticket: u32, error: Option<&str>) {
+        for i in 0..self.docs.len() {
+            let active = i == self.active;
+            let session = if active {
+                self.fea.as_mut()
+            } else {
+                self.docs[i].state.as_mut().and_then(|s| s.gui.fea.as_mut())
+            };
+            let Some(session) = session else { continue };
+            let Some((saved, close)) = session.save_completed(ticket, error) else {
+                continue;
+            };
+            let path = session.path.clone();
+            let dirty = session.dirty();
+            let status = session.status().to_owned();
+            if active {
+                self.fea_sync();
+            } else if let Some(state) = &mut self.docs[i].state {
+                state.shell.status = status;
+            }
+            self.docs[i].dirty = dirty;
+            if saved {
+                let status = self.shell.status.clone();
+                self.versions_saved(&path, None);
+                if !active {
+                    self.shell.status = status;
+                }
+            }
+            if close {
+                self.close_document(i, false);
+            } else {
+                self.sync_tab();
+            }
+            return;
         }
     }
 
@@ -435,18 +618,40 @@ impl Gui {
             } else if !self.shell.name.is_empty() {
                 d.title = self.shell.name.clone();
             }
-            d.dirty = self.fg.as_ref().is_some_and(|s| s.dirty());
-            d.kind = if self.shell.dwgdoc.is_some() {
+            d.dirty = self.fg.as_ref().is_some_and(|s| s.dirty())
+                || self.shell.pcb.as_ref().is_some_and(|e| e.dirty())
+                || self.shell.electronics.as_ref().is_some_and(|e| e.dirty())
+                || self.fea.as_ref().is_some_and(|s| s.dirty());
+            d.kind = if self.shell.pcb.is_some() {
+                DocKind::Pcb
+            } else if let Some(e) = &self.shell.electronics {
+                if e.library() {
+                    DocKind::SymbolLibrary
+                } else {
+                    DocKind::Schematic
+                }
+            } else if self.shell.dwgdoc.is_some() {
                 DocKind::Dwg
             } else if self.shell.drawing.is_some() {
                 DocKind::Drawing
+            } else if self.shell.urdf.is_some() {
+                DocKind::Urdf
+            } else if self.shell.cam.is_some() {
+                DocKind::Machining
+            } else if self.fea.is_some() {
+                DocKind::Structural
             } else if self.shell.fg.as_ref().is_some_and(|p| p.assembly) {
                 DocKind::Assembly
+            } else if !self.fg_sheets.is_empty() {
+                DocKind::SheetMetal
             } else {
                 DocKind::Part
             };
             if let Some(p) = self.fg.as_ref().and_then(|s| s.path.clone()) {
                 d.path = Some(p);
+            }
+            if let Some(s) = &self.fea {
+                d.path = Some(s.path.clone());
             }
         }
         self.shell.doc_tabs = self
@@ -484,6 +689,26 @@ impl Gui {
         }
     }
 
+    /// A file moved (Rename or Move): its tab now names the new place, the open document too.
+    pub(super) fn moved_file(&mut self, from: &str, to: &str) {
+        let Some(i) = self.docs.iter().position(|d| d.is(from, None)) else {
+            return;
+        };
+        self.docs[i].path = Some(to.to_string());
+        if i == self.active {
+            if let Some(s) = &mut self.fg {
+                s.path = Some(to.to_string());
+            }
+            let name = name_of(to);
+            self.shell.name = name.clone();
+            if let Some(p) = &mut self.shell.fg {
+                p.file = name;
+                p.path = to.to_string();
+            }
+            self.sync_tab();
+        }
+    }
+
     /// The tab of a file that's gone (a made file the agent's Undo moved aside): closed, not
     /// saved.
     pub(super) fn close_file(&mut self, path: &str) {
@@ -494,6 +719,9 @@ impl Gui {
 
     /// Files the chrome asked to open (a new drawing, a part from its assembly): each in its tab.
     pub(super) fn open_asked(&mut self) {
+        for (from, to) in std::mem::take(&mut self.shell.moved_paths) {
+            self.moved_file(&from, &to);
+        }
         for p in std::mem::take(&mut self.shell.open_paths) {
             self.open_document(&p, true);
         }
@@ -559,15 +787,119 @@ fn look(p: &Path) -> Seen {
     Some((m.len(), m.modified().ok()?, hash))
 }
 
-/// The folder a document's reads are watched inside: the repository it's in (the nearest
-/// folder up with a `.git`), else its own folder.
-fn root_of(path: &str) -> Option<PathBuf> {
+/// What `import()` reads beside a part: another system's model file, or a closed mesh, by its
+/// extension.
+pub const MODEL_EXTS: &[&str] = &[
+    "step", "stp", "brep", "igs", "iges", "x_t", "x_b", "xmt_txt", "xmt_bin", "stl", "3mf", "obj",
+];
+
+pub(crate) fn is_model_file(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|x| x.to_str())
+        .is_some_and(|x| MODEL_EXTS.contains(&x.to_ascii_lowercase().as_str()))
+}
+
+/// The part that opens a model file: `STEM.fg` beside it, `body = import("FILE")`, as
+/// `forgecad import` writes. One that already imports it is opened again; a name taken by another
+/// file takes the next (`STEM_2.fg`). Written through `files`, so nothing is ever written over.
+pub(crate) fn model_part(path: &str) -> Result<String, String> {
+    let p = Path::new(path);
+    // a model that isn't there: said by its own name, before any part is made for it
+    if !forge_dirs::fs::is_file(p) {
+        let name = p
+            .file_name()
+            .map_or(path.into(), |n| n.to_string_lossy().into_owned());
+        return Err(format!("{name}: no such file"));
+    }
+    let dir = p
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let file = p
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("the file has no name")?;
+    if file.contains(['"', '\\', '|']) {
+        return Err(format!("{file}: a name a part can quote is needed"));
+    }
+    let stem: String = file
+        .split('.')
+        .next()
+        .unwrap_or("part")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let stem = if stem.is_empty() { "part".to_string() } else { stem };
+    let text = format!("# {file}, opened\nbody = import(\"{file}\")\n");
+    let mut t = forge_lang::files::DiskTree::new(dir);
+    for n in 1..100 {
+        let name = if n == 1 {
+            format!("{stem}.fg")
+        } else {
+            format!("{stem}_{n}.fg")
+        };
+        let at = dir.join(&name);
+        // one that imports this file already: open it again
+        if let Ok(old) = forge_dirs::fs::read_to_string(&at)
+            && old.contains(&format!("import(\"{file}\")"))
+        {
+            return Ok(at.to_string_lossy().into_owned());
+        }
+        match forge_lang::files::plan_write(&t, vec![(name.clone(), text.clone().into_bytes())]) {
+            Ok(plan) => {
+                forge_lang::files::apply(&mut t, &plan).map_err(|e| e.text())?;
+                return Ok(at.to_string_lossy().into_owned());
+            }
+            Err(forge_lang::files::FileError::Exists { .. }) => continue,
+            Err(e) => return Err(e.text()),
+        }
+    }
+    Err(format!("{stem}.fg and the next 98 names are taken"))
+}
+
+/// The folder a document's reads are watched inside, and the Files dialogs' project: the
+/// repository it's in (the nearest folder up with a `.git`), in the page its project
+/// (`/project/NAME`), else its own folder.
+pub(crate) fn root_of(path: &str) -> Option<PathBuf> {
     let dir = folder_of(path)?;
     let repo = dir
         .ancestors()
-        .find(|a| forge_dirs::fs::exists(a.join(".git")))
+        .find(|a| {
+            let git = a.join(".git");
+            if forge_dirs::fs::is_file(git.join("HEAD")) {
+                return true;
+            }
+            // A linked worktree points at its recorded git directory. An empty marker in a
+            // parent must not expand this document's watcher to neighboring projects.
+            read_file(&git, 8192)
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .is_some_and(|line| {
+                    line.trim_end_matches(['\r', '\n'])
+                        .strip_prefix("gitdir: ")
+                        .is_some_and(|target| {
+                            !target.is_empty() && forge_dirs::fs::is_file(a.join(target).join("HEAD"))
+                        })
+                })
+        })
         .map(Path::to_path_buf);
-    Some(repo.unwrap_or(dir))
+    // in the page, a project is a folder of `/project` (its history needn't have begun)
+    let page = || {
+        cfg!(target_arch = "wasm32")
+            .then(|| {
+                dir.ancestors()
+                    .find(|a| a.parent() == Some(Path::new("/project")))
+            })
+            .flatten()
+            .map(Path::to_path_buf)
+    };
+    Some(repo.or_else(page).unwrap_or(dir))
 }
 
 /// The .fg files in a folder (not below it): where an agent's new part shows up.
@@ -593,23 +925,65 @@ fn folder_of(path: &str) -> Option<PathBuf> {
 
 /// What's watched: each open document's file and what its last build read, and the folders
 /// the documents are in.
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default)]
 struct Watched {
     files: Vec<PathBuf>,
     dirs: Vec<PathBuf>,
+    structural: Vec<(String, Arc<forge_lang::deps::Deps>)>,
 }
 
-/// What it all looked like: each file, and each folder's .fg files.
+impl PartialEq for Watched {
+    fn eq(&self, other: &Self) -> bool {
+        self.files == other.files
+            && self.dirs == other.dirs
+            && self.structural.len() == other.structural.len()
+            && self.structural.iter().zip(&other.structural).all(
+                |((path, deps), (other_path, other_deps))| {
+                    path == other_path && (Arc::ptr_eq(deps, other_deps) || deps == other_deps)
+                },
+            )
+    }
+}
+
+/// Observe the study alias as well as what its current target holds.
+#[derive(Clone, PartialEq)]
+struct StructuralSight {
+    target: Option<PathBuf>,
+    file: Seen,
+    inputs_current: bool,
+}
+
+/// What it all looked like: each file, each folder's .fg files, and structural bindings.
 #[derive(Clone, Default, PartialEq)]
 struct Sight {
     files: HashMap<PathBuf, Seen>,
     dirs: HashMap<PathBuf, Vec<PathBuf>>,
+    structural: HashMap<String, StructuralSight>,
 }
 
 fn sight(w: &Watched) -> Sight {
     Sight {
         files: w.files.iter().map(|p| (p.clone(), look(p))).collect(),
         dirs: w.dirs.iter().map(|d| (d.clone(), fg_in(d))).collect(),
+        structural: w
+            .structural
+            .iter()
+            .map(|(path, dependencies)| {
+                let target = forge_dirs::fs::canonicalize(path).ok();
+                let file = target.as_deref().and_then(look);
+                (
+                    path.clone(),
+                    StructuralSight {
+                        target,
+                        file,
+                        // A native study's primary CAD input may itself be an alias or
+                        // an absolute path elsewhere. Use the same binding and content
+                        // rules as the worker rather than the CAD tabs' project watcher.
+                        inputs_current: dependencies.current(),
+                    },
+                )
+            })
+            .collect(),
     }
 }
 
@@ -671,6 +1045,25 @@ impl Gui {
 
     /// A document's own file and what its last build read.
     fn reads_of(&self, i: usize) -> Vec<PathBuf> {
+        let pcb = if i == self.active {
+            self.shell.pcb.as_ref()
+        } else {
+            self.docs[i].state.as_ref().and_then(|s| s.shell.pcb.as_ref())
+        };
+        if let Some(p) = pcb {
+            return p.dependencies();
+        }
+        let elec = if i == self.active {
+            self.shell.electronics.as_ref()
+        } else {
+            self.docs[i]
+                .state
+                .as_ref()
+                .and_then(|s| s.shell.electronics.as_ref())
+        };
+        if let Some(e) = elec {
+            return e.dependencies();
+        }
         let (fg, dwg) = if i == self.active {
             (self.fg.as_ref(), self.shell.drawing.as_ref())
         } else {
@@ -689,16 +1082,35 @@ impl Gui {
         out
     }
 
-    /// The files the watch looks at: each open document's own and what it read inside its root.
+    /// Each document's own file and the dependencies that its build may watch.
     pub fn watched_files(&self) -> Vec<PathBuf> {
-        self.watched().files
+        let watched = self.watched();
+        let mut files = watched.files;
+        for (path, deps) in watched.structural {
+            files.push(PathBuf::from(path));
+            files.extend(deps.paths().map(Path::to_path_buf));
+        }
+        files.sort();
+        files.dedup();
+        files
     }
 
     fn watched(&self) -> Watched {
         let mut files: Vec<PathBuf> = vec![];
         let mut dirs: Vec<PathBuf> = vec![];
+        let mut structural = vec![];
         for (i, d) in self.docs.iter().enumerate() {
             let Some(p) = d.path.as_deref() else { continue };
+            let fea = if i == self.active {
+                self.fea.as_ref()
+            } else {
+                d.state.as_ref().and_then(|s| s.gui.fea.as_ref())
+            };
+            if let Some(session) = fea {
+                dirs.extend(folder_of(p));
+                structural.push((session.path.clone(), session.dependencies.clone()));
+                continue;
+            }
             let Ok(own) = forge_dirs::fs::canonicalize(p) else {
                 continue;
             };
@@ -713,7 +1125,11 @@ impl Gui {
         files.dedup();
         dirs.sort();
         dirs.dedup();
-        Watched { files, dirs }
+        Watched {
+            files,
+            dirs,
+            structural,
+        }
     }
 
     /// The frame's look at the disk: when the thread saw something change, or what's watched did.
@@ -768,6 +1184,33 @@ impl Gui {
         for p in &changed {
             self.file_changed(p);
         }
+        for i in 0..self.docs.len() {
+            let fea = if i == self.active {
+                self.fea.as_mut()
+            } else {
+                self.docs[i].state.as_mut().and_then(|s| s.gui.fea.as_mut())
+            };
+            let Some(session) = fea else { continue };
+            let Some(new) = now.structural.get(&session.path) else {
+                continue;
+            };
+            if was
+                .structural
+                .get(&session.path)
+                .is_some_and(|old| old.target != new.target || old.file != new.file)
+            {
+                let text = new
+                    .target
+                    .as_deref()
+                    .and_then(|p| read_file(p, forge_lang::asm::LIMIT))
+                    .and_then(|utf8| String::from_utf8(utf8).ok());
+                session.file_changed(new.target.clone(), text.as_deref());
+            }
+            if !new.inputs_current && !session.dependencies.is_empty() {
+                session.dependencies = Default::default();
+                session.rebuild();
+            }
+        }
         if self.watch.agent {
             for p in made {
                 let p = p.to_string_lossy().into_owned();
@@ -806,6 +1249,29 @@ impl Gui {
             }
             let inside = root_of(&path).is_some_and(|r| file.starts_with(r));
             let reads = !own && inside && self.reads_of(i).iter().any(|r| r == file);
+            if own || reads {
+                let pcb = if i == self.active {
+                    self.shell.pcb.as_mut()
+                } else {
+                    self.docs[i].state.as_mut().and_then(|s| s.shell.pcb.as_mut())
+                };
+                if let Some(p) = pcb {
+                    p.reload(own, text.as_deref());
+                    continue;
+                }
+                let e = if i == self.active {
+                    self.shell.electronics.as_mut()
+                } else {
+                    self.docs[i]
+                        .state
+                        .as_mut()
+                        .and_then(|s| s.shell.electronics.as_mut())
+                };
+                if let Some(e) = e {
+                    e.reload(own, text.as_deref());
+                    continue;
+                }
+            }
             let name = self.docs[i].title.clone();
             let (session, drawing, status) = self.doc_parts(i);
             if own {
@@ -865,5 +1331,98 @@ impl Gui {
             st.shell.drawing.as_mut(),
             &mut st.shell.status,
         )
+    }
+}
+
+#[cfg(all(test, unix))]
+mod structural_watch_tests {
+    use super::*;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    #[test]
+    fn structural_watch_clone_shares_snapshots_and_compares_replacements_by_value() {
+        let path = "study.fg".to_owned();
+        let original = Watched {
+            structural: vec![(path.clone(), Arc::default())],
+            ..Default::default()
+        };
+        let mut revised = original.clone();
+        assert!(Arc::ptr_eq(&original.structural[0].1, &revised.structural[0].1));
+        assert!(original == revised);
+        revised.structural[0].1 = Arc::default();
+        assert!(!Arc::ptr_eq(&original.structural[0].1, &revised.structural[0].1));
+        assert!(original == revised);
+        revised.structural[0].0 = "other-study.fg".to_owned();
+        assert!(original != revised);
+    }
+
+    #[test]
+    fn document_watch_root_requires_a_real_repository_or_linked_worktree() {
+        let base = forge_dirs::temp_dir().join(format!("forge-watch-root-{}", forge_dirs::process_id()));
+        let project = base.join("project");
+        let child = project.join("models");
+        let external = base.join("worktree-metadata");
+        std::fs::create_dir_all(&child).unwrap();
+        std::fs::create_dir_all(&external).unwrap();
+        let doc = child.join("study.fg");
+        std::fs::write(&doc, "structural").unwrap();
+        let marker = project.join(".git");
+        std::fs::write(&marker, "").unwrap();
+        assert_eq!(root_of(doc.to_str().unwrap()).unwrap(), child);
+        std::fs::write(&marker, "gitdir: ../worktree-metadata\n").unwrap();
+        assert_eq!(root_of(doc.to_str().unwrap()).unwrap(), child);
+        std::fs::write(external.join("HEAD"), "ref: refs/heads/topic\n").unwrap();
+        assert_eq!(root_of(doc.to_str().unwrap()).unwrap(), project);
+        std::fs::remove_file(&marker).unwrap();
+        std::fs::create_dir(&marker).unwrap();
+        assert_eq!(root_of(doc.to_str().unwrap()).unwrap(), child);
+        std::fs::write(marker.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert_eq!(root_of(doc.to_str().unwrap()).unwrap(), project);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn structural_watch_follows_a_link_to_a_changed_external_source() {
+        let base =
+            forge_dirs::temp_dir().join(format!("forge-structural-watch-{}", forge_dirs::process_id()));
+        let project = base.join("project");
+        let external = base.join("external");
+        forge_dirs::fs::create_dir_all(&project).unwrap();
+        forge_dirs::fs::create_dir_all(&external).unwrap();
+        let study = project.join("study.fg");
+        let alias = project.join("source.fg");
+        let part = external.join("source.fg");
+        forge_dirs::fs::write(&study, "structural\n").unwrap();
+        let changed = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let write = |text: &str| {
+            forge_dirs::fs::write(&part, text).unwrap();
+            forge_dirs::fs::File::options()
+                .write(true)
+                .open(&part)
+                .unwrap()
+                .set_modified(changed)
+                .unwrap();
+        };
+        write("shared x = 1\n");
+        std::os::unix::fs::symlink(&part, &alias).unwrap();
+        // Both an authored external path and an alias must be watched using the
+        // preview loader's semantics, even when the write preserves size and time.
+        let watch = forge_lang::deps::watch();
+        for source in [&alias, &part] {
+            forge_lang::deps::read_source(source).unwrap();
+        }
+        let dependencies = watch.done();
+        let study = study.to_str().unwrap().to_owned();
+        let w = Watched {
+            structural: vec![(study.clone(), Arc::new(dependencies))],
+            ..Default::default()
+        };
+        let baseline = sight(&w);
+        assert!(baseline.structural[&study].inputs_current);
+        write("shared x = 2\n");
+        let revised = sight(&w);
+        assert!(!revised.structural[&study].inputs_current);
+        assert!(baseline != revised);
+        forge_dirs::fs::remove_dir_all(base).unwrap();
     }
 }

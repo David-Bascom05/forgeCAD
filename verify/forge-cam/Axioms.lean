@@ -1,5 +1,8 @@
 import ForgeCam
 -- Each theorem's axioms: standard ones only (propext, Classical.choice, Quot.sound).
+-- (UserPost.released_reads_back and certified_is_read depend on no axiom at all: not listed,
+-- since the check counts "depends on axioms" lines; nor are Overrides.effective_op,
+-- effective_program, effective_default and posted_on_machine, likewise axiom-free.)
 #print axioms ForgeCam.sd_hyp_mono
 #print axioms ForgeCam.sd_hyp_eq_sdRZ
 #print axioms ForgeCam.clear_of_frontier
@@ -21,6 +24,9 @@ import ForgeCam
 #print axioms ForgeCam.G5rt_of_check
 #print axioms ForgeCam.lineOkQ_iff
 #print axioms ForgeCam.Post.round_trip
+#print axioms ForgeCam.Post.marks_round_trip
+#print axioms ForgeCam.core_disjoint_of_frontier
+#print axioms ForgeCam.G1in_of_frontier
 #print axioms ForgeCam.Post.G6
 #print axioms ForgeCam.Post.faulty_counterexample
 #print axioms ForgeCam.Post.fixed_on_counterexample
@@ -157,3 +163,45 @@ import ForgeCam
 #print axioms ForgeCam.IvalZero.mul_zero_encl
 #print axioms ForgeCam.IvalZero.zero_mul_encl
 #print axioms ForgeCam.IvalZero.exact_inside
+#print axioms ForgeCam.Units.toMm_mm
+#print axioms ForgeCam.Units.toMm_inch
+#print axioms ForgeCam.Units.half_step
+#print axioms ForgeCam.Units.inch_within
+#print axioms ForgeCam.Units.mm_within
+#print axioms ForgeCam.Units.inch4
+#print axioms ForgeCam.Units.inch_feed_ok_iff
+#print axioms ForgeCam.Units.inch_feed_nonpos_ok
+#print axioms ForgeCam.Units.inch_feed_ok_of_enclosure
+#print axioms ForgeCam.Units.css_within
+#print axioms ForgeCam.UserPost.refused_unless_reads_back
+#print axioms ForgeCam.UserPost.fill_known
+#print axioms ForgeCam.UserPost.fill_unknown_verbatim
+#print axioms ForgeCam.UserPost.unfilled_of_unknown
+#print axioms ForgeCam.Overrides.rpm_override_G5
+#print axioms ForgeCam.Comp.shifted_sub_grown
+#print axioms ForgeCam.Comp.resized_shifted_sub_grown
+#print axioms ForgeCam.Comp.clear_of_grown
+#print axioms ForgeCam.Stops.motions_append
+#print axioms ForgeCam.Stops.motions_insert_stop
+#print axioms ForgeCam.Stops.optional_never_separates
+#print axioms ForgeCam.Stops.program_stop_separates
+#print axioms ForgeCam.Chains.pick_start
+#print axioms ForgeCam.Chains.pick_length
+#print axioms ForgeCam.Chains.grow_spec
+#print axioms ForgeCam.Chains.join_closed
+#print axioms ForgeCam.Chains.join_length
+#print axioms ForgeCam.Chains.linked_reverse
+#print axioms ForgeCam.Chains.closed_reverse
+#print axioms ForgeCam.Chains.linked_map
+#print axioms ForgeCam.Chains.closed_map
+#print axioms ForgeCam.Pose.sq_sign
+#print axioms ForgeCam.Pose.dist_pose
+#print axioms ForgeCam.Pose.pose_injective
+#print axioms ForgeCam.Pose.material_mono
+#print axioms ForgeCam.Pose.box_only_superset
+#print axioms ForgeCam.Pose.clear_of_superset
+#print axioms ForgeCam.TurnSecond.flip_involutive
+#print axioms ForgeCam.TurnSecond.flip_dist
+#print axioms ForgeCam.TurnSecond.grown_holds
+#print axioms ForgeCam.TurnSecond.clear_of_carried
+#print axioms ForgeCam.TurnSecond.grip_within

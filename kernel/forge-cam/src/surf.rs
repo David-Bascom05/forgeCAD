@@ -205,6 +205,11 @@ impl<'a> Surfacer<'a> {
         for mv in mvs {
             for &i in &idx {
                 let f = &self.faces[i as usize];
+                // no fitting over a patch: its points are kept as made (a fitted piece's proof
+                // on its boxes costs more than the blocks it saves)
+                if f.patch.is_some() {
+                    return false;
+                }
                 if matches!(
                     forge_cam_geom::contact::clear(&self.cutter, f, mv, limit),
                     Some(forge_cam_geom::check::Verdict::Clear { .. })
@@ -346,6 +351,47 @@ impl<'a> Surfacer<'a> {
     pub fn cl(&self, x: f64, y: f64) -> Cl {
         let r = self.make.r;
         let idx = self.grid.near(x - r, y - r, x + r, y + r);
+        // patches under a ball: their contact by their distance bounds (`patch_cl`), the other
+        // faces dropped onto as ever
+        let (patches, others): (Vec<u32>, Vec<u32>) =
+            idx.iter().partition(|&&i| self.faces[i as usize].patch.is_some());
+        if !patches.is_empty()
+            && let Some(z) = self.patch_cl(&patches, x, y)
+        {
+            let mut c = if others.is_empty() {
+                drop::Cl {
+                    lo: f64::NEG_INFINITY,
+                    hi: f64::NEG_INFINITY,
+                    cells: 0,
+                }
+            } else {
+                drop::drop_above(
+                    &self.make,
+                    self.faces,
+                    &others,
+                    x,
+                    y,
+                    self.floor,
+                    self.res,
+                    self.budget / 10,
+                )
+            };
+            c.lo = c.lo.max(z);
+            c.hi = c.hi.max(z);
+            c.lo = c.lo.max(self.floor);
+            c.hi = c.hi.max(self.floor);
+            return c;
+        }
+        // a patch (a procedural face, known by enclosures only) is dropped onto to tol/4, not
+        // tol/8: its boxes narrow only with their size, and the path takes the upper bound, so
+        // at worst it leaves tol/4 more (the certifier decides the path as posted); a drape's
+        // chords are accepted within half the tolerance of the drop's lower bound, so no
+        // coarser
+        let res = if idx.iter().any(|&i| self.faces[i as usize].patch.is_some()) {
+            self.res.max(0.25 * self.tol)
+        } else {
+            self.res
+        };
         // a drop left unresolved keeps its upper bound: safe, at worst high (a rim exactly
         // tangent to a wall, which intervals cannot settle)
         let mut c = drop::drop_above(
@@ -355,7 +401,7 @@ impl<'a> Surfacer<'a> {
             x,
             y,
             self.floor,
-            self.res,
+            res,
             self.budget / 10,
         );
         if c.hi < self.floor {
@@ -365,6 +411,121 @@ impl<'a> Surfacer<'a> {
             c.lo = self.floor;
         }
         c
+    }
+
+    /// The tip's height at (x, y) where a ball cutter, grown by the leave, first meets the patches
+    /// `idx` coming down from above them, by each face's nearest point (`Patch::nearest`): its
+    /// core (the axis from the ball's centre up) marched down a quarter of its radius at a time
+    /// until a point of it is within the radius of a face, then the last step bisected to tol/16,
+    /// the upper end taken. Not a proof: the certifier decides the path as posted. None for a
+    /// cutter that is not a ball, or a patch with no nearest point.
+    fn patch_cl(&self, idx: &[u32], x: f64, y: f64) -> Option<f64> {
+        let cap = forge_cam_geom::contact::capsule(&self.cutter)?;
+        if cap.a != 0.0 {
+            return None;
+        }
+        let r = cap.rho + self.leave;
+        let faces: Vec<&Face> = idx.iter().map(|&i| &self.faces[i as usize]).collect();
+        let top = faces
+            .iter()
+            .map(|f| f.bbox[2].hi)
+            .fold(f64::NEG_INFINITY, f64::max);
+        if !top.is_finite() {
+            return None;
+        }
+        // the core's points a third of the radius apart, from the ball's centre up
+        let n = (((cap.z1 - cap.zc) / (r / 3.0)).ceil().max(0.0) as usize).min(64);
+        // the distance to each face's own nearest point (its surface's projection, the
+        // parameters clamped to the face's): the face, not the surface it lies on extended
+        // whether the ball at tip height zt meets a face, and, where every core point was shown
+        // away by the surface's implicit alone, by how much more than the radius (its slack: the
+        // implicit's absolute value is 1-Lipschitz, so the ball that much lower is away too)
+        let meets_by = |zt: f64| -> Option<(bool, f64)> {
+            let mut slack = f64::INFINITY;
+            for f in &faces {
+                let p = f.patch.as_ref()?;
+                for k in 0..=n {
+                    let zc = zt + cap.zc + (cap.z1 - cap.zc) * k as f64 / n.max(1) as f64;
+                    let c = [x, y, zc];
+                    // away from the face's box (it holds the face): away from the face
+                    let gap = {
+                        let mut g2 = Ival::pt(0.0);
+                        for (i, ci) in c.iter().enumerate() {
+                            let b = f.bbox[i];
+                            let d = if *ci < b.lo {
+                                Ival::pt(b.lo).sub(Ival::pt(*ci))
+                            } else if *ci > b.hi {
+                                Ival::pt(*ci).sub(Ival::pt(b.hi))
+                            } else {
+                                Ival::pt(0.0)
+                            };
+                            g2 = g2.add(d.sqr());
+                        }
+                        g2.sqrt().lo
+                    };
+                    if gap >= r {
+                        slack = slack.min(gap - r);
+                        continue;
+                    }
+                    // away from the whole surface: away from the face
+                    if let Some(l) = p.0.dist_lower(c)
+                        && l >= r
+                    {
+                        slack = slack.min(l - r);
+                        continue;
+                    }
+                    slack = 0.0;
+                    let q = p.0.nearest(c, f.p, f.q)?;
+                    let d = ((c[0] - q[0]).ipow(2) + (c[1] - q[1]).ipow(2) + (c[2] - q[2]).ipow(2)).sqrt();
+                    if d < r {
+                        return Some((true, 0.0));
+                    }
+                    // the projection may land on another branch: a face it says is away must be
+                    // shown away by its own boxes (a small search); else it is taken as met (the
+                    // path higher, never lower)
+                    let cb = [Ival::pt(c[0]), Ival::pt(c[1]), Ival::pt(c[2])];
+                    if forge_cam_geom::contact::box_clear(p, f.p, f.q, cb, r, 400).is_none() {
+                        return Some((true, 0.0));
+                    }
+                }
+            }
+            Some((false, slack))
+        };
+        let meets = |zt: f64| meets_by(zt).map(|m| m.0);
+        let step = 0.25 * r;
+        let mut z = top + r;
+        let (met, mut slack) = meets_by(z)?;
+        if met {
+            return Some(z);
+        }
+        loop {
+            let zn = z - step;
+            if zn < self.floor - step {
+                return Some(self.floor);
+            }
+            // a height the last one's slack already shows away (less a margin for the implicit's
+            // own rounding): not met, as `meets` would say, without asking the surface
+            if slack.is_finite() && step + 1e-6 * (1.0 + r) <= slack {
+                slack -= step;
+                z = zn;
+                continue;
+            }
+            let (met, s) = meets_by(zn)?;
+            if met {
+                let (mut lo, mut hi) = (zn, z);
+                while hi - lo > self.tol / 16.0 {
+                    let m = 0.5 * (lo + hi);
+                    if meets(m)? {
+                        lo = m;
+                    } else {
+                        hi = m;
+                    }
+                }
+                return Some(hi);
+            }
+            slack = s;
+            z = zn;
+        }
     }
 
     /// `cl`, but only as far as deciding whether CL is above z (`drop_decide`): the push-cutter's
@@ -410,6 +571,12 @@ impl<'a> Surfacer<'a> {
         let mut least = 0.0f64;
         for &i in &idx {
             let f = &self.faces[i as usize];
+            // a patch is not proven here: its piece is the drops' (upper bounds), and the
+            // certifier decides it, once, on the path as posted (the generator's own proof would
+            // split every piece again on enclosures that narrow only with their size)
+            if f.patch.is_some() {
+                continue;
+            }
             let (g, _) = drop::gap_move(&self.check, f, &mv, limit, self.res, self.budget);
             match g {
                 Gap::Clear { lower } => least = least.min(lower),

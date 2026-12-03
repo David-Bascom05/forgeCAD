@@ -6,6 +6,8 @@
 //! envelope: every vertex of its tessellation (points on the exact surface) inside one of the
 //! body's primitives, and the tessellation within `chord` of the surface, so the part lies in
 //! the envelope grown by `chord` (0.01 mm by default; the collision check's clearance is 1 mm).
+pub mod apart;
+
 use forge_machine::def::{MachineDef, Prim};
 use forge_mesh::{Quality, tessellate};
 use std::path::Path;
@@ -20,6 +22,10 @@ pub struct PartCheck {
     pub vertices: usize,
     /// Vertices outside every primitive by more than the tolerance, with how far.
     pub outside: Vec<([f64; 3], f64)>,
+    /// The part's bounds (its tessellation's vertices: points on the exact surface), base frame
+    /// at the home pose.
+    pub lo: [f64; 3],
+    pub hi: [f64; 3],
 }
 
 /// How far a point lies outside a primitive (≤ 0 inside).
@@ -82,8 +88,13 @@ pub fn check_parts(def: &MachineDef, dir: &Path, tol: f64) -> Result<Vec<PartChe
         let body = run.body.ok_or_else(|| format!("{}: no body", path.display()))?;
         let mesh = tessellate(&body, &q).map_err(|e| format!("{}: {e:?}", path.display()))?;
         let mut bad = Vec::new();
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
         for p in &mesh.positions {
             let x = [p.x, p.y, p.z];
+            for k in 0..3 {
+                lo[k] = lo[k].min(x[k]);
+                hi[k] = hi[k].max(x[k]);
+            }
             let d = b
                 .prims
                 .iter()
@@ -100,6 +111,8 @@ pub fn check_parts(def: &MachineDef, dir: &Path, tol: f64) -> Result<Vec<PartChe
             envelope: b.prims.iter().map(prim_volume).sum(),
             vertices: mesh.positions.len(),
             outside: bad,
+            lo,
+            hi,
         });
     }
     Ok(out)
@@ -665,4 +678,320 @@ pub fn run_setup(path: &Path) -> Result<Outcome, String> {
         )
     );
     Ok(Outcome { ok, text, json })
+}
+
+// ------------------------------------------------------------------------------------------
+// Real geometry for the collision check (forge_machine::mesh)
+
+/// The chord the real geometry is compiled at (mm): curved faces forge_cam cannot hold exactly
+/// or under an enclosure are certified triangles within it.
+pub const REAL_CHORD: f64 = 0.05;
+
+/// A part's real geometry for the collision check, from its model's B-rep through the shared
+/// compiled-face pipeline (forge_workholding_builder::compile_solid): one box per face, the
+/// face's proven enclosure grown by its mu and the chord, a point on each connected piece of the
+/// part, and its mesh for the inside test.
+/// Generic: any B-rep (a built-in `.fg` part, an imported STEP's solid, a fixture).
+pub fn real_tree(body: &forge_topo::Body, chord: f64) -> Result<forge_machine::mesh::Tree, String> {
+    let s = forge_workholding_builder::compile::compile_solid(body, chord)?;
+    // one box per triangle of the compiled mesh (each within the chord of the surface, the
+    // surface within the chord of it), grown by the chord and the body's rounding (the largest
+    // mu of its compiled faces): a face's own box would cover its holes and trims (a table's top
+    // over its T-slots), the triangles follow them
+    let mu = s.faces.iter().map(|f| f.mu).fold(0.0f64, f64::max);
+    let m = chord + mu;
+    let boxes: Vec<([f64; 3], [f64; 3])> = s
+        .mesh
+        .iter()
+        .map(|t| {
+            let lo = [0, 1, 2].map(|k| (t[0][k].min(t[1][k]).min(t[2][k]) - m).next_down());
+            let hi = [0, 1, 2].map(|k| (t[0][k].max(t[1][k]).max(t[2][k]) + m).next_up());
+            (lo, hi)
+        })
+        .collect();
+    forge_machine::mesh::Tree::new(boxes, pieces(&s.mesh), s.mesh)
+}
+
+/// One corner of each connected piece of a triangle mesh (corners joined by equal positions).
+fn pieces(mesh: &[[[f64; 3]; 3]]) -> Vec<[f64; 3]> {
+    let key = |p: &[f64; 3]| p.map(f64::to_bits);
+    let mut id: std::collections::HashMap<[u64; 3], usize> = std::collections::HashMap::new();
+    let mut pts: Vec<[f64; 3]> = Vec::new();
+    let mut parent: Vec<usize> = Vec::new();
+    fn find(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    for t in mesh {
+        let ids: Vec<usize> = t
+            .iter()
+            .map(|p| {
+                *id.entry(key(p)).or_insert_with(|| {
+                    pts.push(*p);
+                    parent.push(parent.len());
+                    parent.len() - 1
+                })
+            })
+            .collect();
+        for w in ids.windows(2) {
+            let (a, b) = (find(&mut parent, w[0]), find(&mut parent, w[1]));
+            if a != b {
+                parent[a] = b;
+            }
+        }
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    (0..pts.len())
+        .filter(|&i| {
+            let r = find(&mut parent, i);
+            seen.insert(r)
+        })
+        .map(|i| pts[i])
+        .collect()
+}
+
+/// The real geometry of every body of `def` whose part is a `.fg` file (under `dir`, else a
+/// built-in machine's embedded part), compiled once per content (the part's text and the chord)
+/// for the process. A body whose part does not build or compile keeps its envelope only, and is
+/// listed with why.
+pub fn real_trees(
+    def: &MachineDef,
+    dir: Option<&Path>,
+) -> (forge_machine::collide::Trees, Vec<(String, String)>) {
+    use std::sync::{Arc, Mutex, OnceLock};
+    type Cache = Mutex<std::collections::HashMap<u64, Result<Arc<forge_machine::mesh::Tree>, String>>>;
+    static CACHE: OnceLock<Cache> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    let mut trees = forge_machine::collide::Trees::new();
+    let mut left = Vec::new();
+    for b in &def.bodies {
+        let Some(part) = &b.part else { continue };
+        if !part.ends_with(".fg") {
+            left.push((
+                b.name.clone(),
+                format!("{part}: only `.fg` parts are compiled here"),
+            ));
+            continue;
+        }
+        let (src, folder) = match dir {
+            Some(d) => {
+                let path = d.join(part);
+                match std::fs::read_to_string(&path) {
+                    Ok(s) => (s, path.parent().map(Path::to_path_buf)),
+                    Err(e) => {
+                        left.push((b.name.clone(), format!("{}: {e}", path.display())));
+                        continue;
+                    }
+                }
+            }
+            None => match forge_machine_builder::make::builtin_part(part) {
+                Some(s) => (s.to_string(), None),
+                None => {
+                    left.push((b.name.clone(), format!("{part}: not a built-in part")));
+                    continue;
+                }
+            },
+        };
+        // FNV-1a over the text and the chord's bits: the content, not the name
+        let mut h = 0xcbf29ce484222325u64;
+        for x in src.bytes().chain(REAL_CHORD.to_bits().to_le_bytes()) {
+            h ^= x as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        let hit = cache.lock().unwrap().get(&h).cloned();
+        let got = match hit {
+            Some(r) => r,
+            None => {
+                let opts = forge_lang::Options {
+                    dir: folder,
+                    ..forge_lang::Options::default()
+                };
+                let (run, _) = forge_lang::run(&src, opts, forge_lang::build::Cache::default());
+                let r = match run.body {
+                    Some(body) if run.ok() => real_tree(&body, REAL_CHORD).map(Arc::new),
+                    _ => Err(format!("{part}: does not build")),
+                };
+                cache.lock().unwrap().insert(h, r.clone());
+                r
+            }
+        };
+        match got {
+            Ok(t) => {
+                trees.insert(b.name.clone(), t);
+            }
+            Err(e) => left.push((b.name.clone(), e)),
+        }
+    }
+    (trees, left)
+}
+
+/// Mesh files a host supplies for a machine's shipped models (file name, as the shipped index
+/// lists it, to its bytes): forge_machine_builder::models::shipped_meshes natively, the same
+/// files fetched on the web. The check reads nothing itself, so native = wasm on the same bytes.
+pub type HostMeshes = std::collections::BTreeMap<String, Vec<u8>>;
+
+fn supplied() -> &'static std::sync::Mutex<std::collections::BTreeMap<String, std::sync::Arc<HostMeshes>>> {
+    static S: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::BTreeMap<String, std::sync::Arc<HostMeshes>>>,
+    > = std::sync::OnceLock::new();
+    S.get_or_init(Default::default)
+}
+
+/// A host supplies the mesh files of `machine`'s shipped models (a web page, the files it
+/// fetched): `host_meshes` gives them from then on. An empty set: the host has none (the
+/// envelopes are checked), even where forgecad's own are downloaded.
+pub fn supply_meshes(machine: &str, meshes: HostMeshes) {
+    supplied()
+        .lock()
+        .unwrap()
+        .insert(machine.to_string(), std::sync::Arc::new(meshes));
+}
+
+/// `machine`'s meshes back to the default: forgecad's own where downloaded.
+pub fn forget_meshes(machine: &str) {
+    supplied().lock().unwrap().remove(machine);
+}
+
+/// The mesh files the host has for `machine`: those supplied (`supply_meshes`), else, natively,
+/// forgecad's own where downloaded (none on the web until supplied, none in a clone without Git
+/// LFS).
+pub fn host_meshes(machine: &str) -> std::sync::Arc<HostMeshes> {
+    if let Some(m) = supplied().lock().unwrap().get(machine) {
+        return m.clone();
+    }
+    std::sync::Arc::new(forge_machine_builder::models::shipped_meshes(machine))
+}
+
+/// The geometry a machine body was collision-checked on (`collision_trees`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Geometry {
+    /// The maker's mesh, every point of it grown by `sag` mm: the farthest the real body's
+    /// surface lies from it (measured against the maker's own model), inside its envelope.
+    Mesh { sag: f64 },
+    /// Its containing envelope: boxes holding the maker's mesh grown by its sag (no mesh
+    /// supplied: a clone without Git LFS, a web page without them).
+    Envelope,
+    /// Its `.fg` part (a machine forgecad ships no maker's model of).
+    Part,
+    /// Its record's primitives alone.
+    Prims,
+}
+
+impl Geometry {
+    /// In words, for a reply.
+    pub fn words(&self) -> String {
+        match self {
+            Geometry::Mesh { sag } => format!("the maker's mesh grown by its measured sag ({sag} mm)"),
+            Geometry::Envelope => {
+                "its containing envelope (the maker's mesh grown by its sag, in boxes)".into()
+            }
+            Geometry::Part => "its measured part".into(),
+            Geometry::Prims => "its record's envelope".into(),
+        }
+    }
+}
+
+/// The collision geometry of each of a machine's checked bodies, and what it is. A body with a
+/// containing envelope (its record's `envelope`: a maker's mesh grown by its sag): the mesh
+/// `meshes` supplies (its file and `sag` from the shipped index), each triangle's box grown by the
+/// sag (so the real surface lies in them), with the envelope as its fill for the inside test;
+/// without the mesh, the envelope itself (boxes that hold the solid). Every other body: its `.fg` part (`real_trees`), else its primitives. Either
+/// way the record's primitives (the envelope's hull) stay the body's envelope.
+pub fn collision_trees(
+    def: &MachineDef,
+    meshes: &HostMeshes,
+) -> (
+    forge_machine::collide::Trees,
+    std::collections::BTreeMap<String, Geometry>,
+) {
+    use std::sync::{Arc, Mutex, OnceLock};
+    type Cache = Mutex<std::collections::HashMap<u64, Option<Arc<forge_machine::mesh::Tree>>>>;
+    static CACHE: OnceLock<Cache> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    let index = forge_machine_builder::models::shipped_index(&def.name).unwrap_or_default();
+    let (mut trees, _) = real_trees(def, None);
+    let mut how = std::collections::BTreeMap::new();
+    for b in def.bodies.iter().filter(|b| b.check) {
+        // a body with a containing envelope (the record's: a maker's mesh grown by its sag)
+        let Some(fill) = b.solid.clone() else {
+            how.insert(
+                b.name.clone(),
+                if trees.contains_key(&b.name) {
+                    Geometry::Part
+                } else {
+                    Geometry::Prims
+                },
+            );
+            continue;
+        };
+        // its mesh, where the host supplies it and the shipped index gives its sag
+        let model = index.iter().find(|m| m.body.as_deref() == Some(b.name.as_str()));
+        let mesh = match model.and_then(|m| Some((m, meshes.get(&m.file)?, m.sag?))) {
+            Some((m, bytes, sag)) => {
+                // FNV-1a over what makes the tree: the body, its envelope, the mesh and its sag
+                let fnv = |h: u64, bytes: &[u8]| {
+                    bytes
+                        .iter()
+                        .fold(h, |h, x| (h ^ *x as u64).wrapping_mul(0x100000001b3))
+                };
+                let mut h = fnv(0xcbf29ce484222325, def.name.as_bytes());
+                h = fnv(h, b.name.as_bytes());
+                for x in b.envelope.iter().flatten() {
+                    h = fnv(h, &x.to_bits().to_le_bytes());
+                }
+                h = fnv(fnv(h, &sag.to_bits().to_le_bytes()), bytes);
+                let hit = cache.lock().unwrap().get(&h).cloned();
+                let t = match hit {
+                    Some(t) => t,
+                    None => {
+                        let t = mesh_tree(m, bytes, sag, fill.clone()).ok().map(Arc::new);
+                        cache.lock().unwrap().insert(h, t.clone());
+                        t
+                    }
+                };
+                t.map(|t| (t, sag))
+            }
+            None => None,
+        };
+        match mesh {
+            Some((t, sag)) => {
+                trees.insert(b.name.clone(), t);
+                how.insert(b.name.clone(), Geometry::Mesh { sag });
+            }
+            None => {
+                trees.insert(b.name.clone(), fill);
+                how.insert(b.name.clone(), Geometry::Envelope);
+            }
+        }
+    }
+    (trees, how)
+}
+
+/// A shipped model's mesh as a body's collision tree: each triangle (placed) in a box grown by
+/// `sag`, a vertex of each connected piece as its probes, `fill` (its envelope) for the inside
+/// test (the mesh's own parity is not relied on: a decimated mesh need not be closed).
+fn mesh_tree(
+    m: &forge_machine_builder::models::Model,
+    bytes: &[u8],
+    sag: f64,
+    fill: std::sync::Arc<forge_machine::mesh::Tree>,
+) -> Result<forge_machine::mesh::Tree, String> {
+    use forge_machine_builder::model_files::{Piece, read};
+    let piece = Piece::join(&read(&m.file, bytes)?);
+    let mut boxes = Vec::with_capacity(piece.tri.len());
+    for t in &piece.tri {
+        let p = t.map(|i| m.place(piece.pos[i as usize]));
+        let lo = [0, 1, 2].map(|k| p.iter().map(|v| v[k]).fold(f64::INFINITY, f64::min) - sag);
+        let hi = [0, 1, 2].map(|k| p.iter().map(|v| v[k]).fold(f64::NEG_INFINITY, f64::max) + sag);
+        boxes.push((lo, hi));
+    }
+    let probes = piece
+        .components()
+        .iter()
+        .filter_map(|c| c.pos.first().map(|p| m.place(*p)))
+        .collect();
+    Ok(forge_machine::mesh::Tree::new(boxes, probes, Vec::new())?.with_fill(fill))
 }

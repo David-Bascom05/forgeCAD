@@ -14,8 +14,11 @@ use std::collections::HashMap;
 const TANGENT_COS: f64 = 0.99863;
 /// Triangles closer than this across a mesh edge can't show a silhouette worth a line (0.1 degree).
 const FLAT_COS: f64 = 0.9999985;
-/// (chord mm, largest chord turn in degrees) of the tessellated levels.
-const CHORDS: [(f64, f64); 4] = [(0.01, 15.0), (0.05, 22.5), (0.25, 45.0), (1.0, 60.0)];
+/// (chord mm, largest chord turn in degrees) of the tessellated levels. The coarse levels turn
+/// at most 30 degrees: at 45 and 60 a small hole was an octagon or a hexagon, whose crisp edge
+/// shows its corners at any size (research/ui-audit/edge-render); a large curve is held by its
+/// chord, so it costs nothing there.
+const CHORDS: [(f64, f64); 4] = [(0.01, 15.0), (0.05, 22.5), (0.25, 30.0), (1.0, 30.0)];
 /// Each clustered level's chord is this many times the last, up to `CLUSTER_END` of the radius.
 const CLUSTER_STEP: f32 = 3.0;
 const CLUSTER_END: f32 = 0.5;
@@ -737,7 +740,10 @@ mod tests {
         // one use of an edge in the face's outline turned the wrong way: the outline is no loop
         let c = broken.lp(body.face(bad).loops[0]).coedges().next().unwrap();
         broken.coedges[c.index()].forward ^= true;
-        assert!(forge_mesh::tessellate(&broken, &q).is_err(), "the broken face must not mesh");
+        assert!(
+            forge_mesh::tessellate(&broken, &q).is_err(),
+            "the broken face must not mesh"
+        );
         let (l, left) = build_lod_reporting(&broken, &q).unwrap();
         assert_eq!(left.len(), 1, "{left:?}");
         assert_eq!(left[0].face, bad.0);

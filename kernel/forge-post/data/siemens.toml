@@ -47,6 +47,8 @@ source = "Siemens SINUMERIK Programming Manual ISO Milling 04.2007; Fundamentals
 taken = "2026-11-23"
 note = "posted with a decimal point on every coordinate: without one the value depends on MD 10884; G84's F is a feed (G94) unless $MC_EXTERN_FUNCTION_MASK bit 8 makes it the pitch"
 
+# a tilted-plane function of the control not posted (no source read): named in the refusal
+work_plane = "CYCLE800"
 [[dialect.cite]]
 key = "program_open"
 source = "https://cache.industry.siemens.com/dl/files/188/28755188/att_27502/v1/PGM_0407_en.pdf"
@@ -266,3 +268,8 @@ source = "https://cache.industry.siemens.com/dl/files/188/28755188/att_27502/v1/
 taken = "2026-11-24"
 where = "Table 1-1 p. 1-13"
 note = "IS-B: F feed G94 inch 0.01"
+
+[[dialect.cite]]
+key = "work_plane"
+status = "refused"
+note = "CYCLE800, the swivel cycle: its motion depends on a swivel data record held in machine data no record carries (PGZ 11/2006 3.16, read); not posted. The native 840D frames (TRAORI, AROT) are posted by siemens-840d"

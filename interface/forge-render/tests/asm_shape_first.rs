@@ -25,7 +25,8 @@ fn builds(s: &mut forge_render::fg::Session, seq: u64, until_checked: bool) -> V
 
 #[test]
 fn an_assemblys_shape_comes_before_its_checks() {
-    let f = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/rack18u/hw/tests/hinge_pin.fg");
+    let f =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/rack18u/hw/tests/hinge_pin.fg");
     let src = std::fs::read_to_string(&f).unwrap();
     let waker: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
     let mut s = forge_render::fg::Session::new(Some(f.to_str().unwrap().to_string()), src, None, waker);
@@ -36,26 +37,39 @@ fn an_assemblys_shape_comes_before_its_checks() {
     // asked for: the shape, then the checks
     let seq = s.check_overlap();
     let got = builds(&mut s, seq, true);
-    assert_eq!(got.iter().map(|g| g.0).collect::<Vec<_>>(), [false, true], "{got:?}");
+    assert_eq!(
+        got.iter().map(|g| g.0).collect::<Vec<_>>(),
+        [false, true],
+        "{got:?}"
+    );
     assert!(got[0].1 <= got[1].1);
     // and from then on, each edit too
     let seq = s.rebuild();
     let got = builds(&mut s, seq, true);
-    assert_eq!(got.iter().map(|g| g.0).collect::<Vec<_>>(), [false, true], "{got:?}");
+    assert_eq!(
+        got.iter().map(|g| g.0).collect::<Vec<_>>(),
+        [false, true],
+        "{got:?}"
+    );
 }
 
 /// The rows the last checks found (an interference) stay listed, marked stale, while the next
 /// build's checks run, and the checked build replaces them: a clash never seems to vanish.
 #[test]
 fn an_interference_stays_listed_stale_while_the_checks_run_again() {
-    let f = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/sheetmetal/probes/tray_clash.fg");
+    let f = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/sheetmetal/probes/tray_clash.fg");
     let src = std::fs::read_to_string(&f).unwrap();
     let waker: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
     let mut s = forge_render::fg::Session::new(Some(f.to_str().unwrap().to_string()), src, None, waker);
     let seq0 = s.seq;
     builds(&mut s, seq0, true);
     let interference = |b: &forge_render::fg::Built| -> Vec<bool> {
-        b.issues.iter().filter(|i| i.kind == "Interference").map(|i| i.stale).collect()
+        b.issues
+            .iter()
+            .filter(|i| i.kind == "Interference")
+            .map(|i| i.stale)
+            .collect()
     };
     let collect = |s: &mut forge_render::fg::Session, seq: u64| -> Vec<(bool, Vec<bool>)> {
         let deadline = Instant::now() + Duration::from_secs(120);

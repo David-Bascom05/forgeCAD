@@ -1,0 +1,34 @@
+# A pump cover: a 110 x 74 plate with a stepped bearing recess in its top, a bored shaft hole
+# through it and four bolt holes; machined on the Haas VF-2 in Haas's own 6 in vise
+# (pump_cover_cam.fg).
+# frame: origin at the centre of the plate's underside, top at z = t.
+
+shared L = 110
+shared W = 74
+shared t = 16
+shared rec_d = 52
+shared rec_h = 5
+shared shaft = 22
+shared bx = 42
+shared by = 26
+shared bolt = 6.6
+
+sketch plan(on: xy) {
+  outline = rect(center: (0, 0), size: (L, W))
+}
+plate = extrude(plan, t)
+sketch rs(on: plate.end) {
+  c = circle((0, 0), rec_d / 2)
+}
+recess = cut(rs.c, rec_h)
+sketch ss(on: recess.end) {
+  c = pt(0, 0)
+}
+bore_h = hole(at: ss.c, d: shaft, depth: thru)
+sketch hs(on: plate.end) {
+  h0 = pt(bx, by)
+  h1 = pt(-bx, by)
+  h2 = pt(-bx, -by)
+  h3 = pt(bx, -by)
+}
+bolts = hole(at: [hs.h0, hs.h1, hs.h2, hs.h3], d: bolt, depth: thru)

@@ -1,0 +1,1 @@
+Shots in this folder (outside before/) were made at 14538f37 by tests/electronics_shell.rs, pcb_ui.rs, electronics_ui.rs (FORGE_UI_SHOTS, native, lavapipe) and web/tests/electronics.cjs (FORGE_WEB_SHOTS, Chromium software WebGPU). before/ is the audit's set from main 51b35d07.

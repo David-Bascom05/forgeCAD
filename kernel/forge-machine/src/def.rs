@@ -338,6 +338,15 @@ pub struct Body {
     pub part: Option<String>,
     /// Bodies it may touch by construction (neighbours in the chain, ways): not checked pairwise.
     pub ignore: Vec<String>,
+    /// Bodies the machine's construction keeps clear of it through the whole travel (`apart`):
+    /// swept with it by the record's own tests (forge-machine tests/collide.rs, forge-machine-lang
+    /// tests/real_self_collision.rs), not checked again per job.
+    pub apart: Vec<String>,
+    /// Of `apart`, those proven on the makers' meshes (`apart_meshes`, `forgecad machine model
+    /// apart`), with the meshes proven on: each mesh file and its hash (FNV-1a). Such a proof
+    /// stands only while those are the shipped meshes (forge_machine_lang::apart::standing);
+    /// else the pair is checked per job.
+    pub apart_meshes: Vec<(String, Vec<(String, String)>)>,
     /// Its own least gap, mm, in place of the machine's `clearance` for any pair it is in (the
     /// smaller of two bodies' wins); None: the machine's.
     pub clearance: Option<f64>,
@@ -349,6 +358,26 @@ pub struct Body {
     /// builder, left out of every collision check, and reported so (`body.NAME`, display only).
     /// Its primitives still hold its part.
     pub check: bool,
+    /// What a person calls it (`label`: "right trunnion support"); empty: its name.
+    pub label: String,
+    /// Boxes ([x0, y0, z0, x1, y1, z1], base frame at home) whose union holds the real body: a
+    /// maker's model grown by how far its real surface may lie from it (`envelope`, written by
+    /// `forgecad machine model envelope`), inside its primitives. Checked as `solid` where it
+    /// proves more than the primitives; empty: none.
+    pub envelope: std::sync::Arc<Vec<[f64; 6]>>,
+    /// `envelope` as a collision tree (mesh::Tree::solid), made as the record is read.
+    pub solid: Option<std::sync::Arc<crate::mesh::Tree>>,
+}
+
+impl Body {
+    /// Its label, else its name.
+    pub fn called(&self) -> &str {
+        if self.label.is_empty() {
+            &self.name
+        } else {
+            &self.label
+        }
+    }
 }
 
 /// A region of joint space the control forbids (Fanuc stored stroke check 2/3, an interference
@@ -435,6 +464,8 @@ pub struct Cite {
 #[derive(Clone, Debug, PartialEq)]
 pub struct MachineDef {
     pub name: String,
+    /// What a person calls it (`label`: "Haas UMC-750"); empty: its name.
+    pub label: String,
     pub kind: Kind,
     /// A forge-post dialect name.
     pub control: String,
@@ -844,6 +875,15 @@ fn prims(t: &Table, rec: &str) -> Result<Vec<Prim>, DefError> {
 }
 
 impl MachineDef {
+    /// Its label, else its name.
+    pub fn called(&self) -> &str {
+        if self.label.is_empty() {
+            &self.name
+        } else {
+            &self.label
+        }
+    }
+
     /// Every `[[machine]]` in a file.
     pub fn parse_all(src: &str) -> Result<Vec<MachineDef>, DefError> {
         let root = toml::parse(src).map_err(|e| DefError::Toml {
@@ -1247,10 +1287,37 @@ impl MachineDef {
                 && tables(s, "cyl").is_empty()
                 && unk.contains(&format!("body.{bn}"));
             bodies.push(Body {
+                label: text(s, "label").unwrap_or("").to_string(),
                 link: need_text(s, &rec, "link", "give `link`")?.to_string(),
                 prims: if no_envelope { Vec::new() } else { prims(s, &rec)? },
                 part: text(s, "part").map(str::to_string),
                 ignore: texts(s, "ignore").unwrap_or_default(),
+                apart: texts(s, "apart").unwrap_or_default(),
+                apart_meshes: {
+                    let mut out = Vec::new();
+                    for e in texts(s, "apart_meshes").unwrap_or_default() {
+                        let mut w = e.split_whitespace();
+                        let other = w.next().unwrap_or("").to_string();
+                        let files: Option<Vec<(String, String)>> = w
+                            .map(|f| f.split_once('=').map(|(a, b)| (a.to_string(), b.to_string())))
+                            .collect();
+                        match files {
+                            Some(f) if !f.is_empty() && texts(s, "apart").unwrap_or_default().contains(&other) => {
+                                out.push((other, f))
+                            }
+                            _ => {
+                                return Err(DefError::Bad {
+                                    record: rec,
+                                    field: "apart_meshes",
+                                    why: format!(
+                                        "`{e}`: give a body it is `apart` from, then each mesh proven on as FILE=HASH"
+                                    ),
+                                });
+                            }
+                        }
+                    }
+                    out
+                },
                 clearance: match num(s, "clearance") {
                     Some(c) if c >= 0.0 && c.is_finite() => Some(c),
                     Some(c) => {
@@ -1284,8 +1351,36 @@ impl MachineDef {
                         });
                     }
                 },
+                envelope: std::sync::Arc::new(match nums(s, "envelope") {
+                    None => Vec::new(),
+                    Some(v)
+                        if v.len() % 6 == 0
+                            && v.chunks(6).all(|c| (0..3).all(|k| c[k].is_finite() && c[k + 3].is_finite() && c[k] <= c[k + 3])) =>
+                    {
+                        v.chunks(6).map(|c| [c[0], c[1], c[2], c[3], c[4], c[5]]).collect()
+                    }
+                    Some(_) => {
+                        return Err(DefError::Bad {
+                            record: rec,
+                            field: "envelope",
+                            why: "takes boxes of 6 numbers, x0 y0 z0 x1 y1 z1, each low corner at or below its high".into(),
+                        });
+                    }
+                }),
+                solid: None,
                 name: bn,
             });
+            let b = bodies.last_mut().expect("just pushed");
+            if !b.envelope.is_empty() {
+                b.solid = crate::mesh::Tree::solid(
+                    b.envelope
+                        .iter()
+                        .map(|e| ([e[0], e[1], e[2]], [e[3], e[4], e[5]]))
+                        .collect(),
+                )
+                .ok()
+                .map(std::sync::Arc::new);
+            }
         }
         let clearance = match num(t, "clearance") {
             Some(c) if c >= 0.0 && c.is_finite() => c,
@@ -1543,6 +1638,7 @@ impl MachineDef {
             source,
             taken: text(t, "taken").unwrap_or("").to_string(),
             note: text(t, "note").unwrap_or("").to_string(),
+            label: text(t, "label").unwrap_or("").to_string(),
             joints,
             spindles,
             turrets,
@@ -1765,6 +1861,11 @@ impl MachineDef {
                 // where the machine's own bodies may meet in travel (crash zones), as a whole:
                 // cited `unknown` when the maker does not publish them
                 (Some("zones"), None, None) => true,
+                // how a pair kept `apart` was proven so
+                (Some("apart"), Some(a), Some(b)) => self
+                    .bodies
+                    .iter()
+                    .any(|x| x.name == a && x.apart.iter().any(|y| y == b)),
                 _ => false,
             }
         };

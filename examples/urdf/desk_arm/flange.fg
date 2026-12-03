@@ -1,0 +1,44 @@
+# The desk arm's tool flange and gripper body: a disc turning on the knuckle (`a`, the tool's roll
+# axis this part's z), four M3 holes on it, and the gripper's body with its guide groove; each
+# finger slides out from the middle along it (`left`, `right`, the slide along their z).
+shared r_disc = 22
+shared t_disc = 6
+shared n_bolts = count(4)
+shared bolt_r = 16
+shared bolt_d = 3.4
+shared body_l = 66
+shared body_w = 30
+shared body_h = 22
+shared corner = 6
+shared groove_w = 8
+shared groove_d = 3
+shared seat = 6
+shared round = 1.5
+properties(part_number: "DA6-07", description: "desk arm tool flange and gripper body", material: "6061-T6 anodised graphite")
+
+sketch plan(on: xy) {
+  c = circle((0, 0), r_disc)
+  o = pt(0, 0)
+  xl = line((0, 0), (r_disc, 0), construction: true)
+  xn = line((0, 0), (-r_disc, 0), construction: true)
+}
+plate = extrude(plan.c, t_disc)
+sketch holes(on: plate.start) {
+  b = pt(bolt_r, 0)
+}
+bolt = hole(at: holes.b, d: bolt_d, depth: t_disc)
+bolts = pattern(of: bolt, layout: circ(about: plate.axis, n: n_bolts))
+sketch box(on: plate.end) {
+  r = hull(disc((corner - body_l / 2, corner - body_w / 2), corner), disc((body_l / 2 - corner, corner - body_w / 2), corner), disc((body_l / 2 - corner, body_w / 2 - corner), corner), disc((corner - body_l / 2, body_w / 2 - corner), corner))
+}
+body = extrude(box.r, body_h)
+edge = fillet(body.end.edges, round)
+sketch top(on: body.end) {
+  g = slot((corner - body_l / 2, 0), (body_l / 2 - corner, 0), groove_w / 2)
+  l = pt(-seat, 0)
+  r = pt(seat, 0)
+}
+groove = cut(top.g, groove_d)
+a = anchor(plane(at: plan.o, normal: plan.plane.normal, x: plan.xl.dir))
+left = anchor(plane(at: top.l, normal: plan.xn.dir, x: plan.plane.normal))
+right = anchor(plane(at: top.r, normal: plan.xl.dir, x: plan.plane.normal))

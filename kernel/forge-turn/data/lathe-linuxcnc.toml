@@ -12,15 +12,35 @@ program_close = ["M2", "%"]
 comment = "({text})"
 comment_strip = "()"
 line_numbers = false
-safe_start = ["G7 G18 G21 G40 G90 G95"]
+safe_start = ["G7 G18 {units} G40 G90 G95"]
+units_mm = "G21"
+units_inch = "G20"
+inch_decimals = 4
+inch_feed_decimals = 4      # inch/rev
+inch_pitch_decimals = 6     # a thread's lead in inches (1/13 in = 0.076923)
 tool_change = ["T{t} M6 G43 ({name})"]
 css = ["G96 D{max} S{vc} M3"]
 css_max_word = "D"
 rpm = ["G97 S{rpm} M3"]
 spindle_stop = "M5"
+coolant_flood = "M8"
+coolant_mist = "M7"
+coolant_off = "M9"
 home = ["G28"]
 thread = "G33"
 thread_word = "K"
 source = "forgecad, restated from the LinuxCNC G-code reference"
 taken = "2026-11-23"
 note = "verify with your configuration; arcs state I as a radius increment (G7 leaves I, K unscaled): verify"
+# Live tooling (forge_turn::live), from LinuxCNC's G-code reference, read 2026-12-01:
+# m-code.html §5 "M3, M4, M5 Spindle Control" ("M3 [$n] - start the selected spindle clockwise
+# at the S speed", "M5 [$n] - stop the selected spindle", the example "S200 $1"); g-code.html §59
+# "G93, G94, G95 Feed Rate Mode" (G94 units per minute, G95 units per revolution); overview.html
+# Table 1 (C: "C axis of machine", Y: "Y axis of machine"). Spindle 1 as the live drive and the
+# main spindle as the C axis are your configuration's (HAL): c_on and c_off are left empty.
+c_on = []
+c_index = "G00 C{c}"
+live_on = ["G94", "S{rpm} $1", "M3 $1"]
+live_off = ["M5 $1", "G95"]
+c_off = []
+live_source = "linuxcnc.org/docs/html/gcode: m-code.html §5, g-code.html §59, overview.html Table 1 (read 2026-12-01)"

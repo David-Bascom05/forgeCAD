@@ -7,6 +7,7 @@ OpenCascade) never become build dependencies; run them through `fbuild`.
 
 ## Topics
 
+- [Native electronics design](electronics/design.md) (proposal) covers graphical and text schematic authoring, placement intent, live DRC, board and harness interfaces, and the language proof.
 - `closed-forms/`: quartics and Cardano for surface pairs, quartic root counts, parabolas (text).
   Also `tools/sympy/meet.py`, which generates `kernel/forge-geom/src/meet_gen.rs`.
 - `predicate-bounds/`: the float filters' error bounds in forge-math's exact predicates.
@@ -22,6 +23,9 @@ OpenCascade) never become build dependencies; run them through `fbuild`.
   fuzz crossover by run length it was measured with.
 - `mass-props/`: exact mass properties' speed choices (corner patches' domain rule, procedural
   edge pieces, swept surfaces' columns, chord-walked pipe spines) and the timing harness.
+- `simplify/`: Simplify's detail removal (fillets, chamfers, hole kinds, curved details, text) and
+  assembly rules (cylinder envelopes, merge, voids, internal parts): recognition, healing, the .fg oracle
+  and the STEP corpus against OCCT's defeaturing.
 - `feature-costs/`: the ranked cost of every feature kind by prefix difference, and the tools.
 - `find-parts/`: discovery methods compared by distinct failures per CPU-hour, the real-parts build rate, the dataset survey.
 - `thread-math/`: threads: prior art, the screw-section closed forms and how they were checked.

@@ -1,0 +1,264 @@
+# SINUMERIK 840D sl in its native language, milling, with 3+2 work planes (TRAORI and frames):
+# restated from Siemens' openly published manuals (cache.industry.siemens.com), every code cited
+# below:
+#   PGsl  SINUMERIK 840D sl / 828D Fundamentals, Programming Manual 03/2013, 6FC5398-1BP40-3BA1
+#   PGAsl SINUMERIK 840D sl / 828D Job Planning, Programming Manual 03/2013, 6FC5398-2BP40-3BA1
+# The subset is the one forge-machine's 840D reader reads (data/controls/siemens-840d.toml): no
+# canned cycles (expanded into moves), no cutter compensation, coolant not posted (its M codes are
+# the machine maker's), each tool by name, T="T<n>": name the tools so in the control's tool
+# management. Not the ISO dialect mode (`siemens`, G291).
+[dialect]
+name = "sinumerik-840d"
+native = "840d"
+extension = "mpf"
+decimals = 3
+feed_decimals = 1
+units_mm = "G710"
+point = "always"
+program_open = ["; {title}"]
+program_close = ["M30"]
+comment = "; {text}"
+comment_eol = ";"
+line_numbers = false
+safe_start = ["G17 {units} G40 G90 G94"]
+tool_change = ["T=\"T{t}\"", "M6", "D1"]
+spindle_cw = "S{rpm} M3"
+spindle_ccw = "S{rpm} M4"
+spindle_stop = "M5"
+wcs = "G{n}"
+wcs_first = 54
+wcs_count = 4
+arc = "ijk"
+retract_home = ["SUPA G0 Z0 D0"]
+program_stop = "M0"
+optional_stop = "M1"
+dwell = "G4 F{s}"
+cycle_drill = "expand"
+cycle_dwell = "expand"
+cycle_peck = "expand"
+cycle_chipbreak = "expand"
+cycle_tap = "refuse"
+cycle_ream = "expand"
+read_g_ignore = [710]
+read_words = "D"
+rotary_index = "G0 {abc}"
+rotary_modulo = "{a}=DC({v})"
+frame_on = ["TRAORI"]
+frame_rot = "AROT {axis}{deg}"
+frame_off = ["TRAFOOF"]
+cite_required = true
+source = "Siemens SINUMERIK 840D sl Fundamentals and Job Planning, Programming Manuals 03/2013 (cited per code)"
+taken = "2026-12-01"
+note = "native 840D: tools by name T=\"T<n>\"; coolant is the machine maker's M code and not posted; G0 under TRAORI is linear only where the machine data says so (RTLION, PGsl 9.4): the index is a rapid with the tool at Z home"
+
+[[dialect.cite]]
+key = "decimals"
+source = "https://cache.industry.siemens.com/dl/files/554/74475554/att_56792/v1/PGsl_0313_en_en-US.pdf"
+taken = "2026-12-01"
+where = "PGsl 15.4 Addresses p400; 15.6 Constants p404"
+note = "an axis address takes a decimal value; three places (0.001 mm) is the resolution posted, the control's own input resolution is machine data"
+
+[[dialect.cite]]
+key = "point"
+source = "https://cache.industry.siemens.com/dl/files/554/74475554/att_56792/v1/PGsl_0313_en_en-US.pdf"
+taken = "2026-12-01"
+where = "PGsl 15.6 Constants p404"
+note = "a decimal constant with its point (10.) reads as itself"
+
+[[dialect.cite]]
+key = "units_mm"
+source = "https://cache.industry.siemens.com/dl/files/554/74475554/att_56792/v1/PGsl_0313_en_en-US.pdf"
+taken = "2026-12-01"
+where = "PGsl 8.3.5 Inch or metric dimensions (G70/G700, G71/G710) p165"
+note = "G710: metric, feeds included"
+
+[[dialect.cite]]
+key = "program_open"
+source = "https://cache.industry.siemens.com/dl/files/554/74475554/att_56792/v1/PGsl_0313_en_en-US.pdf"
+taken = "2026-12-01"
+where = "PGsl 2.2.4 Comments p39"
+note = "the program's name as a comment: `;` begins a comment to the block's end"
+
+[[dialect.cite]]
+key = "program_close"
+source = "https://cache.industry.siemens.com/dl/files/554/74475554/att_56792/v1/PGsl_0313_en_en-US.pdf"
+taken = "2026-12-01"
+where = "PGsl 13.1 M functions pp362-363"
+note = "M30: end of program, main program (as M2)"
+
+[[dialect.cite]]
+key = "comment"
+source = "https://cache.industry.siemens.com/dl/files/554/74475554/att_56792/v1/PGsl_0313_en_en-US.pdf"
+taken = "2026-12-01"
+where = "PGsl 2.2.4 Comments p39"
+note = "`;` and the text after it to the block's end"
+
+[[dialect.cite]]
+key = "comment_eol"
+source = "https://cache.industry.siemens.com/dl/files/554/74475554/att_56792/v1/PGsl_0313_en_en-US.pdf"
+taken = "2026-12-01"
+where = "PGsl 2.2.4 Comments p39"
+note = "a comment runs from `;` to the block's end"
+
+[[dialect.cite]]
+key = "line_numbers"
+source = "https://cache.industry.siemens.com/dl/files/554/74475554/att_56792/v1/PGsl_0313_en_en-US.pdf"
+taken = "2026-12-01"
+where = "PGsl 2.2 Program structure, block number N"
+note = "block numbers are optional"
+
+[[dialect.cite]]
+key = "safe_start"
+source = "https://cache.industry.siemens.com/dl/files/554/74475554/att_56792/v1/PGsl_0313_en_en-US.pdf"
+taken = "2026-12-01"
+where = "PGsl 8.2 G17 p153, 8.3.5 G710 p165, 10.1 G40 p257, 8.3.1 G90 p156, 7.1 G94 p101"
+note = "the plane, metric, compensation off, absolute, feed per minute stated at the start"
+
+[[dialect.cite]]
+key = "tool_change"
+source = "https://cache.industry.siemens.com/dl/files/554/74475554/att_56792/v1/PGsl_0313_en_en-US.pdf"
+taken = "2026-12-01"
+where = "PGsl 4.2.2 Tool change with M6 (tool management) pp58-59; 5.6 Tool offset (D) p73"
+note = "T=\"name\" selects, M6 loads, D1 takes its cutting edge's length (after M6 the length is machine data until a D)"
+
+[[dialect.cite]]
+key = "spindle_cw"
+source = "https://cache.industry.siemens.com/dl/files/554/74475554/att_56792/v1/PGsl_0313_en_en-US.pdf"
+taken = "2026-12-01"
+where = "PGsl 13.1 M functions pp362-363"
+note = "M3 spindle clockwise"
+
+[[dialect.cite]]
+key = "spindle_ccw"
+source = "https://cache.industry.siemens.com/dl/files/554/74475554/att_56792/v1/PGsl_0313_en_en-US.pdf"
+taken = "2026-12-01"
+where = "PGsl 13.1 M functions pp362-363"
+note = "M4 spindle counter-clockwise"
+
+[[dialect.cite]]
+key = "spindle_stop"
+source = "https://cache.industry.siemens.com/dl/files/554/74475554/att_56792/v1/PGsl_0313_en_en-US.pdf"
+taken = "2026-12-01"
+where = "PGsl 13.1 M functions pp362-363"
+note = "M5 spindle stop"
+
+[[dialect.cite]]
+key = "wcs"
+source = "https://cache.industry.siemens.com/dl/files/554/74475554/att_56792/v1/PGsl_0313_en_en-US.pdf"
+taken = "2026-12-01"
+where = "PGsl 8.1 Settable zero offset (G54 to G57, G505 to G599, G53, G500, SUPA, G153) p149"
+note = "G54 to G57: four settable zero offsets (G505 on: not posted)"
+
+[[dialect.cite]]
+key = "arc"
+source = "https://cache.industry.siemens.com/dl/files/554/74475554/att_56792/v1/PGsl_0313_en_en-US.pdf"
+taken = "2026-12-01"
+where = "PGsl 9.6.2 Circular interpolation with interpolation parameters I, J, K p196"
+note = "I J K: the centre from the start, incremental by default"
+
+[[dialect.cite]]
+key = "retract_home"
+source = "https://cache.industry.siemens.com/dl/files/554/74475554/att_56792/v1/PGsl_0313_en_en-US.pdf"
+taken = "2026-12-01"
+where = "PGsl 8.1 p149 and 12.9 Deselect frame (G53, G153, SUPA, G500) p354; 5.6 D0 p73"
+note = "SUPA: this block in machine coordinates, every frame suppressed but not the tool offset, so D0 with it: Z0 is the spindle's gauge at machine zero"
+
+[[dialect.cite]]
+key = "program_stop"
+source = "https://cache.industry.siemens.com/dl/files/554/74475554/att_56792/v1/PGsl_0313_en_en-US.pdf"
+taken = "2026-12-01"
+where = "PGsl 13.1 M functions pp362-364"
+note = "M0 programmed stop"
+
+[[dialect.cite]]
+key = "optional_stop"
+source = "https://cache.industry.siemens.com/dl/files/554/74475554/att_56792/v1/PGsl_0313_en_en-US.pdf"
+taken = "2026-12-01"
+where = "PGsl 13.1 M functions pp362-363"
+note = "M1 optional stop"
+
+[[dialect.cite]]
+key = "dwell"
+source = "https://cache.industry.siemens.com/dl/files/554/74475554/att_56792/v1/PGsl_0313_en_en-US.pdf"
+taken = "2026-12-01"
+where = "PGsl 14.7 Dwell time (G4) p386"
+note = "G4 F: the dwell in seconds"
+
+[[dialect.cite]]
+key = "cycle_drill"
+status = "refused"
+note = "G81-G89 are not canned cycles in the native language (CYCLE81 is, by MCALL, which the reader does not take under TRAORI): drilling is expanded into moves"
+
+[[dialect.cite]]
+key = "cycle_dwell"
+status = "refused"
+note = "expanded into moves, as cycle_drill"
+
+[[dialect.cite]]
+key = "cycle_peck"
+status = "refused"
+note = "expanded into moves, as cycle_drill"
+
+[[dialect.cite]]
+key = "cycle_chipbreak"
+status = "refused"
+note = "expanded into moves, as cycle_drill"
+
+[[dialect.cite]]
+key = "cycle_tap"
+status = "refused"
+note = "tapping (CYCLE84) is not in the subset read"
+
+[[dialect.cite]]
+key = "cycle_ream"
+status = "refused"
+note = "expanded into moves, as cycle_drill"
+
+[[dialect.cite]]
+key = "read_g_ignore"
+source = "https://cache.industry.siemens.com/dl/files/554/74475554/att_56792/v1/PGsl_0313_en_en-US.pdf"
+taken = "2026-12-01"
+where = "PGsl 8.3.5 p165"
+note = "G710 carries no motion"
+
+[[dialect.cite]]
+key = "read_words"
+source = "https://cache.industry.siemens.com/dl/files/554/74475554/att_56792/v1/PGsl_0313_en_en-US.pdf"
+taken = "2026-12-01"
+where = "PGsl 5.6 Tool offset (D) p73"
+note = "D: the cutting edge's offset, no motion"
+
+[[dialect.cite]]
+key = "rotary_index"
+source = "https://cache.industry.siemens.com/dl/files/554/74475554/att_56792/v1/PGsl_0313_en_en-US.pdf"
+taken = "2026-12-01"
+where = "PGsl 9.4 Rapid traverse motion (G0) p186; 8.3.1 Absolute dimensions (G90) p156"
+note = "the rotary axes positioned in rapid, absolute, the tool at Z home (SUPA) first"
+
+[[dialect.cite]]
+key = "rotary_modulo"
+source = "https://cache.industry.siemens.com/dl/files/554/74475554/att_56792/v1/PGsl_0313_en_en-US.pdf"
+taken = "2026-12-01"
+where = "PGsl 8.3.4 Absolute dimensions for rotary axes (DC, ACP, ACN) pp163-164"
+note = "\"DC: The rotary axis approaches the programmed position directly on the shortest path. The rotary axis traverses a maximum range of 180°\"; value 0 to 360: a modulo axis's index, so its swing is the one checked"
+
+[[dialect.cite]]
+key = "frame_on"
+source = "https://cache.industry.siemens.com/dl/files/038/70265038/att_80019/v1/PGAsl_0313_en_en-US.pdf"
+taken = "2026-12-01"
+where = "PGAsl 6.1 General information about transformations, 6.1.2 Overview of orientation transformation TRAORI pp305-306; 6.2 TRAORI p307"
+note = "\"In three-, four-, and five-axis transformations, the programmed positional data always relates to the tip of the tool\"; read with the rotary axes held (3+2)"
+
+[[dialect.cite]]
+key = "frame_rot"
+source = "https://cache.industry.siemens.com/dl/files/554/74475554/att_56792/v1/PGsl_0313_en_en-US.pdf"
+taken = "2026-12-01"
+where = "PGsl 12.4 Programmable rotation (ROT, AROT, RPL) pp333-334"
+note = "AROT: additive rotation of the programmable frame about a geometry axis, angle in degrees, -360 to 360; one axis per block, so the order is the program's"
+
+[[dialect.cite]]
+key = "frame_off"
+source = "https://cache.industry.siemens.com/dl/files/038/70265038/att_80019/v1/PGAsl_0313_en_en-US.pdf"
+taken = "2026-12-01"
+where = "PGAsl 6.1 p305 (\"TRAFOOF can be used to deactivate the currently active transformation\"); 6.11 p371"
+note = "the transformation off before a home retract or a tool change (neither is read under TRAORI)"

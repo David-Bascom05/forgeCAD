@@ -47,6 +47,9 @@ pub struct Marker {
     /// in its setup (the stock left below the part for a later setup or a part-off). Shown
     /// neutral, never as an issue.
     pub planned: bool,
+    /// The last time the same issue holds, where it spans moves (a machine contact grouped:
+    /// one issue per contact, marked over its span on the timeline). None: at `t` alone.
+    pub until: Option<f64>,
 }
 
 impl Marker {
@@ -299,6 +302,7 @@ impl Sim {
                     part: "cutter".into(),
                     region: None,
                     planned: false,
+                    until: None,
                 });
             }
             z.cut(g, 0.0, 1.0, c);
@@ -321,6 +325,7 @@ impl Sim {
                     part: "shank/holder".into(),
                     region: None,
                     planned: false,
+                    until: None,
                 });
             }
         }
@@ -643,6 +648,7 @@ impl Sim {
                     part: c.tool_part.to_string(),
                     region: None,
                     planned: false,
+                    until: None,
                 });
             }
             if op.status == "refused" && out.len() == had {
@@ -667,6 +673,7 @@ impl Sim {
                     part: String::new(),
                     region: None,
                     planned: false,
+                    until: None,
                 });
             }
         }
@@ -711,6 +718,7 @@ impl Sim {
                     part: String::new(),
                     region: Some((*b, l.z0, l.z1)),
                     planned,
+                    until: None,
                 });
             }
         }
@@ -737,16 +745,18 @@ pub fn part_triangles(s: &SimSetup) -> Vec<[[f64; 3]; 3]> {
         return vec![];
     };
     let map = |p: forge_math::Point3| -> [f64; 3] {
-        match s.turned {
-            Some(h) => [p.x, -p.y, h - p.z],
-            None => [p.x, p.y, p.z],
+        match (s.turned, s.pose, &s.tilt) {
+            (Some(h), _, _) => [p.x, -p.y, h - p.z],
+            (None, Some(r), _) => forge_cam::pose::apply(&r, [p.x, p.y, p.z]),
+            (None, None, Some((t, _))) => t.apply([p.x, p.y, p.z]),
+            _ => [p.x, p.y, p.z],
         }
     };
     m.triangles
         .iter()
         .map(|t| {
             let v = t.map(|i| map(m.positions[i as usize]));
-            // turning over mirrors y and z: the winding is kept (two reflections)
+            // turning over mirrors y and z, a pose or a tilt is a rotation: the winding is kept
             v
         })
         .collect()
