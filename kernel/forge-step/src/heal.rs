@@ -122,6 +122,15 @@ impl Proto {
     /// given to the shorter's edge. Nothing moves farther than `near`; a loop with no such pair is
     /// left as it is.
     pub fn cancel_slits(&mut self, near: f64) {
+        self.cancel_slits_in(near, None);
+    }
+
+    /// `cancel_slits` in the faces `only` marks (all where None). A thin spike of the solid, under
+    /// the file's stated uncertainty wide, looks just as a slit does (a prism's spike 20 mm long and
+    /// 0.04 mm wide, written stating 0.05 mm, was cut off and its walls left joined across the
+    /// gap: independent review of #76); a read takes out only the slits of faces whose edges lie
+    /// off their own surface by more than `near`, which no face it read whole had.
+    pub fn cancel_slits_in(&mut self, near: f64, only: Option<&[bool]>) {
         let line_of = |p: &Proto, u: (usize, bool)| match &p.edges[u.0].curve {
             Curve::Line(l) => Some(*l),
             _ => None,
@@ -141,6 +150,9 @@ impl Proto {
         'again: while rounds < most {
             rounds += 1;
             for fi in 0..self.faces.len() {
+                if only.is_some_and(|o| !o.get(fi).copied().unwrap_or(false)) {
+                    continue;
+                }
                 for li in 0..self.faces[fi].loops.len() {
                     // a slit is cut into a region: what is left of its loop still draws one (three
                     // uses at least). A loop of fewer is a sliver face itself (EC-1600ZT #260555's
