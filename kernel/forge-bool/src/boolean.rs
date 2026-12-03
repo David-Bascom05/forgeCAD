@@ -686,33 +686,10 @@ fn imprinted<'b, S: crate::imprint::Src>(
     }
 }
 
-/// The general boolean. Its plan is made as it always was; only where that is refused and a
-/// branch stopped at a spline patch's rim with a point there to carry it to (`intcurve::CARRIED`),
-/// it is made again with the branch carried onto the rim, as one op of the work budget
-/// (`forge_geom::budget::op`) capped at CARRIED from its start: past the cap, or failing the
-/// result check, the first refusal stands (the target, applied to, is then not to be used, as
-/// for any refusal after `apply`). So a boolean that answered before answers the same,
-/// and one carried answers only checked.
 fn general(target: &mut Body, b: &Body, op: Op) -> R<()> {
     let mut tried = Tried::default();
     let mut scratch = SCRATCH.with(|s| s.take());
-    let meter = forge_geom::budget::metered(false);
-    let first = planned(target, b, op, &mut scratch, &mut tried);
-    let wanted = meter.wanted();
-    drop(meter);
-    let mut carried = None;
-    let plan = match first {
-        Ok(plan) => plan,
-        Err(e) if wanted => match carried_plan(target, b, op, &mut scratch) {
-            Some((plan, again)) => {
-                tried = again;
-                carried = Some(e);
-                plan
-            }
-            None => return Err(e),
-        },
-        Err(e) => return Err(e),
-    };
+    let plan = planned(target, b, op, &mut scratch, &mut tried)?;
     let mut clock = phases_on().then(forge_math::clock::Instant::now);
     let (loops, verts) = (target.loops.len(), target.vertices.len());
     let touched = touched_old(&plan);
@@ -747,14 +724,6 @@ fn general(target: &mut Body, b: &Body, op: Op) -> R<()> {
     let valid = |b: &Body| crate::decisions::checked(|| forge_topo::check(b).is_empty());
     #[cfg(not(feature = "decisions"))]
     let valid = |b: &Body| forge_topo::check(b).is_empty();
-    // (and nor is what a branch carried onto a spline rim made: it must check and mesh closed,
-    // else refused as the first plan was. A carry that left two branches a hair apart at one rim
-    // point checks but meshes open there: VF-11 #156362)
-    if let Some(e) = carried
-        && !carried_sound(&target.compact(), valid)
-    {
-        return Err(e);
-    }
     if tried.retried && !valid(&target.compact()) {
         decided!(crate::decisions::rung(
             "RETRIED result check",
@@ -766,37 +735,6 @@ fn general(target: &mut Body, b: &Body, op: Op) -> R<()> {
         crate::decisions::rung("RETRIED result check", crate::decisions::Outcome::Ok);
     });
     Ok(())
-}
-
-/// Whether what a carried plan made checks, as made and unified, and meshes closed, with volume.
-#[cold]
-#[inline(never)]
-fn carried_sound(b: &Body, valid: impl Fn(&Body) -> bool) -> bool {
-    // (as it is handed out: unified, as `boolean` and the regen do, which can bring out a fault
-    // the plain result hides: EC-1600ZT #397859, VR-14 #176059)
-    let mut u = b.clone();
-    crate::unify::unify(&mut u);
-    let u = u.into_compact();
-    valid(b)
-        && valid(&u)
-        && forge_mesh::tessellate::tessellate_tolerant(&u, &forge_mesh::tessellate::Quality::default())
-            .is_ok_and(|m| m.open_edges().is_empty() && m.volume() > 0.0)
-}
-
-/// The plan made again with a branch carried onto a spline patch's rim (`general`), as one op
-/// capped at CARRIED: None past the cap or refused.
-#[cold]
-#[inline(never)]
-fn carried_plan(target: &Body, b: &Body, op: Op, scratch: &mut Scratch) -> Option<(Plan, Tried)> {
-    let meter = forge_geom::budget::metered(true);
-    let mut again = Tried::default();
-    let plan = planned(target, b, op, scratch, &mut again);
-    let ran = meter.ran();
-    drop(meter);
-    match plan {
-        Ok(plan) if !ran.over => Some((plan, again)),
-        _ => None,
-    }
 }
 
 /// A touch nothing could judge that left a face on its wrong side (ulps off the sound case): refused

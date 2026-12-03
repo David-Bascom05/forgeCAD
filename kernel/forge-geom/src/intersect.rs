@@ -847,11 +847,6 @@ fn subdivide_pieces(
         .map(|(a, b, lip)| (a, b, lip, None, None))
         .collect();
     let mut leaves: Vec<(f64, f64, Option<f64>, Option<f64>)> = Vec::new();
-    // past its op's cap (`budget::cap_op`) the op is refused whatever comes back: no search at
-    // all (asked once a search, which is itself bounded below; what runs on is thousands of them)
-    if crate::budget::op_over() {
-        stack.clear();
-    }
     while let Some((a, b, lip, ga, gb)) = stack.pop() {
         let m = 0.5 * (a + b);
         let p = c.eval(m);

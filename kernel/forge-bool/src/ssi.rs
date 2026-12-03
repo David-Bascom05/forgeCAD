@@ -295,9 +295,7 @@ impl std::hash::Hasher for Mix {
 type Mets = (
     std::collections::HashMap<
         Met,
-        // (the last three: what the search spent, the cap it asked of its op, if any, taken or
-        // not (`budget::cap_op`), and where it was found (`budget::context`))
-        (Option<Proc>, Option<Proc>, SurfaceSurface, u64, Option<u64>, u8),
+        (Option<Proc>, Option<Proc>, SurfaceSurface),
         std::hash::BuildHasherDefault<Mix>,
     >,
     usize,
@@ -353,52 +351,10 @@ pub fn searched(a: &Surface, b: &Surface, region: Box3) -> SurfaceSurface {
         return SurfaceSurface::Empty;
     }
     let key = met(a, b, &region);
-    // a remembered answer charges what it cost when it was found, so that an op spends the same
-    // whether its answers are fresh or remembered; and asks its op the cap the search asked (a
-    // cap is a total, so asked again it leaves the op as the fresh search would have). One found
-    // where a carry onto a spline rim is allowed (only in an op that bounds what follows) may
-    // differ from one found where it is not, so each is taken only where it was found: asked the
-    // other side, the pair is searched again
-    // (only a pair with a procedural surface can carry: an analytic pair's answer is the same)
-    // (an analytic pair can carry nothing and spends nothing: no bookkeeping)
-    let procedural = a.may_spend() || b.may_spend();
-    // (where it was found: outside an op, in one that allows no carry, or in one that does. A
-    // procedural pair's answer, and whether it asked for a carry, may differ between them, and
-    // one found outside an op records no carry asked, so each is taken only where it was found)
-    let inside = if procedural {
-        forge_geom::budget::context()
-    } else {
-        0
-    };
-    let hit = MET.with(|m| m.borrow().0.get(&key).map(|e| (e.2.clone(), e.3, e.4, e.5)));
-    if let Some((r, cost, cap, _)) = hit.filter(|h| h.3 == inside) {
-        if procedural {
-            forge_geom::budget::charge(cost);
-            if let Some(c) = cap {
-                forge_geom::budget::cap_op(c);
-            }
-        }
+    if let Some(r) = MET.with(|m| m.borrow().0.get(&key).map(|e| e.2.clone())) {
         return r;
     }
-    let (r, cost, cap) = if procedural {
-        let before = forge_geom::budget::spent();
-        let asked = forge_geom::budget::caps_asked();
-        let r = search(a, b, region);
-        let cost = forge_geom::budget::spent().wrapping_sub(before);
-        let now = forge_geom::budget::caps_asked();
-        // (one cut short past its op's cap is not remembered: a later op would take it whole)
-        if forge_geom::budget::op_over() {
-            return r;
-        }
-        (r, cost, (now.0 != asked.0).then_some(now.1).flatten())
-    } else {
-        let r = search(a, b, region);
-        // (nor an analytic pair's: the tracer it may fall to stops past the cap as well)
-        if forge_geom::budget::op_over() {
-            return r;
-        }
-        (r, 0, None)
-    };
+    let r = search(a, b, region);
     let most = MET_MOST.with(|m| m.get());
     MET.with(|m| {
         let mut m = m.borrow_mut();
@@ -415,7 +371,7 @@ pub fn searched(a: &Surface, b: &Surface, region: Box3) -> SurfaceSurface {
                 Surface::Procedural(p) => Some(p.clone()),
                 _ => None,
             };
-            m.0.insert(key, (held(a), held(b), r.clone(), cost, cap, inside));
+            m.0.insert(key, (held(a), held(b), r.clone()));
         }
     });
     r

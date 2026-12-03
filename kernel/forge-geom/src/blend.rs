@@ -113,13 +113,8 @@ impl Offset {
         let slot = seen_slot_of(self.id, key, BITS);
         let (k, q, mut uv, mut n, mut f) = SEEN.with(|s| s[slot].get());
         if k != self.id || q != key {
-            // (a fill of the table: its base is procedural, so not counted, so an op spends the same
-            // whether an answer is in it or not: `budget::uncounted`)
-            let found = crate::budget::uncounted(|| {
-                let uv = self.base.project(p);
-                Some((uv, self.base.normal(uv)?.get()))
-            });
-            (uv, n) = found?;
+            uv = self.base.project(p);
+            n = self.base.normal(uv)?.get();
             f = f64::NAN;
         } else if !value || !f.is_nan() {
             return Some((f, n));
@@ -257,16 +252,12 @@ impl Procedural for Offset {
         }
         // a foot from nearby that is not this offset's distance from p may be another sheet's: a
         // point on or near the offset has its foot at d, and the search settles anything else
-        // (a fill of the table: its base is procedural, so not counted, as `at`'s)
-        let fill = || {
-            let near = uv
-                .and_then(|uv| self.base.foot_near(p, uv))
-                .filter(|&q| (self.base.point(q).distance(p) - self.d.abs()).abs() <= 1e-2);
-            let q = near.unwrap_or_else(|| self.base.project(p));
-            let n = self.base.normal(q)?.get();
-            Some((q, n, n.dot(p - self.place(q))))
-        };
-        let (q, n, f) = crate::budget::uncounted(fill)?;
+        let near = uv
+            .and_then(|uv| self.base.foot_near(p, uv))
+            .filter(|&q| (self.base.point(q).distance(p) - self.d.abs()).abs() <= 1e-2);
+        let q = near.unwrap_or_else(|| self.base.project(p));
+        let n = self.base.normal(q)?.get();
+        let f = n.dot(p - self.place(q));
         SEEN.with(|s| s[slot].set((self.id, key, f, n, q)));
         Some((f, n, q))
     }
@@ -1252,15 +1243,13 @@ impl Spring {
             return whole();
         }
         let pts = self.samples.get_or_init(|| {
-            crate::budget::uncounted(|| {
-                let n = 24;
-                (0..=n)
-                    .map(|i| {
-                        let t = d.lo + (d.hi - d.lo) * i as f64 / n as f64;
-                        (t, self.at(t))
-                    })
-                    .collect()
-            })
+            let n = 24;
+            (0..=n)
+                .map(|i| {
+                    let t = d.lo + (d.hi - d.lo) * i as f64 / n as f64;
+                    (t, self.at(t))
+                })
+                .collect()
         });
         let mut out: Vec<Interval> = Vec::new();
         for pair in pts.windows(2) {
@@ -1384,19 +1373,10 @@ impl Spring {
         {
             return points.clone();
         }
-        // (a fill of the cache: on a spline surface or along a spine that evaluates one, not counted, so an op spends the same whether
-        // the range was asked before or not: `budget::uncounted`)
-        let fill = || -> Arc<[Point3]> {
-            let n = self.segments(range, 1e-2).clamp(16, 256);
-            (0..=n)
-                .map(|i| self.at((range.lo + range.width() * i as f64 / n as f64).min(range.hi)))
-                .collect()
-        };
-        let points = if self.surface.may_spend() || self.spine.may_spend() {
-            crate::budget::uncounted(fill)
-        } else {
-            fill()
-        };
+        let n = self.segments(range, 1e-2).clamp(16, 256);
+        let points: Arc<[Point3]> = (0..=n)
+            .map(|i| self.at((range.lo + range.width() * i as f64 / n as f64).min(range.hi)))
+            .collect();
         *self.scan.lock().unwrap() = Some((range, points.clone()));
         points
     }
@@ -1451,22 +1431,20 @@ impl ProceduralCurve for Spring {
         let (twin, c) = self
             .smooth
             .get_or_init(|| {
-                crate::budget::uncounted(|| {
-                    let Curve::Intersection(ic) = &self.spine else {
-                        return None;
-                    };
-                    let c = Arc::new(ChordCurve::new(ic.as_ref().clone())?);
-                    let twin = Curve::Procedural(ProcCurve(Arc::new(Spring {
-                        spine: Curve::Procedural(ProcCurve(c.clone())),
-                        surface: self.surface.clone(),
-                        d: self.d,
-                        on: self.on.as_ref().map(|(s, v)| (s.smooth().clone(), *v)),
-                        smooth: OnceLock::new(),
-                        samples: OnceLock::new(),
-                        scan: Default::default(),
-                    })));
-                    Some((twin, c))
-                })
+                let Curve::Intersection(ic) = &self.spine else {
+                    return None;
+                };
+                let c = Arc::new(ChordCurve::new(ic.as_ref().clone())?);
+                let twin = Curve::Procedural(ProcCurve(Arc::new(Spring {
+                    spine: Curve::Procedural(ProcCurve(c.clone())),
+                    surface: self.surface.clone(),
+                    d: self.d,
+                    on: self.on.as_ref().map(|(s, v)| (s.smooth().clone(), *v)),
+                    smooth: OnceLock::new(),
+                    samples: OnceLock::new(),
+                    scan: Default::default(),
+                })));
+                Some((twin, c))
             })
             .as_ref()?;
         Some((twin, Interval::new(c.u_of(range.lo), c.u_of(range.hi))))
@@ -2070,21 +2048,19 @@ impl Procedural for Pipe {
     fn smooth(&self) -> Option<&Surface> {
         self.smooth
             .get_or_init(|| {
-                crate::budget::uncounted(|| {
-                    let Curve::Intersection(ic) = &self.spine else {
-                        return None;
-                    };
-                    Some(Surface::Procedural(Proc(Arc::new(Pipe {
-                        spine: ChordCurve::new(ic.as_ref().clone())?.curve(),
-                        first: self.first.clone(),
-                        second: self.second.clone(),
-                        d_first: self.d_first,
-                        d_second: self.d_second,
-                        radius: self.radius,
-                        near: self.near,
-                        smooth: OnceLock::new(),
-                    }))))
-                })
+                let Curve::Intersection(ic) = &self.spine else {
+                    return None;
+                };
+                Some(Surface::Procedural(Proc(Arc::new(Pipe {
+                    spine: ChordCurve::new(ic.as_ref().clone())?.curve(),
+                    first: self.first.clone(),
+                    second: self.second.clone(),
+                    d_first: self.d_first,
+                    d_second: self.d_second,
+                    radius: self.radius,
+                    near: self.near,
+                    smooth: OnceLock::new(),
+                }))))
             })
             .as_ref()
     }
@@ -2614,17 +2590,15 @@ impl Procedural for ConicPipe {
     fn smooth(&self) -> Option<&Surface> {
         self.smooth
             .get_or_init(|| {
-                crate::budget::uncounted(|| {
-                    let Surface::Procedural(sp) = Procedural::smooth(&self.pipe)? else {
-                        return None;
-                    };
-                    let p = sp.as_any()?.downcast_ref::<Pipe>()?;
-                    Some(Surface::Procedural(Proc(Arc::new(ConicPipe::over(
-                        p,
-                        self.w,
-                        self.theta_max,
-                    )))))
-                })
+                let Surface::Procedural(sp) = Procedural::smooth(&self.pipe)? else {
+                    return None;
+                };
+                let p = sp.as_any()?.downcast_ref::<Pipe>()?;
+                Some(Surface::Procedural(Proc(Arc::new(ConicPipe::over(
+                    p,
+                    self.w,
+                    self.theta_max,
+                )))))
             })
             .as_ref()
     }
