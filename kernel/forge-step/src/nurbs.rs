@@ -785,10 +785,17 @@ impl Procedural for Nurbs {
     /// second's search is the first's again. What it would have spent is spent all the same, so
     /// a budget runs out where it did.
     fn implicit_gradient(&self, p: Point3) -> (f64, Vec3) {
-        let before = forge_geom::budget::left();
+        let (before, was) = (forge_geom::budget::left(), forge_geom::budget::spent());
         let (uv, d2) = self.nearest(p);
         let q = self.eval_all(uv);
-        forge_geom::budget::spend_many(before - forge_geom::budget::left());
+        // (a read's limit as it was; an op's count from its own, which no limit saturates and no
+        // fill counts in)
+        let (l, s) = (
+            before - forge_geom::budget::left(),
+            forge_geom::budget::spent().wrapping_sub(was),
+        );
+        forge_geom::budget::spend_many(l);
+        forge_geom::budget::charge(s.wrapping_sub(l));
         let n = q.du.cross(q.dv);
         let side = n.dot(p - q.p);
         let d = d2.sqrt();

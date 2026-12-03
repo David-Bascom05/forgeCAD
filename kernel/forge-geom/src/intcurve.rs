@@ -959,7 +959,7 @@ fn walk(
             // to trim and trace the rest of its spline faces, and may still be refused further
             // on, a long way off: CARRIED)
             if (ea == Some(End::Rim) || eb == Some(End::Rim))
-                && let Some(q) = [rim_point(a, b, p, d, step), rim_point(b, a, p, d, step)]
+                && let Some(q) = [spline_rim(a, b, p, d, step), spline_rim(b, a, p, d, step)]
                     .into_iter()
                     .flatten()
                     .min_by(|x, y| x.distance(p).total_cmp(&y.distance(p)))
@@ -1110,6 +1110,16 @@ enum End {
 /// to 359M (up to 33 s). 2^24 (the coordinator's ruling there): a refusal past a carry in a few
 /// seconds. The verdict is the op's whole spend's (`budget::op`): the same on any machine.
 pub const CARRIED: u64 = 1 << 24;
+
+/// `rim_point` on a spline patch (an imported NURBS) only: the work past a carry is bounded by
+/// what it spends (`CARRIED`), and only a spline's evaluations are counted; another procedural
+/// surface (a blend, a swept or ruled spline) stalls there as before.
+fn spline_rim(s: &Surface, other: &Surface, p: Point3, dir: Vec3, step: f64) -> Option<Point3> {
+    if s.kind() != "nurbs" {
+        return None;
+    }
+    rim_point(s, other, p, dir, step)
+}
 
 /// Nearest forward intersection with a nonperiodic parameter rim within one marching step.
 #[cold]

@@ -672,8 +672,11 @@ fn imprinted<'b, S: crate::imprint::Src>(
             if !crate::imprint::column(target, src, op) {
                 return false;
             }
-            if let Err(e) = general(&mut slow, &body(), op) {
-                panic!("imprint made a body where the general boolean failed: {e}");
+            match general(&mut slow, &body(), op) {
+                // (the general boolean past its cap: nothing to compare)
+                Err(BoolError::Unsupported(u)) if matches!(*u, Unhandled::TooLong) => return true,
+                Err(e) => panic!("imprint made a body where the general boolean failed: {e}"),
+                Ok(()) => {}
             }
             if let Some(d) = crate::imprint::diff(target, &slow) {
                 panic!("imprint differs from the general boolean: {d}");

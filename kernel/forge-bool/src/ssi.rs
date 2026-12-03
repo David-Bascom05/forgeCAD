@@ -359,7 +359,8 @@ pub fn searched(a: &Surface, b: &Surface, region: Box3) -> SurfaceSurface {
     // inside an op may differ from one outside (a carry onto a spline rim, only an op that bounds
     // what follows may take), so each is taken only where it was found: asked the other side, the
     // pair is searched again
-    let inside = forge_geom::budget::in_op();
+    // (only a pair with a procedural surface can carry: an analytic pair's answer is the same)
+    let inside = (a.may_spend() || b.may_spend()) && forge_geom::budget::in_op();
     let hit = MET.with(|m| m.borrow().0.get(&key).map(|e| (e.2.clone(), e.3, e.4, e.5)));
     if let Some((r, cost, cap, _)) = hit.filter(|h| h.3 == inside) {
         forge_geom::budget::charge(cost);
