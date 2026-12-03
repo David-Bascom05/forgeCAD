@@ -12,11 +12,11 @@ jobs:
       fail-fast: false
       matrix:
         shard: [0, 1, 2, 3]
-        candidate: [e6270fc59046fb5c932bf3a91320aa92ccc2439b]
+        candidate: [b3509d7ed9d408ededa689c7a5caa884ad210589]
     env:
       CARGO_INCREMENTAL: 0
       SHARD: ${{ matrix.shard }}
-      REFERENCE: 69b7c82090f6b4b01b2cd612cd09958ac80e1619
+      REFERENCE: 6fd1b73ddc0a842de941ac7c524b7ff2713153b4
       CANDIDATE: ${{ matrix.candidate }}
     steps:
       - uses: actions/checkout@v4
