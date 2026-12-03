@@ -173,6 +173,16 @@ pub fn carries() -> bool {
     METER.get().is_some_and(|m| m.carry)
 }
 
+/// Where this thread is: 0 outside an op, 1 in one that allows no carry, 2 in one that does
+/// (`metered`). What is found may differ between them.
+#[inline]
+pub fn context() -> u8 {
+    match METER.get() {
+        None => 0,
+        Some(m) => 1 + m.carry as u8,
+    }
+}
+
 /// The op in flight may spend `most` in all, from its start (a lower cap asked before stays), if
 /// it allows a carry: then true. Else false (outside an op, nothing noted; inside one, noted as
 /// wanted): the caller does not do what needs the cap.

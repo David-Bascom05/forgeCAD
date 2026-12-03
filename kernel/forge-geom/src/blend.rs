@@ -1384,7 +1384,7 @@ impl Spring {
         {
             return points.clone();
         }
-        // (a fill of the cache: on a spline surface, not counted, so an op spends the same whether
+        // (a fill of the cache: on a spline surface or along a spine that evaluates one, not counted, so an op spends the same whether
         // the range was asked before or not: `budget::uncounted`)
         let fill = || -> Arc<[Point3]> {
             let n = self.segments(range, 1e-2).clamp(16, 256);
@@ -1392,7 +1392,7 @@ impl Spring {
                 .map(|i| self.at((range.lo + range.width() * i as f64 / n as f64).min(range.hi)))
                 .collect()
         };
-        let points = if self.surface.may_spend() {
+        let points = if self.surface.may_spend() || self.spine.may_spend() {
             crate::budget::uncounted(fill)
         } else {
             fill()
