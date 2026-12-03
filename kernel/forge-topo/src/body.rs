@@ -1283,15 +1283,7 @@ impl Body {
     /// A box holding edge `e` (cached on the edge).
     pub fn edge_box(&self, e: EdgeId) -> Box3 {
         let edge = self.edge(e);
-        // (a fill: a procedural curve's not counted in an op's work, so what an op spends is the
-        // same whichever asked first: `forge_geom::budget::uncounted`)
-        *edge.bbox.get_or_init(|| {
-            if edge.curve.may_spend() {
-                spending(|| edge.curve.bbox(edge.range))
-            } else {
-                edge.curve.bbox(edge.range)
-            }
-        })
+        *edge.bbox.get_or_init(|| edge.curve.bbox(edge.range))
     }
 
     fn hulls(&self) -> &FaceHulls {
@@ -1362,36 +1354,10 @@ impl Body {
     }
 
     pub fn face_box(&self, f: FaceId) -> Box3 {
-        // (a fill, as `edge_box`'s: a procedural surface's box, or a torus's, its loops drawn, may
-        // evaluate; its edges' boxes are their own fills)
-        *self.face(f).bbox.get_or_init(|| match &self.face(f).surface {
-            Surface::Procedural(_) | Surface::Torus(_) => self.face_box_spending(f),
-            _ => self.face_box_with(f, |e| self.edge_box(e)),
-        })
-    }
-
-    /// `face_box`'s fill where it may spend: `uncounted` (out of line, off the plain faces' way).
-    #[cold]
-    #[inline(never)]
-    fn face_box_spending(&self, f: FaceId) -> Box3 {
-        let fill = || self.face_box_with(f, |e| self.edge_box(e));
-        if matches!(self.face(f).surface, Surface::Procedural(_)) || self.face_may_spend(f) {
-            forge_geom::budget::uncounted(fill)
-        } else {
-            fill()
-        }
-    }
-
-    /// Whether working a face out may spend an op's work budget: its surface or one of its edges'
-    /// curves is procedural (`Surface::may_spend`, `Curve::may_spend`).
-    pub fn face_may_spend(&self, f: FaceId) -> bool {
-        let face = self.face(f);
-        face.surface.may_spend()
-            || face.loops.iter().any(|&l| {
-                self.lp(l)
-                    .coedges()
-                    .any(|c| self.edge(self.coedge(c).edge).curve.may_spend())
-            })
+        *self
+            .face(f)
+            .bbox
+            .get_or_init(|| self.face_box_with(f, |e| self.edge_box(e)))
     }
 
     /// `face_box`, the same box, worked out with nothing kept: neither the face's box nor any
@@ -1561,15 +1527,6 @@ impl Unlinked {
         }
         body
     }
-}
-
-/// A cache's fill that may evaluate a procedural curve or surface, not counted in an op's work
-/// (`forge_geom::budget::uncounted`), so what an op spends is the same whichever asked first.
-/// Out of line, off the closed forms' way.
-#[cold]
-#[inline(never)]
-fn spending<T>(f: impl FnOnce() -> T) -> T {
-    forge_geom::budget::uncounted(f)
 }
 
 #[cfg(test)]

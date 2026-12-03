@@ -10,8 +10,6 @@ repository.workspace = true
 forge-math = { path = "../forge-math" }
 forge-geom = { path = "../forge-geom" }
 forge-topo = { path = "../forge-topo" }
-# a result made with a branch carried onto a spline rim is taken only if it meshes closed
-forge-mesh = { path = "../forge-mesh" }
 forge-bool-core = { path = "../forge-bool-core", optional = true }
 
 [features]
@@ -33,6 +31,7 @@ imprint_column = []
 
 [dev-dependencies]
 forge-ops = { path = "../forge-ops" }
+forge-mesh = { path = "../forge-mesh" }
 
 [lints]
 workspace = true
