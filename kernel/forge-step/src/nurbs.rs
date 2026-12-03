@@ -51,21 +51,14 @@ struct Seeds {
     scale: (f64, f64),
 }
 
-/// The live basis functions at `t` and their first two derivatives, from Cox and de Boor's
-/// recurrence: `out[d][j]` is derivative d of function `span - p + j`. `N` is any size past the
-/// degree: the same sums are done whatever it is, only the zeroed scratch is smaller.
-fn basis<const N: usize>(knots: &[f64], p: usize, span: usize, t: f64, out: &mut [[f64; N]; 3]) {
-    let ndu = triangle::<N>(knots, p, span, t);
-    for (o, n) in out[0].iter_mut().zip(ndu.iter()).take(p + 1) {
-        *o = n[p];
-    }
-    derivatives::<N>(knots, p, span, &ndu, out);
-}
-
-/// Cox and de Boor's triangle at `t`: `ndu[r][j]` (r <= j) is function `span - j + r` of degree
-/// j, and below the diagonal the knot differences the derivative formulas divide by.
 #[allow(clippy::needless_range_loop)]
-fn triangle<const N: usize>(knots: &[f64], p: usize, span: usize, t: f64) -> [[f64; N]; N] {
+/// The live basis functions at `t` and their first `want` (0, 1 or 2) derivatives, from Cox and
+/// de Boor's recurrence: `out[d][j]` is derivative d of function `span - p + j`. `N` is room for
+/// degree `N - 1` at most: sized to the degree, the work is not mostly zeroing arrays made for
+/// degree 15. Each number is made by the same operations in the same order at any `N` and `want`.
+#[inline(always)]
+fn basis<const N: usize>(knots: &[f64], p: usize, span: usize, t: f64, want: usize, out: &mut [[f64; N]; 3]) {
+    // a triangle of values for each degree, kept for the derivative formulas
     let mut ndu = [[0.0; N]; N];
     let (mut left, mut right) = ([0.0; N], [0.0; N]);
     ndu[0][0] = 1.0;
@@ -85,58 +78,53 @@ fn triangle<const N: usize>(knots: &[f64], p: usize, span: usize, t: f64) -> [[f
         }
         ndu[j][j] = saved;
     }
-    ndu
-}
-
-/// The live functions' first two derivatives at the triangle's `t`, in `out[1]` and `out[2]`.
-#[allow(clippy::needless_range_loop)]
-fn derivatives<const N: usize>(
-    knots: &[f64],
-    p: usize,
-    span: usize,
-    ndu: &[[f64; N]; N],
-    out: &mut [[f64; N]; 3],
-) {
+    for (o, n) in out[0].iter_mut().zip(ndu.iter()).take(p + 1) {
+        *o = n[p];
+    }
+    if want == 0 {
+        return;
+    }
     // N'[i, k] = k (N[i, k - 1] / (u[i + k] - u[i]) - N[i + 1, k - 1] / (u[i + k + 1] - u[i + 1]));
-    // the second derivative is the same over the degree below's first derivatives
-    let ratio = |a: f64, d: f64| if d != 0.0 { a / d } else { 0.0 };
-    let first = |k: usize, j: usize| -> f64 {
-        if k == 0 {
-            return 0.0;
+    // the second derivative is the same over the degree below's first derivatives. Function j's
+    // second quotient is function j + 1's first (the same numbers divided: with i = span - k + j,
+    // N[i + 1, k - 1] / (u[i + k + 1] - u[i + 1]) both), so each quotient is worked out once
+    // q[j] = vals[j] / (u[span + j + 1] - u[span - k + j + 1]) for j in 0..k: the quotient function
+    // j's derivative subtracts, and function j + 1's adds
+    #[inline(always)]
+    fn quotients<const N: usize>(
+        knots: &[f64],
+        span: usize,
+        k: usize,
+        vals: impl Fn(usize) -> f64,
+        q: &mut [f64; N],
+    ) {
+        for j in 0..k {
+            let d = knots[span + j + 1] - knots[span - k + j + 1];
+            q[j] = if d != 0.0 { vals(j) / d } else { 0.0 };
         }
-        let i = span - k + j;
-        let a = if j >= 1 {
-            ratio(ndu[j - 1][k - 1], knots[i + k] - knots[i])
-        } else {
-            0.0
-        };
-        let b = if j < k {
-            ratio(ndu[j][k - 1], knots[i + k + 1] - knots[i + 1])
-        } else {
-            0.0
-        };
-        k as f64 * (a - b)
+    }
+    // k (q[j - 1] - q[j]), the missing ends 0
+    let derivs = |k: usize, q: &[f64; N], out: &mut [f64; N]| {
+        for j in 0..=k {
+            let a = if j >= 1 { q[j - 1] } else { 0.0 };
+            let b = if j < k { q[j] } else { 0.0 };
+            out[j] = k as f64 * (a - b);
+        }
     };
-    // the degree below's first derivatives, each once (the second derivatives take each twice)
+    let mut q = [0.0; N];
+    quotients(knots, span, p, |j| ndu[j][p - 1], &mut q);
+    derivs(p, &q, &mut out[1]);
+    if want == 1 {
+        return;
+    }
+    // the degree below's first derivatives (none at degree 0: there they are 0)
     let mut below = [0.0; N];
-    for j in 0..p {
-        below[j] = first(p - 1, j);
+    if p >= 2 {
+        quotients(knots, span, p - 1, |j| ndu[j][p - 2], &mut q);
+        derivs(p - 1, &q, &mut below);
     }
-    for j in 0..=p {
-        out[1][j] = first(p, j);
-        let i = span - p + j;
-        let a = if j >= 1 && p >= 1 {
-            ratio(below[j - 1], knots[i + p] - knots[i])
-        } else {
-            0.0
-        };
-        let b = if j < p {
-            ratio(below[j], knots[i + p + 1] - knots[i + 1])
-        } else {
-            0.0
-        };
-        out[2][j] = p as f64 * (a - b);
-    }
+    quotients(knots, span, p, |j| below[j], &mut q);
+    derivs(p, &q, &mut out[2]);
 }
 
 /// The span holding `t`: `knots[s] <= t < knots[s + 1]`, the last span taking the domain's end.
@@ -293,73 +281,70 @@ impl Nurbs {
     /// `eval_all(uv).p`, bit for bit and spending the same, without the derivatives: the same
     /// basis values summed in the same order.
     fn point_at(&self, uv: Point2) -> Point3 {
-        match self.p.max(self.q) {
-            0..=3 => self.point_n::<4>(uv),
-            4..=5 => self.point_n::<6>(uv),
-            _ => self.point_n::<{ MAX_DEGREE + 1 }>(uv),
-        }
-    }
-
-    /// `point_at` with scratch of `N` past the degree.
-    #[allow(clippy::needless_range_loop)]
-    fn point_n<const N: usize>(&self, uv: Point2) -> Point3 {
-        forge_geom::budget::spend();
-        let uv = self.wrap(uv);
-        let (su, sv) = (
-            span_of(&self.u, self.p, self.nu, uv.x),
-            span_of(&self.v, self.q, self.nv, uv.y),
-        );
-        let (tu, tv) = (
-            triangle::<N>(&self.u, self.p, su, uv.x),
-            triangle::<N>(&self.v, self.q, sv, uv.y),
-        );
-        let mut s = [0.0_f64; 4];
-        for i in 0..=self.p {
-            let row = (su - self.p + i) * self.nv;
-            let b = tu[i][self.p];
-            for j in 0..=self.q {
-                let c = self.net[row + sv - self.q + j];
-                let k = b * tv[j][self.q];
-                for x in 0..4 {
-                    s[x] += k * c[x];
-                }
-            }
-        }
-        let c = Vec3::new(s[0], s[1], s[2]) / s[3];
-        Point3::ORIGIN + c
+        self.eval(uv, 0).p
     }
 
     fn eval_all(&self, uv: Point2) -> SurfDeriv {
-        match self.p.max(self.q) {
-            0..=3 => self.eval_n::<4>(uv),
-            4..=5 => self.eval_n::<6>(uv),
-            _ => self.eval_n::<{ MAX_DEGREE + 1 }>(uv),
+        self.eval(uv, 2)
+    }
+
+    /// The point and its first `want` (0, 1 or 2) derivatives, those not wanted left zero; each
+    /// wanted one is the same bits whatever `want` is. One evaluation spent, at any `want`. The
+    /// degrees up to 3 each way, and `want`, are made constants (the loops then unrolled): the
+    /// same operations in the same order as the general path.
+    #[inline]
+    fn eval(&self, uv: Point2, want: usize) -> SurfDeriv {
+        macro_rules! by_want {
+            ($p:literal, $q:literal) => {
+                match want {
+                    0 => self.eval_n::<4>(uv, $p, $q, 0),
+                    1 => self.eval_n::<4>(uv, $p, $q, 1),
+                    _ => self.eval_n::<4>(uv, $p, $q, 2),
+                }
+            };
+        }
+        match (self.p, self.q) {
+            (1, 1) => by_want!(1, 1),
+            (1, 2) => by_want!(1, 2),
+            (1, 3) => by_want!(1, 3),
+            (2, 1) => by_want!(2, 1),
+            (2, 2) => by_want!(2, 2),
+            (2, 3) => by_want!(2, 3),
+            (3, 1) => by_want!(3, 1),
+            (3, 2) => by_want!(3, 2),
+            (3, 3) => by_want!(3, 3),
+            (p, q) => match p.max(q) {
+                4 => self.eval_n::<5>(uv, p, q, want),
+                5 => self.eval_n::<6>(uv, p, q, want),
+                _ => self.eval_n::<{ MAX_DEGREE + 1 }>(uv, p, q, want),
+            },
         }
     }
 
-    /// `eval_all` with scratch of `N` past the degree.
-    #[allow(clippy::needless_range_loop)]
-    fn eval_n<const N: usize>(&self, uv: Point2) -> SurfDeriv {
+    #[inline(always)]
+    fn eval_n<const N: usize>(&self, uv: Point2, p: usize, q: usize, want: usize) -> SurfDeriv {
         forge_geom::budget::spend();
         let uv = self.wrap(uv);
         let (su, sv) = (
-            span_of(&self.u, self.p, self.nu, uv.x),
-            span_of(&self.v, self.q, self.nv, uv.y),
+            span_of(&self.u, p, self.nu, uv.x),
+            span_of(&self.v, q, self.nv, uv.y),
         );
         let (mut bu, mut bv) = ([[0.0; N]; 3], [[0.0; N]; 3]);
-        basis::<N>(&self.u, self.p, su, uv.x, &mut bu);
-        basis::<N>(&self.v, self.q, sv, uv.y, &mut bv);
-        // homogeneous value and derivatives, A with weight w
+        basis::<N>(&self.u, p, su, uv.x, want, &mut bu);
+        basis::<N>(&self.v, q, sv, uv.y, want, &mut bv);
+        // homogeneous value and derivatives, A with weight w: each sum over the net in the
+        // same order, i then j
         let mut s = [[[0.0_f64; 4]; 3]; 3];
-        for i in 0..=self.p {
-            let row = (su - self.p + i) * self.nv;
-            for j in 0..=self.q {
-                let c = self.net[row + sv - self.q + j];
-                // the six of order two or less, each its own sum in the order of (i, j)
-                for (du, dv) in [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (2, 0)] {
-                    let k = bu[du][i] * bv[dv][j];
-                    for x in 0..4 {
-                        s[du][dv][x] += k * c[x];
+        for i in 0..=p {
+            let row = (su - p + i) * self.nv;
+            for j in 0..=q {
+                let c = self.net[row + sv - q + j];
+                for (du, b) in bu.iter().enumerate().take(want + 1) {
+                    for (dv, a) in bv.iter().enumerate().take(want + 1 - du) {
+                        let k = b[i] * a[j];
+                        for x in 0..4 {
+                            s[du][dv][x] += k * c[x];
+                        }
                     }
                 }
             }
@@ -367,20 +352,28 @@ impl Nurbs {
         let v3 = |a: [f64; 4]| Vec3::new(a[0], a[1], a[2]);
         let w = s[0][0][3];
         let c = v3(s[0][0]) / w;
-        let (wu, wv) = (s[1][0][3], s[0][1][3]);
-        let du = (v3(s[1][0]) - c * wu) / w;
-        let dv = (v3(s[0][1]) - c * wv) / w;
-        let duu = (v3(s[2][0]) - du * (2.0 * wu) - c * s[2][0][3]) / w;
-        let duv = (v3(s[1][1]) - du * wv - dv * wu - c * s[1][1][3]) / w;
-        let dvv = (v3(s[0][2]) - dv * (2.0 * wv) - c * s[0][2][3]) / w;
-        SurfDeriv {
+        let mut d = SurfDeriv {
             p: Point3::ORIGIN + c,
-            du,
-            dv,
-            duu,
-            duv,
-            dvv,
+            du: Vec3::ZERO,
+            dv: Vec3::ZERO,
+            duu: Vec3::ZERO,
+            duv: Vec3::ZERO,
+            dvv: Vec3::ZERO,
+        };
+        if want == 0 {
+            return d;
         }
+        let (wu, wv) = (s[1][0][3], s[0][1][3]);
+        d.du = (v3(s[1][0]) - c * wu) / w;
+        d.dv = (v3(s[0][1]) - c * wv) / w;
+        if want == 1 {
+            return d;
+        }
+        let (du, dv) = (d.du, d.dv);
+        d.duu = (v3(s[2][0]) - du * (2.0 * wu) - c * s[2][0][3]) / w;
+        d.duv = (v3(s[1][1]) - du * wv - dv * wu - c * s[1][1][3]) / w;
+        d.dvv = (v3(s[0][2]) - dv * (2.0 * wv) - c * s[0][2][3]) / w;
+        d
     }
 
     fn seeds(&self) -> &Seeds {
@@ -453,12 +446,14 @@ impl Nurbs {
             let next = self.wrap(Point2::new(uv.x - x, uv.y - y));
             let moved = (next.x - uv.x).abs() / du.width() + (next.y - uv.y).abs() / dv.width();
             uv = next;
-            d = self.eval_all(uv);
+            // the last step's point is all that is used of it
+            let last = moved < 1e-13;
+            d = self.eval(uv, if last { 0 } else { 2 });
             let q = d.p.distance_sq(p);
             if q < best.1 {
                 best = (uv, q);
             }
-            if moved < 1e-13 {
+            if last {
                 break;
             }
         }
@@ -668,8 +663,15 @@ impl Procedural for Nurbs {
     fn deriv(&self, uv: Point2) -> SurfDeriv {
         self.eval_all(uv)
     }
+    fn deriv1(&self, uv: Point2) -> SurfDeriv {
+        self.eval(uv, 1)
+    }
+    fn point(&self, uv: Point2) -> Point3 {
+        self.eval(uv, 0).p
+    }
     fn normal(&self, uv: Point2) -> Option<UnitVec3> {
-        let d = self.eval_all(uv);
+        // (asked of every point a loop is drawn through, `Surface::singular`: no second derivatives)
+        let d = self.eval(uv, 1);
         if self.on_pole(d.p) {
             return None;
         }
@@ -708,7 +710,7 @@ impl Procedural for Nurbs {
             Some((at, d2)) if d2 <= 1e-8 => (at, d2),
             _ => self.nearest(p),
         };
-        let q = self.eval_all(at);
+        let q = self.eval(at, 1);
         let n = q.du.cross(q.dv);
         let side = n.dot(p - q.p);
         let d = d2.sqrt();
@@ -762,7 +764,7 @@ impl Procedural for Nurbs {
     }
     fn implicit(&self, p: Point3) -> f64 {
         let (uv, d2) = self.nearest(p);
-        let q = self.eval_all(uv);
+        let q = self.eval(uv, 1);
         let n = q.du.cross(q.dv);
         let side = n.dot(p - q.p);
         let d = d2.sqrt();
@@ -770,7 +772,7 @@ impl Procedural for Nurbs {
     }
     fn gradient(&self, p: Point3) -> Vec3 {
         let (uv, _) = self.nearest(p);
-        let q = self.eval_all(uv);
+        let q = self.eval(uv, 1);
         let n = q.du.cross(q.dv);
         n.normalize().map_or(Vec3::ZERO, Vec3::from)
     }
@@ -999,7 +1001,7 @@ mod tests {
                 .flat_map(|i| (0..=12).map(move |j| Point2::new(i as f64 / 12.0, 2.0 * j as f64 / 12.0)));
             for uv in uvs.chain([Point2::new(1.7, -0.3), Point2::new(0.41, 0.5)]) {
                 let (d, a) = spent(|| n.eval_all(uv));
-                let (e, b) = spent(|| n.eval_n::<{ MAX_DEGREE + 1 }>(uv));
+                let (e, b) = spent(|| n.eval_n::<{ MAX_DEGREE + 1 }>(uv, n.p, n.q, 2));
                 assert!(same(d, e), "({p}, {q}) {uv:?}");
                 let (x, c) = spent(|| n.point_at(uv));
                 assert_eq!(

@@ -23,6 +23,32 @@ pub struct Solid {
     pub body: Body,
     /// The body's integrals as the read worked them out to check it (to 1e-6), where it could.
     pub mass: Option<forge_topo::mass::MassProps>,
+    /// The body drawn as [`Solid::display_mesh`] draws it, where the read's own check drew
+    /// exactly that (the same bits), so it is not drawn twice; with [`import_drawn`], wherever
+    /// it can be drawn.
+    pub mesh: Option<forge_mesh::TriMesh>,
+}
+
+impl Solid {
+    /// The chord a file's body is drawn to for display: 5e-4 of its diagonal.
+    pub fn display_quality(body: &Body) -> forge_mesh::Quality {
+        forge_mesh::Quality {
+            chord: 5e-4 * body.faces_box().diagonal(),
+            ..forge_mesh::Quality::default()
+        }
+    }
+
+    /// The body drawn as the app draws a file's body (`tessellate_tolerant` at
+    /// [`Solid::display_quality`]): the read's own drawing where it kept it, else drawn now.
+    pub fn display_mesh(&self) -> Result<std::borrow::Cow<'_, forge_mesh::TriMesh>, forge_mesh::TessError> {
+        match &self.mesh {
+            Some(m) => Ok(std::borrow::Cow::Borrowed(m)),
+            None => {
+                forge_mesh::tessellate::tessellate_tolerant(&self.body, &Self::display_quality(&self.body))
+                    .map(std::borrow::Cow::Owned)
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1365,73 +1391,14 @@ pub(crate) fn edge_range(c: &Curve, a: Point3, b: Point3, closed: bool) -> (Inte
 /// at the points `check` and `certify` will ask about, so they read what was measured here.
 fn record_deviations(body: &mut Body, stats: &mut Stats) {
     use forge_math::tol::LINEAR;
-    for e in body.edge_ids().collect::<Vec<_>>() {
-        let faces: Vec<_> = body
-            .edge(e)
-            .coedges
-            .iter()
-            .map(|&c| body.coedge_face(c))
-            .collect();
-        let free_form = matches!(body.edge(e).curve, Curve::Procedural(_) | Curve::Intersection(_))
-            || faces
-                .iter()
-                .any(|&f| matches!(body.face(f).surface, Surface::Procedural(_)));
-        let measure = |n: usize, refine: bool| {
-            let x = body.edge(e);
-            let at = |i: usize| x.range.lo + x.range.width() * (i as f64 / n as f64);
-            let pts = body.edge_points(e, n);
-            faces
-                .iter()
-                .map(|&f| {
-                    let s = &body.face(f).surface;
-                    // each point from the one before, where the walk holds
-                    let mut near = None;
-                    let mut gaps: Vec<(f64, forge_math::Point2)> = Vec::with_capacity(pts.len());
-                    for &p in &pts {
-                        let uv = near.map_or_else(|| s.project(p), |uv| s.project_near(p, uv));
-                        near = Some(uv);
-                        gaps.push((s.eval(uv).distance(p), uv));
-                    }
-                    let mut worst = gaps.iter().fold(0.0_f64, |m, g| m.max(g.0));
-                    if refine && gaps.len() > 2 {
-                        // a gap can peak sharply between samples (a free-form edge's came out 1.15%
-                        // over 256 samples' on MM 2024): around the three highest local peaks, 32
-                        // more each, what 2048 evenly would find at a twentieth of the work
-                        let mut peaks: Vec<usize> = (0..gaps.len())
-                            .filter(|&i| {
-                                (i == 0 || gaps[i].0 >= gaps[i - 1].0)
-                                    && (i + 1 == gaps.len() || gaps[i].0 >= gaps[i + 1].0)
-                            })
-                            .collect();
-                        peaks.sort_by(|&a, &b| gaps[b].0.total_cmp(&gaps[a].0));
-                        for &i in peaks.iter().take(3) {
-                            let (lo, hi) = (at(i.saturating_sub(1)), at((i + 1).min(n)));
-                            let mut uv = gaps[i].1;
-                            for k in 0..=32 {
-                                let t = lo + (hi - lo) * (k as f64 / 32.0);
-                                let p = x.curve.eval(t.min(x.range.hi));
-                                uv = s.project_near(p, uv);
-                                worst = worst.max(s.eval(uv).distance(p));
-                            }
-                        }
-                    }
-                    worst
-                })
-                .fold(0.0, f64::max)
-        };
-        let dev = measure(16, false);
-        let dev = if free_form || dev > LINEAR {
-            let fine = measure(256, false);
-            // an edge off its faces: its peaks looked at closely, as `check` will ask between these
-            // samples once a boolean has trimmed it
-            if fine > LINEAR {
-                dev.max(measure(256, true))
-            } else {
-                dev.max(fine)
-            }
-        } else {
-            dev
-        };
+    let ids: Vec<forge_topo::EdgeId> = body.edge_ids().collect();
+    // each edge's measure reads no edge's tolerance and tests no budget: all of them on all cores,
+    // what they spend together charged (`budget::map_counted`), then the tolerances set in edge order
+    let devs = {
+        let body = &*body;
+        forge_geom::budget::map_counted(ids.len(), |k| edge_deviation(body, ids[k]))
+    };
+    for (e, dev) in ids.into_iter().zip(devs) {
         if dev > LINEAR {
             // with room over what was measured: `check` measures again, after any rigid move and,
             // once a boolean has trimmed the edge, at other points, where a gap that peaks between
@@ -1443,6 +1410,78 @@ fn record_deviations(body: &mut Body, stats: &mut Stats) {
             stats.tolerant_edges += 1;
             stats.max_edge_tol = stats.max_edge_tol.max(dev);
         }
+    }
+}
+
+/// How far an edge's points lie off its faces: 16 points, or 256 where its curve or a face is
+/// free-form or the 16 find it off by more than LINEAR.
+fn edge_deviation(body: &Body, e: forge_topo::EdgeId) -> f64 {
+    use forge_math::tol::LINEAR;
+    let faces: Vec<_> = body
+        .edge(e)
+        .coedges
+        .iter()
+        .map(|&c| body.coedge_face(c))
+        .collect();
+    let free_form = matches!(body.edge(e).curve, Curve::Procedural(_) | Curve::Intersection(_))
+        || faces
+            .iter()
+            .any(|&f| matches!(body.face(f).surface, Surface::Procedural(_)));
+    let measure = |n: usize, refine: bool| {
+        let x = body.edge(e);
+        let at = |i: usize| x.range.lo + x.range.width() * (i as f64 / n as f64);
+        let pts = body.edge_points(e, n);
+        faces
+            .iter()
+            .map(|&f| {
+                let s = &body.face(f).surface;
+                // each point from the one before, where the walk holds
+                let mut near = None;
+                let mut gaps: Vec<(f64, forge_math::Point2)> = Vec::with_capacity(pts.len());
+                for &p in &pts {
+                    let uv = near.map_or_else(|| s.project(p), |uv| s.project_near(p, uv));
+                    near = Some(uv);
+                    gaps.push((s.eval(uv).distance(p), uv));
+                }
+                let mut worst = gaps.iter().fold(0.0_f64, |m, g| m.max(g.0));
+                if refine && gaps.len() > 2 {
+                    // a gap can peak sharply between samples (a free-form edge's came out 1.15%
+                    // over 256 samples' on MM 2024): around the three highest local peaks, 32
+                    // more each, what 2048 evenly would find at a twentieth of the work
+                    let mut peaks: Vec<usize> = (0..gaps.len())
+                        .filter(|&i| {
+                            (i == 0 || gaps[i].0 >= gaps[i - 1].0)
+                                && (i + 1 == gaps.len() || gaps[i].0 >= gaps[i + 1].0)
+                        })
+                        .collect();
+                    peaks.sort_by(|&a, &b| gaps[b].0.total_cmp(&gaps[a].0));
+                    for &i in peaks.iter().take(3) {
+                        let (lo, hi) = (at(i.saturating_sub(1)), at((i + 1).min(n)));
+                        let mut uv = gaps[i].1;
+                        for k in 0..=32 {
+                            let t = lo + (hi - lo) * (k as f64 / 32.0);
+                            let p = x.curve.eval(t.min(x.range.hi));
+                            uv = s.project_near(p, uv);
+                            worst = worst.max(s.eval(uv).distance(p));
+                        }
+                    }
+                }
+                worst
+            })
+            .fold(0.0, f64::max)
+    };
+    let dev = measure(16, false);
+    if free_form || dev > LINEAR {
+        let fine = measure(256, false);
+        // an edge off its faces: its peaks looked at closely, as `check` will ask between these
+        // samples once a boolean has trimmed it
+        if fine > LINEAR {
+            dev.max(measure(256, true))
+        } else {
+            dev.max(fine)
+        }
+    } else {
+        dev
     }
 }
 
@@ -1459,8 +1498,19 @@ const TOO_LONG: &str = "its surfaces would take too long to measure";
 /// file's geometry the integrals can go wrong with nothing to show for it, `research/step/README.md`),
 /// or one of them cannot be worked out. Such a body is imported with the warning, not refused; only a
 /// budget run out refuses it.
-fn measures_agree(body: &Body) -> Result<(Option<String>, Option<forge_topo::mass::MassProps>), String> {
-    let m = forge_topo::mass::mass_rel(body, 1e-6);
+type Measured<'a> = (
+    Option<String>,
+    Option<forge_topo::mass::MassProps>,
+    Option<std::borrow::Cow<'a, forge_mesh::TriMesh>>,
+);
+
+/// `pre`: the display mesh and what drawing it spent, where it ran no budget out: the check's
+/// mesh where it is the same computation ([`finish_checked`]).
+fn measures_agree<'a>(
+    body: &Body,
+    pre: Option<(&'a forge_mesh::TriMesh, u64)>,
+) -> Result<Measured<'a>, String> {
+    let m = times::timed(5, || forge_topo::mass::mass_rel(body, 1e-6));
     if forge_geom::budget::over() {
         return Err(TOO_LONG.into());
     }
@@ -1473,15 +1523,27 @@ fn measures_agree(body: &Body) -> Result<(Option<String>, Option<forge_topo::mas
                     e.why
                 )),
                 None,
+                None,
             ));
         }
     };
-    let warning = mesh_agrees(body, &m)?;
-    Ok((warning, Some(m)))
+    let (warning, mesh) = times::timed(6, || mesh_agrees(body, &m, pre))?;
+    Ok((warning, Some(m), mesh))
 }
 
 /// `measures_agree` past the integrals: the mesh's volume and area against them.
-fn mesh_agrees(body: &Body, m: &forge_topo::mass::MassProps) -> Result<Option<String>, String> {
+/// With the mesh at 5e-4 of the diagonal where it is the one `display_mesh` asks for, bit for bit:
+/// made with no budget test true (some left after it), and on less than `tessellate::MESH` (what a
+/// mesh outside an import is drawn within), so drawn again within that, it would spend the same
+/// and meet no test true either: the same computation.
+type Checked<'a> = (Option<String>, Option<std::borrow::Cow<'a, forge_mesh::TriMesh>>);
+
+fn mesh_agrees<'a>(
+    body: &Body,
+    m: &forge_topo::mass::MassProps,
+    pre: Option<(&'a forge_mesh::TriMesh, u64)>,
+) -> Result<Checked<'a>, String> {
+    use std::borrow::Cow;
     let mesh_at = |chord: f64| {
         forge_mesh::tessellate::tessellate_tolerant(
             body,
@@ -1502,10 +1564,26 @@ fn mesh_agrees(body: &Body, m: &forge_topo::mass::MassProps) -> Result<Option<St
     } else {
         edges.diagonal()
     };
-    let (mesh, chord) = match mesh_at(5e-4 * diagonal) {
-        Ok(x) => (x, 5e-4 * diagonal),
+    // the display mesh is drawn from the faces' box (`Solid::display_quality`): the same drawing
+    // as this check's only where the two chords are the same number
+    let same = (5e-4 * diagonal).to_bits() == Solid::display_quality(body).chord.to_bits();
+    let before = forge_geom::budget::left();
+    // the display mesh where drawing it here would be the same: it spent less than is left
+    let first = match pre {
+        Some((m, spent)) if same && spent < before => {
+            forge_geom::budget::spend_many(spent);
+            Ok(Cow::Borrowed(m))
+        }
+        _ => mesh_at(5e-4 * diagonal).map(Cow::Owned),
+    };
+    let (mesh, chord, display) = match first {
+        Ok(x) => {
+            let left = forge_geom::budget::left();
+            let display = same && left > 0 && before - left < forge_mesh::tessellate::MESH;
+            (x, 5e-4 * diagonal, display)
+        }
         Err(_) => match mesh_at(5e-3 * diagonal) {
-            Ok(x) => (x, 5e-3 * diagonal),
+            Ok(x) => (Cow::Owned(x), 5e-3 * diagonal, false),
             Err(_) if forge_geom::budget::over() => return Err(TOO_LONG.into()),
             Err(forge_mesh::TessError::Face { error, .. }) => {
                 use forge_mesh::CdtError as E;
@@ -1516,9 +1594,12 @@ fn mesh_agrees(body: &Body, m: &forge_topo::mass::MassProps) -> Result<Option<St
                     E::BadLoop { .. } => "a loop of it has no area",
                     _ => "its boundary does not close",
                 };
-                return Ok(Some(format!(
-                    "a face of it cannot be drawn ({why}), so its volume is not checked against a drawing"
-                )));
+                return Ok((
+                    Some(format!(
+                        "a face of it cannot be drawn ({why}), so its volume is not checked against a drawing"
+                    )),
+                    None,
+                ));
             }
         },
     };
@@ -1536,16 +1617,20 @@ fn mesh_agrees(body: &Body, m: &forge_topo::mass::MassProps) -> Result<Option<St
         .filter(|(f, _)| !matches!(body.face(*f).surface, forge_geom::Surface::Plane(_)))
         .map(|x| x.1)
         .sum();
+    let mesh = display.then_some(mesh);
     if (m.volume - volume).abs() > 0.01 * volume.abs() + 0.5 * curved * chord
         || (m.area - area).abs() > 0.01 * area
     {
-        return Ok(Some(format!(
-            "its volume and area work out to {:.6e} and {:.6e}, but drawn they come to {volume:.6e} \
-             and {area:.6e}: one of the two is wrong, and which is not known",
-            m.volume, m.area
-        )));
+        return Ok((
+            Some(format!(
+                "its volume and area work out to {:.6e} and {:.6e}, but drawn they come to {volume:.6e} \
+                 and {area:.6e}: one of the two is wrong, and which is not known",
+                m.volume, m.area
+            )),
+            mesh,
+        ));
     }
-    Ok(None)
+    Ok((None, mesh))
 }
 
 /// How many placements a file gives that move a part, and how many extra uses of a part or of a
@@ -1751,12 +1836,255 @@ fn voids_inward(body: &Body) -> bool {
     v.iter().filter(|x| x.abs() < most).all(|&x| x < 0.0)
 }
 
+/// What reading one solid root gave: the solid or its refusal (none: only measured), what it
+/// added to the stats, its units, and whether a `finish` ran (which ends its thread's budget).
+struct RootOut {
+    got: Option<Result<Solid, Refusal>>,
+    stats: Stats,
+    units: Option<Units>,
+    finished: bool,
+}
+
+impl Stats {
+    /// Adds what one solid's read counted (`assembly`, `uncertainty` and `units_mm` are the
+    /// file's, set by the caller).
+    fn add(&mut self, o: &Stats) {
+        self.faces += o.faces;
+        self.edges += o.edges;
+        self.vertex_off_curve = self.vertex_off_curve.max(o.vertex_off_curve);
+        self.curve_off_surface = self.curve_off_surface.max(o.curve_off_surface);
+        self.vertices_off += o.vertices_off;
+        self.edges_off += o.edges_off;
+        for (k, v) in &o.pairs {
+            let en = self.pairs.entry(k.clone()).or_insert((0, 0, 0.0));
+            en.0 += v.0;
+            en.1 += v.1;
+            en.2 = en.2.max(v.2);
+        }
+        self.tangent_off += o.tangent_off;
+        self.tolerant_edges += o.tolerant_edges;
+        self.max_edge_tol = self.max_edge_tol.max(o.max_edge_tol);
+    }
+}
+
+/// One solid root of a file read, as far as its topology: its units and the proto body its
+/// shell makes (voids as they stand), with what that counted. Then [`finish_root`].
+struct Built {
+    out: RootOut,
+    name: String,
+    /// `None` where the units could not be read (the refusal is in `out`).
+    built: Option<(Units, Result<Proto, Refusal>)>,
+}
+
+impl Built {
+    /// How long the rest will take, about: its faces.
+    fn size(&self) -> usize {
+        match &self.built {
+            Some((_, Ok(p))) => p.faces.len(),
+            _ => 0,
+        }
+    }
+}
+
+/// A root's shell (and voids, each `void_flip` or as it stands) to a proto body.
+fn build_shell(
+    f: &File<'_>,
+    id: u32,
+    r: Record,
+    u: Units,
+    void_flip: bool,
+    stats: &mut Stats,
+) -> Result<Proto, Refusal> {
+    let mut reader = Reader { f, u, depth: 0 };
+    let mut b = Build {
+        r: &mut reader,
+        p: Proto {
+            salt: Name::feature(u64::from(id)).with_str("step"),
+            ..Proto::default()
+        },
+        verts: BTreeMap::new(),
+        edges: BTreeMap::new(),
+        ends: None,
+        stats,
+        salt: Name::feature(u64::from(id)).with_str("step"),
+    };
+    let built = (|| {
+        if f.name(&r) == "OPEN_SHELL" {
+            return b.shell(id, false);
+        }
+        let a = f.args(&r);
+        let outer = b.r.reference(id, "solid", a.get(1))?;
+        b.shell(outer, false)?;
+        if f.name(&r) == "BREP_WITH_VOIDS" {
+            for v in b.r.list(id, "solid", a.get(2))? {
+                let vid = b.r.reference(id, "solid", Some(v))?;
+                b.shell(vid, void_flip)?;
+            }
+        }
+        Ok(())
+    })();
+    let mut proto = b.p;
+    built?;
+    // a surface model's shell missing flat faces (a hole's cap: 08-1865, 05-0807, Haas Tooling):
+    // each hole that lies in a plane, within the file's tolerance, filled
+    if f.name(&r) == "OPEN_SHELL" {
+        fill_flat_holes(&mut proto, (10.0 * forge_math::tol::LINEAR).max(u.uncertainty));
+    }
+    // an open shell is a solid only if it closes: every edge between two faces' uses
+    if f.name(&r) == "OPEN_SHELL" {
+        let mut uses = vec![0u32; proto.edges.len()];
+        for face in &proto.faces {
+            for l in &face.loops {
+                for &(e, _) in l {
+                    uses[e] += 1;
+                }
+            }
+        }
+        match uses.iter().filter(|&&n| n != 2).count() {
+            0 => {}
+            n => {
+                return refuse(
+                    id,
+                    "OPEN_SHELL",
+                    format!("a sheet, not a solid: {n} edges not between two faces"),
+                );
+            }
+        }
+    }
+    Ok(proto)
+}
+
+/// One solid root of a file read, as far as its topology (as `read_file` did each in turn).
+fn build_root(f: &File<'_>, id: u32, r: Record, ctx: Option<u32>, assembly: usize) -> Built {
+    let mut out = RootOut {
+        got: None,
+        stats: Stats::default(),
+        units: None,
+        finished: false,
+    };
+    out.stats.assembly = assembly;
+    let Some(u) = ctx.and_then(|c| units_of(f, c)) else {
+        out.got = Some(Err(Refusal {
+            entity: id,
+            kind: f.name(&r).to_string(),
+            why: "its units cannot be read".into(),
+        }));
+        return Built {
+            out,
+            name: String::new(),
+            built: None,
+        };
+    };
+    out.units = Some(u);
+    let name = match f.args(&r).first() {
+        Some(Value::Str(a, n)) => f.str_of(*a, *n).to_string(),
+        _ => String::new(),
+    };
+    // a void's faces first as they stand (the files of every system measured, research/step-voids)
+    let built = build_shell(f, id, r, u, true, &mut out.stats);
+    Built {
+        out,
+        name,
+        built: Some((u, built)),
+    }
+}
+
+/// The rest of a root's read after [`build_root`]: the body finished and checked.
+#[allow(clippy::too_many_arguments)]
+fn finish_root(
+    f: &File<'_>,
+    id: u32,
+    r: Record,
+    b: Built,
+    colour: Option<[f64; 3]>,
+    lim: &Limits,
+    only_measure: bool,
+) -> RootOut {
+    let Built { mut out, name, built } = b;
+    let Some((u, mut built)) = built else {
+        return out;
+    };
+    let stats = &mut out.stats;
+    let mut void_flip = true;
+    loop {
+        match built {
+            Ok(proto) => {
+                if only_measure {
+                    measure_gaps(&proto, stats);
+                    break;
+                }
+                out.finished = true;
+                let done = finish(proto, u.uncertainty, lim, stats);
+                // files differ on what a void's .F. turns: a void must bound negative volume
+                if void_flip
+                    && f.name(&r) == "BREP_WITH_VOIDS"
+                    && !done.as_ref().is_ok_and(|(b, _, _)| voids_inward(b))
+                {
+                    void_flip = false;
+                    built = build_shell(f, id, r, u, void_flip, stats);
+                    continue;
+                }
+                out.got = Some(match done {
+                    Ok((mut body, mass, mesh)) => {
+                        body.unplaced = stats.assembly > 0;
+                        Ok(Solid {
+                            entity: id,
+                            name,
+                            colour,
+                            body,
+                            mass,
+                            mesh,
+                        })
+                    }
+                    Err(why) => Err(Refusal {
+                        entity: id,
+                        kind: f.name(&r).to_string(),
+                        why,
+                    }),
+                });
+            }
+            Err(x) => out.got = Some(Err(x)),
+        }
+        break;
+    }
+    out
+}
+
+/// A body read, its integrals where worked out, and its display mesh where the check drew it.
+pub(crate) type Finished = (
+    Body,
+    Option<forge_topo::mass::MassProps>,
+    Option<forge_mesh::TriMesh>,
+);
+
 pub(crate) fn finish(
+    proto: Proto,
+    uncertainty: f64,
+    lim: &Limits,
+    stats: &mut Stats,
+) -> Result<Finished, String> {
+    let (mut body, budget) = times::timed(2, || healed(proto, uncertainty, lim, stats))?;
+    if times::timed(3, || laid_out_in_a_speck(&body)) {
+        return Err(SPECK.into());
+    }
+    times::timed(4, || record_deviations(&mut body, stats));
+    let agree = measures_agree(&body, None);
+    drop(budget);
+    let (unverified, mass, mesh) = agree?;
+    body.unverified = unverified;
+    Ok((body, mass, mesh.map(std::borrow::Cow::into_owned)))
+}
+
+const SPECK: &str = "a face laid out over a span of its parameters below 2^-433";
+
+/// `finish` as far as the body healed: what is checked of the file's edges and faces, the gaps
+/// measured, and the body made, under the read's budget (returned live: the rest spends it).
+fn healed(
     mut proto: Proto,
     uncertainty: f64,
     lim: &Limits,
     stats: &mut Stats,
-) -> Result<(Body, Option<forge_topo::mass::MassProps>), String> {
+) -> Result<(Body, forge_geom::budget::Budget), String> {
     if proto.faces.is_empty() {
         return Err("a solid with no faces".into());
     }
@@ -1791,16 +2119,53 @@ pub(crate) fn finish(
     stats.tangent_off += proto.tangent;
     proto.split_fans();
     proto.outer_first();
-    let mut body = proto.into_body();
-    if laid_out_in_a_speck(&body) {
-        return Err("a face laid out over a span of its parameters below 2^-433".into());
-    }
-    record_deviations(&mut body, stats);
-    let agree = measures_agree(&body);
-    drop(budget);
-    let (unverified, mass) = agree?;
-    body.unverified = unverified;
-    Ok((body, mass))
+    Ok((proto.into_body(), budget))
+}
+
+/// A body as far as it is shown before its checks ([`open`]): its display mesh, as
+/// [`Solid::display_mesh`] makes it (none: it cannot be drawn, or not within what the check's mesh
+/// could have at most).
+pub(crate) struct Shown {
+    mesh: Option<forge_mesh::TriMesh>,
+}
+
+/// `finish`'s first part, for showing a body at once: healed under the read's budget, as
+/// `finish` heals it; then the edges' tolerances, which spend but test no budget (each edge's
+/// answer is the same at any budget: what they spend is counted, for the checks to charge); then
+/// the display mesh, under a budget of its own as `display_mesh` makes it (what it spends counted
+/// too). The speck check and the measures come after ([`finish_checked`]).
+pub(crate) fn finish_shown(
+    proto: Proto,
+    uncertainty: f64,
+    lim: &Limits,
+    stats: &mut Stats,
+) -> Result<Shown, String> {
+    use forge_geom::budget;
+    let (mut body, healing) = healed(proto, uncertainty, lim, stats)?;
+    let left = budget::left();
+    drop(healing);
+    let mut dev = Stats::default();
+    let dev_spent = {
+        // a budget no read runs out, counting
+        let _b = budget::scoped(u64::MAX);
+        record_deviations(&mut body, &mut dev);
+        u64::MAX - budget::left()
+    };
+    // the display mesh, drawn within no more than its own budget (MESH) or what the check's mesh
+    // could have at most (what healing left, less the tolerances' spend): a drawing that runs that
+    // out is not kept (the check's mesh would run out too: such a body is refused as too long to
+    // measure, or drawn after its checks), and one that does not is MESH's, bit for bit
+    let most = forge_mesh::tessellate::MESH.min(left.saturating_sub(dev_spent));
+    let (mesh, mesh_spent) = {
+        let _b = budget::scoped(most);
+        let m = forge_mesh::tessellate::tessellate_tolerant(&body, &Solid::display_quality(&body)).ok();
+        match budget::left() {
+            0 => (None, None),
+            l => (m, Some(most - l)),
+        }
+    };
+    let _ = mesh_spent;
+    Ok(Shown { mesh })
 }
 
 /// Whether a face's parameter loops, drawn as finely as `forge_topo::check` draws them, hold a
@@ -1814,11 +2179,18 @@ fn laid_out_in_a_speck(body: &Body) -> bool {
     // 2^-433, exactly
     const SPECK: f64 = f64::from_bits(((1023 - 433) as u64) << 52);
     let tiny = |x: f64| x != 0.0 && x.abs() < SPECK;
-    body.face_ids().any(|f| {
+    let speck = |f: forge_topo::FaceId| {
         forge_topo::uv::face_uv_loops_with(body, f, |e| 8 * forge_topo::uv::default_segments(e))
             .iter()
             .any(|l| l.points.iter().any(|p| tiny(p.x) || tiny(p.y)))
-    })
+    };
+    // every face on all cores (`budget::map_counted`: a face's loops test no budget, so each answer
+    // is one by one's, and so is what they spend together; one by one stopped at the first speck,
+    // and spent less, but then the body is refused and nothing more is spent)
+    let ids: Vec<forge_topo::FaceId> = body.face_ids().collect();
+    forge_geom::budget::map_counted(ids.len(), |k| speck(ids[k]))
+        .into_iter()
+        .any(|x| x)
 }
 
 /// Reads a whole file. Parts that cannot be read become refusals; the others are returned.
@@ -1835,18 +2207,50 @@ pub fn import(text: &[u8], lim: &Limits) -> Result<Imported, ImportError> {
     read_file(text, lim, false)
 }
 
+/// [`import`], and every solid drawn for display ([`Solid::display_mesh`], kept in
+/// [`Solid::mesh`] wherever it can be drawn): for a viewer, which draws every solid. The read
+/// itself as `import` (drawn in its order: a drawing fills caches whose first filler pays their
+/// evaluations, and a read's refusals as too long to measure count them), each solid the read's
+/// check did not draw drawn after it, on all cores.
+pub fn import_drawn(text: &[u8], lim: &Limits) -> Result<Imported, ImportError> {
+    let mut imp = import(text, lim)?;
+    let drawn = forge_math::par::map_eager(imp.solids.len(), |k| {
+        let s = &imp.solids[k];
+        s.mesh
+            .is_none()
+            .then(|| times::timed(7, || s.display_mesh().ok().map(std::borrow::Cow::into_owned)))
+    });
+    for (s, m) in imp.solids.iter_mut().zip(drawn) {
+        if let Some(m) = m {
+            s.mesh = m;
+        }
+    }
+    Ok(imp)
+}
+
 /// The most any edge of a file lies off a face it bounds, by the same measure a read reports.
 pub(crate) fn curve_off_surface(text: &[u8], lim: &Limits) -> Result<f64, ImportError> {
     Ok(read_file(text, lim, true)?.stats.curve_off_surface)
 }
 
-/// `only_measure`: as far as what the file's geometry misses by, and no bodies.
-fn read_file(text: &[u8], lim: &Limits, only_measure: bool) -> Result<Imported, ImportError> {
-    let f = parse(text, lim).map_err(ImportError::Parse)?;
+/// A file's solid roots, each with its representation's context, and what an assembly asks.
+struct Head<'a> {
+    f: File<'a>,
+    roots: Vec<(u32, Record, Option<u32>)>,
+    assembly: usize,
+    /// Each use of a solid in the file's assembly (none read when only measuring).
+    occurrences: Vec<Occurrence>,
+    /// The assembly's products (none read when only measuring).
+    products: Vec<Product>,
+    /// Whether a use's placement could not be read whole.
+    incomplete_placements: bool,
+    /// Each styled solid's colour.
+    styled: BTreeMap<u32, [f64; 3]>,
+}
+
+fn head<'a>(text: &'a [u8], lim: &Limits, only_measure: bool) -> Result<Head<'a>, ImportError> {
+    let f = times::timed(0, || parse(text, lim)).map_err(ImportError::Parse)?;
     let styled = colours(&f);
-    let mut stats = Stats::default();
-    let mut refusals = Vec::new();
-    let mut solids = Vec::new();
     // each solid's context: from the representation that lists it
     let mut ctx_of: BTreeMap<u32, u32> = BTreeMap::new();
     let mut any_ctx = None;
@@ -1893,125 +2297,100 @@ fn read_file(text: &[u8], lim: &Limits, only_measure: bool) -> Result<Imported, 
             ctx_of.entry(shell).or_insert(c);
         }
     }
-    let (mut uses, mut products) = (Vec::new(), Vec::new());
+    let (mut assembly, mut occurrences, mut products, mut incomplete_placements) =
+        (0, Vec::new(), Vec::new(), false);
     if let Some(u) = any_ctx.and_then(|c| units_of(&f, c)) {
-        stats.assembly = assembly_asks(&f, &Reader { f: &f, u, depth: 0 });
+        assembly = assembly_asks(&f, &Reader { f: &f, u, depth: 0 });
         if !only_measure {
-            (uses, products, stats.incomplete_placements) = occurrences(&f, &Reader { f: &f, u, depth: 0 });
+            (occurrences, products, incomplete_placements) =
+                self::occurrences(&f, &Reader { f: &f, u, depth: 0 });
         }
     }
-    for (id, r) in roots {
-        let ctx = ctx_of.get(&id).copied().or(any_ctx);
-        let Some(u) = ctx.and_then(|c| units_of(&f, c)) else {
-            refusals.push(Refusal {
-                entity: id,
-                kind: f.name(&r).to_string(),
-                why: "its units cannot be read".into(),
-            });
-            continue;
-        };
-        stats.uncertainty = u.uncertainty;
-        stats.units_mm = u.mm;
-        let mut reader = Reader { f: &f, u, depth: 0 };
-        let name = match f.args(&r).first() {
-            Some(Value::Str(a, n)) => f.str_of(*a, *n).to_string(),
-            _ => String::new(),
-        };
-        // a void's faces first as they stand (the files of every system measured, research/step-voids)
-        let mut void_flip = true;
-        loop {
-            let mut b = Build {
-                r: &mut reader,
-                p: Proto {
-                    salt: Name::feature(u64::from(id)).with_str("step"),
-                    ..Proto::default()
-                },
-                verts: BTreeMap::new(),
-                edges: BTreeMap::new(),
-                ends: None,
-                stats: &mut stats,
-                salt: Name::feature(u64::from(id)).with_str("step"),
-            };
-            let built = (|| {
-                if f.name(&r) == "OPEN_SHELL" {
-                    return b.shell(id, false);
-                }
-                let a = f.args(&r);
-                let outer = b.r.reference(id, "solid", a.get(1))?;
-                b.shell(outer, false)?;
-                if f.name(&r) == "BREP_WITH_VOIDS" {
-                    for v in b.r.list(id, "solid", a.get(2))? {
-                        let vid = b.r.reference(id, "solid", Some(v))?;
-                        b.shell(vid, void_flip)?;
-                    }
-                }
-                Ok(())
-            })();
-            let mut proto = b.p;
-            // a surface model's shell missing flat faces (a hole's cap: 08-1865, 05-0807, Haas
-            // Tooling): each hole that lies in a plane, within the file's tolerance, filled
-            if built.is_ok() && f.name(&r) == "OPEN_SHELL" {
-                fill_flat_holes(&mut proto, (10.0 * forge_math::tol::LINEAR).max(u.uncertainty));
-            }
-            // an open shell is a solid only if it closes: every edge between two faces' uses
-            let built = built.and_then(|()| {
-                if f.name(&r) != "OPEN_SHELL" {
-                    return Ok(());
-                }
-                let mut uses = vec![0u32; proto.edges.len()];
-                for face in &proto.faces {
-                    for l in &face.loops {
-                        for &(e, _) in l {
-                            uses[e] += 1;
-                        }
-                    }
-                }
-                match uses.iter().filter(|&&n| n != 2).count() {
-                    0 => Ok(()),
-                    n => refuse(
-                        id,
-                        "OPEN_SHELL",
-                        format!("a sheet, not a solid: {n} edges not between two faces"),
-                    ),
-                }
-            });
-            match built {
-                Ok(()) => {
-                    if only_measure {
-                        measure_gaps(&proto, &mut stats);
-                        break;
-                    }
-                    let done = finish(proto, u.uncertainty, lim, &mut stats);
-                    // files differ on what a void's .F. turns: a void must bound negative volume
-                    if void_flip
-                        && f.name(&r) == "BREP_WITH_VOIDS"
-                        && !done.as_ref().is_ok_and(|(b, _)| voids_inward(b))
-                    {
-                        void_flip = false;
-                        continue;
-                    }
-                    match done {
-                        Ok((mut body, mass)) => {
-                            body.unplaced = stats.assembly > 0;
-                            solids.push(Solid {
-                                entity: id,
-                                name,
-                                colour: styled.get(&id).copied(),
-                                body,
-                                mass,
-                            })
-                        }
-                        Err(why) => refusals.push(Refusal {
-                            entity: id,
-                            kind: f.name(&r).to_string(),
-                            why,
-                        }),
-                    }
-                }
-                Err(x) => refusals.push(x),
-            }
-            break;
+    let roots = roots
+        .into_iter()
+        .map(|(id, r)| (id, r, ctx_of.get(&id).copied().or(any_ctx)))
+        .collect();
+    Ok(Head {
+        f,
+        roots,
+        assembly,
+        occurrences,
+        products,
+        incomplete_placements,
+        styled,
+    })
+}
+
+/// Every root's topology, on all cores, and the order to read the rest in: the largest first (the
+/// longest: started last, it would run alone at the end).
+fn built(h: &Head<'_>) -> (Vec<std::sync::Mutex<Option<Built>>>, Vec<usize>) {
+    let built = forge_math::par::map(h.roots.len(), |k| {
+        let (id, r, ctx) = h.roots[k];
+        std::sync::Mutex::new(Some(times::timed(1, || build_root(&h.f, id, r, ctx, h.assembly))))
+    });
+    let sizes: Vec<usize> = built
+        .iter()
+        .map(|b| {
+            b.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .map_or(0, Built::size)
+        })
+        .collect();
+    let mut order: Vec<usize> = (0..h.roots.len()).collect();
+    order.sort_by_key(|&k| std::cmp::Reverse(sizes[k]));
+    (built, order)
+}
+
+/// `f(k, item k)` for each item, taken once each, on all cores in `order`, the answers in item
+/// order.
+fn each_in<T: Send, U: Send>(
+    items: Vec<std::sync::Mutex<Option<T>>>,
+    order: &[usize],
+    f: impl Fn(usize, T) -> U + Sync,
+) -> Vec<U> {
+    let done = forge_math::par::map_eager(order.len(), |i| {
+        let k = order[i];
+        let t = items[k]
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .expect("each item taken once");
+        (k, f(k, t))
+    });
+    let mut out: Vec<Option<U>> = (0..items.len()).map(|_| None).collect();
+    for (k, u) in done {
+        out[k] = Some(u);
+    }
+    out.into_iter().map(|u| u.expect("every item done")).collect()
+}
+
+/// The solids' reads put together in the file's order: the same as reading them one after another.
+fn gathered(h: Head<'_>, outs: Vec<RootOut>, only_measure: bool) -> Result<Imported, ImportError> {
+    let mut stats = Stats {
+        assembly: h.assembly,
+        incomplete_placements: h.incomplete_placements,
+        ..Stats::default()
+    };
+    let (mut solids, mut refusals) = (Vec::new(), Vec::new());
+    let mut finished = false;
+    for out in outs {
+        if let Some(u) = out.units {
+            stats.uncertainty = u.uncertainty;
+            stats.units_mm = u.mm;
         }
+        stats.add(&out.stats);
+        finished |= out.finished;
+        match out.got {
+            Some(Ok(s)) => solids.push(s),
+            Some(Err(x)) => refusals.push(x),
+            None => {}
+        }
+    }
+    // a `finish` ends the budget of the thread it runs on: so it ends here, as it did when every
+    // solid was read on this thread
+    if finished {
+        drop(forge_geom::budget::scoped(0));
     }
     if solids.is_empty() && refusals.is_empty() && !only_measure {
         return Err(ImportError::NoSolids);
@@ -2019,12 +2398,108 @@ fn read_file(text: &[u8], lim: &Limits, only_measure: bool) -> Result<Imported, 
     Ok(Imported {
         solids,
         refusals,
-        occurrences: uses,
-        products,
-        schema: f.schema.clone(),
-        system: f.system.clone(),
+        occurrences: h.occurrences,
+        products: h.products,
+        schema: h.f.schema.clone(),
+        system: h.f.system.clone(),
         stats,
     })
+}
+
+/// `only_measure`: as far as what the file's geometry misses by, and no bodies.
+fn read_file(text: &[u8], lim: &Limits, only_measure: bool) -> Result<Imported, ImportError> {
+    let h = head(text, lim, only_measure)?;
+    // each solid read on its own (its own stats, its own budget in `finish`), on all cores, and
+    // put together in the file's order: the same as reading them one after another
+    let (built, order) = built(&h);
+    let outs = each_in(built, &order, |k, b| {
+        let (id, r, _) = h.roots[k];
+        finish_root(&h.f, id, r, b, h.styled.get(&id).copied(), lim, only_measure)
+    });
+    gathered(h, outs, only_measure)
+}
+
+/// A root read as far as shown ([`finish_shown`]), none where it has no body to show.
+struct RootShown {
+    first: Option<Result<Shown, String>>,
+}
+
+fn show_root(b: Built, lim: &Limits) -> RootShown {
+    let Built { mut out, built, .. } = b;
+    let first = match built {
+        Some((u, Ok(proto))) => Some(finish_shown(proto, u.uncertainty, lim, &mut out.stats)),
+        _ => None,
+    };
+    RootShown { first }
+}
+
+/// A file read as far as its solids can be shown ([`open`]); [`Opened::finish`] reads the rest.
+pub struct Opened<'a> {
+    text: &'a [u8],
+    lim: Limits,
+    inner: OpenedAs<'a>,
+}
+
+enum OpenedAs<'a> {
+    /// A STEP file: its roots, each shown or refused.
+    Step { h: Head<'a>, roots: Vec<RootShown> },
+    /// Another format, read whole and drawn.
+    Read(Imported),
+}
+
+/// Opens a file to show it at once: each solid read as far as its body, healed, and its display
+/// mesh ([`Solid::display_mesh`]'s), on all cores, before the checks and measures that decide
+/// whether a solid is refused. The solids shown are those not refused so far: the checks may
+/// refuse some yet. [`Opened::finish`] gives what [`import_drawn`] gives.
+pub fn open<'a>(text: &'a [u8], lim: &Limits) -> Result<Opened<'a>, ImportError> {
+    if crate::brep::is_brep(text) || crate::iges::is_iges(text) {
+        return Ok(Opened {
+            text,
+            lim: *lim,
+            inner: OpenedAs::Read(import_drawn(text, lim)?),
+        });
+    }
+    let h = head(text, lim, false)?;
+    let (built, order) = built(&h);
+    let roots = each_in(built, &order, |_, b| show_root(b, lim));
+    Ok(Opened {
+        text,
+        lim: *lim,
+        inner: OpenedAs::Step { h, roots },
+    })
+}
+
+impl Opened<'_> {
+    /// What can be shown now: each solid not refused so far, by its entity, drawn, in the file's
+    /// order.
+    pub fn shown(&self) -> Vec<(u32, &forge_mesh::TriMesh)> {
+        match &self.inner {
+            OpenedAs::Step { h, roots, .. } => h
+                .roots
+                .iter()
+                .zip(roots)
+                .filter_map(|(&(id, _, _), rs)| match &rs.first {
+                    Some(Ok(sh)) => sh.mesh.as_ref().map(|m| (id, m)),
+                    _ => None,
+                })
+                .collect(),
+            OpenedAs::Read(imp) => imp
+                .solids
+                .iter()
+                .filter_map(|s| s.mesh.as_ref().map(|m| (s.entity, m)))
+                .collect(),
+        }
+    }
+
+    /// The whole read: what [`import_drawn`] gives. It reads the file again, in `import`'s
+    /// order: the shown part drew each body before its checks, and a drawing fills caches whose
+    /// first filler pays their evaluations, which a read's refusals as too long count.
+    pub fn finish(self) -> Result<Imported, ImportError> {
+        match self.inner {
+            OpenedAs::Read(imp) => Ok(imp),
+            OpenedAs::Step { .. } => import_drawn(self.text, &self.lim),
+        }
+    }
 }
 
 /// One use of a solid in a file's assembly: the solid's entity, the product names from the top
@@ -2404,6 +2879,72 @@ pub(crate) fn colours(f: &crate::part21::File<'_>) -> std::collections::BTreeMap
         let _ = id;
     }
     out
+}
+
+/// Per-phase time of reads, summed over solids and threads, with the `times` feature (else
+/// nothing is counted, and `timed` is its expression alone): research/import-speed/CHECKS.md.
+pub mod times {
+    /// The phases, in the order `finish` runs them.
+    pub const NAMES: [&str; 8] = [
+        "parse",
+        "topology",
+        "heal",
+        "speck",
+        "deviations",
+        "mass",
+        "mesh check",
+        "display mesh",
+    ];
+    /// Whether the clock is read at all (`counting`).
+    #[cfg(feature = "times")]
+    pub static ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// Starts or stops counting (off until asked: the clock reads themselves cost something).
+    pub fn counting(on: bool) {
+        #[cfg(feature = "times")]
+        ON.store(on, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(feature = "times"))]
+        let _ = on;
+    }
+
+    #[cfg(feature = "times")]
+    pub static NS: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+
+    /// `f()`, its wall time on this thread added to phase `k`.
+    #[inline(always)]
+    pub fn timed<T>(k: usize, f: impl FnOnce() -> T) -> T {
+        #[cfg(feature = "times")]
+        {
+            if !ON.load(std::sync::atomic::Ordering::Relaxed) {
+                return f();
+            }
+            let t = std::time::Instant::now();
+            let x = f();
+            NS[k].fetch_add(
+                t.elapsed().as_nanos() as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            x
+        }
+        #[cfg(not(feature = "times"))]
+        {
+            let _ = k;
+            f()
+        }
+    }
+
+    /// Each phase's seconds so far, and the counts set back to 0.
+    pub fn take() -> [f64; 8] {
+        #[cfg(feature = "times")]
+        {
+            NS.each_ref()
+                .map(|n| n.swap(0, std::sync::atomic::Ordering::Relaxed) as f64 * 1e-9)
+        }
+        #[cfg(not(feature = "times"))]
+        {
+            [0.0; 8]
+        }
+    }
 }
 
 #[cfg(test)]

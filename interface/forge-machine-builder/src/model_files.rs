@@ -193,24 +193,25 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<Vec<Piece>, String> {
                 .map_err(|e| format!("{name} couldn't be read as a {kind} model\n{e}"))?;
             // each solid meshed once, then placed where the assembly uses it (a solid no use
             // names stands as the file has it)
+            // (on all cores: `tessellate_tolerant` at `Solid::display_quality`, 5e-4 of the
+            // body's diagonal, or the same mesh the read kept from its check)
+            // each drawn with the read's own budget (a machine table's 1100 faces outrun a
+            // part's), a budget per solid: what one solid spends never starves another, whatever
+            // order the cores take them in
+            let pieces = forge_math::par::map_eager(imp.solids.len(), |k| {
+                let s = &imp.solids[k];
+                let _budget = forge_geom::budget::scoped(lim.max_evals);
+                s.display_mesh().ok().map(|m| Piece {
+                    pos: m.positions.iter().map(|p| [p.x, p.y, p.z]).collect(),
+                    tri: m.triangles.clone(),
+                    name: s.name.clone(),
+                })
+            });
             // a list, not a map by entity: a Parasolid body placed twice is two solids of one
             // entity, each kept (ordered by entity, stably, as a map would have them)
             let mut meshed: Vec<(u32, Option<Piece>)> = Vec::new();
             let mut failed = 0;
-            // drawn with the read's own budget (a machine table's 1100 faces outrun a part's)
-            let _budget = forge_geom::budget::scoped(lim.max_evals);
-            for s in &imp.solids {
-                let q = forge_mesh::Quality {
-                    chord: 5e-4 * s.body.faces_box().diagonal(),
-                    ..forge_mesh::Quality::default()
-                };
-                let m = forge_mesh::tessellate::tessellate_tolerant(&s.body, &q)
-                    .ok()
-                    .map(|m| Piece {
-                        pos: m.positions.iter().map(|p| [p.x, p.y, p.z]).collect(),
-                        tri: m.triangles.clone(),
-                        name: s.name.clone(),
-                    });
+            for (s, m) in imp.solids.iter().zip(pieces) {
                 failed += usize::from(m.is_none());
                 meshed.push((s.entity, m));
             }
