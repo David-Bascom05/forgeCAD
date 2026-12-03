@@ -80,6 +80,13 @@ pub fn uncounted<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
+/// `uncounted` where `may` (a fill that may evaluate a procedural curve or surface), else `f` as
+/// it is (nothing to hold aside).
+#[inline]
+pub fn uncounted_if<T>(may: bool, f: impl FnOnce() -> T) -> T {
+    if may { uncounted(f) } else { f() }
+}
+
 /// `uncounted`'s count and meter put back when it goes, unwinding too.
 struct Uncounted(u64, Option<Meter>);
 

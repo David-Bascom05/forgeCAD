@@ -434,16 +434,6 @@ pub fn face_box(body: &Body, f: FaceId) -> Box3 {
 }
 
 /// Face `f`'s point-in-face index: built on first use, kept on the face.
-/// `f`, `uncounted` where it `may_spend` the work budget (else as it is: nothing to hold aside).
-#[inline]
-fn uncounted_if<T>(may_spend: bool, f: impl FnOnce() -> T) -> T {
-    if may_spend {
-        forge_geom::budget::uncounted(f)
-    } else {
-        f()
-    }
-}
-
 /// `f`, a cache's fill that spends nothing of the work budget (closed forms only: checked in debug
 /// builds), so it needs no `uncounted`.
 #[inline]
@@ -558,7 +548,7 @@ impl<'a> Index<'a> {
     fn drawn(&self, f: FaceId) -> &Drawn {
         // (the face's loops drawn: its edges evaluated, which a procedural one spends)
         self.info(f).drawn.get_or_init(|| {
-            uncounted_if(self.body.face_may_spend(f), || {
+            forge_geom::budget::uncounted_if(self.body.face_may_spend(f), || {
                 let loops = face_uv_loops(self.body, f);
                 let (mut u, mut v) = (Interval::EMPTY, Interval::EMPTY);
                 for p in loops.iter().flat_map(|l| l.points.iter()) {

@@ -712,10 +712,6 @@ pub fn trace_marched(a: &Surface, b: &Surface, region: Box3, scale: f64) -> Opti
         }
     };
     for s in seeds {
-        // past its op's cap (CARRIED) the op is refused whatever is traced: no more branches
-        if crate::budget::op_over() {
-            return None;
-        }
         if covered.binary_search(&key(s)).is_ok() {
             continue;
         }
@@ -805,6 +801,11 @@ fn march(
     step: f64,
     bounds: &Box3,
 ) -> Option<(Vec<Point3>, bool)> {
+    // past its op's cap (CARRIED) the op is refused whatever is traced: no more branches (a
+    // trace given None for one gives up whole)
+    if over_cap() {
+        return None;
+    }
     // a chain that crawls into a cone's apex or retraces itself finds no way on: its first return closes it
     let mut back = None;
     walk(a, b, p0, sign, step, bounds, &mut back).or_else(|| back.map(|pts| (pts, true)))
@@ -842,11 +843,6 @@ fn walk(
     // the curve's direction at p, already asked of the surfaces when p was reached
     let mut here = direction(a, b, p);
     for k in 0..max {
-        // past its op's cap (CARRIED) the op is refused whatever is traced (looked at every 256
-        // steps: a spline walk spends at each)
-        if k % 256 == 255 && crate::budget::op_over() {
-            return None;
-        }
         // the way the chain was going: where the surfaces touch on the curve their normals' cross
         // product vanishes and may turn over, and the chain carries on regardless
         let along = pts
@@ -1107,6 +1103,14 @@ fn ends(s: &Surface, p: Point3, d: Vec3, h: f64) -> Option<End> {
 enum End {
     Off,
     Rim,
+}
+
+/// Whether the op in flight is past its cap (`budget::op_over`): out of line, off the seeds'
+/// loop.
+#[cold]
+#[inline(never)]
+fn over_cap() -> bool {
+    crate::budget::op_over()
 }
 
 /// What an op may spend in all (`budget::spent`, its spline evaluations) once one of its branches
