@@ -52,6 +52,10 @@ enum Tightened {
     Tangent,
 }
 
+/// The widest pair of edges taken for a slit where the faces beside it face away from each other
+/// (`Proto::cancel_slits`): ten of the kernel's linear tolerance.
+const FIN: f64 = 10.0 * forge_math::tol::LINEAR;
+
 impl Proto {
     fn fresh(&mut self) -> Name {
         self.made += 1;
@@ -121,16 +125,15 @@ impl Proto {
     /// overlapping pair taken out of the loop, and the other faces' use of the longer's piece
     /// given to the shorter's edge. Nothing moves farther than `near`; a loop with no such pair is
     /// left as it is.
+    /// A thin wedge of the solid is not a slit (a prism's spike 20 mm long and 0.04 mm wide,
+    /// written stating 0.05 mm, was cut off and its walls left joined across the gap: independent
+    /// review of #76). Where the faces on the pair's other sides face away from each other
+    /// (outward normals more than 120 degrees apart at the tip), the pair is taken as a slit only
+    /// if no wider than `FIN`: every such pair in the Haas corpus is under 3.6e-5 mm wide, and
+    /// those whose faces beside it do not face away are as before. (Every spike whose sides are
+    /// longer than `near` and whose width is under it has a tip under 53 degrees: its walls'
+    /// normals over 127 degrees apart.)
     pub fn cancel_slits(&mut self, near: f64) {
-        self.cancel_slits_in(near, None);
-    }
-
-    /// `cancel_slits` in the faces `only` marks (all where None). A thin spike of the solid, under
-    /// the file's stated uncertainty wide, looks just as a slit does (a prism's spike 20 mm long and
-    /// 0.04 mm wide, written stating 0.05 mm, was cut off and its walls left joined across the
-    /// gap: independent review of #76); a read takes out only the slits of faces whose edges lie
-    /// off their own surface by more than `near`, which no face it read whole had.
-    pub fn cancel_slits_in(&mut self, near: f64, only: Option<&[bool]>) {
         let line_of = |p: &Proto, u: (usize, bool)| match &p.edges[u.0].curve {
             Curve::Line(l) => Some(*l),
             _ => None,
@@ -150,9 +153,6 @@ impl Proto {
         'again: while rounds < most {
             rounds += 1;
             for fi in 0..self.faces.len() {
-                if only.is_some_and(|o| !o.get(fi).copied().unwrap_or(false)) {
-                    continue;
-                }
                 for li in 0..self.faces[fi].loops.len() {
                     // a slit is cut into a region: what is left of its loop still draws one (three
                     // uses at least). A loop of fewer is a sliver face itself (EC-1600ZT #260555's
@@ -201,6 +201,30 @@ impl Proto {
                             || off(&la, pv) > near
                         {
                             continue;
+                        }
+                        // a thin wedge, not a slit: the faces beside the pair face away from
+                        // each other, and it is wider than `FIN`
+                        let width = off(&la, pt).max(off(&lb, pf)).max(off(&lb, pv)).max(off(&la, pv));
+                        if width > FIN {
+                            let outward = |e: usize| -> Vec<forge_math::Vec3> {
+                                let mut v = Vec::new();
+                                for (gi, g) in self.faces.iter().enumerate() {
+                                    if gi != fi && g.loops.iter().flatten().any(|u| u.0 == e) {
+                                        let n = g.surface.gradient(pv);
+                                        v.push(if g.same_sense { n } else { -n });
+                                    }
+                                }
+                                v
+                            };
+                            let (sa, sb) = (outward(a.0), outward(b.0));
+                            if sa.iter().any(|x| {
+                                sb.iter().any(|y| {
+                                    let l = x.length() * y.length();
+                                    !(l > 0.0) || x.dot(*y) < -0.5 * l
+                                })
+                            }) {
+                                continue;
+                            }
                         }
                         if (na - nb).abs() <= near && from != to {
                             // ends a hair apart, not one vertex: left alone
@@ -1888,6 +1912,31 @@ mod tests {
             assert!(stats.curve_off_surface >= 199.0 - 1e-5);
             assert_eq!(p.faces[0].loops[0].len(), sides);
         }
+    }
+
+    /// The read's own path takes a slit out (second review of #76: a gate on faces whose edges lie
+    /// off their surface skipped every slit, a slit's edges lying on its face's surface).
+    #[test]
+    fn the_read_takes_a_slit_out() {
+        for x in [0.0, 5e-6] {
+            let (mut p, _, _) = slit(x);
+            let mut stats = crate::read::Stats::default();
+            assert!(crate::read::repair_slits_and_find_far_face(&mut p, 1e-5, &mut stats).is_none());
+            assert_eq!(p.faces[0].loops[0].len(), 4, "x {x}");
+        }
+    }
+
+    /// A pair whose faces beside it face away from each other, wider than `FIN`, is a thin wedge
+    /// of the solid: left whole even within `near`.
+    #[test]
+    fn a_thin_wedge_is_not_a_slit() {
+        let (mut p, _, _) = slit(5e-4);
+        p.cancel_slits(1e-3);
+        assert_eq!(p.faces[0].loops[0].len(), 5);
+        // as thin as FIN: a slit
+        let (mut p, _, _) = slit(0.5 * FIN);
+        p.cancel_slits(1e-3);
+        assert_eq!(p.faces[0].loops[0].len(), 4);
     }
 
     #[test]
