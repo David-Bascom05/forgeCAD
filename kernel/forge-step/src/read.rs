@@ -1728,12 +1728,12 @@ fn far_gap(proto: &Proto, fi: usize) -> f64 {
         let w = e.range.width();
         for k in 0..=8 {
             let x = e.curve.eval(e.range.lo + w * k as f64 / 8.0);
-            let (near, at) = grid
-                .iter()
-                .map(|&(uv, p)| (p.distance(x), uv))
-                .fold((f64::INFINITY, Point2::new(0.0, 0.0)), |a, b| {
+            let (near, at) = grid.iter().map(|&(uv, p)| (p.distance(x), uv)).fold(
+                (f64::INFINITY, Point2::new(0.0, 0.0)),
+                |a, b| {
                     if b.0 < a.0 { b } else { a }
-                });
+                },
+            );
             let refined = s.eval(s.project_near(x, at)).distance(x);
             worst = worst.max(s.distance(x).min(near).min(refined));
         }
