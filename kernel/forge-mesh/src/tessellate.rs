@@ -1357,7 +1357,7 @@ fn tessellate_with(
 /// `tessellate_with` once: the mesh, the faces drawn tangled or zipped, the edges sampled with
 /// fewer chords than one per chain link, and the faces along an open mesh edge or unsettled
 /// (where any edge was); `keep`: edges to sample as before.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn tessellate_once(
     body: &Body,
     q: &Quality,
@@ -3595,7 +3595,7 @@ mod tests {
             all.extend(inner.iter().copied());
             all.push(points[m]);
             for w in all.windows(2) {
-                let turn = (w[1].y.atan2(w[1].x) - w[0].y.atan2(w[0].x)).abs();
+                let turn = (dmath::atan2(w[1].y, w[1].x) - dmath::atan2(w[0].y, w[0].x)).abs();
                 assert!(
                     turn <= q.max_angle,
                     "r {r} k {k} links {m}: a chord across {:.1} degrees of the cylinder",
