@@ -296,8 +296,8 @@ type Mets = (
     std::collections::HashMap<
         Met,
         // (the last three: what the search spent, the cap it asked of its op, if any, taken or
-        // not (`budget::cap_op`), and whether a carry was allowed (`budget::carries`))
-        (Option<Proc>, Option<Proc>, SurfaceSurface, u64, Option<u64>, bool),
+        // not (`budget::cap_op`), and where it was found (`budget::context`))
+        (Option<Proc>, Option<Proc>, SurfaceSurface, u64, Option<u64>, u8),
         std::hash::BuildHasherDefault<Mix>,
     >,
     usize,
@@ -362,7 +362,14 @@ pub fn searched(a: &Surface, b: &Surface, region: Box3) -> SurfaceSurface {
     // (only a pair with a procedural surface can carry: an analytic pair's answer is the same)
     // (an analytic pair can carry nothing and spends nothing: no bookkeeping)
     let procedural = a.may_spend() || b.may_spend();
-    let inside = procedural && forge_geom::budget::carries();
+    // (where it was found: outside an op, in one that allows no carry, or in one that does. A
+    // procedural pair's answer, and whether it asked for a carry, may differ between them, and
+    // one found outside an op records no carry asked, so each is taken only where it was found)
+    let inside = if procedural {
+        forge_geom::budget::context()
+    } else {
+        0
+    };
     let hit = MET.with(|m| m.borrow().0.get(&key).map(|e| (e.2.clone(), e.3, e.4, e.5)));
     if let Some((r, cost, cap, _)) = hit.filter(|h| h.3 == inside) {
         if procedural {
@@ -385,7 +392,12 @@ pub fn searched(a: &Surface, b: &Surface, region: Box3) -> SurfaceSurface {
         }
         (r, cost, (now.0 != asked.0).then_some(now.1).flatten())
     } else {
-        (search(a, b, region), 0, None)
+        let r = search(a, b, region);
+        // (nor an analytic pair's: the tracer it may fall to stops past the cap as well)
+        if forge_geom::budget::op_over() {
+            return r;
+        }
+        (r, 0, None)
     };
     let most = MET_MOST.with(|m| m.get());
     MET.with(|m| {
