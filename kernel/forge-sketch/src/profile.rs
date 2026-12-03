@@ -387,6 +387,9 @@ enum Hit {
     Overlap,
 }
 
+// (always inlined: with its second caller, profiles_in_groups for text, LLVM kept it out of line,
+// and ordinary sketches' profiles_among stopped compiling to main's code)
+#[inline(always)]
 fn hits(a: &Shape, b: &Shape) -> Hit {
     match (a, b) {
         (Shape::Curve(c), o) | (o, Shape::Curve(c)) => curve_hits(c, o),
