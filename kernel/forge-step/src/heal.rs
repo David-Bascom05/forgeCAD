@@ -220,7 +220,7 @@ impl Proto {
                             if sa.iter().any(|x| {
                                 sb.iter().any(|y| {
                                     let l = x.length() * y.length();
-                                    !(l > 0.0) || x.dot(*y) < -0.5 * l
+                                    l.is_nan() || l <= 0.0 || x.dot(*y) < -0.5 * l
                                 })
                             }) {
                                 continue;
