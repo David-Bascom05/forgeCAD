@@ -160,6 +160,10 @@ pub struct AsmView {
     pub joints: Vec<forge_lang::asm::JointOut>,
     pub mobility: usize,
     pub bom: Vec<(String, usize)>,
+    /// The BOM's lines, flat and top level, and the columns and level the document asks for.
+    pub bom_lines: std::sync::Arc<[Vec<forge_lang::bom::Line>; 2]>,
+    pub bom_spec: forge_lang::bom::Spec,
+    pub explodes: Vec<forge_lang::explode::View>,
     pub expects: Vec<forge_lang::asm::ExpectOut>,
     /// The overlap check's counts, when it ran: interferences, intended contacts.
     pub overlap: Option<(usize, usize)>,
@@ -195,6 +199,8 @@ pub struct Built {
     pub ok: bool,
     pub feats: Vec<FeatRow>,
     pub params: Vec<ParamRow>,
+    /// The part family's table, if it has one.
+    pub configs: Option<Box<forge_lang::configs::Table>>,
     pub issues: Vec<Issue>,
     pub measure: Option<Measure>,
     pub timings: Timings,
@@ -212,6 +218,12 @@ pub struct Built {
     pub sheets: Vec<SheetInfo>,
     /// Each thermoform's panel row and its wall-thickness map (world triangles).
     pub thermos: Vec<(crate::shell::thermo::ThermoRow, crate::thermo_view::Gfx)>,
+    /// The document's camera paths, when this build read them (None: unchanged).
+    pub campaths: Option<Vec<forge_lang::campath::CamPath>>,
+    /// The document's looks on faces (`look(..)`), when this build read them.
+    pub looks: Option<Vec<forge_lang::look::LookOut>>,
+    /// The document's lights, when this build read them (the outer None: unchanged).
+    pub lights: Option<Option<forge_lang::lights::DocLights>>,
     /// The first build's renderer and scene: pipelines are dear, made here and never in a frame.
     pub view: Option<ViewMade>,
     /// What Forge names each face and edge, when the text changed since the last.
@@ -230,6 +242,8 @@ pub struct Built {
     pub preview: bool,
     /// The checks ran (measures, expects, a thermoform's walls); else they follow in another.
     pub checked: bool,
+    /// The part's decals as the view draws them (`decal.rs`); none: the last ones stand.
+    pub decals: Option<crate::decal::Decals>,
 }
 
 impl Built {
@@ -245,7 +259,11 @@ impl Built {
         let mut s = match &self.measure {
             Some(m) => format!(
                 "{} · {} · {} faces · ",
-                if m.problems == 0 { "valid" } else { "INVALID" },
+                if m.problems == 0 {
+                    "valid"
+                } else {
+                    "Not a valid solid"
+                },
                 crate::shell::ux::show(m.volume, crate::shell::ux::Qty::Volume, sys),
                 m.faces
             ),
@@ -534,6 +552,47 @@ fn line_of(src: &str, at: u32) -> usize {
     src[..(at as usize).min(src.len())].matches('\n').count() + 1
 }
 
+/// The browser's rows with the decals, looks, camera paths and lights among them, each where its
+/// statement is (they make nothing the kernel builds, so they are not among the run's features),
+/// among the document's own rows (a component's rows follow those).
+fn with_extras(mut feats: Vec<FeatRow>, run: &Run, src: &str) -> Vec<FeatRow> {
+    let mut own = run.feats.len().min(feats.len());
+    let row =
+        |id: &str, kind: &str, lo: u32, status: Status, reads: &[forge_lang::error::ParamKey]| FeatRow {
+            id: id.to_string(),
+            kind: kind.into(),
+            line: line_of(src, lo),
+            status,
+            dims: vec![],
+            reads: reads.to_vec(),
+            frame: None,
+        };
+    let mut extras: Vec<FeatRow> = vec![];
+    for d in &run.decals {
+        let gone = run.body.is_some() && d.faces.is_empty();
+        let status = if gone { Status::NotBuilt } else { Status::Ok };
+        extras.push(row(&d.id, "decal", d.span.lo, status, &d.reads));
+    }
+    for l in &run.looks {
+        let gone = run.body.is_some() && l.faces.is_empty();
+        let status = if gone { Status::NotBuilt } else { Status::Ok };
+        extras.push(row(&l.id, "look", l.span.lo, status, &l.reads));
+    }
+    for p in &run.campaths {
+        extras.push(row(&p.id, "camera_path", p.span.lo, Status::Ok, &p.reads));
+    }
+    if let Some(l) = &run.lights {
+        extras.push(row(&l.id, "lights", l.span.lo, Status::Ok, &l.reads));
+    }
+    extras.sort_by_key(|r| r.line);
+    for r in extras {
+        let at = feats[..own].iter().position(|f| f.line > r.line).unwrap_or(own);
+        feats.insert(at, r);
+        own += 1;
+    }
+    feats
+}
+
 /// The run as the panel's rows.
 pub fn rows(run: &Run, src: &str) -> (Vec<FeatRow>, Vec<ParamRow>, Vec<Issue>) {
     let uses = forge_lang::report::uses(run);
@@ -572,6 +631,7 @@ pub fn rows(run: &Run, src: &str) -> (Vec<FeatRow>, Vec<ParamRow>, Vec<Issue>) {
             frame: f.frame,
         })
         .collect();
+    let feats = with_extras(feats, run, src);
     let mut seen = std::collections::HashSet::new();
     let params = run
         .shared
@@ -590,8 +650,33 @@ pub fn rows(run: &Run, src: &str) -> (Vec<FeatRow>, Vec<ParamRow>, Vec<Issue>) {
                 .unwrap_or("")
                 .to_string(),
             links: p.links.iter().cloned().collect(),
-            used_by: uses.get(&p.key).cloned().unwrap_or_default(),
+            used_by: uses.get(&p.key).cloned().unwrap_or_else(|| {
+                // what isn't a number (a section's designation) drives no dimension: the
+                // statements that read it
+                let mut by: Vec<String> = Vec::new();
+                if !p.key.owner.is_empty() || !matches!(p.value, Value::Str(_)) {
+                    return by;
+                }
+                let word = |t: &str| {
+                    t.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                        .any(|w| w == p.key.name)
+                };
+                for f in &run.feats {
+                    let s = crate::shell::fg::statement_of(&f.id).to_string();
+                    if by.contains(&s) {
+                        continue;
+                    }
+                    let reads = f.reads.iter().any(|k| **k == p.key)
+                        || crate::shell::sheet::call_args(src, &s)
+                            .is_some_and(|(_, args)| args.iter().any(|a| word(&a.1)));
+                    if reads {
+                        by.push(s);
+                    }
+                }
+                by
+            }),
             structural: run.observed.contains(&p.key),
+            measured: run.measured.contains(&p.key),
             line: line_of(src, p.span.lo),
         })
         .collect();
@@ -628,9 +713,36 @@ pub fn rows(run: &Run, src: &str) -> (Vec<FeatRow>, Vec<ParamRow>, Vec<Issue>) {
                 _ => None,
             },
             stale: false,
+            detail: e.detail(),
         }
     };
     let mut issues: Vec<Issue> = run.errors.iter().map(|e| issue(e, Severity::Error)).collect();
+    // a part that built but is no valid solid is a failed build: an error, on the feature that
+    // made the body, which every export refuses (research/kernel-audit/export-integrity.md)
+    if let Some(m) = run.measure.as_ref().filter(|m| m.problems > 0) {
+        let first = m.invalid.first();
+        let feat = first.and_then(|p| run.feats.iter().find(|f| f.id == p.body));
+        let (line, col) = feat.map_or((0, 0), |f| {
+            let (l, c, ..) = f.span.lines(src);
+            (l, c)
+        });
+        let text = first.map_or_else(
+            || "The part isn't a valid solid; it won't export".to_string(),
+            |p| invalid_words(p, m.problems),
+        );
+        issues.push(Issue {
+            severity: Severity::Error,
+            kind: "InvalidSolid".into(),
+            text,
+            line,
+            col,
+            fixes: vec![],
+            feature: feat.map(|f| f.id.clone()),
+            asm: None,
+            stale: false,
+            detail: None,
+        });
+    }
     for w in &run.warnings {
         let (kind, span, text) = match w {
             Warning::Lint(e) => {
@@ -653,6 +765,7 @@ pub fn rows(run: &Run, src: &str) -> (Vec<FeatRow>, Vec<ParamRow>, Vec<Issue>) {
                     feature: Some(n.id.clone()),
                     asm: None,
                     stale: false,
+                    detail: None,
                 });
                 continue;
             }
@@ -672,6 +785,23 @@ pub fn rows(run: &Run, src: &str) -> (Vec<FeatRow>, Vec<ParamRow>, Vec<Issue>) {
                     feature: Some(n.id.clone()),
                     asm: None,
                     stale: false,
+                    detail: None,
+                });
+                continue;
+            }
+            Warning::Decal(n) => {
+                let (line, col, ..) = n.span.lines(src);
+                issues.push(Issue {
+                    severity: Severity::Warning,
+                    kind: n.issue.kind().into(),
+                    text: n.issue.words().into(),
+                    line,
+                    col,
+                    fixes: n.fixes.clone(),
+                    feature: Some(n.id.clone()),
+                    asm: None,
+                    stale: false,
+                    detail: None,
                 });
                 continue;
             }
@@ -687,6 +817,7 @@ pub fn rows(run: &Run, src: &str) -> (Vec<FeatRow>, Vec<ParamRow>, Vec<Issue>) {
                     feature: feature_at(Some(n.span)),
                     asm: Some(n.issue.clone()),
                     stale: false,
+                    detail: n.issue.detail(),
                 });
                 continue;
             }
@@ -709,6 +840,7 @@ pub fn rows(run: &Run, src: &str) -> (Vec<FeatRow>, Vec<ParamRow>, Vec<Issue>) {
             feature: feature_at(Some(span)),
             asm: None,
             stale: false,
+            detail: None,
         });
     }
     (feats, params, issues)
@@ -924,6 +1056,56 @@ pub fn mesh_file(
 }
 
 /// `mesh_file`, written to `out`; what to say in the status bar.
+/// File › Export STEP: the part (or assembly) as STEP in `schema`, as one file to keep. A part
+/// with flat patterns is several files, handed over as one zip. What to say when it's taken.
+pub fn step_offer(
+    src: &str,
+    part: Option<&str>,
+    name: &str,
+    ap242: bool,
+) -> Result<crate::shell::offer::Offer, String> {
+    let dir = part.and_then(|p| std::path::Path::new(p).parent().map(std::path::Path::to_path_buf));
+    let opts = forge_lang::Options {
+        dir: dir.clone(),
+        ..forge_lang::Options::default()
+    };
+    let (run, _) = forge_lang::run(src, opts, Cache::default());
+    let stem = std::path::Path::new(part.unwrap_or(name))
+        .file_stem()
+        .map_or_else(|| "part".into(), |s| s.to_string_lossy().into_owned());
+    let schema = if ap242 {
+        forge_step::Schema::Ap242
+    } else {
+        forge_step::Schema::Ap214
+    };
+    let files = forge_lang::export::step_as(&run, &stem, schema)?;
+    let (name, kind, ext, bytes) = match files.as_slice() {
+        [one] => (
+            format!("{stem}.step"),
+            "STEP",
+            "step",
+            one.text.clone().into_bytes(),
+        ),
+        many => {
+            let members: Vec<(String, Vec<u8>)> = many
+                .iter()
+                .map(|f| (format!("{stem}{}.step", f.suffix), f.text.clone().into_bytes()))
+                .collect();
+            let refs: Vec<(&str, &[u8])> = members.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
+            let zip = forge_mesh::zip::write(&refs).map_err(|e| format!("{e:?}"))?;
+            (format!("{stem}-step.zip"), "Zip archive", "zip", zip)
+        }
+    };
+    Ok(crate::shell::offer::Offer {
+        name,
+        kind,
+        ext,
+        bytes,
+        dir,
+        print: false,
+    })
+}
+
 pub fn export_mesh(
     src: &str,
     part: Option<&str>,
@@ -933,8 +1115,9 @@ pub fn export_mesh(
     let name = out
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    // refused (no file) when the build failed or the part is no valid solid (meshfile::export)
     let (bytes, said) = mesh_file(src, part, &name, f)?;
-    forge_dirs::fs::write(out, &bytes).map_err(|e| format!("{}: {e}", out.display()))?;
+    forge_dirs::fs::write_atomic(out, &bytes).map_err(|e| format!("{}: {e}", out.display()))?;
     Ok(said)
 }
 
@@ -1190,7 +1373,10 @@ impl Worker {
                     .asm_checked_rows
                     .iter()
                     .filter(|r| !issues.iter().any(|i| i.kind == r.kind && i.text == r.text))
-                    .map(|r| Issue { stale: true, ..r.clone() })
+                    .map(|r| Issue {
+                        stale: true,
+                        ..r.clone()
+                    })
                     .collect();
                 issues.extend(kept);
             }
@@ -1199,6 +1385,7 @@ impl Worker {
                 ok: run.ok(),
                 feats,
                 params,
+                configs: run.props.configs.clone(),
                 issues,
                 measure: run.measure.clone(),
                 timings: run.timings.clone(),
@@ -1210,12 +1397,16 @@ impl Worker {
                 delta: None,
                 sheets: vec![],
                 thermos: vec![],
+                campaths: Some(run.campaths.clone()),
+                looks: Some(run.looks.clone()),
+                lights: Some(run.lights.as_deref().cloned()),
                 view,
                 anchors,
                 inspect: asm.as_ref().map(|a| a.inspect.clone()),
                 preview: false,
                 checked: checks || !job.2,
                 cutlist: None,
+                decals: None,
                 asm,
                 build_ms,
                 mesh_ms,
@@ -1297,6 +1488,7 @@ impl Worker {
                 ok: true,
                 feats,
                 params,
+                configs: checked.props.configs.clone(),
                 issues,
                 measure: None,
                 timings: checked.timings.clone(),
@@ -1308,6 +1500,9 @@ impl Worker {
                 delta: None,
                 sheets: vec![],
                 thermos: vec![],
+                campaths: None,
+                looks: None,
+                lights: None,
                 view,
                 anchors: None,
                 asm: None,
@@ -1317,6 +1512,7 @@ impl Worker {
                 preview: true,
                 checked: false,
                 cutlist: None,
+                decals: None,
             };
             if !self.send(Msg::Built(Box::new(shown))) {
                 return false;
@@ -1437,6 +1633,7 @@ impl Worker {
                 ok: run.ok(),
                 feats,
                 params,
+                configs: run.props.configs.clone(),
                 issues,
                 measure: run.measure.clone(),
                 timings: run.timings.clone(),
@@ -1448,6 +1645,9 @@ impl Worker {
                 delta,
                 sheets,
                 thermos: thermo_views(&run),
+                campaths: Some(run.campaths.clone()),
+                looks: Some(run.looks.clone()),
+                lights: Some(run.lights.as_deref().cloned()),
                 view,
                 anchors,
                 asm: None,
@@ -1464,6 +1664,25 @@ impl Worker {
                 preview: false,
                 checked: checks,
                 cutlist: Some(crate::shell::weld_ui::CutList::of(&run.welds)),
+                decals: Some({
+                    // the looks under the decals: their appearances from the project's library,
+                    // then ForgeCAD's (read only when the part has a look)
+                    let list = if run.looks.is_empty() {
+                        crate::decal::of_run(&run.decals)
+                    } else {
+                        let (lib, _) = crate::studio::appearance::Appearances::load(self.dir.as_deref());
+                        crate::decal::of_run_all(&run.looks, &run.decals, &lib)
+                    };
+                    crate::decal::Decals {
+                        key: if list.is_empty() {
+                            0
+                        } else {
+                            crate::decal::key_of(&list)
+                        },
+                        list,
+                        outs: run.decals.clone(),
+                    }
+                }),
             };
             if !self.send(Msg::Built(Box::new(built))) {
                 return false;
@@ -1607,6 +1826,17 @@ pub enum HarnessPiece {
     /// A wire's tracer stripe (its first or second).
     Stripe(usize, usize),
 }
+
+/// What a dropped or failed connection says on the status line.
+fn closed_words(why: &str) -> String {
+    match why.strip_prefix("can't connect: ") {
+        Some(rest) => format!("Can't connect to the server (trying again): {rest}"),
+        None => format!("Server: {why} (reconnecting)"),
+    }
+}
+
+/// Refused edits kept for the refusal list (the oldest go first past this).
+pub const REFUSED_KEPT: usize = 100;
 
 /// Sides of a wire's tube.
 const WIRE_SIDES: usize = 10;
@@ -1851,6 +2081,12 @@ fn asm_view(
         joints: out.joints.clone(),
         mobility: out.mobility,
         bom: out.bom.clone(),
+        bom_lines: std::sync::Arc::new([
+            forge_lang::bom::lines(out, forge_lang::bom::Level::Flat),
+            forge_lang::bom::lines(out, forge_lang::bom::Level::Top),
+        ]),
+        bom_spec: out.more.bom_spec.clone(),
+        explodes: out.more.explodes.clone(),
         expects: out.expects.clone(),
         overlap: out.overlap.as_ref().map(|_| (out.interferences, out.intended)),
         timings: out.timings.clone(),
@@ -1944,10 +2180,57 @@ pub struct Session {
     /// In the single-threaded browser build, the worker itself and its queue: stepped by `poll`.
     #[cfg(all(target_arch = "wasm32", not(target_feature = "atomics")))]
     worker: Box<(Worker, Receiver<Work>)>,
+    /// A SERVED part's link to the server (None: LOCAL, today's path exactly).
+    pub sync: Option<Box<dyn crate::sync_link::Link>>,
+    /// Builds of the server's own text: (this session's build seq, the server's seq), for the
+    /// body hash each reports.
+    sync_builds: Vec<(u64, u64)>,
+    /// Something the link has to say (a refused op, a divergence): the app shows it.
+    pub sync_note: Option<String>,
+    /// The text changed from the server since the app last looked.
+    pub sync_changed: bool,
+    /// The link's first snapshot has been taken in.
+    sync_seen: bool,
+    /// Revision paired with the text most recently received by the editor.
+    sync_base: u64,
+    /// The link's last note, kept (the GUI takes `sync_note` for its status line; a test or the
+    /// page's state reads this).
+    pub sync_said: Option<String>,
+    /// Who else is in this served part and what each has open: (account, feature or "").
+    pub people: Vec<(String, String)>,
+    /// Edits the server refused, kept for the user until dismissed (the refusal list).
+    pub refused: Vec<forge_sync::RefusedEdit>,
+    /// The last release of this part: (revision, signed tag, who released it).
+    pub released: Option<(String, String, String)>,
+    /// A served assembly's parts this user may not open (as the assembly writes them): the
+    /// server sent each as built geometry; shown in full, never opened or edited.
+    pub restricted: Vec<String>,
+    /// Where each restricted part's restriction sits (a folder), when the server said.
+    pub restricted_at: std::collections::HashMap<String, String>,
+    /// Part files asked of the server already, and the answers still to come.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    parts_asked: std::collections::HashSet<String>,
+    part_rx: Vec<Receiver<crate::sync_link::Fetched>>,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    part_waker: Arc<dyn Fn() + Send + Sync>,
+    /// A SERVED part's file on disk: kept at the server's text, watched for hand edits.
+    #[cfg(not(target_arch = "wasm32"))]
+    sync_file: Option<crate::sync_link::SyncFile>,
+    /// A link waiting for the server's text to be seen to match the file's and the editor's (the
+    /// first open since the project was served): it attaches then, or syncing pauses.
+    sync_wait: Option<Box<dyn crate::sync_link::Link>>,
+    /// Why this served part is not syncing (a hand edit, a refused Hello): shown for as long as
+    /// it holds, whatever else the status line says.
+    pub sync_paused: Option<String>,
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
+        // A queued edit may be newer than the last frame's sync poll.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let (Some(file), Some(link)) = (&mut self.sync_file, &self.sync) {
+            file.keep_pending(link.saved());
+        }
         // its thread finishes the build it's in, does no GPU work after, and ends
         self.stop.store(true, Ordering::SeqCst);
     }
@@ -1961,6 +2244,7 @@ impl Session {
         gpu: Option<Gpu>,
         waker: Arc<dyn Fn() + Send + Sync>,
     ) -> Session {
+        let part_waker = waker.clone();
         let (jobs, rx) = channel();
         let (gpus, gpu_rx) = channel();
         let deps = Reads::default();
@@ -2040,6 +2324,25 @@ impl Session {
             until,
             #[cfg(all(target_arch = "wasm32", not(target_feature = "atomics")))]
             worker,
+            sync: None,
+            sync_builds: vec![],
+            sync_note: None,
+            people: vec![],
+            restricted: vec![],
+            restricted_at: Default::default(),
+            parts_asked: Default::default(),
+            part_rx: vec![],
+            part_waker,
+            refused: vec![],
+            released: None,
+            sync_changed: false,
+            sync_seen: false,
+            sync_base: 0,
+            sync_said: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            sync_file: None,
+            sync_wait: None,
+            sync_paused: None,
         };
         s.rebuild();
         s
@@ -2047,7 +2350,354 @@ impl Session {
 
     pub fn open(path: &str, gpu: Option<Gpu>, waker: Arc<dyn Fn() + Send + Sync>) -> Result<Session, String> {
         let src = forge_dirs::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-        Ok(Session::new(Some(path.to_string()), src, gpu, waker))
+        // a hand edit since the app last wrote the file (an editor, a git checkout): this
+        // document is not synced (nothing is sent from a text the server does not have, and the
+        // edit is never written over); DESIGN.md §15.4, merge in phase 4. Looked at before the
+        // link starts, so a paused part never sends its kept ops.
+        #[cfg(not(target_arch = "wasm32"))]
+        let file = crate::sync_link::SyncFile::open(std::path::Path::new(path), &src);
+        #[cfg(not(target_arch = "wasm32"))]
+        let paused = file.as_ref().and_then(|f| f.paused.clone());
+        #[cfg(target_arch = "wasm32")]
+        let paused: Option<String> = None;
+        // the client kept when the app last closed (its unacked ops), when the file is the one
+        // it was kept with
+        #[cfg(not(target_arch = "wasm32"))]
+        let kept = file.as_ref().and_then(|f| f.kept_client());
+        #[cfg(target_arch = "wasm32")]
+        let kept: Option<String> = None;
+        // LOCAL or SERVED: looked at once, here (a broken remote.toml is said, never ignored)
+        let link = match paused {
+            Some(_) => None,
+            None => crate::sync_link::open(path, waker.clone(), kept).transpose()?,
+        };
+        let mut s = Session::new(Some(path.to_string()), src, gpu, waker);
+        if let Some(why) = paused {
+            s.sync_note = Some(why.clone());
+            s.sync_paused = Some(why);
+        } else if link.is_some() {
+            #[cfg(not(target_arch = "wasm32"))]
+            let verified = file.as_ref().is_none_or(|f| f.verified());
+            #[cfg(target_arch = "wasm32")]
+            let verified = true;
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                s.sync_file = file;
+            }
+            if verified {
+                s.attach(link);
+            } else {
+                // the first open since the project was served: attached once the texts match
+                s.sync_wait = link;
+            }
+        }
+        Ok(s)
+    }
+
+    /// A SERVED part: linked, or waiting to attach (its first open, until the texts are seen
+    /// to match).
+    pub fn served(&self) -> bool {
+        self.sync.is_some() || self.sync_wait.is_some()
+    }
+
+    /// Syncs a paused served part again (after a sign-in): its link opened afresh, attached once
+    /// the server's text is seen to match the file's.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn resync(&mut self) -> Result<(), String> {
+        let Some(path) = self.path.clone() else {
+            return Ok(());
+        };
+        let Some(link) = crate::sync_link::open(&path, self.part_waker.clone(), None).transpose()? else {
+            return Ok(());
+        };
+        self.sync_file = crate::sync_link::SyncFile::open(std::path::Path::new(&path), &self.src);
+        if let Some(why) = self.sync_file.as_ref().and_then(|f| f.paused.clone()) {
+            // a hand edit still holds the part LOCAL
+            self.sync_file = None;
+            return Err(why);
+        }
+        self.sync_paused = None;
+        self.sync = None;
+        self.sync_wait = Some(link);
+        self.sync_note = Some("Syncing with the server".into());
+        Ok(())
+    }
+
+    /// True while a served part's connection is down: edits are taken and wait to be sent.
+    pub fn offline(&self) -> bool {
+        self.sync.as_ref().is_some_and(|l| !l.connected())
+    }
+
+    /// Edits made here that the server has not acknowledged yet.
+    pub fn waiting(&self) -> usize {
+        self.sync.as_ref().map_or(0, |l| l.pending())
+    }
+
+    /// Tells the others which feature this user has open (presence bubbles); nothing on a
+    /// LOCAL part.
+    pub fn set_presence(&self, feature: Option<String>) {
+        if let Some(l) = &self.sync {
+            l.presence(feature);
+        }
+    }
+
+    /// A served assembly's parts that this clone lacks: asked of the server (once each), and
+    /// the part rebuilt when one comes (research/hosted/DESIGN.md §17.10, hidden parts).
+    fn sync_parts(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(path) = &self.path
+            && let Some(rx) = crate::sync_link::fetch_missing(
+                path,
+                &self.src,
+                &mut self.parts_asked,
+                self.part_waker.clone(),
+            )
+        {
+            self.part_rx.push(rx);
+        }
+        let mut got = vec![];
+        self.part_rx.retain(|rx| {
+            loop {
+                match rx.try_recv() {
+                    Ok(f) => got.push(f),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break true,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => break false,
+                }
+            }
+        });
+        if got.is_empty() {
+            return;
+        }
+        for (lit, r) in got {
+            match r {
+                Ok((can_open, at)) => {
+                    if !can_open && !self.restricted.contains(&lit) {
+                        if let Some(at) = at {
+                            self.restricted_at.insert(lit.clone(), at);
+                        }
+                        self.restricted.push(lit);
+                    }
+                }
+                Err(why) => {
+                    self.sync_note = Some(format!("Can't show {lit}: {why}"));
+                    self.sync_said = self.sync_note.clone();
+                }
+            }
+        }
+        self.rebuild();
+    }
+
+    /// True if `file` (a path the app would open) is a part this user may not open: shared as
+    /// built geometry only.
+    pub fn is_restricted(&self, file: &str) -> bool {
+        let dir = self
+            .path
+            .as_deref()
+            .and_then(|p| std::path::Path::new(p).parent());
+        self.restricted
+            .iter()
+            .any(|lit| dir.is_some_and(|d| d.join(lit) == std::path::Path::new(file)) || lit == file)
+    }
+
+    /// Takes a refused edit off the refusal list (None: all of them).
+    pub fn dismiss_refused(&mut self, id: Option<u64>) {
+        match id {
+            Some(id) => self.refused.retain(|r| r.id != id),
+            None => self.refused.clear(),
+        }
+    }
+
+    /// Asks the server to release this part (editors only): a revision and a tag signed with
+    /// the server's key. False on a LOCAL part.
+    pub fn release(&mut self, reason: &str) -> bool {
+        let Some(l) = &self.sync else { return false };
+        l.release(reason);
+        self.sync_note = Some("Release asked for: the server builds and signs it".into());
+        self.sync_said = self.sync_note.clone();
+        true
+    }
+
+    /// The link takes the document over: the server's history is the undo from now on (the
+    /// file's own log is not used).
+    fn attach(&mut self, link: Option<Box<dyn crate::sync_link::Link>>) {
+        self.sync = link;
+        self.undo.clear();
+        self.redo.clear();
+    }
+
+    /// The link let go: the document stays open, LOCAL, with `why` said (and kept on screen).
+    fn pause_sync(&mut self, why: String) {
+        self.sync = None;
+        self.sync_wait = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.sync_file = None;
+        }
+        self.sync_note = Some(why.clone());
+        self.sync_paused = Some(why);
+    }
+
+    /// Paused for a hand edit: the file's text, the one kept, is what the editor shows from now
+    /// on (a Save then writes it, never the server's text over it).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn pause_for_hand_edit(&mut self, why: String) {
+        self.pause_sync(why);
+        if let Some(path) = &self.path
+            && let Ok(disk) = forge_dirs::fs::read_to_string(path)
+            && disk != self.src
+        {
+            self.src = disk.clone();
+            self.saved = disk;
+            self.previewing = false;
+            self.sync_changed = true;
+            self.rebuild();
+        }
+    }
+
+    /// A link waiting to attach (see `sync_wait`): its news, and the check once it is ready.
+    fn sync_wait_poll(&mut self) {
+        let Some(l) = &self.sync_wait else { return };
+        for e in l.poll() {
+            match e {
+                forge_sync::Event::Stopped(why) => {
+                    return self.pause_sync(format!("Not synced: the server refused this part: {why}"));
+                }
+                forge_sync::Event::Closed(why) => self.sync_note = Some(closed_words(&why)),
+                forge_sync::Event::Said(why) => self.sync_note = Some(format!("Server: {why}")),
+                _ => {}
+            }
+        }
+        if !l.ready() {
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let checked = match &mut self.sync_file {
+            Some(f) => f.verify(&l.text(), &self.src),
+            None => Ok(()),
+        };
+        #[cfg(target_arch = "wasm32")]
+        let checked: Result<(), String> = Ok(());
+        match checked {
+            Ok(()) => {
+                let l = self.sync_wait.take();
+                self.attach(l);
+                self.sync_note = Some("Syncing with the server".into());
+            }
+            Err(why) => self.pause_sync(why),
+        }
+    }
+
+    /// A SERVED part: the link's news since the last poll (text from collaborators, refusals,
+    /// divergences), and the body hashes of builds of the server's text.
+    fn sync_poll(&mut self, got: &[Msg]) {
+        if self.sync_wait.is_some() {
+            return self.sync_wait_poll();
+        }
+        if self.sync.is_none() {
+            return;
+        }
+        // a served assembly's parts not in this clone: built geometry from the server
+        self.sync_parts();
+        let Some(l) = &self.sync else { return };
+        for e in l.poll() {
+            match e {
+                forge_sync::Event::Changed => {}
+                forge_sync::Event::Refused { refusal, .. } => {
+                    self.sync_note = Some(format!("Not shared: {}", refusal.text()));
+                }
+                forge_sync::Event::TextDiverged { .. } => {
+                    self.sync_note = Some("Your copy differed from the server's: reloaded it".to_string());
+                }
+                forge_sync::Event::BuildDiverged { by, .. } => {
+                    self.sync_note = Some(format!(
+                        "{by}'s build of this part came out different from yours: reported to the server"
+                    ));
+                }
+                forge_sync::Event::Versioned { name, .. } => {
+                    self.sync_note = Some(format!("Version {name} written"));
+                }
+                forge_sync::Event::Closed(why) => self.sync_note = Some(closed_words(&why)),
+                forge_sync::Event::Said(why) => self.sync_note = Some(format!("Server: {why}")),
+                // refused for good (a bad token, another kernel, a quarantined document): edits
+                // would only queue; syncing pauses and says why
+                forge_sync::Event::Stopped(why) => {
+                    return self.pause_sync(format!("Not synced: the server refused this part: {why}"));
+                }
+                forge_sync::Event::Rtt(_) => {}
+                // the others: this account's own entries are not bubbles
+                forge_sync::Event::Presence(people) => {
+                    let you = l.you();
+                    self.people = people.into_iter().filter(|(n, _)| *n != you).collect();
+                }
+                forge_sync::Event::Released { rev, tag, by } => {
+                    self.sync_note = Some(format!("Released as revision {rev} by {by}"));
+                    self.released = Some((rev, tag, by));
+                }
+            }
+        }
+        // the refusal list: kept until the user dismisses each (bounded, oldest dropped)
+        if let Some(l) = &self.sync {
+            self.refused.extend(l.take_refused());
+            let over = self.refused.len().saturating_sub(REFUSED_KEPT);
+            self.refused.drain(..over);
+        }
+        if self.sync_note.is_some() {
+            self.sync_said = self.sync_note.clone();
+        }
+        // the file on disk: written with the server's text, and watched for hand edits; the
+        // unacked ops kept beside it, for the next open
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(f) = &mut self.sync_file {
+            f.keep_pending(l.saved());
+            if let Err(why) = f.tick(l.ready() && l.pending() == 0, || l.text()) {
+                return self.pause_for_hand_edit(why);
+            }
+        }
+        let Some(l) = &self.sync else { return };
+        let (base, text) = l.snapshot();
+        self.sync_base = base;
+        if l.ready() && text == self.src && !self.sync_seen {
+            // the server's first word, the same text as the file's: build it as the server's (its
+            // hash is then reported; the build before the link was ready had no seq)
+            self.sync_seen = true;
+            self.rebuild();
+            return;
+        }
+        if l.ready() && text != self.src {
+            self.sync_seen = true;
+            // a collaborator's op (or one of ours refused): the server's text, not an undo step
+            self.src = text;
+            self.saved = self.src.clone();
+            self.previewing = false;
+            self.sync_changed = true;
+            self.rebuild();
+        }
+        for m in got {
+            if let Msg::Built(b) = m
+                && b.ok
+                && let Some(k) = self.sync_builds.iter().position(|x| x.0 == b.seq)
+            {
+                let server_seq = self.sync_builds[k].1;
+                self.sync_builds.drain(..=k);
+                // a part's body, or an assembly's placed parts (forge_sync::run_hash's rule)
+                let hash = b.inspect.as_ref().and_then(|i| {
+                    if i.asm.is_some() {
+                        let placed = i
+                            .placed
+                            .iter()
+                            .filter_map(|(k, f)| Some((&**i.bodies.get(*k)?, f)));
+                        Some(forge_sync::hash_placed(placed))
+                    } else {
+                        i.bodies.first().map(|b| forge_sync::hash_body(b))
+                    }
+                });
+                if let Some(h) = hash
+                    && let Some(l) = &self.sync
+                {
+                    l.built(server_seq, h);
+                }
+            }
+        }
     }
 
     /// Its view made again from scratch, on this GPU: after it was let go while the tab was idle.
@@ -2066,6 +2716,22 @@ impl Session {
     pub fn rebuild(&mut self) -> u64 {
         self.seq += 1;
         self.sent_at.push((self.seq, Instant::now()));
+        if let Some(l) = &self.sync
+            && l.pending() == 0
+            && l.ready()
+            && !self.previewing
+            && self.until().is_none()
+            && let (server_seq, server_text) = l.snapshot()
+            && server_text == self.src
+        {
+            // a build of exactly the server's text at its seq, whole (not rolled back by an end
+            // of part, not a preview): its hash is reported (clients review M3; an assembly's
+            // sibling parts are read from this disk and can still lag the server's)
+            self.sync_builds.push((self.seq, server_seq));
+            if self.sync_builds.len() > 64 {
+                self.sync_builds.remove(0);
+            }
+        }
         let _ = self
             .jobs
             .send(Work::Text((self.seq, self.src.clone(), self.overlap)));
@@ -2093,6 +2759,9 @@ impl Session {
             }
         }
         let got: Vec<Msg> = self.built.try_iter().collect();
+        if self.sync.is_some() || self.sync_wait.is_some() {
+            self.sync_poll(&got);
+        }
         for m in &got {
             match m {
                 Msg::Built(b) => {
@@ -2156,15 +2825,68 @@ impl Session {
             .and_then(|f| forge_dirs::fs::canonicalize(f).ok())
             .and_then(|f| f.parent().map(|d| d.to_path_buf()));
         let (text, reach) = edit::apply_checked_in(&self.src, &op, dir)?;
-        self.set_text(text);
+        if self.sync.is_some() {
+            let shared: forge_sync::Edit = op.clone().into();
+            if self.unshareable(&shared) {
+                return Ok(None);
+            }
+            if let Some(l) = &self.sync {
+                l.local_on(self.sync_base, &self.src, shared, text.clone())?;
+            }
+        }
+        self.take_text(text);
         self.ops.push(op);
         Ok(reach)
     }
 
+    /// A SERVED part shares an edit whole or not at all, and the server reads none past the
+    /// protocol's caps (256 ops, 512 KiB: `forge_sync::check_edit`). Such an edit is not made,
+    /// and said (sent, it would stop syncing, and be sent again on every reconnect).
+    fn unshareable(&mut self, edit: &forge_sync::Edit) -> bool {
+        match forge_sync::check_edit(edit) {
+            Ok(()) => false,
+            Err(r) => {
+                self.sync_note = Some(format!("Not made: {}", r.text()));
+                true
+            }
+        }
+    }
+
     /// Several ops as one edit, one undo step: refused whole if the result wouldn't check.
     pub fn apply_all(&mut self, ops: Vec<Op>) -> Result<(), Error> {
-        let text = edit::apply_all_checked(&self.src, &ops)?;
-        self.set_text(text);
+        self.apply_all_with(ops, &edit::At::default())
+    }
+
+    /// `apply_all`, checked where the document is (its folder): what reads a file beside it (a
+    /// DXF in a sketch) is read in the check too.
+    pub fn apply_all_here(&mut self, ops: Vec<Op>) -> Result<(), Error> {
+        let at = edit::At {
+            dir: self
+                .path
+                .as_deref()
+                .and_then(|p| std::path::Path::new(p).parent().map(std::path::Path::to_path_buf)),
+            ..edit::At::default()
+        };
+        self.apply_all_with(ops, &at)
+    }
+
+    fn apply_all_with(&mut self, ops: Vec<Op>, at: &edit::At) -> Result<(), Error> {
+        let text = edit::apply_all_checked_at(&self.src, &ops, at)?;
+        if self.sync.is_some() {
+            // one edit: one op id, one log record, committed whole or refused whole (M5)
+            let shared = match ops.as_slice() {
+                [] => return Ok(()),
+                [op] => forge_sync::Edit::One(op.clone()),
+                _ => forge_sync::Edit::Batch(ops.clone()),
+            };
+            if self.unshareable(&shared) {
+                return Ok(());
+            }
+            if let Some(l) = &self.sync {
+                l.local_on(self.sync_base, &self.src, shared, text.clone())?;
+            }
+        }
+        self.take_text(text);
         self.ops.extend(ops);
         Ok(())
     }
@@ -2184,7 +2906,21 @@ impl Session {
         self.seq
     }
 
+    /// A text that is not a typed op's (a refactor, units, a reload, a merge): in a SERVED part
+    /// only typed ops are shared in phase 1 (DESIGN.md §15.4: hand edits become ops or SetText
+    /// in phase 4), so it is refused there and said.
     fn set_text(&mut self, text: String) {
+        if self.sync.is_some() {
+            if text != self.src {
+                self.sync_note =
+                    Some("Not made: in a served project only typed edits are shared for now".into());
+            }
+            return;
+        }
+        self.take_text(text);
+    }
+
+    fn take_text(&mut self, text: String) {
         self.previewing = false;
         let old = std::mem::replace(&mut self.src, text);
         self.undo.push(old);
@@ -2223,6 +2959,26 @@ impl Session {
     }
 
     pub fn undo(&mut self) -> bool {
+        if let Some(l) = &self.sync {
+            // hosted undo: the inverse of this user's last op, others' edits kept
+            return match l.undo() {
+                None => false,
+                Some(Ok(())) => {
+                    (self.sync_base, self.src) = l.snapshot();
+                    self.rebuild();
+                    true
+                }
+                Some(Err(why)) => {
+                    // (a barrier's reason says "Can't undo" itself)
+                    self.sync_note = Some(if why.starts_with("Can't undo") {
+                        why
+                    } else {
+                        format!("Undo: {why}")
+                    });
+                    false
+                }
+            };
+        }
         let Some(prev) = self.undo.pop() else { return false };
         self.redo.push(std::mem::replace(&mut self.src, prev));
         self.rebuild();
@@ -2230,6 +2986,9 @@ impl Session {
     }
 
     pub fn redo(&mut self) -> bool {
+        if self.sync.is_some() {
+            return false;
+        }
         let Some(next) = self.redo.pop() else { return false };
         self.undo.push(std::mem::replace(&mut self.src, next));
         self.rebuild();
@@ -2257,9 +3016,29 @@ impl Session {
     }
 
     pub fn save(&mut self) -> Result<(), String> {
+        // The browser storage backend can PUT directly into the hosted project directory.
+        // Only the sync server may persist the acknowledged document there.
+        #[cfg(target_arch = "wasm32")]
+        if self.served() {
+            if !self
+                .sync
+                .as_ref()
+                .is_some_and(|link| link.ready() && link.pending() == 0 && link.snapshot().1 == self.src)
+            {
+                return Err("Waiting for the server to confirm these edits.".into());
+            }
+            self.saved = self.src.clone();
+            return Ok(());
+        }
         let path = self.path.as_ref().ok_or("no file to save to")?;
         forge_dirs::fs::write(path, &self.src).map_err(|e| format!("{path}: {e}"))?;
         self.saved = self.src.clone();
+        // a served part: the app's own write, not a hand edit (the server's text replaces it once
+        // nothing is pending)
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(f) = &mut self.sync_file {
+            f.wrote(&self.src);
+        }
         // the undo depth kept with it (`F.fg.log`): for the next
         // time it opens, and `fg edit F Undo`
         forge_lang::undo::keep(std::path::Path::new(path), &self.undo, &self.src, &self.redo)
@@ -2294,6 +3073,108 @@ impl Session {
     }
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn closing_before_the_next_poll_keeps_the_offline_edit() {
+    use crate::sync_link::SyncFile;
+    let dir = std::env::temp_dir().join(format!("forge-close-pending-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join(".forgecad")).unwrap();
+    std::fs::write(dir.join(".forgecad/remote.toml"), "remote = \"lab\"\n").unwrap();
+    let path = dir.join("part.fg");
+    let src = "shared w = 40\n";
+    std::fs::write(&path, src).unwrap();
+    let mut file = SyncFile::open(&path, src).unwrap();
+    file.verify(src, src).unwrap();
+    let remote = forge_remote::Remote {
+        name: "offline".into(),
+        url: "ws://127.0.0.1:1/sync".into(),
+        token: "test-token".into(),
+        ca: None,
+    };
+    let link = forge_remote::Session::start(&remote, "part.fg", None).unwrap();
+    link.local(
+        Op::Rename {
+            from: "w".into(),
+            to: "width".into(),
+        },
+        "shared width = 40\n".into(),
+    )
+    .unwrap();
+    let pending = link.saved();
+    let mut editor = Session::new(
+        Some(path.to_string_lossy().into_owned()),
+        src.into(),
+        None,
+        Arc::new(|| {}),
+    );
+    editor.sync_file = Some(file);
+    editor.sync = Some(Box::new(link));
+    drop(editor);
+    let reopened = SyncFile::open(&path, src).unwrap();
+    assert_eq!(reopened.kept_client().as_deref(), Some(pending.as_str()));
+    drop(reopened);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// An invalid solid's first check problem in plain words, the check's kind left to the issue's
+/// chip: "A face of plate lies on the wrong side of its boundary (where plate meets round); it
+/// won't export. No automatic fix: edit round or plate."
+fn invalid_words(p: &forge_lang::validity::Invalid, problems: usize) -> String {
+    let body = p.body.as_str();
+    // "a face lies ..", "an edge has .." said of the body: "A face of plate lies .."
+    let reason = p.reason.as_str();
+    let said = ["a face's ", "a face ", "an edge ", "a corner "]
+        .iter()
+        .find_map(|lead| {
+            reason.strip_prefix(lead).map(|rest| {
+                let noun = lead.trim_end().trim_end_matches("'s");
+                format!("{noun} of {body} {rest}")
+            })
+        })
+        .unwrap_or_else(|| format!("{reason} (in {body})"));
+    // where: the features whose faces meet there ("the edge between a face made by plate and a
+    // face made by round": where plate meets round)
+    let mut made: Vec<String> = vec![];
+    for a in &p.at {
+        for part in a.split("made by ").skip(1) {
+            let f: String = part
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '[' | ']'))
+                .collect();
+            if !f.is_empty() && !made.contains(&f) {
+                made.push(f);
+            }
+        }
+    }
+    let at = match made.as_slice() {
+        [a, b, ..] => format!(" (where {a} meets {b})"),
+        [a] if a != body => format!(" (at {a})"),
+        _ => String::new(),
+    };
+    let more = if problems > 1 {
+        format!(
+            ", and {} more problem{}",
+            problems - 1,
+            if problems == 2 { "" } else { "s" }
+        )
+    } else {
+        String::new()
+    };
+    let mut fix: Vec<String> = made.iter().rev().cloned().collect();
+    if !fix.contains(&body.to_string()) {
+        fix.push(body.to_string());
+    }
+    let mut c = said.chars();
+    let said: String = c
+        .next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default();
+    format!(
+        "{said}{at}{more}; it won't export. No automatic fix: edit {}",
+        fix.join(" or ")
+    )
+}
+
 #[cfg(test)]
 mod undrawn_tests {
     use super::*;
@@ -2305,7 +3186,11 @@ mod undrawn_tests {
     fn a_face_left_out_comes_with_its_border_and_place() {
         let body = crate::load::body("crank").expect("the crank bench part");
         let (_, _, none) = whole(&body, None);
-        assert_eq!(none, crate::shell::fg::Undrawn::default(), "a part that meshes leaves nothing out");
+        assert_eq!(
+            none,
+            crate::shell::fg::Undrawn::default(),
+            "a part that meshes leaves nothing out"
+        );
         let bad = body
             .face_ids()
             .find(|&f| matches!(body.face(f).surface, forge_geom::Surface::Plane(_)))
@@ -2321,10 +3206,18 @@ mod undrawn_tests {
         assert!(!f.why.is_empty());
         assert!(!f.edges.is_empty());
         let drawn: Vec<u32> = mesh.lods[0].edges.iter().map(|e| e.edge).collect();
-        assert!(f.edges.iter().all(|e| drawn.contains(e)), "{:?} in {drawn:?}", f.edges);
+        assert!(
+            f.edges.iter().all(|e| drawn.contains(e)),
+            "{:?} in {drawn:?}",
+            f.edges
+        );
         // its place is its own face's box: the middle inside it, and no bigger than the part
         let b = body.face_box(bad);
         assert!(b.x.lo <= f.center[0] && f.center[0] <= b.x.hi, "{:?}", f.center);
-        assert!(f.radius > 0.0 && (f.radius as f32) < mesh.radius * 2.0, "{}", f.radius);
+        assert!(
+            f.radius > 0.0 && (f.radius as f32) < mesh.radius * 2.0,
+            "{}",
+            f.radius
+        );
     }
 }

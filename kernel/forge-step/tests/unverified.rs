@@ -76,7 +76,10 @@ fn a_face_far_from_its_edges_is_refused_saying_so() {
     assert!(got.solids.is_empty());
     assert_eq!(got.refusals.len(), 1);
     let why = &got.refusals[0].why;
-    let face = why.strip_prefix("face #").and_then(|x| x.split(' ').next()).expect("a face's entity");
+    let face = why
+        .strip_prefix("face #")
+        .and_then(|x| x.split(' ').next())
+        .expect("a face's entity");
     assert!(face.parse::<u32>().is_ok(), "{why}");
     assert_eq!(
         why,
@@ -103,14 +106,21 @@ fn a_solid_refused_for_a_far_face_is_drawn_without_it_for_a_viewer() {
     let s = &shown[0];
     assert_eq!(s.entity, got.refusals[0].entity);
     assert_eq!(s.why, got.refusals[0].why);
-    let named = got.refusals[0].why.strip_prefix("face #").and_then(|x| x.split(' ').next());
+    let named = got.refusals[0]
+        .why
+        .strip_prefix("face #")
+        .and_then(|x| x.split(' ').next());
     assert_eq!(Some(s.far_face.expect("its entity").to_string().as_str()), named);
     assert!(!s.mesh.triangles.is_empty());
     // nothing drawn on the bottom (z = 0) nor out at its plane (z = -50): its four sides and top
     let z = |i: u32| s.mesh.positions[i as usize].z;
     let zs: Vec<f64> = s.mesh.triangles.iter().flatten().map(|&i| z(i)).collect();
     assert!(zs.iter().all(|&z| z > -1e-9), "{zs:?}");
-    let flat_bottom = s.mesh.triangles.iter().any(|t| t.iter().all(|&i| z(i).abs() < 1e-9));
+    let flat_bottom = s
+        .mesh
+        .triangles
+        .iter()
+        .any(|t| t.iter().all(|&i| z(i).abs() < 1e-9));
     assert!(!flat_bottom);
     // a plate read whole: nothing refused, nothing drawn here
     let whole = import(plate().as_bytes(), &lim).expect("reads");

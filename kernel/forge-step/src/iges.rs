@@ -639,6 +639,7 @@ pub fn import(text: &[u8], lim: &Limits) -> Result<Imported, ImportError> {
         match built {
             Ok(()) => match finish(proto, f.resolution, lim, &mut stats) {
                 Ok((body, mass, mesh)) => solids.push(Solid {
+                    colour: None,
                     entity: *id as u32,
                     name: String::new(),
                     body,
@@ -671,6 +672,7 @@ pub fn import(text: &[u8], lim: &Limits) -> Result<Imported, ImportError> {
         solids,
         refusals,
         occurrences: Vec::new(),
+        products: Vec::new(),
         schema: "IGES".into(),
         system: String::new(),
         stats,

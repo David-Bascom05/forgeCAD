@@ -1243,6 +1243,7 @@ pub fn import(text: &[u8], lim: &Limits) -> Result<Imported, ImportError> {
         let proto = std::mem::take(&mut r.p);
         match finish(proto, 1e-3, lim, &mut r.stats) {
             Ok((body, mass, mesh)) => solids.push(Solid {
+                colour: None,
                 entity: c.shape as u32,
                 name: String::new(),
                 body,
@@ -1263,6 +1264,7 @@ pub fn import(text: &[u8], lim: &Limits) -> Result<Imported, ImportError> {
         solids,
         refusals,
         occurrences: Vec::new(),
+        products: Vec::new(),
         schema: "OpenCascade brep".into(),
         system: String::new(),
         stats: r.stats,

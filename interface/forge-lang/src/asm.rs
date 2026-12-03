@@ -22,6 +22,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod portable;
+pub use portable::PortableAssembly;
+
 /// Built-ins of an assembly document.
 pub const NAMES: &[&str] = &[
     "part",
@@ -56,6 +59,10 @@ pub const NAMES: &[&str] = &[
     "std",
     "ground",
 ];
+
+/// Built-ins only an assembly document reads (`bom`, `explode`, `cut` with `through:`): looked
+/// for only there, so a part's calls pay nothing for them.
+pub const OWN: &[&str] = &["bom", "explode", "cut"];
 
 /// Built-ins of a part file, for assemblies to use.
 pub const PART_NAMES: &[&str] = &["anchor", "anchor_kind"];
@@ -180,6 +187,8 @@ pub struct InstDef {
     pub reference: bool,
     pub suppressed: bool,
     pub sub: bool,
+    /// `subassembly(.., flexible: true)`: solved in this document, not placed rigid.
+    pub flexible: bool,
     pub span: Span,
 }
 
@@ -280,6 +289,37 @@ pub struct Doc {
     pub variants: BTreeMap<String, Variant>,
     /// The document's wire harnesses, as written (`harness.rs`).
     pub harnesses: Vec<crate::harness::HarnessDef>,
+    /// Its BOM's spec, exploded views and cuts, when it has any: boxed, so a part's evaluation
+    /// carries a pointer for them.
+    pub more: Option<Box<DocMore>>,
+}
+
+/// What an assembly document says beyond its parts and links.
+#[derive(Clone, Debug, Default)]
+pub struct DocMore {
+    /// Its bill of materials' columns and level (`bom(..)`), if it says.
+    pub bom: Option<crate::bom::Spec>,
+    /// Its saved exploded views (`NAME = explode((OCC, DIR, D), ..)`).
+    pub explodes: Vec<crate::explode::View>,
+    /// Its cuts (`NAME = cut(TOOL, through: [..])`), in order.
+    pub cuts: Vec<CutDef>,
+}
+
+impl Doc {
+    /// Its `more`, made where it has none yet.
+    pub fn more(&mut self) -> &mut DocMore {
+        self.more.get_or_insert_with(Default::default)
+    }
+}
+
+/// An assembly cut: the tool occurrence's solid taken out of each occurrence it goes through (and
+/// what is placed under them), where the solve put them; the part files are untouched.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CutDef {
+    pub id: String,
+    pub tool: String,
+    pub through: Vec<String>,
+    pub span: Span,
 }
 
 /// A part file placed as something other than its default part.
@@ -292,6 +332,8 @@ pub enum Variant {
         name: String,
         args: Vec<(String, Literal)>,
     },
+    /// One of its configurations (`part(FILE, config: "large")`): its table's row.
+    Config(String),
 }
 
 impl Variant {
@@ -306,6 +348,7 @@ impl Variant {
         match self {
             Variant::With(xs) => format!("with:{}", args(xs)),
             Variant::Component { name, args: xs } => format!("{name}({})", args(xs)),
+            Variant::Config(row) => format!("config:{row}"),
         }
     }
 }
@@ -660,6 +703,7 @@ pub fn constant(name: &str) -> Option<Value> {
     NAMES
         .iter()
         .chain(PART_NAMES)
+        .chain(OWN)
         .find(|n| **n == name)
         .map(|n| Value::Builtin(n))
 }
@@ -841,6 +885,17 @@ pub fn call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> Opti
         return Some(part_call(ev, name, args, span));
     }
     if !NAMES.contains(&name) {
+        // an assembly document's own (`bom`, `explode`, `cut` with `through:`): asked only
+        // there, so a part's calls take the path they took before
+        if ev.asm.is_some()
+            && OWN.contains(&name)
+            && (name != "cut"
+                || args
+                    .iter()
+                    .any(|a| a.name.as_ref().is_some_and(|n| n.0 == "through")))
+        {
+            return Some(asm_call(ev, name, args, span));
+        }
         return None;
     }
     let shared = crate::builtins::builtin(name).is_some() || crate::builtins::constant(name).is_some();
@@ -902,6 +957,8 @@ fn asm_call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
                     "suppressed",
                     "with",
                     "version",
+                    "config",
+                    "flexible",
                 ],
                 args,
                 span,
@@ -932,6 +989,20 @@ fn asm_call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
                 }
                 Some(o) => return Err(wrong(a.span("with"), "a file's params by name", Ty::Map, &o)),
             };
+            // one configuration of a part family: `part("plate.fg", config: "large")`
+            let config = match a.opt("config") {
+                None => None,
+                Some(Value::Str(s)) => Some(s.to_string()),
+                Some(o) => return Err(wrong(a.span("config"), "a configuration's name", Ty::Str, &o)),
+            };
+            if config.is_some() && !with.is_empty() {
+                return Err(Error::NotWith {
+                    span: a.span("config"),
+                    func: "part",
+                    arg: "config",
+                    with: "with (give the params in the configuration's row)",
+                });
+            }
             // a file, a used file's component, or a call of a component of this document
             let file_arg = match (a.req("file")?, pinned) {
                 (Value::Str(s), Some(n)) if !s.starts_with('#') => {
@@ -968,7 +1039,13 @@ fn asm_call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
                         &Value::Str(s),
                     ));
                 }
-                Value::Str(s) if with.is_empty() => (s.to_string(), Source::File, None),
+                Value::Str(s) if with.is_empty() && config.is_none() => (s.to_string(), Source::File, None),
+                Value::Str(s) if with.is_empty() => {
+                    let v = Variant::Config(config.clone().expect("given"));
+                    let k = format!("{s}|{}", v.key());
+                    doc(ev).variants.insert(k.clone(), v);
+                    (k, Source::File, None)
+                }
                 Value::Str(s) => {
                     let v = Variant::With(with.clone());
                     let k = format!("{s}|{}", v.key());
@@ -1043,8 +1120,11 @@ fn asm_call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
             };
             let (ground, reference, suppressed) =
                 (a.flag("ground")?, a.flag("reference")?, a.flag("suppressed")?);
+            let flexible = a.flag("flexible")?;
             let auto = source == Source::Inline && a.opt("ground").is_none();
             let id = ev.take_id(name, span)?;
+            // the configuration's state suppresses this occurrence
+            let suppressed = suppressed || crate::configs::instance_state(ev, &id) == Some("suppressed");
             ev.record(
                 &id,
                 if name == "part" { "instance" } else { "subassembly" },
@@ -1054,6 +1134,14 @@ fn asm_call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
             let is_sub = eval
                 .as_ref()
                 .is_some_and(|e| ev.comps.iter().any(|c| &c.eval_key == e && c.sub));
+            // only a subassembly has joints of its own to free
+            if flexible && name != "subassembly" && !is_sub {
+                return Err(Error::BadValue {
+                    span: a.span("flexible"),
+                    what: "flexible: a part's (only a subassembly can be flexible)",
+                    value: 1.0,
+                });
+            }
             doc(ev).insts.push(InstDef {
                 id: id.clone(),
                 file,
@@ -1065,6 +1153,7 @@ fn asm_call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
                 reference,
                 suppressed,
                 sub: name == "subassembly" || is_sub,
+                flexible,
                 span,
             });
             if auto {
@@ -1073,6 +1162,157 @@ fn asm_call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
             Ok(asm(AsmVal::Inst(id)))
         }
         "std" => std_part(ev, args, span),
+        "cut" => {
+            let a = Args::bind(ev, name, &["tool", "through"], args, span)?;
+            let tool = inst_of(&a.req("tool")?, a.span("tool"), "a cut's tool")?;
+            let through = match a.req("through")? {
+                Value::List(xs) | Value::Tuple(xs) => xs
+                    .iter()
+                    .map(|x| inst_of(x, a.span("through"), "an occurrence a cut goes through"))
+                    .collect::<R<Vec<_>>>()?,
+                x => vec![inst_of(
+                    &x,
+                    a.span("through"),
+                    "an occurrence a cut goes through",
+                )?],
+            };
+            if through.contains(&tool) {
+                return Err(Error::BadValue {
+                    span: a.span("through"),
+                    what: "a cut through its own tool",
+                    value: 0.0,
+                });
+            }
+            let id = ev.take_id(name, span)?;
+            ev.record(&id, "cut", span, vec![]);
+            doc(ev).more().cuts.push(CutDef {
+                id: id.clone(),
+                tool,
+                through,
+                span,
+            });
+            Ok(asm(AsmVal::Item(id)))
+        }
+        "explode" => {
+            let id = ev.take_id(name, span)?;
+            let mut steps = vec![];
+            for x in args {
+                if x.name.is_some() {
+                    return Err(Error::UnknownArg {
+                        span: x.value.span,
+                        func: name,
+                        arg: x.name.as_ref().map_or_else(String::new, |n| n.0.clone()),
+                    });
+                }
+                // a step: (what moves, along, by)
+                let v = ev.expr(&x.value)?;
+                let sp = x.value.span;
+                let Value::Tuple(t) = &v else {
+                    return Err(wrong(
+                        sp,
+                        "an exploded view's step: (occurrences, direction, distance)",
+                        Ty::Tuple,
+                        &v,
+                    ));
+                };
+                if t.len() != 3 {
+                    return Err(wrong(
+                        sp,
+                        "an exploded view's step: (occurrences, direction, distance)",
+                        Ty::Tuple,
+                        &v,
+                    ));
+                }
+                let occs = match &t[0] {
+                    Value::List(xs) | Value::Tuple(xs) => xs
+                        .iter()
+                        .map(|x| inst_of(x, sp, "a step's occurrence"))
+                        .collect::<R<Vec<_>>>()?,
+                    x => vec![inst_of(x, sp, "a step's occurrence")?],
+                };
+                let along = vec3(&t[1], sp, "a step's direction")?;
+                let along = along.normalize().ok_or(Error::BadValue {
+                    span: sp,
+                    what: "a step's direction",
+                    value: 0.0,
+                })?;
+                let by = num_of(t[2].clone(), &[Dim::Length], sp, "a step's distance")?.v;
+                let g = along.get();
+                steps.push(crate::explode::Step {
+                    occs,
+                    along: [g.x as f32, g.y as f32, g.z as f32],
+                    by: by as f32,
+                });
+            }
+            if steps.is_empty() {
+                return Err(Error::MissingArg {
+                    span,
+                    func: name,
+                    arg: "step",
+                });
+            }
+            doc(ev).more().explodes.push(crate::explode::View {
+                name: id.clone(),
+                steps,
+            });
+            Ok(asm(AsmVal::Item(id)))
+        }
+        "bom" => {
+            let a = Args::bind(ev, name, &["columns", "level"], args, span)?;
+            let bad = |span: Span, why: String| Error::Bom { span, why };
+            let id = ev.take_id(name, span)?;
+            let mut spec = crate::bom::Spec {
+                span: Some(span),
+                id: (!id.contains('@')).then_some(id),
+                ..Default::default()
+            };
+            if let Some(v) = a.opt("columns") {
+                let sp = a.span("columns");
+                let Value::List(items) = &v else {
+                    return Err(wrong(sp, "a BOM's columns", Ty::List, &v));
+                };
+                spec.columns.clear();
+                for it in items.iter() {
+                    let Value::Str(w) = it else {
+                        return Err(wrong(sp, "a BOM column", Ty::Str, it));
+                    };
+                    let c = crate::bom::Column::of(w).ok_or_else(|| {
+                        bad(
+                            sp,
+                            format!(
+                                "no column \"{w}\": one of {}, or custom.NAME",
+                                crate::bom::Column::words().join(", ")
+                            ),
+                        )
+                    })?;
+                    if spec.columns.contains(&c) {
+                        return Err(bad(sp, format!("the column \"{w}\" twice")));
+                    }
+                    spec.columns.push(c);
+                }
+                if spec.columns.is_empty() {
+                    return Err(bad(sp, "no columns".into()));
+                }
+            }
+            if let Some(v) = a.opt("level") {
+                spec.level = match &v {
+                    Value::Str(s) if &**s == "flat" => crate::bom::Level::Flat,
+                    Value::Str(s) if &**s == "top" => crate::bom::Level::Top,
+                    Value::Str(s) => {
+                        return Err(bad(
+                            a.span("level"),
+                            format!("no level \"{s}\": \"top\" or \"flat\""),
+                        ));
+                    }
+                    o => return Err(wrong(a.span("level"), "a BOM's level", Ty::Str, o)),
+                };
+            }
+            if doc(ev).more().bom.is_some() {
+                return Err(bad(span, "a second bom(..): a document has one".into()));
+            }
+            doc(ev).more().bom = Some(spec);
+            Ok(Value::Bool(true))
+        }
         // `ground(X)`: an occurrence, or a body of this document, held where it is written
         "ground" => {
             let (args, ends) = with_body_ends(ev, args)?;
@@ -1436,6 +1676,7 @@ fn std_part(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
     };
     let (ground, reference, suppressed) = (a.flag("ground")?, a.flag("reference")?, a.flag("suppressed")?);
     let id = ev.take_id("part", span)?;
+    let suppressed = suppressed || crate::configs::instance_state(ev, &id) == Some("suppressed");
     crate::stdparts::check(&spec, at).map_err(|err| Located {
         err,
         id: Some(id.clone()),
@@ -1452,6 +1693,7 @@ fn std_part(ev: &mut Eval, args: &[Arg], span: Span) -> R<Value> {
         reference,
         suppressed,
         sub: false,
+        flexible: false,
         span,
     });
     Ok(asm(AsmVal::Inst(id)))
@@ -1634,6 +1876,10 @@ pub enum FileProblem {
     NoParam {
         param: String,
     },
+    /// `config:` names no row of the file's table of configurations (or it has none).
+    NoConfig {
+        why: String,
+    },
     /// A used file has no component of this name.
     NoComponent {
         name: String,
@@ -1712,6 +1958,11 @@ pub enum Issue {
     CyclicAssembly {
         file: String,
     },
+    /// `subassembly(.., flexible: true)` placed rigid all the same, and why.
+    FlexibleRigid {
+        id: String,
+        why: String,
+    },
     PartChanged {
         file: String,
     },
@@ -1745,6 +1996,10 @@ pub enum Issue {
         measured: f64,
         cmp: Cmp,
         limit: f64,
+        /// An `=`'s tolerance (`+- T`), 0 for none.
+        tol: f64,
+        /// The limit is an angle: the numbers are radians, said in degrees.
+        deg: bool,
     },
     UnknownMetric {
         metric: String,
@@ -1854,12 +2109,33 @@ fn note(span: Span, issue: Issue) -> Error {
 }
 
 impl Issue {
+    /// What a person may want under the text: a failed expect's line as written
+    /// (`expect interferences = 0`), its text being in words.
+    pub fn detail(&self) -> Option<String> {
+        match self {
+            Issue::ExpectFailed {
+                metric,
+                cmp,
+                limit,
+                tol,
+                deg,
+                ..
+            } => Some(format!(
+                "expect {}",
+                crate::expect_words::raw_in(metric, *cmp, *limit, *tol, *deg)
+            )),
+            Issue::Inside { issue, .. } => issue.detail(),
+            _ => None,
+        }
+    }
+
     pub fn level(&self) -> Level {
         match self {
             Issue::Redundant { .. }
             | Issue::Interference { .. }
             | Issue::ShallowEngagement { .. }
-            | Issue::PartChanged { .. } => Level::Warning,
+            | Issue::PartChanged { .. }
+            | Issue::FlexibleRigid { .. } => Level::Warning,
             Issue::IntendedContact { .. } => Level::Info,
             Issue::Inside { issue, .. } => issue.level(),
             Issue::Harness(p) => p.level(),
@@ -1885,6 +2161,7 @@ impl Issue {
             Issue::DuplicateItem { .. } => "DuplicateItem",
             Issue::SelfLink { .. } => "SelfLink",
             Issue::CyclicAssembly { .. } => "CyclicAssembly",
+            Issue::FlexibleRigid { .. } => "FlexibleRigid",
             Issue::PartChanged { .. } => "PartChanged",
             Issue::Interference { .. } => "Interference",
             Issue::IntendedContact { .. } => "IntendedContact",
@@ -2020,6 +2297,7 @@ fn issue_text(i: &Issue) -> String {
             FileProblem::Cyclic => format!("{file} contains itself"),
             FileProblem::NoBody { body } => format!("{file} has no body {body}"),
             FileProblem::NoParam { param } => format!("{file} has no shared param {param} for with:"),
+            FileProblem::NoConfig { why } => format!("{file}: config: {why}"),
             FileProblem::NoComponent { name } => format!("{file} has no component {name}"),
             FileProblem::NoHistory => format!("{file} has no versions: its folder keeps no history"),
             FileProblem::NoVersion {
@@ -2099,6 +2377,7 @@ fn issue_text(i: &Issue) -> String {
         Issue::DuplicateItem { id } => format!("{id} is made twice"),
         Issue::SelfLink { item } => format!("{item} joins a reference to itself"),
         Issue::CyclicAssembly { file } => format!("{file} contains itself"),
+        Issue::FlexibleRigid { id, why } => format!("{id} is placed rigid: {why}"),
         Issue::PartChanged { file } => format!("{file} is not the version pinned"),
         Issue::Interference {
             a,
@@ -2130,7 +2409,9 @@ fn issue_text(i: &Issue) -> String {
             measured,
             cmp,
             limit,
-        } => format!("expect {metric}: {measured} is not {cmp:?} {limit}"),
+            tol,
+            deg,
+        } => crate::expect_words::words_in(metric, *cmp, *limit, *tol, *measured, *deg),
         Issue::ExpectUnevaluable { metric, why } => {
             format!("expect {metric} cannot be measured: {}", why.text())
         }
@@ -2242,6 +2523,7 @@ fn issue_data(i: &Issue) -> Vec<(&'static str, Json)> {
         Issue::DuplicateItem { id } => vec![("id", s(id))],
         Issue::SelfLink { item } => vec![("item", s(item))],
         Issue::CyclicAssembly { file } | Issue::PartChanged { file } => vec![("file", s(file))],
+        Issue::FlexibleRigid { id, why } => vec![("id", s(id)), ("why", s(why))],
         Issue::Interference {
             a,
             b,
@@ -2283,11 +2565,18 @@ fn issue_data(i: &Issue) -> Vec<(&'static str, Json)> {
             measured,
             cmp,
             limit,
+            tol,
+            deg,
         } => vec![
             ("metric", s(metric)),
             ("measured", (*measured).into()),
             ("cmp", s(&format!("{cmp:?}"))),
             ("limit", (*limit).into()),
+            ("tol", (*tol).into()),
+            (
+                "expect",
+                s(&crate::expect_words::raw_in(metric, *cmp, *limit, *tol, *deg)),
+            ),
         ],
         Issue::UnknownMetric { metric } => vec![("metric", s(metric))],
         Issue::ExpectUnevaluable { metric, why } => {
@@ -2306,6 +2595,7 @@ fn issue_data(i: &Issue) -> Vec<(&'static str, Json)> {
 
 /// A part file, built, with the references assemblies asked of it.
 pub struct PartLoad {
+    inputs: LoadInputs,
     pub hash: fa::ContentHash,
     pub body: Option<forge_topo::Body>,
     pub refs: BTreeMap<String, Result<fa::Reference, fa::AnchorFault>>,
@@ -2329,6 +2619,87 @@ pub struct PartLoad {
     pub tooling: Option<Arc<forge_topo::Body>>,
     /// Its anchors, when asked for (`Options::comp_anchors`): its faces named as it names them.
     pub anchors: Option<Arc<crate::anchors::Anchors>>,
+    /// Built geometry a host provided in place of the file (a hosted part this user may see in
+    /// the assembly but not open: [`provide_part`]). Shown, measured and mated to; never edited.
+    pub provided: bool,
+}
+
+/// A part a host provides as built geometry where its file cannot be read (research/hosted/
+/// DESIGN.md §17.10: a part shared with a user only through an assembly they can see; the server
+/// sends its body and named anchors, never its source).
+#[derive(Clone, Debug)]
+pub struct ProvidedPart {
+    pub body: forge_topo::Body,
+    /// Its declared anchors, by name.
+    pub refs: Vec<(String, fa::Reference)>,
+    /// What the geometry is (the server's content hash of the part and its kernel).
+    pub hash: u64,
+}
+
+fn provided_parts() -> &'static std::sync::Mutex<HashMap<std::path::PathBuf, Arc<ProvidedPart>>> {
+    static P: std::sync::OnceLock<std::sync::Mutex<HashMap<std::path::PathBuf, Arc<ProvidedPart>>>> =
+        std::sync::OnceLock::new();
+    P.get_or_init(Default::default)
+}
+
+/// The geometry to use for the part file at `path` while it cannot be read (an absolute path,
+/// as the assembly locates it). None: forget it.
+pub fn provide_part(path: std::path::PathBuf, part: Option<ProvidedPart>) {
+    let mut m = provided_parts().lock().unwrap_or_else(|e| e.into_inner());
+    match part {
+        Some(p) => {
+            m.insert(path, Arc::new(p));
+        }
+        None => {
+            m.remove(&path);
+        }
+    }
+}
+
+fn provided_part(path: &str) -> Option<Arc<ProvidedPart>> {
+    // nothing to look up unless a host provided something (the LOCAL path never has)
+    let m = provided_parts().lock().unwrap_or_else(|e| e.into_inner());
+    if m.is_empty() {
+        return None;
+    }
+    m.get(std::path::Path::new(path)).cloned()
+}
+
+/// The load of a part a host provides at `path` (as a part-load loop has it: `?file` for one not
+/// located, beside `dir`), if one is provided there. Out of line and cold: the LOCAL path only
+/// pays the call, and only for a part whose file it could not read.
+#[cold]
+#[inline(never)]
+fn provided_for(
+    path: &str,
+    dir: &Option<std::path::PathBuf>,
+    refs: &[String],
+    meshes: bool,
+) -> Option<Arc<PartLoad>> {
+    let pp = match (path.strip_prefix('?'), dir) {
+        (Some(rest), Some(d)) => provided_part(&d.join(rest).to_string_lossy()),
+        _ => provided_part(path),
+    }?;
+    Some(Arc::new(provided_load(&pp, refs, meshes)))
+}
+
+/// A provided part's load: its body, its anchors as references, nothing of its source.
+fn provided_load(p: &ProvidedPart, refs: &[String], mesh: bool) -> PartLoad {
+    let mut out = empty_load(&format!("provided:{:016x}", p.hash));
+    out.provided = true;
+    out.ident = p.hash as u128;
+    out.body = Some(p.body.clone());
+    for r in refs {
+        let got = p.refs.iter().find(|(n, _)| n == r).map(|x| x.1);
+        out.refs.insert(
+            r.clone(),
+            got.ok_or(fa::AnchorFault::EntityGone { entity: r.clone() }),
+        );
+    }
+    if mesh {
+        out.mesh = out.body.as_ref().and_then(interference_mesh);
+    }
+    out
 }
 
 /// A call's params' values and the trace of each.
@@ -2350,6 +2721,39 @@ type PartKey = (
 );
 /// A subassembly document evaluated, and its errors.
 type SubLoad = (Doc, Vec<Error>);
+
+#[derive(Default)]
+struct LoadInputs {
+    files: crate::deps::Deps,
+    libraries: crate::deps::Libraries,
+}
+
+impl LoadInputs {
+    fn capture<T>(make: impl FnOnce() -> T) -> (T, Self) {
+        let files = crate::deps::watch();
+        let libraries = crate::deps::libraries();
+        let value = make();
+        (
+            value,
+            Self {
+                files: files.done(),
+                libraries: libraries.done(),
+            },
+        )
+    }
+
+    fn replay(&self) {
+        crate::deps::merge(&self.files);
+        crate::deps::libraries_used(&self.libraries);
+    }
+}
+
+struct SubEntry {
+    doc: Arc<SubLoad>,
+    inputs: LoadInputs,
+}
+
+type SubEntries = BTreeMap<(String, u64, Option<std::path::PathBuf>), Arc<SubEntry>>;
 
 /// A subassembly file holding components of its own: its evaluation, built, and each call's
 /// document by its path, where its in-file parts are made (as this document's are here).
@@ -2426,7 +2830,7 @@ pub struct AsmCache {
     /// This document's own components, by file key: the stage they were read from (kept, so
     /// equal only while the build is), the text and questions, the load.
     infile: BTreeMap<String, InFile>,
-    subs: BTreeMap<(String, u64, Option<std::path::PathBuf>), Arc<SubLoad>>,
+    subs: SubEntries,
     last: Option<Live>,
     /// Parts runs on other threads build at once (`at` runs): each built by one of them only.
     pool: Option<Arc<PartPool>>,
@@ -2487,13 +2891,33 @@ impl AsmCache {
     }
 }
 
-/// A solve kept for the next run: when only drive values change, the solver re-solves only the
-/// partitions they reach and the checker re-tests only what moved.
+/// A solve and checker kept for compatible edits of the same built parts and subassemblies.
 struct Live {
-    key: Vec<usize>,
+    dir: Option<std::path::PathBuf>,
+    fence: Option<std::path::PathBuf>,
+    key: Vec<Arc<PartLoad>>,
+    subs: Vec<Arc<SubEntry>>,
+    /// The original file reads, before any per-occurrence variant edits. A
+    /// producer crossing a thread boundary validates each observation again.
+    sources: Vec<crate::deps::Deps>,
+    bindings: Option<DocBindings>,
     asm: fa::Assembly,
     solver: fa::Solver<Arc<fa::Catalog>>,
     checker: Checker<Arc<fa::Catalog>, Arc<BrepExact>>,
+}
+
+fn observed_source<T>(sources: &mut Vec<crate::deps::Deps>, read: impl FnOnce() -> T) -> T {
+    let watch = crate::deps::watching().then(crate::deps::watch);
+    let value = read();
+    if let Some(watch) = watch {
+        sources.push(watch.done());
+    }
+    value
+}
+
+fn frame_words(f: Frame) -> [u64; 12] {
+    let (o, x, y, z) = (f.origin, f.x().get(), f.y().get(), f.z().get());
+    [o.x, o.y, o.z, x.x, x.y, x.z, y.x, y.y, y.z, z.x, z.y, z.z].map(f64::to_bits)
 }
 
 fn text_hash(text: &str) -> u64 {
@@ -2564,36 +2988,83 @@ pub(crate) fn locate(
         if p.extension().is_none_or(|x| x != "fg") {
             return None;
         }
-        return crate::pins::locate(&p);
-    }
-    let key = (dir.clone(), fence.clone(), file.to_string());
-    let hit = LOCATED.with(|m| m.borrow().as_ref().and_then(|m| m.get(&key).cloned()));
-    let found = hit.unwrap_or_else(|| {
-        let found = locate_now(dir, fence, file);
-        LOCATED.with(|m| {
-            if let Some(m) = m.borrow_mut().as_mut() {
-                m.insert(key, found.clone());
+        LOCATED.with(|cache| {
+            if let Some(scope) = cache.borrow_mut().as_mut() {
+                scope.used_pin |= scope.collecting;
             }
         });
-        found
-    });
-    // read only once the fence, kind and size let it through; else only whether it is there
-    if !file.starts_with(crate::stdparts::KEY) {
-        match (&found, dir) {
-            (Some(p), _) => crate::deps::file(p),
-            (None, Some(d)) => crate::deps::looked(&d.join(file)),
-            (None, None) => {}
-        }
+        return crate::pins::locate(&p);
     }
-    found
+    LOCATED.with(|m| {
+        let mut cache = m.borrow_mut();
+        let mut once;
+        let resolution = if let Some(cache) = cache.as_mut() {
+            let key = (dir.clone(), fence.clone(), file.to_string());
+            let recording = cache.collecting;
+            let resolution = cache
+                .files
+                .entry(key)
+                .or_insert_with(|| LocatedFile::new(dir, fence, file));
+            resolution.in_document |= recording;
+            resolution
+        } else {
+            once = LocatedFile::new(dir, fence, file);
+            &mut once
+        };
+        if crate::deps::watching()
+            && !file.starts_with(crate::stdparts::KEY)
+            && let Some(dir) = dir
+        {
+            // A fresh nested watch must receive this dependency even when a
+            // previous watch (or unwatched lookup) already resolved the file.
+            if let Some(observed) = &resolution.observed {
+                crate::deps::replay(observed);
+            } else {
+                let watch = crate::deps::watch();
+                crate::deps::assembly_lookup(&dir.join(file), fence.as_deref(), resolution.target.as_deref());
+                resolution.observed = Some(watch.done());
+            }
+        }
+        resolution.target.clone()
+    })
 }
 
 type LocateKey = (Option<std::path::PathBuf>, Option<std::path::PathBuf>, String);
 
+struct LocatedFile {
+    target: Option<std::path::PathBuf>,
+    observed: Option<crate::deps::Deps>,
+    in_document: bool,
+}
+
+impl LocatedFile {
+    fn new(dir: &Option<std::path::PathBuf>, fence: &Option<std::path::PathBuf>, file: &str) -> Self {
+        let target = if file.starts_with(crate::stdparts::KEY) {
+            crate::stdparts::text_of(file).map(|_| std::path::PathBuf::from(file))
+        } else {
+            dir.as_ref()
+                .and_then(|d| locate_file(&d.join(file), fence.as_deref()))
+        };
+        Self {
+            target,
+            observed: None,
+            in_document: false,
+        }
+    }
+}
+
+type DocBindings = HashMap<LocateKey, Option<std::path::PathBuf>>;
+
+#[derive(Default)]
+struct LocatedFiles {
+    files: HashMap<LocateKey, LocatedFile>,
+    used_pin: bool,
+    collecting: bool,
+}
+
 thread_local! {
     /// Files located during one assembly's finish (its `at` runs too): each path resolved once.
-    static LOCATED: std::cell::RefCell<Option<HashMap<LocateKey, Option<std::path::PathBuf>>>> =
-        const { std::cell::RefCell::new(None) };
+    static LOCATED: std::cell::RefCell<Option<LocatedFiles>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Keeps `locate`'s answers while alive; the outermost one clears them.
@@ -2605,7 +3076,7 @@ impl LocateScope {
             let mut m = m.borrow_mut();
             let outer = m.is_none();
             if outer {
-                *m = Some(HashMap::new());
+                *m = Some(LocatedFiles::default());
             }
             outer
         }))
@@ -2620,26 +3091,58 @@ impl Drop for LocateScope {
     }
 }
 
-fn locate_now(
-    dir: &Option<std::path::PathBuf>,
-    fence: &Option<std::path::PathBuf>,
-    file: &str,
-) -> Option<std::path::PathBuf> {
-    // a standard part's key stands for its generated text, wherever the document is
-    if file.starts_with(crate::stdparts::KEY) {
-        return crate::stdparts::text_of(file).map(|_| std::path::PathBuf::from(file));
+#[cfg(test)]
+mod locate_tests {
+    use super::*;
+
+    #[test]
+    fn repeated_lookups_replay_one_observation_into_each_watch_and_expire_with_the_solve() {
+        let dir = forge_dirs::temp_dir().join(format!("forge-locate-scope-{}", forge_dirs::process_id()));
+        forge_dirs::fs::create_dir_all(&dir).unwrap();
+        let dir = forge_dirs::fs::canonicalize(dir).unwrap();
+        let part = dir.join("part.fg");
+        let root = Some(dir.clone());
+        forge_dirs::fs::write(&part, "old").unwrap();
+        {
+            let _scope = LocateScope::enter();
+            // Resolving before the first watch must not lose the dependency.
+            assert_eq!(locate(&root, &root, "part.fg").as_ref(), Some(&part));
+            let outer = crate::deps::watch();
+            let first = crate::deps::watch();
+            locate(&root, &root, "part.fg");
+            let original = first.done();
+            assert!(original.current() && !original.is_empty());
+            forge_dirs::fs::write(&part, "new").unwrap();
+            let inner = crate::deps::watch();
+            for _ in 0..50_000 {
+                locate(&root, &root, "part.fg");
+            }
+            assert_eq!(inner.done(), original);
+            assert!(!original.current());
+            // If a loader actually reads newer bytes, replay must preserve that read.
+            crate::deps::read(&part, Some(b"new"));
+            locate(&root, &root, "part.fg");
+            assert!(outer.done().current());
+        }
+        let _scope = LocateScope::enter();
+        let new = crate::deps::watch();
+        locate(&root, &root, "part.fg");
+        assert!(new.done().current());
+        let _ = forge_dirs::fs::remove_dir_all(dir);
     }
-    let p = forge_dirs::fs::canonicalize(dir.as_ref()?.join(file)).ok()?;
-    if p.extension().is_none_or(|x| x != "fg") {
+}
+
+/// Resolve only an admissible assembly input; this check never opens the file.
+pub(crate) fn locate_file(
+    path: &std::path::Path,
+    fence: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
+    let p = forge_dirs::fs::canonicalize(path).ok()?;
+    if fence.is_some_and(|f| !p.starts_with(f)) || p.extension().is_none_or(|x| x != "fg") {
         return None;
     }
     let meta = forge_dirs::fs::metadata(&p).ok()?;
     if !meta.is_file() || meta.len() > LIMIT {
-        return None;
-    }
-    if let Some(f) = fence
-        && !p.starts_with(f)
-    {
         return None;
     }
     Some(p)
@@ -2714,7 +3217,20 @@ fn located(dir: &Option<std::path::PathBuf>, fence: &Option<std::path::PathBuf>,
     if let Some((path, variant)) = variant_split(file) {
         return format!("{}|{variant}", located(dir, fence, path));
     }
-    locate(dir, fence, file).map_or_else(|| unlocated(file), |p| p.to_string_lossy().to_string())
+    locate(dir, fence, file).map_or_else(
+        || provided_place(dir, file).unwrap_or_else(|| unlocated(file)),
+        |p| p.to_string_lossy().to_string(),
+    )
+}
+
+/// The place of a part a host provides (its file is not here to locate), if one is provided there.
+/// Out of line and cold: a normal build never comes here with anything provided.
+#[cold]
+#[inline(never)]
+fn provided_place(dir: &Option<std::path::PathBuf>, file: &str) -> Option<String> {
+    let place = dir.as_ref()?.join(file);
+    let m = provided_parts().lock().unwrap_or_else(|e| e.into_inner());
+    (!m.is_empty() && m.contains_key(&place)).then(|| place.to_string_lossy().into_owned())
 }
 
 /// The expression a reference path is in the part: `shank.axis`, `bolt[2].axis`, `vtap.lf`.
@@ -2857,6 +3373,70 @@ pub fn part_anchors(text: &str, dir: Option<std::path::PathBuf>) -> Vec<(String,
         .collect()
 }
 
+/// A part file's declared anchors as references (kind and frame), by name: what a server sends
+/// with a part it provides as built geometry.
+pub fn part_refs(text: &str, dir: Option<std::path::PathBuf>) -> Vec<(String, fa::Reference)> {
+    let p = load_part_with(text, dir, None, &[], &[], false, (false, false));
+    p.refs
+        .into_iter()
+        .filter_map(|(n, r)| r.ok().map(|r| (n, r)))
+        .collect()
+}
+
+/// A part's built geometry as exact-as-STEP-allows text, with its anchors: the server's side of
+/// [`provide_part`] (the source never leaves the server). Err: the part does not build.
+pub fn part_as_step(
+    text: &str,
+    dir: Option<std::path::PathBuf>,
+) -> Result<(String, Vec<(String, fa::Reference)>), String> {
+    let opts = crate::Options {
+        dir: dir.clone(),
+        ..crate::Options::default()
+    };
+    let (run, _) = crate::run(text, opts, Default::default());
+    let body = run.body.as_ref().ok_or("the part builds no body")?;
+    let e = forge_step::write::export(body, &forge_step::write::Options::default())
+        .map_err(|e| format!("{e:?}"))?;
+    Ok((e.text, part_refs(text, dir)))
+}
+
+/// The client's side: a provided part made from the server's STEP text and anchors.
+pub fn provided_from_step(
+    step: &[u8],
+    refs: Vec<(String, fa::Reference)>,
+    hash: u64,
+) -> Result<ProvidedPart, String> {
+    let im = forge_step::read::import(step, &Default::default()).map_err(|e| format!("{e:?}"))?;
+    let mut solids = im.solids.into_iter();
+    let mut body = solids.next().ok_or("the STEP holds no solid")?.body;
+    for s in solids {
+        body.append(&s.body);
+    }
+    Ok(ProvidedPart { body, refs, hash })
+}
+
+/// One reference's frame on a part file (`plate.end`, `bore.axis`), in the part's own space, as
+/// an assembly's joint would read it; or why not.
+pub fn part_ref_frame(text: &str, dir: Option<std::path::PathBuf>, reference: &str) -> Result<Frame, String> {
+    let p = load_part_with(
+        text,
+        dir,
+        None,
+        &[reference.to_string()],
+        &[],
+        false,
+        (false, false),
+    );
+    match p.refs.get(reference) {
+        Some(Ok(r)) => Ok(r.frame),
+        Some(Err(e)) => Err(format!("{e:?}")),
+        None => Err(match p.errors.first() {
+            Some(e) => e.text(),
+            None => format!("no {reference} on the part"),
+        }),
+    }
+}
+
 fn load_part_with(
     text: &str,
     dir: Option<std::path::PathBuf>,
@@ -2869,6 +3449,7 @@ fn load_part_with(
 ) -> PartLoad {
     let hash = content_hash(text);
     let mut out = PartLoad {
+        inputs: LoadInputs::default(),
         hash,
         body: None,
         refs: BTreeMap::new(),
@@ -2884,6 +3465,7 @@ fn load_part_with(
         threads: vec![],
         tooling: None,
         anchors: None,
+        provided: false,
     };
     let watch = crate::deps::watch();
     let prog = match crate::syntax::parse(text) {
@@ -3031,7 +3613,7 @@ fn variant_text<'d>(
     dir: &Option<std::path::PathBuf>,
     fence: &Option<std::path::PathBuf>,
     file: &str,
-) -> Result<(String, Option<&'d Variant>, Option<String>), String> {
+) -> Result<(String, Option<&'d Variant>, Option<String>), FileProblem> {
     let path = variant_split(file).map_or(file, |x| x.0).to_string();
     let variant = d
         .variants
@@ -3059,9 +3641,12 @@ fn variant_text<'d>(
                     },
                     &here,
                 )
-                .map_err(|_| n.clone())?;
+                .map_err(|_| FileProblem::NoParam { param: n.clone() })?;
             }
             Some(t)
+        }
+        (Some(t), Some(Variant::Config(row))) => {
+            Some(crate::configs::choose(&t, row).map_err(|e| FileProblem::NoConfig { why: e.to_string() })?)
         }
         (t, _) => t,
     };
@@ -3081,7 +3666,7 @@ fn make_load(
     (cosmetic, mesh, anchors): (bool, bool, bool),
 ) -> PartLoad {
     let parent = std::path::Path::new(path).parent().map(|p| p.to_path_buf());
-    match variant {
+    let (mut load, inputs) = LoadInputs::capture(|| match variant {
         Some(Variant::Component { name, args }) => {
             load_component(text, parent, fence.clone(), name, args, refs, (mesh, anchors))
         }
@@ -3094,7 +3679,9 @@ fn make_load(
             mesh,
             (cosmetic, anchors),
         ),
-    }
+    });
+    load.inputs = inputs;
+    load
 }
 
 /// One component of a part file, called with `args` (the rest its defaults), as a part: its
@@ -3223,8 +3810,10 @@ pub struct AsmTimings {
     pub solve_ms: f64,
     pub overlap_ms: f64,
     pub expects_ms: f64,
-    /// Whether the solve and the overlap check reused the last run's (an edit of drives only).
+    /// The existing solver and checker handled an unchanged document, drives or ground poses.
     pub incremental: bool,
+    /// A changed root placement was applied to the existing solved occurrence inventory.
+    pub ground_pose_update: bool,
     /// Runs made for `expect .. at`: one per distinct set of params.
     pub at_runs: usize,
     /// Part files built, these runs together: one per file or standard part key, however many
@@ -3304,8 +3893,24 @@ pub struct AsmOut {
     pub occ_anchors: Vec<Option<Arc<crate::anchors::Anchors>>>,
     /// The document's wire harnesses, routed on the solved assembly.
     pub harnesses: Vec<crate::harness::HarnessOut>,
+    /// The BOM's spec, the saved exploded views and the cuts made: boxed, so a run carries a
+    /// pointer for them.
+    pub more: Box<AsmMore>,
     /// With `Options::kin`: the bodies, joints and relations as solved, for an export.
     pub kin: Option<crate::kin::Kin>,
+}
+
+/// What an assembly run gives beyond its solve: the BOM's spec, its saved exploded views, its
+/// cuts and the occurrences each cut.
+#[derive(Clone, Debug, Default)]
+pub struct AsmMore {
+    /// The bill of materials' columns and level the document asks for (`bom(..)`), else the
+    /// default's.
+    pub bom_spec: crate::bom::Spec,
+    /// The document's saved exploded views, by name.
+    pub explodes: Vec<crate::explode::View>,
+    /// Each assembly cut, and the occurrences it cut (by path).
+    pub cuts: Vec<(String, Vec<String>)>,
 }
 
 /// A part or subassembly occurrence, as a browser lists it.
@@ -3319,6 +3924,8 @@ pub struct InstOut {
     /// Grounded in its own document.
     pub ground: bool,
     pub suppressed: bool,
+    /// A subassembly its document solves (`flexible: true`).
+    pub flexible: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -3429,6 +4036,9 @@ fn build_doc(
                 pin: None,
             })
         };
+        if i.flexible {
+            out.flexible.push(fa::InstanceId(hid(&i.id)));
+        }
         out.instances.push(fa::Instance {
             id: fa::InstanceId(hid(&i.id)),
             of,
@@ -3586,6 +4196,7 @@ fn structure(
     depth: usize,
     insts: &mut Vec<InstOut>,
     links: &mut Vec<LinkOut>,
+    locals: &mut BTreeMap<(usize, usize), Frame>,
 ) {
     let join = |id: &str| {
         if owner.is_empty() {
@@ -3610,13 +4221,14 @@ fn structure(
             sub: i.sub,
             ground: i.ground,
             suppressed: i.suppressed,
+            flexible: i.flexible,
         });
         // a cycle is refused elsewhere; a bound keeps this from following one
         if i.sub
             && depth < 16
             && let Some((s, sdir)) = sub_of(dir, &i.file)
         {
-            structure(&s.0, &path, &sdir, fence, subs, depth + 1, insts, links);
+            structure(&s.0, &path, &sdir, fence, subs, depth + 1, insts, links, locals);
         }
     }
     // an end's occurrence path through subassemblies, and the anchor left on it
@@ -3642,6 +4254,11 @@ fn structure(
         (join(&names.join(".")), path_text(segs))
     };
     for l in &d.links {
+        for (side, end) in [&l.a, &l.b].into_iter().enumerate() {
+            if let Some(reference) = end.local {
+                locals.insert((links.len(), side), reference.frame);
+            }
+        }
         let (family, kind) = match l.kind {
             LinkKind::Joint(k) => (LinkFamily::Joint, k.name()),
             LinkKind::Constraint(k) => (LinkFamily::Constraint, k.name()),
@@ -3746,6 +4363,8 @@ pub fn finish(
 
     // subassemblies, depth first, each document once; a cycle is refused
     let mut subs: BTreeMap<String, Arc<SubLoad>> = BTreeMap::new();
+    let mut sub_inputs = Vec::new();
+    let mut sources = Vec::new();
     let mut envs: BTreeMap<String, FileEnv> = BTreeMap::new();
     let mut stack: Vec<(Doc, Option<std::path::PathBuf>, Vec<String>)> =
         vec![(d.clone(), dir.clone(), vec![])];
@@ -3813,7 +4432,7 @@ pub fn finish(
             if subs.contains_key(&key) {
                 continue;
             }
-            let Some(text) = read_capped(&p) else {
+            let Some(text) = observed_source(&mut sources, || read_capped(&p)) else {
                 ev.errors.push(note(
                     i.span,
                     Issue::PartFile {
@@ -3825,8 +4444,11 @@ pub fn finish(
             };
             let parent = p.parent().map(|x| x.to_path_buf());
             let ck = (key.clone(), text_hash(&text), fence.clone());
-            let loaded = match cache.subs.get(&ck) {
-                Some(x) => x.clone(),
+            let entry = match cache.subs.get(&ck).filter(|x| x.inputs.files.current()) {
+                Some(x) => {
+                    x.inputs.replay();
+                    x.clone()
+                }
                 None => {
                     let is_asm = crate::syntax::parse(&text).is_ok_and(|p| has_components(&p));
                     if !is_asm {
@@ -3839,11 +4461,18 @@ pub fn finish(
                         ));
                         continue;
                     }
-                    let x = Arc::new(load_sub(&text, parent.clone(), fence.clone()));
+                    let (doc, inputs) =
+                        LoadInputs::capture(|| load_sub(&text, parent.clone(), fence.clone()));
+                    let x = Arc::new(SubEntry {
+                        doc: Arc::new(doc),
+                        inputs,
+                    });
                     cache.subs.insert(ck, x.clone());
                     x
                 }
             };
+            let loaded = Arc::clone(&entry.doc);
+            sub_inputs.push(entry);
             // components of its own: the file evaluated and built as a document, its parts made
             // there, named through it
             let own = |r: &RefDef| loaded.0.insts.iter().any(|x| x.id == r.inst);
@@ -3897,6 +4526,17 @@ pub fn finish(
             }
         }
     }
+    // Only build_doc's resolutions affect its output. A cold child may have
+    // located more files while evaluating its own program than a retained child.
+    LOCATED.with(|m| {
+        let mut m = m.borrow_mut();
+        let scope = m.as_mut().expect("assembly locate scope");
+        scope.collecting = true;
+        scope.used_pin = false;
+        for file in scope.files.values_mut() {
+            file.in_document = false;
+        }
+    });
     let top = build_doc(&d, &dir, &fence, &dir, &subs, &mut want, &mut names);
     let mut catalog = fa::Catalog::default();
     // each subassembly's fit and rule names, for what its fits say when used from here
@@ -3919,6 +4559,27 @@ pub fn finish(
         );
         catalog.assemblies.insert(doc, a);
     }
+
+    // build_doc uses the evaluated subdocuments, the root/fence and the
+    // resolved file names (including the descent through nested anchors).
+    // For ordinary external documents the distinct resolutions and retained
+    // document owners prove the entire catalog without revisiting each instance.
+    let bindings = LOCATED.with(|m| {
+        let mut m = m.borrow_mut();
+        let scope = m.as_mut().expect("assembly locate scope");
+        scope.collecting = false;
+        if subs.len() != sub_inputs.len() || !envs.is_empty() || scope.used_pin {
+            return None;
+        }
+        Some(
+            scope
+                .files
+                .iter()
+                .filter(|(_, f)| f.in_document)
+                .map(|(key, file)| (key.clone(), file.target.clone()))
+                .collect::<DocBindings>(),
+        )
+    });
 
     // what other runs sharing the pool ask of the same files: a first pass only says what it
     // would ask; a run then asks each of its files for everything any of them asks
@@ -3950,7 +4611,7 @@ pub fn finish(
 
     // parts: built once per text and question, by file
     let mut exact = BrepExact::default();
-    let mut loads: Vec<usize> = vec![];
+    let mut loads = Vec::new();
     let mut part_docs: BTreeMap<String, Arc<crate::props::PartSummary>> = BTreeMap::new();
     let mut tooling: BTreeMap<String, Arc<forge_topo::Body>> = BTreeMap::new();
     let mut anchors_of: BTreeMap<String, Arc<crate::anchors::Anchors>> = BTreeMap::new();
@@ -4011,6 +4672,9 @@ pub fn finish(
             mine = true;
             make()
         });
+        if !mine && !l.inputs.files.current() {
+            return (make(), true);
+        }
         (l.clone(), mine)
     });
     for ((ck, _), (l, mine)) in missing.into_iter().zip(built) {
@@ -4045,56 +4709,71 @@ pub fn finish(
                 None => Arc::new(empty_load(file)),
             }
         } else {
-            let (path, variant, text) = match variant_text(&d, &dir, &fence, file) {
+            let source = observed_source(&mut sources, || variant_text(&d, &dir, &fence, file));
+            let (path, variant, text) = match source {
                 Ok(x) => x,
-                Err(n) => {
+                Err(problem) => {
                     ev.errors.push(note(
                         span,
                         Issue::PartFile {
                             file: shown.clone(),
-                            problem: FileProblem::NoParam { param: n },
+                            problem,
                         },
                     ));
                     continue;
                 }
             };
-            let Some(text) = text else {
-                // located and read but no Forge file, or never located
-                let problem = match std::path::Path::new(&path) {
-                    p if p.is_absolute() && forge_dirs::fs::symlink_metadata(p).is_ok() => read_problem(p),
-                    _ => named.map_or(FileProblem::Missing, |i| not_located(&dir, &fence, &i.file)),
+            // a part the host provides as built geometry where its file cannot be read (a hosted
+            // part not shared with this user on its own: its body, never its source)
+            // (only where the file is not there: no work on a normal build)
+            if text.is_none()
+                && let Some(l) = provided_for(&path, &dir, &refs, opts.meshes)
+            {
+                l
+            } else {
+                let Some(text) = text else {
+                    // located and read but no Forge file, or never located
+                    let problem = match std::path::Path::new(&path) {
+                        p if p.is_absolute() && forge_dirs::fs::symlink_metadata(p).is_ok() => {
+                            read_problem(p)
+                        }
+                        _ => named.map_or(FileProblem::Missing, |i| not_located(&dir, &fence, &i.file)),
+                    };
+                    ev.errors
+                        .push(note(span, Issue::PartFile { file: shown, problem }));
+                    continue;
                 };
-                ev.errors
-                    .push(note(span, Issue::PartFile { file: shown, problem }));
-                continue;
-            };
-            let ck = (
-                file.clone(),
-                text_hash(&text),
-                refs.clone(),
-                bodies.clone(),
-                fence.clone(),
-                (opts.cosmetic_threads, opts.meshes, opts.comp_anchors),
-            );
-            match cache.parts.get(&ck) {
-                Some(l) => l.clone(),
-                None => {
-                    let l = Arc::new(make_load(
-                        &text,
-                        &path,
-                        variant,
-                        &fence,
-                        &refs,
-                        &bodies,
-                        (opts.cosmetic_threads, opts.meshes, opts.comp_anchors),
-                    ));
-                    cache.parts.insert(ck, l.clone());
-                    t.built += 1;
-                    l
+                let ck = (
+                    file.clone(),
+                    text_hash(&text),
+                    refs.clone(),
+                    bodies.clone(),
+                    fence.clone(),
+                    (opts.cosmetic_threads, opts.meshes, opts.comp_anchors),
+                );
+                match cache.parts.get(&ck).filter(|l| l.inputs.files.current()) {
+                    Some(l) => {
+                        l.inputs.replay();
+                        l.clone()
+                    }
+                    None => {
+                        let l = Arc::new(make_load(
+                            &text,
+                            &path,
+                            variant,
+                            &fence,
+                            &refs,
+                            &bodies,
+                            (opts.cosmetic_threads, opts.meshes, opts.comp_anchors),
+                        ));
+                        cache.parts.insert(ck, l.clone());
+                        t.built += 1;
+                        l
+                    }
                 }
             }
         };
-        loads.push(Arc::as_ptr(&load) as usize);
+        loads.push(Arc::clone(&load));
         if load.declared {
             ev.errors.push(note(
                 span,
@@ -4164,13 +4843,17 @@ pub fn finish(
                 },
             );
             if let Some(b) = body {
-                exact.idents.insert(
-                    (doc.clone(), k),
-                    crate::store::key("body", |h| {
-                        h.u128(load.ident);
-                        h.word(k);
-                    }),
-                );
+                // A linked component call has no verified solid identity. Hashing its
+                // zero sentinel with a body name would alias unrelated exact volumes.
+                if load.ident != 0 {
+                    exact.idents.insert(
+                        (doc.clone(), k),
+                        crate::store::key("body", |h| {
+                            h.u128(load.ident);
+                            h.word(k);
+                        }),
+                    );
+                }
                 exact.bodies.insert((doc.clone(), k), b);
             }
         }
@@ -4202,12 +4885,21 @@ pub fn finish(
     let t2 = Instant::now();
     // the same document but for drive values: compared in place, nothing cloned
     let same_drives_only = |old: &fa::Assembly, new: &fa::Assembly| {
-        old.instances == new.instances
+        old.instances.len() == new.instances.len()
+            && old.instances.iter().zip(&new.instances).all(|(a, b)| {
+                a.id == b.id
+                    && a.of == b.of
+                    && a.ground == b.ground
+                    && a.suppressed == b.suppressed
+                    && a.reference == b.reference
+                    && frame_words(a.pose) == frame_words(b.pose)
+            })
             && old.constraints == new.constraints
             && old.relations == new.relations
             && old.fits == new.fits
             && old.fit_rules == new.fit_rules
             && old.rank == new.rank
+            && old.flexible == new.flexible
             && old.joints.len() == new.joints.len()
             && old.joints.iter().zip(&new.joints).all(|(a, b)| {
                 a.id == b.id
@@ -4226,24 +4918,63 @@ pub fn finish(
         .step
         .as_ref()
         .map(|name| fa::step::export(&top, name, &catalog, &exact.bodies).map_err(|e| format!("{e:?}")));
-    let live = cache
-        .last
-        .take()
-        .filter(|l| l.key == loads && same_drives_only(&l.asm, &top));
-    let mut live = match live {
-        Some(mut l) => {
-            let mut changed = vec![];
+    let same_arcs = |old: &[Arc<PartLoad>]| {
+        old.len() == loads.len() && old.iter().zip(&loads).all(|(a, b)| Arc::ptr_eq(a, b))
+    };
+    let retained = cache.last.take().filter(|l| {
+        // Strong references prove each load is the one used by the checker. An
+        // allocator reusing the address of a replaced component proves nothing.
+        l.dir == dir
+            && l.fence == fence
+            && same_arcs(&l.key)
+            && l.subs.len() == sub_inputs.len()
+            && l.subs.iter().zip(&sub_inputs).all(|(a, b)| Arc::ptr_eq(a, b))
+            && l.checker.parts().parts.keys().eq(catalog.parts.keys())
+            && match (&l.bindings, &bindings) {
+                (Some(old), Some(new)) => old == new,
+                // Synthesized children lack independent source identities. For
+                // simple placements compare the actual resolved graph, including
+                // signed zero in every frame. More complex inline edits rebuild.
+                _ => {
+                    let old = &l.checker.parts().assemblies;
+                    old == &catalog.assemblies
+                        && old.values().zip(catalog.assemblies.values()).all(|(a, b)| {
+                            a.joints.is_empty()
+                                && a.constraints.is_empty()
+                                && a.relations.is_empty()
+                                && a.fit_rules.is_empty()
+                                && a.instances
+                                    .iter()
+                                    .zip(&b.instances)
+                                    .all(|(x, y)| frame_words(x.pose) == frame_words(y.pose))
+                        })
+                }
+            }
+    });
+    let retained = retained.and_then(|mut l| {
+        if !same_drives_only(&l.asm, &top) {
+            // In-file subassemblies have no independently retained source load.
+            // Rebuild for their placement edits unless all child inputs are proven.
+            if bindings.is_none() || !l.solver.try_ground_pose_update(&top) {
+                return None;
+            }
+            t.ground_pose_update = true;
+        } else {
             for (jo, jn) in l.asm.joints.iter().zip(&top.joints) {
                 for (a, b) in jo.drive.iter().zip(&jn.drive) {
                     if a.1.to_bits() != b.1.to_bits() {
-                        changed.push((jn.id, b.0, b.1));
+                        l.solver.set_drive(jn.id, b.0, b.1);
                     }
                 }
             }
-            for (j, f, v) in changed {
-                l.solver.set_drive(j, f, v);
-            }
+        }
+        Some(l)
+    });
+    let mut live = match retained {
+        Some(mut l) => {
             l.asm = top;
+            l.sources = sources;
+            l.bindings = bindings;
             t.incremental = true;
             l
         }
@@ -4251,7 +4982,12 @@ pub fn finish(
             let catalog = Arc::new(catalog);
             let exact = Arc::new(exact);
             Live {
+                dir: dir.clone(),
+                fence: fence.clone(),
                 key: loads,
+                subs: sub_inputs,
+                sources,
+                bindings,
                 solver: fa::Solver::new(top.clone(), catalog.clone(), fa::Options::default()),
                 asm: top,
                 checker: Checker::new(catalog, exact),
@@ -4355,7 +5091,18 @@ pub fn finish(
         part_docs,
         ..AsmOut::default()
     };
-    structure(&d, "", &dir, &fence, &subs, 0, &mut out.insts, &mut out.links);
+    let mut locals = BTreeMap::new();
+    structure(
+        &d,
+        "",
+        &dir,
+        &fence,
+        &subs,
+        0,
+        &mut out.insts,
+        &mut out.links,
+        &mut locals,
+    );
     out.sources = d.insts.iter().map(|i| (i.id.clone(), i.source)).collect();
     out.evals = d
         .insts
@@ -4428,13 +5175,74 @@ pub fn finish(
         }
     }
     out.bom = bom.into_iter().collect();
+    let more = d.more.as_deref().cloned().unwrap_or_default();
+    out.more.bom_spec = more.bom.clone().unwrap_or_default();
+    out.more.explodes = more.explodes.clone();
+    // the assembly's cuts: each tool's posed solid out of the occurrences it goes through
+    for c in &more.cuts {
+        let Some(t) = out.occurrences.iter().position(|o| o.0 == c.tool) else {
+            continue;
+        };
+        let Some(tp) = out.occ_part.get(t).copied().flatten() else {
+            continue;
+        };
+        let (tool_body, tool_pose) = (out.parts[tp].clone(), out.occurrences[t].2);
+        let mut cut = vec![];
+        for k in 0..out.occurrences.len() {
+            let path = out.occurrences[k].0.clone();
+            if k == t || !c.through.iter().any(|x| crate::explode::moves_with(&path, x)) {
+                continue;
+            }
+            let Some(p) = out.occ_part.get(k).copied().flatten() else {
+                continue;
+            };
+            // the tool in the part's own space
+            let rel = out.occurrences[k].2.inverse().compose(&tool_pose);
+            // every face of the tool moved rigidly: the tool where the part sees it
+            let faces: Vec<forge_topo::Name> = tool_body.face_ids().map(|f| tool_body.face(f).name).collect();
+            let made = forge_ops::direct::move_faces(&tool_body, &faces, &rel, &[])
+                .map_err(|e| format!("{e:?}"))
+                .and_then(|tool| {
+                    forge_bool::boolean(
+                        &out.parts[p],
+                        &tool,
+                        forge_bool::Op::Subtract,
+                        0xC07_0000 + k as u64,
+                    )
+                    .map_err(|e| format!("{e:?}"))
+                });
+            match made {
+                Ok(b) => {
+                    out.parts.push(Arc::new(b));
+                    out.part_idents.push(0);
+                    out.part_threads.push(out.part_threads[p].clone());
+                    out.occ_part[k] = Some(out.parts.len() - 1);
+                    cut.push(path);
+                }
+                // the boolean refused: that occurrence is drawn uncut, and the cut said to do nothing
+                Err(_) => ev.warnings.push(crate::error::Warning::NoEffect {
+                    span: c.span,
+                    id: c.id.clone(),
+                }),
+            }
+        }
+        out.more.cuts.push((c.id.clone(), cut));
+    }
+    if !more.cuts.is_empty() {
+        out.draw = (0..out.occurrences.len())
+            .filter_map(|k| out.occ_part[k].map(|p| (out.parts[p].clone(), out.occurrences[k].2)))
+            .collect();
+    }
     let placed: BTreeMap<String, (Frame, &fa::PartRef)> = sol
         .occurrences
         .iter()
         .map(|o| (occ_name(&o.path), (o.pose, &o.part)))
         .collect();
-    let world = |end: &(String, String)| -> Option<Frame> {
+    let world = |end: &(String, String), key| -> Option<Frame> {
         let (pose, part) = placed.get(&end.0)?;
+        if let Some(local) = locals.get(&key) {
+            return Some(pose.compose(local));
+        }
         if end.1.is_empty() {
             return Some(*pose);
         }
@@ -4448,8 +5256,9 @@ pub fn finish(
     out.link_at = out
         .links
         .iter()
-        .map(|l| match l.family {
-            LinkFamily::Joint | LinkFamily::Constraint => [world(&l.a), world(&l.b)],
+        .enumerate()
+        .map(|(i, l)| match l.family {
+            LinkFamily::Joint | LinkFamily::Constraint => [world(&l.a, (i, 0)), world(&l.b, (i, 1))],
             _ => [None, None],
         })
         .collect();
@@ -4807,8 +5616,9 @@ pub fn finish(
                 });
                 break 'one;
             };
-            let limit = match ev.expr(v) {
-                Ok(Value::Num(n)) => n.v,
+            // an angle's limit (`value(j.turn) = 30deg`): the numbers are radians, said in degrees
+            let (limit, deg) = match ev.expr(v) {
+                Ok(Value::Num(n)) => (n.v, n.dim == crate::values::Dim::Angle),
                 _ => {
                     ev.errors.push(note(s.span, unevaluable(Unevaluable::NoLimit)));
                     out.expects.push(ExpectOut {
@@ -4856,6 +5666,8 @@ pub fn finish(
                         measured,
                         cmp: *c,
                         limit,
+                        tol,
+                        deg,
                     },
                 ));
             }
@@ -5484,6 +6296,16 @@ fn push_diag(ev: &mut Eval, names: &Names, dg: &fa::Diagnostic, d: &Doc) {
             let (n, span) = link(*constraint, *joint);
             (span, Issue::SelfLink { item: n })
         }
+        fa::Diagnostic::FlexibleRigid { id, why } => {
+            let (n, span) = names.inst.get(&id.0).cloned().unwrap_or((String::new(), first));
+            (
+                span,
+                Issue::FlexibleRigid {
+                    id: n,
+                    why: why.to_string(),
+                },
+            )
+        }
         fa::Diagnostic::CyclicAssembly { doc } => (
             first,
             Issue::CyclicAssembly {
@@ -5732,6 +6554,7 @@ pub fn json(out: &AsmOut) -> Json {
                 ("overlap", t.overlap_ms.into()),
                 ("expects", t.expects_ms.into()),
                 ("incremental", t.incremental.into()),
+                ("ground_pose_update", t.ground_pose_update.into()),
                 ("at_runs", t.at_runs.into()),
                 ("built", t.built.into()),
             ]),
@@ -6676,6 +7499,7 @@ fn body_end(ev: &mut Eval, e: &Expr) -> R<Option<RefDef>> {
             reference: false,
             suppressed: false,
             sub: false,
+            flexible: false,
             span,
         });
         doc(ev).auto_ground.insert(owner.clone());
@@ -6756,6 +7580,7 @@ fn in_file(ev: &mut Eval, mut d: Doc) -> Doc {
             reference: false,
             suppressed: false,
             sub: false,
+            flexible: false,
             span: Span { lo: 0, hi: 0 },
         });
     }
@@ -6935,6 +7760,7 @@ fn infile_load_in(
 
 fn empty_load(key: &str) -> PartLoad {
     PartLoad {
+        inputs: LoadInputs::default(),
         hash: content_hash(key),
         body: None,
         refs: BTreeMap::new(),
@@ -6950,6 +7776,7 @@ fn empty_load(key: &str) -> PartLoad {
         threads: vec![],
         tooling: None,
         anchors: None,
+        provided: false,
     }
 }
 

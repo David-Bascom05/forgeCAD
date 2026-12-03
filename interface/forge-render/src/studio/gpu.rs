@@ -114,6 +114,12 @@ pub struct Tracer {
     pub picture_view: wgpu::TextureView,
     trace_group: Option<wgpu::BindGroup>,
     show_group: Option<wgpu::BindGroup>,
+    /// The decals (`decal.rs`): each triangle's bits, the images, the records; and their group.
+    decal_mask: wgpu::Texture,
+    decal_images: wgpu::Texture,
+    decal_records: wgpu::Buffer,
+    decal_sampler: wgpu::Sampler,
+    decal_group: Option<wgpu::BindGroup>,
     denoiser: Denoiser,
     /// Whether `picture` shows the denoised sum.
     pub denoised: bool,
@@ -227,7 +233,22 @@ impl Tracer {
         let empty = |label: &str| storage(device, label, &[0u8; 64], false);
         let (picture, picture_view) = picture(device, size);
         let px = (size.0 * size.1) as usize;
+        let decal_records = uniform(
+            "studio decals",
+            crate::decal::records_bytes(&[], &[]).len() as u64,
+        );
         Tracer {
+            decal_mask: crate::decal::mask_texture(device, queue, &[]),
+            decal_images: crate::decal::upload_layers(device, queue, &[], &[]),
+            decal_records,
+            decal_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("studio decal"),
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                ..Default::default()
+            }),
+            decal_group: None,
             device: device.clone(),
             queue: queue.clone(),
             trace,
@@ -277,6 +298,16 @@ impl Tracer {
         self.tris = storage(&self.device, "studio tris", &bytes(&tris), false);
         self.instances = storage(&self.device, "studio instances", &bytes(&inst), false);
         self.materials = storage(&self.device, "studio materials", &bytes(&mats), false);
+        // the decals: none, a one-texel stand-in the shader never reads past its zero bits
+        let hashes = crate::decal::layers_of(&built.decals);
+        self.decal_mask = crate::decal::mask_texture(&self.device, &self.queue, &built.decal_mask);
+        self.decal_images = crate::decal::upload_layers(&self.device, &self.queue, &built.decals, &hashes);
+        self.queue.write_buffer(
+            &self.decal_records,
+            0,
+            &crate::decal::records_bytes(&built.decals, &hashes),
+        );
+        self.decal_group = None;
         self.top = built.top;
         self.placements = built.instances.len() as u32;
         self.lut_at = at;
@@ -327,6 +358,35 @@ impl Tracer {
     }
 
     fn group(&mut self) {
+        if self.decal_group.is_none() {
+            let images = self.decal_images.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2Array),
+                ..Default::default()
+            });
+            let mask = self.decal_mask.create_view(&Default::default());
+            self.decal_group = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("studio decals"),
+                layout: &self.trace.get_bind_group_layout(1),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&mask),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: self.decal_records.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&images),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::Sampler(&self.decal_sampler),
+                    },
+                ],
+            }));
+        }
         if self.trace_group.is_none() {
             let layout = self.trace.get_bind_group_layout(0);
             let entries: Vec<wgpu::BindGroupEntry> = [
@@ -431,6 +491,7 @@ impl Tracer {
             let mut pass = e.begin_compute_pass(&Default::default());
             pass.set_pipeline(&self.trace);
             pass.set_bind_group(0, self.trace_group.as_ref(), &[]);
+            pass.set_bind_group(1, self.decal_group.as_ref(), &[]);
             pass.dispatch_workgroups(w.div_ceil(8), rows.div_ceil(8), 1);
         }
         self.queue.submit([e.finish()]);

@@ -12,7 +12,12 @@ fn main() {
             let mv = s.display_mesh().ok().map(|m| m.volume());
             println!(
                 "{p} #{} faces {} unverified {:?} mass {:?} mesh volume {:?} max edge tol {:.2e}",
-                s.entity, s.body.faces.len(), s.body.unverified, m, mv, tol
+                s.entity,
+                s.body.faces.len(),
+                s.body.unverified,
+                m,
+                mv,
+                tol
             );
         }
     }

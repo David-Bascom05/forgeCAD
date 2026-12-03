@@ -85,6 +85,7 @@ pub enum Fault {
     Subnormal,
     FarFromOrigin,
     StaircaseOffNodes,
+    CylinderChordUncertified,
 }
 
 impl Fault {
@@ -112,6 +113,7 @@ impl Fault {
             Fault::Subnormal => "a point's coordinate is subnormal",
             Fault::FarFromOrigin => "points too far from the origin for their spread",
             Fault::StaircaseOffNodes => "a grid's staircase off its placed nodes",
+            Fault::CylinderChordUncertified => "a cylinder facet exceeds the requested chord tolerance",
         }
     }
 }

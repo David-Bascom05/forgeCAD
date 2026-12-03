@@ -40,7 +40,12 @@ fn main() {
             };
             let idx = |t: u32, k: usize| {
                 let at = (t as usize * 3 + k) * 4;
-                u32::from_le_bytes([l.indices[at], l.indices[at + 1], l.indices[at + 2], l.indices[at + 3]])
+                u32::from_le_bytes([
+                    l.indices[at],
+                    l.indices[at + 1],
+                    l.indices[at + 2],
+                    l.indices[at + 3],
+                ])
             };
             let (mut against, mut nonfinite, mut badface) = (0usize, 0usize, 0usize);
             let nf = s.body.faces.len() as u32;

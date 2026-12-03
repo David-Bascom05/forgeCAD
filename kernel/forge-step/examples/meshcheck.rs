@@ -30,7 +30,10 @@ fn main() {
                 for &l in &b.face(f).loops {
                     for c in b.lp(l).coedges() {
                         let e = b.edge(b.coedge(c).edge);
-                        face_tol[f.index()] = face_tol[f.index()].max(e.tol).max(b.vertex(e.start).tol).max(b.vertex(e.end).tol);
+                        face_tol[f.index()] = face_tol[f.index()]
+                            .max(e.tol)
+                            .max(b.vertex(e.start).tol)
+                            .max(b.vertex(e.end).tol);
                     }
                 }
             }
@@ -61,7 +64,15 @@ fn main() {
                         .fold(f64::INFINITY, f64::min);
                     let d = surf.distance(x).min(bound);
                     if d / allow > worst && std::env::var_os("MESHCHECK_WHERE").is_some() {
-                        eprintln!("  worse: face {} ratio {:.3} d {:.4} chord {:.4} tol {:.2e} surface {}", f.0, d / allow, d, q.chord, face_tol[f.index()], format!("{:?}", surf).chars().take(120).collect::<String>());
+                        eprintln!(
+                            "  worse: face {} ratio {:.3} d {:.4} chord {:.4} tol {:.2e} surface {}",
+                            f.0,
+                            d / allow,
+                            d,
+                            q.chord,
+                            face_tol[f.index()],
+                            format!("{:?}", surf).chars().take(120).collect::<String>()
+                        );
                     }
                     worst = worst.max(d / allow);
                 }

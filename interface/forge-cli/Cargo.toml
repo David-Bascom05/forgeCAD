@@ -11,6 +11,8 @@ name = "forgecad"
 path = "src/main.rs"
 
 [dependencies]
+forge-fea-lang = { path = "../forge-fea-lang" }
+forge-fea = { path = "../../kernel/forge-fea" }
 forge-dirs = { path = "../../kernel/forge-dirs" }
 forge-workholding-builder = { path = "../forge-workholding-builder" }
 forge-math = { path = "../../kernel/forge-math" }
@@ -27,11 +29,14 @@ forge-cam-import = { path = "../forge-cam-import" }
 forge-lang = { path = "../forge-lang" }
 forge-urdf = { path = "../forge-urdf" }
 forge-cam-lang = { path = "../forge-cam-lang" }
+forge-post = { path = "../../kernel/forge-post" }
 forge-bend-lang = { path = "../forge-bend-lang" }
+forge-machine = { path = "../../kernel/forge-machine" }
 forge-machine-lang = { path = "../forge-machine-lang" }
 forge-machine-builder = { path = "../forge-machine-builder" }
 forge-tooling-builder = { path = "../forge-tooling-builder" }
 forge-turn-lang = { path = "../forge-turn-lang" }
+forge-sheet = { path = "../../kernel/forge-sheet" }
 forge-step = { path = "../../kernel/forge-step" }
 
 [dev-dependencies]

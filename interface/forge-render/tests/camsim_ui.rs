@@ -39,14 +39,32 @@ fn open(file: &Path, size: (f32, f32), sim: bool) -> Option<Headless> {
     };
     h.step();
     h.gui.open(file.to_str().unwrap());
+    // Waited by progress, not by a fixed clock. The run and then its simulation are built on
+    // worker threads, which a busy machine starves: this binary's other tests run at once, and
+    // lavapipe draws every frame on the same CPUs. A fixed 2 min once ran out on the mould
+    // core's finishing simulation (the gpu job of PR #91: 199 s for this file, 76 s on another
+    // run), and the test then failed far from here with "no machining document is open". This
+    // waits while a worker is still busy, up to a 10 min cap that still catches a hang, and says
+    // here which wait never ended.
     let t = std::time::Instant::now();
-    while t.elapsed().as_secs_f64() < 120.0 {
-        let ready = |g: &Gui| run_done(g) && (!sim || g.shell.camsim.is_some());
-        if h.until(ready) {
+    let ready = |g: &Gui| run_done(g) && (!sim || g.shell.camsim.is_some());
+    while !h.until(ready) {
+        let busy = !run_done(&h.gui) || h.gui.shell.camsim_job.running.is_some();
+        if !busy || t.elapsed().as_secs_f64() > 600.0 {
             break;
         }
     }
     assert!(run_done(&h.gui), "never ran: {}", h.gui.shell.status);
+    assert!(
+        !sim || h.gui.shell.camsim.is_some(),
+        "the run was never simulated ({:.0} s, a simulation {})",
+        t.elapsed().as_secs_f64(),
+        if h.gui.shell.camsim_job.running.is_some() {
+            "still running"
+        } else {
+            "not started"
+        }
+    );
     for _ in 0..6 {
         h.step();
     }
@@ -412,11 +430,14 @@ fn the_tool_label_does_not_follow_the_tool() {
         h.placed("camsim:toolnote").is_none(),
         "paused, the pointer elsewhere: no label"
     );
-    h.gui.camsim_command("label=1").unwrap();
-    for _ in 0..4 {
-        h.step();
-    }
-    assert!(h.placed("camsim:toolnote").is_some(), "asked for: shown");
+    // back to the same moment, paused: how far it played above is the machine's speed (a frame's
+    // step is the clock's), and a tool left near the view's edge has no room beside it for the
+    // label. Then asked for, it is drawn the next frame; waited for by the clock all the same
+    h.gui.camsim_command("op=2;at=0.5;label=1").unwrap();
+    assert!(
+        h.until(|g| g.shell.place("camsim:toolnote").is_some()),
+        "asked for: shown"
+    );
     // a window of the workspace open over the view (the tool library here; an op dialog the
     // same): nothing of the simulation's floats behind it
     h.gui.shell.cam.as_mut().unwrap().tools_open = true;
@@ -473,8 +494,16 @@ fn the_flange_on_a_haas_vf2() {
     let src = std::fs::read_to_string(machined().join("flange_cam.fg"))
         .unwrap()
         .replace("machine(\"generic-vmc3\")", "machine(\"haas-vf-2\")")
-        .replace("at: (0, 0, -250)", "at: (-381, -203, -400)")
-        .replace("post: \"fanuc\"", "post: \"haas\"");
+        // held in a vise, and placed by the sim: the vise's base on the table, the work offset
+        // from that (David: "why no vise? it's floating")
+        .replace(
+            ", at: (0, 0, -250))",
+            ", fixture: vise(\"generic-vise-150\", across: \"y\", clamp: 3))",
+        )
+        .replace("post: \"fanuc\"", "post: \"haas\"")
+        // 6 below the part, 3 of it in the jaws: the profile's 0.5 mm break-through stays 2.5
+        // above them
+        .replace("below: 3)", "below: 6)");
     std::fs::write(dir.join("flange_vf2_cam.fg"), src).unwrap();
     let Some(mut h) = open(&dir.join("flange_vf2_cam.fg"), (1400.0, 860.0), true) else {
         return;
@@ -498,7 +527,25 @@ fn the_flange_on_a_haas_vf2() {
         .expect("the VF-2 runs it");
     assert_eq!(mv.run.def.name, "haas-vf-2");
     assert!(mv.markers.is_empty(), "{:?}", mv.markers.first().map(|m| &m.text));
+    assert_eq!(mv.run.seat, Some(0.0), "the vise on the table");
+    let notes = forge_render::gui_camsim_panel::machine_notes(h.gui.shell.camsim.as_ref().unwrap());
+    assert!(notes.iter().all(|n| !n.contains("No workholding")), "{notes:?}");
     shot(&mut h, "native-machine-01-vf2-flange-1400x860");
+    // close on the vise: the stock in its jaws, the vise on the table
+    h.gui
+        .camsim_command("at=0;part=solid;paths=0;fixture=1;machine=1;follow=0;fit=holding")
+        .unwrap();
+    // low and from the front: the vise's base on the table's top
+    if let Some(v) = h.gui.view.as_mut() {
+        v.nav.camera.pitch = 8f32.to_radians();
+        v.nav.camera.dist *= 1.6;
+        v.mark_dirty();
+    }
+    shot(&mut h, "native-machine-04-vf2-vise-1400x860");
+    // the geometry the collision check takes, see-through over what is drawn
+    h.gui.camsim_command("checked=1;machine=1;fit=machine").unwrap();
+    shot(&mut h, "native-machine-05-vf2-checked-1400x860");
+    h.gui.camsim_command("checked=0").unwrap();
     // the operator's view: the eye stays put in the machine, so as the table carries the part
     // the target moves in the part's frame by just the table's travel
     let target = |h: &Headless| h.gui.view.as_ref().unwrap().nav.camera.target;

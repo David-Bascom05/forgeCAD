@@ -2131,40 +2131,44 @@ fn number_at(prog: &[Stmt], at: u32) -> Option<Span> {
 }
 
 /// Every expression of `stmts`, nested ones too.
-fn walk_exprs<'s>(stmts: &'s [Stmt], f: &mut dyn FnMut(&'s Expr)) {
-    fn expr<'s>(e: &'s Expr, f: &mut dyn FnMut(&'s Expr)) {
-        f(e);
-        match &e.kind {
-            ExprKind::List(xs) | ExprKind::Tuple(xs) => xs.iter().for_each(|x| expr(x, f)),
-            ExprKind::Map(xs) => xs.iter().for_each(|x| expr(&x.1, f)),
-            ExprKind::Comp { item, iter, cond, .. } => {
-                expr(item, f);
-                expr(iter, f);
-                if let Some(c) = cond {
-                    expr(c, f);
-                }
+/// `e` and every expression inside it, in order.
+pub fn walk_expr<'s>(e: &'s Expr, f: &mut dyn FnMut(&'s Expr)) {
+    f(e);
+    match &e.kind {
+        ExprKind::List(xs) | ExprKind::Tuple(xs) => xs.iter().for_each(|x| walk_expr(x, f)),
+        ExprKind::Map(xs) => xs.iter().for_each(|x| walk_expr(&x.1, f)),
+        ExprKind::Comp { item, iter, cond, .. } => {
+            walk_expr(item, f);
+            walk_expr(iter, f);
+            if let Some(c) = cond {
+                walk_expr(c, f);
             }
-            ExprKind::Range { lo, hi, .. } => {
-                expr(lo, f);
-                expr(hi, f);
-            }
-            ExprKind::Bin(_, a, b) | ExprKind::Index(a, b) => {
-                expr(a, f);
-                expr(b, f);
-            }
-            ExprKind::Neg(a) | ExprKind::Not(a) | ExprKind::Attr(a, _) => expr(a, f),
-            ExprKind::Call(c, args) => {
-                expr(c, f);
-                args.iter().for_each(|a| expr(&a.value, f));
-            }
-            ExprKind::If { cond, then, other } => {
-                expr(cond, f);
-                expr(then, f);
-                expr(other, f);
-            }
-            ExprKind::Num(..) | ExprKind::Str(_) | ExprKind::Bool(_) | ExprKind::Name(_) => {}
         }
+        ExprKind::Range { lo, hi, .. } => {
+            walk_expr(lo, f);
+            walk_expr(hi, f);
+        }
+        ExprKind::Bin(_, a, b) | ExprKind::Index(a, b) => {
+            walk_expr(a, f);
+            walk_expr(b, f);
+        }
+        ExprKind::Neg(a) | ExprKind::Not(a) | ExprKind::Attr(a, _) => walk_expr(a, f),
+        ExprKind::Call(c, args) => {
+            walk_expr(c, f);
+            args.iter().for_each(|a| walk_expr(&a.value, f));
+        }
+        ExprKind::If { cond, then, other } => {
+            walk_expr(cond, f);
+            walk_expr(then, f);
+            walk_expr(other, f);
+        }
+        ExprKind::Num(..) | ExprKind::Str(_) | ExprKind::Bool(_) | ExprKind::Name(_) => {}
     }
+}
+
+/// Every expression of `stmts`, nested statements' too.
+pub fn walk_exprs<'s>(stmts: &'s [Stmt], f: &mut dyn FnMut(&'s Expr)) {
+    let expr = walk_expr;
     walk(stmts, &mut |s| match &s.kind {
         StmtKind::Shared { value, .. }
         | StmtKind::Param { value, .. }

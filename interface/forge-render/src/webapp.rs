@@ -30,15 +30,25 @@ extern "C" {
     /// The page's: a file of the project written (its bytes) or removed (null), to keep.
     #[wasm_bindgen(js_namespace = window, js_name = forge_fs_changed)]
     fn page_changed(path: &str, bytes: Option<Uint8Array>);
+    #[wasm_bindgen(js_namespace = window, js_name = forge_study_write)]
+    fn page_study_write(path: &str, bytes: Uint8Array, ticket: u32);
     /// The page's: File > Open (the project's files, or one from the computer).
     #[wasm_bindgen(js_namespace = window, js_name = forge_pick)]
     fn page_pick();
+    /// The page's: File > Import…, a file from the computer picked (its bytes to `app_import`).
+    #[wasm_bindgen(js_namespace = window, js_name = forge_import)]
+    fn page_import();
     /// The page's: a file handed to the person as a download (a photo, a recording).
     #[wasm_bindgen(js_namespace = window, js_name = forge_download)]
     fn page_download(name: &str, bytes: Uint8Array);
+    /// The page's: a PDF printed by the browser (a hidden frame's print dialog).
+    #[wasm_bindgen(js_namespace = window, js_name = forge_print)]
+    fn page_print(name: &str, bytes: Uint8Array);
     /// The page's: File > Save As, a name asked for.
     #[wasm_bindgen(js_namespace = window, js_name = forge_save_as)]
     fn page_save_as(name: &str);
+    #[wasm_bindgen(js_namespace=window,js_name=forge_pick_datasheet)]
+    fn pick_datasheet(path: &str, id: &str);
     /// The page's: save files the app exports (NC programs): its save picker, else a download;
     /// several in one zip. `json`: {name, files: [{path, text}]}.
     #[wasm_bindgen(js_namespace = window, js_name = forge_export)]
@@ -57,18 +67,22 @@ enum Ask {
     Exported(String),
     Open(String),
     SaveAs(String),
+    Pdf(String, String, Vec<u8>),
     Save,
     /// Files arrived behind the first frame: the open part built again (what it read may be new).
     Rebuild,
+    CheckFiles,
     Apply(forge_lang::error::Op),
     /// The next frame's pixels, for the page (`app_pixels`).
     Pixels(js_sys::Function),
+    MeshSignature(js_sys::Function),
     /// An environment by name (`?env=`), entered once the document has built.
     Env(String),
     /// The Bend Simulation at a step and an instant in it.
     BendAt(u32, f64),
     /// A file the app wrote that the page's storage refused or lost: (project path, why).
     StoreFailed(String, String),
+    StudyStored(u32, Option<String>),
     /// The page's word for the status line (a link's file it would not open, say).
     Say(String),
     /// A link's file waits for the project's files (`?open=`): said, the empty view spinning.
@@ -93,10 +107,15 @@ enum Ask {
     /// A picture pasted or dropped on the page, for the agent (`app_agent_picture`).
     AgentPicture(Vec<u8>),
     Studio(String),
+    /// A file picked for File > Import (its name and bytes): the Import dialog.
+    Import(String, Vec<u8>),
+    /// The Import dialog's job held from starting (tests, screenshots), or let go.
+    ImportHold(bool),
 }
 
 thread_local! {
     static INBOX: RefCell<Vec<Ask>> = const { RefCell::new(Vec::new()) };
+    static FILE_CHECK_QUEUED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static WAKE: RefCell<Option<EventLoopProxy<Msg>>> = const { RefCell::new(None) };
     /// The app's state as the page reads it (`app_state`), made after each frame.
     static STATE: RefCell<String> = RefCell::new("{\"ready\":false}".into());
@@ -119,7 +138,14 @@ pub fn app_audit(on: bool) {
 
 /// What the UI audit reads of a frame: what there is to click and what is open.
 fn audit_json(g: &Gui) -> Json {
-    let rect = |r: egui::Rect| Json::Arr(vec![num(r.left() as f64), num(r.top() as f64), num(r.width() as f64), num(r.height() as f64)]);
+    let rect = |r: egui::Rect| {
+        Json::Arr(vec![
+            num(r.left() as f64),
+            num(r.top() as f64),
+            num(r.width() as f64),
+            num(r.height() as f64),
+        ])
+    };
     let tools = g
         .shell
         .ribbon_live()
@@ -136,7 +162,15 @@ fn audit_json(g: &Gui) -> Json {
         m.areas()
             .visible_layer_ids()
             .into_iter()
-            .filter_map(|l| m.area_rect(l.id).map(|r| Json::Arr(vec![format!("{:?}", l.order).into(), format!("{:x}", l.id.value()).into(), rect(r)])))
+            .filter_map(|l| {
+                m.area_rect(l.id).map(|r| {
+                    Json::Arr(vec![
+                        format!("{:?}", l.order).into(),
+                        format!("{:x}", l.id.value()).into(),
+                        rect(r),
+                    ])
+                })
+            })
             .collect()
     });
     let focus = g.ctx.memory(|m| m.focused()).is_some();
@@ -399,8 +433,14 @@ impl Host {
         use wgpu::CurrentSurfaceTexture as T;
         // paced: drawn again once a frame's GPU work is done (its callback wakes the loop and asks
         // for the frame); input meanwhile waits in `input`, taken by the frame that's drawn
-        if self.in_flight.out.load(Relaxed) >= IN_FLIGHT && now_ms() - self.submitted < 1000.0 {
-            self.in_flight.skipped.store(true, Relaxed);
+        let since = now_ms() - self.submitted;
+        if self.in_flight.out.load(Relaxed) >= IN_FLIGHT && since < 1000.0 {
+            // a done callback wakes the loop for it; past the second the frame is drawn whatever
+            // is out, so a wake is set for then too: a callback that comes late or never must
+            // not leave input waiting with nothing to draw it (a lost click in the threaded build)
+            if !self.in_flight.skipped.swap(true, Relaxed) {
+                later(1000.0 - since + 1.0);
+            }
             return;
         }
         // the canvas's pixels checked each frame: not every change of the pixel ratio comes as an
@@ -495,21 +535,56 @@ impl Host {
         for a in out.host {
             match a {
                 Action::Open | Action::Sheet(crate::shell::sheet::SheetCmd::NewPart) => page_pick(),
+                Action::Import => page_import(),
+                Action::AttachDatasheet => {
+                    if let Some((p, id)) = self
+                        .gui
+                        .shell
+                        .electronics
+                        .as_ref()
+                        .and_then(|e| e.attachment_target())
+                    {
+                        pick_datasheet(&p, &id);
+                    }
+                }
                 Action::SaveAs => page_save_as(&self.gui.shell.name),
                 // File > Export STL / 3MF / OBJ: built here and handed to the browser's downloads
                 // (it did nothing: the desktop's file dialog has no page counterpart)
-                Action::ExportMesh(f) => {
-                    let Some(s) = &self.gui.fg else { continue };
-                    let name = format!("{}.{}", self.gui.shell.name.trim_end_matches(".fg"), f.ext());
-                    self.gui.shell.status = match crate::fg::mesh_file(&s.src, s.path.as_deref(), &name, f) {
-                        Ok((bytes, said)) => {
+                // a board's fabrication package or a schematic's PDF, to the browser's downloads
+                Action::Eda(c) => {
+                    self.gui.shell.status = match self.gui.eda_export(c) {
+                        Ok((name, bytes, said)) => {
                             page_download(&name, Uint8Array::from(&bytes[..]));
-                            said.replacen("Exported", "Downloaded", 1)
+                            format!("Downloaded {name}: {said}")
                         }
                         Err(e) => format!("Not exported: {e}"),
                     };
                 }
+                Action::ExportMesh(f) => {
+                    let Some(s) = &self.gui.fg else { continue };
+                    let name = format!("{}.{}", self.gui.shell.name.trim_end_matches(".fg"), f.ext());
+                    let said = match crate::fg::mesh_file(&s.src, s.path.as_deref(), &name, f) {
+                        Ok((bytes, said)) => {
+                            page_download(&name, Uint8Array::from(&bytes[..]));
+                            said.replacen("Exported", "Downloaded", 1)
+                        }
+                        // refused (a failed build, an invalid solid): nothing downloaded, the
+                        // Issues window up on why
+                        Err(e) => format!("Not exported: {e}"),
+                    };
+                    self.gui.export_said(said);
+                }
                 _ => {}
+            }
+        }
+        // a file made to keep: the browser's download
+        if let Some(o) = self.gui.shell.offer.take() {
+            if o.print {
+                page_print(&o.name, Uint8Array::from(&o.bytes[..]));
+                self.gui.shell.status = format!("{}: the browser's print dialog", o.name);
+            } else {
+                page_download(&o.name, Uint8Array::from(&o.bytes[..]));
+                self.gui.shell.status = format!("Downloaded {}", o.name);
             }
         }
         if let Some(w) = &mut self.gui.shell.cam
@@ -549,6 +624,16 @@ impl Host {
         for a in INBOX.with(|b| std::mem::take(&mut *b.borrow_mut())) {
             match a {
                 Ask::Open(p) => self.gui.open(&p),
+                // a page's part files go to its project's folder, where it keeps its files
+                Ask::Import(name, bytes) => {
+                    self.gui
+                        .import_bytes(&name, bytes, crate::agent::bridge::MOUNT.into(), true)
+                }
+                Ask::ImportHold(on) => {
+                    if let Some(d) = &mut self.gui.shell.import {
+                        d.hold = on;
+                    }
+                }
                 Ask::Waiting(f) => {
                     self.gui.shell.status = crate::shell::empty::waiting_words(&f);
                     self.gui.shell.waiting = Some(f);
@@ -566,6 +651,11 @@ impl Host {
                     }
                 }
                 Ask::SaveAs(p) => self.gui.save_as(&p),
+                Ask::Pdf(p, id, data) => {
+                    if let Err(e) = self.gui.attach_pdf(&p, &id, &data) {
+                        self.gui.shell.status = e;
+                    }
+                }
                 Ask::Save => self.gui.fg_save(),
                 Ask::Env(e) => self.gui.env_asked = Some(e),
                 Ask::BendAt(k, t) => {
@@ -589,13 +679,22 @@ impl Host {
                     }
                 }
                 Ask::Rebuild => self.gui.rebuild_open(),
+                Ask::CheckFiles => {
+                    FILE_CHECK_QUEUED.with(|queued| queued.set(false));
+                    self.gui.check_files();
+                }
                 Ask::Apply(op) => {
                     if let Err(e) = self.gui.fg_apply(op) {
                         self.gui.shell.status = e;
                     }
                 }
                 Ask::Pixels(f) => self.pixels(f),
+                Ask::MeshSignature(f) => {
+                    let value = self.gui.fea_mesh_signature().map_or(JsValue::NULL, JsValue::from);
+                    let _ = f.call1(&JsValue::NULL, &value);
+                }
                 Ask::StoreFailed(path, why) => self.gui.store_failed(&path, &why),
+                Ask::StudyStored(ticket, why) => self.gui.store_study_result(ticket, why.as_deref()),
                 Ask::Say(text) => self.gui.shell.status = text,
                 Ask::AgentPicture(bytes) => {
                     if !self.gui.agent_picture(bytes)
@@ -859,14 +958,15 @@ fn num(x: f64) -> Json {
 
 /// What the page (and the tests) read of the app: the open document, its last build's word,
 /// exact (the volume's bits too, to compare with a native build's).
-/// The Robot environment as the tests wait on it: up, built, the view fitted, what is selected.
-fn robot_json(g: &Gui) -> Json {
-    let Some(p) = &g.shell.robot else {
+/// The URDF environment as the tests wait on it: up, built, the view fitted, what is selected,
+/// its setup's file and whether it is written yet.
+fn urdf_json(g: &Gui) -> Json {
+    let Some(p) = &g.shell.urdf else {
         return Json::Null;
     };
     let sel = match &p.sel {
-        Some(crate::shell::robot::Sel::Link(n)) => format!("link:{n}").into(),
-        Some(crate::shell::robot::Sel::Joint(n)) => format!("joint:{n}").into(),
+        Some(crate::shell::urdf::Sel::Link(n)) => format!("link:{n}").into(),
+        Some(crate::shell::urdf::Sel::Joint(n)) => format!("joint:{n}").into(),
         None => Json::Null,
     };
     Json::obj(vec![
@@ -878,6 +978,27 @@ fn robot_json(g: &Gui) -> Json {
             p.error.as_ref().map_or(Json::Null, |e| e.1.clone().into()),
         ),
         ("sel", sel),
+        ("file", p.file.clone().into()),
+        ("pending", p.pending.is_some().into()),
+        ("said", p.said.clone().into()),
+        (
+            "reach",
+            p.reach.as_ref().map_or(Json::Null, |r| {
+                Json::obj(vec![
+                    ("link", r.link.clone().into()),
+                    (
+                        "reachable",
+                        r.result.as_ref().map_or(Json::Null, |o| o.reachable.into()),
+                    ),
+                ])
+            }),
+        ),
+        (
+            "export_refused",
+            p.export_refused
+                .as_ref()
+                .map_or(Json::Null, |e| format!("{}: {}", e.0, e.1).into()),
+        ),
     ])
 }
 
@@ -889,14 +1010,22 @@ fn agent_json(a: &crate::shell::agent::AgentTab) -> Json {
         .entries
         .iter()
         .map(|e| match e {
-            Entry::User { text, .. } => Json::obj(vec![("kind", "user".into()), ("text", text.clone().into())]),
+            Entry::User { text, .. } => {
+                Json::obj(vec![("kind", "user".into()), ("text", text.clone().into())])
+            }
             Entry::Agent { text } => Json::obj(vec![("kind", "agent".into()), ("text", text.clone().into())]),
             Entry::Tool { summary, state, .. } => Json::obj(vec![
                 ("kind", "tool".into()),
                 ("text", summary.clone().into()),
                 ("state", format!("{state:?}").into()),
             ]),
-            Entry::Diff { file, undone, turn, index, .. } => Json::obj(vec![
+            Entry::Diff {
+                file,
+                undone,
+                turn,
+                index,
+                ..
+            } => Json::obj(vec![
                 ("kind", "diff".into()),
                 ("text", file.clone().into()),
                 ("undone", (*undone).into()),
@@ -935,8 +1064,176 @@ fn agent_json(a: &crate::shell::agent::AgentTab) -> Json {
     ])
 }
 
+fn home_json(g: &Gui) -> Json {
+    use crate::shell::home::import::State;
+    let h = &g.shell.home;
+    let d = &h.docs;
+    let rows = d
+        .import
+        .rows
+        .iter()
+        .map(|r| {
+            let st = r.state();
+            let (state, why) = match &st {
+                State::Waiting => ("waiting", String::new()),
+                State::Working => ("working", String::new()),
+                State::Made { .. } => ("made", crate::shell::home::import::made_words(&st).0),
+                State::Refused { why, .. } => ("refused", why.clone()),
+                State::Cancelled => ("cancelled", String::new()),
+            };
+            Json::obj(vec![
+                ("name", r.name.as_str().into()),
+                ("target", r.target.as_str().into()),
+                ("state", state.into()),
+                ("words", why.into()),
+            ])
+        })
+        .collect();
+    Json::obj(vec![
+        ("active", g.shell.home_active().into()),
+        ("place", format!("{:?}", d.place).into()),
+        ("dir", d.dir.clone().map_or(Json::Null, Json::from)),
+        ("dir_role", d.dir_role.clone().map_or(Json::Null, Json::from)),
+        // where Import would put files now, or why it is off (a test waits on it before a pick)
+        (
+            "import_to",
+            match g.shell.import_dest() {
+                crate::shell::home::import::Dest::Here(_, w)
+                | crate::shell::home::import::Dest::Server(_, _, w) => {
+                    Json::obj(vec![("on", true.into()), ("words", w.into())])
+                }
+                crate::shell::home::import::Dest::Off(why) => {
+                    Json::obj(vec![("on", false.into()), ("words", why.into())])
+                }
+            },
+        ),
+        ("offline", d.offline.clone().map_or(Json::Null, Json::from)),
+        ("section", format!("{:?}", h.section).into()),
+        ("grid", d.grid.into()),
+        ("new_folder", d.new_folder.is_some().into()),
+        (
+            "confirm",
+            d.confirm.as_ref().map_or(Json::Null, |c| {
+                Json::obj(vec![
+                    ("path", c.path.as_str().into()),
+                    (
+                        "users",
+                        Json::Arr(c.users.iter().map(|u| u.as_str().into()).collect()),
+                    ),
+                    (
+                        "lines",
+                        Json::Arr(c.lines.iter().map(|(s, _)| s.as_str().into()).collect()),
+                    ),
+                ])
+            }),
+        ),
+        (
+            "entries",
+            Json::Arr(d.entries.iter().map(|e| e.name.as_str().into()).collect()),
+        ),
+        (
+            "import",
+            Json::obj(vec![
+                ("running", d.import.running().into()),
+                ("summary", d.import.summary().into()),
+                ("rows", Json::Arr(rows)),
+            ]),
+        ),
+    ])
+}
+
+fn simplify_json(g: &Gui) -> Json {
+    let s = &g.shell.simplify;
+    let panel = s.panel.as_ref().map_or(Json::Null, |p| {
+        Json::obj(vec![
+            ("busy", p.busy.into()),
+            ("writing", p.writing.into()),
+            ("holes", p.holes.get_mm().map_or(Json::Null, num)),
+            (
+                "report",
+                p.ready().map_or(Json::Null, |r| Json::Str(r.report.clone())),
+            ),
+            (
+                "refused",
+                match &p.shown {
+                    Some(Err(e)) => e.words.clone().into(),
+                    _ => Json::Null,
+                },
+            ),
+            (
+                "kept",
+                num(p.keep_faces.values().map(|v| v.len()).sum::<usize>() as f64),
+            ),
+        ])
+    });
+    let link = s.link.as_ref().map_or(Json::Null, |l| {
+        Json::obj(vec![
+            ("source", l.source.clone().into()),
+            ("changed", l.changed.map_or(Json::Null, Json::from)),
+            ("busy", l.busy.into()),
+            ("problem", l.problem.clone().map_or(Json::Null, Json::from)),
+        ])
+    });
+    Json::obj(vec![("panel", panel), ("link", link)])
+}
+
+/// File > Import's dialog as the tests read it: where it is, its bodies, and its report.
+fn import_json(g: &Gui) -> Json {
+    use crate::shell::import_ui::Stage;
+    let Some(d) = &g.shell.import else {
+        return Json::Null;
+    };
+    let (stage, report) = match &d.stage {
+        Stage::Choose => ("choose", Json::Null),
+        Stage::Asked => ("asked", Json::Null),
+        Stage::Running => ("running", Json::Null),
+        Stage::Done(Err(e)) => ("failed", Json::from(e.as_str())),
+        Stage::Done(Ok(r)) => (
+            "done",
+            Json::obj(vec![
+                ("summary", r.summary.as_str().into()),
+                (
+                    "parts",
+                    Json::Arr(r.parts.iter().map(|p| p.as_str().into()).collect()),
+                ),
+                (
+                    "rows",
+                    Json::Arr(
+                        r.rows
+                            .iter()
+                            .map(|w| {
+                                Json::obj(vec![
+                                    ("title", w.title.as_str().into()),
+                                    ("detail", w.detail.as_str().into()),
+                                    ("problem", w.problem.as_deref().map_or(Json::Null, Json::from)),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ),
+            ]),
+        ),
+    };
+    Json::obj(vec![
+        ("file", d.file.as_str().into()),
+        ("stage", stage.into()),
+        ("loading_drawn", num(d.loading_drawn as f64)),
+        (
+            "bodies",
+            Json::Arr(
+                d.bodies
+                    .iter()
+                    .map(|b| Json::obj(vec![("name", b.info.name.as_str().into()), ("on", b.on.into())]))
+                    .collect(),
+            ),
+        ),
+        ("report", report),
+    ])
+}
+
 fn state_json(g: &Gui, canvas: Json) -> String {
     let doc = g.fg.as_ref();
+    let structural = g.fea_document();
     let built = g.last_built.as_ref().map(|b| {
         let mut f = vec![
             ("seq", num(b.seq as f64)),
@@ -956,145 +1253,262 @@ fn state_json(g: &Gui, canvas: Json) -> String {
     if AUDIT.with(|a| a.get()) {
         audit.push(("audit", audit_json(g)));
     }
-    Json::obj(audit.into_iter().chain(vec![
-        ("ready", true.into()),
-        ("first_frame_ms", num(FIRST_FRAME.with(|f| f.get()))),
-        // frames drawn so far: a test waits on this, not on pictures, for a change to be drawn
-        ("frames", num(FRAMES.with(|f| f.get()) as f64)),
-        ("canvas", canvas),
-        (
-            "path",
-            doc.and_then(|s| s.path.clone()).map_or(Json::Null, Json::from),
-        ),
-        ("seq", doc.map_or(Json::Null, |s| num(s.seq as f64))),
-        ("done", doc.map_or(Json::Null, |s| num(s.done as f64))),
-        ("dirty", doc.is_some_and(|s| s.dirty()).into()),
-        // the Agent tab, as a test reads it: each entry's kind and words, a question waiting
-        ("agent", agent_json(&g.shell.agent)),
-        // the Versions panel's word: history kept or not, and why not
-        (
-            "versions",
-            Json::obj(vec![
-                ("off", g.shell.versions.off.into()),
-                ("unsigned", g.shell.versions.unsigned.into()),
-                ("note", g.shell.versions.note.clone().into()),
-                ("lost", g.shell.versions.lost.clone().into()),
-            ]),
-        ),
-        // what's selected in the view: a test of a click or a selection window reads it
-        (
-            "selected",
-            num(g.view.as_ref().map_or(0, |v| v.nav.selected.len()) as f64),
-        ),
-        ("status", crate::shell::shown(&g.shell.status).into_owned().into()),
-        // the environment in (shell/env), its tab, the tabs shown
-        ("env", g.shell.env.map_or(Json::Null, |e| e.key().into())),
-        ("tab", num(g.shell.tab as f64)),
-        (
-            "tabs",
-            Json::Arr(g.shell.tab_order().into_iter().map(|t| num(t as f64)).collect()),
-        ),
-        // the last build's time in the worker, ms
-        ("build_ms", doc.map_or(Json::Null, |s| num(s.build_ms))),
-        ("built", built.unwrap_or(Json::Null)),
-        ("camsim", g.camsim_state().unwrap_or(Json::Null)),
-        // a photo or recording under way, and what the last one said
-        (
-            "capture",
-            Json::obj(vec![
-                ("busy", g.capture_busy().into()),
-                ("stage", g.capture_stage().into()),
+    Json::obj(
+        audit
+            .into_iter()
+            .chain(vec![
+                ("ready", true.into()),
+                ("fea", g.fea_state()),
+                ("import", import_json(g)),
+                ("first_frame_ms", num(FIRST_FRAME.with(|f| f.get()))),
+                // frames drawn so far: a test waits on this, not on pictures, for a change to be drawn
+                ("frames", num(FRAMES.with(|f| f.get()) as f64)),
+                ("canvas", canvas),
                 (
-                    "frame",
-                    g.shell
-                        .capture
-                        .recording
-                        .map_or(Json::Null, |(k, n)| Json::Arr(vec![num(k as f64), num(n as f64)])),
+                    "path",
+                    doc.and_then(|s| s.path.as_deref())
+                        .or_else(|| structural.map(|(path, _)| path))
+                        .map_or(Json::Null, |path| path.to_owned().into()),
                 ),
-                ("last", g.shell.capture.last.clone().into()),
-            ]),
-        ),
-        // the Render Studio's live view: samples shown, traced, rows a frame
-        (
-            "studio",
-            g.studio_progress().map_or(Json::Null, |(shown, traced, rows)| {
-                Json::obj(vec![
-                    ("shown", num(shown as f64)),
-                    ("traced", num(traced as f64)),
-                    ("rows", num(rows as f64)),
-                ])
-            }),
-        ),
-        ("cam", cam_json(g)),
-        ("robot", robot_json(g)),
-        // a pick of the view in flight (the host draws on until it is answered)
-        ("pick_busy", g.pick_busy().into()),
-        // Inspect > Wall: waiting for its button, working (how far), and its reading
-        (
-            "wall",
-            g.shell
-                .inspect
-                .measure
-                .as_ref()
-                .filter(|m| m.wall)
-                .map_or(Json::Null, |m| {
+                ("seq", doc.map_or(Json::Null, |s| num(s.seq as f64))),
+                ("done", doc.map_or(Json::Null, |s| num(s.done as f64))),
+                (
+                    "dirty",
+                    doc.map_or_else(|| structural.is_some_and(|(_, dirty)| dirty), |s| s.dirty())
+                        .into(),
+                ),
+                // a served part: the link's state and the text's hash (a test compares tabs by it)
+                (
+                    "sync",
+                    doc.and_then(|s| s.sync.as_ref().map(|l| (s, l)))
+                        .map_or(Json::Null, |(s, l)| {
+                            Json::obj(vec![
+                                ("ready", l.ready().into()),
+                                ("seq", num(l.seq() as f64)),
+                                ("pending", num(l.pending() as f64)),
+                                ("text", format!("{:016x}", forge_sync::text_hash(&s.src)).into()),
+                                ("note", s.sync_said.clone().map_or(Json::Null, Json::from)),
+                            ])
+                        }),
+                ),
+                // the Agent tab, as a test reads it: each entry's kind and words, a question waiting
+                ("agent", agent_json(&g.shell.agent)),
+                // the Versions panel's word: history kept or not, and why not
+                (
+                    "versions",
                     Json::obj(vec![
-                        ("held", m.wall_held.into()),
-                        ("busy", m.busy.into()),
-                        ("done", num(m.wall_done.into())),
+                        ("off", g.shell.versions.off.into()),
+                        ("unsigned", g.shell.versions.unsigned.into()),
+                        ("note", g.shell.versions.note.clone().into()),
+                        ("lost", g.shell.versions.lost.clone().into()),
+                    ]),
+                ),
+                // what's selected in the view: a test of a click or a selection window reads it
+                (
+                    "selected",
+                    num(g.view.as_ref().map_or(0, |v| v.nav.selected.len()) as f64),
+                ),
+                ("status", crate::shell::shown(&g.shell.status).into_owned().into()),
+                // Home: shown or not, the listing, and an import's rows (a test reads them)
+                ("home", home_json(g)),
+                // the open board, for the electronics tests: its footprints and tracks, its checks shown
+                (
+                    "pcb",
+                    g.shell.pcb.as_ref().map_or(Json::Null, |e| {
+                        let (footprints, tracks) = e.counts();
+                        let (nets, offered) = e.offered();
+                        Json::obj(vec![
+                            ("nets", num(nets as f64)),
+                            ("offered", num(offered as f64)),
+                            ("footprints", num(footprints as f64)),
+                            ("tracks", num(tracks as f64)),
+                            ("checks", e.checks_shown().into()),
+                            ("dirty", e.dirty().into()),
+                        ])
+                    }),
+                ),
+                ("schematic", g.shell.electronics.is_some().into()),
+                ("name", g.shell.name.clone().into()),
+                // the section view: what the view draws cut, and what the View and Inspect tabs'
+                // Section buttons say (tests/view_state.rs, web/tests/view_state.cjs)
+                (
+                    "section",
+                    Json::obj(vec![
                         (
-                            "at",
-                            match &m.wall_at {
-                                Some(Ok((t, _))) => num(*t),
-                                _ => Json::Null,
-                            },
+                            "drawn",
+                            g.view
+                                .as_ref()
+                                .is_some_and(|v| v.renderer.section.is_some())
+                                .into(),
                         ),
-                    ])
-                }),
-        ),
-        // where the shell's named things are, for the tests' clicks (`app_click`)
-        (
-            "places",
-            Json::Arr(
-                g.shell
-                    .places
-                    .iter()
-                    .filter(|(n, _)| {
-                        n.starts_with("cam:")
+                        ("view_button", g.shell.view.section.into()),
+                        ("inspect_button", g.shell.inspect.cut.is_some().into()),
+                    ]),
+                ),
+                // the environment in (shell/env), its tab, the tabs shown
+                ("env", g.shell.env.map_or(Json::Null, |e| e.key().into())),
+                ("tab", num(g.shell.tab as f64)),
+                (
+                    "tabs",
+                    Json::Arr(g.shell.tab_order().into_iter().map(|t| num(t as f64)).collect()),
+                ),
+                // the last build's time in the worker, ms
+                ("build_ms", doc.map_or(Json::Null, |s| num(s.build_ms))),
+                ("built", built.unwrap_or(Json::Null)),
+                ("camsim", g.camsim_state().unwrap_or(Json::Null)),
+                // a photo or recording under way, and what the last one said
+                (
+                    "capture",
+                    Json::obj(vec![
+                        ("busy", g.capture_busy().into()),
+                        ("stage", g.capture_stage().into()),
+                        (
+                            "frame",
+                            g.shell
+                                .capture
+                                .recording
+                                .map_or(Json::Null, |(k, n)| Json::Arr(vec![num(k as f64), num(n as f64)])),
+                        ),
+                        ("last", g.shell.capture.last.clone().into()),
+                    ]),
+                ),
+                // the Render Studio's live view: samples shown, traced, rows a frame
+                (
+                    "studio",
+                    g.studio_progress().map_or(Json::Null, |(shown, traced, rows)| {
+                        Json::obj(vec![
+                            ("shown", num(shown as f64)),
+                            ("traced", num(traced as f64)),
+                            ("rows", num(rows as f64)),
+                        ])
+                    }),
+                ),
+                ("cam", cam_json(g)),
+                ("urdf", urdf_json(g)),
+                // weldments: the editor open (its member or statement), a tool dialog's kind, the cut
+                // list's sections row by row and its plates, the Parameters window up
+                (
+                    "weld",
+                    g.shell.fg.as_ref().map_or(Json::Null, |p| {
+                        Json::obj(vec![
+                            (
+                                "edit",
+                                p.weld_edit
+                                    .as_ref()
+                                    .map_or(Json::Null, |w| w.member_id().unwrap_or(w.frame.clone()).into()),
+                            ),
+                            ("tool", p.tool.as_ref().map_or(Json::Null, |t| t.kind.into())),
+                            (
+                                "sections",
+                                Json::Arr(p.cutlist.lines.iter().map(|l| l.section.clone().into()).collect()),
+                            ),
+                            ("plates", num(p.cutlist.plates.len() as f64)),
+                            ("cutlist", p.cutlist_open.into()),
+                            ("params", p.params_open.into()),
+                        ])
+                    }),
+                ),
+                // a pick of the view in flight (the host draws on until it is answered)
+                ("pick_busy", g.pick_busy().into()),
+                // Inspect > Wall: waiting for its button, working (how far), and its reading
+                (
+                    "wall",
+                    g.shell
+                        .inspect
+                        .measure
+                        .as_ref()
+                        .filter(|m| m.wall)
+                        .map_or(Json::Null, |m| {
+                            Json::obj(vec![
+                                ("held", m.wall_held.into()),
+                                ("busy", m.busy.into()),
+                                ("done", num(m.wall_done.into())),
+                                (
+                                    "at",
+                                    match &m.wall_at {
+                                        Some(Ok((t, _))) => num(*t),
+                                        _ => Json::Null,
+                                    },
+                                ),
+                            ])
+                        }),
+                ),
+                // Simplify: its panel (previewing, the preview's report as the CLI prints it, a refusal)
+                // and a derived document's link
+                ("simplify", simplify_json(g)),
+                // where the shell's named things are, for the tests' clicks (`app_click`)
+                (
+                    "places",
+                    Json::Arr(
+                        g.shell
+                            .places
+                            .iter()
+                            .filter(|(n, _)| {
+                                n.starts_with("cam:")
+                            // Home's Import, where a test's pick clicks
+                            || n == "docs:import"
+                            || n.starts_with("fea:")
                             || n.starts_with("tab:")
                             || n.starts_with("tool:")
-                            || n.starts_with("robot:")
+                            || n.starts_with("urdf:")
+                            || n.starts_with("asm:row:")
+                            || n.starts_with("asm:menu:")
+                            || n.starts_with("electronics:")
                             || n.starts_with("measure:")
                             || n.starts_with("side:")
                             || n.starts_with("agent:")
                             || n.starts_with("status:")
-                    })
-                    .map(|(n, r)| {
-                        Json::obj(vec![
-                            ("name", n.clone().into()),
-                            (
-                                "rect",
-                                Json::Arr(vec![
-                                    num(r.left().into()),
-                                    num(r.top().into()),
-                                    num(r.width().into()),
-                                    num(r.height().into()),
-                                ]),
-                            ),
-                        ])
-                    })
-                    .collect(),
-            ),
-        ),
-    ]).collect())
+                            // a part's forms and its Parameters dialog's rows and fields
+                            || n.starts_with("fg:")
+                            // an assembly's dialogs (Bill of Materials, Explode, Cut)
+                            || n.starts_with("asm:")
+                            // a weldment's Cut List and its buttons
+                            || n.starts_with("weld:")
+                            || n.starts_with("fg:row:")
+                            || n.starts_with("fg:param:")
+                            || n.starts_with("fg:tool:")
+                            // an empty state's buttons (`ux::empty_state`), the simulation's tabs
+                            || n.starts_with("empty:")
+                            || n.starts_with("camsim:")
+                            || n.starts_with("pcb:")
+                            || n.starts_with("eda:")
+                            || n.starts_with("file")
+                            || n.starts_with("doc:")
+                            || n.starts_with("simplify:")
+                            })
+                            .map(|(n, r)| {
+                                Json::obj(vec![
+                                    ("name", n.clone().into()),
+                                    (
+                                        "rect",
+                                        Json::Arr(vec![
+                                            num(r.left().into()),
+                                            num(r.top().into()),
+                                            num(r.width().into()),
+                                            num(r.height().into()),
+                                        ]),
+                                    ),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ),
+            ])
+            .collect(),
+    )
     .to_string()
 }
 
 /// A workspace command as words, for the tests to drive it without a pointer: `select ID`,
 /// `edit ID`, `new-op FUNC`, `new-setup`, `tab K` (the open dialog's), `set ARG TEXT` (the op
-/// dialog's), `post`, `tools`, `checks`, `generate`, `close` (every window).
+/// dialog's), `put ID ARG TEXT` and `unset ID ARG` (a statement's keyword), `post`, `tools`,
+/// `checks`, `generate`, `close` (every window).
 fn cam_words(g: &mut Gui, words: &str) -> Result<(), String> {
     use crate::shell::cam::Cmd;
+    // an edge of the part picked for the op dialog's chain, by its description (`query`'s)
+    if let Some(d) = words.strip_prefix("pick-edge ") {
+        return g.cam_pick_edge(d).map(|_| ());
+    }
     let w = g.shell.cam.as_mut().ok_or("no machining document open")?;
     let (verb, rest) = words.split_once(' ').unwrap_or((words, ""));
     match verb {
@@ -1105,6 +1519,9 @@ fn cam_words(g: &mut Gui, words: &str) -> Result<(), String> {
             w.command(Cmd::NewOp(f));
         }
         "new-setup" => w.command(Cmd::NewSetup),
+        "new-lathe-setup" => w.command(Cmd::NewLatheSetup),
+        // the status bar's Issues chip: Simulation > Checks at the first issue
+        "issues" => w.command(Cmd::IssueChecks),
         "tab" => {
             let k: usize = rest.parse().map_err(|_| "tab K")?;
             if let Some(d) = &mut w.op_dlg {
@@ -1115,26 +1532,59 @@ fn cam_words(g: &mut Gui, words: &str) -> Result<(), String> {
         }
         "set" => {
             let (k, v) = rest.split_once(' ').unwrap_or((rest, ""));
-            w.op_dlg.as_mut().ok_or("no op dialog")?.set(k, v.into());
+            if let Some(d) = &mut w.op_dlg {
+                d.set(k, v.into());
+            } else {
+                // the setup dialog's keyword (`set from op1`)
+                let d = w.setup_dlg.as_mut().ok_or("no op or setup dialog")?;
+                match d.args.iter_mut().find(|(n, _)| n == k) {
+                    Some(x) => x.1 = v.into(),
+                    None => d.args.push((k.into(), v.into())),
+                }
+            }
         }
         // the tool library: narrowed, a tool shown, a new one derived from it or made
         "tools-find" => w.tools_find.text = rest.into(),
         "tools-kind" => {
-            w.tools_find.kind = crate::shell::cam::toollib::KIND_CHIPS.iter().position(|c| c.0.eq_ignore_ascii_case(rest))
+            w.tools_find.kind = crate::shell::cam::toollib::KIND_CHIPS
+                .iter()
+                .position(|c| c.0.eq_ignore_ascii_case(rest))
         }
         "tools-pick" => {
             w.tools_form = None;
             w.tools_sel = Some(rest.into());
         }
         "tools-derive" => {
-            let x = w.tools_sel.as_ref().and_then(|id| w.lib.tools.iter().find(|x| &x.id == id)).ok_or("no tool shown")?;
+            let x = w
+                .tools_sel
+                .as_ref()
+                .and_then(|id| w.lib.tools.iter().find(|x| &x.id == id))
+                .ok_or("no tool shown")?;
             w.tools_form = Some(crate::shell::cam::toollib::ToolForm::derived(&w.lib, x));
         }
-        "tools-new" => w.tools_form = Some(crate::shell::cam::toollib::ToolForm::blank(&w.lib, forge_tooling::Kind::Flat)),
+        "tools-new" => {
+            w.tools_form = Some(crate::shell::cam::toollib::ToolForm::blank(
+                &w.lib,
+                forge_tooling::Kind::Flat,
+            ))
+        }
+        "put" => {
+            // a statement's keyword written (a test posts a program in inches: `put prog units "inch"`)
+            let (id, r) = rest.split_once(' ').ok_or("put ID ARG TEXT")?;
+            let (arg, text) = r.split_once(' ').ok_or("put ID ARG TEXT")?;
+            w.edit(&crate::shell::cam::doc::Edit::Set {
+                id: id.into(),
+                arg: arg.into(),
+                text: text.into(),
+            });
+        }
         "unset" => {
             // a statement's keyword taken out (a test makes a setup unplaced: `unset op1 at`)
             let (id, arg) = rest.split_once(' ').ok_or("unset ID ARG")?;
-            w.edit(&crate::shell::cam::doc::Edit::Unset { id: id.into(), arg: arg.into() });
+            w.edit(&crate::shell::cam::doc::Edit::Unset {
+                id: id.into(),
+                arg: arg.into(),
+            });
         }
         "earlier" => w.command(Cmd::Move(rest.into(), true)),
         "suppress" => w.command(Cmd::Suppress(rest.into())),
@@ -1146,6 +1596,8 @@ fn cam_words(g: &mut Gui, words: &str) -> Result<(), String> {
         "post" => w.command(Cmd::PostProcess),
         "tools" => w.command(Cmd::ToolLibrary),
         "programs" => w.command(Cmd::Programs),
+        // NC Programs' Release Check (`forgecad cam F certify`)
+        "release" => crate::shell::cam::release_check(w),
         "quality" => w.command(Cmd::Quality),
         "checks" => w.command(Cmd::Checks),
         "generate" => w.command(Cmd::Generate),
@@ -1163,6 +1615,14 @@ fn cam_words(g: &mut Gui, words: &str) -> Result<(), String> {
             }
         }
         "allow-uncertified" => w.allow_uncertified = rest != "off",
+        // the document's whole text replaced (an edit, undoable), generated again
+        "text" => {
+            w.command(Cmd::Text(rest.replace("\\n", "\n")));
+            w.command(Cmd::Generate);
+        }
+        // the K-th refusal's fix made; its field shown
+        "fix" => w.command(Cmd::Fix(rest.parse().map_err(|_| "fix K")?)),
+        "show-fix" => w.command(Cmd::ShowFix(rest.parse().map_err(|_| "show-fix K")?)),
         "close" => {
             w.op_dlg = None;
             w.setup_dlg = None;
@@ -1195,9 +1655,39 @@ fn cam_json(g: &Gui) -> Json {
         ("dirty", w.dirty().into()),
         ("text", w.text.clone().into()),
         ("said", w.said.clone().map_or(Json::Null, Json::from)),
+        // the run's refusals the panel reads, each with its fix (shell::cam::fixes)
+        (
+            "fixes",
+            Json::Arr(
+                w.run
+                    .as_ref()
+                    .map(crate::shell::cam::fixes::of_run)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|f| {
+                        Json::obj(vec![
+                            ("code", f.code.clone().into()),
+                            ("stmt", f.stmt.clone().into()),
+                            ("field", f.field.clone().into()),
+                            ("label", f.label.clone().into()),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
         // the status bar's words in Manufacture (what was refused first)
         ("status_line", crate::shell::cam::status_line(w).into()),
-        ("release_block", crate::shell::cam::release_block(w).map_or(Json::Null, Json::from)),
+        (
+            "release_block",
+            crate::shell::cam::release_block(w).map_or(Json::Null, Json::from),
+        ),
+        // the last Release Check's exit, as `forgecad cam F certify` (0 released, 3 in part, 1 refused)
+        (
+            "release",
+            w.release
+                .as_ref()
+                .map_or(Json::Null, |(_, r)| (r.exit(false) as f64).into()),
+        ),
         ("exported", (w.exported as f64).into()),
         (
             "colour_by",
@@ -1279,6 +1769,13 @@ static PENDING: std::sync::Mutex<Pending> = std::sync::Mutex::new(Vec::new());
 thread_local! {
     /// Set on the page's own thread by `app_init` (a worker's thread never calls it).
     static PAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Submit study text directly to storage. The page installs the acknowledged
+/// revision in the virtual filesystem only after storage accepts it.
+pub(crate) fn submit_study_write(path: &std::path::Path, bytes: &[u8], ticket: u32) {
+    let path = forge_dirs::fs::mem::norm(path);
+    page_study_write(&path.to_string_lossy(), Uint8Array::from(bytes), ticket);
 }
 
 /// Whether this is the page's own thread.
@@ -1367,6 +1864,13 @@ fn ask(a: Ask) {
     wake();
 }
 
+fn check_files_soon() {
+    // A project bundle may load thousands of files before the next frame.
+    if !FILE_CHECK_QUEUED.with(|queued| queued.replace(true)) {
+        ask(Ask::CheckFiles);
+    }
+}
+
 /// Opens a file of the page's filesystem in its own tab.
 #[wasm_bindgen]
 pub fn app_open(path: String) {
@@ -1452,6 +1956,20 @@ pub fn app_type(text: String, enter: bool) {
     ask(Ask::Type(text, enter));
 }
 
+/// File > Import's file, picked in the page (its name and bytes): the Import dialog, its part
+/// files going to the project.
+#[wasm_bindgen]
+pub fn app_import(name: String, bytes: Vec<u8>) {
+    ask(Ask::Import(name, bytes));
+}
+
+/// The Import dialog's job held from starting while `on` (its loading state stays up: tests and
+/// screenshots), or let go.
+#[wasm_bindgen]
+pub fn app_import_hold(on: bool) {
+    ask(Ask::ImportHold(on));
+}
+
 /// A picture pasted or dropped on the page (its bytes): the Agent tab's, for its next message.
 #[wasm_bindgen]
 pub fn app_agent_picture(bytes: Vec<u8>) {
@@ -1463,6 +1981,11 @@ pub fn app_agent_picture(bytes: Vec<u8>) {
 #[wasm_bindgen]
 pub fn app_store_failed(path: String, why: String) {
     ask(Ask::StoreFailed(path, why));
+}
+
+#[wasm_bindgen]
+pub fn app_study_store_result(ticket: u32, why: Option<String>) {
+    ask(Ask::StudyStored(ticket, why));
 }
 
 /// How many sketches this thread keeps (`forge_keep::kept`): none between frames, as each frame
@@ -1487,10 +2010,125 @@ pub fn app_say(text: String) {
     ask(Ask::Say(text));
 }
 
+/// Home (research/hosted/HOME.md §3): the server the page was told of (`?sync=`), at `base`
+/// (http), and whether its cookie signs in.
+#[wasm_bindgen]
+pub fn app_home_server(name: String, base: String, signed_in: bool) {
+    use crate::shell::home::web;
+    web::with(|w| {
+        w.servers.retain(|s| s.0 != name);
+        w.servers.push((name, base, signed_in));
+    });
+    web::told();
+    wake();
+}
+
+/// A server folder's listing the page fetched (`ok`: `text` is the answer; else why not).
+#[wasm_bindgen]
+pub fn app_home_listing(server: String, dir: String, ok: bool, text: String) {
+    use crate::shell::home::web;
+    web::with(|w| {
+        w.listings
+            .insert((server, dir), if ok { Ok(text) } else { Err(text) })
+    });
+    web::told();
+    wake();
+}
+
+/// Files the page read from Import's picker into the app's filesystem (a JSON list of paths).
+#[wasm_bindgen]
+pub fn app_home_import(paths: String) {
+    let list = paths_of(&paths);
+    crate::shell::home::web::with(|w| w.picked.push(list));
+    wake();
+}
+
+/// Files dropped on the page at (x, y) (points), read into the app's filesystem.
+#[wasm_bindgen]
+pub fn app_home_drop(paths: String, x: f32, y: f32) {
+    let list = paths_of(&paths);
+    crate::shell::home::web::with(|w| {
+        w.hover = None;
+        w.dropped.push((list, x, y));
+    });
+    wake();
+}
+
+/// Files held over the page at (x, y) (points); a negative x: none any more.
+#[wasm_bindgen]
+pub fn app_home_hover(x: f32, y: f32) {
+    crate::shell::home::web::with(|w| w.hover = (x >= 0.0).then_some((x, y)));
+    wake();
+}
+
+/// An upload's bytes done so far (`forge_upload`'s row).
+#[wasm_bindgen]
+pub fn app_import_progress(id: f64, done: f64) {
+    crate::shell::home::web::with(|w| w.progress.insert(id as u64, done as u64));
+    wake();
+}
+
+/// How an upload ended: `{made: [path], kept: [path], copied, converted, fold: [..]}`, `{refused, keep_both}`,
+/// or `{cancelled: true}`.
+#[wasm_bindgen]
+pub fn app_import_done(id: f64, json: String) {
+    use crate::shell::home::import::State;
+    let j = Json::parse(&json).unwrap_or(Json::Null);
+    let strs = |k: &str| -> Vec<String> {
+        match j.get(k) {
+            Some(Json::Arr(v)) => v.iter().filter_map(|x| x.str().map(str::to_string)).collect(),
+            _ => vec![],
+        }
+    };
+    let st = if matches!(j.get("cancelled"), Some(Json::Bool(true))) {
+        State::Cancelled
+    } else if let Some(why) = j.get("refused").and_then(Json::str) {
+        State::Refused {
+            why: why.to_string(),
+            keep_both: j.get("keep_both").and_then(Json::str).map(str::to_string),
+        }
+    } else {
+        State::Made {
+            made: strs("made")
+                .into_iter()
+                .map(|p| {
+                    let k = forge_lang::doc_kind::doc_kind_of(&p, b"");
+                    (p, k)
+                })
+                .collect(),
+            kept: strs("kept"),
+            copied: j.get("copied").and_then(Json::num).unwrap_or(0.0) as usize,
+            fold: strs("fold"),
+            converted: matches!(j.get("converted"), Some(Json::Bool(true))),
+        }
+    };
+    crate::shell::home::web::with(|w| w.done.insert(id as u64, st));
+    wake();
+}
+
+/// Whether an upload's row was cancelled: the page asks between chunks, and stops there.
+#[wasm_bindgen]
+pub fn app_import_cancelled(id: f64) -> bool {
+    crate::shell::home::web::with(|w| w.cancelled.contains(&(id as u64)))
+}
+
+fn paths_of(json: &str) -> Vec<String> {
+    match Json::parse(json) {
+        Ok(Json::Arr(v)) => v.iter().filter_map(|x| x.str().map(str::to_string)).collect(),
+        _ => vec![],
+    }
+}
+
 /// The app's next frame as `{width, height, rgba}`, through a callback (see `Host::pixels`).
 #[wasm_bindgen]
 pub fn app_pixels(then: js_sys::Function) {
     ask(Ask::Pixels(then));
+}
+
+/// The currently published mesh in the active structural tab, or null while preparing.
+#[wasm_bindgen]
+pub fn app_mesh_signature(then: js_sys::Function) {
+    ask(Ask::MeshSignature(then));
 }
 
 /// A Machine Builder command (`Gui::machine_command`: open, template KIND NAME, jog J V, check,
@@ -1525,11 +2163,22 @@ pub fn fs_load(path: &str, bytes: &[u8]) {
     LOADING.with(|l| *l.borrow_mut() = true);
     forge_dirs::fs::mem::load(path, bytes.to_vec());
     LOADING.with(|l| *l.borrow_mut() = false);
+    check_files_soon();
 }
 
 #[wasm_bindgen]
 pub fn fs_unload(prefix: &str) {
     forge_dirs::fs::mem::unload(prefix);
+    check_files_soon();
+}
+
+/// Removes a backend-confirmed missing file without echoing a new delete.
+#[wasm_bindgen]
+pub fn fs_forget_file(path: &str) {
+    LOADING.with(|l| *l.borrow_mut() = true);
+    let _ = forge_dirs::fs::remove_file(path);
+    LOADING.with(|l| *l.borrow_mut() = false);
+    check_files_soon();
 }
 
 #[wasm_bindgen]
@@ -1540,7 +2189,9 @@ pub fn fs_read(path: &str) -> Option<Uint8Array> {
 /// Writes a file as the app would (the page is told, to keep it).
 #[wasm_bindgen]
 pub fn fs_write(path: &str, bytes: &[u8]) -> Result<(), JsValue> {
-    forge_dirs::fs::write(path, bytes).map_err(|e| JsValue::from_str(&e.to_string()))
+    forge_dirs::fs::write(path, bytes).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    check_files_soon();
+    Ok(())
 }
 
 /// Every file under `prefix`.
@@ -1624,4 +2275,9 @@ pub fn bench_load(dir: &str) -> js_sys::Array {
 /// A file the browser offers the person to save (a photo, a recording), named `name`.
 pub(crate) fn download(name: &str, bytes: &[u8]) {
     page_download(name, Uint8Array::from(bytes));
+}
+
+#[wasm_bindgen]
+pub fn app_attach_pdf(path: String, id: String, bytes: Vec<u8>) {
+    ask(Ask::Pdf(path, id, bytes));
 }

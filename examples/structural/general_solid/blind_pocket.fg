@@ -1,0 +1,19 @@
+# The blind pocket leaves a 1 mm side wall and an 8 mm floor.
+shared block_length = 36
+shared block_width = 24
+shared block_height = 16
+shared ligament = 1
+shared pocket_y = 10
+shared pocket_length = 11
+shared pocket_width = 12
+shared pocket_depth = 8
+
+sketch base(on: xy) {
+  section = rect(corner: (0, 0), size: (block_length, block_width))
+}
+block = extrude(base, block_height)
+sketch recess(on: block.end) {
+  well = rect(corner: (ligament, pocket_y), size: (pocket_length, pocket_width))
+}
+pocket = cut(recess.well, pocket_depth)
+expect valid

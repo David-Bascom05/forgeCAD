@@ -1,0 +1,33 @@
+# The desk arm's wrist: a drum turning about the forearm (`a`, the roll axis this part's z) and a
+# fork across it carrying the wrist's pitch (`b`, its axis between the fork's cheeks).
+shared r_drum = 20
+shared h_drum = 20
+shared z_p = 46
+shared r_cheek = 15
+shared gap = 34
+shared t_cheek = 7
+shared round = 2
+shared clear = 80
+shared upright = 90deg
+properties(part_number: "DA6-05", description: "desk arm wrist", material: "6061-T6 anodised graphite")
+
+sketch plan(on: xy) {
+  c = circle((0, 0), r_drum)
+  o = pt(0, 0)
+  yl = line((0, 0), (0, r_drum), construction: true)
+  xl = line((0, 0), (r_drum, 0), construction: true)
+}
+drum = extrude(plan.c, h_drum)
+sketch fork(on: rotate(plan.plane, about: plan.yl, by: upright)) {
+  y = hull(disc((0, z_p), r_cheek), disc((0, r_drum), r_drum - round))
+  p = pt(0, z_p)
+  up = line((0, 0), (0, z_p), construction: true)
+}
+cheeks = extrude(fork.y, sym(gap + 2 * t_cheek))
+sketch opening(on: fork.plane) {
+  r = rect(corner: (-clear / 2, h_drum), size: (clear, 2 * z_p))
+}
+split_fork = cut(opening.r, sym(gap))
+edge = fillet(edges(of: cheeks, crease: "convex"), round)
+a = anchor(plane(at: plan.o, normal: plan.plane.normal, x: plan.xl.dir))
+b = anchor(plane(at: fork.p, normal: fork.plane.normal, x: fork.up.dir))

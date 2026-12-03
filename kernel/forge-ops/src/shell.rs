@@ -48,12 +48,25 @@ pub fn shell(
     open: &[Name],
     feature: u64,
 ) -> Result<Body, ShellError> {
+    shell_by(body, thickness, &[], outward, open, feature)
+}
+
+/// `shell` with walls of their own thickness on some faces (`per`, by name; the rest
+/// `thickness`): each face's offset by its own, the offsets re-met along their edges as for one.
+pub fn shell_by(
+    body: &Body,
+    thickness: f64,
+    per: &[(Name, f64)],
+    outward: bool,
+    open: &[Name],
+    feature: u64,
+) -> Result<Body, ShellError> {
     let Moved {
         base,
         opened,
         strip,
         moved,
-    } = offset_all(body, thickness, outward, open)?;
+    } = offset_all(body, thickness, per, outward, open)?;
     let root = Name::feature(feature);
     let rename = |n: Name| crate::roles::offset(root, n);
     let (outer, inner, outer_new, inner_new) = if outward {
@@ -182,10 +195,18 @@ struct Moved {
     moved: Body,
 }
 
-fn offset_all(body: &Body, thickness: f64, outward: bool, open: &[Name]) -> Result<Moved, ShellError> {
-    if thickness <= tol::MIN_LENGTH {
+fn offset_all(
+    body: &Body,
+    thickness: f64,
+    per: &[(Name, f64)],
+    outward: bool,
+    open: &[Name],
+) -> Result<Moved, ShellError> {
+    if thickness <= tol::MIN_LENGTH || per.iter().any(|p| p.1.is_nan() || p.1 <= tol::MIN_LENGTH) {
         return Err(ShellError::TooThin);
     }
+    // the thickest wall: how far any vertex can move
+    let reach = per.iter().fold(thickness, |m, p| m.max(p.1));
     let base = body.compact();
     let mut opened = vec![false; base.faces.len()];
     for &n in open {
@@ -201,8 +222,12 @@ fn offset_all(body: &Body, thickness: f64, outward: bool, open: &[Name]) -> Resu
         .face_ids()
         .map(|f| opened[f.index()] && rolls_off_all_round(&base, f, &opened))
         .collect();
-    let shift = if outward { thickness } else { -thickness };
-    let along = |f: &forge_topo::Face| if f.same_sense { shift } else { -shift };
+    let sign = if outward { 1.0 } else { -1.0 };
+    let wall = |n: Name| per.iter().find(|p| p.0 == n).map_or(thickness, |p| p.1);
+    let along = |f: &forge_topo::Face| {
+        let shift = sign * wall(f.name);
+        if f.same_sense { shift } else { -shift }
+    };
     // a face whose surface decides where its offset folds is refused there
     for f in base.face_ids().filter(|f| !opened[f.index()]) {
         folds(&base, f, along(base.face(f)))?;
@@ -219,7 +244,7 @@ fn offset_all(body: &Body, thickness: f64, outward: bool, open: &[Name]) -> Resu
         base.clone()
     };
     if !outward {
-        let closed = islands(&moved, thickness, &|n| open.contains(&n));
+        let closed = islands(&moved, reach, &|n| open.contains(&n));
         if !closed.is_empty() {
             moved = without(&moved, &closed);
         }
@@ -249,7 +274,7 @@ fn offset_all(body: &Body, thickness: f64, outward: bool, open: &[Name]) -> Resu
     let before = moved.clone();
     if let Err(e) = crate::wavefront::rebuild_moving(&mut moved, &|b, f| !stays(b.face(f).name)) {
         // vertices move up to the thickness along a cone's axis: past its apex, the face is gone
-        return Err(match apex(&before, thickness).or(apex(&before, -thickness)) {
+        return Err(match apex(&before, reach).or(apex(&before, -reach)) {
             Some(f) => ShellError::Collapses {
                 face: before.face(f).name,
             },
@@ -274,7 +299,19 @@ pub fn offset_solid(
     open: &[Name],
     feature: u64,
 ) -> Result<Option<Body>, ShellError> {
-    let Moved { strip, mut moved, .. } = offset_all(body, thickness, outward, open)?;
+    offset_solid_by(body, thickness, &[], outward, open, feature)
+}
+
+/// `offset_solid` with some faces' walls of their own thickness (`shell_by`'s).
+pub fn offset_solid_by(
+    body: &Body,
+    thickness: f64,
+    per: &[(Name, f64)],
+    outward: bool,
+    open: &[Name],
+    feature: u64,
+) -> Result<Option<Body>, ShellError> {
+    let Moved { strip, mut moved, .. } = offset_all(body, thickness, per, outward, open)?;
     if strip.contains(&true) {
         return Ok(None);
     }

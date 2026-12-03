@@ -17,9 +17,29 @@ name: forge-exact
 on:
   push:
     branches: [main]
-    paths: ["verify/forge-exact/**", "kernel/**", ".github/workflows/forge-exact.yml"]
+    paths: ["verify/forge-exact/**", "kernel/**", ".github/workflows/forge-exact.yml",
+      # the Lake cache key (lake-cache.py)
+      "tools/ci/lake-cache.py",
+      # sweep-diff reads every part in the repo (repo_parts: each *.fg) and builds it with
+      # forge-exact-fuzz's crates (its Cargo path-dependency closure, outside kernel/), so a
+      # new or changed part, or a change in those crates, moves its digest
+      "**/*.fg", "**/*.step", "**/*.stp",
+      "interface/forge-lang/**", "interface/forge-agent/**", "interface/forge-history/**",
+      "interface/forge-import/**", "interface/forge-keep/**", "interface/forge-units/**",
+      "verify/forge-proof/**", "verify/forge-refold/**",
+      "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/**"]
   pull_request:
-    paths: ["verify/forge-exact/**", "kernel/**", ".github/workflows/forge-exact.yml"]
+    paths: ["verify/forge-exact/**", "kernel/**", ".github/workflows/forge-exact.yml",
+      # the Lake cache key (lake-cache.py)
+      "tools/ci/lake-cache.py",
+      # sweep-diff reads every part in the repo (repo_parts: each *.fg) and builds it with
+      # forge-exact-fuzz's crates (its Cargo path-dependency closure, outside kernel/), so a
+      # new or changed part, or a change in those crates, moves its digest
+      "**/*.fg", "**/*.step", "**/*.stp",
+      "interface/forge-lang/**", "interface/forge-agent/**", "interface/forge-history/**",
+      "interface/forge-import/**", "interface/forge-keep/**", "interface/forge-units/**",
+      "verify/forge-proof/**", "verify/forge-refold/**",
+      "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/**"]
   workflow_dispatch:
 
 # A new push to a pull request cancels that pull request's runs still queued or running for its
@@ -28,8 +48,14 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# The full tier (docs: research/ci/tiers.md): on a pull request this runs only for a merge train
+# (claude/repo-review-mbdrlj-merge-*), which tests the exact tree that lands; on main, merge groups,
+# schedules and manual runs it runs as before. A single PR gets the smoke tier (train-gates' guards,
+# hidden, clippy and native on what the diff reaches; clippy.yml; the data guards) and its full run in
+# its train.
 jobs:
   proofs:
+    if: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -82,7 +108,7 @@ jobs:
 
   kernel:
     # its checks ran on the pull request; its Lake build is the one `proofs` saves
-    if: github.event_name != 'push'
+    if: ${{ (github.event_name != 'pull_request' || startsWith(github.head_ref, 'claude/repo-review-mbdrlj-merge-')) && (github.event_name != 'push') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

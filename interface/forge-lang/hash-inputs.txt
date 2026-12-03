@@ -15,7 +15,9 @@ path interface/forge-units
 path kernel/forge-alloc
 path kernel/forge-asm
 path kernel/forge-bool
+path kernel/forge-bb
 path kernel/forge-brake
+path kernel/forge-cam-geom
 path kernel/forge-dirs
 path kernel/forge-draw
 path kernel/forge-dwg
@@ -29,10 +31,12 @@ path kernel/forge-math
 path kernel/forge-mesh
 path kernel/forge-model
 path kernel/forge-num
+path kernel/forge-num-core
 path kernel/forge-ops
 path kernel/forge-par
 path kernel/forge-sheet
 path kernel/forge-sheet-core
+path kernel/forge-simplify
 path kernel/forge-sketch
 path kernel/forge-step
 path kernel/forge-thermo

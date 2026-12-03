@@ -37,7 +37,7 @@ fn sub(a: V3, b: V3) -> V3 {
 }
 
 /// The bound on a lowered face's distance from the true one, for a part of size `scale`.
-pub(crate) fn mu(scale: f64) -> f64 {
+pub fn mu(scale: f64) -> f64 {
     tol::LINEAR + 64.0 * f64::EPSILON * (1.0 + scale)
 }
 
@@ -195,6 +195,9 @@ fn revolve(
     let mut phis: Vec<f64> = Vec::new();
     let mut seams: Vec<f64> = Vec::new();
     let mut mid_angle: Option<f64> = None;
+    // each circle edge about the axis: its height, and its angles (start, end, middle; a whole
+    // circle when it closes on itself)
+    let mut arcs: Vec<(f64, f64, f64, f64, bool)> = Vec::new();
     for (cv, range, vs, ve) in edges(body, fid) {
         match &cv {
             Curve::Circle(c) => {
@@ -221,9 +224,12 @@ fn revolve(
                     if let Rev::Torus(big, _) = rev {
                         phis.push(dmath::atan2(h, c.radius - big));
                     }
+                    let am = angle(p3(cv.eval(0.5 * (range.lo + range.hi))));
                     if mid_angle.is_none() {
-                        mid_angle = Some(angle(p3(cv.eval(0.5 * (range.lo + range.hi)))));
+                        mid_angle = Some(am);
                     }
+                    let d = sub(vs, ve);
+                    arcs.push((h, angle(vs), angle(ve), am, dot(d, d).sqrt() <= tol::LINEAR));
                 } else if matches!(rev, Rev::Torus(..)) {
                     // a tube circle: a seam at its centre's angle
                     seams.push(angle(p3(c.frame.origin)));
@@ -250,91 +256,152 @@ fn revolve(
     seams.sort_by(|a, b| a.partial_cmp(b).unwrap());
     seams.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
     let tau = std::f64::consts::TAU;
-    let (u0, u1) = if seams.len() <= 1 {
+    // the face in (angle, height): one strip, or (a cylinder or cone notched by flats, slots or
+    // keyways: more than two seams) a union of strips
+    let strips: Vec<Strip> = if seams.len() <= 1 {
         let s = seams.first().copied().unwrap_or(0.0);
-        (s, s + tau)
+        vec![(s, s + tau, None)]
     } else if seams.len() == 2 {
         let (a, b) = (seams[0], seams[1]);
         let mid = mid_angle.ok_or_else(|| unsupported("a strip with no circle edge"))?;
         let mm = if mid < a { mid + tau } else { mid };
-        if mm > a && mm < b { (a, b) } else { (b, a + tau) }
+        vec![if mm > a && mm < b {
+            (a, b, None)
+        } else {
+            (b, a + tau, None)
+        }]
+    } else if matches!(rev, Rev::Torus(..)) {
+        return Err(unsupported("a torus face with more than two seams"));
     } else {
-        return Err(unsupported("a face with more than two seams"));
+        notched(&seams, &arcs).ok_or_else(|| {
+            unsupported("a face with more than two seams not bounded by generators and circles")
+        })?
     };
-    // the second parameter: height for cylinders and cones, the tube angle's half tangent for tori
-    let mut phi_mid = 0.0;
-    let q = match rev {
-        Rev::Torus(..) => {
-            phis.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            phis.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
-            if phis.len() != 2 {
-                return Err(unsupported(
-                    "a torus face not bounded by two circles about its axis",
-                ));
+    for (u0, u1, hv) in strips {
+        let (vlo, vhi) = hv.unwrap_or((vlo, vhi));
+        // the second parameter: height for cylinders and cones, the tube angle's half tangent for tori
+        let mut phi_mid = 0.0;
+        let q = match rev {
+            Rev::Torus(..) => {
+                phis.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                phis.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+                if phis.len() != 2 {
+                    return Err(unsupported(
+                        "a torus face not bounded by two circles about its axis",
+                    ));
+                }
+                // the face's tube arc: between the two circles, the way that passes the face's own
+                // middle (a sample point of an edge's interior is on the face's closure; the tube
+                // seam, if any, is not needed: a face of a torus here spans less than half its tube)
+                let (p0, mut p1) = (phis[0], phis[1]);
+                if p1 - p0 > std::f64::consts::PI {
+                    // the short way passes through ±π
+                    p1 -= std::f64::consts::TAU;
+                }
+                let (lo, hi) = (p0.min(p1), p0.max(p1));
+                if hi - lo >= std::f64::consts::PI {
+                    return Err(unsupported("a torus face over half its tube or more"));
+                }
+                phi_mid = 0.5 * (lo + hi);
+                let hw = 0.5 * (hi - lo);
+                let t = dmath::sin(0.5 * hw) / dmath::cos(0.5 * hw);
+                Ival::new(-t * (1.0 + 1e-12) - m, t * (1.0 + 1e-12) + m)
             }
-            // the face's tube arc: between the two circles, the way that passes the face's own
-            // middle (a sample point of an edge's interior is on the face's closure; the tube
-            // seam, if any, is not needed: a face of a torus here spans less than half its tube)
-            let (p0, mut p1) = (phis[0], phis[1]);
-            if p1 - p0 > std::f64::consts::PI {
-                // the short way passes through ±π
-                p1 -= std::f64::consts::TAU;
-            }
-            let (lo, hi) = (p0.min(p1), p0.max(p1));
-            if hi - lo >= std::f64::consts::PI {
-                return Err(unsupported("a torus face over half its tube or more"));
-            }
-            phi_mid = 0.5 * (lo + hi);
-            let hw = 0.5 * (hi - lo);
-            let t = dmath::sin(0.5 * hw) / dmath::cos(0.5 * hw);
-            Ival::new(-t * (1.0 + 1e-12) - m, t * (1.0 + 1e-12) + m)
-        }
-        _ => Ival::new(vlo - m, vhi + m),
-    };
-    let w = u1 - u0;
-    // pieces of at most a quarter turn: a wall's section arc is then strictly under a half
-    // turn, as slab::dist's arc candidates need (DistArc.lean)
-    let n = ((w / std::f64::consts::FRAC_PI_2) - 1e-12).ceil().max(1.0) as usize;
-    let half = 0.5 * w / n as f64;
-    let th = dmath::sin(0.5 * half) / dmath::cos(0.5 * half) * (1.0 + 1e-12);
-    for i in 0..n {
-        let um = u0 + half * (2 * i + 1) as f64;
-        let (s, c) = dmath::sin_cos(um);
-        let xm = [c * x[0] + s * y[0], c * x[1] + s * y[1], c * x[2] + s * y[2]];
-        let ym = [-s * x[0] + c * y[0], -s * x[1] + c * y[1], -s * x[2] + c * y[2]];
-        let surf = match rev {
-            Rev::Cyl(r) => Surf::Cyl {
-                o,
-                x: xm,
-                y: ym,
-                ax: z,
-                r,
-            },
-            Rev::Cone(r0, kk) => Surf::Cone {
-                o,
-                x: xm,
-                y: ym,
-                ax: z,
-                r0,
-                k: kk,
-            },
-            Rev::Torus(big, r) => {
-                let (sm, cm) = dmath::sin_cos(phi_mid);
-                Surf::Torus {
+            _ => Ival::new(vlo - m, vhi + m),
+        };
+        let w = u1 - u0;
+        // pieces of at most a quarter turn: a wall's section arc is then strictly under a half
+        // turn, as slab::dist's arc candidates need (DistArc.lean)
+        let n = ((w / std::f64::consts::FRAC_PI_2) - 1e-12).ceil().max(1.0) as usize;
+        let half = 0.5 * w / n as f64;
+        let th = dmath::sin(0.5 * half) / dmath::cos(0.5 * half) * (1.0 + 1e-12);
+        for i in 0..n {
+            let um = u0 + half * (2 * i + 1) as f64;
+            let (s, c) = dmath::sin_cos(um);
+            let xm = [c * x[0] + s * y[0], c * x[1] + s * y[1], c * x[2] + s * y[2]];
+            let ym = [-s * x[0] + c * y[0], -s * x[1] + c * y[1], -s * x[2] + c * y[2]];
+            let surf = match rev {
+                Rev::Cyl(r) => Surf::Cyl {
                     o,
                     x: xm,
                     y: ym,
                     ax: z,
-                    big,
                     r,
-                    cm,
-                    sm,
+                },
+                Rev::Cone(r0, kk) => Surf::Cone {
+                    o,
+                    x: xm,
+                    y: ym,
+                    ax: z,
+                    r0,
+                    k: kk,
+                },
+                Rev::Torus(big, r) => {
+                    let (sm, cm) = dmath::sin_cos(phi_mid);
+                    Surf::Torus {
+                        o,
+                        x: xm,
+                        y: ym,
+                        ax: z,
+                        big,
+                        r,
+                        cm,
+                        sm,
+                    }
                 }
-            }
-        };
-        out.push(Face::new(surf, Ival::new(-th, th), q, None, m, k as u32));
+            };
+            out.push(Face::new(surf, Ival::new(-th, th), q, None, m, k as u32));
+        }
     }
     Ok(())
+}
+
+/// A piece of a face of revolution: its angles (u0, u1), and its heights where they are not the
+/// face's.
+type Strip = (f64, f64, Option<(f64, f64)>);
+
+/// A face of revolution bounded only by generators (at `seams`, sorted) and circles about its
+/// axis (`arcs`: height, start, end and middle angles, whole), as strips (u0, u1, heights): in
+/// each angular slab between two seams the face's boundary crosses a line along the axis only at
+/// the circles covering the slab, so their heights, sorted, pair into the face's height
+/// intervals there (inside between the first and second, the third and fourth, ...). Exact: the
+/// strips' union is the face. None when the heights do not pair (not such a face).
+fn notched(seams: &[f64], arcs: &[(f64, f64, f64, f64, bool)]) -> Option<Vec<Strip>> {
+    let tau = std::f64::consts::TAU;
+    let covers = |a: &(f64, f64, f64, f64, bool), u: f64| -> bool {
+        let (_, a0, a1, am, whole) = *a;
+        if whole {
+            return true;
+        }
+        let span = (a1 - a0).rem_euclid(tau);
+        let (start, span) = if (am - a0).rem_euclid(tau) < span {
+            (a0, span)
+        } else {
+            (a1, tau - span)
+        };
+        (u - start).rem_euclid(tau) < span
+    };
+    let mut out = Vec::new();
+    for i in 0..seams.len() {
+        let u0 = seams[i];
+        let u1 = if i + 1 < seams.len() {
+            seams[i + 1]
+        } else {
+            seams[0] + tau
+        };
+        let um = 0.5 * (u0 + u1);
+        let mut hs: Vec<f64> = arcs.iter().filter(|a| covers(a, um)).map(|a| a.0).collect();
+        hs.sort_by(|a, b| a.total_cmp(b));
+        if !hs.len().is_multiple_of(2) {
+            return None;
+        }
+        for p in hs.chunks(2) {
+            if p[1] > p[0] {
+                out.push((u0, u1, Some((p[0], p[1]))));
+            }
+        }
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// The part turned over about the x axis, for a second setup: (x, y, z) ↦ (x, −y, h − z), with
@@ -354,7 +421,15 @@ pub fn turned(faces: &[Face], h: f64) -> Result<Vec<Face>, LowerError> {
     let neg = |i: Ival| Ival::new(-i.hi, -i.lo);
     let mut out = Vec::with_capacity(faces.len());
     for (k, f) in faces.iter().enumerate() {
+        if f.patch.is_some() {
+            // a patch keeps its parameters; its boxes turned over (x, −y, h − z)
+            let mu = f.mu + 4.0 * f64::EPSILON * (h.abs() + f.bbox[2].lo.abs().max(f.bbox[2].hi.abs()));
+            let perm = [(0, 1.0), (1, -1.0), (2, -1.0)];
+            out.extend(crate::patch::mapped(f, perm, [0.0, 0.0, h], mu, f.id));
+            continue;
+        }
         let surf = match f.surf {
+            Surf::Patch => unreachable!("a patch face is turned above"),
             Surf::Plane { o, u, v } => Surf::Plane {
                 o: t(o),
                 u: n(u),

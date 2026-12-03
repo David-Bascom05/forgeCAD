@@ -163,6 +163,18 @@ pub fn revision_of(file: &Path) -> Option<String> {
     current(&h, &rel).map(|r| r.revision)
 }
 
+/// A file's releases on disk, oldest first: empty where its folder keeps no history.
+pub fn history_of(file: &Path) -> Vec<Record> {
+    if !forge_dirs::fs::is_file(file) {
+        return vec![];
+    }
+    let Some(h) = file.parent().and_then(crate::pins::history) else {
+        return vec![];
+    };
+    let Ok(rel) = h.rel(file) else { return vec![] };
+    records(&h, Some(&rel)).unwrap_or_default()
+}
+
 /// The newest released revision of a file.
 pub fn current(h: &History, path: &str) -> Option<Record> {
     records(h, Some(path)).ok()?.into_iter().last()

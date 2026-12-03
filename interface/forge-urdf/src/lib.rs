@@ -157,17 +157,23 @@ pub enum UrdfError {
     },
     Mass(String),
     Mesh(String),
-    /// A robot document's statement that cannot apply.
-    Robot(String),
+    /// A URDF setup's statement that cannot apply (its kind stays `Robot`, as scripts read it).
+    Setup(String),
     /// Overrides whose recorded source value (`*_was`) the source no longer has: each needs a
     /// choice (keep, reset), none is applied or dropped silently.
     Conflicts(Vec<Conflict>),
+    /// A joint kind the format asked for has no joint for (SDF has no planar or floating joint).
+    Unsupported {
+        joint: String,
+        kind: &'static str,
+        format: &'static str,
+    },
 }
 
 /// An override against a source value that has changed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Conflict {
-    /// The robot document's line.
+    /// the URDF setup's line.
     pub line: usize,
     /// The statement (`joint(elbow)`) and the field (`limit`).
     pub what: String,
@@ -193,14 +199,15 @@ impl UrdfError {
             UrdfError::Unresolved { .. } => "Unresolved",
             UrdfError::Mass(_) => "Mass",
             UrdfError::Mesh(_) => "Mesh",
-            UrdfError::Robot(_) => "Robot",
+            UrdfError::Setup(_) => "Setup",
             UrdfError::Conflicts(_) => "Conflicts",
+            UrdfError::Unsupported { .. } => "Unsupported",
         }
     }
 
     pub fn text(&self) -> String {
         match self {
-            UrdfError::NotBuilt(m) | UrdfError::Mass(m) | UrdfError::Mesh(m) | UrdfError::Robot(m) => {
+            UrdfError::NotBuilt(m) | UrdfError::Mass(m) | UrdfError::Mesh(m) | UrdfError::Setup(m) => {
                 m.clone()
             }
             UrdfError::NoMaterial(s) => format!(
@@ -231,7 +238,7 @@ impl UrdfError {
                 .iter()
                 .map(|c| {
                     format!(
-                        "line {}: {}'s {} in the source went from {} to {}; the robot overrides it to {}",
+                        "line {}: {}'s {} in the source went from {} to {}; the URDF setup overrides it to {}",
                         c.line, c.what, c.field, c.was, c.now, c.set
                     )
                 })
@@ -240,6 +247,9 @@ impl UrdfError {
             UrdfError::Unresolved { joint } => {
                 format!("joint {joint}: an end is not placed (its anchor did not resolve)")
             }
+            UrdfError::Unsupported { joint, kind, format } => format!(
+                "joint {joint} is {kind}, and {format} has no {kind} joint: give its freedoms limits (it then exports as a chain of single joints), or export as MJCF, which has it"
+            ),
         }
     }
 
@@ -248,6 +258,7 @@ impl UrdfError {
         match self {
             UrdfError::ClosedLoop { joints } => joints.iter().map(|j| format!("cut {j}")).collect(),
             UrdfError::LooseConstraint { id, .. } => vec![format!("cut {id}")],
+            UrdfError::Unsupported { .. } => vec!["mjcf".into()],
             UrdfError::UnlimitedTranslation { .. } => vec!["travel MM".into()],
             UrdfError::Conflicts(cs) => cs
                 .iter()
@@ -339,12 +350,12 @@ pub struct Exported {
     pub residual: f64,
     /// Each mesh closed and manifold.
     pub watertight: bool,
-    /// A robot document's overrides as applied: (line, statement, field, the source's value,
+    /// a URDF setup's overrides as applied: (line, statement, field, the source's value,
     /// the override's), as the document writes them; the source's is empty where the field has
     /// none to link to (effort, a robot-made geometry).
     pub overrides: Vec<(usize, String, String, String, String)>,
     /// The robot as an editor draws and drives it.
-    pub view: RobotView,
+    pub view: UrdfView,
 }
 
 impl Exported {
@@ -654,7 +665,7 @@ struct Wl {
     /// is given whole.
     pieces: Vec<Own>,
     inertial: Option<Inertial>,
-    /// `inertial` is final: a part's, or a robot document's override.
+    /// `inertial` is final: a part's, or a URDF setup's override.
     inertial_set: bool,
     dummy: bool,
 }
@@ -682,7 +693,7 @@ enum Geo {
 #[derive(Clone)]
 struct Visual {
     name: String,
-    /// The source body (top-level instance) it draws; empty for one a robot document added.
+    /// The source body (top-level instance) it draws; empty for one a URDF setup added.
     body: String,
     /// The occurrence it draws, its path as the assembly names it; empty if none.
     occ: String,
@@ -781,19 +792,28 @@ fn mesh_uri(o: &Options, file: &str) -> String {
     }
 }
 
+/// Names as a sentence lists them: `a`, `a and b`, `a, b and c`.
+pub fn and_list(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
 /// The run as URDF. An assembly's run must have been made with `crate::Options::render` and
 /// `kin` (its parts' bodies, its structure).
 pub fn export(run: &Run, name: &str, dir: Option<&Path>, o: &Options) -> Result<Exported, UrdfError> {
-    export_robot(run, name, dir, o, None)
+    export_setup(run, name, dir, o, None)
 }
 
-/// The run as URDF with a robot document's overrides on top (`crate::robot`).
-pub fn export_robot(
+/// The run as URDF with a URDF setup's overrides on top (`crate::doc`).
+pub fn export_setup(
     run: &Run,
     name: &str,
     dir: Option<&Path>,
     o: &Options,
-    doc: Option<&crate::robot::Robot>,
+    doc: Option<&crate::doc::Setup>,
 ) -> Result<Exported, UrdfError> {
     let mut o = o.clone();
     if let Some(r) = doc {
@@ -808,6 +828,10 @@ pub fn export_robot(
             e.text()
         )));
     }
+    // nor a part that built but is no valid solid (forge_lang::export::refusal)
+    if let Some(r) = forge_lang::export::refusal(run) {
+        return Err(UrdfError::NotBuilt(r.text()));
+    }
     let mut ex = Exported::new(name);
     let model = match &run.asm {
         Some(asm) => assembly(run, asm, o, &mut ex)?,
@@ -816,8 +840,8 @@ pub fn export_robot(
     complete(model, o, doc, ex)
 }
 
-/// An unlinked robot document (`source(none)`): its own links and joints, then its overrides.
-pub fn export_unlinked(name: &str, o: &Options, doc: &crate::robot::Robot) -> Result<Exported, UrdfError> {
+/// An unlinked URDF setup (`source(none)`): its own links and joints, then its overrides.
+pub fn export_unlinked(name: &str, o: &Options, doc: &crate::doc::Setup) -> Result<Exported, UrdfError> {
     let mut o = o.clone();
     doc.shape(&mut o);
     let mut ex = Exported::new(name);
@@ -840,7 +864,7 @@ impl Exported {
             residual: 0.0,
             watertight: true,
             overrides: vec![],
-            view: RobotView::default(),
+            view: UrdfView::default(),
         }
     }
 }
@@ -849,7 +873,7 @@ impl Exported {
 fn complete(
     mut model: Model,
     o: &Options,
-    doc: Option<&crate::robot::Robot>,
+    doc: Option<&crate::doc::Setup>,
     mut ex: Exported,
 ) -> Result<Exported, UrdfError> {
     let robot = ex.name.clone();
@@ -877,8 +901,8 @@ fn complete(
             return Err(UrdfError::MissingLimits { joints: missing });
         }
         ex.warnings.push(format!(
-            "effort or velocity unknown for {}: written as 0, each marked a placeholder (planners read velocity 0 as cannot move)",
-            missing.join(" ")
+            "Effort and velocity aren't set for {}, so the file gives them 0, marked as placeholders. A planner reads velocity 0 as \"can't move\".",
+            and_list(&missing)
         ));
     }
     ex.urdf = write(&robot, &links, &joints, &transmissions, o, &ex);
@@ -1089,7 +1113,7 @@ fn assembly(
                 .bodies
                 .iter()
                 .position(|b| b.name == *r)
-                .ok_or_else(|| UrdfError::Robot(format!("root({r}): the source has no instance {r}")))?;
+                .ok_or_else(|| UrdfError::Setup(format!("root({r}): the source has no instance {r}")))?;
             group_of[b]
         }
         None => first_ground.map_or(0, |g| group_of[g]),
@@ -1506,7 +1530,7 @@ impl Tree<'_> {
             // frozen: fixed at the values given, the child's subtree moved with it
             let fs = steps(kind);
             if fv.len() != fs.len() {
-                return Err(UrdfError::Robot(format!(
+                return Err(UrdfError::Setup(format!(
                     "freeze({}): {} takes {} value(s) ({}), not {}",
                     l.id,
                     kind.name(),
@@ -1856,11 +1880,11 @@ fn write(
     s
 }
 
-// ---- a robot document's overrides ------------------------------------------------------------
+// ---- a URDF setup's overrides ------------------------------------------------------------
 
-use crate::robot::{GeoSpec, Robot, Target};
+use crate::doc::{GeoSpec, Setup, Target};
 
-/// A link by a robot document's name for it: `src.X` is the link holding source instance X.
+/// A link by a URDF setup's name for it: `src.X` is the link holding source instance X.
 fn link_of(m: &Model, t: &Target) -> Result<usize, UrdfError> {
     match t {
         Target::Source(b) => m.links.iter().position(|l| l.bodies.contains(b)).ok_or_else(|| {
@@ -1869,7 +1893,7 @@ fn link_of(m: &Model, t: &Target) -> Result<usize, UrdfError> {
                 .iter()
                 .flat_map(|l| l.bodies.iter().map(String::as_str))
                 .collect();
-            UrdfError::Robot(format!(
+            UrdfError::Setup(format!(
                 "src.{b}: the source has no instance {b} in the robot (has: {})",
                 have.join(" ")
             ))
@@ -1885,13 +1909,13 @@ fn link_of(m: &Model, t: &Target) -> Result<usize, UrdfError> {
             }
             m.links.iter().position(|l| l.name == n).ok_or_else(|| {
                 let have: Vec<&str> = m.links.iter().map(|l| l.name.as_str()).collect();
-                UrdfError::Robot(format!("no link {n} (links: {})", have.join(" ")))
+                UrdfError::Setup(format!("no link {n} (links: {})", have.join(" ")))
             })
         }
     }
 }
 
-/// A joint by a robot document's name for it: `src.J` is source joint J when it is one URDF
+/// A joint by a URDF setup's name for it: `src.J` is source joint J when it is one URDF
 /// joint (a chain's are named one by one: `"J_tz"`).
 fn joint_of(m: &Model, t: &Target) -> Result<usize, UrdfError> {
     let n = match t {
@@ -1902,7 +1926,7 @@ fn joint_of(m: &Model, t: &Target) -> Result<usize, UrdfError> {
                 [] => j,
                 many => {
                     let names: Vec<&str> = many.iter().map(|&k| m.joints[k].name.as_str()).collect();
-                    return Err(UrdfError::Robot(format!(
+                    return Err(UrdfError::Setup(format!(
                         "src.{j} is several URDF joints ({}): name the one meant, as \"{}\"",
                         names.join(" "),
                         names[0]
@@ -1914,7 +1938,7 @@ fn joint_of(m: &Model, t: &Target) -> Result<usize, UrdfError> {
     };
     m.joints.iter().position(|j| j.name == *n).ok_or_else(|| {
         let have: Vec<&str> = m.joints.iter().map(|j| j.name.as_str()).collect();
-        UrdfError::Robot(format!("no joint {n} (joints: {})", have.join(" ")))
+        UrdfError::Setup(format!("no joint {n} (joints: {})", have.join(" ")))
     })
 }
 
@@ -1926,7 +1950,7 @@ fn fmt_vals(v: &[f64]) -> String {
     fmt_in(v, false)
 }
 
-/// Values as a robot document writes them: angles in degrees (to 1e-9 of a degree).
+/// Values as a URDF setup writes them: angles in degrees (to 1e-9 of a degree).
 fn fmt_in(v: &[f64], deg: bool) -> String {
     let t: Vec<String> = v
         .iter()
@@ -1979,14 +2003,14 @@ fn physical(i: &[[f64; 3]; 3]) -> bool {
 }
 
 #[allow(clippy::too_many_lines)]
-fn apply(m: &mut Model, r: &Robot, o: &mut Options, ex: &mut Exported) -> Result<(), UrdfError> {
+fn apply(m: &mut Model, r: &Setup, o: &mut Options, ex: &mut Exported) -> Result<(), UrdfError> {
     let mut conflicts = vec![];
     // names
     for (t, name) in &r.renames {
         let k = link_of(m, t)?;
         let new = ident(name);
         if m.links.iter().enumerate().any(|(i, l)| i != k && l.name == new) {
-            return Err(UrdfError::Robot(format!("link name {new} is taken")));
+            return Err(UrdfError::Setup(format!("link name {new} is taken")));
         }
         let old = std::mem::replace(&mut m.links[k].name, new.clone());
         for j in &mut m.joints {
@@ -2014,14 +2038,14 @@ fn apply(m: &mut Model, r: &Robot, o: &mut Options, ex: &mut Exported) -> Result
                 .iter()
                 .position(|j| (j.parent == an && j.child == bn) || (j.parent == bn && j.child == an))
             else {
-                return Err(UrdfError::Robot(format!(
+                return Err(UrdfError::Setup(format!(
                     "merge({an}, {bn}): they are not joined directly; merge along the tree one joint at a time"
                 )));
             };
             let j = &m.joints[jk];
             if j.kind != "fixed" {
                 let v: Vec<String> = j.position.iter().map(|x| num(*x)).collect();
-                return Err(UrdfError::Robot(format!(
+                return Err(UrdfError::Setup(format!(
                     "merge({an}, {bn}): joint {} moves ({}); freeze it first: freeze(src.{}, at: ..) (now at {} in URDF units)",
                     j.name,
                     j.kind,
@@ -2037,7 +2061,7 @@ fn apply(m: &mut Model, r: &Robot, o: &mut Options, ex: &mut Exported) -> Result
             let ci = m.links.iter().position(|l| l.name == cn).expect("the child");
             let c = m.links.remove(ci);
             if c.dummy || c.inertial_set && !c.pieces.is_empty() {
-                return Err(UrdfError::Robot(format!("merge: {cn} cannot be merged")));
+                return Err(UrdfError::Setup(format!("merge: {cn} cannot be merged")));
             }
             let pi = m.links.iter().position(|l| l.name == pn).expect("the parent");
             let p = &mut m.links[pi];
@@ -2095,7 +2119,7 @@ fn apply(m: &mut Model, r: &Robot, o: &mut Options, ex: &mut Exported) -> Result
         }
         let name = m.links[k].name.clone();
         if name == m.root {
-            return Err(UrdfError::Robot(format!(
+            return Err(UrdfError::Setup(format!(
                 "drop({name}): it is the root (re-root first)"
             )));
         }
@@ -2106,7 +2130,7 @@ fn apply(m: &mut Model, r: &Robot, o: &mut Options, ex: &mut Exported) -> Result
             .map(|j| j.child.as_str())
             .collect();
         if !kids.is_empty() {
-            return Err(UrdfError::Robot(format!(
+            return Err(UrdfError::Setup(format!(
                 "drop({name}): {} hang from it and would be left floating; drop or merge them first",
                 kids.join(" ")
             )));
@@ -2117,7 +2141,7 @@ fn apply(m: &mut Model, r: &Robot, o: &mut Options, ex: &mut Exported) -> Result
                 .iter()
                 .any(|j| j.mimic.as_ref().is_some_and(|x| x.0 == jn))
             {
-                return Err(UrdfError::Robot(format!("drop({name}): joint {jn} is mimicked")));
+                return Err(UrdfError::Setup(format!("drop({name}): joint {jn} is mimicked")));
             }
             let why = format!("dropped with {name}");
             m.gone.insert(m.joints[jk].of.clone(), why.clone());
@@ -2131,12 +2155,12 @@ fn apply(m: &mut Model, r: &Robot, o: &mut Options, ex: &mut Exported) -> Result
         let k = link_of(m, on)?;
         let n = ident(name);
         if m.links.iter().any(|l| l.name == n) {
-            return Err(UrdfError::Robot(format!("frame {n}: the name is taken")));
+            return Err(UrdfError::Setup(format!("frame {n}: the name is taken")));
         }
         let parent = m.links[k].name.clone();
         let jn = format!("{n}_joint");
         if m.joints.iter().any(|j| j.name == jn) {
-            return Err(UrdfError::Robot(format!("frame {n}: joint name {jn} is taken")));
+            return Err(UrdfError::Setup(format!("frame {n}: joint name {jn} is taken")));
         }
         m.links.push(Wl {
             name: n.clone(),
@@ -2366,13 +2390,13 @@ fn apply(m: &mut Model, r: &Robot, o: &mut Options, ex: &mut Exported) -> Result
         };
         let inertia = inertia.map(|r| r.map(|x| x / 1e6));
         if mass.is_nan() || mass <= 0.0 || mass.is_infinite() {
-            return Err(UrdfError::Robot(format!(
+            return Err(UrdfError::Setup(format!(
                 "{what}: mass {} is not positive",
                 num(mass)
             )));
         }
         if !physical(&inertia) {
-            return Err(UrdfError::Robot(format!(
+            return Err(UrdfError::Setup(format!(
                 "{what}: the inertia is not one a body can have (not positive definite, or a principal moment above the other two's sum)"
             )));
         }
@@ -2454,13 +2478,13 @@ fn apply(m: &mut Model, r: &Robot, o: &mut Options, ex: &mut Exported) -> Result
                 "prismatic" => "prismatic",
                 "fixed" => "fixed",
                 other => {
-                    return Err(UrdfError::Robot(format!(
+                    return Err(UrdfError::Setup(format!(
                         "{what}: type {other} (revolute, continuous, prismatic, fixed; freeze(..) fixes a source joint at a value)"
                     )));
                 }
             };
             if j.kind == "planar" || j.kind == "floating" {
-                return Err(UrdfError::Robot(format!(
+                return Err(UrdfError::Setup(format!(
                     "{what}: a {} joint's type is not changed here",
                     j.kind
                 )));
@@ -2484,7 +2508,7 @@ fn apply(m: &mut Model, r: &Robot, o: &mut Options, ex: &mut Exported) -> Result
         if let Some(a) = ov.axis {
             let n = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
             if n.is_nan() || n <= 0.0 {
-                return Err(UrdfError::Robot(format!("{what}: axis (0, 0, 0)")));
+                return Err(UrdfError::Setup(format!("{what}: axis (0, 0, 0)")));
             }
             if let (Some(was), Some(now)) = (ov.axis_was, j.axis) {
                 conflict(&mut conflicts, ov.line, &what, "axis", &was, &now, &a, false);
@@ -2513,7 +2537,7 @@ fn apply(m: &mut Model, r: &Robot, o: &mut Options, ex: &mut Exported) -> Result
                 );
             }
             if lo > hi {
-                return Err(UrdfError::Robot(format!("{what}: limit lower above upper")));
+                return Err(UrdfError::Setup(format!("{what}: limit lower above upper")));
             }
             if j.kind == "continuous" {
                 j.kind = "revolute";
@@ -2529,7 +2553,7 @@ fn apply(m: &mut Model, r: &Robot, o: &mut Options, ex: &mut Exported) -> Result
             j.limit = Some((lo * unit, hi * unit));
         }
         if matches!(j.kind, "revolute" | "prismatic") && j.limit.is_none() {
-            return Err(UrdfError::Robot(format!(
+            return Err(UrdfError::Setup(format!(
                 "{what}: a {} joint needs a limit",
                 j.kind
             )));
@@ -2566,7 +2590,7 @@ fn apply(m: &mut Model, r: &Robot, o: &mut Options, ex: &mut Exported) -> Result
         if let Some((leader, ..)) = &j.mimic
             && fixed.contains(leader)
         {
-            return Err(UrdfError::Robot(format!(
+            return Err(UrdfError::Setup(format!(
                 "joint {} mimics {leader}, which is now fixed",
                 j.name
             )));
@@ -2576,7 +2600,7 @@ fn apply(m: &mut Model, r: &Robot, o: &mut Options, ex: &mut Exported) -> Result
     for (t, actuator, reduction, interface) in &r.transmissions {
         let k = joint_of(m, t)?;
         if m.joints[k].kind == "fixed" {
-            return Err(UrdfError::Robot(format!(
+            return Err(UrdfError::Setup(format!(
                 "transmission: joint {} is fixed",
                 m.joints[k].name
             )));
@@ -2594,13 +2618,13 @@ fn apply(m: &mut Model, r: &Robot, o: &mut Options, ex: &mut Exported) -> Result
     Ok(())
 }
 
-/// An unlinked robot's model from its own links and joints: one root, every link reached, no
+/// an unlinked setup's model from its own links and joints: one root, every link reached, no
 /// link a child twice. Positions are 0 (there is no solved pose).
-fn unlinked(r: &Robot, o: &mut Options, ex: &mut Exported) -> Result<Model, UrdfError> {
-    let at = |line: usize, m: String| UrdfError::Robot(format!("line {line}: {m}"));
+fn unlinked(r: &Setup, o: &mut Options, ex: &mut Exported) -> Result<Model, UrdfError> {
+    let at = |line: usize, m: String| UrdfError::Setup(format!("line {line}: {m}"));
     if r.link_defs.is_empty() {
-        return Err(UrdfError::Robot(
-            "an unlinked robot (source(none)) defines its links: NAME = link(mass: .., com: .., inertia: ..)"
+        return Err(UrdfError::Setup(
+            "an unlinked setup (source(none)) defines its links: NAME = link(mass: .., com: .., inertia: ..)"
                 .into(),
         ));
     }
@@ -2649,7 +2673,7 @@ fn unlinked(r: &Robot, o: &mut Options, ex: &mut Exported) -> Result<Model, Urdf
         match t {
             Target::Name(n) if names.contains(&ident(n)) => Ok(ident(n)),
             Target::Name(n) => Err(at(line, format!("no link {n}"))),
-            Target::Source(x) => Err(at(line, format!("src.{x}: an unlinked robot has no source"))),
+            Target::Source(x) => Err(at(line, format!("src.{x}: an unlinked setup has no source"))),
         }
     };
     let mut joints: Vec<Wj> = vec![];
@@ -2727,7 +2751,7 @@ fn unlinked(r: &Robot, o: &mut Options, ex: &mut Exported) -> Result<Model, Urdf
     let mut parent_of: BTreeMap<&str, &str> = BTreeMap::new();
     for j in &joints {
         if parent_of.insert(&j.child, &j.name).is_some() {
-            return Err(UrdfError::Robot(format!(
+            return Err(UrdfError::Setup(format!(
                 "link {} is the child of two joints",
                 j.child
             )));
@@ -2739,8 +2763,8 @@ fn unlinked(r: &Robot, o: &mut Options, ex: &mut Exported) -> Result<Model, Urdf
         .filter(|n| !parent_of.contains_key(n))
         .collect();
     let [root] = roots.as_slice() else {
-        return Err(UrdfError::Robot(format!(
-            "an unlinked robot has one root link, not {} ({})",
+        return Err(UrdfError::Setup(format!(
+            "an unlinked setup has one root link, not {} ({})",
             roots.len(),
             roots.join(" ")
         )));
@@ -2761,7 +2785,7 @@ fn unlinked(r: &Robot, o: &mut Options, ex: &mut Exported) -> Result<Model, Urdf
             .map(|l| l.name.as_str())
             .filter(|n| !reached.contains(*n))
             .collect();
-        return Err(UrdfError::Robot(format!(
+        return Err(UrdfError::Setup(format!(
             "links {} are not reached from the root {root} (a loop)",
             lost.join(" ")
         )));
@@ -2925,10 +2949,14 @@ fn hull(pts: &[Point3]) -> Option<(Vec<Point3>, Vec<[u32; 3]>)> {
             .total_cmp(&(p[a] - mid).length())
             .then(a.cmp(&b))
     });
+    // (one buffer for every point's visible faces, and the faces it sees taken out in place, in
+    // order: no vectors rebuilt per point, which cost the desk arm's export ~3 s in reallocation)
+    let mut visible: Vec<bool> = Vec::with_capacity(faces.len());
     for k in order {
         let q = &p[k];
-        let visible: Vec<bool> = planes.iter().map(|(n, a)| n.dot(*q - p[*a]) > eps).collect();
-        if !visible.iter().any(|&v| v) {
+        visible.clear();
+        visible.extend(planes.iter().map(|(n, a)| n.dot(*q - p[*a]) > eps));
+        if !visible.contains(&true) {
             continue;
         }
         let mut edges: BTreeSet<(usize, usize)> = BTreeSet::new();
@@ -2944,16 +2972,11 @@ fn hull(pts: &[Point3]) -> Option<(Vec<Point3>, Vec<[u32; 3]>)> {
             .flat_map(|(f, _)| [(f[0], f[1]), (f[1], f[2]), (f[2], f[0])])
             .filter(|&(a, b)| !edges.contains(&(b, a)))
             .collect();
-        let mut keep_f = vec![];
-        let mut keep_p = vec![];
-        for ((f, pl), v) in faces.iter().zip(&planes).zip(&visible) {
-            if !v {
-                keep_f.push(*f);
-                keep_p.push(*pl);
-            }
-        }
-        faces = keep_f;
-        planes = keep_p;
+        // (retain visits each in order, once: the faces kept, in order, as before)
+        let mut seen = visible.iter();
+        faces.retain(|_| !seen.next().copied().unwrap_or(false));
+        let mut seen = visible.iter();
+        planes.retain(|_| !seen.next().copied().unwrap_or(false));
         for (a, b) in horizon {
             let f = [a, b, k];
             planes.push(plane(&f));
@@ -2982,7 +3005,7 @@ fn hull(pts: &[Point3]) -> Option<(Vec<Point3>, Vec<[u32; 3]>)> {
 /// every joint with its origin, axis, limits, value at the export pose and mimic. Lengths mm
 /// (positions and limits in URDF units: m or rad, as the joint's kind).
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct RobotView {
+pub struct UrdfView {
     pub root: String,
     pub links: Vec<ViewLink>,
     pub joints: Vec<ViewJoint>,
@@ -3081,7 +3104,7 @@ impl ViewJoint {
     }
 }
 
-impl RobotView {
+impl UrdfView {
     /// Each link's frame in the robot's (mm) with these joint values (URDF units; a joint not
     /// given keeps its export position); a mimic follows its leader.
     pub fn place(&self, q: &BTreeMap<String, f64>) -> BTreeMap<String, Frame> {
@@ -3155,8 +3178,8 @@ fn view_geo(v: &Visual) -> Option<ViewGeo> {
     })
 }
 
-fn view_of(links: &[Wl], joints: &[Wj], root: &str, o: &Options) -> RobotView {
-    RobotView {
+fn view_of(links: &[Wl], joints: &[Wj], root: &str, o: &Options) -> UrdfView {
+    UrdfView {
         root: root.to_string(),
         links: links
             .iter()
@@ -3194,8 +3217,11 @@ fn view_of(links: &[Wl], joints: &[Wj], root: &str, o: &Options) -> RobotView {
     }
 }
 
+pub mod doc;
+pub mod ik;
 pub mod import;
-pub mod robot;
+pub mod setup;
+pub mod sim;
 
 #[cfg(test)]
 mod tests {

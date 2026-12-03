@@ -25,6 +25,11 @@ pub fn param_label(kind: &str, name: &str) -> &'static str {
         "d" => "Distance",
         "r" => "Radius",
         "t" => "Thickness",
+        "t2" => "Thicker Wall",
+        "k" if kind == "scale" => "Scale",
+        "kx" => "Scale X",
+        "ky" => "Scale Y",
+        "kz" => "Scale Z",
         "ang" => "Angle",
         "n" => "Count",
         "step" => "Spacing",
@@ -40,6 +45,9 @@ pub fn param_label(kind: &str, name: &str) -> &'static str {
         "size" if kind == "cornerplate" => "Leg",
         "size" => "Height",
         "wrap" => "Wrap Radius",
+        "width" if kind == "decal" => "Width",
+        "turn" if kind == "decal" => "Rotate",
+        "opacity" => "Opacity",
         "pitch" => "Pitch",
         "turns" => "Revolutions",
         "height" => "Height",
@@ -83,6 +91,7 @@ fn word_label(w: &str) -> &'static str {
         "spec" => "Thread",
         "length" => "Length",
         "file" => "File",
+        "image" => "Image",
         "section" => "Section",
         "align" => "Align",
         "corner_at" => "Corner There",
@@ -96,7 +105,11 @@ fn flag_label(f: &str) -> String {
         .map_or(String::new(), |x| x.to_uppercase().chain(c).collect())
 }
 
-fn unit(d: Dim) -> &'static str {
+fn unit(kind: &str, name: &str, d: Dim) -> &'static str {
+    if kind == "scale" && matches!(name, "k" | "kx" | "ky" | "kz") {
+        // a factor: so many times the size
+        return "×";
+    }
     match d {
         Dim::Length => "mm",
         Dim::Angle => "deg",
@@ -114,6 +127,7 @@ pub fn title(kind: &str) -> &'static str {
         "sketchpattern" => "Sketch Driven Pattern",
         "emboss" => "Emboss",
         "import" => "Import",
+        "decal" => "Decal",
         "split" => "Split",
         "thicken" => "Thicken/Offset",
         "direct" => "Direct Edit",
@@ -124,6 +138,7 @@ pub fn title(kind: &str) -> &'static str {
         "facefillet" => "Face Fillet",
         "movebody" => "Move Bodies",
         "copybody" => "Copy Bodies",
+        "scale" => "Scale Bodies",
         "plane" => "Work Plane",
         "axis" => "Work Axis",
         "point" => "Work Point",
@@ -162,6 +177,7 @@ pub fn tool_icon(kind: &str) -> &'static str {
         "sketchpattern" => "sketchpattern",
         "emboss" => "emboss",
         "import" => "file",
+        "decal" => "decal",
         "direct" | "moveface" => "move",
         "deleteface" => "delete",
         "replaceface" => "replaceface",
@@ -188,7 +204,7 @@ fn value_row(
     name: String,
     measure: Option<&'static str>,
     places: &mut Vec<(String, Rect)>,
-) {
+) -> egui::Response {
     let (row, _) = ui.allocate_exact_size(vec2(DIALOG_W, 30.0), Sense::hover());
     ui.painter().text(
         pos2(row.left(), row.center().y),
@@ -233,6 +249,7 @@ fn value_row(
         );
     }
     places.push((name, field));
+    edit
 }
 
 /// A value field's id: by its place name, so focus can be put in it.
@@ -345,19 +362,21 @@ fn focus_first(ctx: &egui::Context, tool: &FgTool) {
 }
 
 /// A chip: a pick to take back out, or a choice to take.
-fn chip(ui: &mut egui::Ui, t: &super::theme::Theme, text: &str, on: bool) -> egui::Response {
+pub(super) fn chip(ui: &mut egui::Ui, t: &super::theme::Theme, text: &str, on: bool) -> egui::Response {
     let g = ui.fonts_mut(|f| f.layout_no_wrap(text.to_string(), mono(11.0), t.ink));
     let (r, resp) = ui.allocate_exact_size(g.size() + vec2(12.0, 8.0), Sense::click());
+    // chosen: the selection's blue with the accent's edge, plain to tell from the rest
     let fill = if on {
-        t.on
+        t.selection
     } else if resp.hovered() {
         t.hover
     } else {
         t.raised
     };
     ui.painter().rect_filled(r, 3.0, fill);
+    let edge = if on { t.accent } else { t.line };
     ui.painter()
-        .rect_stroke(r, 3.0, Stroke::new(1.0, t.line), egui::StrokeKind::Inside);
+        .rect_stroke(r, 3.0, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
     ui.painter()
         .galley(r.min + vec2(6.0, 4.0), g, if on { t.on_ink } else { t.ink });
     resp
@@ -388,6 +407,10 @@ fn choices_for(fg: &super::fg::FgPanel, kind: K) -> Vec<String> {
     };
     for sk in &fg.sketches {
         match kind {
+            // curves that cross: no whole profile, but each face they bound (by a point in it)
+            K::Profile | K::Profiles if !sk.faces.is_empty() => {
+                out.extend(sk.faces.iter().map(|f| f.0.clone()));
+            }
             K::Profile | K::Profiles => {
                 out.push(sk.id.clone());
                 out.extend(sk.closed.iter().cloned());
@@ -692,6 +715,7 @@ impl Shell {
         let top = move |c: &super::fgtool::Choice| {
             matches!(c.name, "Method" | "Pattern" | "Action" | "Motion")
                 || (kind == "fillet" && c.name == "Type")
+                || (kind == "decal" && c.name == "Map")
         };
         for c in tool.choices.iter().filter(|c| top(c)) {
             if let Some(k) = choice_row(ui, t, c, false, places) {
@@ -783,31 +807,45 @@ impl Shell {
                     );
                     places.push((format!("fg:tool:word:{w}"), r));
                 }
-                _ => value_row(
-                    ui,
-                    t,
-                    word_label(w),
-                    text,
-                    "",
-                    format!("fg:tool:word:{w}"),
-                    None,
-                    places,
-                ),
+                _ => {
+                    value_row(
+                        ui,
+                        t,
+                        word_label(w),
+                        text,
+                        "",
+                        format!("fg:tool:word:{w}"),
+                        None,
+                        places,
+                    );
+                }
             }
         }
         let kind = tool.kind;
         let flags = tool.flags.clone();
         let row = |ui: &mut egui::Ui, p: &mut super::fgtool::ToolParam, places: &mut Vec<(String, Rect)>| {
-            value_row(
+            // a decal's opacity reads as a percentage; its angle in degrees' sign
+            let percent = super::fgtool::percent(kind, p.name);
+            let shown_unit = if percent {
+                "%"
+            } else if kind == "decal" && p.dim == Dim::Angle {
+                "°"
+            } else {
+                unit(kind, p.name, p.dim)
+            };
+            let r = value_row(
                 ui,
                 t,
                 param_label(kind, p.name),
                 &mut p.text,
-                unit(p.dim),
+                shown_unit,
                 format!("fg:tool:param:{}", p.name),
                 matches!(p.dim, Dim::Length | Dim::Angle).then_some(p.name),
                 places,
             );
+            if percent {
+                r.on_hover_text("0 % = invisible, 100 % = opaque");
+            }
         };
         for p in tool
             .params
@@ -833,6 +871,14 @@ impl Shell {
         }
         if let Some((name, k)) = chose {
             tool.choose(name, k);
+        }
+        // a decal is appearance: say what it leaves alone
+        if kind == "decal" {
+            ui.label(
+                egui::RichText::new("Appearance only: STEP and STL exports are unchanged")
+                    .font(sans(12.0))
+                    .color(t.ink2),
+            );
         }
 
         if let Some(e) = &tool.error {
@@ -957,9 +1003,12 @@ pub fn offer_lists(t: &mut FgTool, dir: Option<&std::path::Path>) {
     let screws = hole_sizes();
     // every list, whether or not the form has its word yet: a choice may bring it in
     t.offer("font", beside(&["ttf", "otf"]));
+    t.offer("image", beside(forge_lang::decal::IMAGE_KINDS));
     t.offer(
         "file",
-        beside(&["step", "stp", "brep", "igs", "iges", "x_t", "x_b", "xmt_txt", "xmt_bin"]),
+        beside(&[
+            "step", "stp", "brep", "igs", "iges", "x_t", "x_b", "xmt_txt", "xmt_bin",
+        ]),
     );
     t.offer("screw", screws.clone());
     t.offer("spec", screws);
@@ -968,4 +1017,21 @@ pub fn offer_lists(t: &mut FgTool, dir: Option<&std::path::Path>) {
     t.offer("section", forge_lang::weld::designations());
     t.offer("align", super::fgtool::ALIGNS.map(String::from).to_vec());
     t.offer("corner_at", super::fgtool::CORNERS.map(String::from).to_vec());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scale_factor_is_named_and_shown_as_times() {
+        assert_eq!(param_label("scale", "k"), "Scale");
+        assert_eq!(param_label("sheet", "k"), "K-Factor");
+        assert_eq!(param_label("shell", "t2"), "Thicker Wall");
+        for n in ["k", "kx", "ky", "kz"] {
+            assert_eq!(unit("scale", n, Dim::Ratio), "×");
+        }
+        assert_eq!(unit("sheet", "k", Dim::Ratio), "");
+        assert_eq!(unit("shell", "t2", Dim::Length), "mm");
+    }
 }

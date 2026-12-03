@@ -6,6 +6,7 @@ pub use brep::{BrepTopo, Used};
 pub mod fit;
 mod heal;
 mod iges;
+pub mod mesh;
 pub mod nurbs;
 pub mod part21;
 pub mod read;
@@ -14,5 +15,8 @@ pub mod xt;
 
 pub use fit::{DEFAULT_TOL, Fit, SHEET_TOL};
 pub use part21::Limits;
-pub use read::{ImportError, Imported, Occurrence, Opened, Refusal, ShownRefused, Solid, draw_far_refused, import, import_drawn, open};
-pub use write::{Export, ExportError, Options, Schema, export};
+pub use read::{
+    ImportError, Imported, Occurrence, Opened, Product, Refusal, ShownRefused, Solid, Use, draw_far_refused,
+    import, import_drawn, open,
+};
+pub use write::{Export, ExportError, MAX_BYTES, Options, Schema, export, fit_limit, local_name};

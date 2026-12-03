@@ -63,6 +63,12 @@ pub struct Setup {
     /// a named envelope of revolution, its half-profile in (ρ, z) in the part's frame. Checked as
     /// the chuck is (G2: every body keeps the fixture clearance from it, on every move).
     pub fixtures: Vec<(String, Region)>,
+    /// A second operation's stock as it starts (`lathe_setup(.., from:)`): what the first left,
+    /// turned end for end into this setup's frame, in place of the bar. None: the bar.
+    pub start: Option<Region>,
+    /// The radius the jaws grip, where it is not the bar's (a second operation gripping a turned
+    /// diameter).
+    pub grip_r: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -76,7 +82,8 @@ impl Setup {
         let c = &self.chuck;
         let zb1 = c.z_face - c.grip;
         let zb0 = zb1 - c.body_len;
-        let rj = self.bar_r + c.jaw_height;
+        let gr = self.grip_r.unwrap_or(self.bar_r);
+        let rj = gr + c.jaw_height;
         Region {
             loops: vec![poly(&[
                 [0.0, zb0],
@@ -84,8 +91,8 @@ impl Setup {
                 [c.body_r.max(rj), zb1],
                 [rj, zb1],
                 [rj, c.z_face],
-                [self.bar_r, c.z_face],
-                [self.bar_r, zb1],
+                [gr, c.z_face],
+                [gr, zb1],
                 [0.0, zb1],
             ])],
         }
@@ -93,6 +100,9 @@ impl Setup {
 
     /// The bar as loaded: from the jaws' back to its front face.
     pub fn bar(&self) -> Region {
+        if let Some(r) = &self.start {
+            return r.clone();
+        }
         Region {
             loops: vec![rect(
                 0.0,
@@ -104,6 +114,27 @@ impl Setup {
     }
 
     pub fn check(&self) -> Result<(), SetupError> {
+        // the limits: a negative clearance or tolerance (or a NaN, which passes every
+        // comparison) would let a collision through as slack; none is used
+        for (what, v) in [
+            ("fixture clearance", self.fixture_clearance),
+            ("holder clearance", self.holder_clearance),
+            ("rapid clearance", self.rapid_clearance),
+            ("tolerance", self.tol),
+        ] {
+            if !(v.is_finite() && v >= 0.0) {
+                return Err(SetupError::Bad(format!(
+                    "the {what} is {v}: a finite length of at least 0 mm"
+                )));
+            }
+        }
+        // the bar (a NaN radius passes the comparisons below)
+        if !(self.bar_r.is_finite() && self.bar_r > 0.0 && self.bar_front.is_finite()) {
+            return Err(SetupError::Bad(format!(
+                "the bar (radius {}, front {}): a finite radius over 0 and a finite front",
+                self.bar_r, self.bar_front
+            )));
+        }
         let hb = self.part.bbox;
         if hb[2] > self.bar_r {
             return Err(SetupError::Bad(format!(
@@ -114,6 +145,18 @@ impl Setup {
         if hb[3] > self.bar_front {
             return Err(SetupError::Bad("the part stands past the bar's front".into()));
         }
+        if let Some(st) = &self.start {
+            // a second operation holds the part itself: in the jaws, never behind them
+            self.check_grip(st)?;
+            let back = self.chuck.z_face - self.chuck.grip;
+            if hb[1] < back {
+                return Err(SetupError::Bad(format!(
+                    "the part reaches z = {} behind the jaws (their back at {back}): grip less of it, or set the jaws' face further out",
+                    hb[1]
+                )));
+            }
+            return Ok(());
+        }
         if hb[1] < self.chuck.z_face + self.fixture_clearance {
             return Err(SetupError::Bad(format!(
                 "the part reaches z = {} but the jaws' face is at {}: pull the bar out to at least {} past the jaws",
@@ -122,6 +165,74 @@ impl Setup {
         }
         Ok(())
     }
+}
+
+impl Setup {
+    /// A second operation's grip: the jaws hold a diameter already turned. In the gripped band
+    /// (from the jaws' face back by the grip), the stock is the part to within the tolerance and
+    /// no wider than the jaws' radius: a grip on stock not yet turned is refused, said where.
+    fn check_grip(&self, st: &Region) -> Result<(), SetupError> {
+        let c = &self.chuck;
+        let gr = self.grip_r.unwrap_or(self.bar_r);
+        let (z0, z1) = (c.z_face - c.grip, c.z_face);
+        let band = Region {
+            loops: vec![rect(0.0, z0, self.bar_r + 1.0, z1)],
+        };
+        let bad = |e| SetupError::Bad(format!("the grip: {e:?}"));
+        let held = boolean::region_of(&boolean::boolean(st, &band, Op::Inter).map_err(bad)?);
+        if held.loops.is_empty() {
+            return Err(SetupError::Bad(format!(
+                "the jaws grip nothing: no stock between z = {z0} and {z1}"
+            )));
+        }
+        // stock past the jaws' radius, or past the part grown by the tolerance
+        let wide = Region {
+            loops: vec![rect(gr, z0 - 1.0, self.bar_r + 2.0, z1 + 1.0)],
+        };
+        let (grown, _) = offset(&self.part.region, -self.tol).map_err(bad)?;
+        for (what, keep) in [
+            ("wider than the jaws' grip", wide),
+            ("not turned yet", boolean::region_of(&grown)),
+        ] {
+            let out = if what.starts_with("wider") {
+                boolean::boolean(&held, &keep, Op::Inter).map_err(bad)?
+            } else {
+                boolean::boolean(&held, &keep, Op::Diff).map_err(bad)?
+            };
+            if let Some(l) = out.first() {
+                let q = l.segs[0].start();
+                return Err(SetupError::Bad(format!(
+                    "the jaws grip stock {what} (at radius {:.3}, z = {:.3}): grip a turned diameter, or turn it in the first operation",
+                    q.x, q.y
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A segment's box ([ρ, z] low and high): a line's ends, an arc's whole circle (a superset).
+pub fn seg_box(sg: &Seg) -> ([f64; 2], [f64; 2]) {
+    let (a, b) = (sg.start(), sg.end());
+    let mut lo = [a.x.min(b.x), a.y.min(b.y)];
+    let mut hi = [a.x.max(b.x), a.y.max(b.y)];
+    if let Seg::Arc { c, .. } = *sg {
+        let r = Ival::pt(a.x)
+            .sub(Ival::pt(c.x))
+            .sqr()
+            .add(Ival::pt(a.y).sub(Ival::pt(c.y)).sqr())
+            .sqrt()
+            .hi;
+        lo = [
+            lo[0].min(Ival::pt(c.x).sub(Ival::pt(r)).lo),
+            lo[1].min(Ival::pt(c.y).sub(Ival::pt(r)).lo),
+        ];
+        hi = [
+            hi[0].max(Ival::pt(c.x).add(Ival::pt(r)).hi),
+            hi[1].max(Ival::pt(c.y).add(Ival::pt(r)).hi),
+        ];
+    }
+    (lo, hi)
 }
 
 /// One step of a path (positions of the reference point).
@@ -177,6 +288,11 @@ pub struct OpPath {
     pub steps: Vec<Step>,
     /// A declared removal (a thread's band): the part as this op is held to is P ∖ Δ.
     pub removal: Option<Region>,
+    /// The op's coolant (`coolant:` on the op), posted after its spindle; None: none written.
+    pub coolant: Option<forge_post::Coolant>,
+    /// A live op (forge_turn::live): its own moves, posted after `start` with the spindle at C;
+    /// `steps` is then empty and `tool` the live tool's section.
+    pub live: Option<crate::live::Live>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -256,6 +372,8 @@ pub fn face(s: &Setup, tool: &TurnTool, t: u32, z_face: f64, ap: f64) -> Result<
         start,
         steps,
         removal: None,
+        coolant: None,
+        live: None,
     })
 }
 
@@ -433,6 +551,8 @@ pub fn rough(
         start,
         steps,
         removal: None,
+        coolant: None,
+        live: None,
     })
 }
 
@@ -526,6 +646,8 @@ pub fn rough_up(
         start,
         steps,
         removal: None,
+        coolant: None,
+        live: None,
     })
 }
 
@@ -619,6 +741,8 @@ pub fn bore_rough(
         start,
         steps,
         removal: None,
+        coolant: None,
+        live: None,
     })
 }
 
@@ -810,7 +934,10 @@ pub fn finish_skip(
     }
     let segs = bridge(segs, skip, inside);
     let p0 = [p0.x, p0.y];
-    let start = [p0[0], p0[1] + APPROACH];
+    // rapid no nearer than APPROACH before the front face, then feed in: a bore's first point
+    // lies down its entry chamfer, beside the stock the roughing left on it, where a rapid
+    // ending APPROACH over the point would end within the rapid clearance of that stock
+    let start = [p0[0], p0[1].max(s.part.bbox[3]) + APPROACH];
     let mut steps = vec![Step::Rapid(start), Step::Feed(p0)];
     for sg in &segs {
         let a = sg.start();
@@ -854,6 +981,8 @@ pub fn finish_skip(
         start,
         steps,
         removal: None,
+        coolant: None,
+        live: None,
     })
 }
 
@@ -978,6 +1107,8 @@ pub fn finish_up(
         start,
         steps,
         removal: None,
+        coolant: None,
+        live: None,
     })
 }
 
@@ -1028,6 +1159,8 @@ pub fn groove(s: &Setup, tool: &TurnTool, t: u32, z0: f64, z1: f64, rho: f64) ->
         start,
         steps,
         removal: None,
+        coolant: None,
+        live: None,
     })
 }
 
@@ -1089,6 +1222,8 @@ pub fn part_off(s: &Setup, tool: &TurnTool, t: u32, z_back: f64) -> Result<OpPat
         start,
         steps,
         removal: None,
+        coolant: None,
+        live: None,
     })
 }
 
@@ -1154,6 +1289,8 @@ pub fn thread(
         start,
         steps,
         removal: Some(band),
+        coolant: None,
+        live: None,
     })
 }
 
@@ -1220,6 +1357,8 @@ pub fn id_groove(
         start,
         steps,
         removal: None,
+        coolant: None,
+        live: None,
     })
 }
 
@@ -1284,6 +1423,8 @@ pub fn id_thread(
         start,
         steps,
         removal: Some(band),
+        coolant: None,
+        live: None,
     })
 }
 
@@ -1322,6 +1463,8 @@ pub fn drill(s: &Setup, tool: &TurnTool, t: u32, z_end: f64, peck: f64) -> Resul
         start,
         steps,
         removal: None,
+        coolant: None,
+        live: None,
     })
 }
 
@@ -1360,6 +1503,9 @@ pub struct Report {
     /// "full" (every joint position checked), "except G5" (a machine but no placement: the
     /// spans only), or "no machine".
     pub g5: String,
+    /// The stock as the ops leave it (the exact model's, or the columns': a superset), for a
+    /// second operation to start from.
+    pub stock_end: Option<Region>,
 }
 
 impl Report {
@@ -1757,11 +1903,15 @@ fn certify_with(
     let mut stock_model = if exact {
         StockModel::Exact(s.bar())
     } else {
-        StockModel::Columns(crate::stair::Stair::bar(
-            s.bar_r,
-            s.bar_front,
-            s.chuck.z_face - s.chuck.grip,
-        ))
+        match &s.start {
+            // a second operation's stock: columns that hold it (a superset)
+            Some(r) => StockModel::Columns(crate::stair::Stair::cover(r)),
+            None => StockModel::Columns(crate::stair::Stair::bar(
+                s.bar_r,
+                s.bar_front,
+                s.chuck.z_face - s.chuck.grip,
+            )),
+        }
     };
     rep.stock_model = if exact { "exact" } else { "columns" }.into();
     for (oi, op) in ops.iter().enumerate() {
@@ -2014,6 +2164,7 @@ fn certify_with(
         }
         (None, _) => "no machine".into(),
     };
+    rep.stock_end = Some(stock_model.region());
     let StockModel::Exact(stock_region) = stock_model else {
         return Ok(rep);
     };

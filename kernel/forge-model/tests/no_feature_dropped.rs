@@ -85,6 +85,7 @@ fn a_reference_to_nothing_is_an_error() {
             thickness: 1.0,
             outward: false,
             open: vec![gone],
+            walls: Vec::new(),
         },
         Feature::Draft {
             faces: vec![gone],
@@ -236,6 +237,9 @@ fn a_result_that_is_not_closed_is_refused() {
                 assert_eq!(feature, 1, "{entry}");
                 assert!(what.contains("face(s), not 2"), "{entry}: {what}");
             }
+            // (the boolean refuses the open shell itself, where it made it, or a retry after that
+            // refuses the tangent touch: a refusal either way, never an open solid)
+            Err(RegenError::Boolean { feature, .. }) => assert_eq!(feature, 1, "{entry}"),
             Err(e) => panic!("{entry}: {e:?}"),
             Ok(bodies) => {
                 for b in &bodies {

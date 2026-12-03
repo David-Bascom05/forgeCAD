@@ -33,6 +33,56 @@ pub fn is_dir(p: impl AsRef<std::path::Path>) -> bool {
     p.as_ref().is_dir()
 }
 
+/// `bytes` at `p` whole or not at all: an export's write. Natively the bytes go to a new file
+/// beside `p` under a name no other writer uses (made new: never written through a link or over
+/// a file already there), synced, then renamed over `p`; any failure removes it, so `p` is either
+/// as it was or the whole new file, never a part of one. In memory one write is already whole.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub fn write_atomic(p: impl AsRef<std::path::Path>, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let p = p.as_ref();
+    let name = p
+        .file_name()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no file name"))?
+        .to_string_lossy()
+        .into_owned();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    let mut tries = 0;
+    let (tmp, mut f) = loop {
+        tries += 1;
+        let tmp = p.with_file_name(format!(
+            ".{name}.{}-{stamp:x}-{}.part",
+            // std's panics under WASI
+            crate::process_id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
+            Ok(f) => break (tmp, f),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 16 => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    let written = f.write_all(bytes.as_ref()).and_then(|()| f.sync_all());
+    drop(f);
+    written.and_then(|()| std::fs::rename(&tmp, p)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// `bytes` at `p` whole or not at all (in memory one write is already whole).
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub fn write_atomic(p: impl AsRef<std::path::Path>, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
+    mem::write(p, bytes)
+}
+
 /// The in-memory filesystem: absolute paths (a relative one is taken from `/`), `.` and `..`
 /// resolved by their text, no links. Built on every target so its tests run natively.
 pub mod mem {
@@ -217,15 +267,19 @@ pub mod mem {
         tree().is_dir(&norm(p.as_ref()))
     }
 
-    pub fn read(p: impl AsRef<Path>) -> io::Result<Vec<u8>> {
+    /// Immutable snapshot of one virtual file. A writer installs a new buffer;
+    /// readers can hold this one without copying it or locking the file tree.
+    pub fn read_shared(p: impl AsRef<Path>) -> io::Result<Arc<Vec<u8>>> {
         let p = norm(p.as_ref());
-        // the bytes copied with the tree let go: a read holds it no longer than a lookup
-        let got = match tree().nodes.get(&p) {
+        match tree().nodes.get(&p) {
             Some(Node::File { bytes, .. }) => Ok(bytes.clone()),
             Some(Node::Dir) => Err(io::Error::new(io::ErrorKind::IsADirectory, "a directory")),
             None => Err(not_found(&p)),
-        };
-        got.map(|b| b.as_ref().clone())
+        }
+    }
+
+    pub fn read(p: impl AsRef<Path>) -> io::Result<Vec<u8>> {
+        read_shared(p).map(|b| b.as_ref().clone())
     }
 
     pub fn read_to_string(p: impl AsRef<Path>) -> io::Result<String> {
@@ -344,6 +398,16 @@ pub mod mem {
         }
         tell(&from, Change::Removed);
         Ok(())
+    }
+
+    /// A second name for a file: refused if `to` is taken (as std's). Files here have no
+    /// identity, so the new name gets the same bytes, written once.
+    pub fn hard_link(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
+        let b = read(&from)?;
+        if exists(&to) {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, "already there"));
+        }
+        write(to, b)
     }
 
     pub fn copy(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<u64> {
@@ -661,6 +725,10 @@ pub mod mem {
         pub fn sync_data(&self) -> io::Result<()> {
             self.sync_all()
         }
+        /// One page, one writer: an advisory lock always held.
+        pub fn try_lock(&self) -> io::Result<()> {
+            Ok(())
+        }
         pub fn set_modified(&self, _: SystemTime) -> io::Result<()> {
             Ok(())
         }
@@ -832,6 +900,22 @@ pub mod mem {
             unload("/t2");
             assert!(!exists("/t2/p.fg"));
             set_hook(None);
+        }
+
+        #[test]
+        fn a_hard_link_is_refused_onto_a_taken_name_and_otherwise_reads_the_same() {
+            let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+            write("/t3/a", "x").unwrap();
+            write("/t3/b", "y").unwrap();
+            assert_eq!(
+                hard_link("/t3/a", "/t3/b").unwrap_err().kind(),
+                io::ErrorKind::AlreadyExists
+            );
+            assert_eq!(read_to_string("/t3/b").unwrap(), "y");
+            hard_link("/t3/a", "/t3/c").unwrap();
+            assert_eq!(read_to_string("/t3/c").unwrap(), "x");
+            assert!(File::open("/t3/c").unwrap().try_lock().is_ok());
+            unload("/t3");
         }
     }
 }

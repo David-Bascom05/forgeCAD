@@ -1,0 +1,29 @@
+# The CAM release gate (research/cam/gaps-plan.md, area 2): every shipped machining example
+# (examples/machined/*_cam.fg, *_turn.fg) through `forgecad cam F certify` (each op certified on
+# its posted text, the programs read back, each setup's program run on its machine), and every
+# machine setup (examples/machine/*.toml) through `forgecad machine`; each exit must be the one
+# examples/CERTIFY.txt lists, and every example must be listed (tools/ci/cam-certify.sh).
+name: cam-certify
+
+on:
+  push:
+    branches: [main]
+    paths: ["kernel/forge-cam*/**", "kernel/forge-turn/**", "kernel/forge-post/**", "kernel/forge-machine*/**", "kernel/forge-tooling/**", "kernel/forge-workholding/**", "interface/forge-cam-lang/**", "interface/forge-turn-lang/**", "interface/forge-machine-lang/**", "interface/forge-cli/**", "examples/machined/**", "examples/machine/**", "examples/CERTIFY.txt", "tools/ci/cam-certify.sh", ".github/workflows/cam-certify.yml"]
+  pull_request:
+    paths: ["kernel/forge-cam*/**", "kernel/forge-turn/**", "kernel/forge-post/**", "kernel/forge-machine*/**", "kernel/forge-tooling/**", "kernel/forge-workholding/**", "interface/forge-cam-lang/**", "interface/forge-turn-lang/**", "interface/forge-machine-lang/**", "interface/forge-cli/**", "examples/machined/**", "examples/machine/**", "examples/CERTIFY.txt", "tools/ci/cam-certify.sh", ".github/workflows/cam-certify.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  examples:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: rust (rust-toolchain.toml)
+        run: rustup show
+      - name: every shipped example certifies as listed
+        run: tools/ci/cam-certify.sh

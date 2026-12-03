@@ -283,6 +283,75 @@ pub struct SheetDef {
     pub h: f64,
     pub third_angle: bool,
     pub fields: forge_draw::sheet::Fields,
+    /// What its dimensions are written in (`units: "in"`), and the other unit after each in
+    /// brackets (`dual: true`).
+    pub units: Units,
+    pub dual: bool,
+    /// A title block of the drawing's own, by its item (`title_block: tb`); None: the ANSI one.
+    pub title_block: Option<String>,
+}
+
+/// A title block's cell: x, y, width, height (mm from the block's lower left), label, text.
+pub type TitleCell = (f64, f64, f64, f64, String, String);
+
+/// A drawing's dimension units: millimetres, or inches as ASME Y14.5 writes them (3 places
+/// unless said, no zero before the point, trailing zeros kept).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Units {
+    #[default]
+    Mm,
+    In,
+}
+
+impl Units {
+    pub fn word(self) -> &'static str {
+        match self {
+            Units::Mm => "mm",
+            Units::In => "in",
+        }
+    }
+
+    pub fn of(word: &str) -> Option<Units> {
+        match word {
+            "mm" => Some(Units::Mm),
+            "in" | "inch" => Some(Units::In),
+            _ => None,
+        }
+    }
+
+    /// Decimal places when a dimension says none.
+    pub fn places(self) -> usize {
+        match self {
+            Units::Mm => 2,
+            Units::In => 3,
+        }
+    }
+
+    /// A length in mm, as this unit writes it at `places`.
+    pub fn length(self, mm: f64, places: usize) -> String {
+        match self {
+            Units::Mm => forge_draw::annot::number(mm, places),
+            Units::In => inch(mm / 25.4, places),
+        }
+    }
+}
+
+/// An inch value as ASME Y14.5 writes it: `places` decimals kept, no zero before the point
+/// (`.500`, `1.250`, `-.062`).
+pub fn inch(v: f64, places: usize) -> String {
+    let s = format!("{v:.places$}");
+    let s = if s.trim_start_matches('-').chars().all(|c| c == '0' || c == '.') {
+        format!("{:.places$}", 0.0)
+    } else {
+        s
+    };
+    if let Some(r) = s.strip_prefix("0.") {
+        format!(".{r}")
+    } else if let Some(r) = s.strip_prefix("-0.") {
+        format!("-.{r}")
+    } else {
+        s
+    }
 }
 
 /// How a view is made from its model or parent.
@@ -295,6 +364,9 @@ pub enum ViewKind {
         up: Vec3,
         /// How far apart an assembly is drawn: 0 together, 1 fully exploded.
         explode: f64,
+        /// A saved exploded view of the assembly's, by name (`explode: "service"`), else the
+        /// automatic one.
+        explode_view: Option<String>,
     },
     Projected {
         parent: String,
@@ -442,8 +514,11 @@ pub struct AnnotDef {
     pub suffix: String,
     /// The dimension's tolerance, as written.
     pub tol: Option<TolSpec>,
-    /// Decimal places of the value (2 when not given).
+    /// Decimal places of the value (2 when not given; 3 in inches).
     pub places: Option<usize>,
+    /// Its own units and dual, over its sheet's.
+    pub units: Option<Units>,
+    pub dual: Option<bool>,
 }
 
 /// A dimension's tolerance.
@@ -499,6 +574,30 @@ pub enum ItemKind {
         sheet: Option<String>,
         view: Option<String>,
         at: Option<Point2>,
+    },
+    /// A view's holes tagged on it (A1, A2, B1, ..: a letter for each size) and tabled: tag,
+    /// X and Y from the view's lower-left corner, size.
+    HoleTable {
+        view: String,
+        at: Option<Point2>,
+    },
+    /// A flat view's bends tagged on their lines and tabled: tag, direction, angle, inside
+    /// radius, K factor.
+    BendTable {
+        view: String,
+        at: Option<Point2>,
+    },
+    /// A title block's cells: x, y, width, height (mm from its lower left), label, and text
+    /// with `{title}`, `{number}`, .., `{iprop.KEY}` filled in.
+    TitleBlock {
+        cells: Vec<TitleCell>,
+    },
+    /// The revisions: written rows (rev, date, description, by), or the file's releases.
+    RevTable {
+        sheet: Option<String>,
+        at: Option<Point2>,
+        rows: Vec<[String; 4]>,
+        history: bool,
     },
 }
 
@@ -567,6 +666,10 @@ pub const FUNCTIONS: &[&str] = &[
     "weld",
     "edge",
     "parts_list",
+    "hole_table",
+    "bend_table",
+    "rev_table",
+    "title_block",
     "e",
     "f",
 ];
@@ -861,6 +964,23 @@ impl Reader<'_> {
         }
     }
 
+    /// A sheet's or dimension's `units:`, "mm" or "in".
+    fn units(&self, a: &mut Args, func: &'static str, span: Span) -> R<Option<Units>> {
+        match a.string("units", None)? {
+            None => Ok(None),
+            Some(w) => Units::of(&w).map(Some).ok_or_else(|| {
+                err(
+                    Problem::BadValue {
+                        func,
+                        arg: "units".into(),
+                        why: format!("`{w}`: \"mm\" or \"in\""),
+                    },
+                    span,
+                )
+            }),
+        }
+    }
+
     /// A dimension's tolerance from its arguments: tol, limits, fit, basic, reference, bound.
     fn tolerance(&self, a: &mut Args, func: &'static str, span: Span) -> R<Option<TolSpec>> {
         let mut found: Vec<TolSpec> = Vec::new();
@@ -1097,6 +1217,23 @@ impl Reader<'_> {
                     h,
                     third_angle,
                     fields: f,
+                    units: self.units(&mut a, func, span)?.unwrap_or_default(),
+                    dual: a.boolean("dual")?.unwrap_or(false),
+                    title_block: match a.get("title_block", None) {
+                        None => None,
+                        Some((Val::Item(t), _))
+                            if self
+                                .doc
+                                .items
+                                .iter()
+                                .any(|i| i.id == t && matches!(i.kind, ItemKind::TitleBlock { .. })) =>
+                        {
+                            Some(t)
+                        }
+                        // by name: a block made further down (what the app writes)
+                        Some((Val::Str(t), _)) => Some(t),
+                        Some((v, s)) => return Err(a.wrong("title_block", "title block", &v, s)),
+                    },
                 })
             }
             "base_view" | "projected" | "section" | "detail" | "flat_view" => {
@@ -1156,11 +1293,19 @@ impl Reader<'_> {
                                     span,
                                 ));
                             }
+                            // how far apart, or a saved view by its name (drawn fully apart)
+                            let (explode, explode_view) = match a.get("explode", None) {
+                                None => (0.0, None),
+                                Some((Val::Num(x), _)) => (x, None),
+                                Some((Val::Str(n), _)) => (1.0, Some(n)),
+                                Some((v, s)) => return Err(a.wrong("explode", "number or view name", &v, s)),
+                            };
                             ViewKind::Base {
                                 model,
                                 toward,
                                 up,
-                                explode: a.num("explode", None)?.unwrap_or(0.0),
+                                explode,
+                                explode_view,
                             }
                         }
                     }
@@ -1285,6 +1430,113 @@ impl Reader<'_> {
                     sheet: a.item("sheet", None)?,
                     at,
                     text,
+                }
+            }
+            "hole_table" | "bend_table" => {
+                let view = match a.need("view", Some(0))? {
+                    (Val::Item(v), _) if self.doc.view(&v).is_some() => v,
+                    (v, s) => return Err(a.wrong("view", "view", &v, s)),
+                };
+                let at = a.point("at", None)?;
+                if func == "hole_table" {
+                    ItemKind::HoleTable { view, at }
+                } else {
+                    ItemKind::BendTable { view, at }
+                }
+            }
+            "title_block" => {
+                let (v, sp) = a.need("cells", Some(0))?;
+                let want = "[(x, y, width, height, label, text), ..]";
+                let Val::List(rows) = &v else {
+                    return Err(a.wrong("cells", want, &v, sp));
+                };
+                let mut cells = vec![];
+                for r in rows {
+                    let ok = match r {
+                        Val::List(c) if c.len() == 6 => match (&c[0], &c[1], &c[2], &c[3], &c[4], &c[5]) {
+                            (
+                                Val::Num(x),
+                                Val::Num(y),
+                                Val::Num(w),
+                                Val::Num(h),
+                                Val::Str(l),
+                                Val::Str(t),
+                            ) if *w > 0.0 && *h > 0.0 && *x >= 0.0 && *y >= 0.0 => {
+                                Some((*x, *y, *w, *h, l.clone(), t.clone()))
+                            }
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    match ok {
+                        Some(c) => cells.push(c),
+                        None => return Err(a.wrong("cells", want, r, sp)),
+                    }
+                }
+                if cells.is_empty() {
+                    return Err(a.wrong("cells", want, &v, sp));
+                }
+                ItemKind::TitleBlock { cells }
+            }
+            "rev_table" => {
+                let history = match a.string("from", None)?.as_deref() {
+                    None => false,
+                    Some("history") => true,
+                    Some(o) => {
+                        return Err(err(
+                            Problem::BadValue {
+                                func,
+                                arg: "from".into(),
+                                why: format!("`{o}`: \"history\" (the file's releases)"),
+                            },
+                            span,
+                        ));
+                    }
+                };
+                let mut rows = vec![];
+                if let Some((v, sp)) = a.get("rows", None) {
+                    let bad =
+                        |a: &Args, v: &Val| a.wrong("rows", "[(rev, date, description, by), ..]", v, sp);
+                    let Val::List(rs) = &v else {
+                        return Err(bad(&a, &v));
+                    };
+                    for r in rs {
+                        let Val::List(cells) = r else {
+                            return Err(bad(&a, r));
+                        };
+                        let texts: Vec<String> = cells
+                            .iter()
+                            .filter_map(|c| match c {
+                                Val::Str(t) => Some(t.clone()),
+                                _ => None,
+                            })
+                            .collect();
+                        if texts.len() != 4 || cells.len() != 4 {
+                            return Err(bad(&a, r));
+                        }
+                        rows.push([
+                            texts[0].clone(),
+                            texts[1].clone(),
+                            texts[2].clone(),
+                            texts[3].clone(),
+                        ]);
+                    }
+                }
+                if history && !rows.is_empty() {
+                    return Err(err(
+                        Problem::BadValue {
+                            func,
+                            arg: "rows".into(),
+                            why: "rows or from: \"history\", not both".into(),
+                        },
+                        span,
+                    ));
+                }
+                ItemKind::RevTable {
+                    sheet: a.item("sheet", None)?,
+                    at: a.point("at", None)?,
+                    rows,
+                    history,
                 }
             }
             "parts_list" => {
@@ -1644,6 +1896,8 @@ impl Reader<'_> {
                     suffix: a.string("suffix", None)?.unwrap_or_default(),
                     tol,
                     places,
+                    units: self.units(&mut a, func, span)?,
+                    dual: a.boolean("dual")?,
                 })
             }
         };

@@ -1,0 +1,9 @@
+shared t = 2
+shared k = ratio(0.44)
+shared width = 60
+shared height = 32
+shared bore_r = 4
+sketch plan(on: xy) { outline = rect(corner: (0, 0), size: (width, height)) }
+plate = sheet(plan, t: t, r: t, bend: kfactor(k))
+sketch pierce(on: plate.top) { bore = circle((width / 2, height / 2), bore_r) }
+clearance = cutout(pierce, wall: plate)

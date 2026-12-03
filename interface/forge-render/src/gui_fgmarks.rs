@@ -122,6 +122,10 @@ impl Gui {
     /// The faces of each feature the build flags, in its colour: an error's red, a warning's
     /// amber; a lint's amber only while its row is chosen (every loose number would tint).
     pub fn fg_flag_colours(&self) -> Vec<FaceColour> {
+        // Simplify's preview, while its panel is up: what goes and what's kept, over the flags
+        if let Some(c) = self.simplify_colours() {
+            return c;
+        }
         let (Some(p), Some(a)) = (self.fg_part_quiet(), self.fg_anchors.as_ref()) else {
             return vec![];
         };
@@ -203,6 +207,42 @@ impl Gui {
         let units = self.shell.units;
         if let Some(d) = &mut self.shell.fg_dim {
             d.text = crate::shell::fgdim::words(d.value, units);
+        }
+    }
+
+    /// The selected browser row's decal, its grips on the model; kept while one is dragged or
+    /// previewed, found again when its build changes.
+    pub(super) fn fg_decal_sync(&mut self) {
+        let busy = self.shell.fg_decal.as_ref().is_some_and(|d| d.drag.is_some())
+            || self.fg.as_ref().is_some_and(|s| s.previewing);
+        if busy {
+            return;
+        }
+        let want = self.fg_part_quiet().and_then(|p| p.selected.clone());
+        let found = want.and_then(|id| {
+            self.fg_decals
+                .outs
+                .iter()
+                .find(|d| d.id == id && !d.faces.is_empty())
+        });
+        let key = self.fg_decals.key;
+        match found {
+            None => self.shell.fg_decal = None,
+            Some(d) => {
+                if self
+                    .shell
+                    .fg_decal
+                    .as_ref()
+                    .is_none_or(|h| h.out.id != d.id || h.key != key)
+                {
+                    self.shell.fg_decal = Some(crate::shell::fgdecal::DecalHandles {
+                        out: d.clone(),
+                        key,
+                        now: d.clone(),
+                        drag: None,
+                    });
+                }
+            }
         }
     }
 

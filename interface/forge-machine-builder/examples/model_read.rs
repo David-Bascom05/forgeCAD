@@ -20,7 +20,11 @@ fn main() {
                     p.tri.hash(&mut h);
                 }
                 let tris: usize = ps.iter().map(|p| p.tri.len()).sum();
-                println!("{path} pieces {} tris {tris} hash {:016x} {s:.3}s", ps.len(), h.finish());
+                println!(
+                    "{path} pieces {} tris {tris} hash {:016x} {s:.3}s",
+                    ps.len(),
+                    h.finish()
+                );
             }
             Err(e) => println!("{path} err {e} {s:.3}s"),
         }

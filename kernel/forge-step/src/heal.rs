@@ -132,7 +132,12 @@ impl Proto {
         };
         // each round changes at most one pair; a loop of n uses has at most n / 2 pairs
         let mut rounds = 0usize;
-        let most: usize = self.faces.iter().flat_map(|f| f.loops.iter()).map(|l| l.len()).sum();
+        let most: usize = self
+            .faces
+            .iter()
+            .flat_map(|f| f.loops.iter())
+            .map(|l| l.len())
+            .sum();
         'again: while rounds < most {
             rounds += 1;
             for fi in 0..self.faces.len() {
@@ -155,11 +160,22 @@ impl Proto {
                             continue;
                         };
                         let tip = self.start_of(b);
-                        let a_end = if a.1 { self.edges[a.0].end } else { self.edges[a.0].start };
+                        let a_end = if a.1 {
+                            self.edges[a.0].end
+                        } else {
+                            self.edges[a.0].start
+                        };
                         if a_end != tip {
                             continue;
                         }
-                        let (from, to) = (self.start_of(a), if b.1 { self.edges[b.0].end } else { self.edges[b.0].start });
+                        let (from, to) = (
+                            self.start_of(a),
+                            if b.1 {
+                                self.edges[b.0].end
+                            } else {
+                                self.edges[b.0].start
+                            },
+                        );
                         let (pf, pt, pv) = (self.verts[from].0, self.verts[to].0, self.verts[tip].0);
                         let (da, db) = (pv - pf, pt - pv);
                         let (na, nb) = (da.length(), db.length());
@@ -167,7 +183,11 @@ impl Proto {
                             continue;
                         }
                         // the two lie on each other, within `near`
-                        if off(&la, pt) > near || off(&lb, pf) > near || off(&lb, pv) > near || off(&la, pv) > near {
+                        if off(&la, pt) > near
+                            || off(&lb, pf) > near
+                            || off(&lb, pv) > near
+                            || off(&la, pv) > near
+                        {
                             continue;
                         }
                         if (na - nb).abs() <= near && from != to {
@@ -197,7 +217,11 @@ impl Proto {
                         let n = l.len();
                         let Some(k) = (0..n).find(|&k| {
                             let (x, y) = (l[k], l[(k + 1) % n]);
-                            let xe = if x.1 { self.edges[x.0].end } else { self.edges[x.0].start };
+                            let xe = if x.1 {
+                                self.edges[x.0].end
+                            } else {
+                                self.edges[x.0].start
+                            };
                             xe == tip && (x.0 == keep.0 || y.0 == keep.0) && x.0 != y.0
                         }) else {
                             continue 'again;
@@ -1864,16 +1888,29 @@ mod tests {
         assert!(square.iter().all(|u| u.0 != up), "{square:?}");
         // what is left of `down` runs from (x, 1) to (0, 0), the square's real left side
         let last = square[3];
-        let (a, b) = (p.start_of(last), if last.1 { p.edges[last.0].end } else { p.edges[last.0].start });
+        let (a, b) = (
+            p.start_of(last),
+            if last.1 {
+                p.edges[last.0].end
+            } else {
+                p.edges[last.0].start
+            },
+        );
         assert_eq!((a, b), (3, 0));
         // the face that used `down`'s upper part now uses `up`, the other way round from the
         // face that already did; `down`'s upper part is used by no one
         assert_eq!(p.faces[1].loops[0], vec![(up, false)]);
         let beside: Vec<_> = p.faces[2].loops[0].clone();
         assert!(beside.contains(&(up, true)), "{beside:?}");
-        let used: Vec<usize> = p.faces.iter().flat_map(|f| f.loops.iter().flatten().map(|u| u.0)).collect();
+        let used: Vec<usize> = p
+            .faces
+            .iter()
+            .flat_map(|f| f.loops.iter().flatten().map(|u| u.0))
+            .collect();
         assert!(used.iter().filter(|&&e| e == up).count() == 2);
-        assert!(p.edges.len() == 6 && !used.contains(&down) || used.iter().filter(|&&e| e == down).count() <= 2);
+        assert!(
+            p.edges.len() == 6 && !used.contains(&down) || used.iter().filter(|&&e| e == down).count() <= 2
+        );
         // the square's loop closes
         for k in 0..4 {
             let (x, y) = (square[k], square[(k + 1) % 4]);
@@ -1893,7 +1930,8 @@ mod tests {
     fn a_sliver_face_is_not_taken_for_a_slit() {
         let mut p = Proto::default();
         for (i, q) in [(0.0, 0.0), (1.0, 0.0), (0.1, 5e-6)].iter().enumerate() {
-            p.verts.push((Point3::new(q.0, q.1, 0.0), Name::feature(1 + i as u64)));
+            p.verts
+                .push((Point3::new(q.0, q.1, 0.0), Name::feature(1 + i as u64)));
         }
         for (a, b) in [(0usize, 1usize), (1, 2), (2, 0)] {
             let (pa, pb) = (p.verts[a].0, p.verts[b].0);

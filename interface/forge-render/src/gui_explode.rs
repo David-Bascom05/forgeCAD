@@ -30,6 +30,27 @@ impl Explode {
 }
 
 impl Gui {
+    /// The saved view the panel shows, if one is chosen (None: the automatic plan).
+    fn explode_view(&self) -> Option<&forge_lang::explode::View> {
+        let a = self.shell.fg.as_ref()?.asm.as_ref()?;
+        let n = a.explode_view.as_ref()?;
+        a.explode_views.iter().find(|v| &v.name == n)
+    }
+
+    /// Each placement's occurrence path, by the scene's order.
+    fn placement_paths(&self) -> Option<Vec<&str>> {
+        let (occ, placed) = self.fg_asm.as_ref()?;
+        let mut out = vec![""; placed.len()];
+        for o in occ {
+            for pl in [o.placement, o.tooling].into_iter().flatten() {
+                if let Some(x) = out.get_mut(pl) {
+                    *x = o.path.as_str();
+                }
+            }
+        }
+        Some(out)
+    }
+
     fn explode_target(&self) -> (f32, bool) {
         self.shell
             .fg
@@ -122,6 +143,23 @@ impl Gui {
         if moving && self.explode.last.is_none() {
             self.explode.last = Some(t);
         }
+        // a saved view: its steps, by the placements' occurrences
+        let manual = self.explode_view().cloned();
+        if let Some(view) = manual {
+            let offsets = self
+                .placement_paths()
+                .map(|paths| forge_lang::explode::manual_at(&view, &paths, self.explode.now));
+            let Some(v) = &mut self.view else { return moving };
+            let Some(offsets) = offsets else { return moving };
+            let key = view.name.len() + view.steps.len() * 7919;
+            let want = (v.scene.placements.len() + key * 1_000_003, self.explode.now);
+            if self.explode.applied != Some(want) && offsets.len() == v.scene.placements.len() {
+                v.scene.set_offsets(&offsets);
+                v.dirty = true;
+                self.explode.applied = Some(want);
+            }
+            return moving || self.explode.applied != Some(want);
+        }
         let Some(p) = &self.explode.plan else {
             return moving;
         };
@@ -176,8 +214,16 @@ impl Gui {
             let c = [0, 1, 2].map(|k| (b.0[k] + b.1[k]) * 0.5);
             let home =
                 [0, 1, 2].map(|r| rows[r][0] * c[0] + rows[r][1] * c[1] + rows[r][2] * c[2] + rows[r][3]);
-            let to = [home[0] + d[0], home[1] + d[1], home[2] + d[2]];
-            crate::overlay::trail(home, to, cam, size, px, rgb, out);
+            // a saved view's trail goes by its steps' corners
+            let legs = match (self.explode_view(), self.placement_paths()) {
+                (Some(view), Some(paths)) => forge_lang::explode::manual_trail(view, paths[pl]),
+                _ => vec![[0.0; 3], d],
+            };
+            for w in legs.windows(2) {
+                let a = [home[0] + w[0][0], home[1] + w[0][1], home[2] + w[0][2]];
+                let b = [home[0] + w[1][0], home[1] + w[1][1], home[2] + w[1][2]];
+                crate::overlay::trail(a, b, cam, size, px, rgb, out);
+            }
         }
     }
 }

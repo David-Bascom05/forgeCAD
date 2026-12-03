@@ -102,6 +102,8 @@ pub struct Ent {
     pub id: EntityId,
     pub kind: EntKind,
     pub loop_segs: Rc<Vec<EntityId>>,
+    /// A region's point (`S.region(at:)`), in its sketch's plane; the origin for any other.
+    pub at: forge_math::Point2,
 }
 
 impl std::fmt::Debug for Ent {
@@ -175,6 +177,8 @@ pub enum Value {
     Asm(Rc<crate::asm::AsmVal>),
     /// Thermoforming's materials and shops (`thermo.rs`).
     Thermo(Rc<crate::thermo::ThermoVal>),
+    /// A sketch in space, or one of its entities (`space.rs`).
+    Space(Rc<crate::space::SpaceVal>),
     /// What `check` cannot know without building (a selection, a face's plane).
     Unresolved,
 }
@@ -207,6 +211,7 @@ impl Value {
             Value::Wired(w) => w.ty(),
             Value::Asm(a) => a.ty(),
             Value::Thermo(t) => t.ty(),
+            Value::Space(s) => s.ty(),
             Value::Unresolved => Ty::Unresolved,
         }
     }
@@ -372,13 +377,21 @@ pub struct Eval<'s> {
     pub shared: Vec<ParamInfo>,
     pub locals: Vec<ParamInfo>,
     params_ix: ParamIx,
-    pub fns: HashMap<String, Rc<FnDef>>,
+    pub(crate) fns: HashMap<String, Rc<FnDef>, std::hash::BuildHasherDefault<NameHasher>>,
     scopes: Vec<Scope>,
     pub b: Builder,
     pub feats: Vec<FeatInfo>,
     /// Each plain hole's ISO 286 hole class (`hole(.., d:, fit: "H7")`), by the hole's id: what
     /// CAM reams to. Not part of the kernel's hole (it changes no geometry).
     pub hole_fits: Vec<(String, &'static str)>,
+    /// The camera paths (`campath.rs`): presentation only, never in the kernel's history.
+    pub campaths: Vec<crate::campath::CamPath>,
+    /// The document's lights (`lights.rs`): presentation only, never in the kernel's history.
+    pub lights: Option<Box<crate::lights::DocLights>>,
+    /// The decals (`decal.rs`): appearance only, never in the kernel's history.
+    pub decals: Vec<crate::decal::DecalSpec>,
+    /// The looks (`look.rs`): appearance only, never in the kernel's history.
+    pub looks: Vec<crate::look::LookSpec>,
     /// Each id made so far and where: a second is DuplicateId. FNV like `Scope`; nothing
     /// iterates it.
     ids: HashMap<String, Span, std::hash::BuildHasherDefault<NameHasher>>,
@@ -389,6 +402,8 @@ pub struct Eval<'s> {
     pub warnings: Vec<Warning>,
     ctx: Ctx,
     pub(crate) sketch: Option<Rc<RefCell<Sk>>>,
+    /// Inside a sketch in space (`sketch S(on: space)`).
+    pub(crate) space: Option<Rc<RefCell<crate::space::Sp>>>,
     /// Inside a path block: its last segment and current end point.
     path: Option<PathState>,
     pub expects: Vec<Stmt>,
@@ -406,6 +421,16 @@ pub struct Eval<'s> {
     nest: usize,
     /// Params read since the last feature was made.
     pub reads: values::Keys,
+    /// Whether the param being defined measured the part (`F.area`, `A.distance(B)`).
+    pub measured_now: bool,
+    /// Some `S.region(at:)` was taken: a profile may hold curves cut into pieces, which
+    /// `side(entity)` looks for (else it does not).
+    pub regions_used: bool,
+    /// Params whose definitions measure the part: `SetParam` would cut them off it.
+    pub measured: BTreeSet<ParamKey>,
+    /// Names the chosen configuration's `suppress:` took out of the build, with all that reads
+    /// them (`configs::skips`).
+    pub state_skipped: BTreeSet<String>,
     /// Measure the part's volume after every feature.
     pub volumes: bool,
     /// Run the slow checks (a thermoform's wall simulation, what changed nothing, a sketch's
@@ -523,17 +548,22 @@ impl<'s> Eval<'s> {
             shared: vec![],
             locals: vec![],
             params_ix: ParamIx::default(),
-            fns: HashMap::new(),
+            fns: HashMap::default(),
             scopes: vec![Scope::default()],
             b: Builder::new(building, cache),
             feats: vec![],
             hole_fits: Vec::new(),
+            campaths: Vec::new(),
+            lights: None,
+            decals: Vec::new(),
+            looks: Vec::new(),
             ids: HashMap::default(),
             hids: HashMap::default(),
             errors: vec![],
             warnings: vec![],
             ctx: Ctx::default(),
             sketch: None,
+            space: None,
             path: None,
             expects: vec![],
             expect_scopes: vec![],
@@ -564,6 +594,10 @@ impl<'s> Eval<'s> {
             lib: None,
             lib_call: None,
             props: Default::default(),
+            measured_now: false,
+            regions_used: false,
+            measured: BTreeSet::new(),
+            state_skipped: BTreeSet::new(),
             comps: vec![],
             comp_path: String::new(),
             total: Default::default(),
@@ -740,7 +774,7 @@ impl<'s> Eval<'s> {
         // hard: no local (a function's parameter or binding, a loop or comprehension variable, a
         // sketch's entity) has a top-level name
         // (the names borrowed from the program, not copied)
-        let mut top: HashSet<&str> = HashSet::new();
+        let mut top: HashSet<&str, std::hash::BuildHasherDefault<NameHasher>> = HashSet::default();
         crate::edit::bound_into(prog, &mut top);
         for s in prog {
             if let StmtKind::Param { owner, .. } = &s.kind {
@@ -864,6 +898,11 @@ impl<'s> Eval<'s> {
                 go(self, f, false);
                 // iProperties are data about the part, not its design numbers
                 if matches!(&f.kind, ExprKind::Name(n) if n == "properties") {
+                    return;
+                }
+                // a camera path's keys and a document's lights are presentation, not design numbers
+                if matches!(&f.kind, ExprKind::Name(n) if n == "camera_path" || n == "lights" || n == "look")
+                {
                     return;
                 }
                 // an assembly's written poses are where the solve starts, not design numbers
@@ -1194,6 +1233,16 @@ impl<'s> Eval<'s> {
     }
 
     pub fn stmt(&mut self, s: &Stmt) -> R<()> {
+        // the chosen configuration suppresses it, or it reads what that suppressed
+        if self
+            .props
+            .configs
+            .as_ref()
+            .is_some_and(|t| !t.suppress().is_empty())
+            && crate::configs::skips(self, s)
+        {
+            return Ok(());
+        }
         // loops in loops can ask for any number of statements, and each feature is kept
         let n = self.total.steps.get() + 1;
         self.total.steps.set(n);
@@ -1227,7 +1276,11 @@ impl<'s> Eval<'s> {
                         first: p.span,
                     });
                 }
+                self.measured_now = false;
                 let (v, links) = self.param_value(value, &[])?;
+                if std::mem::take(&mut self.measured_now) {
+                    self.measured.insert(ParamKey::shared(name));
+                }
                 self.shared.push(ParamInfo {
                     key: ParamKey::shared(name),
                     span: s.span,
@@ -1257,7 +1310,11 @@ impl<'s> Eval<'s> {
                         first: p.span,
                     });
                 }
+                self.measured_now = false;
                 let (v, links) = self.param_value(value, owner)?;
+                if std::mem::take(&mut self.measured_now) {
+                    self.measured.insert(key.clone());
+                }
                 self.locals.push(ParamInfo {
                     key,
                     span: s.span,
@@ -1480,7 +1537,7 @@ impl<'s> Eval<'s> {
 
     fn iterable(&mut self, v: Value, span: Span) -> R<Vec<Value>> {
         match v {
-            Value::List(xs) => Ok((*xs).clone()),
+            Value::List(xs) => Ok(Rc::unwrap_or_clone(xs)),
             Value::Map(m) => Ok(m.iter().map(|x| x.1.clone()).collect()),
             other => Err(Error::WrongType {
                 span,
@@ -1880,6 +1937,7 @@ impl<'s> Eval<'s> {
                             id,
                             kind,
                             loop_segs: Rc::new(vec![]),
+                            at: forge_math::Point2::ORIGIN,
                         }));
                     }
                     o => {
@@ -2001,6 +2059,12 @@ impl<'s> Eval<'s> {
     }
 
     fn call(&mut self, f: &Expr, args: &[Arg], span: Span) -> R<Value> {
+        // inside a sketch in space, its own words
+        if let (Some(sp), ExprKind::Name(n)) = (self.space.clone(), &f.kind)
+            && let Some(r) = crate::space::call(self, sp, n, args, span)
+        {
+            return r;
+        }
         // methods of sheet values: `S.edge(entity)`, `U.of(op)`
         if let ExprKind::Attr(o, m) = &f.kind
             && crate::sheet::METHODS.contains(&m.as_str())
@@ -2020,6 +2084,35 @@ impl<'s> Eval<'s> {
                 .collect::<Vec<_>>()
                 .join(" ");
             return crate::asm::part_call_on(&a, text, span);
+        }
+        // `F.distance(G)`, `F.angle(G)`: measured off the part as it stands (faces, edges, vertices)
+        if let ExprKind::Attr(o, m) = &f.kind
+            && let Some(m) = ["distance", "angle"].into_iter().find(|x| x == m)
+            && let v @ (Value::Faces(_) | Value::Edges(_) | Value::Verts(_)) = self.expr(o)?
+        {
+            return crate::measured::between(self, m, v, o.span, args, span);
+        }
+        // `S.region(at: (x, y))`: the face of a sketch's arrangement round a point
+        if let ExprKind::Attr(o, m) = &f.kind
+            && m == "region"
+            && let Value::Sketch(sk) = self.expr(o)?
+        {
+            let a = crate::builtins::Args::bind(self, "region", &["at"], args, span)?;
+            let p = crate::builtins::p2_of(self, a.req("at")?, a.span("at"))?;
+            let at = crate::builtins::pos2(self, p);
+            // found now, so a point outside every region is said where it's written
+            sk.borrow().region(at, a.span("at"))?;
+            self.regions_used = true;
+            // the region kept in the value (not the sketch, which stays its size): its point;
+            // an id of its own from the point, so two regions are two entities
+            let id = EntityId(at.x.to_bits() ^ at.y.to_bits().rotate_left(29) | 1 << 62);
+            return Ok(Value::Ent(Ent {
+                sk,
+                id,
+                kind: EntKind::Region,
+                loop_segs: Rc::new(vec![]),
+                at,
+            }));
         }
         // `E.side(entity)`: the face one entity of E's profile made
         if let ExprKind::Attr(o, m) = &f.kind
@@ -2295,16 +2388,60 @@ impl<'s> Eval<'s> {
         span: Span,
         dims: Vec<Dimension>,
     ) -> R<(usize, u64)> {
-        crate::sheet::guard(self, &f, id, span)?;
+        // the feature moved into the builder's list first, once, and checked there (refused, it
+        // is taken out again): a large value, so no copy of it on the way in
+        self.b.features.push(f);
+        let f = self.b.features.last().expect("just added");
+        if let Err(e) = crate::sheet::guard(self, f, id, span) {
+            self.b.features.pop();
+            return Err(e);
+        }
         let hid = history_id(id);
-        self.push_made(id, kind, span, dims, hid, |b| {
-            b.push(f, hid).map_err(|error| Error::Build {
-                span,
-                id: id.into(),
-                error,
-                fit: None,
-            })
-        })
+        if let Err(e) = self.register_history_id(id, hid, span) {
+            self.b.features.pop();
+            return Err(e);
+        }
+        let was_building = self.b.building;
+        self.b.ids.push(hid);
+        let result = self.b.build_last().map_err(|error| Error::Build {
+            span,
+            id: id.into(),
+            at: self.refused_at(&error),
+            error,
+            fit: None,
+        });
+        self.record_feature(id, kind, span, dims, was_building, result)
+            .map(|idx| (idx, hid))
+    }
+
+    /// The edge a fillet's refusal names, as a handle on the part it was refused on: only where
+    /// that is the one solid the part holds, uncompacted, so the kernel's id is the part's.
+    fn refused_at(&self, error: &forge_model::RegenError) -> Option<Box<crate::error::Handles>> {
+        use forge_ops::FilletError as F;
+        let forge_model::RegenError::Fillet {
+            error:
+                F::Tangency { edge }
+                | F::Overflow { edge }
+                | F::NoBlend { edge }
+                | F::Smooth { edge }
+                | F::BadRadius { edge }
+                | F::FreeEnd { edge }
+                | F::Crossed { edge }
+                | F::TooLarge { edge, .. },
+            ..
+        } = error
+        else {
+            return None;
+        };
+        let one = self.b.stages.last().is_some_and(|st| st.solids.len() == 1);
+        let body = self.b.body().filter(|b| one && b.dead == 0)?;
+        if !body.edge_ids().any(|e| e == *edge) {
+            return None;
+        }
+        let name = body.edge(*edge).name;
+        forge_agent::select::handles(body)
+            .remove(&name)
+            .map(|h| Box::new(crate::error::Handles(vec![h])))
     }
 
     /// Adds a feature to the history and builds it by `push`, keeping its record.
@@ -2317,6 +2454,14 @@ impl<'s> Eval<'s> {
         hid: u64,
         push: impl FnOnce(&mut crate::build::Builder) -> R<usize>,
     ) -> R<(usize, u64)> {
+        self.register_history_id(id, hid, span)?;
+        let was_building = self.b.building;
+        let result = push(&mut self.b);
+        self.record_feature(id, kind, span, dims, was_building, result)
+            .map(|idx| (idx, hid))
+    }
+
+    fn register_history_id(&mut self, id: &str, hid: u64, span: Span) -> R<()> {
         // one kernel name, one id: another id hashing to it would name the same entities
         match self.hids.entry(hid) {
             std::collections::hash_map::Entry::Occupied(e) if self.feats[*e.get()].id != id => {
@@ -2333,8 +2478,18 @@ impl<'s> Eval<'s> {
                 e.insert(self.feats.len());
             }
         }
-        let was_building = self.b.building;
-        let r = push(&mut self.b);
+        Ok(())
+    }
+
+    fn record_feature(
+        &mut self,
+        id: &str,
+        kind: &'static str,
+        span: Span,
+        dims: Vec<Dimension>,
+        was_building: bool,
+        r: R<usize>,
+    ) -> R<usize> {
         let idx = self.b.features.len() - 1;
         let status = match (&r, was_building) {
             (Ok(_), true) => Status::Ok,
@@ -2374,7 +2529,7 @@ impl<'s> Eval<'s> {
         if status == Status::Ok && idx > 0 && self.checks && self.no_effect(idx) {
             self.warnings.push(Warning::NoEffect { span, id: id.into() });
         }
-        Ok((idx, hid))
+        Ok(idx)
     }
 
     fn no_effect(&self, idx: usize) -> bool {
@@ -2392,6 +2547,10 @@ impl<'s> Eval<'s> {
 
     /// The first feature's id, if one exists (world placement is allowed only before it).
     pub fn world_check(&mut self, world: bool, span: Span) -> R<()> {
+        // a sketch in space is drawn in the part's frame: its world planes and axes are its own
+        if self.space.is_some() {
+            return Ok(());
+        }
         if let (true, Some(first)) = (world, self.feats.first()) {
             let err = Error::WorldAfterFirst {
                 span,
@@ -2427,6 +2586,10 @@ impl<'s> Eval<'s> {
     }
 
     fn sketch_inner(&mut self, s: &Stmt, _name: &str, args: &[Arg], body: &[Stmt]) -> R<Value> {
+        // a sketch in space: no plane, its own rows
+        if crate::space::is_space(args) && self.lookup("space", s.span).is_err() {
+            return crate::space::block(self, s, args, body);
+        }
         let id = self.take_id("sketch", s.span)?;
         let a = crate::builtins::Args::bind(self, "sketch", &["on", "at"], args, s.span)?;
         let on = a.req("on")?;
@@ -2502,7 +2665,9 @@ impl<'s> Eval<'s> {
                 needs_sketch: true,
             });
         };
-        let a = crate::builtins::Args::bind(self, "path", &["start", "closed"], args, s.span)?;
+        let a =
+            crate::builtins::Args::bind(self, "path", &["start", "closed", "construction"], args, s.span)?;
+        let cons = a.flag("construction")?;
         let start = crate::builtins::p2_of(self, a.req("start")?, a.span("start"))?;
         let start = skb_p2(&skr, start, s.span)?;
         self.path = Some(PathState {
@@ -2521,6 +2686,7 @@ impl<'s> Eval<'s> {
         }
         let st = self.path.take().expect("path state");
         r?;
+        skr.borrow_mut().construct(&st.segs, cons, s.span)?;
         let first = st.segs.first().copied().ok_or(Error::BadValue {
             span: s.span,
             what: "the number of path segments",
@@ -2531,8 +2697,39 @@ impl<'s> Eval<'s> {
             id: first,
             kind: EntKind::Loop,
             loop_segs: Rc::new(st.segs),
+            at: forge_math::Point2::ORIGIN,
         });
         self.bind(name, v, s.span)
+    }
+
+    /// A space sketch's rows, evaluated in a scope of their own: the names they bound, sorted.
+    pub(crate) fn in_space(
+        &mut self,
+        sp: Rc<RefCell<crate::space::Sp>>,
+        body: &[Stmt],
+    ) -> R<Vec<(String, Value)>> {
+        if self.sketch.is_some() || self.space.is_some() {
+            return Err(Error::WrongPlace {
+                span: sp.borrow().span,
+                func: "sketch",
+                needs_sketch: false,
+            });
+        }
+        self.space = Some(sp);
+        self.scopes.push(Scope::default());
+        let mut r = Ok(());
+        for b in body {
+            r = self.stmt(b);
+            if r.is_err() {
+                break;
+            }
+        }
+        let scope = self.scopes.pop().expect("space scope");
+        self.space = None;
+        r?;
+        let mut named: Vec<(String, Value)> = scope.into_iter().map(|(k, (v, _))| (k, v)).collect();
+        named.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(named)
     }
 
     pub fn sketch_ref(&self) -> Option<Rc<RefCell<Sk>>> {

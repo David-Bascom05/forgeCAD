@@ -8,7 +8,10 @@ fn main() {
         let _ = forge_step::read::times::take();
         let t = std::time::Instant::now();
         let d = forge_step::Limits::default();
-        let k: u64 = std::env::var("STEPTIMES_EVALS").ok().and_then(|k| k.parse().ok()).unwrap_or(1);
+        let k: u64 = std::env::var("STEPTIMES_EVALS")
+            .ok()
+            .and_then(|k| k.parse().ok())
+            .unwrap_or(1);
         let lim = forge_step::Limits {
             max_evals: d.max_evals * k,
             ..d

@@ -58,6 +58,139 @@ pub enum Surf {
         cm: f64,
         sm: f64,
     },
+    /// A surface known by enclosures only (`Face::patch`): a procedural face (a blend, a loft's
+    /// wall, a pipe, a NURBS). Every evaluation goes through its face; alone it encloses all
+    /// of space.
+    Patch,
+}
+
+/// A surface the checker knows only by enclosures: every point of it over a parameter box lies
+/// in the box `enclose` gives (the kernel's guarantee for its procedural surfaces), and `point`
+/// is a point of it for making paths, never for a verdict. The branch and bound needs nothing
+/// more: a cell's image is its enclosure, so a clearance is proven over it, and a witness's
+/// distance bound holds of the true point inside it.
+pub trait Patch: Send + Sync + std::fmt::Debug {
+    /// What kind of surface, in a word.
+    fn kind(&self) -> &'static str;
+    fn enclose(&self, p: Ival, q: Ival) -> [Ival; 3];
+    fn point(&self, p: f64, q: f64) -> V3;
+    /// A digest of the surface's content (the same surface gives the same), for whatever keys on
+    /// faces.
+    fn digest(&self) -> u64;
+    /// A lower bound on the distance from `x` to the surface (all of it, so to any face of it),
+    /// where the surface has a 1-Lipschitz implicit that is zero on it: |implicit(x)| (for any
+    /// surface point s, |implicit(x)| = |implicit(x) − implicit(s)| ≤ |x − s|). None where it has
+    /// none.
+    fn dist_lower(&self, x: V3) -> Option<f64> {
+        let _ = x;
+        None
+    }
+    /// A point of the face over (p, q) near `x` (its nearest, where the surface can say): for
+    /// making paths, never for a verdict. None where it has no way.
+    fn nearest(&self, x: V3, p: Ival, q: Ival) -> Option<V3> {
+        let _ = (x, p, q);
+        None
+    }
+}
+
+/// A shared `Patch`: equal when it is the same one, printed by kind and digest. With it, its
+/// subdivision (`PatchTree`): the cells `contact::box_clear` splits its parameter box into and
+/// their enclosures, made once and shared by every query of it.
+#[derive(Clone)]
+pub struct PatchRef(pub std::sync::Arc<dyn Patch>, pub std::sync::Arc<PatchTree>);
+
+impl PatchRef {
+    pub fn new(p: std::sync::Arc<dyn Patch>) -> PatchRef {
+        PatchRef(p, std::sync::Arc::default())
+    }
+}
+
+/// A patch's parameter cells as `contact::box_clear` splits them, each with its enclosure: a
+/// cell's split (the parameter whose lower half's image is wider, p on a tie) is a function of
+/// the cell and the patch alone, never of a query, so the tree is the same for every query and
+/// each cell's enclosure is computed once (on first need: two threads at once compute the same).
+/// One tree per parameter box asked of it (a face's own).
+#[derive(Default)]
+pub struct PatchTree {
+    roots: std::sync::RwLock<Vec<(Ival, Ival, std::sync::Arc<PCell>)>>,
+}
+
+/// A parameter cell, its enclosure, and its two halves once split.
+pub struct PCell {
+    pub p: Ival,
+    pub q: Ival,
+    pub e: [Ival; 3],
+    kids: std::sync::OnceLock<Box<[PCell; 2]>>,
+}
+
+impl PCell {
+    fn new(p: Ival, q: Ival, e: [Ival; 3]) -> PCell {
+        PCell {
+            p,
+            q,
+            e,
+            kids: std::sync::OnceLock::new(),
+        }
+    }
+    /// Its halves (lower first), split on the parameter whose lower half's image is wider.
+    pub fn kids(&self, patch: &dyn Patch) -> &[PCell; 2] {
+        self.kids.get_or_init(|| {
+            let (pc, qc) = (self.p, self.q);
+            let (pm, qm) = (pc.mid(), qc.mid());
+            let ep = patch.enclose(Ival::new(pc.lo, pm), qc);
+            let eq = patch.enclose(pc, Ival::new(qc.lo, qm));
+            let w = |i: Ival| i.hi - i.lo;
+            let size = |e: &[Ival; 3]| w(e[0]).max(w(e[1])).max(w(e[2]));
+            Box::new(if size(&ep) >= size(&eq) {
+                let hi = Ival::new(pm, pc.hi);
+                [
+                    PCell::new(Ival::new(pc.lo, pm), qc, ep),
+                    PCell::new(hi, qc, patch.enclose(hi, qc)),
+                ]
+            } else {
+                let hi = Ival::new(qm, qc.hi);
+                [
+                    PCell::new(pc, Ival::new(qc.lo, qm), eq),
+                    PCell::new(pc, hi, patch.enclose(pc, hi)),
+                ]
+            })
+        })
+    }
+}
+
+impl PatchTree {
+    /// The root cell over (p, q).
+    pub fn root(&self, patch: &dyn Patch, p: Ival, q: Ival) -> std::sync::Arc<PCell> {
+        let same = |a: Ival, b: Ival| a.lo.to_bits() == b.lo.to_bits() && a.hi.to_bits() == b.hi.to_bits();
+        let find = |v: &[(Ival, Ival, std::sync::Arc<PCell>)]| {
+            v.iter()
+                .find(|r| same(r.0, p) && same(r.1, q))
+                .map(|r| r.2.clone())
+        };
+        if let Some(c) = find(&self.roots.read().unwrap_or_else(|e| e.into_inner())) {
+            return c;
+        }
+        let mut w = self.roots.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = find(&w) {
+            return c;
+        }
+        let c = std::sync::Arc::new(PCell::new(p, q, patch.enclose(p, q)));
+        w.push((p, q, c.clone()));
+        c
+    }
+}
+
+impl PartialEq for PatchRef {
+    fn eq(&self, o: &PatchRef) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &o.0)
+            || (self.0.kind() == o.0.kind() && self.0.digest() == o.0.digest())
+    }
+}
+
+impl std::fmt::Debug for PatchRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Patch({}, {:016x})", self.0.kind(), self.0.digest())
+    }
 }
 
 /// The domain: a box of (p, q), and for planes optionally a region of (p, q) in line/arc loops
@@ -81,6 +214,8 @@ pub struct Face {
     tgaps: (Vec<TSeg>, Vec<f64>),
     /// `holds`'s trim answers for boxes asked before (see `Held`).
     held: Held,
+    /// The surface of a `Surf::Patch` face.
+    pub patch: Option<PatchRef>,
 }
 
 /// The trim's answers (`TrimRef::classify`) for parameter boxes already asked, by the boxes'
@@ -221,6 +356,14 @@ impl Surf {
                 let kr = T::c(big).add(cf.mul(T::c(r)));
                 add3(add3(pt3(o), mul3(rad, kr)), scale3(ax, sf.mul(T::c(r))))
             }
+            // alone, a patch encloses all of space (its face evaluates it: `Face::eval_n`)
+            Surf::Patch => {
+                let all = Ival {
+                    lo: f64::NEG_INFINITY,
+                    hi: f64::INFINITY,
+                };
+                [T::enclosing(all); 3]
+            }
         }
     }
 }
@@ -239,6 +382,7 @@ impl Face {
             prism: None,
             tgaps: (vec![], vec![]),
             held: Held::default(),
+            patch: None,
         };
         f.prism = crate::slab::Prism::of(&f);
         if let Some(t) = &f.trim {
@@ -253,6 +397,41 @@ impl Face {
                 .collect();
         }
         f
+    }
+
+    /// A face of a `Patch` over the parameter box (p, q), with no trim: the patch over that box
+    /// (a superset of a trimmed face of it, which is sound and stricter), `mu` more.
+    pub fn new_patch(patch: PatchRef, p: Ival, q: Ival, mu: f64, id: u32) -> Face {
+        let bbox = patch.0.enclose(p, q);
+        Face {
+            surf: Surf::Patch,
+            p,
+            q,
+            trim: None,
+            mu,
+            bbox,
+            id,
+            prism: None,
+            tgaps: (vec![], vec![]),
+            held: Held::default(),
+            patch: Some(patch),
+        }
+    }
+
+    /// An enclosure of the face's surface over a box of parameters (its patch's, for a patch).
+    pub fn eval(&self, p: Ival, q: Ival) -> [Ival; 3] {
+        match &self.patch {
+            Some(pr) => pr.0.enclose(p, q),
+            None => self.surf.eval(p, q),
+        }
+    }
+
+    /// `Surf::eval_n` for this face: a patch's enclosure with its derivatives unknown.
+    pub fn eval_n<T: Num>(&self, p: T, q: T, pb: Ival, qb: Ival) -> [T; 3] {
+        match &self.patch {
+            Some(pr) => pr.0.enclose(pb, qb).map(T::enclosing),
+            None => self.surf.eval_n(p, q),
+        }
     }
 
     /// 1: every point of the parameter box is in the face; -1: none is; 0: unknown.
@@ -677,7 +856,7 @@ fn cell_eval(
     let x = [c.p, c.q, c.s];
     // at the centre
     let (pc, qc, sc) = (Ival::pt(c.p.mid()), Ival::pt(c.q.mid()), Ival::pt(c.s.mid()));
-    let yc = f.surf.eval(pc, qc);
+    let yc = f.eval(pc, qc);
     // a helix: its arc at the instant, at every height of its range (a superset of the helix,
     // whose height at an instant is somewhere in that range); the height is a constant of the
     // cell, so the mean-value form below holds for each height and so over all of them
@@ -688,7 +867,7 @@ fn cell_eval(
         return (body.sd_rz(r2c.sqrt(), rc[2]), [0.0; 3]);
     }
     // over the box, with derivatives
-    let y: [D; 3] = f.surf.eval_n(D::var(c.p, 0), D::var(c.q, 1));
+    let y: [D; 3] = f.eval_n(D::var(c.p, 0), D::var(c.q, 1), c.p, c.q);
     let mut g: [D; 3] = mv.at_n(D::var(c.s, 2));
     if let Some(z) = mv.helix_heights() {
         g[2] = D {
@@ -931,12 +1110,12 @@ impl Move {
 fn cell_eval_planar(body: &Body, f: &Face, pl: &Planar, c: &Cell, pg: f64) -> Ival {
     let x = [c.p, c.q, Ival::pt(0.0)];
     let (pc, qc) = (Ival::pt(c.p.mid()), Ival::pt(c.q.mid()));
-    let yc = f.surf.eval(pc, qc);
+    let yc = f.eval(pc, qc);
     let point = c.p.width() == 0.0 && c.q.width() == 0.0;
     let y: [D; 3] = if point {
         [D::c(0.0); 3]
     } else {
-        f.surf.eval_n(D::var(c.p, 0), D::var(c.q, 1))
+        f.eval_n(D::var(c.p, 0), D::var(c.q, 1), c.p, c.q)
     };
     // a quantity f(y) by the mean-value form from its value at the centre
     let mv = |d: D, at: Ival| if point { at } else { mean_value(&d, at, x) };
@@ -1075,8 +1254,8 @@ fn planar_smear(body: &Body, f: &Face, pl: &Planar, c: &Cell, pg: f64) -> [f64; 
     let dp = (pp - pn).abs() + (pp + pn - 2.0 * m).abs();
     let dq = (qp - qn).abs() + (qp + qn - 2.0 * m).abs();
     [
-        dp + 1e-4 * diam(&f.surf.eval(c.p, qc)),
-        dq + 1e-4 * diam(&f.surf.eval(pc, c.q)),
+        dp + 1e-4 * diam(&f.eval(c.p, qc)),
+        dq + 1e-4 * diam(&f.eval(pc, c.q)),
         0.0,
     ]
 }
@@ -1160,6 +1339,12 @@ pub fn closed_form(body: &Body, f: &Face, mv: &Move, limit: f64) -> Option<Verdi
         Surf::Cyl { .. } => f.prism.is_none(),
         Surf::Plane { .. } => f.prism.is_none() && mv.planar().is_none(),
         Surf::Torus { .. } | Surf::Cone { .. } => f.prism.is_none(),
+        // a patch with a distance bound: a ball's capsule by Lipschitz cells (contact.rs); the
+        // branch and bound decides the rest
+        Surf::Patch => f
+            .patch
+            .as_ref()
+            .is_some_and(|p| p.0.dist_lower([0.0; 3]).is_some()),
     };
     if !fast {
         return None;
@@ -1363,7 +1548,7 @@ pub fn certify_bb(body: &Body, f: &Face, mv: &Move, limit: f64, res: f64, budget
                     },
                     pg,
                 );
-                let img = f.surf.eval(c.p, c.q);
+                let img = f.eval(c.p, c.q);
                 let mvd = if line_or_arc { 0.0 } else { diam(&mv.enclose(c.s)) };
                 let lip = Ival::pt(w.lo).sub(Ival::pt(diam(&img))).sub(Ival::pt(mvd)).lo;
                 if lip > sd.lo {
@@ -1393,7 +1578,7 @@ pub fn certify_bb(body: &Body, f: &Face, mv: &Move, limit: f64, res: f64, budget
                 pg,
             );
             if w.hi < lim_hit {
-                let y = f.surf.eval(Ival::pt(pm), Ival::pt(qm));
+                let y = f.eval(Ival::pt(pm), Ival::pt(qm));
                 let sm = if line_or_arc {
                     mv.nearest_s([y[0].mid(), y[1].mid()])
                 } else {
@@ -1412,7 +1597,7 @@ pub fn certify_bb(body: &Body, f: &Face, mv: &Move, limit: f64, res: f64, budget
             }
         }
         // split the parameter that moves the image most
-        let img = f.surf.eval(c.p, c.q);
+        let img = f.eval(c.p, c.q);
         let mvb = mv.at(c.s);
         let size = diam(&[img[0].add(mvb[0]), img[1].add(mvb[1]), img[2].add(mvb[2])]);
         if size <= res {
@@ -1518,12 +1703,12 @@ fn best_split(body: &Body, f: &Face, mv: &Move, c: &Cell) -> (Cell, Cell) {
 fn split_dim(f: &Face, mv: &Move, c: &Cell) -> usize {
     let (pm, qm, sm) = (Ival::pt(c.p.mid()), Ival::pt(c.q.mid()), Ival::pt(c.s.mid()));
     let wp = if c.p.width() > 0.0 {
-        diam(&f.surf.eval(c.p, qm))
+        diam(&f.eval(c.p, qm))
     } else {
         0.0
     };
     let wq = if c.q.width() > 0.0 {
-        diam(&f.surf.eval(pm, c.q))
+        diam(&f.eval(pm, c.q))
     } else {
         0.0
     };
@@ -1575,6 +1760,138 @@ pub fn apart(a: &[Ival; 3], b: &[Ival; 3], gap: f64) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    /// Faces of every kind of box: triangles (mu 0.02, as a model's meshed faces), small and
+    /// large planes (mu ~1e-9), spread over x, y and z, some at the grid's edges.
+    fn mixed_faces(seed: u64) -> Vec<Face> {
+        let mut r = seed;
+        let mut rnd = move || {
+            r = r
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((r >> 11) as f64) / ((1u64 << 53) as f64)
+        };
+        let mut out = vec![];
+        for i in 0..400 {
+            let o = [
+                rnd() * 300.0 - 150.0,
+                rnd() * 200.0 - 100.0,
+                rnd() * 120.0 - 100.0,
+            ];
+            let s = if i % 7 == 0 { 60.0 } else { 0.5 + rnd() * 8.0 };
+            let (u, v) = (
+                [s * rnd(), s * rnd(), s * (rnd() - 0.5)],
+                [s * (rnd() - 0.5), s * rnd(), s * rnd()],
+            );
+            let mu = if i % 3 == 0 { 0.02 } else { 1e-9 };
+            out.push(Face::new(
+                Surf::Plane { o, u, v },
+                Ival::new(0.0, 1.0),
+                Ival::new(0.0, 1.0),
+                None,
+                mu,
+                i as u32,
+            ));
+        }
+        out
+    }
+
+    /// A face in its own mu band just past a cell's edge: the checker keeps it (its box is
+    /// within the limit plus its mu of the move's), so the grid must list it for that move, and
+    /// does only when its pad takes the faces' mu (as ops::certify_with's fixture grid now
+    /// does); padded by the limit alone, as it was, it is not listed.
+    #[test]
+    fn a_face_in_its_mu_band_past_a_cell_edge_is_listed_only_when_the_pad_takes_its_mu() {
+        let (limit, mu) = (1.0, 0.02);
+        let slab = |x0: f64, x1: f64, mu: f64, id: u32| {
+            Face::new(
+                Surf::Plane {
+                    o: [x0, 0.0, 0.0],
+                    u: [x1 - x0, 0.0, 0.0],
+                    v: [0.0, 1.0, 1.0],
+                },
+                Ival::new(0.0, 1.0),
+                Ival::new(0.0, 1.0),
+                None,
+                mu,
+                id,
+            )
+        };
+        for (pad, listed) in [(limit + 1e-6, false), (limit + mu + 1e-6, true)] {
+            // two anchors set the grid's extent; with three faces it has three columns
+            let (x0, cw) = (-pad, (100.0 + 2.0 * pad) / 3.0);
+            let edge = x0 + cw;
+            // the move's box ends just before the edge; the face starts 1.015 past it: further
+            // than the limit, nearer than the limit plus its mu
+            let lo = edge - 1e-4 + 1.015;
+            let faces = [
+                slab(0.0, 1.0, 1e-9, 0),
+                slab(99.0, 100.0, 1e-9, 1),
+                slab(lo, lo + 1.0, mu, 2),
+            ];
+            let g = Grid::new(&faces, pad);
+            assert_eq!(g.nx, 3);
+            assert!((g.x0 - x0).abs() < 1e-9 && (g.cw - cw).abs() < 1e-9);
+            let q = [
+                Ival::new(edge - 10.0, edge - 1e-4),
+                Ival::new(0.0, 1.0),
+                Ival::new(0.0, 1.0),
+            ];
+            assert!(!apart(&q, &faces[2].bbox, limit + mu), "the checker keeps it");
+            let (mut out, mut seen) = (vec![], Seen::default());
+            g.near(&q, &mut out, &mut seen);
+            assert_eq!(out.contains(&2), listed, "pad {pad}: {out:?}");
+            g.near_z(&q, pad - 1e-6, &mut out, &mut seen);
+            assert_eq!(out.contains(&2), listed, "pad {pad}, near_z: {out:?}");
+        }
+    }
+
+    /// `near_z` keeps every face `apart` keeps, in `near`'s order: after `apart` (each face at
+    /// limit + its own mu) the candidates are the same list either way, over random query boxes,
+    /// for the gap a fixture grid uses (the limit plus the largest mu); and no face `apart`
+    /// keeps is outside the grid's cells when the grid is padded by that gap (the pad once left
+    /// out the faces' mu, and a meshed face at mu 0.02 just past the clearance went unlisted).
+    #[test]
+    fn near_z_keeps_what_apart_keeps_in_near_order() {
+        for seed in 1..4u64 {
+            let faces = mixed_faces(seed);
+            let limit = 1.0;
+            let gap = limit + faces.iter().map(|f| f.mu).fold(0.0f64, f64::max);
+            let grid = Grid::new(&faces, gap + 1e-6);
+            let (mut a, mut b, mut seen) = (vec![], vec![], Seen::default());
+            let mut r = seed.wrapping_mul(977);
+            let mut rnd = move || {
+                r = r
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                ((r >> 11) as f64) / ((1u64 << 53) as f64)
+            };
+            for _ in 0..3000 {
+                let c = [
+                    rnd() * 360.0 - 180.0,
+                    rnd() * 260.0 - 130.0,
+                    rnd() * 160.0 - 120.0,
+                ];
+                let h = [rnd() * 20.0, rnd() * 20.0, rnd() * 30.0];
+                let q = [
+                    Ival::new(c[0] - h[0], c[0] + h[0]),
+                    Ival::new(c[1] - h[1], c[1] + h[1]),
+                    Ival::new(c[2] - h[2], c[2] + h[2]),
+                ];
+                let keep = |i: &u32| !apart(&q, &faces[*i as usize].bbox, limit + faces[*i as usize].mu);
+                grid.near(&q, &mut a, &mut seen);
+                let via_near: Vec<u32> = a.iter().copied().filter(keep).collect();
+                grid.near_z(&q, gap, &mut b, &mut seen);
+                let via_z: Vec<u32> = b.iter().copied().filter(keep).collect();
+                assert_eq!(via_near, via_z, "seed {seed} box {q:?}");
+                // and the grid lists every face `apart` keeps (none outside its cells)
+                let all: Vec<u32> = (0..faces.len() as u32).filter(keep).collect();
+                let mut got = via_near.clone();
+                got.sort_unstable();
+                assert_eq!(got, all, "seed {seed} box {q:?}");
+            }
+        }
+    }
 
     /// A face's kept trim answers are the answers made fresh: boxes of a midpoint subdivision
     /// of the face's box (as the branch and bounds make them), each asked twice (the second
@@ -2028,6 +2345,9 @@ pub struct Grid {
     ny: usize,
     cells: Vec<Vec<u32>>,
     n: usize,
+    /// Each face's z range (its box's), and each cell's (its faces' hull), for `near_z`.
+    zs: Vec<(f64, f64)>,
+    czs: Vec<(f64, f64)>,
 }
 
 /// A caller's scratch for `Grid::near` (one per thread): which faces a query has listed.
@@ -2057,6 +2377,14 @@ impl Grid {
                 ny: 1,
                 cells: vec![(0..faces.len() as u32).collect()],
                 n: faces.len(),
+                zs: faces.iter().map(|f| (f.bbox[2].lo, f.bbox[2].hi)).collect(),
+                czs: vec![
+                    faces
+                        .iter()
+                        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), f| {
+                            (a.min(f.bbox[2].lo), b.max(f.bbox[2].hi))
+                        }),
+                ],
             };
         }
         let n = ((faces.len() as f64).sqrt() * 2.0).clamp(1.0, 64.0) as usize;
@@ -2078,8 +2406,18 @@ impl Grid {
             ch,
             nx: n,
             ny: n,
+            czs: cells
+                .iter()
+                .map(|c| {
+                    c.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &i| {
+                        let f = &faces[i as usize];
+                        (a.min(f.bbox[2].lo), b.max(f.bbox[2].hi))
+                    })
+                })
+                .collect(),
             cells,
             n: faces.len(),
+            zs: faces.iter().map(|f| (f.bbox[2].lo, f.bbox[2].hi)).collect(),
         }
     }
 
@@ -2090,6 +2428,47 @@ impl Grid {
     }
 
     /// The faces whose (grown) boxes may meet the xy of `b`.
+    /// `near`, less the faces whose z range is more than `gap` from the box's: what `apart`
+    /// with a gap of at most `gap` would drop anyway (the rest in the same order as `near` lists
+    /// them), without pushing each to be tested. For a fixture whose faces are mostly below the
+    /// moves (a vise's body under the stock), most of a cell's list.
+    pub fn near_z(&self, b: &[Ival; 3], gap: f64, out: &mut Vec<u32>, seen: &mut Seen) {
+        out.clear();
+        if seen.mark.len() < self.n {
+            seen.mark.resize(self.n, 0);
+        }
+        seen.tag = seen.tag.wrapping_add(1);
+        if seen.tag == 0 {
+            seen.mark.iter_mut().for_each(|m| *m = 0);
+            seen.tag = 1;
+        }
+        let tag = seen.tag;
+        let (a, bb) = Self::span(self.x0, self.cw, self.nx, b[0].lo, b[0].hi);
+        let (c, d) = Self::span(self.y0, self.ch, self.ny, b[1].lo, b[1].hi);
+        // a margin over `apart`'s outward-rounded test: a face dropped here is one `apart`
+        // drops too
+        let g = gap + 1e-6 * (1.0 + b[2].lo.abs().max(b[2].hi.abs()));
+        for gy in c..=d {
+            for gx in a..=bb {
+                // a cell all of whose faces are that far below or above: none of them
+                let (clo, chi) = self.czs[gy * self.nx + gx];
+                if b[2].lo - chi > g || clo - b[2].hi > g {
+                    continue;
+                }
+                for &i in &self.cells[gy * self.nx + gx] {
+                    if seen.mark[i as usize] != tag {
+                        seen.mark[i as usize] = tag;
+                        let (lo, hi) = self.zs[i as usize];
+                        if b[2].lo - hi > g || lo - b[2].hi > g {
+                            continue;
+                        }
+                        out.push(i);
+                    }
+                }
+            }
+        }
+    }
+
     pub fn near(&self, b: &[Ival; 3], out: &mut Vec<u32>, seen: &mut Seen) {
         out.clear();
         if seen.mark.len() < self.n {
