@@ -40,7 +40,21 @@ pub struct Proto {
     /// Names made here: unique by a running count under a salt.
     pub salt: Name,
     pub made: u64,
+    /// Each face's entity in the file, in the order read (only until healing adds or drops faces).
+    pub face_ids: Vec<u32>,
 }
+
+/// What tightening does to an edge: nothing, a new curve (over a range, its ends swapped where the
+/// curve runs against the edge), or nothing because its faces touch along it.
+enum Tightened {
+    Kept,
+    Curve(Curve, Interval, bool),
+    Tangent,
+}
+
+/// The widest pair of edges taken for a slit where the faces beside it face away from each other
+/// (`Proto::cancel_slits`): ten of the kernel's linear tolerance.
+const FIN: f64 = 10.0 * forge_math::tol::LINEAR;
 
 impl Proto {
     fn fresh(&mut self) -> Name {
@@ -99,6 +113,184 @@ impl Proto {
                     i += 1;
                 }
             }
+        }
+    }
+
+    /// A face's loop that runs out along a straight edge and straight back along another lying on
+    /// it, within `near` (the file's stated uncertainty), bounds nothing there: a slit of no
+    /// width. HRT160-2's #13299 draws a 5 um fillet so, its loop going 176 mm out and back along
+    /// the planes beside it on one side and 181 mm on the other, where the fillet is 80 mm long;
+    /// no mesh recovers such a boundary. The two edges are one edge between the faces on their
+    /// other sides: the longer is split where the shorter ends (at the shorter's own vertex), the
+    /// overlapping pair taken out of the loop, and the other faces' use of the longer's piece
+    /// given to the shorter's edge. Nothing moves farther than `near`; a loop with no such pair is
+    /// left as it is.
+    /// A thin wedge of the solid is not a slit (a prism's spike 20 mm long and 0.04 mm wide,
+    /// written stating 0.05 mm, was cut off and its walls left joined across the gap: independent
+    /// review of #76). Where the faces on the pair's other sides face away from each other
+    /// (outward normals more than 120 degrees apart at the tip), the pair is taken as a slit only
+    /// if no wider than `FIN`: every such pair in the Haas corpus is under 3.6e-5 mm wide, and
+    /// those whose faces beside it do not face away are as before. (Every spike whose sides are
+    /// longer than `near` and whose width is under it has a tip under 53 degrees: its walls'
+    /// normals over 127 degrees apart.)
+    pub fn cancel_slits(&mut self, near: f64) {
+        let line_of = |p: &Proto, u: (usize, bool)| match &p.edges[u.0].curve {
+            Curve::Line(l) => Some(*l),
+            _ => None,
+        };
+        let off = |l: &Line, q: Point3| {
+            let d = q - l.origin;
+            (d - l.dir.get() * d.dot(l.dir.get())).length()
+        };
+        // each round changes at most one pair; a loop of n uses has at most n / 2 pairs
+        let mut rounds = 0usize;
+        let most: usize = self
+            .faces
+            .iter()
+            .flat_map(|f| f.loops.iter())
+            .map(|l| l.len())
+            .sum();
+        'again: while rounds < most {
+            rounds += 1;
+            for fi in 0..self.faces.len() {
+                for li in 0..self.faces[fi].loops.len() {
+                    // a slit is cut into a region: what is left of its loop still draws one (three
+                    // uses at least). A loop of fewer is a sliver face itself (EC-1600ZT #260555's
+                    // triangles 8 µm by 0.3 µm), not a slit in one: taking two of its sides out
+                    // left a loop that draws nothing, and the solid's integrals with it
+                    let n = self.faces[fi].loops[li].len();
+                    if n < 4 {
+                        continue;
+                    }
+                    for i in 0..n {
+                        let l = &self.faces[fi].loops[li];
+                        let (a, b) = (l[i], l[(i + 1) % n]);
+                        if a.0 == b.0 {
+                            continue;
+                        }
+                        let (Some(la), Some(lb)) = (line_of(self, a), line_of(self, b)) else {
+                            continue;
+                        };
+                        let tip = self.start_of(b);
+                        let a_end = if a.1 {
+                            self.edges[a.0].end
+                        } else {
+                            self.edges[a.0].start
+                        };
+                        if a_end != tip {
+                            continue;
+                        }
+                        let (from, to) = (
+                            self.start_of(a),
+                            if b.1 {
+                                self.edges[b.0].end
+                            } else {
+                                self.edges[b.0].start
+                            },
+                        );
+                        let (pf, pt, pv) = (self.verts[from].0, self.verts[to].0, self.verts[tip].0);
+                        let (da, db) = (pv - pf, pt - pv);
+                        let (na, nb) = (da.length(), db.length());
+                        if na <= near || nb <= near || da.dot(db) >= 0.0 {
+                            continue;
+                        }
+                        // the two lie on each other, within `near`
+                        if off(&la, pt) > near
+                            || off(&lb, pf) > near
+                            || off(&lb, pv) > near
+                            || off(&la, pv) > near
+                        {
+                            continue;
+                        }
+                        // a thin wedge, not a slit: the faces beside the pair face away from
+                        // each other, and it is wider than `FIN`
+                        let width = off(&la, pt).max(off(&lb, pf)).max(off(&lb, pv)).max(off(&la, pv));
+                        if width > FIN {
+                            let outward = |e: usize| -> Vec<forge_math::Vec3> {
+                                let mut v = Vec::new();
+                                for (gi, g) in self.faces.iter().enumerate() {
+                                    if gi != fi && g.loops.iter().flatten().any(|u| u.0 == e) {
+                                        let n = g.surface.gradient(pv);
+                                        v.push(if g.same_sense { n } else { -n });
+                                    }
+                                }
+                                v
+                            };
+                            let (sa, sb) = (outward(a.0), outward(b.0));
+                            if sa.iter().any(|x| {
+                                sb.iter().any(|y| {
+                                    let l = x.length() * y.length();
+                                    l.is_nan() || l <= 0.0 || x.dot(*y) < -0.5 * l
+                                })
+                            }) {
+                                continue;
+                            }
+                        }
+                        if (na - nb).abs() <= near && from != to {
+                            // ends a hair apart, not one vertex: left alone
+                            continue;
+                        }
+                        // A partial overlap splits the longer edge before two uses are
+                        // removed. Equal edges need at least five original uses.
+                        if n == 4 && na == nb {
+                            continue;
+                        }
+                        // the longer split at the shorter's far vertex
+                        let (keep, gone) = if na < nb {
+                            let t = (pf - lb.origin).dot(lb.dir.get());
+                            self.split_edge_at(b.0, t, from);
+                            (a, from)
+                        } else if nb < na {
+                            let t = (pt - la.origin).dot(la.dir.get());
+                            self.split_edge_at(a.0, t, to);
+                            (b, to)
+                        } else {
+                            (a, from)
+                        };
+                        let _ = gone;
+                        // the loop again, after the split: the pair at the tip
+                        let l = &self.faces[fi].loops[li];
+                        let n = l.len();
+                        let Some(k) = (0..n).find(|&k| {
+                            let (x, y) = (l[k], l[(k + 1) % n]);
+                            let xe = if x.1 {
+                                self.edges[x.0].end
+                            } else {
+                                self.edges[x.0].start
+                            };
+                            xe == tip && (x.0 == keep.0 || y.0 == keep.0) && x.0 != y.0
+                        }) else {
+                            continue 'again;
+                        };
+                        let (x, y) = (l[k], l[(k + 1) % n]);
+                        let (stay, drop) = if x.0 == keep.0 { (x, y) } else { (y, x) };
+                        // `drop`'s edge leaves every loop; its other uses become `stay`'s edge
+                        let (ds, de) = (self.edges[drop.0].start, self.edges[drop.0].end);
+                        let (ss, se) = (self.edges[stay.0].start, self.edges[stay.0].end);
+                        if !((ds == ss && de == se) || (ds == se && de == ss)) {
+                            continue 'again;
+                        }
+                        let loop_ = &mut self.faces[fi].loops[li];
+                        let (k1, k2) = (k, (k + 1) % n);
+                        let (hi, lo) = (k1.max(k2), k1.min(k2));
+                        loop_.remove(hi);
+                        loop_.remove(lo);
+                        for f in &mut self.faces {
+                            for lp in &mut f.loops {
+                                for u in lp.iter_mut() {
+                                    if u.0 == drop.0 {
+                                        // the same way between the same vertices
+                                        let from_v = if u.1 { ds } else { de };
+                                        *u = (stay.0, ss == from_v);
+                                    }
+                                }
+                            }
+                        }
+                        continue 'again;
+                    }
+                }
+            }
+            break;
         }
     }
 
@@ -806,34 +998,56 @@ impl Proto {
     #[allow(clippy::needless_range_loop)]
     pub fn tighten(&mut self, limit: f64) {
         let adj = self.faces_of_edges();
-        for e in 0..self.edges.len() {
-            if adj[e].len() != 2 || forge_geom::budget::over() {
-                continue;
+        // each edge's new curve worked out from the edges as read (one edge's reads no other's
+        // curve, and the vertices move only after), on all cores as edge after edge under the
+        // read's budget would (`budget::map`), then set in edge order
+        let plans = {
+            let this = &*self;
+            forge_geom::budget::map(self.edges.len(), |e| this.tighten_edge(e, &adj, limit))
+        };
+        for (e, plan) in plans.into_iter().enumerate() {
+            match plan {
+                Tightened::Kept => {}
+                Tightened::Tangent => self.tangent += 1,
+                Tightened::Curve(c, range, flip) => {
+                    self.edges[e].curve = c;
+                    self.edges[e].range = range;
+                    if flip {
+                        self.flip(e);
+                    }
+                }
             }
-            let (a, b) = (
-                self.faces[adj[e][0]].surface.clone(),
-                self.faces[adj[e][1]].surface.clone(),
-            );
-            let dev = self.off(e, &a).max(self.off(e, &b));
-            if dev <= 0.5 * tol::LINEAR {
-                continue;
-            }
-            if self.closed_form_edge(e, &a, &b, limit) {
-                continue;
-            }
-            // near enough on a spline surface: a chain there is a search at every point of it, on
-            // what may be a fit of a thousand spans, for an edge that is already as good as the fit
-            let spline = matches!(a, Surface::Procedural(_)) || matches!(b, Surface::Procedural(_));
-            if spline && dev <= 20.0 * tol::LINEAR {
-                continue;
-            }
-            if self.chain_edge(e, a, b, limit) {
-                continue;
-            }
-            self.tangent += 1;
         }
         self.settle_vertices();
         self.collapse_slivers(limit);
+    }
+
+    /// What [`Proto::tighten`] does to edge `e`.
+    fn tighten_edge(&self, e: usize, adj: &[Vec<usize>], limit: f64) -> Tightened {
+        if adj[e].len() != 2 || forge_geom::budget::over() {
+            return Tightened::Kept;
+        }
+        let (a, b) = (
+            self.faces[adj[e][0]].surface.clone(),
+            self.faces[adj[e][1]].surface.clone(),
+        );
+        let dev = self.off(e, &a).max(self.off(e, &b));
+        if dev <= 0.5 * tol::LINEAR {
+            return Tightened::Kept;
+        }
+        if let Some((c, range, same)) = self.closed_form_edge(e, &a, &b, limit) {
+            return Tightened::Curve(c, range, !same);
+        }
+        // near enough on a spline surface: a chain there is a search at every point of it, on
+        // what may be a fit of a thousand spans, for an edge that is already as good as the fit
+        let spline = matches!(a, Surface::Procedural(_)) || matches!(b, Surface::Procedural(_));
+        if spline && dev <= 20.0 * tol::LINEAR {
+            return Tightened::Kept;
+        }
+        if let Some((c, range)) = self.chain_edge(e, a, b, limit) {
+            return Tightened::Curve(c, range, false);
+        }
+        Tightened::Tangent
     }
 
     /// An edge shorter than the balls of its ends, or than the tolerance, is a sliver a file's
@@ -893,14 +1107,20 @@ impl Proto {
         self.settle_vertices();
     }
 
-    fn closed_form_edge(&mut self, e: usize, a: &Surface, b: &Surface, limit: f64) -> bool {
+    fn closed_form_edge(
+        &self,
+        e: usize,
+        a: &Surface,
+        b: &Surface,
+        limit: f64,
+    ) -> Option<(Curve, Interval, bool)> {
         use forge_geom::intersect::{SurfaceSurface, plane_surface};
         let r = match (a, b) {
             (Surface::Plane(p), s) | (s, Surface::Plane(p)) => plane_surface(p, s),
-            _ => return false,
+            _ => return None,
         };
         let SurfaceSurface::Curves(curves) = r else {
-            return false;
+            return None;
         };
         let ed = &self.edges[e];
         let w = ed.range.width();
@@ -941,14 +1161,9 @@ impl Proto {
                 }
                 None => Interval::new(t0.min(t1), t0.max(t1)),
             };
-            self.edges[e].curve = c;
-            self.edges[e].range = range;
-            if !same {
-                self.flip(e);
-            }
-            return true;
+            return Some((c, range, same));
         }
-        false
+        None
     }
 
     fn flip(&mut self, e: usize) {
@@ -965,7 +1180,7 @@ impl Proto {
         }
     }
 
-    fn chain_edge(&mut self, e: usize, a: Surface, b: Surface, limit: f64) -> bool {
+    fn chain_edge(&self, e: usize, a: Surface, b: Surface, limit: f64) -> Option<(Curve, Interval)> {
         use forge_geom::intcurve::{IntCurve, direction, refine};
         let ed = &self.edges[e];
         let closed = ed.start == ed.end;
@@ -980,25 +1195,21 @@ impl Proto {
         for k in 0..count {
             let t = ed.range.lo + w * k as f64 / n as f64;
             let d = ed.curve.deriv(t);
-            let Some(p) = refine(&a, &b, d.p) else {
-                return false;
-            };
+            let p = refine(&a, &b, d.p)?;
             if p.distance(d.p) > limit {
-                return false;
+                return None;
             }
             // surfaces all but touching here would give a curve that wanders: leave the edge be
             let (na, nb) = (a.gradient(p), b.gradient(p));
             if na.cross(nb).length() < 0.02 * na.length() * nb.length() {
-                return false;
+                return None;
             }
-            let Some(g) = direction(&a, &b, p) else {
-                return false;
-            };
+            let g = direction(&a, &b, p)?;
             let g = if g.dot(d.d1) < 0.0 { -g } else { g };
             if let Some(&q) = pts.last()
                 && g.dot(p - q) <= 0.0
             {
-                return false;
+                return None;
             }
             pts.push(p);
             tans.push(g);
@@ -1012,15 +1223,13 @@ impl Proto {
                 // landing further than the links are long: the surfaces all but touch between
                 // these points too, and the curve would wander there
                 if q.distance(m) > 0.25 * pts[k].distance(pts[k + 1]) {
-                    return false;
+                    return None;
                 }
                 sag = sag.max(q.distance(m));
             }
         }
         let c = IntCurve::new(a, b, pts, tans, closed, sag);
-        self.edges[e].curve = Curve::Intersection(Arc::new(c));
-        self.edges[e].range = Interval::new(0.0, hi);
-        true
+        Some((Curve::Intersection(Arc::new(c)), Interval::new(0.0, hi)))
     }
 
     /// Each vertex at the middle of its edges' ends, with a ball that holds them where that is
@@ -1619,6 +1828,198 @@ mod tests {
             !(lo..=hi).contains(&u),
             "the seam starts at {u}, in the hole's {lo}..{hi}"
         );
+    }
+
+    /// A unit square face whose left side goes up past its corner and comes back down (a slit
+    /// of no width, as HRT160-2's #13299 draws a fillet): edge `up` from (x, 1) to (x, 2), edge
+    /// `down` from (0, 2) to (0, 0), each also used by a face beside it. `x` is how far `up` lies
+    /// off `down`'s line.
+    fn slit(x: f64) -> (Proto, usize, usize) {
+        slit_to(x, 2.0, false)
+    }
+
+    fn slit_to(x: f64, tip: f64, triangle: bool) -> (Proto, usize, usize) {
+        let mut p = Proto::default();
+        for (i, q) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (x, 1.0), (0.0, tip)]
+            .iter()
+            .enumerate()
+        {
+            p.verts
+                .push((Point3::new(q.0, q.1, 0.0), Name::feature(1 + i as u64)));
+        }
+        let line = |p: &mut Proto, a: usize, b: usize| {
+            let (pa, pb) = (p.verts[a].0, p.verts[b].0);
+            p.edges.push(PEdge {
+                curve: Curve::Line(Line {
+                    origin: pa,
+                    dir: (pb - pa).normalize().unwrap(),
+                }),
+                range: Interval::new(0.0, pa.distance(pb)),
+                start: a,
+                end: b,
+                name: Name::feature(100 + p.edges.len() as u64),
+            });
+            p.edges.len() - 1
+        };
+        let mut boundary = vec![(line(&mut p, 0, 1), true)];
+        if triangle {
+            boundary.push((line(&mut p, 1, 3), true));
+        } else {
+            boundary.extend([(line(&mut p, 1, 2), true), (line(&mut p, 2, 3), true)]);
+        }
+        let up = line(&mut p, 3, 4);
+        let down = line(&mut p, 4, 0);
+        let plane = |n: Vec3| {
+            Surface::Plane(Plane {
+                frame: Frame::from_z(Point3::ORIGIN, n.normalize().unwrap()),
+            })
+        };
+        let face = |p: &mut Proto, s: Surface, l: Vec<(usize, bool)>| {
+            p.faces.push(PFace {
+                surface: s,
+                same_sense: true,
+                name: Name::feature(200 + p.faces.len() as u64),
+                shell: 0,
+                loops: vec![l],
+            });
+        };
+        boundary.extend([(up, true), (down, true)]);
+        face(&mut p, plane(Vec3::Z), boundary);
+        // the faces beside the slit, each using one of its edges the other way
+        face(&mut p, plane(Vec3::X), vec![(up, false)]);
+        face(&mut p, plane(-Vec3::X), vec![(down, false)]);
+        p.shells = 1;
+        (p, up, down)
+    }
+
+    #[test]
+    fn a_repairable_slit_is_not_a_far_face() {
+        for (triangle, sides) in [(false, 4), (true, 3)] {
+            let (mut p, _, _) = slit_to(0.0, 200.0, triangle);
+            let knots = vec![0., 0., 1., 1.];
+            let points = [
+                Point3::new(0., 0., 0.),
+                Point3::new(0., 1., 0.),
+                Point3::new(1., 0., 0.),
+                Point3::new(1., 1., 0.),
+            ];
+            p.faces[0].surface =
+                crate::nurbs::Nurbs::new((1, 1), (knots.clone(), knots), (2, 2), &points, None)
+                    .unwrap()
+                    .surface();
+            let mut stats = crate::read::Stats::default();
+            assert!(crate::read::repair_slits_and_find_far_face(&mut p, 1e-5, &mut stats).is_none());
+            assert!(stats.curve_off_surface >= 199.0 - 1e-5);
+            assert_eq!(p.faces[0].loops[0].len(), sides);
+        }
+    }
+
+    /// The read's own path takes a slit out (second review of #76: a gate on faces whose edges lie
+    /// off their surface skipped every slit, a slit's edges lying on its face's surface).
+    #[test]
+    fn the_read_takes_a_slit_out() {
+        for x in [0.0, 5e-6] {
+            let (mut p, _, _) = slit(x);
+            let mut stats = crate::read::Stats::default();
+            assert!(crate::read::repair_slits_and_find_far_face(&mut p, 1e-5, &mut stats).is_none());
+            assert_eq!(p.faces[0].loops[0].len(), 4, "x {x}");
+        }
+    }
+
+    /// A pair whose faces beside it face away from each other, wider than `FIN`, is a thin wedge
+    /// of the solid: left whole even within `near`.
+    #[test]
+    fn a_thin_wedge_is_not_a_slit() {
+        let (mut p, _, _) = slit(5e-4);
+        p.cancel_slits(1e-3);
+        assert_eq!(p.faces[0].loops[0].len(), 5);
+        // as thin as FIN: a slit
+        let (mut p, _, _) = slit(0.5 * FIN);
+        p.cancel_slits(1e-3);
+        assert_eq!(p.faces[0].loops[0].len(), 4);
+    }
+
+    #[test]
+    fn a_slit_of_no_width_is_taken_out_of_its_loop() {
+        // 5e-6 off: within 1e-5, one edge between the faces beside it
+        let (mut p, up, down) = slit(5e-6);
+        p.cancel_slits(1e-5);
+        let square = &p.faces[0].loops[0];
+        assert_eq!(square.len(), 4, "{square:?}");
+        assert!(square.iter().all(|u| u.0 != up), "{square:?}");
+        // what is left of `down` runs from (x, 1) to (0, 0), the square's real left side
+        let last = square[3];
+        let (a, b) = (
+            p.start_of(last),
+            if last.1 {
+                p.edges[last.0].end
+            } else {
+                p.edges[last.0].start
+            },
+        );
+        assert_eq!((a, b), (3, 0));
+        // the face that used `down`'s upper part now uses `up`, the other way round from the
+        // face that already did; `down`'s upper part is used by no one
+        assert_eq!(p.faces[1].loops[0], vec![(up, false)]);
+        let beside: Vec<_> = p.faces[2].loops[0].clone();
+        assert!(beside.contains(&(up, true)), "{beside:?}");
+        let used: Vec<usize> = p
+            .faces
+            .iter()
+            .flat_map(|f| f.loops.iter().flatten().map(|u| u.0))
+            .collect();
+        assert!(used.iter().filter(|&&e| e == up).count() == 2);
+        assert!(
+            p.edges.len() == 6 && !used.contains(&down) || used.iter().filter(|&&e| e == down).count() <= 2
+        );
+        // the square's loop closes
+        for k in 0..4 {
+            let (x, y) = (square[k], square[(k + 1) % 4]);
+            let xe = if x.1 { p.edges[x.0].end } else { p.edges[x.0].start };
+            assert_eq!(xe, p.start_of(y));
+        }
+        // a slit as wide as 1e-3 is no slit at that uncertainty: left alone
+        let (mut p, _, _) = slit(1e-3);
+        p.cancel_slits(1e-5);
+        assert_eq!(p.faces[0].loops[0].len(), 5);
+    }
+
+    /// A sliver face (a triangle 1 long and 5e-6 wide, its sides of 1 and 0.9 turning back on
+    /// each other within 1e-5) is a face, not a slit in one: left whole (EC-1600ZT #260555, whose
+    /// triangles of 8 µm by 0.3 µm lost two sides and left a loop that drew nothing).
+    #[test]
+    fn a_sliver_face_is_not_taken_for_a_slit() {
+        let mut p = Proto::default();
+        for (i, q) in [(0.0, 0.0), (1.0, 0.0), (0.1, 5e-6)].iter().enumerate() {
+            p.verts
+                .push((Point3::new(q.0, q.1, 0.0), Name::feature(1 + i as u64)));
+        }
+        for (a, b) in [(0usize, 1usize), (1, 2), (2, 0)] {
+            let (pa, pb) = (p.verts[a].0, p.verts[b].0);
+            p.edges.push(PEdge {
+                curve: Curve::Line(Line {
+                    origin: pa,
+                    dir: (pb - pa).normalize().unwrap(),
+                }),
+                range: Interval::new(0.0, pa.distance(pb)),
+                start: a,
+                end: b,
+                name: Name::feature(100 + p.edges.len() as u64),
+            });
+        }
+        p.faces.push(PFace {
+            surface: Surface::Plane(Plane {
+                frame: Frame::from_z(Point3::ORIGIN, Vec3::Z.normalize().unwrap()),
+            }),
+            same_sense: true,
+            name: Name::feature(200),
+            shell: 0,
+            loops: vec![vec![(0, true), (1, true), (2, true)]],
+        });
+        p.shells = 1;
+        p.cancel_slits(1e-5);
+        assert_eq!(p.faces[0].loops[0], vec![(0, true), (1, true), (2, true)]);
+        assert_eq!(p.edges.len(), 3);
     }
 
     /// Two tetrahedra touching only at a corner: one vertex in the file, two fans of faces.

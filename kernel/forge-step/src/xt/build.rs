@@ -896,13 +896,16 @@ pub(crate) fn import(b: &[u8], lim: &Limits, place: bool) -> Result<Imported, Im
                 proto.vtol.resize(proto.verts.len(), 0.0);
             }
             match built {
-                Ok(()) => match finish(proto, res, lim, &mut stats).and_then(|(b, m)| cross_check(b, m)) {
-                    Ok((body, mass)) => solids.push(Solid {
+                Ok(()) => match finish(proto, res, lim, &mut stats)
+                    .and_then(|(b, m, mesh)| cross_check(b, m).map(|(b, m)| (b, m, mesh)))
+                {
+                    Ok((body, mass, mesh)) => solids.push(Solid {
                         colour: None,
                         entity: pl.body,
                         name: pl.name.clone(),
                         body,
                         mass,
+                        mesh,
                     }),
                     Err(why) => refusals.push(Refusal {
                         entity: region.index,

@@ -157,7 +157,7 @@ pub fn solid(positions: &[Point3], triangles: &[[u32; 3]], lim: &Limits) -> Resu
     }
     proto.shells = 1;
     let mut stats = Stats::default();
-    finish(proto, 1e-6, lim, &mut stats).map(|(b, _)| b)
+    finish(proto, 1e-6, lim, &mut stats).map(|(b, _, _)| b)
 }
 
 #[cfg(test)]
