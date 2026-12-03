@@ -1022,11 +1022,33 @@ fn quad(b: [f64; 3], h: (f64, f64)) -> f64 {
 
 /// Mesh vertices joined along edges: `nbr[start[v]..start[v + 1]]` are v's neighbours, and
 /// `edges[on[v]..on[v + 1]]` the edges v lies on.
+#[derive(Default)]
 struct Segments {
     start: Vec<u32>,
     nbr: Vec<u32>,
     on: Vec<u32>,
     edges: Vec<u32>,
+}
+
+impl Segments {
+    /// Vertex `v`'s neighbours along edges (as `mesh_face` reads them: none past the last).
+    fn nbr_of(&self, v: u32) -> &[u32] {
+        let v = v as usize;
+        if v + 1 < self.start.len() {
+            &self.nbr[self.start[v] as usize..self.start[v + 1] as usize]
+        } else {
+            &[]
+        }
+    }
+    /// The edges vertex `v` lies on.
+    fn edges_of(&self, v: u32) -> &[u32] {
+        let v = v as usize;
+        if v + 1 < self.on.len() {
+            &self.edges[self.on[v] as usize..self.on[v + 1] as usize]
+        } else {
+            &[]
+        }
+    }
 }
 
 /// A watertight mesh of a body: each edge is cut once and both faces share
@@ -1248,6 +1270,173 @@ fn tessellate_with(
     straight_chord_limit: Option<f64>,
     cylinder_axial_mm: Option<f64>,
 ) -> Result<TriMesh, TessError> {
+    draw(
+        body,
+        q,
+        mend,
+        parameters,
+        (straight_chord_limit, cylinder_axial_mm),
+        true,
+    )
+}
+
+/// `tessellate_tolerant` with every drawing again drawn whole, every face of it (none taken from
+/// the drawing before): what the drawing again of only the faces it changes must equal, bit for
+/// bit (the tests' check of it).
+#[doc(hidden)]
+pub fn tessellate_tolerant_whole(body: &Body, q: &Quality) -> Result<TriMesh, TessError> {
+    if body.dead > 0 {
+        return tessellate_tolerant_whole(&body.compact(), q);
+    }
+    let _b = (body.from_file && !forge_geom::budget::limited()).then(|| forge_geom::budget::scoped(MESH));
+    draw(body, q, body.from_file, None, (None, None), false)
+}
+
+/// How many faces a drawing again has taken from the drawing before, so far (the tests' look).
+#[doc(hidden)]
+pub fn faces_taken_again() -> u64 {
+    TAKEN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static TAKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// What one drawing of a body leaves for the next (`tessellate_once`): the next draws again only
+/// the faces whose boundary it changes, and takes every other face's triangles from this one.
+#[derive(Default)]
+struct Drawn {
+    /// The mesh, as far as the drawing got.
+    mesh: TriMesh,
+    /// Each edge's samples, its faces' crossings cut (empty: the faces were not reached).
+    samples: Vec<Vec<(f64, u32)>>,
+    segments: Segments,
+    /// Each face drawn, where a later drawing may take it (empty where none will).
+    faces: Vec<Option<FaceDrawn>>,
+}
+
+/// A face as a drawing drew it: its triangles and its own new vertices in that drawing's mesh.
+struct FaceDrawn {
+    tris: std::ops::Range<usize>,
+    own: std::ops::Range<u32>,
+    tangled: bool,
+    unsettled: bool,
+    /// What drawing it spent, and whether some of the budget was left after it: then no `over`
+    /// was true while it was drawn.
+    spent: u64,
+    clear: bool,
+}
+
+/// Whether a face drawn before (with none of its inputs changed: `face_map`) is what drawing it
+/// here would give: with no budget, always; with one, where none ran out drawing it before and
+/// more than it spent is left here. Its drawing is then the same computation, spending the same,
+/// no `over` true in it either way, and so is charged here what it spent, at its place.
+fn takes(d: &FaceDrawn) -> bool {
+    !forge_geom::budget::limited() || (d.clear && forge_geom::budget::left() > d.spent)
+}
+
+/// A face's vertices in a drawing before (`prev`) to this drawing's, where nothing its drawing
+/// reads changed: each of its edges' samples the same parameters and points, the vertices
+/// numbered in the same order, the same edges at each and the same of its vertices beside each
+/// along them (`Segments`, as `mesh_face` asks it), its triangles on those and its own vertices
+/// only. `mesh_face` then draws it as before, vertex numbers aside: it reads the boundary's
+/// points and compares and orders vertex numbers, nothing else of them. Sorted, both ways.
+fn face_map(
+    body: &Body,
+    f: FaceId,
+    prev: &Drawn,
+    d: &FaceDrawn,
+    samples: &[Vec<(f64, u32)>],
+    positions: &[forge_math::Point3],
+    segments: &Segments,
+) -> Option<Vec<(u32, u32)>> {
+    if prev.samples.len() != samples.len() {
+        return None;
+    }
+    let same = |a: forge_math::Point3, b: forge_math::Point3| {
+        a.x.to_bits() == b.x.to_bits() && a.y.to_bits() == b.y.to_bits() && a.z.to_bits() == b.z.to_bits()
+    };
+    let mut map: Vec<(u32, u32)> = Vec::new();
+    for &l in &body.face(f).loops {
+        for c in body.lp(l).coedges() {
+            let e = body.coedge(c).edge.index();
+            let (a, b) = (&prev.samples[e], &samples[e]);
+            if a.len() != b.len() {
+                return None;
+            }
+            for (x, y) in a.iter().zip(b) {
+                if x.0.to_bits() != y.0.to_bits()
+                    || !same(prev.mesh.positions[x.1 as usize], positions[y.1 as usize])
+                {
+                    return None;
+                }
+                map.push((x.1, y.1));
+            }
+        }
+    }
+    map.sort_unstable();
+    map.dedup();
+    if map.windows(2).any(|w| w[0].0 >= w[1].0 || w[0].1 >= w[1].1) {
+        return None;
+    }
+    let to = |x: u32| map.binary_search_by_key(&x, |p| p.0).ok().map(|k| map[k].1);
+    let from = |y: u32| map.binary_search_by_key(&y, |p| p.1).ok().map(|k| map[k].0);
+    let (s0, s1) = (&prev.segments, segments);
+    for &(x, y) in &map {
+        let (n0, n1) = (s0.nbr_of(x), s1.nbr_of(y));
+        if s0.edges_of(x) != s1.edges_of(y)
+            || n0.iter().any(|&w| to(w).is_some_and(|w| !n1.contains(&w)))
+            || n1.iter().any(|&w| from(w).is_some_and(|w| !n0.contains(&w)))
+        {
+            return None;
+        }
+    }
+    if prev.mesh.triangles[d.tris.clone()]
+        .iter()
+        .flatten()
+        .any(|&i| !d.own.contains(&i) && to(i).is_none())
+    {
+        return None;
+    }
+    Some(map)
+}
+
+/// A face drawn before (`prev`'s `d`), put out again: its own vertices numbered from here on, its
+/// boundary's by `map` (`face_map`), as `mesh_face` would put it out.
+fn put_again(prev: &Drawn, d: &FaceDrawn, map: &[(u32, u32)], f: FaceId, out: &mut impl Out) {
+    TAKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let first = out.len() as u32;
+    for &p in &prev.mesh.positions[d.own.start as usize..d.own.end as usize] {
+        out.add_vertex(p);
+    }
+    if d.unsettled {
+        out.unsettled(f.0);
+    }
+    let tris = &prev.mesh.triangles[d.tris.clone()];
+    out.reserve(tris.len());
+    for t in tris {
+        let t = t.map(|i| {
+            if d.own.contains(&i) {
+                first + (i - d.own.start)
+            } else {
+                map[map
+                    .binary_search_by_key(&i, |p| p.0)
+                    .expect("a vertex face_map maps")]
+                .1
+            }
+        });
+        out.tri(t, f.0);
+    }
+}
+
+/// `tessellate_with`'s drawings (`partial`: a drawing again takes the faces it does not change
+/// from the one before; else it draws every face again).
+fn draw(
+    body: &Body,
+    q: &Quality,
+    mend: bool,
+    parameters: Option<&mut Vec<Vec<f64>>>,
+    (straight_chord_limit, cylinder_axial_mm): (Option<f64>, Option<f64>),
+    partial: bool,
+) -> Result<TriMesh, TessError> {
     // an intersection curve with fewer chords (`chain_samples`) can lay a thin face's boundary
     // across itself where its chain did not (a face drawn so parts from the next), and a face
     // zipped from its boundary alone is refined no further (HRP-2 #366427: a 46 mm triangle across
@@ -1257,14 +1446,25 @@ fn tessellate_with(
     // A first drawing that fails, while any edge was coarsened, is drawn again with every edge
     // sampled as before; a second drawing that still leaves such faces too: the last drawing is
     // then always the old sampling's, so this never fails or draws worse where that did not.
+    // Drawn again, the edges' samples are made and the faces' crossings cut as in a drawing from
+    // nothing, and a face whose boundary that leaves as it was (`face_map`) is taken from the
+    // drawing before rather than drawn (`partial`): a face's triangles depend on its boundary
+    // alone, so the mesh is the one drawing it whole gives, bit for bit, at a fraction of its
+    // cost (ds-40y: its 1,491-face body drawn again took 1,431 faces, 0.06 s of 0.12 s; one whose
+    // first drawing ran its budget out, 84 faces up to the one that did, 0.8 s of 6 s).
     let mut keep = vec![false; body.edges.len()];
     // each drawing under a budget of its own, and only the one kept charged: a body drawn twice
-    // spends no more for it (ST-28:28Y #436428 and VF-1 #478688 ran a read's budget out so)
-    // (each attempt's edge parameters its own: only the kept attempt's are handed back)
+    // spends no more for it (ST-28:28Y #436428 and VF-1 #478688 ran a read's budget out so). A
+    // face taken from the drawing before is charged what it spent there, at its place (`takes`):
+    // every drawing spends what drawing it whole would, and runs out where that would
+    // (each attempt's edge parameters its own: only the kept attempt's are handed back; a capped
+    // drawing's faces test the whole mesh's count, so it draws every face again)
     let want = parameters.is_some();
-    let attempt = |keep: &[bool]| {
+    let reuse = partial && !want;
+    let attempt = |keep: &[bool], prev: Option<&Drawn>| {
         let any = std::cell::Cell::new(false);
-        let run = || {
+        let mut drawn = Drawn::default();
+        let mut run = || {
             let mut local = Vec::new();
             tessellate_once(
                 body,
@@ -1272,9 +1472,10 @@ fn tessellate_with(
                 mend,
                 keep,
                 want.then_some(&mut local),
-                straight_chord_limit,
-                cylinder_axial_mm,
+                (straight_chord_limit, cylinder_axial_mm),
                 &any,
+                (prev.filter(|_| reuse), reuse),
+                &mut drawn,
             )
             .map(|x| (x, local))
         };
@@ -1283,7 +1484,7 @@ fn tessellate_with(
         } else {
             forge_geom::budget::isolated(forge_geom::budget::left(), run)
         };
-        (spent, got, any.get())
+        (spent, drawn, got, any.get())
     };
     // the faces flagged (tangled, zipped, along an open edge, unsettled): their coarsened edges
     // to keep; whether any was added
@@ -1307,56 +1508,51 @@ fn tessellate_with(
         again
     };
     let all = vec![true; body.edges.len()];
-    let mut kept_all = false;
-    let (spent, first, any) = attempt(&keep);
-    let ((mut mesh, tangled, coarse, open), mut used) = match first {
+    // the last drawing: every edge sampled as before
+    let last = |prev: &Drawn, parameters: Option<&mut Vec<Vec<f64>>>| {
+        let (spent, drawn, got, _) = attempt(&all, Some(prev));
+        forge_geom::budget::spend_many(spent);
+        let (_, used) = got?;
+        if let Some(p) = parameters {
+            p.extend(used);
+        }
+        Ok(drawn.mesh)
+    };
+    let (spent, mut drawn, first, any) = attempt(&keep, None);
+    let ((tangled, coarse, open), mut used) = match first {
         Ok(x) => x,
         Err(e) if !any => {
             forge_geom::budget::spend_many(spent);
             return Err(e);
         }
-        Err(_) => {
-            let (spent, last, _) = attempt(&all);
-            forge_geom::budget::spend_many(spent);
-            let ((mesh, ..), used) = last?;
-            if let Some(p) = parameters {
-                p.extend(used);
-            }
-            return Ok(mesh);
-        }
+        Err(_) => return last(&drawn, parameters),
     };
     let mut spent = spent;
     if flag(&mut keep, tangled, &coarse, open) {
-        let (s2, second, _) = attempt(&keep);
+        let (s2, again, second, _) = attempt(&keep, Some(&drawn));
         match second {
-            Ok(((m, tangled, coarse, open), u)) => {
-                (spent, mesh, used) = (s2, m, u);
+            Ok(((tangled, coarse, open), u)) => {
+                (spent, drawn, used) = (s2, again, u);
                 if flag(&mut keep, tangled, &coarse, open) {
-                    kept_all = true;
+                    return last(&drawn, parameters);
                 }
             }
-            Err(_) => kept_all = true,
-        }
-        if kept_all {
-            let (s3, last, _) = attempt(&all);
-            forge_geom::budget::spend_many(s3);
-            let ((mesh, ..), used) = last?;
-            if let Some(p) = parameters {
-                p.extend(used);
-            }
-            return Ok(mesh);
+            Err(_) => return last(&drawn, parameters),
         }
     }
     forge_geom::budget::spend_many(spent);
     if let Some(p) = parameters {
         p.extend(used);
     }
-    Ok(mesh)
+    Ok(drawn.mesh)
 }
 
-/// `tessellate_with` once: the mesh, the faces drawn tangled or zipped, the edges sampled with
-/// fewer chords than one per chain link, and the faces along an open mesh edge or unsettled
-/// (where any edge was); `keep`: edges to sample as before.
+/// `tessellate_with` once, into `out` (its mesh, as far as it got, and what a drawing again may
+/// take from it): the faces drawn tangled or zipped, the edges sampled with fewer chords than one
+/// per chain link, and the faces along an open mesh edge or unsettled (where any edge was);
+/// `keep`: edges to sample as before. `prev`: a drawing before, whose faces this one takes where
+/// it leaves their boundaries as they were (`face_map`); `record`: what of this one's faces a
+/// drawing after may take, where any edge was coarsened (one may follow).
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn tessellate_once(
     body: &Body,
@@ -1364,14 +1560,20 @@ fn tessellate_once(
     mend: bool,
     keep: &[bool],
     parameters: Option<&mut Vec<Vec<f64>>>,
-    straight_chord_limit: Option<f64>,
-    cylinder_axial_mm: Option<f64>,
+    (straight_chord_limit, cylinder_axial_mm): (Option<f64>, Option<f64>),
     any_coarse: &std::cell::Cell<bool>,
-) -> Result<(TriMesh, Vec<u32>, Vec<bool>, Vec<usize>), TessError> {
+    (prev, record): (Option<&Drawn>, bool),
+    out: &mut Drawn,
+) -> Result<(Vec<u32>, Vec<bool>, Vec<usize>), TessError> {
     let mut tangled: Vec<u32> = Vec::new();
     let mut open: Vec<usize> = Vec::new();
     let mut coarse = vec![false; body.edges.len()];
-    let mut mesh = TriMesh::default();
+    let Drawn {
+        mesh,
+        samples: drawn_samples,
+        segments: drawn_segments,
+        faces: drawn_faces,
+    } = out;
     let vertex_index: Vec<u32> = body.vertices.iter().map(|v| mesh.add_vertex(v.point)).collect();
 
     // per edge: its parameter samples and their mesh indices (ends are the body's vertices)
@@ -1462,7 +1664,7 @@ fn tessellate_once(
             continue;
         }
         let f = FaceId(i as u32);
-        let prep = prepare_face(body, f, &samples.of, q, &mesh)
+        let prep = prepare_face(body, f, &samples.of, q, mesh)
             .map_err(|error| TessError::Face { face: f, error })?;
         let tired = mend && {
             drawn[i] += 1;
@@ -1471,7 +1673,7 @@ fn tessellate_once(
         let cuts = if tired {
             Vec::new()
         } else {
-            uncross(body, &prep, &samples, &mesh, mend).map_err(|error| TessError::Face { face: f, error })?
+            uncross(body, &prep, &samples, mesh, mend).map_err(|error| TessError::Face { face: f, error })?
         };
         if cuts.is_empty() {
             preps[i] = Some(prep);
@@ -1489,7 +1691,7 @@ fn tessellate_once(
         }
         let mut changed = Vec::new();
         for cut in cuts {
-            samples.apply(body, cut, &mut mesh, &mut changed);
+            samples.apply(body, cut, mesh, &mut changed);
         }
         for e in changed {
             for &c in &body.edge(forge_topo::EdgeId(e as u32)).coedges {
@@ -1499,7 +1701,8 @@ fn tessellate_once(
             }
         }
     }
-    let edge_samples = samples.of;
+    *drawn_samples = samples.of;
+    let edge_samples = &*drawn_samples;
 
     // every mesh segment an edge's own samples make, as each sample's neighbours along its edges
     // (start offsets, then neighbours): a face's inner chord must never repeat one (four
@@ -1507,7 +1710,7 @@ fn tessellate_once(
     // edge between two other faces
     let nv = mesh.positions.len();
     let mut start = vec![0u32; nv + 1];
-    for s in &edge_samples {
+    for s in edge_samples {
         for w in s.windows(2) {
             start[w[0].1 as usize + 1] += 1;
             start[w[1].1 as usize + 1] += 1;
@@ -1518,7 +1721,7 @@ fn tessellate_once(
     }
     let mut fill = start.clone();
     let mut nbr = vec![0u32; start[nv] as usize];
-    for s in &edge_samples {
+    for s in edge_samples {
         for w in s.windows(2) {
             let (a, b) = (w[0].1 as usize, w[1].1 as usize);
             nbr[fill[a] as usize] = b as u32;
@@ -1528,7 +1731,7 @@ fn tessellate_once(
         }
     }
     let mut on = vec![0u32; nv + 1];
-    for s in &edge_samples {
+    for s in edge_samples {
         for &(_, v) in s {
             on[v as usize + 1] += 1;
         }
@@ -1544,12 +1747,39 @@ fn tessellate_once(
             fill[v as usize] += 1;
         }
     }
-    let segments = Segments {
+    *drawn_segments = Segments {
         start,
         nbr,
         on,
         edges,
     };
+    let segments = &*drawn_segments;
+    // the faces a drawing before drew that this one leaves as they were, and where a drawing
+    // after may want this one's
+    let maps: Vec<Option<Vec<(u32, u32)>>> = match prev {
+        Some(prev) if !prev.faces.is_empty() => (0..nf)
+            .map(|i| {
+                let d = prev.faces[i].as_ref()?;
+                face_map(
+                    body,
+                    FaceId(i as u32),
+                    prev,
+                    d,
+                    edge_samples,
+                    &mesh.positions,
+                    segments,
+                )
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let again = |i: usize| {
+        Some((prev?, maps.get(i)?.as_deref()?)).map(|(p, m)| (p, p.faces[i].as_ref().expect("mapped"), m))
+    };
+    let record = record && coarse.iter().any(|&c| c);
+    if record {
+        *drawn_faces = (0..nf).map(|_| None).collect();
+    }
     // only a file's body: a model's parts are drawn on all cores already (a drawing's views,
     // an assembly's parts), and helpers started inside those only crowd them (the rack drawing's
     // 68 parts: 4.7 s became 7.2 s, 63 s in a debug build). Not a capped (parameter) drawing:
@@ -1571,15 +1801,24 @@ fn tessellate_once(
                     base,
                     part: TriMesh::default(),
                 };
+                if let Some((prev, d, map)) = again(k)
+                    && takes(d)
+                {
+                    forge_geom::budget::spend_many(d.spent);
+                    put_again(prev, d, map, f, &mut out);
+                    return Ok((out.part, d.tangled, d.spent, d.clear));
+                }
+                let before = forge_geom::budget::left();
                 let t = mesh_face(
                     body,
                     f,
                     preps[k].clone(),
-                    &segments,
+                    segments,
                     q,
                     (mend, false, cylinder_axial_mm),
                     &mut out,
                 )?;
+                let after = forge_geom::budget::left();
                 if cylinder_axial_mm.is_some()
                     && let Surface::Cylinder(cylinder) = &body.face(f).surface
                     && out.part.triangles.iter().any(|triangle| {
@@ -1588,18 +1827,23 @@ fn tessellate_once(
                 {
                     return Err(CdtError::Internal(Fault::CylinderChordUncertified));
                 }
-                Ok((out.part, t))
+                Ok((out.part, t, before - after, after > 0))
             },
             Result::is_err,
         );
         for (k, out) in outs.into_iter().enumerate() {
-            let (part, t) = out.map_err(|error| TessError::Face {
+            let (part, t, spent, clear) = out.map_err(|error| TessError::Face {
                 face: FaceId(k as u32),
                 error,
             })?;
             if t {
                 tangled.push(k as u32);
             }
+            let (t0, v0, unsettled) = (
+                mesh.triangles.len(),
+                mesh.positions.len(),
+                !part.unsettled.is_empty(),
+            );
             let shift = mesh.positions.len() as u32 - nb;
             mesh.positions.extend(part.positions);
             mesh.triangles.extend(
@@ -1609,23 +1853,45 @@ fn tessellate_once(
             );
             mesh.face_of.extend(part.face_of);
             mesh.unsettled.extend(part.unsettled);
+            if record {
+                drawn_faces[k] = Some(FaceDrawn {
+                    tris: t0..mesh.triangles.len(),
+                    own: v0 as u32..mesh.positions.len() as u32,
+                    tangled: t,
+                    unsettled,
+                    spent,
+                    clear,
+                });
+            }
         }
     } else {
         for (i, prep) in preps.into_iter().enumerate() {
             let f = FaceId(i as u32);
             let prep = prep.expect("every face drawn");
-            let first_triangle = mesh.triangles.len();
-            if mesh_face(
-                body,
-                f,
-                prep,
-                &segments,
-                q,
-                (mend, parameters.is_some(), cylinder_axial_mm),
-                &mut mesh,
-            )
-            .map_err(|error| TessError::Face { face: f, error })?
-            {
+            let (first_triangle, v0, u0) = (mesh.triangles.len(), mesh.positions.len(), mesh.unsettled.len());
+            let (t, spent, clear) = match again(i) {
+                Some((prev, d, map)) if takes(d) => {
+                    forge_geom::budget::spend_many(d.spent);
+                    put_again(prev, d, map, f, &mut *mesh);
+                    (d.tangled, d.spent, d.clear)
+                }
+                _ => {
+                    let before = forge_geom::budget::left();
+                    let t = mesh_face(
+                        body,
+                        f,
+                        prep,
+                        segments,
+                        q,
+                        (mend, parameters.is_some(), cylinder_axial_mm),
+                        &mut *mesh,
+                    )
+                    .map_err(|error| TessError::Face { face: f, error })?;
+                    let after = forge_geom::budget::left();
+                    (t, before - after, after > 0)
+                }
+            };
+            if t {
                 tangled.push(f.0);
             }
             if cylinder_axial_mm.is_some()
@@ -1646,6 +1912,16 @@ fn tessellate_once(
                 return Err(TessError::Face {
                     face: f,
                     error: CdtError::Internal(Fault::EdgeTooFine),
+                });
+            }
+            if record {
+                drawn_faces[i] = Some(FaceDrawn {
+                    tris: first_triangle..mesh.triangles.len(),
+                    own: v0 as u32..mesh.positions.len() as u32,
+                    tangled: t,
+                    unsettled: mesh.unsettled.len() > u0,
+                    spent,
+                    clear,
                 });
             }
         }
@@ -1673,7 +1949,7 @@ fn tessellate_once(
         }
         open.extend(mesh.unsettled.iter().map(|&f| f as usize));
     }
-    Ok((mesh, tangled, coarse, open))
+    Ok((tangled, coarse, open))
 }
 
 /// A file's body of at least this many faces has its faces drawn on all cores.
