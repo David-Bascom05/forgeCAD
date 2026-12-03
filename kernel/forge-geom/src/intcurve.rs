@@ -965,6 +965,13 @@ fn walk(
                     .min_by(|x, y| x.distance(p).total_cmp(&y.distance(p)))
                 && crate::budget::cap_op(CARRIED)
             {
+                // the rim a hair past the march's last point (a fraction of a micrometre, as
+                // the stall leaves it): that point moved onto the rim, not a sliver of a step
+                // after it, which a face's mesh cannot follow (mm #1111785: its union's mesh
+                // open at the sliver)
+                if pts.len() >= 2 && q.distance(p) < 0.25 * step {
+                    pts.pop();
+                }
                 pts.push(q);
                 return Some((pts, false));
             }

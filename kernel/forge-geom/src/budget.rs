@@ -91,33 +91,50 @@ impl Drop for Uncounted {
     }
 }
 
-/// One op's meter (`op`): `spent` at its start, less what it was charged since (`charge`), and
-/// the cap on its whole spend, if one was asked (`cap_op`).
+/// One op's meter (`op`): `spent` at its start, whether a carry onto a spline rim is allowed in
+/// it, the cap on its whole spend, if one was asked and taken (`cap_op`), and what was asked.
 #[derive(Clone, Copy, Debug)]
 struct Meter {
     start: u64,
+    carry: bool,
     cap: Option<u64>,
-    /// how many caps were asked (`caps_asked`)
+    /// how many caps were asked (`caps_asked`), taken or not
     asked: u64,
+    /// the least cap asked, taken or not
+    wanted: Option<u64>,
+}
+
+/// How an op (`op`) went.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Ran {
+    /// it went past a cap it took: its caller refuses, whatever came back (work past the cap is
+    /// cut short: `op_over`)
+    pub over: bool,
+    /// something in it asked for a cap (a carry onto a spline rim) that it did not allow
+    pub wanted: bool,
 }
 
 /// `f` run as one op: its spend metered from here, so that a cap asked inside it (`cap_op`) is a
-/// cap on all it spends, from its start. Returns `f`'s value and whether the op went past such a
-/// cap: its caller then refuses, whatever `f` made of the rest (work past the cap is cut short:
-/// `op_over`). One op runs on one thread, so the verdict is its whole spend's, the same on any
-/// machine and any number of threads; with cache fills `uncounted` and remembered answers
-/// `charge`d their cost, the same in any order. An op inside another: its own meter, and its
-/// spend and charges counted in the outer's too.
-pub fn op<T>(f: impl FnOnce() -> T) -> (T, bool) {
+/// cap on all it spends, from its start. `carry`: whether what needs such a cap may be done in it
+/// (else `cap_op` only notes it was asked: `Ran::wanted`). One op runs on one thread, so the
+/// verdict is its whole spend's, the same on any machine and any number of threads; with cache
+/// fills `uncounted` and remembered answers `charge`d their cost, the same in any order. An op
+/// inside another: its own meter, and its spend and charges counted in the outer's too.
+pub fn op<T>(carry: bool, f: impl FnOnce() -> T) -> (T, Ran) {
     let outer = METER.replace(Some(Meter {
         start: SPENT.get(),
+        carry,
         cap: None,
         asked: 0,
+        wanted: None,
     }));
     let _back = Restore(outer);
     let r = f();
-    let over = op_over();
-    (r, over)
+    let ran = Ran {
+        over: op_over(),
+        wanted: METER.get().is_some_and(|m| m.asked > 0 && m.cap.is_none()),
+    };
+    (r, ran)
 }
 
 /// `op`'s outer meter put back when it goes, unwinding too.
@@ -129,29 +146,34 @@ impl Drop for Restore {
     }
 }
 
-/// Whether an op (`op`) is in flight on this thread.
-pub fn in_op() -> bool {
-    METER.get().is_some()
+/// Whether an op that allows a carry (`op(true, ..)`) is in flight on this thread: what is found
+/// in one may differ from what is found outside.
+pub fn carries() -> bool {
+    METER.get().is_some_and(|m| m.carry)
 }
 
-/// The op in flight may spend `most` in all, from its start (a lower cap asked before stays). False
-/// (and nothing asked) outside an op: the caller does not do what needs the cap.
+/// The op in flight may spend `most` in all, from its start (a lower cap asked before stays), if
+/// it allows a carry: then true. Else false (outside an op, nothing noted; inside one, noted as
+/// wanted): the caller does not do what needs the cap.
 pub fn cap_op(most: u64) -> bool {
     match METER.get() {
         Some(mut m) => {
-            m.cap = Some(m.cap.map_or(most, |c| c.min(most)));
             m.asked += 1;
+            m.wanted = Some(m.wanted.map_or(most, |c| c.min(most)));
+            if m.carry {
+                m.cap = Some(m.cap.map_or(most, |c| c.min(most)));
+            }
             METER.set(Some(m));
-            true
+            m.carry
         }
         None => false,
     }
 }
 
-/// The op in flight's cap and how many caps it has been asked (for a remembered answer to ask its
-/// cap again: `ssi::searched`).
+/// How many caps the op in flight was asked, and the least of them (for a remembered answer to
+/// ask its cap again: `ssi::searched`).
 pub fn caps_asked() -> (u64, Option<u64>) {
-    METER.get().map_or((0, None), |m| (m.asked, m.cap))
+    METER.get().map_or((0, None), |m| (m.asked, m.wanted))
 }
 
 /// What a remembered answer cost when it was found, spent again: an op spends the same whether
@@ -160,8 +182,8 @@ pub fn charge(n: u64) {
     SPENT.set(SPENT.get().wrapping_add(n));
 }
 
-/// Whether the op in flight is past the cap it was asked: its answer is refused whatever comes
-/// back, so its work may stop here.
+/// Whether the op in flight is past the cap it took: its answer is refused whatever comes back,
+/// so its work may stop here.
 #[inline]
 pub fn op_over() -> bool {
     match METER.get() {
@@ -207,7 +229,7 @@ mod tests {
             if filled_first {
                 fill();
             }
-            op(|| {
+            op(true, || {
                 assert!(cap_op(100));
                 if !filled_first {
                     fill();
@@ -219,44 +241,67 @@ mod tests {
             })
         };
         assert_eq!(work(true), work(false));
-        assert_eq!(work(true), ((false, true), true));
+        assert_eq!(work(true).0, (false, true));
+        assert_eq!(
+            work(true).1,
+            Ran {
+                over: true,
+                wanted: false
+            }
+        );
         // a remembered answer charged its cost counts as the fresh one did
-        let (_, over) = op(|| {
+        let (_, ran) = op(true, || {
             cap_op(100);
             charge(101);
         });
-        assert!(over);
+        assert!(ran.over);
         // no cap asked: never over; and none outside an op
-        assert!(!op(|| spend_many(1 << 40)).1);
+        assert_eq!(op(true, || spend_many(1 << 40)).1, Ran::default());
         assert!(!cap_op(1));
-        assert!(!in_op() && !op_over());
+        assert!(!carries() && !op_over());
+        // an op that allows no carry: the cap is not taken, only noted as wanted
+        let (taken, ran) = op(false, || {
+            let t = cap_op(10);
+            spend_many(100);
+            (t, op_over())
+        });
+        assert_eq!(
+            (taken, ran),
+            (
+                (false, false),
+                Ran {
+                    over: false,
+                    wanted: true
+                }
+            )
+        );
         // an op inside another: its own cap; its spend the outer's too
-        let ((inner, mid), outer) = op(|| {
+        let ((inner, mid), outer) = op(true, || {
             cap_op(100);
-            let inner = op(|| spend_many(80)).1;
+            let inner = op(true, || spend_many(80)).1;
             (inner, op_over())
         });
-        assert!(!inner && !mid && !outer);
-        let (_, outer) = op(|| {
+        assert!(!inner.over && !mid && !outer.over);
+        let (_, outer) = op(true, || {
             cap_op(100);
-            op(|| spend_many(120))
+            op(true, || spend_many(120))
         });
-        assert!(outer);
+        assert!(outer.over);
     }
 
     #[test]
     fn a_fill_is_never_counted_or_cut_short() {
         use super::*;
-        let ((), past) = op(|| {
+        let ((), ran) = op(true, || {
             cap_op(10);
             uncounted(|| {
-                // past the cap inside: not seen there, no cap may be asked there
+                // past the cap inside: not seen there, no cap may be taken there
                 spend_many(100);
-                assert!(!op_over() && !in_op() && !cap_op(1));
+                assert!(!op_over() && !carries() && !cap_op(1));
             });
-            assert!(in_op() && !op_over());
+            assert!(carries() && !op_over());
         });
-        assert!(!past);
+        assert!(!ran.over);
         // a read's limit still counts a fill
         let _b = scoped(10);
         uncounted(|| spend_many(20));

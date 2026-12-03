@@ -81,9 +81,6 @@ pub enum Unhandled {
     /// An edge's end, its tolerance grown to hold a face imprinted on it, reaches past the
     /// edge's middle: the edge is shorter than the balls at its ends.
     TolerancesMeet { at: Point3 },
-    /// A branch carried onto a spline patch's rim, and the boolean past it went on longer than
-    /// such a one may (`forge_geom::intcurve::CARRIED`).
-    TooLong,
 }
 
 impl std::fmt::Display for Unhandled {
@@ -114,12 +111,6 @@ impl std::fmt::Display for Unhandled {
                 "an edge at ({:.3}, {:.3}, {:.3}) is shorter than its ends' tolerances",
                 at.x, at.y, at.z
             ),
-            Unhandled::TooLong => {
-                write!(
-                    f,
-                    "spline faces that would take too long to cut past a patch's rim"
-                )
-            }
         }
     }
 }
@@ -672,11 +663,8 @@ fn imprinted<'b, S: crate::imprint::Src>(
             if !crate::imprint::column(target, src, op) {
                 return false;
             }
-            match general(&mut slow, &body(), op) {
-                // (the general boolean past its cap: nothing to compare)
-                Err(BoolError::Unsupported(u)) if matches!(*u, Unhandled::TooLong) => return true,
-                Err(e) => panic!("imprint made a body where the general boolean failed: {e}"),
-                Ok(()) => {}
+            if let Err(e) = general(&mut slow, &body(), op) {
+                panic!("imprint made a body where the general boolean failed: {e}");
             }
             if let Some(d) = crate::imprint::diff(target, &slow) {
                 panic!("imprint differs from the general boolean: {d}");
@@ -698,21 +686,50 @@ fn imprinted<'b, S: crate::imprint::Src>(
     }
 }
 
-/// `general_in` as one op of the work budget (`forge_geom::budget::op`): where a branch carried
-/// onto a spline patch's rim capped it and it went past the cap, refused, whatever was made of the
-/// rest (work past the cap is cut short).
+/// The general boolean. Its plan is made as it always was; only where that is refused and a
+/// branch stopped at a spline patch's rim with a point there to carry it to (`intcurve::CARRIED`),
+/// it is made again with the branch carried onto the rim, as one op of the work budget
+/// (`forge_geom::budget::op`) capped at CARRIED from its start: past the cap, or failing the
+/// result check, the first refusal stands (the target, applied to, is then not to be used, as
+/// for any refusal after `apply`). So a boolean that answered before answers the same,
+/// and one carried answers only checked.
 fn general(target: &mut Body, b: &Body, op: Op) -> R<()> {
-    let (r, over) = forge_geom::budget::op(|| general_in(target, b, op));
-    if over {
-        return Err(BoolError::unhandled(Unhandled::TooLong));
-    }
-    r
-}
-
-fn general_in(target: &mut Body, b: &Body, op: Op) -> R<()> {
     let mut tried = Tried::default();
     let mut scratch = SCRATCH.with(|s| s.take());
-    let plan = planned(target, b, op, &mut scratch, &mut tried)?;
+    let (first, ran) = forge_geom::budget::op(false, || planned(target, b, op, &mut scratch, &mut tried));
+    let (plan, carried) = match first {
+        Ok(plan) => (plan, None),
+        Err(e) if ran.wanted => {
+            let mut again = Tried::default();
+            let (plan, ran) =
+                forge_geom::budget::op(true, || planned(target, b, op, &mut scratch, &mut again));
+            match plan {
+                Ok(plan) if !ran.over => {
+                    tried = again;
+                    (plan, Some(e))
+                }
+                _ => {
+                    SCRATCH.with(|s| s.replace(scratch));
+                    return Err(e);
+                }
+            }
+        }
+        Err(e) => {
+            SCRATCH.with(|s| s.replace(scratch));
+            return Err(e);
+        }
+    };
+    general_in(target, b, plan, tried, scratch, carried)
+}
+
+fn general_in(
+    target: &mut Body,
+    b: &Body,
+    plan: Plan,
+    tried: Tried,
+    mut scratch: Scratch,
+    carried: Option<BoolError>,
+) -> R<()> {
     let mut clock = phases_on().then(forge_math::clock::Instant::now);
     let (loops, verts) = (target.loops.len(), target.vertices.len());
     let touched = touched_old(&plan);
@@ -747,6 +764,14 @@ fn general_in(target: &mut Body, b: &Body, op: Op) -> R<()> {
     let valid = |b: &Body| crate::decisions::checked(|| forge_topo::check(b).is_empty());
     #[cfg(not(feature = "decisions"))]
     let valid = |b: &Body| forge_topo::check(b).is_empty();
+    // (and nor is what a branch carried onto a spline rim made: it must check and mesh closed,
+    // else refused as the first plan was. A carry that left two branches a hair apart at one rim
+    // point checks but meshes open there: VF-11 #156362)
+    if let Some(e) = carried
+        && !carried_sound(&target.compact(), valid)
+    {
+        return Err(e);
+    }
     if tried.retried && !valid(&target.compact()) {
         decided!(crate::decisions::rung(
             "RETRIED result check",
@@ -758,6 +783,15 @@ fn general_in(target: &mut Body, b: &Body, op: Op) -> R<()> {
         crate::decisions::rung("RETRIED result check", crate::decisions::Outcome::Ok);
     });
     Ok(())
+}
+
+/// Whether what a carried plan made checks and meshes closed, with volume.
+#[cold]
+#[inline(never)]
+fn carried_sound(b: &Body, valid: impl Fn(&Body) -> bool) -> bool {
+    valid(b)
+        && forge_mesh::tessellate::tessellate_tolerant(b, &forge_mesh::tessellate::Quality::default())
+            .is_ok_and(|m| m.open_edges().is_empty() && m.volume() > 0.0)
 }
 
 /// A touch nothing could judge that left a face on its wrong side (ulps off the sound case): refused
