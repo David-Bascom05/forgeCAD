@@ -149,7 +149,8 @@ pub fn chamfer_with(
     // affected corner before the contact edges are appended.
     out.vertices.reserve(src.vertices.len());
     out.faces.reserve(src.faces.len() + bevels.len());
-    out.edges.reserve(src.edges.len() + 2 * bevels.len() + affected.len());
+    out.edges
+        .reserve(src.edges.len() + 2 * bevels.len() + affected.len());
     out.joins = src.joins.clone();
     for v in &src.vertices {
         out.add_vertex(v.point, v.name);

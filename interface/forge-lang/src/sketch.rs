@@ -758,7 +758,11 @@ impl Sk {
     /// text's; anything else one part), each element's parts overlapping as they will and the
     /// elements kept apart (`forge_sketch::profiles_in_groups`), named as `profile` names them.
     /// Two characters meeting is `Text GlyphsMeet`, naming them.
-    pub fn profiles_grouped<'a>(&self, elements: impl Iterator<Item = &'a [EntityId]>, span: Span) -> R<Vec<Profile>> {
+    pub fn profiles_grouped<'a>(
+        &self,
+        elements: impl Iterator<Item = &'a [EntityId]>,
+        span: Span,
+    ) -> R<Vec<Profile>> {
         let text = self.text_segs();
         let part = |e: EntityId| {
             text.binary_search_by_key(&e, |t| t.0)
@@ -796,7 +800,11 @@ impl Sk {
                 const PIECE: u64 = 0xffff << 48;
                 let (ca, cb) = (part(EntityId(a.0 & !PIECE)).0, part(EntityId(b.0 & !PIECE)).0);
                 if ca == usize::MAX || cb == usize::MAX {
-                    return Error::SketchProfile { span, sketch: self.id.clone(), error };
+                    return Error::SketchProfile {
+                        span,
+                        sketch: self.id.clone(),
+                        error,
+                    };
                 }
                 crate::feat_error::FeatError::Text {
                     span,
