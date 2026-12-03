@@ -696,40 +696,23 @@ fn imprinted<'b, S: crate::imprint::Src>(
 fn general(target: &mut Body, b: &Body, op: Op) -> R<()> {
     let mut tried = Tried::default();
     let mut scratch = SCRATCH.with(|s| s.take());
-    let (first, ran) = forge_geom::budget::op(false, || planned(target, b, op, &mut scratch, &mut tried));
-    let (plan, carried) = match first {
-        Ok(plan) => (plan, None),
-        Err(e) if ran.wanted => {
-            let mut again = Tried::default();
-            let (plan, ran) =
-                forge_geom::budget::op(true, || planned(target, b, op, &mut scratch, &mut again));
-            match plan {
-                Ok(plan) if !ran.over => {
-                    tried = again;
-                    (plan, Some(e))
-                }
-                _ => {
-                    SCRATCH.with(|s| s.replace(scratch));
-                    return Err(e);
-                }
+    let meter = forge_geom::budget::metered(false);
+    let first = planned(target, b, op, &mut scratch, &mut tried);
+    let wanted = meter.wanted();
+    drop(meter);
+    let mut carried = None;
+    let plan = match first {
+        Ok(plan) => plan,
+        Err(e) if wanted => match carried_plan(target, b, op, &mut scratch) {
+            Some((plan, again)) => {
+                tried = again;
+                carried = Some(e);
+                plan
             }
-        }
-        Err(e) => {
-            SCRATCH.with(|s| s.replace(scratch));
-            return Err(e);
-        }
+            None => return Err(e),
+        },
+        Err(e) => return Err(e),
     };
-    general_in(target, b, plan, tried, scratch, carried)
-}
-
-fn general_in(
-    target: &mut Body,
-    b: &Body,
-    plan: Plan,
-    tried: Tried,
-    mut scratch: Scratch,
-    carried: Option<BoolError>,
-) -> R<()> {
     let mut clock = phases_on().then(forge_math::clock::Instant::now);
     let (loops, verts) = (target.loops.len(), target.vertices.len());
     let touched = touched_old(&plan);
@@ -798,6 +781,22 @@ fn carried_sound(b: &Body, valid: impl Fn(&Body) -> bool) -> bool {
         && valid(&u)
         && forge_mesh::tessellate::tessellate_tolerant(&u, &forge_mesh::tessellate::Quality::default())
             .is_ok_and(|m| m.open_edges().is_empty() && m.volume() > 0.0)
+}
+
+/// The plan made again with a branch carried onto a spline patch's rim (`general`), as one op
+/// capped at CARRIED: None past the cap or refused.
+#[cold]
+#[inline(never)]
+fn carried_plan(target: &Body, b: &Body, op: Op, scratch: &mut Scratch) -> Option<(Plan, Tried)> {
+    let meter = forge_geom::budget::metered(true);
+    let mut again = Tried::default();
+    let plan = planned(target, b, op, scratch, &mut again);
+    let ran = meter.ran();
+    drop(meter);
+    match plan {
+        Ok(plan) if !ran.over => Some((plan, again)),
+        _ => None,
+    }
 }
 
 /// A touch nothing could judge that left a face on its wrong side (ulps off the sound case): refused

@@ -80,13 +80,6 @@ pub fn uncounted<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
-/// `uncounted` where `may` (a fill that may evaluate a procedural curve or surface), else `f` as
-/// it is (nothing to hold aside).
-#[inline]
-pub fn uncounted_if<T>(may: bool, f: impl FnOnce() -> T) -> T {
-    if may { uncounted(f) } else { f() }
-}
-
 /// `uncounted`'s count and meter put back when it goes, unwinding too.
 struct Uncounted(u64, Option<Meter>);
 
@@ -128,26 +121,47 @@ pub struct Ran {
 /// fills `uncounted` and remembered answers `charge`d their cost, the same in any order. An op
 /// inside another: its own meter, and its spend and charges counted in the outer's too.
 pub fn op<T>(carry: bool, f: impl FnOnce() -> T) -> (T, Ran) {
-    let outer = METER.replace(Some(Meter {
+    let m = metered(carry);
+    let r = f();
+    (r, m.ran())
+}
+
+/// `op` as a guard, for a caller whose op is not a closure (its value then stays where it is
+/// made): the op's meter from here while this lives, the one before it again when it goes,
+/// unwinding too; `Metered::ran` says how it went so far.
+#[must_use = "the op's meter ends when this is dropped"]
+#[inline]
+pub fn metered(carry: bool) -> Metered {
+    Metered(METER.replace(Some(Meter {
         start: SPENT.get(),
         carry,
         cap: None,
         asked: 0,
         wanted: None,
-    }));
-    let _back = Restore(outer);
-    let r = f();
-    let ran = Ran {
-        over: op_over(),
-        wanted: METER.get().is_some_and(|m| m.asked > 0 && m.cap.is_none()),
-    };
-    (r, ran)
+    })))
 }
 
-/// `op`'s outer meter put back when it goes, unwinding too.
-struct Restore(Option<Meter>);
+/// An op's meter while it lives (`metered`): the outer one it set aside.
+pub struct Metered(Option<Meter>);
 
-impl Drop for Restore {
+impl Metered {
+    /// Whether something in the op asked for a cap it did not allow (`Ran::wanted`), alone.
+    #[inline]
+    pub fn wanted(&self) -> bool {
+        METER.get().is_some_and(|m| m.asked > 0 && m.cap.is_none())
+    }
+
+    /// How the op went so far.
+    pub fn ran(&self) -> Ran {
+        Ran {
+            over: op_over(),
+            wanted: METER.get().is_some_and(|m| m.asked > 0 && m.cap.is_none()),
+        }
+    }
+}
+
+impl Drop for Metered {
+    #[inline]
     fn drop(&mut self) {
         METER.set(self.0.take());
     }

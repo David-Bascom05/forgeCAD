@@ -360,25 +360,33 @@ pub fn searched(a: &Surface, b: &Surface, region: Box3) -> SurfaceSurface {
     // differ from one found where it is not, so each is taken only where it was found: asked the
     // other side, the pair is searched again
     // (only a pair with a procedural surface can carry: an analytic pair's answer is the same)
-    let inside = (a.may_spend() || b.may_spend()) && forge_geom::budget::carries();
+    // (an analytic pair can carry nothing and spends nothing: no bookkeeping)
+    let procedural = a.may_spend() || b.may_spend();
+    let inside = procedural && forge_geom::budget::carries();
     let hit = MET.with(|m| m.borrow().0.get(&key).map(|e| (e.2.clone(), e.3, e.4, e.5)));
     if let Some((r, cost, cap, _)) = hit.filter(|h| h.3 == inside) {
-        forge_geom::budget::charge(cost);
-        if let Some(c) = cap {
-            forge_geom::budget::cap_op(c);
+        if procedural {
+            forge_geom::budget::charge(cost);
+            if let Some(c) = cap {
+                forge_geom::budget::cap_op(c);
+            }
         }
         return r;
     }
-    let before = forge_geom::budget::spent();
-    let asked = forge_geom::budget::caps_asked();
-    let r = search(a, b, region);
-    let cost = forge_geom::budget::spent().wrapping_sub(before);
-    let now = forge_geom::budget::caps_asked();
-    let cap = (now.0 != asked.0).then_some(now.1).flatten();
-    // (one cut short past its op's cap is not remembered: a later op would take it whole)
-    if forge_geom::budget::op_over() {
-        return r;
-    }
+    let (r, cost, cap) = if procedural {
+        let before = forge_geom::budget::spent();
+        let asked = forge_geom::budget::caps_asked();
+        let r = search(a, b, region);
+        let cost = forge_geom::budget::spent().wrapping_sub(before);
+        let now = forge_geom::budget::caps_asked();
+        // (one cut short past its op's cap is not remembered: a later op would take it whole)
+        if forge_geom::budget::op_over() {
+            return r;
+        }
+        (r, cost, (now.0 != asked.0).then_some(now.1).flatten())
+    } else {
+        (search(a, b, region), 0, None)
+    };
     let most = MET_MOST.with(|m| m.get());
     MET.with(|m| {
         let mut m = m.borrow_mut();

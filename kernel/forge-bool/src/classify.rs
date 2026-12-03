@@ -548,7 +548,8 @@ impl<'a> Index<'a> {
     fn drawn(&self, f: FaceId) -> &Drawn {
         // (the face's loops drawn: its edges evaluated, which a procedural one spends)
         self.info(f).drawn.get_or_init(|| {
-            forge_geom::budget::uncounted_if(self.body.face_may_spend(f), || {
+            // (uncounted whatever the face: cheaper than asking whether it may spend)
+            forge_geom::budget::uncounted(|| {
                 let loops = face_uv_loops(self.body, f);
                 let (mut u, mut v) = (Interval::EMPTY, Interval::EMPTY);
                 for p in loops.iter().flat_map(|l| l.points.iter()) {
