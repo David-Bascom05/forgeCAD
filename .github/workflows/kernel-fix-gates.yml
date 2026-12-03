@@ -32,7 +32,7 @@ jobs:
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_RELEASE_DEBUG: 0
-      BASE_SHA: 69b7c82090f6b4b01b2cd612cd09958ac80e1619
+      BASE_SHA: 6fd1b73ddc0a842de941ac7c524b7ff2713153b4
       CANDIDATE_SHA: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v4
@@ -95,7 +95,7 @@ jobs:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     env:
-      BASE_SHA: 69b7c82090f6b4b01b2cd612cd09958ac80e1619
+      BASE_SHA: 6fd1b73ddc0a842de941ac7c524b7ff2713153b4
       FORGECAD_CACHE: "off"
     steps:
       - uses: actions/checkout@v4
