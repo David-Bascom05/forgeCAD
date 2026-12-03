@@ -2367,8 +2367,10 @@ fn draw_far_root(h: &Head<'_>, id: u32, r: Record, ctx: Option<u32>, lim: &Limit
         // whole body, healed as the read heals it
         if check_voids {
             let (body, healing) = heal_rest(proto, u.uncertainty, lim, &mut stats).ok()?;
-            drop(healing);
+            // measured under the read's budget, still live (the far face is in this body: its
+            // surface is what can take minutes, review of #76)
             let inward = voids_inward(&body);
+            drop(healing);
             check_voids = false;
             proto = build_shell(&h.f, id, r, u, inward, &mut stats).ok()?;
             continue;
