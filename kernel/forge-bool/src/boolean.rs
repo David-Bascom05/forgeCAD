@@ -2972,10 +2972,14 @@ fn along_whole(body: &Body, e: EdgeId, curve: &Curve, range: Interval) -> bool {
 /// Whether `curve`, taken as running along curved edge `e` because the surface across `e` holds
 /// it, is another branch: where that surface is the other face's plane, `e` lies in both surfaces,
 /// a branch of their meeting itself, and another branch only meets it (a torus's outer equator
-/// in the plane through its inner one). Along it, with none of its cuts on `e`, `e` was imprinted
-/// whole by its middle, out past the plane face: the face's split crossed itself. Asked only on
-/// the retry a crossed split takes (NO_RUN_ON), of edges taken as along, out of line: at the test
-/// that takes them any change cost up to 0.6% in code alone, and on every try 0.03%.
+/// in the plane through its inner one). Taken as along it, `e` was imprinted whole by its middle,
+/// out past the plane face: the face's split crossed itself. A branch that runs along any stretch
+/// of `e` is not another one: `e` must lie in the plane at five points, and the curve must leave
+/// it at each of fifteen points along `e` and at each pair of neighbours among sixteen along the
+/// curve (a stretch shorter than both spacings is left to `check` and the volume, which refuse).
+/// Asked only on the retry a crossed split takes (NO_RUN_ON), of edges taken as along, out of
+/// line: at the test that takes them any change cost up to 0.6% in code alone, and on every try
+/// 0.03%.
 #[cold]
 #[inline(never)]
 fn other_branch(body: &Body, e: EdgeId, other: &Surface, curve: &Curve, range: Interval) -> bool {
@@ -2983,11 +2987,27 @@ fn other_branch(body: &Body, e: EdgeId, other: &Surface, curve: &Curve, range: I
     let Surface::Plane(p) = other else {
         return false;
     };
-    !matches!(edge.curve, Curve::Line(_))
-        && [0.25, 0.75]
+    if matches!(edge.curve, Curve::Line(_))
+        || ![0.1, 0.25, 0.5, 0.75, 0.9]
             .iter()
             .all(|&x| p.distance(edge.curve.eval(edge.range.lo + edge.range.width() * x)) <= tol::LINEAR)
-        && !runs_along(body, e, curve, range)
+    {
+        return false;
+    }
+    let reach = tol::LINEAR.max(body.vertex(edge.start).tol).max(edge.tol);
+    // no point of `e` on the curve
+    let e_off = (1..16).all(|i| {
+        let m = edge
+            .curve
+            .eval(edge.range.lo + edge.range.width() * i as f64 / 16.0);
+        curve.eval(curve.closest(m, range)).distance(m) > reach
+    });
+    // and no two neighbouring points of the curve on `e` (one may be where it crosses)
+    let on_e = |i: usize| {
+        let q = curve.eval(range.lo + range.width() * i as f64 / 15.0);
+        edge.curve.eval(edge.curve.closest(q, edge.range)).distance(q) <= reach
+    };
+    e_off && !(0..15).any(|i| on_e(i) && on_e(i + 1))
 }
 
 /// Whether `curve` passes the middle of edge `e`, not just an end.
