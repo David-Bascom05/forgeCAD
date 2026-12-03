@@ -211,7 +211,10 @@ fn a_long_tool_output_shows_all_of_itself_when_asked() {
         return;
     };
     h.step();
-    h.gui.shell.agent.tab = forge_render::shell::agent::SideTab::Agent;
+    // Home folds the side column to its tabs (HOME.md §2): the Agent's tab opens it
+    assert!(h.click("side:tab:Agent"));
+    h.step();
+    assert_eq!(h.gui.shell.agent.tab, forge_render::shell::agent::SideTab::Agent);
     let output: String = (0..64).map(|k| format!("line {k}\n")).collect();
     h.gui.shell.agent.restore_entries(vec![Entry::Tool {
         id: "t".into(),

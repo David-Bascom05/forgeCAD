@@ -661,6 +661,7 @@ impl Gui {
                 title: d.title.clone(),
                 dirty: d.dirty,
                 kind: d.kind,
+                path: d.path.clone(),
             })
             .collect();
         self.shell.active_doc = self.active;

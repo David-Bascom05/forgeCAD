@@ -6,10 +6,10 @@
 
 use super::super::Shell;
 use super::super::theme::{self, S1, S2, S3};
+use super::api::{self, Call, Flow, Got, Job, Step, Target};
 use super::{ago, count, now_s};
 use egui::{Color32, Rect, RichText, vec2};
 use forge_agent::json::Json;
-use std::sync::mpsc::Receiver;
 
 /// A passkey on the account.
 #[derive(Clone, Debug, PartialEq)]
@@ -94,7 +94,7 @@ pub struct Account {
     want_load: bool,
     /// Asked while another ask ran: sent when it is answered.
     next: Option<Ask>,
-    job: Option<Receiver<Reply>>,
+    job: Option<Job<Reply>>,
     /// The app had focus last frame: coming back (from the browser's passkey page) reloads.
     focused: bool,
 }
@@ -115,226 +115,183 @@ impl Account {
     }
 }
 
-/// A server's refusal in the app's words (§4: every refusal is worded by the app).
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-fn worded(server: &str, status: u16, body: &str) -> String {
-    let why = forge_agent::json::Json::parse(body)
-        .ok()
-        .and_then(|j| j.get("error").and_then(Json::str).map(str::to_string))
-        .unwrap_or_default();
-    match status {
-        401 => format!("Your sign-in to {server} has ended or was revoked. Sign in again."),
-        403 => format!(
-            "{server} did not allow that{}. Ask an owner of {server} if you need it.",
-            if why.is_empty() {
-                String::new()
-            } else {
-                format!(": {why}")
-            }
-        ),
-        404 => format!(
-            "{server} has no such thing any more{}. Refresh to see what is there now.",
-            if why.is_empty() {
-                String::new()
-            } else {
-                format!(" ({why})")
-            }
-        ),
-        _ if !why.is_empty() => {
-            let why = why.trim_end_matches('.');
-            format!("{server} refused it: {why}. Change it and try again.")
-        }
-        _ => format!("{server} answered {status}. Try again, and if it goes on, ask its owner."),
+#[cfg(test)]
+use super::api::worded;
+
+fn tokens_of(tk: &Json) -> Vec<Token> {
+    let num = |j: &Json, k: &str| j.get(k).and_then(Json::num).unwrap_or(0.0) as u64;
+    let text = |j: &Json, k: &str| j.get(k).and_then(Json::str).unwrap_or("").to_string();
+    api::list(tk, "tokens")
+        .iter()
+        .map(|t| Token {
+            id: num(t, "id"),
+            kind: text(t, "kind"),
+            label: text(t, "label"),
+            created: num(t, "created"),
+            last_seen: t
+                .get("last_used")
+                .and_then(Json::num)
+                .map_or_else(|| num(t, "last_seen"), |v| v as u64),
+            client: t.get("client").and_then(Json::str).map(str::to_string),
+            address: t.get("address").and_then(Json::str).map(str::to_string),
+            this: matches!(t.get("this"), Some(Json::Bool(true))),
+        })
+        .collect()
+}
+
+fn done(said: String) -> Reply {
+    Reply::Done {
+        said,
+        minted: None,
+        tokens: None,
     }
 }
 
-/// Asks the server (off the UI thread): the answer in the app's words.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn run(server: &str, ask: &Ask) -> Reply {
-    let Some(r) = forge_remote::user_remotes()
-        .into_iter()
-        .find(|r| r.name == server)
-    else {
-        return Reply::Failed(format!(
-            "{server} is not in this computer's servers any more. Sign in to it again."
-        ));
-    };
-    if !r.signed_in() {
-        return Reply::Failed(format!("You are not signed in to {server}. Sign in first."));
-    }
-    crate::tls::install();
-    let remote = r.remote();
-    let call = |method: &str, path: &str, body: Option<Json>| -> Result<Json, String> {
-        let text = body.map(|b| {
-            let mut s = String::new();
-            b.write(&mut s);
-            s
-        });
-        let (status, got) = forge_remote::http_send(&remote, method, path, text.as_deref()).map_err(|e| {
-            format!("{server} could not be reached ({e}). Check that it is running and try again.")
-        })?;
-        if status != 200 {
-            // a wrong current password is the password's, not an ended sign-in
-            if status == 401 && path == "/api/password" {
-                return Err("Your current password is not right. Type it again.".into());
-            }
-            return Err(worded(server, status, &got));
-        }
-        Json::parse(&got).map_err(|_| {
-            format!("{server}'s answer was not understood. It may be a different version: ask its owner.")
-        })
-    };
-    let num = |j: &Json, k: &str| j.get(k).and_then(Json::num).unwrap_or(0.0) as u64;
-    let text = |j: &Json, k: &str| j.get(k).and_then(Json::str).unwrap_or("").to_string();
-    let list = |j: &Json, k: &str| -> Vec<Json> {
-        match j.get(k) {
-            Some(Json::Arr(v)) => v.clone(),
-            _ => vec![],
-        }
-    };
-    let tokens_of = |tk: &Json| -> Vec<Token> {
-        list(tk, "tokens")
-            .iter()
-            .map(|t| Token {
-                id: num(t, "id"),
-                kind: text(t, "kind"),
-                label: text(t, "label"),
-                created: num(t, "created"),
-                last_seen: t
-                    .get("last_used")
-                    .and_then(Json::num)
-                    .map_or_else(|| num(t, "last_seen"), |v| v as u64),
-                client: t.get("client").and_then(Json::str).map(str::to_string),
-                address: t.get("address").and_then(Json::str).map(str::to_string),
-                this: matches!(t.get("this"), Some(Json::Bool(true))),
-            })
-            .collect()
-    };
-    let res = (|| -> Result<Reply, String> {
-        match ask {
-            Ask::Load => {
-                let me = call("GET", "/api/me", None)?;
-                let name = text(&me, "name");
-                let pk = call("GET", "/api/passkeys", None)?;
-                let tk = call("GET", &format!("/api/accounts/{name}/tokens"), None)?;
-                let info = call("GET", "/api/info", None).ok();
-                Ok(Reply::Loaded {
-                    role: text(&me, "role"),
-                    display: text(&me, "display"),
-                    version: info.as_ref().map(|i| text(i, "version")).unwrap_or_default(),
-                    passkeys: list(&pk, "passkeys")
-                        .iter()
-                        .map(|p| Passkey {
-                            id: num(p, "id"),
-                            label: text(p, "label"),
-                            created: num(p, "created"),
-                        })
-                        .collect(),
-                    tokens: tokens_of(&tk),
-                    name,
-                })
-            }
-            Ask::Password { old, new } => {
-                call(
-                    "POST",
+/// The page's request to `server`, as a flow (api.rs): on the desktop with the token kept for
+/// it, in a page with its session cookie. Each answer in the app's words.
+pub fn flow(server: &str, ask: Ask) -> Flow<Reply> {
+    let sv = server.to_string();
+    let mut stage = 0;
+    let mut name = String::new();
+    let mut first: Vec<Got> = vec![];
+    Box::new(move |got: Vec<Got>| {
+        stage += 1;
+        let res = (|| -> Result<Step<Reply>, String> {
+            let one = |got: &[Got]| api::first(&sv, got);
+            Ok(match (&ask, stage) {
+                (Ask::Load, 1) => Step::Ask(vec![
+                    Call::get("/api/me"),
+                    Call::get("/api/passkeys"),
+                    Call::get("/api/info"),
+                ]),
+                (Ask::Load, 2) => {
+                    let me = one(&got)?;
+                    name = api::text(&me, "name");
+                    first = got;
+                    Step::Ask(vec![Call::get(format!("/api/accounts/{}/tokens", api::q(&name)))])
+                }
+                (Ask::Load, _) => {
+                    let me = one(&first)?;
+                    let pk = api::json(&sv, first.get(1).ok_or("no answer")?)?;
+                    let info = first.get(2).and_then(|g| api::json(&sv, g).ok());
+                    let tk = one(&got)?;
+                    Step::Done(Reply::Loaded {
+                        role: api::text(&me, "role"),
+                        display: api::text(&me, "display"),
+                        version: info.as_ref().map(|i| api::text(i, "version")).unwrap_or_default(),
+                        passkeys: api::list(&pk, "passkeys")
+                            .iter()
+                            .map(|p| Passkey {
+                                id: api::num(p, "id"),
+                                label: api::text(p, "label"),
+                                created: api::num(p, "created"),
+                            })
+                            .collect(),
+                        tokens: tokens_of(&tk),
+                        name: name.clone(),
+                    })
+                }
+                (Ask::Password { old, new }, 1) => Step::Ask(vec![Call::post(
                     "/api/password",
-                    Some(Json::obj(vec![
-                        ("old", old.as_str().into()),
-                        ("new", new.as_str().into()),
-                    ])),
-                )?;
-                Ok(Reply::Done {
-                    said: format!("Your password on {server} is changed."),
-                    minted: None,
-                    tokens: None,
-                })
-            }
-            Ask::Display { display } => {
-                let got = call(
-                    "POST",
+                    Json::obj(vec![("old", old.as_str().into()), ("new", new.as_str().into())]),
+                )]),
+                (Ask::Password { .. }, _) => {
+                    // a wrong current password is the password's, not an ended sign-in
+                    if matches!(got.first(), Some(Ok((401, _)))) {
+                        return Err("Your current password is not right. Type it again.".into());
+                    }
+                    one(&got)?;
+                    Step::Done(done(format!("Your password on {sv} is changed.")))
+                }
+                (Ask::Display { display }, 1) => Step::Ask(vec![Call::post(
                     "/api/me",
-                    Some(Json::obj(vec![("display", display.as_str().into())])),
-                )?;
-                let d = text(&got, "display");
-                Ok(Reply::Done {
-                    said: if d.is_empty() {
+                    Json::obj(vec![("display", display.as_str().into())]),
+                )]),
+                (Ask::Display { .. }, _) => {
+                    let d = api::text(&one(&got)?, "display");
+                    Step::Done(done(if d.is_empty() {
                         "Your display name is cleared: your name shows.".into()
                     } else {
-                        format!("Your display name on {server} is now \u{201c}{d}\u{201d}.")
-                    },
-                    minted: None,
-                    tokens: None,
-                })
-            }
-            Ask::Mint { label } => {
-                let me = call("GET", "/api/me", None)?;
-                let got = call(
-                    "POST",
-                    &format!("/api/accounts/{}/tokens", text(&me, "name")),
-                    Some(Json::obj(vec![("label", label.as_str().into())])),
-                )?;
-                // listed at once, under the token shown (not "No device tokens." until a reload)
-                let tk = call(
-                    "GET",
-                    &format!("/api/accounts/{}/tokens", text(&me, "name")),
-                    None,
-                )
-                .ok();
-                Ok(Reply::Done {
-                    said: format!("A device token \u{201c}{label}\u{201d} was made on {server}."),
-                    minted: Some(text(&got, "token")),
-                    tokens: tk.as_ref().map(tokens_of),
-                })
-            }
-            Ask::Revoke { id, session } => {
-                let me = call("GET", "/api/me", None)?;
-                call(
-                    "POST",
-                    &format!("/api/accounts/{}/tokens/{id}/revoke", text(&me, "name")),
-                    Some(Json::obj(vec![])),
-                )?;
-                Ok(Reply::Done {
-                    said: if *session {
+                        format!("Your display name on {sv} is now \u{201c}{d}\u{201d}.")
+                    }))
+                }
+                (Ask::Mint { .. } | Ask::Revoke { .. }, 1) => Step::Ask(vec![Call::get("/api/me")]),
+                (Ask::Mint { label }, 2) => {
+                    name = api::text(&one(&got)?, "name");
+                    Step::Ask(vec![Call::post(
+                        format!("/api/accounts/{}/tokens", api::q(&name)),
+                        Json::obj(vec![("label", label.as_str().into())]),
+                    )])
+                }
+                (Ask::Mint { .. }, 3) => {
+                    first = got;
+                    one(&first)?;
+                    // listed at once, under the token shown (not "No device tokens." until a
+                    // reload)
+                    Step::Ask(vec![Call::get(format!("/api/accounts/{}/tokens", api::q(&name)))])
+                }
+                (Ask::Mint { label }, _) => Step::Done(Reply::Done {
+                    said: format!("A device token \u{201c}{label}\u{201d} was made on {sv}."),
+                    minted: Some(api::text(&one(&first)?, "token")),
+                    tokens: one(&got).ok().as_ref().map(tokens_of),
+                }),
+                (Ask::Revoke { id, .. }, 2) => {
+                    name = api::text(&one(&got)?, "name");
+                    Step::Ask(vec![Call::post(
+                        format!("/api/accounts/{}/tokens/{id}/revoke", api::q(&name)),
+                        Json::obj(vec![]),
+                    )])
+                }
+                (Ask::Revoke { session, .. }, _) => {
+                    one(&got)?;
+                    Step::Done(done(if *session {
                         "That session is signed out.".into()
                     } else {
                         "The device token is revoked: it no longer signs in.".into()
-                    },
-                    minted: None,
-                    tokens: None,
-                })
-            }
-            Ask::RemovePasskey { id } => {
-                call(
-                    "POST",
-                    &format!("/api/passkeys/{id}/remove"),
-                    Some(Json::obj(vec![])),
-                )?;
-                Ok(Reply::Done {
-                    said: "The passkey is removed.".into(),
-                    minted: None,
-                    tokens: None,
-                })
-            }
-            Ask::SignOut => {
-                // the server first; the token here is forgotten whatever it says (it may be
-                // revoked already)
-                let ended = call("POST", "/api/signout", Some(Json::obj(vec![])));
-                forge_remote::forget(server).map_err(|e| {
-                    format!("Signed out of {server}, but this computer could not forget the sign-in: {e}")
-                })?;
-                Ok(Reply::SignedOut(match ended {
-                    Ok(_) => format!("Signed out of {server} on this computer."),
-                    Err(_) => format!("This computer forgot its sign-in to {server}."),
-                }))
-            }
-        }
-    })();
-    res.unwrap_or_else(Reply::Failed)
-}
-
-#[cfg(target_arch = "wasm32")]
-pub fn run(_server: &str, _ask: &Ask) -> Reply {
-    Reply::Failed("In a page your account is the server's own page for now.".into())
+                    }))
+                }
+                (Ask::RemovePasskey { id }, 1) => Step::Ask(vec![Call::post(
+                    format!("/api/passkeys/{id}/remove"),
+                    Json::obj(vec![]),
+                )]),
+                (Ask::RemovePasskey { .. }, _) => {
+                    one(&got)?;
+                    Step::Done(done("The passkey is removed.".into()))
+                }
+                (Ask::SignOut, 1) => Step::Ask(vec![Call::post("/api/signout", Json::obj(vec![]))]),
+                (Ask::SignOut, _) => {
+                    // the server first; the token here is forgotten whatever it says (it may be
+                    // revoked already)
+                    let ended = one(&got).is_ok();
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        forge_remote::forget(&sv).map_err(|e| {
+                            format!("Signed out of {sv}, but this computer could not forget the sign-in: {e}")
+                        })?;
+                        Step::Done(Reply::SignedOut(if ended {
+                            format!("Signed out of {sv} on this computer.")
+                        } else {
+                            format!("This computer forgot its sign-in to {sv}.")
+                        }))
+                    }
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        if !ended {
+                            return Err(format!("{sv} did not sign you out. Try again."));
+                        }
+                        super::web::with(|w| {
+                            for s in w.servers.iter_mut().filter(|s| s.0 == sv) {
+                                s.2 = false;
+                            }
+                        });
+                        super::web::told();
+                        Step::Done(Reply::SignedOut(format!("Signed out of {sv} in this browser.")))
+                    }
+                }
+            })
+        })();
+        res.unwrap_or_else(|e| Step::Done(Reply::Failed(e)))
+    })
 }
 
 impl Shell {
@@ -363,23 +320,11 @@ impl Shell {
         if ask != Ask::Load {
             a.said = None;
         }
-        let (tx, rx) = std::sync::mpsc::channel();
-        let server = server.to_string();
-        let waker = ctx.clone();
-        #[cfg(not(target_arch = "wasm32"))]
-        std::thread::Builder::new()
-            .name("home-account".into())
-            .spawn(move || {
-                let _ = tx.send(run(&server, &ask));
-                waker.request_repaint();
-            })
-            .ok();
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = tx.send(run(&server, &ask));
-            waker.request_repaint();
-        }
-        a.job = Some(rx);
+        a.job = Some(Job::start(
+            ctx,
+            Target::Named(server.to_string()),
+            flow(server, ask),
+        ));
     }
 
     fn account_poll(&mut self, ctx: &egui::Context, server: &str) {
@@ -390,9 +335,22 @@ impl Shell {
             a.want_load = true;
         }
         a.focused = focused;
-        if let Some(rx) = &a.job {
-            match rx.try_recv() {
-                Ok(r) => {
+        // in a page: how the passkey made here went
+        if let Some(r) = super::web::with(|w| w.passkey.take()) {
+            a.busy = false;
+            match r {
+                Ok(label) => {
+                    a.said = Some(format!(
+                        "A passkey \u{201c}{label}\u{201d} was added: sign in with it on this device."
+                    ));
+                    a.want_load = true;
+                }
+                Err(why) => a.error = Some(why),
+            }
+        }
+        if let Some(j) = &mut a.job {
+            match j.poll() {
+                Some(r) => {
                     a.job = None;
                     a.busy = false;
                     match r {
@@ -441,12 +399,8 @@ impl Shell {
                         Reply::Failed(why) => a.error = Some(why),
                     }
                 }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                None => {
                     ctx.request_repaint_after(std::time::Duration::from_millis(30));
-                }
-                Err(_) => {
-                    a.job = None;
-                    a.busy = false;
                 }
             }
         }
@@ -481,9 +435,17 @@ impl Shell {
                 Some(s) => s.clone(),
                 None => "Your account lives on a ForgeCAD server. Sign in to one to see it here.".into(),
             };
-            let hit = crate::shell::ux::empty_state(ui, &t, what, &hint, &["Sign in"], &mut places);
+            // an invite's link makes the account first (in a page the link opens its own page)
+            let actions: &[&str] = if cfg!(target_arch = "wasm32") {
+                &["Sign in"]
+            } else {
+                &["Sign in", "Use an invite"]
+            };
+            let hit = crate::shell::ux::empty_state(ui, &t, what, &hint, actions, &mut places);
             self.places.extend(places);
-            if hit.is_some() {
+            if hit == Some(1) {
+                self.home.invite = Some(super::invite::Accept::default());
+            } else if hit.is_some() {
                 let first = self
                     .home
                     .servers
@@ -496,36 +458,6 @@ impl Shell {
             }
             return;
         };
-        // in a page, until Home's Account is there too (H2): the server's own account page
-        if cfg!(target_arch = "wasm32") {
-            ui.label(
-                RichText::new(format!("Your account on {}", sv.name))
-                    .font(theme::heading())
-                    .color(t.ink),
-            );
-            ui.label(RichText::new(&sv.web).font(theme::small()).color(t.ink2));
-            ui.add_space(S2);
-            ui.label(
-                RichText::new(format!(
-                    "Your profile, password, passkeys, device tokens and sessions are on {}'s own page for now.",
-                    sv.name
-                ))
-                .color(t.ink2),
-            );
-            ui.add_space(S1);
-            let b = ui.add(
-                egui::Button::new(
-                    RichText::new(format!("Manage your account on {}'s page", sv.name)).color(Color32::WHITE),
-                )
-                .fill(t.accent),
-            );
-            let b = b.on_hover_text(format!("Opens {}/console/ in a new tab", sv.web));
-            self.places.push(("account:server_page".into(), b.rect));
-            if b.clicked() {
-                crate::plat::open_url(&format!("{}/console/#/me", sv.web));
-            }
-            return;
-        }
         self.account_poll(&ctx, &sv.name);
         let mut ask: Option<Ask> = None;
         let mut places: Vec<(String, Rect)> = vec![];
@@ -673,12 +605,23 @@ impl Shell {
                                 }
                             });
                         }
-                        // no WebAuthn on the desktop: the server's own page, in the browser
-                        let b = ui.button("Add passkey");
+                        // no WebAuthn on the desktop: the server's own page (the app in a page), in
+                        // the browser; in a page, here
+                        let b = ui.add_enabled(!a.busy, egui::Button::new("Add passkey"));
                         places.push(("account:passkey:add".into(), b.rect));
-                        ui.label(RichText::new(format!("Opens {}'s sign-in page in your browser", sv.name)).font(theme::small()).color(t.ink2));
-                        if b.clicked() {
-                            open_url = Some(format!("{}/", sv.web));
+                        if cfg!(target_arch = "wasm32") {
+                            ui.label(RichText::new("Your browser asks for the device's own lock (a fingerprint, a PIN)").font(theme::small()).color(t.ink2));
+                            if b.clicked() {
+                                a.busy = true;
+                                a.said = None;
+                                a.error = None;
+                                super::web::ask_passkey(&sv.web, "passkey");
+                            }
+                        } else {
+                            ui.label(RichText::new(format!("Opens {}'s page in your browser, where you add it", sv.name)).font(theme::small()).color(t.ink2));
+                            if b.clicked() {
+                                open_url = Some(format!("{}/console/?home=account", sv.web));
+                            }
                         }
                     }
                     3 => {
@@ -823,7 +766,7 @@ impl Shell {
         if let Some(url) = open_url {
             crate::plat::open_url(&url);
             self.status = format!(
-                "Opened {}'s sign-in page in your browser: add the passkey there, then come back.",
+                "Opened {}'s page in your browser: add the passkey there, then come back.",
                 sv.name
             );
         }
