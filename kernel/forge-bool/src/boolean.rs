@@ -785,12 +785,18 @@ fn general_in(
     Ok(())
 }
 
-/// Whether what a carried plan made checks and meshes closed, with volume.
+/// Whether what a carried plan made checks, as made and unified, and meshes closed, with volume.
 #[cold]
 #[inline(never)]
 fn carried_sound(b: &Body, valid: impl Fn(&Body) -> bool) -> bool {
+    // (as it is handed out: unified, as `boolean` and the regen do, which can bring out a fault
+    // the plain result hides: EC-1600ZT #397859, VR-14 #176059)
+    let mut u = b.clone();
+    crate::unify::unify(&mut u);
+    let u = u.into_compact();
     valid(b)
-        && forge_mesh::tessellate::tessellate_tolerant(b, &forge_mesh::tessellate::Quality::default())
+        && valid(&u)
+        && forge_mesh::tessellate::tessellate_tolerant(&u, &forge_mesh::tessellate::Quality::default())
             .is_ok_and(|m| m.open_edges().is_empty() && m.volume() > 0.0)
 }
 
