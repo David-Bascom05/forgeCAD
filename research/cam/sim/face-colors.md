@@ -228,8 +228,9 @@ tool|op|surface|compare`.
   least 11.6 apart under protan, deutan and tritan simulation and at least 15.2 in normal
   vision; each at least 13 from the gouge's red under all four, and at least 11 from the
   selection's blue in normal vision (6.1 under tritan simulation: the selection's blue is drawn
-  on toolpaths, never on the stock). Slate #5F88A1, straw #EDCB70, lavender #A39AEC, aqua
-  #7AE5D9, salmon #EC907A. By surface: floor straw, wall slate, fillet salmon, freeform
+  on toolpaths, never on the stock). In order: straw #EDCB70, lavender #A39AEC, aqua #7AE5D9,
+  salmon #EC907A, slate #5F88A1 (slate last, so a part cut by one tool does not read as
+  selected). By surface: floor straw, wall slate, fillet salmon, freeform
   lavender. The stock is lit (baked light), so the tints read as tinted metal and keep the
   cut's cusps and facets. They are stronger than a "subtle" tint would be: weaker ones failed
   the colour-blind separation (at a 1:1 mix the worst pair fell to ΔE 2.9 under deutan).

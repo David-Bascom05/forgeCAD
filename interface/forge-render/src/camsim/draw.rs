@@ -64,18 +64,19 @@ pub mod look {
     /// simulation and 15 in normal vision, and at least 13 from the gouge's red under all four.
     /// Lit, they stay metal.
     pub const TINTS: [[f32; 3]; 5] = [
-        rgb(0x5F88A1),
         rgb(0xEDCB70),
         rgb(0xA39AEC),
         rgb(0x7AE5D9),
         rgb(0xEC907A),
+        // slate last: a part cut by one tool should not read as the selection's blue
+        rgb(0x5F88A1),
     ];
     /// By surface: floor (straw), wall (slate), fillet or blend (salmon), freeform (lavender):
     /// the same five's hues, so one validated set.
-    pub const FLOOR: [f32; 3] = TINTS[1];
-    pub const WALL: [f32; 3] = TINTS[0];
-    pub const BLEND: [f32; 3] = TINTS[4];
-    pub const FREEFORM: [f32; 3] = TINTS[2];
+    pub const FLOOR: [f32; 3] = TINTS[0];
+    pub const WALL: [f32; 3] = TINTS[4];
+    pub const BLEND: [f32; 3] = TINTS[3];
+    pub const FREEFORM: [f32; 3] = TINTS[1];
 }
 
 /// A surface kind's tint and its words (the legend's).
