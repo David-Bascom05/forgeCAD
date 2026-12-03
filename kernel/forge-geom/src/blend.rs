@@ -113,8 +113,13 @@ impl Offset {
         let slot = seen_slot_of(self.id, key, BITS);
         let (k, q, mut uv, mut n, mut f) = SEEN.with(|s| s[slot].get());
         if k != self.id || q != key {
-            uv = self.base.project(p);
-            n = self.base.normal(uv)?.get();
+            // (a fill of the table: its base is procedural, so not counted, so an op spends the same
+            // whether an answer is in it or not: `budget::uncounted`)
+            let found = crate::budget::uncounted(|| {
+                let uv = self.base.project(p);
+                Some((uv, self.base.normal(uv)?.get()))
+            });
+            (uv, n) = found?;
             f = f64::NAN;
         } else if !value || !f.is_nan() {
             return Some((f, n));
@@ -252,12 +257,16 @@ impl Procedural for Offset {
         }
         // a foot from nearby that is not this offset's distance from p may be another sheet's: a
         // point on or near the offset has its foot at d, and the search settles anything else
-        let near = uv
-            .and_then(|uv| self.base.foot_near(p, uv))
-            .filter(|&q| (self.base.point(q).distance(p) - self.d.abs()).abs() <= 1e-2);
-        let q = near.unwrap_or_else(|| self.base.project(p));
-        let n = self.base.normal(q)?.get();
-        let f = n.dot(p - self.place(q));
+        // (a fill of the table: its base is procedural, so not counted, as `at`'s)
+        let fill = || {
+            let near = uv
+                .and_then(|uv| self.base.foot_near(p, uv))
+                .filter(|&q| (self.base.point(q).distance(p) - self.d.abs()).abs() <= 1e-2);
+            let q = near.unwrap_or_else(|| self.base.project(p));
+            let n = self.base.normal(q)?.get();
+            Some((q, n, n.dot(p - self.place(q))))
+        };
+        let (q, n, f) = crate::budget::uncounted(fill)?;
         SEEN.with(|s| s[slot].set((self.id, key, f, n, q)));
         Some((f, n, q))
     }
@@ -1375,10 +1384,19 @@ impl Spring {
         {
             return points.clone();
         }
-        let n = self.segments(range, 1e-2).clamp(16, 256);
-        let points: Arc<[Point3]> = (0..=n)
-            .map(|i| self.at((range.lo + range.width() * i as f64 / n as f64).min(range.hi)))
-            .collect();
+        // (a fill of the cache: on a spline surface, not counted, so an op spends the same whether
+        // the range was asked before or not: `budget::uncounted`)
+        let fill = || -> Arc<[Point3]> {
+            let n = self.segments(range, 1e-2).clamp(16, 256);
+            (0..=n)
+                .map(|i| self.at((range.lo + range.width() * i as f64 / n as f64).min(range.hi)))
+                .collect()
+        };
+        let points = if self.surface.may_spend() {
+            crate::budget::uncounted(fill)
+        } else {
+            fill()
+        };
         *self.scan.lock().unwrap() = Some((range, points.clone()));
         points
     }
