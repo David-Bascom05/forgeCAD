@@ -295,8 +295,8 @@ impl std::hash::Hasher for Mix {
 type Mets = (
     std::collections::HashMap<
         Met,
-        // (the last three: what the search spent, the cap it asked of its op, if any
-        // (`budget::cap_op`), and whether it ran inside an op (`budget::in_op`))
+        // (the last three: what the search spent, the cap it asked of its op, if any, taken or
+        // not (`budget::cap_op`), and whether a carry was allowed (`budget::carries`))
         (Option<Proc>, Option<Proc>, SurfaceSurface, u64, Option<u64>, bool),
         std::hash::BuildHasherDefault<Mix>,
     >,
@@ -356,11 +356,11 @@ pub fn searched(a: &Surface, b: &Surface, region: Box3) -> SurfaceSurface {
     // a remembered answer charges what it cost when it was found, so that an op spends the same
     // whether its answers are fresh or remembered; and asks its op the cap the search asked (a
     // cap is a total, so asked again it leaves the op as the fresh search would have). One found
-    // inside an op may differ from one outside (a carry onto a spline rim, only an op that bounds
-    // what follows may take), so each is taken only where it was found: asked the other side, the
-    // pair is searched again
+    // where a carry onto a spline rim is allowed (only in an op that bounds what follows) may
+    // differ from one found where it is not, so each is taken only where it was found: asked the
+    // other side, the pair is searched again
     // (only a pair with a procedural surface can carry: an analytic pair's answer is the same)
-    let inside = (a.may_spend() || b.may_spend()) && forge_geom::budget::in_op();
+    let inside = (a.may_spend() || b.may_spend()) && forge_geom::budget::carries();
     let hit = MET.with(|m| m.borrow().0.get(&key).map(|e| (e.2.clone(), e.3, e.4, e.5)));
     if let Some((r, cost, cap, _)) = hit.filter(|h| h.3 == inside) {
         forge_geom::budget::charge(cost);
