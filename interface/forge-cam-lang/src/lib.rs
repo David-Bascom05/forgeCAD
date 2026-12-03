@@ -3134,8 +3134,9 @@ impl Cam {
     }
 }
 
-/// The 3-axis surfacing and finishing ops.
-fn surf3d(kind: &str) -> bool {
+/// The 3-axis surfacing and finishing ops (an op's kind): the simulation tints what their
+/// tool's corner leaves as freeform surface.
+pub fn surf3d(kind: &str) -> bool {
     matches!(
         kind,
         "parallel"

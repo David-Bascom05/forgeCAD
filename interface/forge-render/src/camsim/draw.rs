@@ -4,7 +4,7 @@
 //! opaque pieces' colours (the renderer draws them as they come).
 
 use super::timeline::{Kind, Seg, Timeline};
-use super::zmap::{Compare, PartMap, ZMap, compare};
+use super::zmap::{Compare, PartMap, Surf, ZMap, compare};
 use crate::origin::WorldVert;
 use crate::viewcube::rgb;
 use forge_cam_geom::tool::{PSeg, Part, Shape};
@@ -58,6 +58,39 @@ pub mod look {
     pub const GOOD: [f32; 3] = rgb(0x46B55A);
     pub const HIGH: [f32; 3] = rgb(0xE5A23A);
     pub const OVER: [f32; 3] = rgb(0xE0453A);
+    /// The cut stock's tints, by tool or op (in this order, then again: research/cam/sim/
+    /// face-colors.md). Machined aluminium mixed 1:9 with five hues picked for colour-blind
+    /// readers: every pair at least ΔE 11.6 (OKLab ×100) under protan, deutan and tritan
+    /// simulation and 15 in normal vision, and at least 13 from the gouge's red under all four.
+    /// Lit, they stay metal.
+    pub const TINTS: [[f32; 3]; 5] = [
+        rgb(0x5F88A1),
+        rgb(0xEDCB70),
+        rgb(0xA39AEC),
+        rgb(0x7AE5D9),
+        rgb(0xEC907A),
+    ];
+    /// By surface: floor (straw), wall (slate), fillet or blend (salmon), freeform (lavender):
+    /// the same five's hues, so one validated set.
+    pub const FLOOR: [f32; 3] = TINTS[1];
+    pub const WALL: [f32; 3] = TINTS[0];
+    pub const BLEND: [f32; 3] = TINTS[4];
+    pub const FREEFORM: [f32; 3] = TINTS[2];
+}
+
+/// A surface kind's tint and its words (the legend's).
+pub fn surf_look(s: Surf) -> ([f32; 3], &'static str) {
+    match s {
+        Surf::Floor => (look::FLOOR, "Floor"),
+        Surf::Wall => (look::WALL, "Wall"),
+        Surf::Blend => (look::BLEND, "Fillet or blend"),
+        Surf::Freeform => (look::FREEFORM, "Freeform"),
+    }
+}
+
+/// The tint of tool or op number i (in order, then again).
+pub fn tint(i: usize) -> [f32; 3] {
+    look::TINTS[i % look::TINTS.len()]
 }
 
 /// A piece's colour.
@@ -263,10 +296,47 @@ pub enum StockColour {
     Material,
     /// Against the part: under-cut, in tolerance, gouge (display classes, never a verdict).
     Compare,
+    /// Each cut face tinted by the tool that made it (uncut stock stays plain).
+    ByTool,
+    /// By the op that made it.
+    ByOp,
+    /// By the kind of surface the cut left: floor, wall, fillet or blend, freeform.
+    BySurface,
+}
+
+impl StockColour {
+    /// Tinted by who cut it or how (the marks), not by the material or the part.
+    pub fn tinted(self) -> bool {
+        matches!(
+            self,
+            StockColour::ByTool | StockColour::ByOp | StockColour::BySurface
+        )
+    }
+}
+
+/// The tint of a mark (column k's cut) in a tinted mode; `wall` for a column's side face (made
+/// by the tool's side, whatever its top's surface). None: uncut, or not a tinted mode.
+fn mark_tint(g: &ZMap, k: usize, mode: StockColour, wall: bool) -> Option<[f32; 3]> {
+    let (op, tool, s) = g.mark_of(k)?;
+    match mode {
+        StockColour::ByTool => Some(tint(tool)),
+        StockColour::ByOp => Some(tint(op)),
+        StockColour::BySurface => Some(surf_look(if wall { Surf::Wall } else { s }).0),
+        _ => None,
+    }
 }
 
 /// A column's colour.
 fn column_colour(g: &ZMap, part: Option<&PartMap>, k: usize, mode: StockColour, tol: f32) -> [f32; 3] {
+    if mode.tinted() {
+        // a gouge keeps its red over any tint
+        if let Some(pm) = part
+            && let Some((Compare::Gouge, _)) = compare(g, pm, k, tol)
+        {
+            return look::GOUGE;
+        }
+        return mark_tint(g, k, mode, false).unwrap_or(look::STOCK);
+    }
     match (mode, part) {
         (StockColour::Compare, Some(pm)) => match compare(g, pm, k, tol) {
             Some((Compare::Gouge, _)) => look::GOUGE,
@@ -503,8 +573,14 @@ pub fn stock_but(
             Some(o) if full(o) => (g.lo[o], g.hi[o]),
             _ => (h, h),
         };
-        let col = shade(look::STOCK, n);
-        let mut band = |a: f32, b: f32| {
+        let plain = shade(look::STOCK, n);
+        // the face of this column standing above its neighbour was made by the cut that lowered
+        // the neighbour (or cut through it): that cut's tint, as a wall
+        let cut = other
+            .filter(|_| mode.tinted())
+            .and_then(|o| mark_tint(g, o, mode, true))
+            .map_or(plain, |c| shade(c, n));
+        let mut band = |a: f32, b: f32, col: [f32; 4]| {
             if b > a {
                 quad(
                     [
@@ -519,10 +595,10 @@ pub fn stock_but(
             }
         };
         if other.is_some_and(full) {
-            band(oh.max(l), h);
-            band(l, ol.min(h));
+            band(oh.max(l), h, cut);
+            band(l, ol.min(h), plain);
         } else {
-            band(l, h);
+            band(l, h, cut);
         }
     };
     for j in 0..ny {

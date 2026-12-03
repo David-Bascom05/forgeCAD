@@ -55,6 +55,11 @@ async function sim(p, cmd) {
         ["web-sim-02-contour", "op=2;at=0.55"],
         ["web-sim-03-end-compare", "at=1;colour=compare;part=hidden"],
         ["web-sim-04-moves", "colour=material;part=hidden;op=3;locate=3,0,40,0.5;tab=moves"],
+        // the cut stock tinted, its legend in the Display tab (research/cam/sim/face-colors.md)
+        ["web-tint-02-by-tool", "tab=display;at=1;colour=tool;part=hidden;paths=0;tool=0"],
+        ["web-tint-03-by-op", "colour=op"],
+        ["web-tint-04-by-surface", "colour=surface"],
+        ["web-tint-01-material", "colour=material;tab=program;paths=1;tool=1"],
       ];
       for (const [name, cmd] of shots) {
         st = await sim(p, cmd);
