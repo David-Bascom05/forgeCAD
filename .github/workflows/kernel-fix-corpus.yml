@@ -12,7 +12,7 @@ jobs:
       fail-fast: false
       matrix:
         shard: [0, 1, 2, 3]
-        candidate: [2e848d0ffd1fa1b1f138bd82c51973b5cf442568, ac408cccbac7d0544f0f9e51a44bcb1737c3de28]
+        candidate: [9be6f445903c39f6b08a2fe4995216a66a4821be]
     env:
       CARGO_INCREMENTAL: 0
       SHARD: ${{ matrix.shard }}
