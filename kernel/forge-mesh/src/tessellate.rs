@@ -1329,6 +1329,9 @@ struct FaceDrawn {
 /// here would give: with no budget, always; with one, where none ran out drawing it before and
 /// more than it spent is left here. Its drawing is then the same computation, spending the same,
 /// no `over` true in it either way, and so is charged here what it spent, at its place.
+/// (This rests on `mesh_face`'s spend being a fixed function of its inputs, as `map_until` also
+/// assumes: a cache that charges only when first filled, filled inside `mesh_face`, would break
+/// it. NURBS `seeds`, the one such cache, is filled by `prepare_face` before any face is drawn.)
 fn takes(d: &FaceDrawn) -> bool {
     !forge_geom::budget::limited() || (d.clear && forge_geom::budget::left() > d.spent)
 }
