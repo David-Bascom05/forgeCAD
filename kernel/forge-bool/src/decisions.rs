@@ -565,6 +565,7 @@ pub fn ending<T>(r: &Result<T, crate::BoolError>) -> &'static str {
             Unhandled::ToolVerticesMeet { .. } => "Unsupported ToolVerticesMeet",
             Unhandled::ProbeOnToolEdge { .. } => "Unsupported ProbeOnToolEdge",
             Unhandled::TolerancesMeet { .. } => "Unsupported TolerancesMeet",
+            Unhandled::TooLong => "Unsupported TooLong",
         },
         Err(crate::BoolError::Internal(l)) => match **l {
             Lost::InconsistentClassification { .. } => "Internal InconsistentClassification",

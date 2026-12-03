@@ -7,6 +7,11 @@ use std::cell::Cell;
 thread_local! {
     static LEFT: Cell<u64> = const { Cell::new(u64::MAX) };
     static LIMITED: Cell<bool> = const { Cell::new(false) };
+    /// What this thread has spent, all told (wrapping), less what was spent inside `uncounted`:
+    /// only differences mean anything. Unlike `LEFT`, no `scoped` resets it.
+    static SPENT: Cell<u64> = const { Cell::new(0) };
+    /// The op in flight on this thread (`op`), if any.
+    static METER: Cell<Option<Meter>> = const { Cell::new(None) };
 }
 
 /// What the reading of one solid from a file may spend, where its caller sets no other (the import's
@@ -50,10 +55,121 @@ impl Drop for Budget {
 #[inline]
 pub fn spend() {
     LEFT.set(LEFT.get().saturating_sub(1));
+    SPENT.set(SPENT.get().wrapping_add(1));
 }
 
 pub fn spend_many(n: u64) {
     LEFT.set(LEFT.get().saturating_sub(n));
+    SPENT.set(SPENT.get().wrapping_add(n));
+}
+
+/// What this thread has spent so far, cache fills (`uncounted`) left out: only differences mean
+/// anything (what a stretch of work cost).
+pub fn spent() -> u64 {
+    SPENT.get()
+}
+
+/// `f`, a cache's fill, not counted in `spent`: a value kept for later is made by whichever op
+/// asks first, so what each op spends would hang on what ran before it, or on another thread.
+/// Nor is it under its op's meter (`op`): a fill is never cut short by a cap (a value kept half
+/// made would be wrong for every op after), and makes the same value inside an op or out. (A
+/// read's limit, `LEFT`, still counts it, as it did.)
+#[inline]
+pub fn uncounted<T>(f: impl FnOnce() -> T) -> T {
+    let _back = Uncounted(SPENT.get(), METER.take());
+    f()
+}
+
+/// `uncounted`'s count and meter put back when it goes, unwinding too.
+struct Uncounted(u64, Option<Meter>);
+
+impl Drop for Uncounted {
+    #[inline]
+    fn drop(&mut self) {
+        SPENT.set(self.0);
+        METER.set(self.1.take());
+    }
+}
+
+/// One op's meter (`op`): `spent` at its start, less what it was charged since (`charge`), and
+/// the cap on its whole spend, if one was asked (`cap_op`).
+#[derive(Clone, Copy, Debug)]
+struct Meter {
+    start: u64,
+    cap: Option<u64>,
+    /// how many caps were asked (`caps_asked`)
+    asked: u64,
+}
+
+/// `f` run as one op: its spend metered from here, so that a cap asked inside it (`cap_op`) is a
+/// cap on all it spends, from its start. Returns `f`'s value and whether the op went past such a
+/// cap: its caller then refuses, whatever `f` made of the rest (work past the cap is cut short:
+/// `op_over`). One op runs on one thread, so the verdict is its whole spend's, the same on any
+/// machine and any number of threads; with cache fills `uncounted` and remembered answers
+/// `charge`d their cost, the same in any order. An op inside another: its own meter, and its
+/// spend and charges counted in the outer's too.
+pub fn op<T>(f: impl FnOnce() -> T) -> (T, bool) {
+    let outer = METER.replace(Some(Meter {
+        start: SPENT.get(),
+        cap: None,
+        asked: 0,
+    }));
+    let _back = Restore(outer);
+    let r = f();
+    let over = op_over();
+    (r, over)
+}
+
+/// `op`'s outer meter put back when it goes, unwinding too.
+struct Restore(Option<Meter>);
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        METER.set(self.0.take());
+    }
+}
+
+/// Whether an op (`op`) is in flight on this thread.
+pub fn in_op() -> bool {
+    METER.get().is_some()
+}
+
+/// The op in flight may spend `most` in all, from its start (a lower cap asked before stays). False
+/// (and nothing asked) outside an op: the caller does not do what needs the cap.
+pub fn cap_op(most: u64) -> bool {
+    match METER.get() {
+        Some(mut m) => {
+            m.cap = Some(m.cap.map_or(most, |c| c.min(most)));
+            m.asked += 1;
+            METER.set(Some(m));
+            true
+        }
+        None => false,
+    }
+}
+
+/// The op in flight's cap and how many caps it has been asked (for a remembered answer to ask its
+/// cap again: `ssi::searched`).
+pub fn caps_asked() -> (u64, Option<u64>) {
+    METER.get().map_or((0, None), |m| (m.asked, m.cap))
+}
+
+/// What a remembered answer cost when it was found, spent again: an op spends the same whether
+/// its answers are fresh or remembered (`spent` only: a read's limit is as it was).
+pub fn charge(n: u64) {
+    SPENT.set(SPENT.get().wrapping_add(n));
+}
+
+/// Whether the op in flight is past the cap it was asked: its answer is refused whatever comes
+/// back, so its work may stop here.
+#[inline]
+pub fn op_over() -> bool {
+    match METER.get() {
+        Some(Meter {
+            start, cap: Some(c), ..
+        }) => SPENT.get().wrapping_sub(start) > c,
+        _ => false,
+    }
 }
 
 /// Whether what `scoped` allowed is gone: the caller stops and says so.
@@ -80,6 +196,71 @@ mod tests {
         assert!(r.is_err());
         assert_eq!(super::left(), u64::MAX);
         assert!(!super::limited());
+    }
+
+    #[test]
+    fn an_ops_verdict_is_its_whole_spend_in_any_order() {
+        use super::*;
+        // the same work, its cache fill made before the op or inside it: the same spend, verdict
+        let fill = || uncounted(|| spend_many(50));
+        let work = |filled_first: bool| {
+            if filled_first {
+                fill();
+            }
+            op(|| {
+                assert!(cap_op(100));
+                if !filled_first {
+                    fill();
+                }
+                spend_many(60);
+                let mid = op_over();
+                spend_many(60);
+                (mid, op_over())
+            })
+        };
+        assert_eq!(work(true), work(false));
+        assert_eq!(work(true), ((false, true), true));
+        // a remembered answer charged its cost counts as the fresh one did
+        let (_, over) = op(|| {
+            cap_op(100);
+            charge(101);
+        });
+        assert!(over);
+        // no cap asked: never over; and none outside an op
+        assert!(!op(|| spend_many(1 << 40)).1);
+        assert!(!cap_op(1));
+        assert!(!in_op() && !op_over());
+        // an op inside another: its own cap; its spend the outer's too
+        let ((inner, mid), outer) = op(|| {
+            cap_op(100);
+            let inner = op(|| spend_many(80)).1;
+            (inner, op_over())
+        });
+        assert!(!inner && !mid && !outer);
+        let (_, outer) = op(|| {
+            cap_op(100);
+            op(|| spend_many(120))
+        });
+        assert!(outer);
+    }
+
+    #[test]
+    fn a_fill_is_never_counted_or_cut_short() {
+        use super::*;
+        let ((), past) = op(|| {
+            cap_op(10);
+            uncounted(|| {
+                // past the cap inside: not seen there, no cap may be asked there
+                spend_many(100);
+                assert!(!op_over() && !in_op() && !cap_op(1));
+            });
+            assert!(in_op() && !op_over());
+        });
+        assert!(!past);
+        // a read's limit still counts a fill
+        let _b = scoped(10);
+        uncounted(|| spend_many(20));
+        assert!(over());
     }
 
     #[test]

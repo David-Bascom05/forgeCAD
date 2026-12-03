@@ -81,6 +81,9 @@ pub enum Unhandled {
     /// An edge's end, its tolerance grown to hold a face imprinted on it, reaches past the
     /// edge's middle: the edge is shorter than the balls at its ends.
     TolerancesMeet { at: Point3 },
+    /// A branch carried onto a spline patch's rim, and the boolean past it went on longer than
+    /// such a one may (`forge_geom::intcurve::CARRIED`).
+    TooLong,
 }
 
 impl std::fmt::Display for Unhandled {
@@ -111,6 +114,12 @@ impl std::fmt::Display for Unhandled {
                 "an edge at ({:.3}, {:.3}, {:.3}) is shorter than its ends' tolerances",
                 at.x, at.y, at.z
             ),
+            Unhandled::TooLong => {
+                write!(
+                    f,
+                    "spline faces that would take too long to cut past a patch's rim"
+                )
+            }
         }
     }
 }
@@ -686,7 +695,18 @@ fn imprinted<'b, S: crate::imprint::Src>(
     }
 }
 
+/// `general_in` as one op of the work budget (`forge_geom::budget::op`): where a branch carried
+/// onto a spline patch's rim capped it and it went past the cap, refused, whatever was made of the
+/// rest (work past the cap is cut short).
 fn general(target: &mut Body, b: &Body, op: Op) -> R<()> {
+    let (r, over) = forge_geom::budget::op(|| general_in(target, b, op));
+    if over {
+        return Err(BoolError::unhandled(Unhandled::TooLong));
+    }
+    r
+}
+
+fn general_in(target: &mut Body, b: &Body, op: Op) -> R<()> {
     let mut tried = Tried::default();
     let mut scratch = SCRATCH.with(|s| s.take());
     let plan = planned(target, b, op, &mut scratch, &mut tried)?;

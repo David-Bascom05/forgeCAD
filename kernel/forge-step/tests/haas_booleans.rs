@@ -82,11 +82,81 @@ fn bore(b: &Body) {
 }
 
 /// K018/K019/K020, ST-28L #645206: a block with a NURBS face. The quarter box and the bore were
-/// refused, Unsupported(NoClosedForm), on the NURBS face against the box's plane and the bore.
+/// refused, Unsupported(NoClosedForm), on the NURBS face against the box's plane and the bore:
+/// the march stopped a hair short of the spline patch's rim. Carried onto the rim, the bore and a
+/// copy of the block half over it answer right. The quarter box still refuses (another reason,
+/// past the rim: InconsistentClassification), which is safe; if it answers, it must be right.
 #[test]
 fn a_nurbs_block_cut_by_a_box_and_a_bore() {
     let b = one("nurbs_block_k018.step");
-    quarter_box(&b);
     bore(&b);
+    over(&b);
+    quarter_box_answers_right_or_refuses(&b);
 }
 
+/// forge-stress's union_over and int_over: a copy moved half the solid's box along x (its
+/// `translated`). Each answer checks, and the two make up the solid twice.
+fn over(b: &Body) {
+    use forge_geom::{CurveGeom, SurfaceGeom};
+    let bx = b.faces_box();
+    let f = Frame::WORLD.with_origin(Point3::new(0.5 * bx.x.width(), 0.0, 0.0));
+    let salt = forge_topo::Name::feature(0x5eed);
+    let mut copy = b.clone();
+    for v in &mut copy.vertices {
+        v.point = f.point_to_world(v.point);
+        v.name = v.name.salted(salt);
+    }
+    for e in &mut copy.edges {
+        e.curve = e.curve.transformed(&f);
+        e.name = e.name.salted(salt);
+        e.bbox = Default::default();
+    }
+    for x in &mut copy.faces {
+        x.surface = x.surface.transformed(&f);
+        x.name = x.name.salted(salt);
+        x.bbox = Default::default();
+        x.query = Default::default();
+    }
+    copy.hulls = Default::default();
+    let mut sum = 0.0;
+    for op in [Op::Union, Op::Intersect] {
+        let r = boolean(b, &copy, op, 9000).unwrap_or_else(|e| panic!("{op:?}: {e}"));
+        let p = check(&r);
+        assert!(p.is_empty(), "{op:?}: {p:?}");
+        sum += volume(&r);
+    }
+    let v = 2.0 * volume(b);
+    assert!((sum - v).abs() < 1e-6 * v, "{sum} vs {v}");
+}
+
+/// `quarter_box`, where a refusal is allowed: an answer must check, and both together make up
+/// the solid.
+fn quarter_box_answers_right_or_refuses(b: &Body) {
+    let bx = b.faces_box();
+    let (c, m) = (bx.center(), 0.1 * bx.diagonal() + 1.0);
+    let (lo, hi) = (
+        Point3::new(c.x, bx.y.lo - m, c.z),
+        Point3::new(bx.x.hi + m, bx.y.hi + m, bx.z.hi + m),
+    );
+    let p = forge_ops::Profile {
+        plane: Frame::from_z(lo, UnitVec3::Z),
+        loops: vec![forge_ops::Profile::rectangle(
+            Point2::ORIGIN,
+            hi.x - lo.x,
+            hi.y - lo.y,
+            8000,
+        )],
+    };
+    let tool = forge_ops::extrude(&p, hi.z - lo.z, 8010).unwrap();
+    let rs: Vec<_> = [Op::Subtract, Op::Intersect]
+        .into_iter()
+        .filter_map(|op| boolean(b, &tool, op, 9000).ok())
+        .collect();
+    for r in &rs {
+        assert!(check(r).is_empty());
+    }
+    if rs.len() == 2 {
+        let (sum, v) = (volume(&rs[0]) + volume(&rs[1]), volume(b));
+        assert!((sum - v).abs() < 1e-6 * v, "{sum} vs {v}");
+    }
+}

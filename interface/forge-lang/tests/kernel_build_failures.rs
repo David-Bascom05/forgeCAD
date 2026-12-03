@@ -2449,7 +2449,11 @@ L2 = revolve(S2.o, axis: S2.ax)
 L7 = fullround(side: faces(of: L0, normal: Y, extreme: X), middle: faces(of: L0, shape: "plane", normal: X, extreme: X), other: faces(of: L0, shape: "plane", normal: -Y, extreme: X))
 "#;
     let part = forge_lang::fuzz::build(src);
-    assert!(part.run.errors.is_empty(), "{}", forge_lang::report::text(&part.run, src));
+    assert!(
+        part.run.errors.is_empty(),
+        "{}",
+        forge_lang::report::text(&part.run, src)
+    );
     let body = part.body_after(part.built()).unwrap();
     assert!(body.face_ids().any(|f| body.face(f).loops.len() > 1));
     let problems = forge_topo::check(&body);

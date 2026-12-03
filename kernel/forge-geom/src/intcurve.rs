@@ -300,7 +300,9 @@ impl IntCurve {
                 .collect::<Option<Vec<Point2>>>(),
             _ => None,
         };
-        let [ha, hb] = self.hints.get_or_init(|| [near(&self.a), near(&self.b)]);
+        let [ha, hb] = self
+            .hints
+            .get_or_init(|| crate::budget::uncounted(|| [near(&self.a), near(&self.b)]));
         let (i, j, f) = self.locate(t);
         let at = |h: &Option<Vec<Point2>>| h.as_ref().map(|h| h[i].lerp(h[j], f));
         [at(ha), at(hb)]
@@ -710,6 +712,10 @@ pub fn trace_marched(a: &Surface, b: &Surface, region: Box3, scale: f64) -> Opti
         }
     };
     for s in seeds {
+        // past its op's cap (CARRIED) the op is refused whatever is traced: no more branches
+        if crate::budget::op_over() {
+            return None;
+        }
         if covered.binary_search(&key(s)).is_ok() {
             continue;
         }
@@ -836,6 +842,11 @@ fn walk(
     // the curve's direction at p, already asked of the surfaces when p was reached
     let mut here = direction(a, b, p);
     for k in 0..max {
+        // past its op's cap (CARRIED) the op is refused whatever is traced (looked at every 256
+        // steps: a spline walk spends at each)
+        if k % 256 == 255 && crate::budget::op_over() {
+            return None;
+        }
         // the way the chain was going: where the surfaces touch on the curve their normals' cross
         // product vanishes and may turn over, and the chain carries on regardless
         let along = pts
@@ -944,11 +955,15 @@ fn walk(
             // Only where it is carried: a branch left short of the rim would be cut there, short
             // of the face's edge (a wrong answer's path), so with no point on the rim it goes on
             // as before, to the forward tries and their stall
+            // (only inside an op that bounds what comes after: past its old stall an op goes on
+            // to trim and trace the rest of its spline faces, and may still be refused further
+            // on, a long way off: CARRIED)
             if (ea == Some(End::Rim) || eb == Some(End::Rim))
                 && let Some(q) = [rim_point(a, b, p, d, step), rim_point(b, a, p, d, step)]
                     .into_iter()
                     .flatten()
                     .min_by(|x, y| x.distance(p).total_cmp(&y.distance(p)))
+                && crate::budget::cap_op(CARRIED)
             {
                 pts.push(q);
                 return Some((pts, false));
@@ -1086,6 +1101,15 @@ enum End {
     Off,
     Rim,
 }
+
+/// What an op may spend in all (`budget::spent`, its spline evaluations) once one of its branches
+/// is carried onto a spline patch's rim (`rim_point`): past its old stall, an op goes on to trim
+/// and trace the rest of its spline faces, and may still be refused further on. Measured on the
+/// Haas sweep with KERNEL-STRESS's op budget (ks/far-line-torus, 2026-11-25): the ops the carry
+/// lets answer spent at most 5.6M, ST-28L #673016 union_pair66 14.5M; those refused after it 5.3M
+/// to 359M (up to 33 s). 2^24 (the coordinator's ruling there): a refusal past a carry in a few
+/// seconds. The verdict is the op's whole spend's (`budget::op`): the same on any machine.
+pub const CARRIED: u64 = 1 << 24;
 
 /// Nearest forward intersection with a nonperiodic parameter rim within one marching step.
 #[cold]
