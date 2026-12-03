@@ -16,6 +16,7 @@ pub mod xt;
 pub use fit::{DEFAULT_TOL, Fit, SHEET_TOL};
 pub use part21::Limits;
 pub use read::{
-    ImportError, Imported, Occurrence, Opened, Product, Refusal, Solid, Use, import, import_drawn, open,
+    ImportError, Imported, Occurrence, Opened, Product, Refusal, ShownRefused, Solid, Use, draw_far_refused,
+    import, import_drawn, open,
 };
 pub use write::{Export, ExportError, MAX_BYTES, Options, Schema, export, fit_limit, local_name};
