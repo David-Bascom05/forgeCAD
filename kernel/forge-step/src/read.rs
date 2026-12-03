@@ -2297,11 +2297,13 @@ fn head<'a>(text: &'a [u8], lim: &Limits, only_measure: bool) -> Result<Head<'a>
             ctx_of.entry(shell).or_insert(c);
         }
     }
-    let (mut assembly, mut occurrences, mut products, mut incomplete_placements) = (0, Vec::new(), Vec::new(), false);
+    let (mut assembly, mut occurrences, mut products, mut incomplete_placements) =
+        (0, Vec::new(), Vec::new(), false);
     if let Some(u) = any_ctx.and_then(|c| units_of(&f, c)) {
         assembly = assembly_asks(&f, &Reader { f: &f, u, depth: 0 });
         if !only_measure {
-            (occurrences, products, incomplete_placements) = self::occurrences(&f, &Reader { f: &f, u, depth: 0 });
+            (occurrences, products, incomplete_placements) =
+                self::occurrences(&f, &Reader { f: &f, u, depth: 0 });
         }
     }
     let roots = roots
@@ -2883,7 +2885,16 @@ pub(crate) fn colours(f: &crate::part21::File<'_>) -> std::collections::BTreeMap
 /// nothing is counted, and `timed` is its expression alone): research/import-speed/CHECKS.md.
 pub mod times {
     /// The phases, in the order `finish` runs them.
-    pub const NAMES: [&str; 8] = ["parse", "topology", "heal", "speck", "deviations", "mass", "mesh check", "display mesh"];
+    pub const NAMES: [&str; 8] = [
+        "parse",
+        "topology",
+        "heal",
+        "speck",
+        "deviations",
+        "mass",
+        "mesh check",
+        "display mesh",
+    ];
     /// Whether the clock is read at all (`counting`).
     #[cfg(feature = "times")]
     pub static ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -2909,7 +2920,10 @@ pub mod times {
             }
             let t = std::time::Instant::now();
             let x = f();
-            NS[k].fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+            NS[k].fetch_add(
+                t.elapsed().as_nanos() as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
             x
         }
         #[cfg(not(feature = "times"))]
@@ -2923,7 +2937,8 @@ pub mod times {
     pub fn take() -> [f64; 8] {
         #[cfg(feature = "times")]
         {
-            NS.each_ref().map(|n| n.swap(0, std::sync::atomic::Ordering::Relaxed) as f64 * 1e-9)
+            NS.each_ref()
+                .map(|n| n.swap(0, std::sync::atomic::Ordering::Relaxed) as f64 * 1e-9)
         }
         #[cfg(not(feature = "times"))]
         {

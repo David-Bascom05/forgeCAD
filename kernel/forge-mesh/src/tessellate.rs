@@ -1321,14 +1321,20 @@ fn tessellate_with(
                     base,
                     part: TriMesh::default(),
                 };
-                mesh_face(body, f, preps[k].clone(), &segments, q, (mend, false, cylinder_axial_mm), &mut out)?;
+                mesh_face(
+                    body,
+                    f,
+                    preps[k].clone(),
+                    &segments,
+                    q,
+                    (mend, false, cylinder_axial_mm),
+                    &mut out,
+                )?;
                 if cylinder_axial_mm.is_some()
                     && let Surface::Cylinder(cylinder) = &body.face(f).surface
-                    && out
-                        .part
-                        .triangles
-                        .iter()
-                        .any(|triangle| !cylinder_triangle_holds(cylinder, triangle.map(|i| out.pos(i)), q.chord))
+                    && out.part.triangles.iter().any(|triangle| {
+                        !cylinder_triangle_holds(cylinder, triangle.map(|i| out.pos(i)), q.chord)
+                    })
                 {
                     return Err(CdtError::Internal(Fault::CylinderChordUncertified));
                 }
@@ -2079,11 +2085,7 @@ fn mesh_face(
                         .ceil()
                         .max(1.0) as usize;
                     if capped
-                        && mesh
-                            .len()
-                            .saturating_add(interior.len())
-                            .saturating_add(nu)
-                            > PARAMETER_MESH_NODES
+                        && mesh.len().saturating_add(interior.len()).saturating_add(nu) > PARAMETER_MESH_NODES
                     {
                         return Err(CdtError::Internal(Fault::FaceTooFine));
                     }
@@ -2097,8 +2099,7 @@ fn mesh_face(
                 let nv = ((hi.y - lo.y) / dv).ceil().max(1.0) as usize;
                 // (a file's bad number can ask for any grid at all)
                 if nu.saturating_mul(nv) > MAX_EDGE_CUTS
-                    || (capped
-                        && mesh.len().saturating_add(nu.saturating_mul(nv)) > PARAMETER_MESH_NODES)
+                    || (capped && mesh.len().saturating_add(nu.saturating_mul(nv)) > PARAMETER_MESH_NODES)
                 {
                     return Err(CdtError::Internal(Fault::FaceTooFine));
                 }
