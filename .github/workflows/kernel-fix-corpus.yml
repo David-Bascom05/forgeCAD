@@ -1,0 +1,41 @@
+name: Kernel fix corpus differential
+on:
+  push:
+    branches: [diagnostics/kernel-fix-corpus]
+permissions:
+  contents: read
+jobs:
+  haas:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+        candidate: [2e848d0ffd1fa1b1f138bd82c51973b5cf442568, ac408cccbac7d0544f0f9e51a44bcb1737c3de28]
+    env:
+      CARGO_INCREMENTAL: 0
+      SHARD: ${{ matrix.shard }}
+      REFERENCE: 69b7c82090f6b4b01b2cd612cd09958ac80e1619
+      CANDIDATE: ${{ matrix.candidate }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.candidate }}
+          fetch-depth: 0
+          filter: blob:none
+      - name: Compare the same models under both kernels
+        shell: bash
+        run: |
+          git fetch -q origin haas-3d-models
+          git ls-tree --name-only origin/haas-3d-models research/haas-models/ | sed -n 's@.*/\(.*\.zip\)$@\1@p' > "$RUNNER_TEMP/zips"
+          test "$(wc -l < "$RUNNER_TEMP/zips")" -eq 146
+          mapfile -t zips < <(awk -v k="$SHARD" '(NR-1)%4==k' "$RUNNER_TEMP/zips")
+          tools/kernel-stress/compare.sh "$REFERENCE" "$CANDIDATE" -j 2 -o "$RUNNER_TEMP/train-diff" "${zips[@]}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: haas-diff-${{ matrix.candidate }}-${{ matrix.shard }}
+          path: |
+            ${{ runner.temp }}/train-diff/diff-*.md
+            ${{ runner.temp }}/train-diff/*/*.jsonl
