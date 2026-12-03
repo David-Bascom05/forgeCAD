@@ -917,8 +917,12 @@ fn export(features: History<'_>, i: usize, before: Option<&Before>) -> Result<St
             thickness,
             outward,
             open,
+            walls,
         } => {
             let b = need()?;
+            if !walls.is_empty() {
+                return Err("a shell with walls of their own thickness");
+            }
             json(format!(
                 "{{\"kind\":\"shell\",\"t\":{},\"out\":{outward},\"open\":{}}}",
                 num(*thickness),

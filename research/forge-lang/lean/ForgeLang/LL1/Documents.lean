@@ -3,8 +3,8 @@ import ForgeLang.LL1.Impl
 /-!
 # The machining documents are sentences of the one grammar
 
-A `machining` document (forge-cam-lang, forge-turn-lang) or a `robot` document (forge-lang
-`robot.rs`) is read by forge-lang's own parser
+A `machining` document (forge-cam-lang, forge-turn-lang) or a URDF setup (`urdf`; forge-lang
+`urdf.rs`) is read by forge-lang's own parser
 (`syntax::parse`); its first statement is the bare name `machining`, an expression statement
 (`stmt := expr assigntail`, `assigntail := %empty`), and an `assembly` file's optional first line is
 the same. So the machining and assembly documents add no syntax: the LL(1) theorems of `Impl`
@@ -68,9 +68,9 @@ cut   = part_off(op1, tool: t1, at: -55)
 prog  = lathe_program(op1, post: \"fanuc-lathe\", number: 1)
 " = true := by decide +kernel
 
-/-- A robot document (forge-lang `robot.rs`'s own example): bare statement calls, units on
+/-- A URDF setup (forge-lang `urdf.rs`'s own example): bare statement calls, units on
 angles, a source's members read by `.`, a nested pose. -/
-theorem robot_doc_accepted : accepts "robot
+theorem urdf_doc_accepted : accepts "urdf
 shared eff = 20
 src = source(\"arm2.fg\")
 root(src.base)
@@ -115,6 +115,24 @@ local_bypass = role(kind: \"bypass\")
 theorem symbol_library_doc_accepted : accepts "symbol_library
 local_bypass = role(kind: \"bypass\")
 Cap = symbol(pins: {plus: pin(number: \"1\", kind: \"passive\", at: (0, 0), gives: [local_bypass])})
+" = true := by decide +kernel
+
+/-- A board and its package library use the same expression and named-argument grammar. -/
+theorem pcb_doc_accepted : accepts "pcb
+packages = library(file: \"parts.fg\")
+top = copper(weight_oz_ft2: 1, thickness: 0.035mm)
+cap = place(footprint: packages.chip, occurrence: \"main/c\", side: \"bottom\", at: (2,3))
+" = true := by decide +kernel
+
+theorem footprint_doc_accepted : accepts "footprint_library
+chip = footprint(pads: [smd(number: \"1\", at: (0,0), size: (1,2), paste: -0.05mm)])
+" = true := by decide +kernel
+
+/-- Service selection, a custom layer and its geometry share the ordinary PCB grammar. -/
+theorem pcb_layer_doc_accepted : accepts "pcb
+shop = process(vendor: \"oshpark\", service: \"two-layer\")
+test = user_layer(name: \"Probe map\")
+target = layer_dot(layer: \"user.test\", at: (2,3), diameter: 1mm)
 " = true := by decide +kernel
 
 end ForgeLang.LL1.Documents

@@ -1317,7 +1317,7 @@ def topo_fans.count_fans
   ok ((count, sl), seen1)
 
 /-- [forge_topo::topo_fans::n_fans]: loop body 1:
-    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 191:12-194:13 -/
+    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 195:12-198:13 -/
 @[rust_loop_body]
 def topo_fans.n_fans_loop0_loop0.body
   (cr : alloc.vec.Vec (Std.Usize × Std.Usize)) (m : Std.Usize)
@@ -1336,7 +1336,7 @@ def topo_fans.n_fans_loop0_loop0.body
   else ok (done v)
 
 /-- [forge_topo::topo_fans::n_fans]: loop 1:
-    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 191:12-194:13 -/
+    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 195:12-198:13 -/
 @[rust_loop]
 def topo_fans.n_fans_loop0_loop0
   (v : alloc.vec.Vec (Std.Usize × Std.Usize))
@@ -1349,7 +1349,7 @@ def topo_fans.n_fans_loop0_loop0
     (v, j)
 
 /-- [forge_topo::topo_fans::n_fans]: loop body 0:
-    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 181:4-198:5 -/
+    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 185:4-202:5 -/
 @[rust_loop_body]
 def topo_fans.n_fans_loop0.body
   {T : Type _} (FanTopoInst : topo_fans.FanTopo T) (t : T)
@@ -1388,7 +1388,7 @@ def topo_fans.n_fans_loop0.body
   else ok (done (v1, v2, v3, any))
 
 /-- [forge_topo::topo_fans::n_fans]: loop 0:
-    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 181:4-198:5 -/
+    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 185:4-202:5 -/
 @[rust_loop]
 def topo_fans.n_fans_loop0
   {T : Type _} (FanTopoInst : topo_fans.FanTopo T) (t : T)
@@ -1404,7 +1404,7 @@ def topo_fans.n_fans_loop0
     (v, v1, v2, any, k)
 
 /-- [forge_topo::topo_fans::n_fans]: loop body 3:
-    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 220:16-225:17 -/
+    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 224:16-229:17 -/
 @[rust_loop_body]
 def topo_fans.n_fans_loop1_loop0.body
   {T : Type _} (FanTopoInst : topo_fans.FanTopo T) (t : T) (a : Std.Usize)
@@ -1422,7 +1422,7 @@ def topo_fans.n_fans_loop1_loop0.body
   else ok (done used)
 
 /-- [forge_topo::topo_fans::n_fans]: loop 3:
-    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 220:16-225:17 -/
+    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 224:16-229:17 -/
 @[rust_loop]
 def topo_fans.n_fans_loop1_loop0
   {T : Type _} (FanTopoInst : topo_fans.FanTopo T) (t : T) (a : Std.Usize)
@@ -1435,7 +1435,7 @@ def topo_fans.n_fans_loop1_loop0
     (used, j)
 
 /-- [forge_topo::topo_fans::n_fans]: loop body 2:
-    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 208:4-234:5 -/
+    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 212:4-238:5 -/
 @[rust_loop_body]
 def topo_fans.n_fans_loop1.body
   {T : Type _} (FanTopoInst : topo_fans.FanTopo T) (t : T)
@@ -1487,7 +1487,7 @@ def topo_fans.n_fans_loop1.body
   else ok (done ok1)
 
 /-- [forge_topo::topo_fans::n_fans]: loop 2:
-    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 208:4-234:5 -/
+    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 212:4-238:5 -/
 @[rust_loop]
 def topo_fans.n_fans_loop1
   {T : Type _} (FanTopoInst : topo_fans.FanTopo T) (t : T)
@@ -1503,7 +1503,7 @@ def topo_fans.n_fans_loop1
     (into, ok1, i)
 
 /-- [forge_topo::topo_fans::n_fans]:
-    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 170:0-239:1 -/
+    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 170:0-243:1 -/
 def topo_fans.n_fans
   {T : Type _} (FanTopoInst : topo_fans.FanTopo T) (t : T)
   (items : Slice Std.Usize) (lo : Std.Usize) (hi : Std.Usize)
@@ -1543,7 +1543,7 @@ def topo_fans.n_fans
     else ok (count, seen1)
 
 /-- [forge_topo::topo_fans::fans]: loop body 1:
-    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 252:8-256:9
+    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 256:8-260:9
     Visibility: public -/
 @[rust_loop_body]
 def topo_fans.fans_loop0_loop0.body
@@ -1567,7 +1567,7 @@ def topo_fans.fans_loop0_loop0.body
   else ok (done off)
 
 /-- [forge_topo::topo_fans::fans]: loop 1:
-    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 252:8-256:9
+    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 256:8-260:9
     Visibility: public -/
 @[rust_loop]
 def topo_fans.fans_loop0_loop0
@@ -1582,7 +1582,7 @@ def topo_fans.fans_loop0_loop0
     (off, i)
 
 /-- [forge_topo::topo_fans::fans]: loop body 0:
-    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 249:4-258:5
+    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 253:4-262:5
     Visibility: public -/
 @[rust_loop_body]
 def topo_fans.fans_loop0.body
@@ -1600,7 +1600,7 @@ def topo_fans.fans_loop0.body
   else ok (done off)
 
 /-- [forge_topo::topo_fans::fans]: loop 0:
-    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 249:4-258:5
+    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 253:4-262:5
     Visibility: public -/
 @[rust_loop]
 def topo_fans.fans_loop0
@@ -1613,7 +1613,7 @@ def topo_fans.fans_loop0
     (off, e)
 
 /-- [forge_topo::topo_fans::fans]: loop body 2:
-    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 260:4-263:5
+    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 264:4-267:5
     Visibility: public -/
 @[rust_loop_body]
 def topo_fans.fans_loop1.body
@@ -1636,7 +1636,7 @@ def topo_fans.fans_loop1.body
   else ok (done off)
 
 /-- [forge_topo::topo_fans::fans]: loop 2:
-    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 260:4-263:5
+    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 264:4-267:5
     Visibility: public -/
 @[rust_loop]
 def topo_fans.fans_loop1
@@ -1648,7 +1648,7 @@ def topo_fans.fans_loop1
     (off, v)
 
 /-- [forge_topo::topo_fans::fans]: loop body 4:
-    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 271:8-277:9
+    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 275:8-281:9
     Visibility: public -/
 @[rust_loop_body]
 def topo_fans.fans_loop2_loop0.body
@@ -1679,7 +1679,7 @@ def topo_fans.fans_loop2_loop0.body
   else ok (done («at», items))
 
 /-- [forge_topo::topo_fans::fans]: loop 4:
-    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 271:8-277:9
+    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 275:8-281:9
     Visibility: public -/
 @[rust_loop]
 def topo_fans.fans_loop2_loop0
@@ -1694,7 +1694,7 @@ def topo_fans.fans_loop2_loop0
     («at», items, i)
 
 /-- [forge_topo::topo_fans::fans]: loop body 3:
-    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 268:4-279:5
+    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 272:4-283:5
     Visibility: public -/
 @[rust_loop_body]
 def topo_fans.fans_loop2.body
@@ -1714,7 +1714,7 @@ def topo_fans.fans_loop2.body
   else ok (done items)
 
 /-- [forge_topo::topo_fans::fans]: loop 3:
-    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 268:4-279:5
+    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 272:4-283:5
     Visibility: public -/
 @[rust_loop]
 def topo_fans.fans_loop2
@@ -1729,7 +1729,7 @@ def topo_fans.fans_loop2
     («at», items, e)
 
 /-- [forge_topo::topo_fans::fans]: loop body 5:
-    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 282:4-288:5
+    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 286:4-292:5
     Visibility: public -/
 @[rust_loop_body]
 def topo_fans.fans_loop3.body
@@ -1758,7 +1758,7 @@ def topo_fans.fans_loop3.body
   else ok (done out)
 
 /-- [forge_topo::topo_fans::fans]: loop 5:
-    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 282:4-288:5
+    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 286:4-292:5
     Visibility: public -/
 @[rust_loop]
 def topo_fans.fans_loop3
@@ -1774,7 +1774,7 @@ def topo_fans.fans_loop3
     (out, seen, v)
 
 /-- [forge_topo::topo_fans::fans]:
-    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 242:0-289:1
+    Source: 'kernel/forge-topo/src/topo_fans.rs', lines 246:0-293:1
     Visibility: public -/
 def topo_fans.fans
   {T : Type _} {S : Type _} (FanTopoInst : topo_fans.FanTopo T) (FanSinkInst :

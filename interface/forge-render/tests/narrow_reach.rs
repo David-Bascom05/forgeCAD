@@ -132,7 +132,13 @@ fn at_480_px_every_tab_and_ribbon_command_can_be_clicked() {
     for _ in 0..6 {
         h.step();
     }
-    let empty = every_command(&mut h, "no document");
+    // with nothing open Home fills the window (HOME.md §2): no tabs or ribbon to reach, and
+    // Home's own reach at 480 px is home_ui's narrow_home_is_a_chip_row
+    assert!(h.gui.shell.home_active(), "no document: Home");
+    assert!(
+        h.gui.shell.place("tab:Model").is_none(),
+        "no document: no ribbon tabs under Home"
+    );
     let d = std::env::temp_dir().join(format!("fg-narrow-reach-{}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
     std::fs::write(d.join("plate.fg"), PLATE).unwrap();
@@ -142,6 +148,6 @@ fn at_480_px_every_tab_and_ribbon_command_can_be_clicked() {
         h.step();
     }
     let plate = every_command(&mut h, "a part");
-    eprintln!("{empty} commands with no document, {plate} on a part");
-    assert!(empty > 20 && plate > 20);
+    eprintln!("{plate} commands on a part");
+    assert!(plate > 20);
 }

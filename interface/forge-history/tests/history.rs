@@ -328,3 +328,56 @@ fn a_group_save_commits_only_its_files_and_preserves_other_staged_work() {
     );
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_change_save_records_the_files_it_took_away() {
+    let root = tmp("change-gone");
+    let mut h = History::turn_on(&root).unwrap();
+    h.set_identity("Move Test", "move@example.com").unwrap();
+    std::fs::create_dir_all(root.join("parts/deep")).unwrap();
+    for name in ["parts/a.fg", "parts/deep/b.fg", "top.fg"] {
+        std::fs::write(root.join(name), "x").unwrap();
+    }
+    h.save_group(
+        &[
+            root.join("parts/a.fg"),
+            root.join("parts/deep/b.fg"),
+            root.join("top.fg"),
+        ],
+        "Baseline",
+        None,
+    )
+    .unwrap();
+    // the folder moved, the top rewritten: one save, the old paths gone from it
+    std::fs::rename(root.join("parts"), root.join("lib")).unwrap();
+    std::fs::write(root.join("top.fg"), "y").unwrap();
+    let Saved::New(id) = h
+        .save_change(
+            &[
+                root.join("lib/a.fg"),
+                root.join("lib/deep/b.fg"),
+                root.join("top.fg"),
+            ],
+            &[root.join("parts/a.fg"), root.join("parts/deep/b.fg")],
+            "Moved parts to lib",
+            None,
+        )
+        .unwrap()
+    else {
+        panic!("one commit")
+    };
+    assert_eq!(h.repo.file_at(&id, "lib/deep/b.fg").unwrap().unwrap(), b"x");
+    assert_eq!(h.repo.file_at(&id, "parts/a.fg").unwrap(), None);
+    assert_eq!(h.repo.file_at(&id, "parts/deep/b.fg").unwrap(), None);
+    assert_eq!(
+        git(&root, &["status", "--porcelain", "--", "parts", "lib", "top.fg"]),
+        ""
+    );
+    // a file that's still there isn't taken for gone
+    std::fs::write(root.join("top.fg"), "z").unwrap();
+    h.save_change(&[], &[root.join("top.fg")], "Nothing gone", None)
+        .unwrap();
+    let head = h.head().unwrap().unwrap();
+    assert_eq!(h.repo.file_at(&head, "top.fg").unwrap().unwrap(), b"y");
+    std::fs::remove_dir_all(root).unwrap();
+}

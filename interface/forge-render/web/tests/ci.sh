@@ -7,7 +7,7 @@
 set -e
 root=$(pwd)
 out=${1:-$root/target/web}
-cargo build --release --locked -p forge-cli
+cargo build --release --locked -p forge-cli -p forge-server
 cd interface/forge-render
 rustup target add wasm32-unknown-unknown
 command -v wasm-bindgen >/dev/null || cargo install wasm-bindgen-cli --version 0.2.130 --locked
@@ -22,18 +22,37 @@ node web/tests/e2e.cjs "$out"
 node web/tests/agent.cjs "$out"
 node web/tests/idle.cjs "$out"
 node web/tests/cam.cjs "$out"
+node web/tests/electronics.cjs "$out"
 node web/tests/nopanic.cjs "$out"
 node web/tests/shade.cjs "$out"
 node web/tests/history.cjs "$out"
 node web/tests/pace.cjs "$out"
 node web/tests/select.cjs "$out"
+node web/tests/fea.cjs "$out"
+node web/tests/fea_edge_swap.cjs "$out"
+node web/tests/fea_imported.cjs "$out"
+node web/tests/fea_assembly.cjs "$out"
+node web/tests/fea_solid.cjs "$out"
 node web/tests/sketches.cjs "$out"
 node web/tests/export.cjs "$out"
 node web/tests/chrome.cjs "$out"
 node web/tests/wall.cjs "$out"
+node web/tests/simplify.cjs "$out"
 node web/tests/deeplink.cjs "$out"
 node web/tests/import.cjs "$out"
+node web/tests/import_fcstd.cjs "$out"
 node web/tests/clipboard.cjs "$out"
+node web/tests/decal.cjs "$out"
+node web/tests/urdf.cjs "$out"
+# hosted collaboration: two tabs on one part served by forge-server
+node web/tests/served.cjs "$out"
+# Home's Import into a server folder (the picker and a drop, uploaded with the session cookie)
+node web/tests/home_import.cjs "$out"
+# Home in the page, state by state (This browser's documents, file operations, Import, a viewer, Account)
+node web/tests/home_web.cjs "$out"
+# hosted end to end: two desktop sessions and a tab on one forge-server (research/hosted/STATUS.md)
+cargo build --release --locked --example hosted_peer
+node web/tests/hosted_e2e.cjs "$out"
 if [ -n "$PARITY_EXAMPLES" ]; then
   node web/tests/parity.cjs "$out" --examples "$PARITY_EXAMPLES"
 else

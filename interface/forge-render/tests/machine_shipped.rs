@@ -51,7 +51,10 @@ fn the_vf2_is_drawn_from_haas_model_or_says_how_to_get_it() {
             for md in &m.models {
                 assert!(m.model_tris(md).is_ok_and(|t| !t.pos.is_empty()), "{}", md.file);
             }
-            assert!(!user.join("models/haas-vf-2").exists(), "nothing copied until changed");
+            assert!(
+                !user.join("models/haas-vf-2").exists(),
+                "nothing copied until changed"
+            );
             h.gui.shell.machine = Some(m);
             shot(&mut h, "shipped-01-haas-vf-2-real-model");
         }

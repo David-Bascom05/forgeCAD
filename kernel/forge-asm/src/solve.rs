@@ -1795,7 +1795,7 @@ pub(crate) fn run(plan: &Plan, opts: &Options, memo: Option<(&mut Memo, &[bool])
         match &plan.of[i] {
             Component::Part(p) => {
                 sol.occurrences.push(Occurrence {
-                    path: vec![b.id],
+                    path: inlined_path(plan, b.id),
                     part: p.clone(),
                     pose,
                     reference: plan.reference[i],
@@ -1804,7 +1804,7 @@ pub(crate) fn run(plan: &Plan, opts: &Options, memo: Option<(&mut Memo, &[bool])
             Component::Assembly(d) => {
                 if let Some(s) = plan.subs.get(d) {
                     for (path, (p, f, r)) in &s.occ {
-                        let mut full = vec![b.id];
+                        let mut full = inlined_path(plan, b.id);
                         full.extend(path.iter().copied());
                         sol.occurrences.push(Occurrence {
                             path: full,
@@ -1823,9 +1823,28 @@ pub(crate) fn run(plan: &Plan, opts: &Options, memo: Option<(&mut Memo, &[bool])
             }
         }
     }
+    // a flexible subassembly's own pose: its carrier's, moved back
+    if let Some(f) = &plan.flex {
+        for (whole, carrier, at) in &f.wholes {
+            if let Some(k) = sol.poses.iter().position(|p| p.0 == *carrier) {
+                let pose = sol.poses[k].1.compose(&at.inverse());
+                let i = sol.poses.partition_point(|p| p.0 < *whole);
+                sol.poses.insert(i, (*whole, pose));
+            }
+        }
+        sol.occurrences.sort_by(|a, b| a.path.cmp(&b.path));
+    }
     sol.stats = stats;
     let _ = &mut hashes;
     sol
+}
+
+/// A body's occurrence path: through the subassembly it was inlined from, else its own id.
+fn inlined_path(plan: &Plan, id: InstanceId) -> Path {
+    match plan.flex.as_ref().and_then(|f| f.paths.get(&id)) {
+        Some(p) => p.clone(),
+        None => vec![id],
+    }
 }
 
 /// Records each part's built hash and warns where a pin disagrees.

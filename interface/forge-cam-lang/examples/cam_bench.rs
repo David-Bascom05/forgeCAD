@@ -172,10 +172,7 @@ fn fmt(x: f64) -> String {
     s.to_string()
 }
 
-fn op_edit(
-    src: &str,
-    which: &dyn Fn(&[Stmt]) -> Option<usize>,
-) -> Option<(String, String)> {
+fn op_edit(src: &str, which: &dyn Fn(&[Stmt]) -> Option<usize>) -> Option<(String, String)> {
     let st: Vec<_> = stmts(src)
         .into_iter()
         .filter(|s| !NOT_OPS.contains(&s.2.as_str()))
@@ -269,7 +266,10 @@ fn main() {
         .canonicalize()
         .expect("checkout");
     let abs = src_dir.canonicalize().expect("doc dir");
-    let rel = abs.strip_prefix(&root).expect("the document is in the checkout").to_path_buf();
+    let rel = abs
+        .strip_prefix(&root)
+        .expect("the document is in the checkout")
+        .to_path_buf();
     let work = scratch.join(&rel);
     copy_dir(&src_dir, &work);
     let mut at = rel.as_path();

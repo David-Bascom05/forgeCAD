@@ -76,6 +76,9 @@ pub struct OpRes {
     pub hex: Option<f64>,
     pub vc: Option<f64>,
     pub power_kw: Option<f64>,
+    /// G8: whether the vise holds the part against the cut, in words ("held: ..", "not held: ..",
+    /// "not checked: why"); None where no vise holds it.
+    pub held: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -93,6 +96,22 @@ pub struct SetupRes {
     pub clear_h: f64,
     pub retract_h: f64,
     pub fixture: Option<String>,
+    /// An indexed setup's rotaries (3+2): as the run solved them.
+    pub rotary: Option<RotaryRes>,
+}
+
+/// An indexed setup's rotary values, the other solutions, its computed work offsets and frame.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RotaryRes {
+    /// "B 30° · C 0°".
+    pub words: String,
+    pub joints: Vec<(String, f64)>,
+    pub alternatives: Vec<Vec<(String, f64)>>,
+    /// The work offset with the rotaries indexed, and with them at 0 (TRAORI's).
+    pub at: Option<[f64; 3]>,
+    pub at_traori: Option<[f64; 3]>,
+    /// SINUMERIK's frame ("AROT Y30"), or why it is not posted.
+    pub frame: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -106,6 +125,10 @@ pub struct ProgRes {
     pub text: Option<String>,
     /// A split program's part: the setup it posts (its name is `PROGRAM/SETUP`).
     pub setup: Option<String>,
+    /// The error's typed code (`SameWorkOffset`, `LowClear`, `NotReleased`, ..).
+    pub code: Option<String>,
+    /// The setups it posts, in the order they run (a stop and their own work offset between).
+    pub setups: Vec<String>,
 }
 
 /// A left-over region (G4).
@@ -126,6 +149,8 @@ pub struct Run {
     pub ok: bool,
     pub certification: String,
     pub errors: Vec<String>,
+    /// The typed codes of `errors` that have one, by index (`BadLimit`, `BadValue`, ..).
+    pub error_codes: Vec<(usize, String)>,
     pub warnings: Vec<String>,
     pub setups: Vec<SetupRes>,
     pub ops: Vec<OpRes>,
@@ -253,6 +278,25 @@ pub fn run_unmeasured(text: &str, dir: &Path) -> Run {
                     .and_then(|f| f.get("name"))
                     .and_then(Json::str)
                     .map(str::to_string),
+                rotary: x.get("rotary").filter(|r| !matches!(r, Json::Null)).map(|r| {
+                    let js = |o: &Json| -> Vec<(String, f64)> {
+                        match o {
+                            Json::Obj(kv) => kv
+                                .iter()
+                                .filter_map(|(k, v)| Some((k.clone(), v.num()?)))
+                                .collect(),
+                            _ => vec![],
+                        }
+                    };
+                    RotaryRes {
+                        words: s(r, "words"),
+                        joints: r.get("joints").map(js).unwrap_or_default(),
+                        alternatives: arr(r, "alternatives").iter().map(js).collect(),
+                        at: v3(r.get("at")),
+                        at_traori: v3(r.get("at_traori")),
+                        frame: s(r, "frame"),
+                    }
+                }),
             }
         })
         .collect();
@@ -307,6 +351,10 @@ pub fn run_unmeasured(text: &str, dir: &Path) -> Run {
                 hex: f.and_then(|f| n(f, "hex")),
                 vc: f.and_then(|f| n(f, "vc")),
                 power_kw: f.and_then(|f| n(f, "power_kw")),
+                held: x.get("held").and_then(|h| match h {
+                    Json::Str(t) => Some(t.clone()),
+                    _ => None,
+                }),
             }
         })
         .collect();
@@ -322,6 +370,19 @@ pub fn run_unmeasured(text: &str, dir: &Path) -> Run {
             error: p.error.clone(),
             text: p.text.clone(),
             setup: p.setup.clone(),
+            code: p.code.clone(),
+            setups: {
+                // in the order its ops run them
+                let mut v: Vec<String> = vec![];
+                for &oi in &p.ops {
+                    if let Some(su) = arr(&j, "ops").get(oi).map(|o| s(o, "setup"))
+                        && !v.contains(&su)
+                    {
+                        v.push(su);
+                    }
+                }
+                v
+            },
         })
         .collect();
     let lo = j.get("leftover");
@@ -353,6 +414,7 @@ pub fn run_unmeasured(text: &str, dir: &Path) -> Run {
         ok: cam.ok,
         certification: cam.certification().to_string(),
         errors: cam.errors.clone(),
+        error_codes: cam.error_codes.clone(),
         warnings: cam.warnings.clone(),
         setups,
         ops,
@@ -457,6 +519,8 @@ fn run_turning(text: &str, dir: &Path) -> Run {
             error: p.error.clone(),
             text: p.text.clone(),
             setup: None,
+            code: None,
+            setups: vec![],
         })
         .collect();
     let setups = stmts
@@ -523,6 +587,12 @@ fn run_turning(text: &str, dir: &Path) -> Run {
         ok: tc.ok,
         certification: tc.certification().to_string(),
         errors: tc.errors.clone(),
+        error_codes: tc
+            .errors
+            .iter()
+            .enumerate()
+            .filter_map(|(k, e)| super::fixes::code_in(e).map(|c| (k, c.to_string())))
+            .collect(),
         warnings: tc.warnings.clone(),
         setups,
         ops,
@@ -634,6 +704,8 @@ impl Run {
                     .collect::<Option<Vec<String>>>()
                     .map(|t| t.join("\n")),
                 setup: None,
+                code: many.iter().find_map(|x| x.code.clone()),
+                setups: many.iter().flat_map(|x| x.setups.clone()).collect(),
             }),
         }
     }

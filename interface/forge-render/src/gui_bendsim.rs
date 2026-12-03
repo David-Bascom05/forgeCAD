@@ -504,7 +504,11 @@ pub fn overview_samples(bodies: &[Body]) -> Vec<[f32; 3]> {
         let mx = 0.5 * (a[0] + c[0]);
         let mz = 0.5 * (a[2] + c[2]);
         // the die's top, the punch's foot: where the work is
-        let edge = if die { c[2] - 0.1 * (c[2] - a[2]) } else { a[2] + 0.1 * (c[2] - a[2]) };
+        let edge = if die {
+            c[2] - 0.1 * (c[2] - a[2])
+        } else {
+            a[2] + 0.1 * (c[2] - a[2])
+        };
         for f in [0.15f32, 0.5, 0.85] {
             let y = a[1] + f * (c[1] - a[1]);
             out.push([mx, y, mz]);
@@ -514,6 +518,10 @@ pub fn overview_samples(bodies: &[Body]) -> Vec<[f32; 3]> {
     out
 }
 
+/// What a bend's see-through watches: the bend itself (its zone's upper skin), the
+/// punch tip's contact edge and a failure's witness. Only these: a body that hides nothing of the
+/// bend (a far flange's edge behind the punch, the next piece of the part at a flange's edge)
+/// is not seen through (David: blue "seemingly at random", when they were).
 pub fn roi_samples(bodies: &[Body]) -> Vec<[f32; 3]> {
     // up to `n` of a mesh's points, spread along its length (y: along the bed)
     fn spread(pts: Vec<[f32; 3]>, n: usize) -> Vec<[f32; 3]> {
@@ -529,7 +537,17 @@ pub fn roi_samples(bodies: &[Body]) -> Vec<[f32; 3]> {
         (0..n).map(|k| pts[k * (pts.len() - 1) / (n - 1)]).collect()
     }
     let mut out = Vec::new();
-    out.extend(spread(zone_top(bodies), 48));
+    // the bend as one looks onto it: its zone's upper skin (the inside of the bend, across it and
+    // along it), not its outside, which lies in the die's V; and its top along the line
+    let skin: Vec<[f32; 3]> = bodies
+        .iter()
+        .filter(|x| x.look == Look::BendZone)
+        .flat_map(|x| x.mesh.pos.iter().zip(&x.mesh.nrm))
+        .filter(|(_, n)| n[2] > 0.3)
+        .map(|(p, _)| *p)
+        .collect();
+    out.extend(spread(skin, 48));
+    out.extend(spread(zone_top(bodies), 24));
     // the tip's contact edge: its points within a millimetre of its lowest
     let tips: Vec<&Body> = bodies
         .iter()
@@ -547,33 +565,6 @@ pub fn roi_samples(bodies: &[Body]) -> Vec<[f32; 3]> {
             .filter(|p| p[2] <= low + 1.0)
             .collect();
         out.extend(spread(edge, 16));
-    }
-    // the flange swinging up (a piece beside the bend that rises over it): its free edge, the
-    // points of it farthest from the bend, so a flange swinging toward the ram stays in sight
-    let zb = bounds(
-        bodies
-            .iter()
-            .filter(|x| x.look == Look::BendZone)
-            .map(|x| &x.mesh),
-    );
-    if let Some((zl, zh)) = zb {
-        let zc = [0, 1, 2].map(|k| 0.5 * (zl[k] + zh[k]));
-        for x in bodies.iter().filter(|x| bending(x, zb)) {
-            let Some((_, top)) = x.mesh.bounds() else { continue };
-            if top[2] <= zh[2] + 1.0 {
-                continue;
-            }
-            let far = |p: &[f32; 3]| (p[0] - zc[0]).ipow(2) + (p[2] - zc[2]).ipow(2);
-            let reach = x.mesh.pos.iter().map(far).fold(0f32, f32::max);
-            let edge: Vec<[f32; 3]> = x
-                .mesh
-                .pos
-                .iter()
-                .filter(|p| far(p) >= reach * 0.98)
-                .copied()
-                .collect();
-            out.extend(spread(edge, 12));
-        }
     }
     let wit: Vec<[f32; 3]> = bodies
         .iter()
@@ -601,8 +592,72 @@ pub fn zone_top(bodies: &[Body]) -> Vec<[f32; 3]> {
     top.into_values().collect()
 }
 
+/// A crossing nearer the point watched than this (mm) may be a mesh it lies on, not one in front.
+const NEAR: f32 = 2.0;
+
+/// Within this of a mesh's surface (mm), a point is on it: the mesh touches it, never hides it.
+const ON_SURFACE: f32 = 0.25;
+
+/// Whether `p` lies on one of the mesh's triangles (within ON_SURFACE): a piece of the part
+/// joined to it there, the tool in contact with it.
+fn on_surface(mesh: &Mesh, p: [f32; 3], lo: [f32; 3], hi: [f32; 3]) -> bool {
+    if (0..3).any(|k| p[k] < lo[k] - ON_SURFACE || p[k] > hi[k] + ON_SURFACE) {
+        return false;
+    }
+    let e2 = ON_SURFACE * ON_SURFACE;
+    mesh.tri.iter().any(|t| {
+        let [a, b, c] = t.map(|i| mesh.pos[i as usize]);
+        if (0..3).any(|k| {
+            p[k] < a[k].min(b[k]).min(c[k]) - ON_SURFACE || p[k] > a[k].max(b[k]).max(c[k]) + ON_SURFACE
+        }) {
+            return false;
+        }
+        let q = closest_on_triangle(p, a, b, c);
+        (0..3).map(|k| (p[k] - q[k]).ipow(2)).sum::<f32>() <= e2
+    })
+}
+
+/// The point of triangle abc nearest p (Ericson, Real-Time Collision Detection 5.1.5).
+fn closest_on_triangle(p: [f32; 3], a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> [f32; 3] {
+    let sub = |u: [f32; 3], v: [f32; 3]| [u[0] - v[0], u[1] - v[1], u[2] - v[2]];
+    let dot = |u: [f32; 3], v: [f32; 3]| u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+    let at = |o: [f32; 3], d: [f32; 3], t: f32| [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t];
+    let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
+    let (d1, d2) = (dot(ab, ap), dot(ac, ap));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+    let bp = sub(p, b);
+    let (d3, d4) = (dot(ab, bp), dot(ac, bp));
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        return at(a, ab, d1 / (d1 - d3));
+    }
+    let cp = sub(p, c);
+    let (d5, d6) = (dot(ab, cp), dot(ac, cp));
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        return at(a, ac, d2 / (d2 - d6));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        return at(b, sub(c, b), (d4 - d3) / ((d4 - d3) + (d5 - d6)));
+    }
+    let den = 1.0 / (va + vb + vc);
+    let (v, w) = (vb * den, vc * den);
+    [0, 1, 2].map(|k| a[k] + ab[k] * v + ac[k] * w)
+}
+
 /// How many of `aims` a mesh hides from `eye`: the segment to each, short of it by half a
-/// millimetre, passing through one of its triangles (Moller-Trumbore; its box first).
+/// millimetre, passing through one of its triangles (Moller-Trumbore; its box first). A point on
+/// the mesh's own surface it touches, never hides (a piece of the part joined there, the tool in
+/// contact): seen from a grazing eye the segment runs inside it, short of the point.
 pub fn roi_blocked(mesh: &Mesh, eye: [f32; 3], aims: &[[f32; 3]]) -> usize {
     let Some((lo, hi)) = mesh.bounds() else {
         return 0;
@@ -629,7 +684,11 @@ pub fn roi_blocked(mesh: &Mesh, eye: [f32; 3], aims: &[[f32; 3]]) -> usize {
             if !hits(eye, end, lo, hi) {
                 return false;
             }
-            mesh.tri.iter().any(|t| {
+            // a crossing farther than NEAR from the point hides it; one nearer may be the segment
+            // running inside a mesh the point lies on, only then looked into
+            let near = 1.0 - NEAR / len;
+            let mut close = false;
+            let far = mesh.tri.iter().any(|t| {
                 let [a, b, c] = t.map(|i| mesh.pos[i as usize]);
                 let (e1, e2) = (sub(b, a), sub(c, a));
                 let h = cross(d, e2);
@@ -649,8 +708,13 @@ pub fn roi_blocked(mesh: &Mesh, eye: [f32; 3], aims: &[[f32; 3]]) -> usize {
                     return false;
                 }
                 let tt = f * dot(e2, q);
-                tt > 1e-6 && tt < tmax
-            })
+                if tt <= 1e-6 || tt >= tmax {
+                    return false;
+                }
+                close |= tt > near;
+                tt <= near
+            });
+            far || (close && !on_surface(mesh, p, lo, hi))
         })
         .count()
 }
@@ -696,6 +760,11 @@ impl BendView {
             crate::origin::polyline(e, 1.0, [r, g, b, 0.85 * level], camera, size, &mut out);
         }
         out
+    }
+
+    /// The outline drawn now: each edge, in the world, and how strong.
+    pub fn outline(&self) -> &[([[f32; 3]; 2], f32)] {
+        &self.outline
     }
 
     /// The names of what is drawn now.
@@ -784,7 +853,11 @@ impl Gui {
         let step = b.step.min(n - 1);
         // (the Collisions switch in the key: turned, the bodies are drawn again)
         // the simulation by its identity, not its address (an address comes back for a new one)
-        let key = (b.made as usize, step * 2 + usize::from(b.collisions), b.t.to_bits());
+        let key = (
+            b.made as usize,
+            step * 2 + usize::from(b.collisions),
+            b.t.to_bits(),
+        );
         if self.bend.shown == Some(key) && b.frame.is_none() {
             self.bendsim_follow();
             self.bendsim_see_through();
@@ -816,7 +889,8 @@ impl Gui {
                     ) && c.unchecked.is_none()
                         && (!c.pass || c.near.is_some())
                 };
-                let rules: Vec<forge_brake::Rule> = st.checks.iter().filter(|c| verdict(c)).map(|c| c.rule).collect();
+                let rules: Vec<forge_brake::Rule> =
+                    st.checks.iter().filter(|c| verdict(c)).map(|c| c.rule).collect();
                 if rules.is_empty() {
                     return Vec::new();
                 }
@@ -1026,7 +1100,12 @@ impl Gui {
         let cam = v.nav.camera;
         let eye = cam.eye();
         let overview = b.overview;
-        let key = (eye.map(f32::to_bits), b.see_through, b.opacity.to_bits(), overview);
+        let key = (
+            eye.map(f32::to_bits),
+            b.see_through,
+            b.opacity.to_bits(),
+            overview,
+        );
         if self.bend.derived == Some(key) && !self.bend.fading {
             return;
         }
@@ -1077,18 +1156,15 @@ impl Gui {
         let see = b.see_through;
         let mut blocks: std::collections::HashSet<String> = Default::default();
         if !aims.is_empty() {
-            for x in working
-                .iter()
-                .filter(|x| {
-                    cut_level(&x.name) == 0.0
-                        && if overview {
-                            // the overview: only the press's body is seen through, the tools stay
-                            matches!(x.look, Look::Frame | Look::Gauge)
-                        } else {
-                            xray_candidate(x, zone)
-                        }
-                })
-            {
+            for x in working.iter().filter(|x| {
+                cut_level(&x.name) == 0.0
+                    && if overview {
+                        // the overview: only the press's body is seen through, the tools stay
+                        matches!(x.look, Look::Frame | Look::Gauge)
+                    } else {
+                        xray_candidate(x, zone)
+                    }
+            }) {
                 if roi_blocked(&x.mesh, eye, &aims) >= need {
                     blocks.insert(x.name.clone());
                 }

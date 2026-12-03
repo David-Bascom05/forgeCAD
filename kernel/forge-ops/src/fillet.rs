@@ -455,9 +455,12 @@ pub fn fillet_with(body: &Body, edges: &[FilletEdge], opts: &FilletOptions, feat
     };
     // every other way refused: a closed round may roll over a rim and back
     match got {
-        Err(FilletError::Overflow { .. } | FilletError::Corner { .. } | FilletError::Mitre { .. })
-            if !opts.cliff && opts.setbacks.is_empty() =>
-        {
+        Err(
+            FilletError::Overflow { .. }
+            | FilletError::Corner { .. }
+            | FilletError::Mitre { .. }
+            | FilletError::Tangency { .. },
+        ) if !opts.cliff && opts.setbacks.is_empty() => {
             fillet_cliff::retry(body, edges, opts, feature).map_or(got, Ok)
         }
         // built, but its counts break the Euler rule (the caller refuses such a round): a closed
@@ -3214,16 +3217,44 @@ impl<'n> Builder<'n> {
                 }
             }
         }
-        // no edge so short should stand
-        if let Some(e) = first
-            && out.edge_ids().any(|x| {
+        // no edge so short should stand: an open one with its ends and middle together; nor a
+        // ring that is no whole period (forge-topo's check: a degenerate edge), the round
+        // shrinking to nothing where the edge's two faces turn tangent, as where two bores of one
+        // size cross and touch. No size rounds that: refused on the rolled edge whose blend face
+        // the ring bounds. One pass over the edges for both.
+        if let Some(e) = first {
+            let mut ring = None;
+            for x in out.edge_ids() {
                 let y = out.edge(x);
-                y.start != y.end
-                    && out.vertex(y.start).point.distance(out.vertex(y.end).point) <= tol::LINEAR
-                    && y.curve.eval(y.range.mid()).distance(out.vertex(y.start).point) <= tol::LINEAR
-            })
-        {
-            return Err(FilletError::Overflow { edge: e });
+                if y.start != y.end {
+                    if out.vertex(y.start).point.distance(out.vertex(y.end).point) <= tol::LINEAR
+                        && y.curve.eval(y.range.mid()).distance(out.vertex(y.start).point) <= tol::LINEAR
+                    {
+                        return Err(FilletError::Overflow { edge: e });
+                    }
+                } else if ring.is_none()
+                    && y.curve
+                        .domain()
+                        .period
+                        .is_none_or(|p| (y.range.width() - p).abs() > tol::ANGULAR * 10.0)
+                {
+                    ring = Some(x);
+                }
+            }
+            if let Some(x) = ring {
+                let faces: Vec<Name> = out
+                    .edge(x)
+                    .coedges
+                    .iter()
+                    .map(|&c| out.face(out.coedge_face(c)).name)
+                    .collect();
+                let edge = self
+                    .rolled
+                    .iter()
+                    .find(|r| faces.contains(&r.name))
+                    .map_or(e, |r| r.edge);
+                return Err(FilletError::Tangency { edge });
+            }
         }
         if let Some(edge) = free_end
             && !forge_topo::check(&out).is_empty()

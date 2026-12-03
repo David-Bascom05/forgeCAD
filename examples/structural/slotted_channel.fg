@@ -1,0 +1,29 @@
+# A partial flange with a rectangular bend relief and a service opening across the fold.
+shared gauge_mm = 2
+shared inside_r = 2
+shared k = ratio(0.4)
+shared slot_start = 8
+shared slot_width = 2
+param plan.l = 40
+param plan.w = 30
+param plan.tab = 18
+param raised.h = 25
+param raised.relief_depth = 4.5
+param returned.h = 14
+param access_s.x = 35
+param access_s.length_mm = 6
+param mount_s.along = 8
+param mount_s.across = 10
+param mount_s.bore_r = 2
+sketch plan(on: xy) {
+  outline = poly([(0, 0), (l, 0), (l, tab), (l, w), (0, w)])
+}
+base = sheet(plan, t: gauge_mm, r: inside_r, bend: kfactor(k))
+raised = flange(base.edge(plan.outline[1]), height: h, measure: "inner", relief: rect(gauge_mm, relief_depth))
+returned = flange(raised.start_side, height: h, side: "down", measure: "inner")
+sketch access_s(on: base.top) {
+  opening = rect(corner: (x, slot_start), size: (length_mm, slot_width))
+}
+service_cut = cutout(access_s, wall: base, crosses_bend: true)
+sketch mount_s(on: returned.top) { hole1 = circle((along, across), bore_r) }
+mount_cut = cutout(mount_s, wall: returned)

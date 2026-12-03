@@ -956,7 +956,7 @@ impl Shell {
             (Dialog::Export { h, path, done }, true) => {
                 let file = fg.beside(path);
                 *done = Some(match hs.get(*h) {
-                    Some(ho) => forge_dirs::fs::write(&file, forge_lang::harness::export_csv(ho))
+                    Some(ho) => forge_dirs::fs::write_atomic(&file, forge_lang::harness::export_csv(ho))
                         .map(|_| file.to_string_lossy().to_string())
                         .map_err(|e| e.to_string()),
                     None => Err("no harness".into()),

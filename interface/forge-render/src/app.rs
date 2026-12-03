@@ -18,6 +18,12 @@ use winit::window::{ResizeDirection, Window, WindowId};
 /// `--times` says what a frame longer than this spent (ms).
 const SLOW_MS: f64 = 16.0;
 
+struct PendingDatasheet {
+    path: String,
+    id: String,
+    result: std::sync::mpsc::Receiver<Option<Result<Vec<u8>, String>>>,
+}
+
 struct Live {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
@@ -188,10 +194,14 @@ pub struct App {
     /// Report input-to-pixels on exit (`--times`).
     times: bool,
     dialog: Option<std::sync::mpsc::Receiver<Option<String>>>,
+    /// File > Import's file picked, and its dialog's Choose… folder.
+    import_pick: Option<std::sync::mpsc::Receiver<Option<String>>>,
+    import_folder: Option<std::sync::mpsc::Receiver<Option<String>>>,
     /// Save As's, for an untitled document.
     save_as: Option<std::sync::mpsc::Receiver<Option<String>>>,
     /// File > Export's outcome, said in the status bar.
     exported: Option<std::sync::mpsc::Receiver<String>>,
+    attachment: Option<PendingDatasheet>,
     /// `--present`: how frames go out.
     present: Option<String>,
     /// `--run-for`: leaves by itself then, the orderly way.
@@ -288,6 +298,33 @@ impl App {
                 Action::ResizeWindow(e) => {
                     let _ = l.window.drag_resize_window(resize_direction(e));
                 }
+                Action::AttachDatasheet => {
+                    let Some((path, id)) = l
+                        .gui
+                        .shell
+                        .electronics
+                        .as_ref()
+                        .and_then(|e| e.attachment_target())
+                    else {
+                        continue;
+                    };
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    self.attachment = Some(PendingDatasheet { path, id, result: rx });
+                    let proxy = self.proxy.clone();
+                    std::thread::spawn(move || {
+                        let picked = rfd::FileDialog::new()
+                            .add_filter("PDF datasheet", &["pdf"])
+                            .pick_file();
+                        let _ = tx.send(picked.map(|p| {
+                            forge_lang::deps::read_plain(
+                                &p,
+                                forge_lang::schematic::datasheet::MAX_PDF_BYTES as u64,
+                            )
+                            .map_err(|_| "Cannot read PDF (32 MiB limit)".to_string())
+                        }));
+                        let _ = proxy.send_event(());
+                    });
+                }
                 Action::SaveAs => {
                     let (send, recv) = std::sync::mpsc::channel();
                     self.save_as = Some(recv);
@@ -306,6 +343,50 @@ impl App {
                             .save_file()
                             .map(|f| f.with_extension(ext).to_string_lossy().into_owned());
                         let _ = send.send(chosen);
+                        let _ = proxy.send_event(());
+                    });
+                }
+                // a board's fabrication package or a schematic's PDF: made now, written where the
+                // dialog says
+                Action::Eda(c) => {
+                    let (name, bytes, said) = match l.gui.eda_export(c) {
+                        Ok(x) => x,
+                        Err(e) => {
+                            l.gui.shell.status = format!("Not exported: {e}");
+                            continue;
+                        }
+                    };
+                    let ext = name.rsplit('.').next().unwrap_or("zip").to_owned();
+                    let dir = l
+                        .gui
+                        .shell
+                        .pcb
+                        .as_ref()
+                        .and_then(|e| e.path.clone())
+                        .or_else(|| l.gui.shell.electronics.as_ref().and_then(|e| e.path.clone()));
+                    let (send, recv) = std::sync::mpsc::channel();
+                    self.exported = Some(recv);
+                    let proxy = self.proxy.clone();
+                    l.gui.shell.status = format!("Export {name}: choose where");
+                    std::thread::spawn(move || {
+                        let kind = if ext == "pdf" { "PDF" } else { "Zip archive" };
+                        let mut d = rfd::FileDialog::new()
+                            .add_filter(kind, &[&ext])
+                            .set_file_name(&name);
+                        if let Some(dir) = dir.as_deref().and_then(|p| std::path::Path::new(p).parent()) {
+                            d = d.set_directory(dir);
+                        }
+                        let said = match d.save_file() {
+                            Some(out) => {
+                                let out = out.with_extension(&ext);
+                                match std::fs::write(&out, &bytes) {
+                                    Ok(()) => format!("Wrote {}: {said}", out.display()),
+                                    Err(e) => format!("Not exported: can't write {}: {e}", out.display()),
+                                }
+                            }
+                            None => String::new(),
+                        };
+                        let _ = send.send(said);
                         let _ = proxy.send_event(());
                     });
                 }
@@ -336,6 +417,30 @@ impl App {
                         let _ = proxy.send_event(());
                     });
                 }
+                // File > Import…: the system's file dialog off the loop, then the Import dialog
+                Action::Import => {
+                    let (send, recv) = std::sync::mpsc::channel();
+                    self.import_pick = Some(recv);
+                    let proxy = self.proxy.clone();
+                    std::thread::spawn(move || {
+                        let _ = send.send(crate::app::import_dialog());
+                        let _ = proxy.send_event(());
+                    });
+                }
+                Action::ImportFolder => {
+                    let (send, recv) = std::sync::mpsc::channel();
+                    self.import_folder = Some(recv);
+                    let proxy = self.proxy.clone();
+                    let at = l.gui.shell.import.as_ref().map(|d| d.dir.clone());
+                    std::thread::spawn(move || {
+                        let mut d = rfd::FileDialog::new();
+                        if let Some(at) = at.filter(|a| std::path::Path::new(a).is_dir()) {
+                            d = d.set_directory(at);
+                        }
+                        let _ = send.send(d.pick_folder().map(|f| f.to_string_lossy().into_owned()));
+                        let _ = proxy.send_event(());
+                    });
+                }
                 Action::Open | Action::Sheet(crate::shell::sheet::SheetCmd::NewPart) => {
                     let (send, recv) = std::sync::mpsc::channel();
                     self.dialog = Some(recv);
@@ -352,6 +457,21 @@ impl App {
                     });
                 }
                 _ => {}
+            }
+        }
+        // a file made to keep (a BOM, a drawing's PDF): the system's save dialog off the loop
+        if let Some(o) = l.gui.shell.offer.take() {
+            if o.print {
+                l.gui.shell.status = crate::shell::offer::print(&o);
+            } else {
+                let (send, recv) = std::sync::mpsc::channel();
+                self.exported = Some(recv);
+                let proxy = self.proxy.clone();
+                l.gui.shell.status = format!("Export {}: choose where", o.ext.to_uppercase());
+                std::thread::spawn(move || {
+                    let _ = send.send(crate::shell::offer::save_dialog(o));
+                    let _ = proxy.send_event(());
+                });
             }
         }
         // the Manufacture workspace's Export…: the system's save dialog off the loop
@@ -381,12 +501,49 @@ fn new_sheet_dialog() -> Option<String> {
     Some(f.to_string_lossy().into_owned())
 }
 
+/// File > Import's file dialog: a FreeCAD document, or a model file a part can read.
+fn import_dialog() -> Option<String> {
+    // each extension as it's written and in capitals: some pickers match them by case
+    let both = |xs: &[&str]| -> Vec<String> {
+        xs.iter()
+            .flat_map(|x| [x.to_string(), x.to_ascii_uppercase()])
+            .chain(xs.iter().filter(|x| **x == "fcstd").map(|_| "FCStd".to_string()))
+            .collect()
+    };
+    let mut all = vec!["fcstd"];
+    all.extend(crate::import::MODEL_EXTS);
+    let f = rfd::FileDialog::new()
+        .add_filter("FreeCAD and model files", &both(&all))
+        .add_filter("FreeCAD documents (.FCStd)", &both(&["fcstd"]))
+        .add_filter("STEP (.step, .stp)", &both(&["step", "stp"]))
+        .add_filter("IGES (.iges, .igs)", &both(&["iges", "igs"]))
+        .add_filter(
+            "Parasolid (.x_t, .x_b)",
+            &both(&["x_t", "x_b", "xmt_txt", "xmt_bin"]),
+        )
+        .add_filter("OpenCascade (.brep)", &both(&["brep"]))
+        .pick_file()?;
+    Some(f.to_string_lossy().into_owned())
+}
+
 /// The system's file dialog.
 fn open_dialog() -> Option<String> {
     let f = rfd::FileDialog::new()
-        .add_filter("Parts and drawings", &["fg", "dwg", "DWG"])
+        .add_filter(
+            "Parts, drawings and models",
+            &[
+                "fg", "dwg", "DWG", "step", "stp", "STEP", "STP", "igs", "iges", "x_t", "x_b", "brep", "stl",
+                "3mf", "obj", "FCStd", "fcstd", "FCSTD",
+            ],
+        )
         .add_filter("Forge parts", &["fg"])
         .add_filter("DWG drawings", &["dwg", "DWG"])
+        .add_filter(
+            "Models: STEP, IGES, Parasolid, BREP, STL, 3MF, OBJ",
+            crate::gui::gui_docs::MODEL_EXTS,
+        )
+        // imported (File > Import's dialog), not opened
+        .add_filter("FreeCAD documents (.FCStd)", &["FCStd", "fcstd", "FCSTD"])
         .pick_file()?;
     Some(f.to_string_lossy().into_owned())
 }
@@ -465,6 +622,17 @@ impl ApplicationHandler for App {
     }
 
     fn user_event(&mut self, _: &ActiveEventLoop, _: ()) {
+        if let Some(attachment) = &self.attachment
+            && let Ok(got) = attachment.result.try_recv()
+        {
+            let PendingDatasheet { path, id, .. } = self.attachment.take().unwrap();
+            if let (Some(bytes), Some(l)) = (got, &mut self.live) {
+                if let Err(why) = bytes.and_then(|b| l.gui.attach_pdf(&path, &id, &b)) {
+                    l.gui.shell.status = why;
+                }
+                l.window.request_redraw();
+            }
+        }
         if let Some(d) = &self.save_as
             && let Ok(got) = d.try_recv()
         {
@@ -483,8 +651,24 @@ impl ApplicationHandler for App {
                     w.write_gen += 1;
                     w.exported += 1;
                 }
-                l.gui.shell.status = said;
+                l.gui.export_said(said);
                 l.window.request_redraw();
+            }
+        }
+        if let Some(d) = &self.import_pick
+            && let Ok(got) = d.try_recv()
+        {
+            self.import_pick = None;
+            if let (Some(path), Some(l)) = (got, &mut self.live) {
+                l.gui.import_file(&path);
+            }
+        }
+        if let Some(d) = &self.import_folder
+            && let Ok(got) = d.try_recv()
+        {
+            self.import_folder = None;
+            if let (Some(dir), Some(l)) = (got, &mut self.live) {
+                l.gui.import_folder(&dir);
             }
         }
         if let Some(d) = &self.dialog
@@ -549,7 +733,8 @@ impl ApplicationHandler for App {
                 let taken = picture
                     && l.gui.shell.agent.tab == crate::shell::agent::SideTab::Agent
                     && std::fs::read(path).is_ok_and(|b| l.gui.agent_picture(b));
-                if !taken {
+                // over Home, Documents imports it (egui has the drop, and where it landed)
+                if !taken && !l.gui.shell.home_active() {
                     l.gui.open(&path.to_string_lossy());
                 }
                 redraw = true;
@@ -691,8 +876,11 @@ pub fn run(
         next: None,
         times,
         dialog: None,
+        import_pick: None,
+        import_folder: None,
         save_as: None,
         exported: None,
+        attachment: None,
         present,
         run_until: run_for.map(|s| Instant::now() + std::time::Duration::from_secs_f64(s)),
         spin,

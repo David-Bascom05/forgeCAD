@@ -108,6 +108,25 @@ pub fn face_area(body: &Body, f: FaceId) -> Result<f64, MassError> {
         .map_err(|why| MassError { face: f, why })
 }
 
+/// The volume flux through just these faces, about `about`, and its error bound: the part of the
+/// body's volume they carry. Two bodies that differ only in some faces differ in volume by those
+/// faces' fluxes, taken about the same point.
+pub fn faces_volume(
+    body: &Body,
+    faces: &[FaceId],
+    about: Point3,
+    size: f64,
+) -> Result<(f64, f64), MassError> {
+    let (mut v, mut e) = (0.0, 0.0);
+    for &f in faces {
+        let (got, err) =
+            face_integrals(body, f, about, size.max(1e-9), REL).map_err(|why| MassError { face: f, why })?;
+        v += got[0];
+        e += err[0];
+    }
+    Ok((v, e))
+}
+
 pub fn mass_rel(body: &Body, rel: f64) -> Result<MassProps, MassError> {
     // moments about a point inside the part keep the cancellation small
     let n = body.vertices.len().max(1) as f64;

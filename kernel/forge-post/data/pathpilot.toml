@@ -21,6 +21,8 @@ tool_change = ["T{t} M06 G43 H{h}"]
 spindle_cw = "S{rpm} M03"
 spindle_ccw = "S{rpm} M04"
 spindle_stop = "M05"
+program_stop = "M00"
+optional_stop = "M01"
 wcs = "G{n}"
 wcs_first = 54
 wcs_count = 6
@@ -216,6 +218,13 @@ status = "refused"
 note = "G84 dwells 0.5 s per 1000 rpm at the bottom when P is left out, and whether P0 is accepted is not stated: refused"
 
 [[dialect.cite]]
+key = "program_stop"
+source = "https://tormach.com/machine-codes/program-stop-and-program-end-m00-m01-m02-and-m30"
+taken = "2026-11-30"
+where = "Tormach: Program Stop and Program End (M00, M01, M02, M30), web; whole page (the program_close citation's page)"
+note = "M00 program stop"
+
+[[dialect.cite]]
 key = "retract_home"
 status = "refused"
 note = "G28 goes to a user-stored position (G28.1), not a fixed home: refused (end with a rapid to clearance)"
@@ -247,3 +256,10 @@ source = "https://tormach.com/g-code-formatting-reference"
 taken = "2026-11-23"
 where = "Tormach: G-Code Formatting Reference (PathPilot machine code library), web page, undated; Number format"
 note = "the number format reads decimals (inch feed increment not stated): 2 written"
+
+[[dialect.cite]]
+key = "optional_stop"
+source = "https://tormach.com/machine-codes/program-stop-and-program-end-m00-m01-m02-and-m30"
+taken = "2026-11-30"
+where = "Tormach: Program Stop and Program End (M00, M01, M02, M30), web; whole page (the program_stop citation's page)"
+note = "M01 optional program stop"

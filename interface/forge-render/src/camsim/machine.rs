@@ -252,8 +252,18 @@ impl MachineView {
             r: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             p: self.run.shift,
         };
-        // part (doc) → part (machine) → base, inverted
-        f.then(&shift).inverse()
+        // part (doc) → part (machine) → base, inverted; an indexed setup's doc frame is the
+        // part's turned (`MachineRun::turn`): setup → part as modelled first
+        match self.run.turn {
+            Some(t) => {
+                let back = Rigid {
+                    r: t.inverse().m,
+                    p: [0.0; 3],
+                };
+                f.then(&shift).then(&back).inverse()
+            }
+            None => f.then(&shift).inverse(),
+        }
     }
 
     /// The joints' values at t, by name, for the panel.
@@ -281,14 +291,82 @@ impl MachineView {
             let i = self.tl.seg_at(t)?;
             Some(self.tl.segs[i].op as usize)
         };
-        for c in &self.run.contacts.contacts {
+        // one issue per contact (a pair of bodies), at its first move, its span marked to its
+        // last: a static contact (a vise into a trunnion support) meets on every move, and is
+        // still one contact, as certification counts it
+        let mut groups: Vec<(&forge_machine::collide::Contact, f64, f64, usize)> = Vec::new();
+        // the machine's: a pair with a machine body (the tool against the stock and the
+        // workholding is the certified checks', exact; as certification's machine check takes it)
+        let mine = |x: &str| self.run.def.bodies.iter().any(|b| b.name == x);
+        // and any contact on an index's swing (no translation of the tool over the part: not
+        // G2/G3's)
+        let swing: Vec<usize> = self
+            .run
+            .text
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| forge_cam_lang::release::is_index_block(l))
+            .map(|(i, _)| i + 1)
+            .collect();
+        for c in self
+            .run
+            .contacts
+            .contacts
+            .iter()
+            .filter(|c| mine(&c.a) || mine(&c.b) || swing.contains(&c.line))
+        {
             let g = &segs[c.segment];
-            let (s, word) = match c.verdict {
-                Verdict::Hit { s, .. } => (s, "hits"),
-                Verdict::Near { s0, .. } => (s0, "comes within the clearance of"),
+            let s = match c.verdict {
+                Verdict::Hit { s, .. } => s,
+                Verdict::Near { s0, .. } => s0,
                 Verdict::Clear => continue,
             };
             let t = g.t0 + s * g.t_stop.max(g.t_min);
+            match groups.iter_mut().find(|x| x.0.a == c.a && x.0.b == c.b) {
+                Some(x) => {
+                    x.2 = x.2.max(g.t0 + g.t_stop.max(g.t_min));
+                    x.3 += 1;
+                    // a hit anywhere makes the contact's verdict a hit
+                    if matches!(c.verdict, Verdict::Hit { .. }) && !matches!(x.0.verdict, Verdict::Hit { .. })
+                    {
+                        x.0 = c;
+                    }
+                }
+                None => groups.push((c, t, t, 1)),
+            }
+        }
+        let machine = self.run.def.called().to_string();
+        for (c, t, last, n) in groups {
+            let g = &segs[c.segment];
+            let one = |x: f64| {
+                let s = format!("{:.1}", (x * 10.0).round() / 10.0);
+                s.trim_end_matches(".0").to_string()
+            };
+            let (s, word) = match c.verdict {
+                Verdict::Hit { s, .. } => (s, "hits".to_string()),
+                Verdict::Near { s0, gap_lo, .. } if gap_lo < 0.0 => {
+                    (s0, format!("may reach {} mm into", one(-gap_lo)))
+                }
+                Verdict::Near { s0, .. } => {
+                    (s0, format!("comes within {} mm of", one(self.run.def.clearance)))
+                }
+                Verdict::Clear => continue,
+            };
+            // what meets the machine first, the machine's body after it (as certification says it)
+            let (job, body) = if mine(&c.a) && !mine(&c.b) {
+                (&c.b, &c.a)
+            } else {
+                (&c.a, &c.b)
+            };
+            let (b, a) = (
+                self.run.called(job),
+                format!("the machine's {}", self.run.called(body)),
+            );
+            let moves = if n == 1 {
+                String::new()
+            } else {
+                format!(", in {n} moves")
+            };
             out.push(Marker {
                 op: op_at(t),
                 setup: self.setup,
@@ -305,14 +383,15 @@ impl MachineView {
                 },
                 t,
                 text: format!(
-                    "line {}: {} {word} {} (posted program on {})",
-                    c.line, c.b, c.a, self.run.def.name
+                    "line {}: {b} {word} {a}{moves} (posted program on {machine})",
+                    c.line
                 ),
-                row: format!("line {} \u{b7} {} {word} {}", c.line, c.b, c.a),
+                row: format!("line {} \u{b7} {b} {word} {a}{moves}", c.line),
                 tool: String::new(),
                 part: String::new(),
                 region: None,
                 planned: false,
+                until: (last > t).then_some(last),
             });
         }
         for v in &self.run.tl.violations {
@@ -372,6 +451,7 @@ impl MachineView {
                 part: String::new(),
                 region: None,
                 planned: false,
+                until: None,
             });
         }
         // the workholding off the table: the work offset (`at:`) puts its base above the table
@@ -402,6 +482,7 @@ impl MachineView {
                 part: String::new(),
                 region: None,
                 planned: false,
+                until: None,
             });
         }
         out.sort_by(|a, b| a.t.total_cmp(&b.t));
@@ -573,6 +654,9 @@ pub enum Source {
     /// A workholding's `Fixture::boxes()`: for a model body, the box about its faces (it can
     /// reach past the body), which the machine run checks today.
     Boxes,
+    /// A body's containing envelope: boxes holding the maker's mesh grown by its sag (checked
+    /// where the mesh is not here: forge_machine_lang::collision_trees).
+    Envelope,
     None,
 }
 
@@ -589,9 +673,10 @@ pub struct BodySources {
 /// Every body of `def`: its drawn source and its checked source. The drawn side takes the
 /// models a machine is drawn with: the user's own and forgecad's shipped ones (`user`), or the
 /// shipped ones alone (the same on every computer: the test's count). The checked side is what
-/// `Cam::machine_run`'s check takes: a body's real part where forge_machine_lang::real_trees
-/// compiled it (collide::check_with), else its record's primitives, or nothing for a body the
-/// check leaves out (`check = false`).
+/// `Cam::machine_run`'s check takes (forge_machine_lang::collision_trees): the maker's mesh
+/// where the host has it, else its containing envelope, a body's real part where forgecad ships
+/// no model of it, else its record's primitives, or nothing for a body the check leaves out
+/// (`check = false`).
 pub fn sources(def: &forge_machine::MachineDef, user: bool) -> Vec<BodySources> {
     let dir = if user {
         models_dir(&def.name)
@@ -613,12 +698,14 @@ pub fn sources(def: &forge_machine::MachineDef, user: bool) -> Vec<BodySources> 
         .into_iter()
         .map(|b| b.name)
         .collect();
-    let (trees, _) = forge_machine_lang::real_trees(def, None);
+    let (_, geometry) = forge_machine_lang::collision_trees(def, &forge_machine_lang::host_meshes(&def.name));
+    let index = forge_machine_builder::models::shipped_index(&def.name).unwrap_or_default();
     def.bodies
         .iter()
         .map(|b| {
             let drawn = match models.iter().find(|(body, _)| body == &b.name) {
                 Some((_, f)) => Source::Model(f.clone()),
+                None if b.check && !b.envelope.is_empty() => Source::Envelope,
                 None => match &b.part {
                     Some(p)
                         if forge_machine_builder::make::builtin_part(p)
@@ -630,14 +717,17 @@ pub fn sources(def: &forge_machine::MachineDef, user: bool) -> Vec<BodySources> 
                     _ => Source::Prims,
                 },
             };
-            let checked = if !b.check {
-                Source::None
-            } else if trees.contains_key(&b.name) {
-                Source::Part(b.part.clone().unwrap_or_default())
-            } else if checked.contains(&b.name) {
-                Source::Prims
-            } else {
-                Source::None
+            use forge_machine_lang::Geometry;
+            let checked = match geometry.get(&b.name) {
+                _ if !b.check => Source::None,
+                Some(Geometry::Mesh { .. }) => index
+                    .iter()
+                    .find(|m| m.body.as_deref() == Some(b.name.as_str()))
+                    .map_or(Source::Envelope, |m| Source::Model(m.file.clone())),
+                Some(Geometry::Envelope) => Source::Envelope,
+                Some(Geometry::Part) => Source::Part(b.part.clone().unwrap_or_default()),
+                _ if checked.contains(&b.name) => Source::Prims,
+                _ => Source::None,
             };
             BodySources {
                 body: b.name.clone(),

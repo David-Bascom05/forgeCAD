@@ -26,6 +26,11 @@ inductive Rec
   | line (v : Q3) (f : ℤ)
   | arc (dst : Q3) (c : ℤ × ℤ) (cw : Bool) (f : ℤ)
   | tool (t : ℕ)
+  /-- A work offset (0 = the dialect's first, G54): the axis words after it mean another place,
+  so the printer states every axis again (forge-post `QRec::Wcs`). -/
+  | wcs (n : ℕ)
+  /-- A program stop (M00), between setups for the refixture (forge-post `QRec::Stop`). -/
+  | stop
   deriving DecidableEq, Repr
 
 /-- What the machine does. -/
@@ -34,6 +39,8 @@ inductive Motion
   | feed (v : Q3) (f : ℤ)
   | arc (dst : Q3) (c : ℤ × ℤ) (cw : Bool) (f : ℤ)
   | tool (t : ℕ)
+  | wcs (n : ℕ)
+  | stop
   deriving DecidableEq, Repr
 
 def Rec.motion : Rec → Motion
@@ -41,6 +48,8 @@ def Rec.motion : Rec → Motion
   | .line v f => .feed v f
   | .arc dst c cw f => .arc dst c cw f
   | .tool t => .tool t
+  | .wcs n => .wcs n
+  | .stop => .stop
 
 def motions (p : List Rec) : List Motion := p.map Rec.motion
 
@@ -49,7 +58,8 @@ def nstep (at_ : Option Q3) (m : Motion) : List Motion × Option Q3 :=
   match m with
   | .rapid v | .feed v _ => if at_ = some v then ([], at_) else ([m], some v)
   | .arc dst _ _ _ => ([m], some dst)
-  | .tool _ => ([m], none)
+  | .tool _ | .wcs _ => ([m], none)
+  | .stop => ([m], at_)
 
 def normalizeFrom : Option Q3 → List Motion → List Motion
   | _, [] => []
@@ -68,6 +78,10 @@ structure Block where
   j : Option ℤ := none
   f : Option ℤ := none
   t : Option ℕ := none
+  /-- A work-offset block (G54 + w). -/
+  w : Option ℕ := none
+  /-- A program-stop block (M00). -/
+  m0 : Bool := false
   deriving DecidableEq, Repr
 
 /-- The modal state, the printer's and the control's alike. -/
@@ -103,6 +117,8 @@ def printRec (st : State) : Rec → Option (List Block × State)
                    mode := some g })
     | _, _ => none
   | .tool t => some ([{ t := some t }], { st with x := none, y := none, z := none, mode := none })
+  | .wcs n => some ([{ w := some n }], { st with x := none, y := none, z := none, mode := none })
+  | .stop => some ([{ m0 := true }], st)
 
 /-- A rapid (g = 0) or feed (g = 1) to v, with the feed for g = 1. `faulty` is forge-post's order
 at 155e2f2: the mode committed before a null move is dropped. -/
@@ -141,9 +157,11 @@ def print_faulty (p : List Rec) : Option (List Block) := printFrom true {} p
 
 /-- One block, as the control reads it: `none` is the reader's refusal. -/
 def readBlock (st : State) (b : Block) : Option (List Motion × State) :=
-  match b.t with
-  | some t => some ([.tool t], { st with x := none, y := none, z := none, mode := none })
-  | none =>
+  match b.t, b.w, b.m0 with
+  | some t, _, _ => some ([.tool t], { st with x := none, y := none, z := none, mode := none })
+  | none, some n, _ => some ([.wcs n], { st with x := none, y := none, z := none, mode := none })
+  | none, none, true => some ([.stop], st)
+  | none, none, false =>
     let mode := b.g.or st.mode
     let feed := b.f.or st.feed
     if b.x = none ∧ b.y = none ∧ b.z = none then
@@ -247,6 +265,16 @@ theorem step (st : State) (hc : Coherent st) (r : Rec) (bs : List Block) (st' : 
     obtain ⟨rfl, rfl⟩ := hp
     refine ⟨?_, ?_, fun rest => ?_⟩ <;> simp_all [Coherent, State.pos, nstep, Rec.motion,
         readFrom, readBlock, bind_append_eq_map]
+  | wcs n =>
+    simp only [printOne, printRec, Option.some.injEq] at hp
+    obtain ⟨rfl, rfl⟩ := hp
+    refine ⟨?_, ?_, fun rest => ?_⟩ <;> simp_all [Coherent, State.pos, nstep, Rec.motion,
+        readFrom, readBlock, bind_append_eq_map]
+  | stop =>
+    simp only [printOne, printRec, Option.some.injEq] at hp
+    obtain ⟨rfl, rfl⟩ := hp
+    refine ⟨?_, ?_, fun rest => ?_⟩ <;> simp_all [Coherent, State.pos, nstep, Rec.motion,
+        readFrom, readBlock, bind_append_eq_map]
 
 theorem roundTrip_from (p : List Rec) : ∀ (st : State) (bs : List Block), Coherent st →
     printFrom false st p = some bs → readFrom st bs = some (normalizeFrom st.pos (motions p)) := by
@@ -268,6 +296,37 @@ program's motions, less its null moves. -/
 theorem round_trip (p : List Rec) (bs : List Block) (h : print p = some bs) :
     read bs = some (normalize (motions p)) :=
   roundTrip_from p {} bs (Or.inl ⟨rfl, rfl, rfl⟩) h
+
+/-! ### Setups apart: the work offsets and stops survive the round trip -/
+
+/-- A work offset or a program stop: the marks forge-cam-lang's `setup_records` reads. -/
+def Motion.isMark : Motion → Bool
+  | .wcs _ | .stop => true
+  | _ => false
+
+/-- The program's marks, in order. -/
+def marks (ms : List Motion) : List Motion := ms.filter Motion.isMark
+
+theorem marks_nstep (at_ : Option Q3) (m : Motion) :
+    marks (nstep at_ m).1 = marks [m] := by
+  cases m <;> simp only [nstep] <;> split_ifs <;> rfl
+
+theorem marks_normalizeFrom : ∀ (at_ : Option Q3) (ms : List Motion),
+    marks (normalizeFrom at_ ms) = marks ms
+  | _, [] => rfl
+  | at_, m :: ms => by
+    rw [normalizeFrom, marks, List.filter_append, ← marks, ← marks, marks_nstep,
+      marks_normalizeFrom]
+    simp only [marks, List.filter_cons, List.filter_nil]
+    split <;> rfl
+
+/-- **The text has the records' work offsets and stops, in order**: the control reads back exactly
+the marks the program's records have, so `setup_records`, checking each op's span of records
+against its setup's offset and a stop between setups, checks the text (with `round_trip`). -/
+theorem marks_round_trip (p : List Rec) (bs : List Block) (h : print p = some bs) :
+    (read bs).map marks = some (marks (motions p)) := by
+  rw [round_trip p bs h]
+  simp [normalize, marks_normalizeFrom]
 
 /-! ### The printer as of 155e2f2 -/
 

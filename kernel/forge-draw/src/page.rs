@@ -20,6 +20,9 @@ pub enum Pen {
     Border,
     /// A sick annotation: its model reference is gone (Inventor's magenta).
     Sick,
+    /// A user-specified annotation line width in micrometres.
+    Annotation(u32),
+    BoldText,
 }
 
 impl Pen {
@@ -27,7 +30,8 @@ impl Pen {
     pub fn width(self) -> f64 {
         match self {
             Pen::Visible | Pen::Cut | Pen::Border => 0.5,
-            Pen::Hidden | Pen::Sick => 0.35,
+            Pen::Annotation(um) => f64::from(um) / 1000.,
+            Pen::BoldText | Pen::Hidden | Pen::Sick => 0.35,
             Pen::Tangent | Pen::Center | Pen::Phantom | Pen::Thin | Pen::Hatch => 0.25,
         }
     }
@@ -56,7 +60,7 @@ impl Pen {
             Pen::Tangent => "TANGENT",
             Pen::Center => "CENTER",
             Pen::Phantom => "PHANTOM",
-            Pen::Thin => "DIM",
+            Pen::Thin | Pen::Annotation(_) | Pen::BoldText => "DIM",
             Pen::Hatch => "HATCH",
             Pen::Cut => "SECTION",
             Pen::Border => "BORDER",
@@ -113,6 +117,39 @@ pub struct Page {
     /// Filled polygons (arrowheads, the projection symbol's).
     pub fills: Vec<(Pen, Vec<Point2>)>,
     pub texts: Vec<Text>,
+}
+
+impl Page {
+    /// The page `k` times the size: its geometry, fills, texts and their heights (pens kept).
+    pub fn scaled(&self, k: f64) -> Page {
+        let m = crate::geom2::Place::new(Point2::ORIGIN, k);
+        Page {
+            w: self.w * k,
+            h: self.h * k,
+            strokes: self
+                .strokes
+                .iter()
+                .map(|s| Stroke {
+                    pen: s.pen,
+                    geom: s.geom.placed(&m),
+                })
+                .collect(),
+            fills: self
+                .fills
+                .iter()
+                .map(|(pen, pts)| (*pen, pts.iter().map(|p| m.point(*p)).collect()))
+                .collect(),
+            texts: self
+                .texts
+                .iter()
+                .map(|t| Text {
+                    at: m.point(t.at),
+                    h: t.h * k,
+                    ..t.clone()
+                })
+                .collect(),
+        }
+    }
 }
 
 /// How wide `text` is at cap height `h` in Helvetica (the PDF's base font), from its widths.

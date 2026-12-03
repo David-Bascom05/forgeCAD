@@ -4,6 +4,7 @@
 pub mod annot;
 pub mod dwg;
 pub mod dxf;
+pub mod dxf_read;
 pub mod fits;
 pub mod gdt;
 pub mod geom2;
