@@ -347,6 +347,111 @@ fn uv_scale(s: &Surface) -> (f64, f64) {
 }
 
 /// Grid steps for points inside a face, where the surface curves in both directions.
+/// An intersection curve's interior samples at fewer equal steps than one per chain link (`old`,
+/// what `edge_segments` asks), where that is enough: each step's chord, between the edge's ends or
+/// the curve's own points (`IntCurve::eval`, as `sample_interior` makes them), holds every chain
+/// point from the link before the step to the link after it within `chord - sag` (the true curve
+/// lies within `sag` of its chain's links, and a link whose ends lie within d of the chord lies
+/// within d of it: so the true curve lies within `chord` of the chord), and turns no more than
+/// half of `max_angle` from it at any of them. This bounds the angle between any two tangents.
+/// And both surfaces' normals at those chain points stay within half of `max_angle` of their
+/// normals at the first of them: a boundary chord is never split by the face's refinement, so the
+/// faces' triangles along it must not need to turn further than one chord allows (a curve running
+/// nearly along a small cylinder's axis turns its tangent far slower than the cylinder's normal
+/// turns under it). Fewest steps first (as many links to a step as the sag allows, `sqrt(chord / sag)`), more by half again until they hold; None where only `old` holds,
+/// for a closed chain, or with `old-sampling`. VF-5_40_SS_TR #252821's slots: chains of 2,000
+/// links over 6 mm put 4,845 points micrometres apart on a plane whose chord is 1 mm, and its
+/// boundary could not be recovered within its budget.
+fn chain_samples(
+    c: &forge_geom::intcurve::IntCurve,
+    range: forge_math::Interval,
+    old: usize,
+    start: forge_math::Point3,
+    end: forge_math::Point3,
+    chord: f64,
+    max_angle: f64,
+) -> Option<Vec<forge_math::Point3>> {
+    if cfg!(feature = "old-sampling") || c.closed || c.sag >= chord || old < 3 {
+        return None;
+    }
+    let links = c.pts.len().checked_sub(1)?;
+    let (lo, hi) = (range.lo, range.hi);
+    if !(lo >= 0.0 && hi <= links as f64 && lo < hi) {
+        return None;
+    }
+    let room = chord - c.sag;
+    let cos_turn = forge_math::dmath::cos(0.5 * max_angle);
+    // each chain point's unit normal on each surface, for the points any chord can reach (a
+    // chord's far end, `lo + dt * n`, can round past `hi`: its ceiling one point further)
+    let first = (lo.floor() as usize).min(links);
+    let last = (hi.ceil() as usize).saturating_add(1).min(links);
+    let unit = |v: forge_math::Vec3| {
+        let l = v.length();
+        (l > 0.0 && l.is_finite()).then(|| v * (1.0 / l))
+    };
+    let normals: Vec<(forge_math::Vec3, forge_math::Vec3)> = (first..=last)
+        .map(|i| Some((unit(c.a.gradient(c.pts[i]))?, unit(c.b.gradient(c.pts[i]))?)))
+        .collect::<Option<_>>()?;
+    let normal = |i: usize| normals[i - first];
+    let per = (chord / c.sag.max(forge_math::tol::LINEAR)).sqrt();
+    let mut n = ((range.width() / per).ceil() as usize).max(2);
+    while n < old {
+        let dt = range.width() / n as f64;
+        let inner: Vec<forge_math::Point3> = (1..n).map(|k| c.eval(lo + dt * k as f64)).collect();
+        let at = |k: usize| match k {
+            0 => start,
+            k if k == n => end,
+            k => inner[k - 1],
+        };
+        let holds = (0..n).all(|k| {
+            let (a, b) = (at(k), at(k + 1));
+            let ab = b - a;
+            let len2 = ab.dot(ab);
+            if len2 <= 0.0 {
+                return false;
+            }
+            let dir = ab * (1.0 / len2.sqrt());
+            let (t0, t1) = (lo + dt * k as f64, lo + dt * (k + 1) as f64);
+            let (i0, i1) = ((t0.floor() as usize).min(links), (t1.ceil() as usize).min(links));
+            let (ra, rb) = normal(i0);
+            (i0..=i1).all(|i| {
+                let (na, nb) = normal(i);
+                if na.dot(ra) < cos_turn || nb.dot(rb) < cos_turn {
+                    return false;
+                }
+                let p = c.pts[i];
+                // the distance from the segment ab
+                let s = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
+                let off = (p - (a + ab * s)).length();
+                off <= room && c.tans[i].dot(dir) >= cos_turn
+            })
+        });
+        if holds {
+            return Some(inner);
+        }
+        n += n.div_ceil(2);
+    }
+    None
+}
+
+/// A cylinder's row spacing (`dv`, along its axis), no closer than the chord tolerance needs. Rows
+/// 2 r du apart keep its triangles shapely, but under a radius smaller than the chord the whole
+/// cylinder lies within the tolerance of a flat strip and rows buy no accuracy (no chord across it
+/// strays, so nothing is refined): a 0.025 mm fillet 663 mm long (ST-30-35Y #716088) was 50,000
+/// rows, and a solid of such fillets ran its drawing's budget out. Rows still bound how far a long
+/// straight boundary edge's chord reaches across the band's triangles when it is put in (recovering
+/// it costs about the square of the rows it passes: EC-1600ZT #263173's 2.5 m rails of 0.8 mm
+/// radius, at rows 2 c max_angle apart, still 3,277 rows each and the budget run out). There rows
+/// are 4 chords apart: some 430 on such a rail. At r >= c nothing changes. (`old-sampling`: as
+/// before.)
+fn row_floor(r: f64, dv: f64, q: &Quality) -> f64 {
+    if cfg!(feature = "old-sampling") || r >= q.chord {
+        dv
+    } else {
+        dv.max(4.0 * q.chord)
+    }
+}
+
 fn interior_steps(s: &Surface, q: &Quality, cylinder_axial_mm: Option<f64>) -> Option<(f64, f64)> {
     match s {
         Surface::Plane(_) => None,
@@ -355,10 +460,13 @@ fn interior_steps(s: &Surface, q: &Quality, cylinder_axial_mm: Option<f64>) -> O
         // into ones as long, and leave triangles across two columns: 3.5 chords deep;
         // research/mesh-bounds/)
         Surface::Cylinder(c) => {
-            let angle = arc_step(c.radius, q);
-            // Axial spacing is independent of radial chord error: a cylinder
-            // is straight along v. This option leaves angular/trim cuts alone.
-            Some((angle, cylinder_axial_mm.unwrap_or(2.0 * c.radius * angle)))
+            let du = arc_step(c.radius, q);
+            // Axial spacing is independent of radial chord error: a cylinder is straight along v.
+            // The solver's sizing (`cylinder_axial_mm`) sets it where asked; else the row floor.
+            Some((
+                du,
+                cylinder_axial_mm.unwrap_or_else(|| row_floor(c.radius, 2.0 * c.radius * du, q)),
+            ))
         }
         Surface::Cone(c) => {
             let r = c.radius.max(1.0);
@@ -401,6 +509,7 @@ fn line_curvatures(d: &forge_geom::surface::SurfDeriv) -> (f64, f64) {
 /// A procedural face's surface sampled at the nodes of an 8 x 8 split of its parameter box: per
 /// node the lengths per unit of u and of v, and the tightest radii along each (a blend bends
 /// across, hardly along; a corner patch curves tightly in a corner and gently elsewhere).
+#[derive(Clone)]
 struct Nodes {
     lo: Point2,
     hi: Point2,
@@ -613,6 +722,7 @@ type Counts = [[(usize, usize); G]; G];
 /// A procedural face's bounds on its bending over each cell of the G x G split of its parameter
 /// box (see `Bend`), over the cells round each (a point's nearest on the surface lies within a
 /// cell of it), and over the box grown by half each way.
+#[derive(Clone)]
 struct Cells {
     lo: Point2,
     hi: Point2,
@@ -913,11 +1023,33 @@ fn quad(b: [f64; 3], h: (f64, f64)) -> f64 {
 
 /// Mesh vertices joined along edges: `nbr[start[v]..start[v + 1]]` are v's neighbours, and
 /// `edges[on[v]..on[v + 1]]` the edges v lies on.
+#[derive(Default)]
 struct Segments {
     start: Vec<u32>,
     nbr: Vec<u32>,
     on: Vec<u32>,
     edges: Vec<u32>,
+}
+
+impl Segments {
+    /// Vertex `v`'s neighbours along edges (as `mesh_face` reads them: none past the last).
+    fn nbr_of(&self, v: u32) -> &[u32] {
+        let v = v as usize;
+        if v + 1 < self.start.len() {
+            &self.nbr[self.start[v] as usize..self.start[v + 1] as usize]
+        } else {
+            &[]
+        }
+    }
+    /// The edges vertex `v` lies on.
+    fn edges_of(&self, v: u32) -> &[u32] {
+        let v = v as usize;
+        if v + 1 < self.on.len() {
+            &self.edges[self.on[v] as usize..self.on[v + 1] as usize]
+        } else {
+            &[]
+        }
+    }
 }
 
 /// A watertight mesh of a body: each edge is cut once and both faces share
@@ -1139,7 +1271,313 @@ fn tessellate_with(
     straight_chord_limit: Option<f64>,
     cylinder_axial_mm: Option<f64>,
 ) -> Result<TriMesh, TessError> {
-    let mut mesh = TriMesh::default();
+    draw(
+        body,
+        q,
+        mend,
+        parameters,
+        (straight_chord_limit, cylinder_axial_mm),
+        true,
+    )
+}
+
+/// `tessellate_tolerant` with every drawing again drawn whole, every face of it (none taken from
+/// the drawing before): what the drawing again of only the faces it changes must equal, bit for
+/// bit (the tests' check of it).
+#[doc(hidden)]
+pub fn tessellate_tolerant_whole(body: &Body, q: &Quality) -> Result<TriMesh, TessError> {
+    if body.dead > 0 {
+        return tessellate_tolerant_whole(&body.compact(), q);
+    }
+    let _b = (body.from_file && !forge_geom::budget::limited()).then(|| forge_geom::budget::scoped(MESH));
+    draw(body, q, body.from_file, None, (None, None), false)
+}
+
+/// How many faces a drawing again has taken from the drawing before, so far (the tests' look).
+#[doc(hidden)]
+pub fn faces_taken_again() -> u64 {
+    TAKEN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static TAKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// What one drawing of a body leaves for the next (`tessellate_once`): the next draws again only
+/// the faces whose boundary it changes, and takes every other face's triangles from this one.
+#[derive(Default)]
+struct Drawn {
+    /// The mesh, as far as the drawing got.
+    mesh: TriMesh,
+    /// Each edge's samples, its faces' crossings cut (empty: the faces were not reached).
+    samples: Vec<Vec<(f64, u32)>>,
+    segments: Segments,
+    /// Each face drawn, where a later drawing may take it (empty where none will).
+    faces: Vec<Option<FaceDrawn>>,
+}
+
+/// A face as a drawing drew it: its triangles and its own new vertices in that drawing's mesh.
+struct FaceDrawn {
+    tris: std::ops::Range<usize>,
+    own: std::ops::Range<u32>,
+    tangled: bool,
+    unsettled: bool,
+    /// What drawing it spent, and whether some of the budget was left after it: then no `over`
+    /// was true while it was drawn.
+    spent: u64,
+    clear: bool,
+}
+
+/// Whether a face drawn before (with none of its inputs changed: `face_map`) is what drawing it
+/// here would give: with no budget, always; with one, where none ran out drawing it before and
+/// more than it spent is left here. Its drawing is then the same computation, spending the same,
+/// no `over` true in it either way, and so is charged here what it spent, at its place.
+/// (This rests on `mesh_face`'s spend being a fixed function of its inputs, as `map_until` also
+/// assumes: a cache that charges only when first filled, filled inside `mesh_face`, would break
+/// it. NURBS `seeds`, the one such cache, is filled by `prepare_face` before any face is drawn.)
+fn takes(d: &FaceDrawn) -> bool {
+    !forge_geom::budget::limited() || (d.clear && forge_geom::budget::left() > d.spent)
+}
+
+/// A face's vertices in a drawing before (`prev`) to this drawing's, where nothing its drawing
+/// reads changed: each of its edges' samples the same parameters and points, the vertices
+/// numbered in the same order, the same edges at each and the same of its vertices beside each
+/// along them (`Segments`, as `mesh_face` asks it), its triangles on those and its own vertices
+/// only. `mesh_face` then draws it as before, vertex numbers aside: it reads the boundary's
+/// points and compares and orders vertex numbers, nothing else of them. Sorted, both ways.
+fn face_map(
+    body: &Body,
+    f: FaceId,
+    prev: &Drawn,
+    d: &FaceDrawn,
+    samples: &[Vec<(f64, u32)>],
+    positions: &[forge_math::Point3],
+    segments: &Segments,
+) -> Option<Vec<(u32, u32)>> {
+    if prev.samples.len() != samples.len() {
+        return None;
+    }
+    let same = |a: forge_math::Point3, b: forge_math::Point3| {
+        a.x.to_bits() == b.x.to_bits() && a.y.to_bits() == b.y.to_bits() && a.z.to_bits() == b.z.to_bits()
+    };
+    let mut map: Vec<(u32, u32)> = Vec::new();
+    for &l in &body.face(f).loops {
+        for c in body.lp(l).coedges() {
+            let e = body.coedge(c).edge.index();
+            let (a, b) = (&prev.samples[e], &samples[e]);
+            if a.len() != b.len() {
+                return None;
+            }
+            for (x, y) in a.iter().zip(b) {
+                if x.0.to_bits() != y.0.to_bits()
+                    || !same(prev.mesh.positions[x.1 as usize], positions[y.1 as usize])
+                {
+                    return None;
+                }
+                map.push((x.1, y.1));
+            }
+        }
+    }
+    map.sort_unstable();
+    map.dedup();
+    if map.windows(2).any(|w| w[0].0 >= w[1].0 || w[0].1 >= w[1].1) {
+        return None;
+    }
+    let to = |x: u32| map.binary_search_by_key(&x, |p| p.0).ok().map(|k| map[k].1);
+    let from = |y: u32| map.binary_search_by_key(&y, |p| p.1).ok().map(|k| map[k].0);
+    let (s0, s1) = (&prev.segments, segments);
+    for &(x, y) in &map {
+        let (n0, n1) = (s0.nbr_of(x), s1.nbr_of(y));
+        if s0.edges_of(x) != s1.edges_of(y)
+            || n0.iter().any(|&w| to(w).is_some_and(|w| !n1.contains(&w)))
+            || n1.iter().any(|&w| from(w).is_some_and(|w| !n0.contains(&w)))
+        {
+            return None;
+        }
+    }
+    if prev.mesh.triangles[d.tris.clone()]
+        .iter()
+        .flatten()
+        .any(|&i| !d.own.contains(&i) && to(i).is_none())
+    {
+        return None;
+    }
+    Some(map)
+}
+
+/// A face drawn before (`prev`'s `d`), put out again: its own vertices numbered from here on, its
+/// boundary's by `map` (`face_map`), as `mesh_face` would put it out.
+fn put_again(prev: &Drawn, d: &FaceDrawn, map: &[(u32, u32)], f: FaceId, out: &mut impl Out) {
+    TAKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let first = out.len() as u32;
+    for &p in &prev.mesh.positions[d.own.start as usize..d.own.end as usize] {
+        out.add_vertex(p);
+    }
+    if d.unsettled {
+        out.unsettled(f.0);
+    }
+    let tris = &prev.mesh.triangles[d.tris.clone()];
+    out.reserve(tris.len());
+    for t in tris {
+        let t = t.map(|i| {
+            if d.own.contains(&i) {
+                first + (i - d.own.start)
+            } else {
+                map[map
+                    .binary_search_by_key(&i, |p| p.0)
+                    .expect("a vertex face_map maps")]
+                .1
+            }
+        });
+        out.tri(t, f.0);
+    }
+}
+
+/// `tessellate_with`'s drawings (`partial`: a drawing again takes the faces it does not change
+/// from the one before; else it draws every face again).
+fn draw(
+    body: &Body,
+    q: &Quality,
+    mend: bool,
+    parameters: Option<&mut Vec<Vec<f64>>>,
+    (straight_chord_limit, cylinder_axial_mm): (Option<f64>, Option<f64>),
+    partial: bool,
+) -> Result<TriMesh, TessError> {
+    // an intersection curve with fewer chords (`chain_samples`) can lay a thin face's boundary
+    // across itself where its chain did not (a face drawn so parts from the next), and a face
+    // zipped from its boundary alone is refined no further (HRP-2 #366427: a 46 mm triangle across
+    // a curved face, 9.8 mm off it). Each such face's coarsened edges take their old samples
+    // again (as do the coarsened edges of a face along an open mesh edge, or unsettled: neither is
+    // a mesh within the chord), and the body is drawn again, once
+    // A first drawing that fails, while any edge was coarsened, is drawn again with every edge
+    // sampled as before; a second drawing that still leaves such faces too: the last drawing is
+    // then always the old sampling's, so this never fails or draws worse where that did not.
+    // Drawn again, the edges' samples are made and the faces' crossings cut as in a drawing from
+    // nothing, and a face whose boundary that leaves as it was (`face_map`) is taken from the
+    // drawing before rather than drawn (`partial`): a face's triangles depend on its boundary
+    // alone, so the mesh is the one drawing it whole gives, bit for bit, at a fraction of its
+    // cost (ds-40y: its 1,491-face body drawn again took 1,431 faces, 0.06 s of 0.12 s; one whose
+    // first drawing ran its budget out, 84 faces up to the one that did, 0.8 s of 6 s).
+    let mut keep = vec![false; body.edges.len()];
+    // each drawing under a budget of its own, and only the one kept charged: a body drawn twice
+    // spends no more for it (ST-28:28Y #436428 and VF-1 #478688 ran a read's budget out so). A
+    // face taken from the drawing before is charged what it spent there, at its place (`takes`):
+    // every drawing spends what drawing it whole would, and runs out where that would
+    // (each attempt's edge parameters its own: only the kept attempt's are handed back; a capped
+    // drawing's faces test the whole mesh's count, so it draws every face again)
+    let want = parameters.is_some();
+    let reuse = partial && !want;
+    let attempt = |keep: &[bool], prev: Option<&Drawn>| {
+        let any = std::cell::Cell::new(false);
+        let mut drawn = Drawn::default();
+        let mut run = || {
+            let mut local = Vec::new();
+            tessellate_once(
+                body,
+                q,
+                mend,
+                keep,
+                want.then_some(&mut local),
+                (straight_chord_limit, cylinder_axial_mm),
+                &any,
+                (prev.filter(|_| reuse), reuse),
+                &mut drawn,
+            )
+            .map(|x| (x, local))
+        };
+        let (spent, got) = if !forge_geom::budget::limited() {
+            (0, run())
+        } else {
+            forge_geom::budget::isolated(forge_geom::budget::left(), run)
+        };
+        (spent, drawn, got, any.get())
+    };
+    // the faces flagged (tangled, zipped, along an open edge, unsettled): their coarsened edges
+    // to keep; whether any was added
+    let flag = |keep: &mut [bool], tangled: Vec<u32>, coarse: &[bool], open: Vec<usize>| {
+        let mut again = false;
+        let mut faces = tangled;
+        faces.extend(open.into_iter().map(|f| f as u32));
+        faces.sort_unstable();
+        faces.dedup();
+        for f in faces {
+            for &l in &body.face(FaceId(f)).loops {
+                for c in body.lp(l).coedges() {
+                    let e = body.coedge(c).edge.index();
+                    if coarse[e] && !keep[e] {
+                        keep[e] = true;
+                        again = true;
+                    }
+                }
+            }
+        }
+        again
+    };
+    let all = vec![true; body.edges.len()];
+    // the last drawing: every edge sampled as before
+    let last = |prev: &Drawn, parameters: Option<&mut Vec<Vec<f64>>>| {
+        let (spent, drawn, got, _) = attempt(&all, Some(prev));
+        forge_geom::budget::spend_many(spent);
+        let (_, used) = got?;
+        if let Some(p) = parameters {
+            p.extend(used);
+        }
+        Ok(drawn.mesh)
+    };
+    let (spent, mut drawn, first, any) = attempt(&keep, None);
+    let ((tangled, coarse, open), mut used) = match first {
+        Ok(x) => x,
+        Err(e) if !any => {
+            forge_geom::budget::spend_many(spent);
+            return Err(e);
+        }
+        Err(_) => return last(&drawn, parameters),
+    };
+    let mut spent = spent;
+    if flag(&mut keep, tangled, &coarse, open) {
+        let (s2, again, second, _) = attempt(&keep, Some(&drawn));
+        match second {
+            Ok(((tangled, coarse, open), u)) => {
+                (spent, drawn, used) = (s2, again, u);
+                if flag(&mut keep, tangled, &coarse, open) {
+                    return last(&drawn, parameters);
+                }
+            }
+            Err(_) => return last(&drawn, parameters),
+        }
+    }
+    forge_geom::budget::spend_many(spent);
+    if let Some(p) = parameters {
+        p.extend(used);
+    }
+    Ok(drawn.mesh)
+}
+
+/// `tessellate_with` once, into `out` (its mesh, as far as it got, and what a drawing again may
+/// take from it): the faces drawn tangled or zipped, the edges sampled with fewer chords than one
+/// per chain link, and the faces along an open mesh edge or unsettled (where any edge was);
+/// `keep`: edges to sample as before. `prev`: a drawing before, whose faces this one takes where
+/// it leaves their boundaries as they were (`face_map`); `record`: what of this one's faces a
+/// drawing after may take, where any edge was coarsened (one may follow).
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn tessellate_once(
+    body: &Body,
+    q: &Quality,
+    mend: bool,
+    keep: &[bool],
+    parameters: Option<&mut Vec<Vec<f64>>>,
+    (straight_chord_limit, cylinder_axial_mm): (Option<f64>, Option<f64>),
+    any_coarse: &std::cell::Cell<bool>,
+    (prev, record): (Option<&Drawn>, bool),
+    out: &mut Drawn,
+) -> Result<(Vec<u32>, Vec<bool>, Vec<usize>), TessError> {
+    let mut tangled: Vec<u32> = Vec::new();
+    let mut open: Vec<usize> = Vec::new();
+    let mut coarse = vec![false; body.edges.len()];
+    let Drawn {
+        mesh,
+        samples: drawn_samples,
+        segments: drawn_segments,
+        faces: drawn_faces,
+    } = out;
     let vertex_index: Vec<u32> = body.vertices.iter().map(|v| mesh.add_vertex(v.point)).collect();
 
     // per edge: its parameter samples and their mesh indices (ends are the body's vertices)
@@ -1171,9 +1609,29 @@ fn tessellate_with(
                 error: CdtError::Internal(Fault::EdgeTooFine),
             });
         }
+        // an intersection curve whose chain is far finer than the chord: as few chords as hold
+        // (`chain_samples`), each worked out once
+        let floored = match &edge.curve {
+            Curve::Intersection(c) if !keep[e.index()] => chain_samples(
+                c,
+                edge.range,
+                n,
+                body.vertex(edge.start).point,
+                body.vertex(edge.end).point,
+                if fine { 0.5 * q.chord } else { q.chord },
+                q.max_angle,
+            ),
+            _ => None,
+        };
+        coarse[e.index()] = floored.is_some();
+        any_coarse.set(any_coarse.get() | floored.is_some());
+        let n = floored.as_ref().map_or(n, |x| x.len() + 1);
         let mut s = Vec::with_capacity(n + 1);
         s.push((edge.range.lo, vertex_index[edge.start.index()]));
-        edge.curve.sample_interior(edge.range, n, &mut trig, &mut pts);
+        match floored {
+            Some(x) => pts = x,
+            None => edge.curve.sample_interior(edge.range, n, &mut trig, &mut pts),
+        }
         if let Curve::Hyperbola(_) = edge.curve {
             edge.curve.sample_params(edge.range, n, &mut params);
         }
@@ -1210,7 +1668,7 @@ fn tessellate_with(
             continue;
         }
         let f = FaceId(i as u32);
-        let prep = prepare_face(body, f, &samples.of, q, &mesh)
+        let prep = prepare_face(body, f, &samples.of, q, mesh)
             .map_err(|error| TessError::Face { face: f, error })?;
         let tired = mend && {
             drawn[i] += 1;
@@ -1219,7 +1677,7 @@ fn tessellate_with(
         let cuts = if tired {
             Vec::new()
         } else {
-            uncross(body, &prep, &samples, &mesh, mend).map_err(|error| TessError::Face { face: f, error })?
+            uncross(body, &prep, &samples, mesh, mend).map_err(|error| TessError::Face { face: f, error })?
         };
         if cuts.is_empty() {
             preps[i] = Some(prep);
@@ -1237,7 +1695,7 @@ fn tessellate_with(
         }
         let mut changed = Vec::new();
         for cut in cuts {
-            samples.apply(body, cut, &mut mesh, &mut changed);
+            samples.apply(body, cut, mesh, &mut changed);
         }
         for e in changed {
             for &c in &body.edge(forge_topo::EdgeId(e as u32)).coedges {
@@ -1247,7 +1705,8 @@ fn tessellate_with(
             }
         }
     }
-    let edge_samples = samples.of;
+    *drawn_samples = samples.of;
+    let edge_samples = &*drawn_samples;
 
     // every mesh segment an edge's own samples make, as each sample's neighbours along its edges
     // (start offsets, then neighbours): a face's inner chord must never repeat one (four
@@ -1255,7 +1714,7 @@ fn tessellate_with(
     // edge between two other faces
     let nv = mesh.positions.len();
     let mut start = vec![0u32; nv + 1];
-    for s in &edge_samples {
+    for s in edge_samples {
         for w in s.windows(2) {
             start[w[0].1 as usize + 1] += 1;
             start[w[1].1 as usize + 1] += 1;
@@ -1266,7 +1725,7 @@ fn tessellate_with(
     }
     let mut fill = start.clone();
     let mut nbr = vec![0u32; start[nv] as usize];
-    for s in &edge_samples {
+    for s in edge_samples {
         for w in s.windows(2) {
             let (a, b) = (w[0].1 as usize, w[1].1 as usize);
             nbr[fill[a] as usize] = b as u32;
@@ -1276,7 +1735,7 @@ fn tessellate_with(
         }
     }
     let mut on = vec![0u32; nv + 1];
-    for s in &edge_samples {
+    for s in edge_samples {
         for &(_, v) in s {
             on[v as usize + 1] += 1;
         }
@@ -1292,55 +1751,289 @@ fn tessellate_with(
             fill[v as usize] += 1;
         }
     }
-    let segments = Segments {
+    *drawn_segments = Segments {
         start,
         nbr,
         on,
         edges,
     };
-    for (i, prep) in preps.into_iter().enumerate() {
-        let f = FaceId(i as u32);
-        let prep = prep.expect("every face drawn");
-        let first_triangle = mesh.triangles.len();
-        mesh_face(
-            body,
-            f,
-            prep,
-            &segments,
-            q,
-            (mend, parameters.is_some(), cylinder_axial_mm),
-            &mut mesh,
-        )
-        .map_err(|error| TessError::Face { face: f, error })?;
-        if cylinder_axial_mm.is_some()
-            && let Surface::Cylinder(cylinder) = &body.face(f).surface
-            && mesh.triangles[first_triangle..].iter().any(|triangle| {
-                !cylinder_triangle_holds(cylinder, triangle.map(|i| mesh.positions[i as usize]), q.chord)
+    let segments = &*drawn_segments;
+    // the faces a drawing before drew that this one leaves as they were, and where a drawing
+    // after may want this one's
+    let maps: Vec<Option<Vec<(u32, u32)>>> = match prev {
+        Some(prev) if !prev.faces.is_empty() => (0..nf)
+            .map(|i| {
+                let d = prev.faces[i].as_ref()?;
+                face_map(
+                    body,
+                    FaceId(i as u32),
+                    prev,
+                    d,
+                    edge_samples,
+                    &mesh.positions,
+                    segments,
+                )
             })
-        {
-            return Err(TessError::Face {
-                face: f,
-                error: CdtError::Internal(Fault::CylinderChordUncertified),
-            });
-        }
-        if parameters.is_some()
-            && (mesh.positions.len() > PARAMETER_MESH_NODES
-                || mesh.triangles.len() > 2 * PARAMETER_MESH_NODES)
-        {
-            return Err(TessError::Face {
-                face: f,
-                error: CdtError::Internal(Fault::EdgeTooFine),
-            });
-        }
+            .collect(),
+        _ => Vec::new(),
+    };
+    let again = |i: usize| {
+        Some((prev?, maps.get(i)?.as_deref()?)).map(|(p, m)| (p, p.faces[i].as_ref().expect("mapped"), m))
+    };
+    let record = record && coarse.iter().any(|&c| c);
+    if record {
+        *drawn_faces = (0..nf).map(|_| None).collect();
     }
-    if let Some(parameters) = parameters {
-        parameters.extend(edge_samples.iter().map(|s| s.iter().map(|&(t, _)| t).collect()));
+    // only a file's body: a model's parts are drawn on all cores already (a drawing's views,
+    // an assembly's parts), and helpers started inside those only crowd them (the rack drawing's
+    // 68 parts: 4.7 s became 7.2 s, 63 s in a debug build). Not a capped (parameter) drawing:
+    // its cap counts the whole mesh's vertices as face after face adds them.
+    if mend && body.from_file && parameters.is_none() && preps.len() >= PAR_FACES {
+        let preps: Vec<Box<Prep>> = preps.into_iter().map(|p| p.expect("every face drawn")).collect();
+        // a file's faces on all cores, each into its own part of the mesh (new vertices numbered
+        // after the mesh's), as face after face under the drawing's budget would draw them
+        // (`budget::map_until`: to the first face that fails, its cylinder chord check included),
+        // put together in face order with their new vertices numbered on from the faces' before:
+        // the mesh one by one makes
+        let nb = mesh.positions.len() as u32;
+        let base = &mesh.positions;
+        let outs = forge_geom::budget::map_until(
+            preps.len(),
+            |k| {
+                let f = FaceId(k as u32);
+                let mut out = FaceOut {
+                    base,
+                    part: TriMesh::default(),
+                };
+                if let Some((prev, d, map)) = again(k)
+                    && takes(d)
+                {
+                    forge_geom::budget::spend_many(d.spent);
+                    put_again(prev, d, map, f, &mut out);
+                    return Ok((out.part, d.tangled, d.spent, d.clear));
+                }
+                let before = forge_geom::budget::left();
+                let t = mesh_face(
+                    body,
+                    f,
+                    preps[k].clone(),
+                    segments,
+                    q,
+                    (mend, false, cylinder_axial_mm),
+                    &mut out,
+                )?;
+                let after = forge_geom::budget::left();
+                if cylinder_axial_mm.is_some()
+                    && let Surface::Cylinder(cylinder) = &body.face(f).surface
+                    && out.part.triangles.iter().any(|triangle| {
+                        !cylinder_triangle_holds(cylinder, triangle.map(|i| out.pos(i)), q.chord)
+                    })
+                {
+                    return Err(CdtError::Internal(Fault::CylinderChordUncertified));
+                }
+                Ok((out.part, t, before - after, after > 0))
+            },
+            Result::is_err,
+        );
+        for (k, out) in outs.into_iter().enumerate() {
+            let (part, t, spent, clear) = out.map_err(|error| TessError::Face {
+                face: FaceId(k as u32),
+                error,
+            })?;
+            if t {
+                tangled.push(k as u32);
+            }
+            let (t0, v0, unsettled) = (
+                mesh.triangles.len(),
+                mesh.positions.len(),
+                !part.unsettled.is_empty(),
+            );
+            let shift = mesh.positions.len() as u32 - nb;
+            mesh.positions.extend(part.positions);
+            mesh.triangles.extend(
+                part.triangles
+                    .into_iter()
+                    .map(|t| t.map(|i| if i >= nb { i + shift } else { i })),
+            );
+            mesh.face_of.extend(part.face_of);
+            mesh.unsettled.extend(part.unsettled);
+            if record {
+                drawn_faces[k] = Some(FaceDrawn {
+                    tris: t0..mesh.triangles.len(),
+                    own: v0 as u32..mesh.positions.len() as u32,
+                    tangled: t,
+                    unsettled,
+                    spent,
+                    clear,
+                });
+            }
+        }
+    } else {
+        for (i, prep) in preps.into_iter().enumerate() {
+            let f = FaceId(i as u32);
+            let prep = prep.expect("every face drawn");
+            let (first_triangle, v0, u0) = (mesh.triangles.len(), mesh.positions.len(), mesh.unsettled.len());
+            let (t, spent, clear) = match again(i) {
+                Some((prev, d, map)) if takes(d) => {
+                    forge_geom::budget::spend_many(d.spent);
+                    put_again(prev, d, map, f, &mut *mesh);
+                    (d.tangled, d.spent, d.clear)
+                }
+                _ => {
+                    let before = forge_geom::budget::left();
+                    let t = mesh_face(
+                        body,
+                        f,
+                        prep,
+                        segments,
+                        q,
+                        (mend, parameters.is_some(), cylinder_axial_mm),
+                        &mut *mesh,
+                    )
+                    .map_err(|error| TessError::Face { face: f, error })?;
+                    let after = forge_geom::budget::left();
+                    (t, before - after, after > 0)
+                }
+            };
+            if t {
+                tangled.push(f.0);
+            }
+            if cylinder_axial_mm.is_some()
+                && let Surface::Cylinder(cylinder) = &body.face(f).surface
+                && mesh.triangles[first_triangle..].iter().any(|triangle| {
+                    !cylinder_triangle_holds(cylinder, triangle.map(|i| mesh.positions[i as usize]), q.chord)
+                })
+            {
+                return Err(TessError::Face {
+                    face: f,
+                    error: CdtError::Internal(Fault::CylinderChordUncertified),
+                });
+            }
+            if parameters.is_some()
+                && (mesh.positions.len() > PARAMETER_MESH_NODES
+                    || mesh.triangles.len() > 2 * PARAMETER_MESH_NODES)
+            {
+                return Err(TessError::Face {
+                    face: f,
+                    error: CdtError::Internal(Fault::EdgeTooFine),
+                });
+            }
+            if record {
+                drawn_faces[i] = Some(FaceDrawn {
+                    tris: first_triangle..mesh.triangles.len(),
+                    own: v0 as u32..mesh.positions.len() as u32,
+                    tangled: t,
+                    unsettled: mesh.unsettled.len() > u0,
+                    spent,
+                    clear,
+                });
+            }
+        }
+        if let Some(parameters) = parameters {
+            parameters.extend(edge_samples.iter().map(|s| s.iter().map(|&(t, _)| t).collect()));
+        }
     }
     mesh.edges = edge_samples
         .iter()
         .map(|s| s.iter().map(|&(_, v)| v).collect())
         .collect();
-    Ok(mesh)
+    // and the faces along an open mesh edge (they do not meet there) or left unsettled (refined
+    // only as far as its cap): theirs are not meshes within the chord either
+    if coarse.iter().any(|&c| c) {
+        let open_edges = mesh.open_edges();
+        if !open_edges.is_empty() {
+            for (t, tri) in mesh.triangles.iter().enumerate() {
+                for k in 0..3 {
+                    if open_edges.binary_search(&(tri[k], tri[(k + 1) % 3])).is_ok() {
+                        open.push(mesh.face_of[t] as usize);
+                        break;
+                    }
+                }
+            }
+        }
+        open.extend(mesh.unsettled.iter().map(|&f| f as usize));
+    }
+    Ok((tangled, coarse, open))
+}
+
+/// A file's body of at least this many faces has its faces drawn on all cores.
+const PAR_FACES: usize = 16;
+
+/// Where a face's triangles go ([`mesh_face`]): the whole mesh, or a face's own part of it.
+trait Out {
+    /// Vertex `i`'s position.
+    fn pos(&self, i: u32) -> forge_math::Point3;
+    /// How many vertices there are.
+    fn len(&self) -> usize;
+    fn add_vertex(&mut self, p: forge_math::Point3) -> u32;
+    /// Drops the vertices from `n` on (all added since there were `n`).
+    fn truncate(&mut self, n: usize);
+    fn reserve(&mut self, n: usize);
+    /// A triangle of face `f`.
+    fn tri(&mut self, t: [u32; 3], f: u32);
+    fn unsettled(&mut self, f: u32);
+}
+
+impl Out for TriMesh {
+    fn pos(&self, i: u32) -> forge_math::Point3 {
+        self.positions[i as usize]
+    }
+    fn len(&self) -> usize {
+        self.positions.len()
+    }
+    fn add_vertex(&mut self, p: forge_math::Point3) -> u32 {
+        TriMesh::add_vertex(self, p)
+    }
+    fn truncate(&mut self, n: usize) {
+        self.positions.truncate(n);
+    }
+    fn reserve(&mut self, n: usize) {
+        self.triangles.reserve(n);
+        self.face_of.reserve(n);
+    }
+    fn tri(&mut self, t: [u32; 3], f: u32) {
+        self.triangles.push(t);
+        self.face_of.push(f);
+    }
+    fn unsettled(&mut self, f: u32) {
+        self.unsettled.push(f);
+    }
+}
+
+/// A face's own part of a mesh: the mesh's vertices so far (`base`, shared), and the face's new
+/// vertices, numbered after them, and triangles, in `part`.
+struct FaceOut<'a> {
+    base: &'a [forge_math::Point3],
+    part: TriMesh,
+}
+
+impl Out for FaceOut<'_> {
+    fn pos(&self, i: u32) -> forge_math::Point3 {
+        let i = i as usize;
+        match i.checked_sub(self.base.len()) {
+            None => self.base[i],
+            Some(k) => self.part.positions[k],
+        }
+    }
+    fn len(&self) -> usize {
+        self.base.len() + self.part.positions.len()
+    }
+    fn add_vertex(&mut self, p: forge_math::Point3) -> u32 {
+        self.part.positions.push(p);
+        (self.len() - 1) as u32
+    }
+    fn truncate(&mut self, n: usize) {
+        self.part.positions.truncate(n - self.base.len());
+    }
+    fn reserve(&mut self, n: usize) {
+        Out::reserve(&mut self.part, n);
+    }
+    fn tri(&mut self, t: [u32; 3], f: u32) {
+        Out::tri(&mut self.part, t, f);
+    }
+    fn unsettled(&mut self, f: u32) {
+        self.part.unsettled.push(f);
+    }
 }
 
 /// A change to the edges' samples, so a face's boundary chords stop crossing.
@@ -1583,6 +2276,7 @@ fn crossing(body: &Body, samples: &Samples, mesh: &TriMesh, s: [u32; 2], t: [u32
 }
 
 /// A face's boundary drawn flat for its triangulation, and the layout it is drawn in.
+#[derive(Clone)]
 struct Prep {
     su: f64,
     sv: f64,
@@ -1830,9 +2524,12 @@ fn mesh_face(
     segments: &Segments,
     q: &Quality,
     (mend, capped, cylinder_axial_mm): (bool, bool, Option<f64>),
-    mesh: &mut TriMesh,
-) -> Result<(), CdtError> {
+    mesh: &mut impl Out,
+) -> Result<bool, CdtError> {
     let face = body.face(f);
+    // drawn as its boundary lies, crossing itself where laid flat (parted from the next face), or
+    // zipped from its boundary alone: either way only as good as its boundary's samples
+    let mut tangled = false;
     let surface = &face.surface;
     let Prep {
         su,
@@ -1853,17 +2550,14 @@ fn mesh_face(
         && !matches!(surface, Surface::Procedural(_))
         && let Some(tris) = strips(surface, &uv, &global, q, mesh)
     {
-        mesh.triangles.reserve(tris.len());
-        mesh.face_of.reserve(tris.len());
+        mesh.reserve(tris.len());
         for [a, b, c] in tris {
             if a == b || b == c || c == a {
                 continue;
             }
-            mesh.triangles
-                .push(if face.same_sense { [a, b, c] } else { [a, c, b] });
-            mesh.face_of.push(f.0);
+            mesh.tri(if face.same_sense { [a, b, c] } else { [a, c, b] }, f.0);
         }
-        return Ok(());
+        return Ok(false);
     }
 
     // a swept face square in its parameters (a blend cut square at its ends): a grid of columns
@@ -1873,14 +2567,11 @@ fn mesh_face(
     {
         let off = |x, y, p| strays_from(surface, x, y, p, q.chord);
         if let Some(tris) = proc_strips(pr, &uv, &global, &n.want(surface, q, true), q.chord, &off, mesh) {
-            mesh.triangles.reserve(tris.len());
-            mesh.face_of.reserve(tris.len());
+            mesh.reserve(tris.len());
             for [a, b, c] in tris {
-                mesh.triangles
-                    .push(if face.same_sense { [a, b, c] } else { [a, c, b] });
-                mesh.face_of.push(f.0);
+                mesh.tri(if face.same_sense { [a, b, c] } else { [a, c, b] }, f.0);
             }
-            return Ok(());
+            return Ok(false);
         }
     }
 
@@ -1949,12 +2640,7 @@ fn mesh_face(
                         .ceil()
                         .max(1.0) as usize;
                     if capped
-                        && mesh
-                            .positions
-                            .len()
-                            .saturating_add(interior.len())
-                            .saturating_add(nu)
-                            > PARAMETER_MESH_NODES
+                        && mesh.len().saturating_add(interior.len()).saturating_add(nu) > PARAMETER_MESH_NODES
                     {
                         return Err(CdtError::Internal(Fault::FaceTooFine));
                     }
@@ -1968,8 +2654,7 @@ fn mesh_face(
                 let nv = ((hi.y - lo.y) / dv).ceil().max(1.0) as usize;
                 // (a file's bad number can ask for any grid at all)
                 if nu.saturating_mul(nv) > MAX_EDGE_CUTS
-                    || (capped
-                        && mesh.positions.len().saturating_add(nu.saturating_mul(nv)) > PARAMETER_MESH_NODES)
+                    || (capped && mesh.len().saturating_add(nu.saturating_mul(nv)) > PARAMETER_MESH_NODES)
                 {
                     return Err(CdtError::Internal(Fault::FaceTooFine));
                 }
@@ -2032,8 +2717,7 @@ fn mesh_face(
     // each point's position is worked out once, however many edges and rounds test it (the
     // boundary's and the grid's are known already)
     let mut node_index: Vec<u32> = Vec::new();
-    let mut known: Vec<Option<forge_math::Point3>> =
-        global.iter().map(|&g| Some(mesh.positions[g as usize])).collect();
+    let mut known: Vec<Option<forge_math::Point3>> = global.iter().map(|&g| Some(mesh.pos(g))).collect();
     if let Some(g) = &grid {
         node_index = g.place(surface, mesh);
         // a staircase runs over placed nodes only; on a file's face it can reach one that is not
@@ -2046,11 +2730,7 @@ fn mesh_face(
             return Err(CdtError::Internal(Fault::StaircaseOffNodes));
         }
         for cycle in g.cycles.borrow().iter() {
-            known.extend(
-                cycle
-                    .iter()
-                    .map(|&(i, j)| Some(mesh.positions[node_index[g.id(i, j)] as usize])),
-            );
+            known.extend(cycle.iter().map(|&(i, j)| Some(mesh.pos(node_index[g.id(i, j)]))));
         }
     }
     let cache = std::cell::RefCell::new(known);
@@ -2258,6 +2938,9 @@ fn mesh_face(
         [lp] if interior.is_empty() && twice.is_empty() => zip(&scaled, lp, &strays),
         _ => None,
     };
+    // a zipped face is triangles straight between its boundary's samples, refined no further:
+    // only as close to its surface as its boundary is dense
+    tangled |= zipped.is_some();
     // (a file's face whose refinement does not settle is drawn as far as it got, and said to be)
     let mut settled = true;
     let mut far = |tangled: bool| -> Result<Triangulation, CdtError> {
@@ -2283,7 +2966,10 @@ fn mesh_face(
         Ok(t) => t,
         // a file's edges that meet only within their tolerance can cross in the plane of the
         // triangulation: drawn as they are, the mesh parts from the next face by that little
-        Err(_) if mend => far(true)?,
+        Err(_) if mend => {
+            tangled = true;
+            far(true)?
+        }
         Err(e) => {
             if let Some(path) = std::env::var_os("FORGE_CDT_DUMP") {
                 let pts: Vec<String> = scaled.iter().map(|p| format!("{:e},{:e}", p.x, p.y)).collect();
@@ -2299,7 +2985,7 @@ fn mesh_face(
         }
     };
     if !settled {
-        mesh.unsettled.push(f.0);
+        mesh.unsettled(f.0);
     }
     let mut index = global;
     let known = cache.into_inner();
@@ -2318,14 +3004,12 @@ fn mesh_face(
                 [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)].map(|(x, y)| node_index[g.id(x, y)]);
             for t in [[a, b, c], [a, c, d]] {
                 let t = if face.same_sense { t } else { [t[0], t[2], t[1]] };
-                mesh.triangles.push(t);
-                mesh.face_of.push(f.0);
+                mesh.tri(t, f.0);
             }
         }
     }
 
-    mesh.triangles.reserve(tri.triangles.len());
-    mesh.face_of.reserve(tri.triangles.len());
+    mesh.reserve(tri.triangles.len());
     for t in &tri.triangles {
         let [a, b, c] = t.map(|k| index[k as usize]);
         // two corners on one pole: the triangle collapses to the pole and is dropped
@@ -2334,10 +3018,9 @@ fn mesh_face(
         }
         // counter-clockwise in (u, v) faces along du x dv, the surface's natural normal
         let t = if face.same_sense { [a, b, c] } else { [a, c, b] };
-        mesh.triangles.push(t);
-        mesh.face_of.push(f.0);
+        mesh.tri(t, f.0);
     }
-    Ok(())
+    Ok(tangled)
 }
 
 /// A loop without its runs there and back (`x y x` is `x`), round its end too.
@@ -2688,7 +3371,7 @@ impl Grid {
     }
 
     /// Mesh vertices for every node an inner cell or the staircase uses, row by row.
-    fn place(&self, surface: &Surface, mesh: &mut TriMesh) -> Vec<u32> {
+    fn place(&self, surface: &Surface, mesh: &mut impl Out) -> Vec<u32> {
         let mut index = vec![u32::MAX; (self.nu + 1) * (self.nv + 1)];
         let (mut trig, mut pts) = (Vec::new(), Vec::new());
         for j in 1..self.nv {
@@ -2799,7 +3482,7 @@ fn proc_strips(
     want: &[[(f64, f64); G]; G],
     chord: f64,
     off: &dyn Fn(forge_math::Point3, forge_math::Point3, Point2) -> bool,
-    mesh: &mut TriMesh,
+    mesh: &mut impl Out,
 ) -> Option<Vec<[u32; 3]>> {
     let ([bottom, right, top, left], u0, u1) = rectangle(uv)?;
     let (v0, v1) = (uv[bottom[0]].y, uv[top[0]].y);
@@ -2837,7 +3520,7 @@ fn proc_strips(
         .chain(left[1..].iter().rev().map(|&i| (i, 3)));
     for (i, side) in round {
         outer.push((place(uv[i], side), pts.len()));
-        pts.push((uv[i], mesh.positions[global[i] as usize], i as u32));
+        pts.push((uv[i], mesh.pos(global[i]), i as u32));
     }
     let inner = pts.len();
     // each column of the grid with its chords' middles across, then between each two columns the
@@ -2998,7 +3681,7 @@ fn strips(
     uv: &[Point2],
     global: &[u32],
     q: &Quality,
-    mesh: &mut TriMesh,
+    mesh: &mut impl Out,
 ) -> Option<Vec<[u32; 3]>> {
     let ([bottom, right, top, left], u0, u1) = rectangle(uv)?;
     let eps = 1e-9 * (u1 - u0).max(uv[top[0]].y - uv[bottom[0]].y).max(1.0);
@@ -3035,7 +3718,7 @@ fn strips(
         ((u1 - u0) * len / (r * step)).ceil().max(2.0) as usize
     };
     // each row: (u, mesh index), increasing u
-    let added = mesh.positions.len();
+    let added = mesh.len();
     let mut rows: Vec<Vec<(f64, u32)>> = Vec::with_capacity(left.len());
     let (mut trig, mut pts) = (Vec::new(), Vec::new());
     rows.push(bottom.iter().map(|&i| (uv[i].x, global[i])).collect());
@@ -3077,7 +3760,7 @@ fn strips(
         Surface::Cone(c) => {
             let off = |x: forge_math::Point3| surface.implicit(x).abs() > q.chord;
             tris.iter().any(|t| {
-                let p = t.map(|i| mesh.positions[i as usize]);
+                let p = t.map(|i| mesh.pos(i));
                 off(p[0].lerp(p[1], 0.5).lerp(p[2], 1.0 / 3.0))
                     || (0..3).any(|k| {
                         let m = p[k].lerp(p[(k + 1) % 3], 0.5);
@@ -3097,7 +3780,7 @@ fn strips(
             };
             let sag = |x: forge_math::Point3| surface.implicit(x).abs();
             tris.iter().any(|t| {
-                let p = t.map(|i| mesh.positions[i as usize]);
+                let p = t.map(|i| mesh.pos(i));
                 (0..3).any(|k| sag(p[k].lerp(p[(k + 1) % 3], 0.5)) > q.chord) || {
                     let g = sag(p[0].lerp(p[1], 0.5).lerp(p[2], 1.0 / 3.0));
                     g > q.chord || (g + margin > q.chord && foot_sags(sp.frame.origin, sp.radius, p, q.chord))
@@ -3105,7 +3788,7 @@ fn strips(
             })
         }
         Surface::Torus(tor) => tris.iter().any(|t| {
-            let p = t.map(|i| mesh.positions[i as usize]);
+            let p = t.map(|i| mesh.pos(i));
             let sag = |x: forge_math::Point3| surface.implicit(x).abs();
             (0..3).any(|k| {
                 sag(p[k].lerp(p[(k + 1) % 3], 0.5)) > q.chord
@@ -3116,7 +3799,7 @@ fn strips(
         _ => false,
     };
     if strays {
-        mesh.positions.truncate(added);
+        mesh.truncate(added);
         return None;
     }
     Some(tris)
@@ -3129,6 +3812,114 @@ mod tests {
     use forge_math::rng::Rng;
     use forge_math::{Frame, Point3, Vec3};
     use forge_ops::{Profile, extrude};
+
+    /// A chain running nearly along a small cylinder's axis (the plane x = z / k through a
+    /// cylinder of radius r): its tangent turns far slower than the cylinder's normal under it, so
+    /// coarsening by the tangent alone left boundary chords across 34 degrees of the cylinder
+    /// (independent review of #77). Every chord kept must span at most `max_angle` of it.
+    #[test]
+    #[cfg(not(feature = "old-sampling"))]
+    fn coarsened_chain_bounds_the_surfaces_turn_across_each_chord() {
+        for &(r, k, chord, m) in &[
+            (0.2, 10.0, 0.05, 50usize),
+            (0.04, 10.0, 0.01, 50),
+            (0.04, 10.0, 0.01, 400),
+            (0.1, 10.0, 0.01, 200),
+            (0.025, 20.0, 0.01, 500),
+        ] {
+            let (u0, u1) = (dmath::PI / 2.0 - 0.6, dmath::PI / 2.0 + 0.6);
+            let (points, tangents): (Vec<Point3>, Vec<Vec3>) = (0..=m)
+                .map(|i| {
+                    let u = u0 + (u1 - u0) * i as f64 / m as f64;
+                    let (s, c) = dmath::sin_cos(u);
+                    let t = Vec3::new(-s, c, -k * s);
+                    (Point3::new(r * c, r * s, k * r * c), t * (1.0 / t.length()))
+                })
+                .unzip();
+            let mut sag: f64 = 0.0;
+            for i in 0..m {
+                let l = points[i].distance(points[i + 1]);
+                let turn = dmath::acos_clamped(tangents[i].dot(tangents[i + 1]).clamp(-1.0, 1.0));
+                sag = sag.max(l * turn / 4.0);
+            }
+            let n = Vec3::new(1.0, 0.0, -1.0 / k).normalize().unwrap();
+            let curve = forge_geom::intcurve::IntCurve::new(
+                Surface::Cylinder(forge_geom::Cylinder {
+                    frame: Frame::WORLD,
+                    radius: r,
+                }),
+                Surface::Plane(forge_geom::Plane {
+                    frame: Frame::from_z(Point3::new(0.0, 0.0, 0.0), n),
+                }),
+                points.clone(),
+                tangents,
+                false,
+                sag,
+            );
+            let q = Quality {
+                chord,
+                max_angle: dmath::PI / 12.0,
+            };
+            let range = forge_math::Interval::new(0.0, m as f64);
+            let old = edge_segments(
+                &Curve::Intersection(std::sync::Arc::new(curve.clone())),
+                range,
+                &q,
+                false,
+            );
+            let Some(inner) = chain_samples(&curve, range, old, points[0], points[m], q.chord, q.max_angle)
+            else {
+                continue;
+            };
+            let mut all = vec![points[0]];
+            all.extend(inner.iter().copied());
+            all.push(points[m]);
+            for w in all.windows(2) {
+                let turn = (dmath::atan2(w[1].y, w[1].x) - dmath::atan2(w[0].y, w[0].x)).abs();
+                assert!(
+                    turn <= q.max_angle,
+                    "r {r} k {k} links {m}: a chord across {:.1} degrees of the cylinder",
+                    turn.to_degrees()
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(not(feature = "old-sampling"))]
+    fn coarsened_chain_bounds_the_turn_across_each_chord() {
+        let radius = 100.0;
+        let angle = dmath::PI / 12.0;
+        let (points, tangents) = (0..=1000)
+            .map(|i| {
+                let (s, c) = dmath::sin_cos(i as f64 * dmath::PI / 2000.0);
+                (Point3::new(radius * c, radius * s, 0.0), Vec3::new(-s, c, 0.0))
+            })
+            .unzip();
+        let curve = forge_geom::intcurve::IntCurve::new(
+            Surface::Cylinder(forge_geom::Cylinder {
+                frame: Frame::WORLD,
+                radius,
+            }),
+            Surface::Plane(forge_geom::Plane { frame: Frame::WORLD }),
+            points,
+            tangents,
+            false,
+            0.000056,
+        );
+        let inner = chain_samples(
+            &curve,
+            forge_math::Interval::new(0.0, 1000.0),
+            1000,
+            curve.pts[0],
+            curve.pts[1000],
+            10.0,
+            angle,
+        )
+        .expect("the quarter circle can be coarsened");
+        // These are equal parameter steps around a quarter circle.
+        assert!(dmath::PI / (2.0 * (inner.len() + 1) as f64) <= angle);
+    }
 
     /// A parabola's and a hyperbola's chords stray from them by no more than the chord and turn by
     /// no more than the angle, at every tolerance, near the vertex and far out (where a fixed count

@@ -436,6 +436,8 @@ speed (lazy field or constant table)  @ forge-geom/src/blend.rs|lazy|use std::sy
 speed (cache answering a function of its own key)  @ forge-geom/src/blend.rs|static|static SEEN: Box<[Seen; 256]> = Box::new(
 speed (cache answering a function of its own key)  @ forge-geom/src/blend.rs|static|static SEEN: Box<[Seen]> = (0..1usize << BITS)
 speed (cache answering a function of its own key)  @ forge-geom/src/blend.rs|thread_local|thread_local! {  x 2
+no-output (budget::map_until: what finished items spent, read to give each item started after a budget of what is left less that; an answer is taken only where the spends summed in item order stay below what was left, which no scheduling changes, else the item runs again one by one: the answers are one by one's at any thread count or order; map_answers_as_one_by_one)  @ forge-geom/src/budget.rs|atomic|let done = AtomicU64::new(0);  x 2
+no-output (budget::map_until and each_within (map_prefix, map_all), as above)  @ forge-geom/src/budget.rs|atomic|use std::sync::atomic::{AtomicU64, Ordering};  x 2
 no-output (a read's limit, held by budget::scoped and cleared when it goes, unwinding too; a_read_that_panics_leaves_no_limit_behind)  @ forge-geom/src/budget.rs|static|static LEFT: Cell<u64> = const { Cell::new(u64::MAX) };
 no-output (whether a read's limit lives, set and cleared with LEFT by budget::scoped, unwinding too; what_is_spent_with_no_limit_leaves_none_set)  @ forge-geom/src/budget.rs|static|static LIMITED: Cell<bool> = const { Cell::new(false) };
 no-output (a read's limit, held by budget::scoped and cleared when it goes, unwinding too; a_read_that_panics_leaves_no_limit_behind)  @ forge-geom/src/budget.rs|thread_local|thread_local! {
@@ -565,10 +567,10 @@ no-output (type aliases: a map or set hashed by Mix; each use is reviewed where 
 no-output (type aliases: a map or set hashed by Mix; each use is reviewed where it is declared)  @ forge-math/src/hash.rs|hash-order|pub type MixSet<K> = std::collections::HashSet<K, std::hash::BuildHasherDefault<Mix>>;
 no-output (not a hidden input: ipow is plain IEEE multiplies in compiler-builtins' order, the same bits folded or at run time on every target, tests/ipow.rs; the scan matches the word powi)  @ forge-math/src/ipow.rs|float|powi(self, n)
 no-output (not a hidden input: ipow is plain IEEE multiplies in compiler-builtins' order, the same bits folded or at run time on every target, tests/ipow.rs; the scan matches the word powi)  @ forge-math/src/ipow.rs|float|pub fn powi(x: f64, n: i32) -> f64 {
-no-output (forge_math::par: answers in item order, each a function of its item; the thread count only splits the work)  @ forge-math/src/par.rs|atomic|let next = AtomicUsize::new(0);
+no-output (forge_math::par: answers in item order, each a function of its item; the thread count only splits the work; map_eager the same, every thread from the start)  @ forge-math/src/par.rs|atomic|let next = AtomicUsize::new(0);  x 2
 no-output (test-only, cargo feature force_helpers, off in every shipped build: forces map_adaptive's helpers on, the answers in item order the same either way; STARTED counts them for the test)  @ forge-math/src/par.rs|atomic|static FORCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 no-output (test-only, cargo feature force_helpers, off in every shipped build: forces map_adaptive's helpers on, the answers in item order the same either way; STARTED counts them for the test)  @ forge-math/src/par.rs|atomic|static STARTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-no-output (forge_math::par: answers in item order, each a function of its item; the thread count only splits the work)  @ forge-math/src/par.rs|atomic|use std::sync::atomic::{AtomicUsize, Ordering};
+no-output (forge_math::par: answers in item order, each a function of its item; the thread count only splits the work; map_eager the same, every thread from the start)  @ forge-math/src/par.rs|atomic|use std::sync::atomic::{AtomicUsize, Ordering};  x 2
 speed (picks how many threads run the work, never what an item computes: answers in item order; bits identical at 1, 2, 4 and 16 threads, W1)  @ forge-math/src/par.rs|clock|let start = crate::clock::Instant::now();
 no-output (forge_math::par: answers in item order, each a function of its item; the thread count only splits the work)  @ forge-math/src/par.rs|env|std::env::var("FORGECAD_THREADS")
 no-output (forge_math::par: answers in item order, each a function of its item; the thread count only splits the work)  @ forge-math/src/par.rs|lazy|static CORES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
@@ -590,8 +592,10 @@ no-output (test switch, off unless a test sets it; GROUP only numbers computed()
 no-output (test counter: group numbers for computed())  @ forge-memo/src/lib.rs|static|static NEXT_GROUP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 no-output (test switch, off unless a test sets it; GROUP only numbers computed()'s counts)  @ forge-memo/src/lib.rs|thread_local|std::thread_local! {
 no-output (Weld: entry() lookups only, never iterated; vertices numbered in file order)  @ forge-mesh/src/read.rs|hash-order|at: HashMap<[u64; 3], u32>,
+no-output (test-only count of faces a redraw took again, read only by faces_taken_again(): never by a drawing; differs by thread count)  @ forge-mesh/src/tessellate.rs|atomic|static TAKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 no-output (prints only)  @ forge-mesh/src/tessellate.rs|env|if let Some(path) = std::env::var_os("FORGE_CDT_DUMP") {
 no-output (no iteration order reaches an output; audit)  @ forge-mesh/src/tessellate.rs|hash-order|let mut placed: std::collections::HashMap<(u32, u64, u64), u32> = std::collections::HashMap::new();
+speed (stats counter: faces a redraw took again, for tests only)  @ forge-mesh/src/tessellate.rs|static|static TAKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 no-output (no iteration order reaches an output; audit)  @ forge-model/src/bodies.rs|hash-order|fn split_off(mut b: Body, taken: &HashSet<Name>, salt: impl Fn(Name) -> Name) -> Body {
 no-output (no iteration order reaches an output; audit)  @ forge-model/src/bodies.rs|hash-order|let taken: HashSet<Name> = all_names(&below).collect();
 no-output (no iteration order reaches an output; audit)  @ forge-model/src/bodies.rs|hash-order|let wholes: HashSet<Name> = taken.iter().map(|n| n.whole()).collect();
@@ -775,6 +779,11 @@ no-output (prints only: FORGE_CAM_DEBUG traces each sign refinement to stderr)  
 no-output (prints only: the FORGE_CAM_DEBUG flag, read once)  @ forge-num/src/real.rs|lazy|static DBG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 no-output (prints only: the FORGE_CAM_DEBUG flag, read once)  @ forge-num/src/real.rs|static|static DBG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 no-output (lookups only: get/insert/remove, never iterated; a fixed unseeded hasher, Fx)  @ forge-num/src/real.rs|hash-order|struct Memo(std::collections::HashMap<Key, R, std::hash::BuildHasherDefault<Fx>>);
+no-output (nothing counted unless built with forge-step's `times` feature, which no build of the app or the kernel sets; the counts are per-phase nanoseconds printed by examples/steptimes, never read by a read)  @ forge-step/src/read.rs|atomic|pub static NS: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+no-output (same: the clock is read only inside `times::timed` under the `times` feature, and only to add to NS)  @ forge-step/src/read.rs|clock|let t = std::time::Instant::now();
+no-output (same static as the atomic line above)  @ forge-step/src/read.rs|static|pub static NS: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+no-output (the `times` feature's switch: only whether the clock is read, while counting for examples/steptimes; never read by a read's result)  @ forge-step/src/read.rs|atomic|pub static ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+no-output (the same switch)  @ forge-step/src/read.rs|static|pub static ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 speed (lazy field or constant table: the built-in models, parsed once from data compiled in)  @ forge-workholding/src/model.rs|lazy|static M: OnceLock<Vec<Model>> = OnceLock::new();
 speed (lazy field or constant table: the built-in models, parsed once from data compiled in)  @ forge-workholding/src/model.rs|lazy|use std::sync::OnceLock;
 speed (lazy field or constant table: the built-in models, parsed once from data compiled in)  @ forge-workholding/src/model.rs|static|static M: OnceLock<Vec<Model>> = OnceLock::new();
