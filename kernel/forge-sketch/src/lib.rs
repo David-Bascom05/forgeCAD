@@ -14,7 +14,7 @@ pub mod space;
 mod winding;
 
 pub use arrange::{RegionError, region_at};
-pub use profile::{ExtractError, profiles, profiles_among};
+pub use profile::{ExtractError, profiles, profiles_among, profiles_in_groups};
 pub use sketch::{Constraint, ConstraintId, Entity, EntityId, Sketch, SketchError};
 pub use solve::{Analysis, SolveReport, Status};
 
