@@ -2969,6 +2969,47 @@ fn along_whole(body: &Body, e: EdgeId, curve: &Curve, range: Interval) -> bool {
     })
 }
 
+/// Whether `curve`, taken as running along curved edge `e` because the surface across `e` holds
+/// it, is another branch: where that surface is the other face's plane, `e` lies in both surfaces,
+/// a branch of their meeting itself, and another branch only meets it (a torus's outer equator
+/// in the plane through its inner one). Taken as along it, `e` was imprinted whole by its middle,
+/// out past the plane face: the face's split crossed itself. A branch that runs along any stretch
+/// of `e` is not another one: `e` must lie in the plane at five points, and the curve must leave
+/// it at each of fifteen points along `e` and at each pair of neighbours among sixteen along the
+/// curve (a stretch shorter than both spacings is left to `check` and the volume, which refuse).
+/// Asked only on the retry a crossed split takes (NO_RUN_ON), of edges taken as along, out of
+/// line: at the test that takes them any change cost up to 0.6% in code alone, and on every try
+/// 0.03%.
+#[cold]
+#[inline(never)]
+fn other_branch(body: &Body, e: EdgeId, other: &Surface, curve: &Curve, range: Interval) -> bool {
+    let edge = body.edge(e);
+    let Surface::Plane(p) = other else {
+        return false;
+    };
+    if matches!(edge.curve, Curve::Line(_))
+        || ![0.1, 0.25, 0.5, 0.75, 0.9]
+            .iter()
+            .all(|&x| p.distance(edge.curve.eval(edge.range.lo + edge.range.width() * x)) <= tol::LINEAR)
+    {
+        return false;
+    }
+    let reach = tol::LINEAR.max(body.vertex(edge.start).tol).max(edge.tol);
+    // no point of `e` on the curve
+    let e_off = (1..16).all(|i| {
+        let m = edge
+            .curve
+            .eval(edge.range.lo + edge.range.width() * i as f64 / 16.0);
+        curve.eval(curve.closest(m, range)).distance(m) > reach
+    });
+    // and no two neighbouring points of the curve on `e` (one may be where it crosses)
+    let on_e = |i: usize| {
+        let q = curve.eval(range.lo + range.width() * i as f64 / 15.0);
+        edge.curve.eval(edge.curve.closest(q, edge.range)).distance(q) <= reach
+    };
+    e_off && !(0..15).any(|i| on_e(i) && on_e(i + 1))
+}
+
 /// Whether `curve` passes the middle of edge `e`, not just an end.
 #[cold]
 fn runs_along(body: &Body, e: EdgeId, curve: &Curve, range: Interval) -> bool {
@@ -3638,6 +3679,17 @@ fn trim_in(
     // sides kept is material meeting itself); along a seam the curve adds no edge at all
     if !along.is_empty() {
         for &(k, e, _) in &along {
+            if rung.no_run_on
+                && other_branch(
+                    bodies[k],
+                    e,
+                    &bodies[1 - k].face(faces[1 - k]).surface,
+                    &curve,
+                    range,
+                )
+            {
+                continue;
+            }
             let (body, side) = (bodies[k], sides[k]);
             let edge = body.edge(e);
             let mut marks = vec![edge.range.lo, edge.range.hi];
