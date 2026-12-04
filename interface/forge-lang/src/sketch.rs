@@ -21,7 +21,9 @@ pub struct Sk {
     pub points: Vec<EntityId>,
     pub solved: bool,
     pub dof: usize,
-    anon: usize,
+    /// (u32, beside the two flags: with `text_segs` boxed, `Sk` stays the size it is without
+    /// text, and so does every sketch's allocation)
+    anon: u32,
     /// The block's names and what they were bound to.
     pub named: Vec<(String, crate::eval::Value)>,
     /// Its place in the history.
@@ -35,6 +37,13 @@ pub struct Sk {
     pub nums: Vec<(EntityId, &'static str, crate::values::Num)>,
     /// The solve `finish` came to (its regions worked out once, for this run and the next).
     done: Done,
+    /// A text's segments, in the order made: each with the place of its character in the
+    /// string and its part of the glyph (a composite's component), for its regions.
+    /// None until a text is made, and boxed (one word, not a Vec's three): a sketch without
+    /// text is as large as before texts were kept, so its allocation, and the heap's work around
+    /// it on every part, is unchanged (bracket app/edit +0.4%/+0.2% instructions otherwise).
+    #[allow(clippy::box_collection)]
+    text_segs: Option<Box<Vec<(EntityId, usize, usize)>>>,
 }
 
 /// `Sk`'s solve: no part of what a sketch is (equal and printed as nothing).
@@ -104,6 +113,7 @@ impl Sk {
             free: false,
             nums: vec![],
             done: Done::default(),
+            text_segs: None,
         }
     }
 
@@ -742,6 +752,99 @@ impl Sk {
                 p
             })
             .collect())
+    }
+
+    /// The regions of a list of loops: each loop's segments a group per part of its glyph (a
+    /// text's; anything else one part), each element's parts overlapping as they will and the
+    /// elements kept apart (`forge_sketch::profiles_in_groups`), named as `profile` names them.
+    /// Two characters meeting is `Text GlyphsMeet`, naming them.
+    pub fn profiles_grouped<'a>(
+        &self,
+        elements: impl Iterator<Item = &'a [EntityId]>,
+        span: Span,
+    ) -> R<Vec<Profile>> {
+        let text = self.text_segs();
+        let part = |e: EntityId| {
+            text.binary_search_by_key(&e, |t| t.0)
+                .map_or((usize::MAX, 0), |k| (text[k].1, text[k].2))
+        };
+        let mut groups: Vec<(usize, Vec<EntityId>)> = Vec::new();
+        let mut ordinary = Vec::new();
+        for (k, el) in elements.enumerate() {
+            let first = groups.len();
+            for &e in el.iter() {
+                let (character, p) = part(e);
+                if character == usize::MAX {
+                    ordinary.push(e);
+                    continue;
+                }
+                match groups[first..].iter_mut().find(|g| part(g.1[0]).1 == p) {
+                    Some(g) => g.1.push(e),
+                    None => groups.push((k, vec![e])),
+                }
+            }
+        }
+        if groups.is_empty() {
+            return self.profiles_among(&ordinary, span);
+        }
+        if !ordinary.is_empty() {
+            // All ordinary contours form one region set so an inner contour remains a hole.
+            groups.push((usize::MAX, ordinary));
+        }
+        let solved = match &self.done.0 {
+            Some(d) if d.out.same_bits(&self.s) => &d.out,
+            _ => &self.s,
+        };
+        let ps = forge_sketch::profiles_in_groups(solved, &groups).map_err(|error| match error {
+            forge_sketch::ExtractError::Meet { a, b } => {
+                const PIECE: u64 = 0xffff << 48;
+                let (ca, cb) = (part(EntityId(a.0 & !PIECE)).0, part(EntityId(b.0 & !PIECE)).0);
+                if ca == usize::MAX || cb == usize::MAX {
+                    return Error::SketchProfile {
+                        span,
+                        sketch: self.id.clone(),
+                        error,
+                    };
+                }
+                crate::feat_error::FeatError::Text {
+                    span,
+                    problem: crate::feat_error::TextProblem::GlyphsMeet {
+                        a: ca.min(cb),
+                        b: ca.max(cb),
+                    },
+                }
+                .into()
+            }
+            error => Error::SketchProfile {
+                span,
+                sketch: self.id.clone(),
+                error,
+            },
+        })?;
+        const PIECE: u64 = 0xffff << 48;
+        Ok(ps
+            .into_iter()
+            .map(|(_, mut p)| {
+                for l in &mut p.loops {
+                    for g in &mut l.segments {
+                        let (piece, e) = (g.1 & PIECE, EntityId(g.1 & !PIECE));
+                        g.1 = piece | self.seg_id(e);
+                    }
+                }
+                p
+            })
+            .collect())
+    }
+
+    /// A text's segments, in the order made: each with the place of its character in the string
+    /// and its part of the glyph. Empty for a sketch with no text.
+    pub fn text_segs(&self) -> &[(EntityId, usize, usize)] {
+        self.text_segs.as_deref().map_or(&[], Vec::as_slice)
+    }
+
+    /// Records a text's segment (`text_segs`).
+    pub fn push_text_seg(&mut self, seg: (EntityId, usize, usize)) {
+        self.text_segs.get_or_insert_default().push(seg);
     }
 
     /// What the solved sketch is as forge-model keeps it.

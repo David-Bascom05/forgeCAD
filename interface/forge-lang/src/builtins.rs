@@ -1800,7 +1800,8 @@ pub(crate) fn profile_of(
 /// A profile argument's sketch, its regions, and the entities they were taken from.
 type Regions = (Rc<RefCell<Sk>>, Vec<forge_ops::Profile>, Vec<EntityId>);
 
-/// The regions a list of loops of one sketch (a sketch text) bound, only they.
+/// Ordinary loops nest together. A text glyph groups its own components so overlapping
+/// components within a glyph are filled while adjacent glyphs remain distinct.
 pub(crate) fn profiles_of(xs: &[Value], span: Span) -> R<Regions> {
     // regions by their points (`[S.region(at: a), S.region(at: b)]`): each its own face
     if !xs.is_empty()
@@ -1863,7 +1864,17 @@ pub(crate) fn profiles_of(xs: &[Value], span: Span) -> R<Regions> {
         want: Ty::Sketch,
         found: Ty::List,
     })?;
-    let ps = sk.borrow().profiles_among(&ids, span)?;
+    let sketch = sk.borrow();
+    let ps = if sketch.text_segs().is_empty() {
+        sketch.profiles_among(&ids, span)?
+    } else {
+        let elements = xs.iter().filter_map(|x| match x {
+            Value::Ent(e) => Some(e.loop_segs.as_slice()),
+            _ => None,
+        });
+        sketch.profiles_grouped(elements, span)?
+    };
+    drop(sketch);
     Ok((sk, ps, ids))
 }
 
