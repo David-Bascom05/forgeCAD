@@ -20,6 +20,82 @@ pub struct Cutter {
     pub r: f64,
     dr: f64,
     h: Vec<f32>,
+    /// Per sample: the kind of surface the envelope leaves there (`Surf`, from its slope: the
+    /// cut surface's normal against the tool's axis).
+    cls: Vec<u8>,
+}
+
+/// The kind of surface a cut leaves in a column, from the cutter's envelope where it made the
+/// column's top: the angle between that surface's normal (the cutter's own normal at the
+/// contact, which the swept envelope shares) and the tool's axis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum Surf {
+    /// Within `FLOOR_DEG` of square to the axis: cut by the tool's end.
+    Floor = 0,
+    /// Within `FLOOR_DEG` of parallel to the axis: cut by the tool's side (a column's side
+    /// faces, where neighbours stand apart, are walls too).
+    Wall = 1,
+    /// Between, cut by the tool's corner (a corner radius, a ball, a chamfer or a drill's
+    /// point) in a 2.5D op: the tool's own shape.
+    Blend = 2,
+    /// Between, in a 3D surfacing or finishing op: the surface the path makes.
+    Freeform = 3,
+}
+
+impl Surf {
+    pub const ALL: [Surf; 4] = [Surf::Floor, Surf::Wall, Surf::Blend, Surf::Freeform];
+    fn of(c: u8) -> Surf {
+        Surf::ALL[(c & 3) as usize]
+    }
+}
+
+/// A surface this close to square to the tool's axis is a floor, this close to parallel a wall
+/// (degrees). A ball's scallops at a tenth of its diameter's stepover lean 5.7°: still floor.
+pub const FLOOR_DEG: f64 = 10.0;
+
+/// Which cut made a column's top: 0 = none yet (the stock as it came), else the paint's id
+/// (`ZMap::paint`, the sim's (op, tool) pair, from 1) times 4 plus its `Surf`.
+pub type Mark = u16;
+
+/// A mark's paint id (0: uncut) and surface.
+pub fn mark_parts(m: Mark) -> Option<(u16, Surf)> {
+    (m >= 4).then(|| (m >> 2, Surf::of(m as u8)))
+}
+
+impl ZMap {
+    /// A mark's op and tool (None: uncut) and its surface.
+    pub fn mark_of(&self, k: usize) -> Option<(usize, usize, Surf)> {
+        let (id, s) = mark_parts(self.mark[k])?;
+        let (i, n) = (id as usize - 1, self.tools.max(1) as usize);
+        Some((i / n, i % n, s))
+    }
+}
+
+/// Per envelope sample, its surface class from the envelope's slope there (central difference).
+fn classes(dr: f64, h: &[f32]) -> Vec<u8> {
+    let n = h.len();
+    // tan of the thresholds (dmath: the same bits on every platform)
+    let (sn, cs) = dmath::sin_cos(FLOOR_DEG.to_radians());
+    let (lo, hi) = (sn / cs, cs / sn);
+    (0..n)
+        .map(|k| {
+            let (a, b) = (k.saturating_sub(1), (k + 1).min(n - 1));
+            let run = (b - a) as f64 * dr;
+            let slope = if run > 0.0 {
+                ((h[b] - h[a]) as f64 / run).abs()
+            } else {
+                0.0
+            };
+            if slope <= lo {
+                Surf::Floor as u8
+            } else if slope >= hi {
+                Surf::Wall as u8
+            } else {
+                Surf::Blend as u8
+            }
+        })
+        .collect()
 }
 
 impl Cutter {
@@ -29,6 +105,7 @@ impl Cutter {
             r,
             dr: r,
             h: vec![0.0, 0.0],
+            cls: vec![Surf::Floor as u8; 2],
         }
     }
 
@@ -41,8 +118,9 @@ impl Cutter {
                 let p = k as f64 * dr;
                 (r - (r * r - p * p).max(0.0).sqrt()) as f32
             })
-            .collect();
-        Cutter { r, dr, h }
+            .collect::<Vec<f32>>();
+        let cls = classes(dr, &h);
+        Cutter { r, dr, h, cls }
     }
 
     /// From the tool's revolved profile: its cutting bodies' lowest point at each radius.
@@ -125,7 +203,8 @@ impl Cutter {
         if !h[0].is_finite() {
             h[0] = h.iter().copied().find(|x| x.is_finite()).unwrap_or(0.0);
         }
-        Some(Cutter { r, dr, h })
+        let cls = classes(dr, &h);
+        Some(Cutter { r, dr, h, cls })
     }
 
     /// The envelope's height above the tip at radius d (None beyond the cutter).
@@ -138,6 +217,18 @@ impl Cutter {
         let k1 = (k + 1).min(self.h.len() - 1);
         let f = (x - k as f64).clamp(0.0, 1.0) as f32;
         Some(self.h[k] * (1.0 - f) + self.h[k1] * f)
+    }
+
+    /// The surface class (`Surf` as u8) the envelope leaves at radius d (the nearer sample's).
+    #[inline]
+    pub fn class(&self, d: f64) -> u8 {
+        let k = ((d / self.dr).round() as usize).min(self.cls.len() - 1);
+        self.cls[k]
+    }
+
+    /// `at`, with `class` there.
+    pub fn at_c(&self, d: f64) -> Option<(f32, u8)> {
+        Some((self.at(d)?, self.class(d)))
     }
 }
 
@@ -158,6 +249,16 @@ pub struct ZMap {
     /// half a cell). The detail window's grid steps by the chord a ball leaves no ridge of over
     /// its cell's twentieth, far fewer stamps than half its fine cell.
     pub step: Option<f64>,
+    /// Per column: which cut made its top (`Mark`). Display only: the colouring by tool, op and
+    /// surface reads it; nothing else does.
+    pub mark: Vec<Mark>,
+    /// The paint cuts are recorded with now (the sim's (op, tool) id, from 1; 0: not recorded).
+    pub paint: u16,
+    /// The op cutting now is a 3D surfacing or finishing op (`Surf::Freeform` for its corners).
+    pub freeform: bool,
+    /// The tool count paint ids are made with (id = op × tools + tool + 1): what reads a mark
+    /// back to its op and tool.
+    pub tools: u16,
 }
 
 impl ZMap {
@@ -184,6 +285,10 @@ impl ZMap {
             hi: vec![max[2] as f32; nx * ny],
             top: max[2] as f32,
             step: None,
+            mark: vec![0; nx * ny],
+            paint: 0,
+            freeform: false,
+            tools: 1,
         }
     }
 
@@ -193,6 +298,7 @@ impl ZMap {
     pub fn resample(&mut self, from: &ZMap) {
         let (c, nx, ny) = (from.cell, from.nx as isize, from.ny as isize);
         let at = |i: isize, j: isize| (i.clamp(0, nx - 1) + j.clamp(0, ny - 1) * nx) as usize;
+        self.tools = from.tools;
         for j in 0..self.ny {
             for i in 0..self.nx {
                 let p = self.centre(i, j);
@@ -212,6 +318,7 @@ impl ZMap {
                     self.hi[k] = from.hi[q];
                     self.lo[k] = from.lo[q];
                 }
+                self.mark[k] = from.mark[at(fx.round() as isize, fy.round() as isize)];
             }
         }
     }
@@ -244,11 +351,23 @@ impl ZMap {
         (i0, j0, i1, j1)
     }
 
-    /// Lowers a column's top to z (a cut from above); true if it changed.
+    /// Lowers a column's top to z (a cut from above by `tool` at distance d from its axis);
+    /// true if it changed. The column is marked with the paint cutting now and the surface the
+    /// envelope leaves there (worked out only for a column that changes: the sweep's other
+    /// columns cost what they did unmarked).
     #[inline]
-    fn lower(&mut self, k: usize, z: f32) -> bool {
+    fn lower(&mut self, k: usize, z: f32, tool: &Cutter, d: f64) -> bool {
         if z < self.hi[k] && self.hi[k] > self.lo[k] {
             self.hi[k] = z.max(self.lo[k]);
+            if self.paint != 0 {
+                let c = tool.class(d);
+                let c = if self.freeform && c == Surf::Blend as u8 {
+                    Surf::Freeform as u8
+                } else {
+                    c
+                };
+                self.mark[k] = (self.paint << 2) | c as u16;
+            }
             true
         } else {
             false
@@ -257,12 +376,12 @@ impl ZMap {
 
     /// The tool stamped with its tip at p; whether anything changed.
     pub fn stamp(&mut self, p: [f64; 3], tool: &Cutter) -> bool {
-        self.stamp_with(p, tool, &mut |g, k, z| g.lower(k, z))
+        self.stamp_with(p, tool, &mut |g, k, z, d| g.lower(k, z, tool, d))
     }
 
     /// Sweeps the tool along `seg` from fraction u0 to u1; whether anything changed.
     pub fn cut(&mut self, seg: &Seg, u0: f64, u1: f64, tool: &Cutter) -> bool {
-        self.cut_with(seg, u0, u1, tool, &mut |g, k, z| g.lower(k, z))
+        self.cut_with(seg, u0, u1, tool, &mut |g, k, z, d| g.lower(k, z, tool, d))
     }
 
     /// How deep an envelope swept along `seg` would go into the material there is (the most
@@ -274,7 +393,7 @@ impl ZMap {
             return None;
         }
         let mut worst: Option<(f32, usize, f32)> = None;
-        self.cut_with(seg, 0.0, 1.0, env, &mut |g, k, z| {
+        self.cut_with(seg, 0.0, 1.0, env, &mut |g, k, z, _| {
             let d = g.hi[k].min(g.hi[k].max(g.lo[k])) - z.max(g.lo[k]);
             if g.hi[k] > g.lo[k] && d > 1e-4 && worst.is_none_or(|w| d > w.0) {
                 worst = Some((d, k, z));
@@ -292,7 +411,7 @@ impl ZMap {
         &mut self,
         p: [f64; 3],
         tool: &Cutter,
-        act: &mut dyn FnMut(&mut ZMap, usize, f32) -> bool,
+        act: &mut dyn FnMut(&mut ZMap, usize, f32, f64) -> bool,
     ) -> bool {
         let r = tool.r;
         let (i0, j0, i1, j1) = self.range(p[0] - r, p[1] - r, p[0] + r, p[1] + r);
@@ -302,7 +421,7 @@ impl ZMap {
                 let c = self.centre(i, j);
                 let d = ((c[0] - p[0]).ipow(2) + (c[1] - p[1]).ipow(2)).sqrt();
                 if let Some(h) = tool.at(d) {
-                    any |= act(self, j * self.nx + i, p[2] as f32 + h);
+                    any |= act(self, j * self.nx + i, p[2] as f32 + h, d);
                 }
             }
         }
@@ -316,7 +435,7 @@ impl ZMap {
         u0: f64,
         u1: f64,
         tool: &Cutter,
-        act: &mut dyn FnMut(&mut ZMap, usize, f32) -> bool,
+        act: &mut dyn FnMut(&mut ZMap, usize, f32, f64) -> bool,
     ) -> bool {
         if u1 <= u0 {
             return false;
@@ -359,7 +478,7 @@ impl ZMap {
                         };
                         let d = ((c[0] - a[0] - t * dx).ipow(2) + (c[1] - a[1] - t * dy).ipow(2)).sqrt();
                         if let Some(h) = tool.at(d) {
-                            any |= act(self, j * self.nx + i, z + h);
+                            any |= act(self, j * self.nx + i, z + h, d);
                         }
                     }
                 }
@@ -395,7 +514,7 @@ impl ZMap {
                             e(lo_a).min(e(lo_a + sw))
                         };
                         if let Some(h) = tool.at(d) {
-                            any |= act(self, j * self.nx + i, z + h);
+                            any |= act(self, j * self.nx + i, z + h, d);
                         }
                     }
                 }
@@ -421,6 +540,8 @@ impl ZMap {
                         } else {
                             out.lo[k] = 0.0;
                             out.hi[k] = 0.0;
+                            // cut through: its sides (a through hole's walls) keep who cut them
+                            out.mark[k] = self.mark[sk];
                         }
                     }
                     None => {
@@ -431,6 +552,7 @@ impl ZMap {
             }
         }
         out.top = out.hi.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        out.tools = self.tools;
         out
     }
 

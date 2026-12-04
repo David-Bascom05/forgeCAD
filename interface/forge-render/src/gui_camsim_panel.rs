@@ -140,7 +140,7 @@ pub struct CamSimUi {
     pub all_errors: bool,
     /// What drew last: the time, the cells, the colouring (the stock's mesh is kept until one
     /// changes).
-    pub drawn_key: Option<(u64, usize, bool, bool)>,
+    pub drawn_key: Option<(u64, usize, StockColour, bool)>,
     pub stock_mesh: Vec<crate::origin::WorldVert>,
     /// Stop when a marker's time is reached while playing (as a machine operator would).
     pub stop_at_markers: bool,
@@ -1667,9 +1667,26 @@ fn display(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::Theme) {
     heading(ui, t, "Stock");
     ui.checkbox(&mut st.stock, "Show the stock");
     ui.horizontal(|ui| {
-        ui.radio_value(&mut st.colour, StockColour::Material, "Material");
-        ui.radio_value(&mut st.colour, StockColour::Compare, "Compare with the part");
+        ui.label("Colour");
+        egui::ComboBox::from_id_salt("camsim_stock_colour")
+            .selected_text(stock_colour_words(st.colour))
+            .show_ui(ui, |ui| {
+                for m in [
+                    StockColour::Material,
+                    StockColour::ByTool,
+                    StockColour::ByOp,
+                    StockColour::BySurface,
+                    StockColour::Compare,
+                ] {
+                    ui.selectable_value(&mut st.colour, m, stock_colour_words(m));
+                }
+            })
+            .response
+            .on_hover_text("How the cut stock is coloured. By tool, operation or surface: each face the program cut takes a tint of who or what cut it (the stock as it came stays plain, a gouge stays red). Display only.");
     });
+    if st.colour.tinted() {
+        stock_legend(ui, st, t);
+    }
     if st.colour == StockColour::Compare {
         ui.horizontal_wrapped(|ui| {
             for (c, name) in [
@@ -1726,6 +1743,92 @@ fn display(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::Theme) {
         ui.checkbox(&mut st.checked, "Checked geometry")
             .on_hover_text("Shows, see-through, what the collision check takes for each body of the machine and the workholding. Where it differs from what is drawn, the drawing is not what is checked.");
     }
+}
+
+/// A stock colouring's name in the Colour list.
+pub fn stock_colour_words(m: StockColour) -> &'static str {
+    match m {
+        StockColour::Material => "Material",
+        StockColour::ByTool => "By tool",
+        StockColour::ByOp => "By operation",
+        StockColour::BySurface => "By surface type",
+        StockColour::Compare => "Compare with the part",
+    }
+}
+
+/// The tinted stock's legend: a swatch and words per tool, op or surface kind.
+fn stock_legend(ui: &mut Ui, st: &CamSimUi, t: &crate::shell::theme::Theme) {
+    use crate::camsim::draw;
+    use crate::camsim::zmap::Surf;
+    let swatch = |ui: &mut Ui, c: [f32; 3]| {
+        let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+        ui.painter().rect_filled(r, 2.0, srgb(c));
+    };
+    let rows: Vec<([f32; 3], String, String)> = match st.colour {
+        StockColour::ByTool => {
+            // the tools this setup's ops use, in the order the program first takes them
+            let setup = st.setup_now();
+            let mut seen = vec![];
+            for g in &st.sim.tl.segs {
+                let o = &st.sim.tl.ops[g.op as usize];
+                if o.setup == setup && !seen.contains(&(g.tool as usize)) {
+                    seen.push(g.tool as usize);
+                }
+            }
+            let tools = st.sim.cam.sim_tools();
+            seen.iter()
+                .filter_map(|&i| {
+                    let tu = tools.get(i)?;
+                    Some((draw::tint(i), crate::camsim::tools::tool_words(tu), String::new()))
+                })
+                .collect()
+        }
+        StockColour::ByOp => {
+            let setup = st.setup_now();
+            st.sim
+                .tl
+                .ops
+                .iter()
+                .enumerate()
+                .filter(|(_, o)| o.setup == setup)
+                .map(|(i, o)| (draw::tint(i), o.name.clone(), String::new()))
+                .collect()
+        }
+        _ => Surf::ALL
+            .iter()
+            .map(|&s| {
+                let (c, w) = draw::surf_look(s);
+                let tip = match s {
+                    Surf::Floor => "The cut surface's normal is within 10° of the tool's axis: cut by the tool's end.",
+                    Surf::Wall => "The cut surface's normal is within 10° of square to the tool's axis: cut by the tool's side.",
+                    Surf::Blend => "Cut by the tool's corner (a corner radius, a ball, a chamfer or a drill's point) in a 2.5D operation: the tool's own shape.",
+                    Surf::Freeform => "Cut by the tool's corner in a 3D surfacing or finishing operation: the surface the toolpath makes.",
+                };
+                (c, w.to_string(), tip.to_string())
+            })
+            .collect(),
+    };
+    for (c, words, tip) in &rows {
+        ui.horizontal(|ui| {
+            swatch(ui, *c);
+            let r = ui.add(egui::Label::new(egui::RichText::new(words).size(11.0)).truncate());
+            if !tip.is_empty() {
+                r.on_hover_text(tip);
+            } else {
+                r.on_hover_text(words);
+            }
+        });
+    }
+    let n = draw::look::TINTS.len();
+    let note = if st.colour != StockColour::BySurface && rows.len() > n {
+        format!(
+            "The {n} tints repeat from the {}th on. Uncut stock stays plain; a gouge stays red.",
+            n + 1
+        )
+    } else {
+        "Uncut stock stays plain; a gouge stays red.".to_string()
+    };
+    ui.label(egui::RichText::new(note).size(11.0).color(t.ink2));
 }
 
 fn checks(ui: &mut Ui, st: &mut CamSimUi, t: &crate::shell::theme::Theme) {

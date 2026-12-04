@@ -572,3 +572,56 @@ fn the_flange_on_a_haas_vf2() {
     );
     assert!((xb - xa).abs() + (yb - ya).abs() > 1.0, "the table moved");
 }
+
+/// The cut stock tinted (research/cam/sim/face-colors.md): the flange at its end in the Display
+/// tab, the material's own look (before), then by tool, by operation and by surface type with
+/// their legends, at each review size; and the mould core's finish by surface type.
+/// `FORGE_UI_SHOTS` keeps them.
+#[test]
+fn the_stock_tinted_by_tool_op_and_surface() {
+    let dir = copied("tint", &["flange.fg", "flange_cam.fg"]);
+    for (w, hgt) in [(1400.0, 860.0), (1600.0, 1000.0), (1024.0, 700.0)] {
+        let Some(mut h) = open(&dir.join("flange_cam.fg"), (w, hgt), true) else {
+            return;
+        };
+        let tag = format!("{}x{}", w as u32, hgt as u32);
+        for (name, c) in [
+            ("01-material", "material"),
+            ("02-by-tool", "tool"),
+            ("03-by-op", "op"),
+            ("04-by-surface", "surface"),
+        ] {
+            h.gui
+                .camsim_command(&format!(
+                    "tab=display;at=1;colour={c};part=hidden;paths=0;tool=0;follow=0;fit=stock"
+                ))
+                .unwrap();
+            assert_eq!(
+                h.gui.shell.camsim.as_ref().unwrap().colour.tinted(),
+                c != "material"
+            );
+            shot(&mut h, &format!("native-tint-{name}-{tag}"));
+        }
+        // mid-program: what has been cut so far, by tool, the tool in its cut
+        h.gui
+            .camsim_command("op=2;at=0.55;colour=tool;tool=1;paths=1")
+            .unwrap();
+        shot(&mut h, &format!("native-tint-05-by-tool-mid-{tag}"));
+        assert!(h.gui.camsim_command("colour=rainbow").is_err());
+    }
+    let dir = copied("tint-mould", &["mold_core.fg", "mold_core_finish_cam.fg"]);
+    let Some(mut h) = open(&dir.join("mold_core_finish_cam.fg"), (1400.0, 860.0), true) else {
+        return;
+    };
+    for (name, c) in [
+        ("06-mould-material", "material"),
+        ("07-mould-by-surface", "surface"),
+    ] {
+        h.gui
+            .camsim_command(&format!(
+                "tab=display;at=1;colour={c};part=hidden;paths=0;tool=0;follow=0;fit=stock"
+            ))
+            .unwrap();
+        shot(&mut h, &format!("native-tint-{name}-1400x860"));
+    }
+}

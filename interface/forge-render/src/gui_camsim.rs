@@ -291,12 +291,7 @@ impl Gui {
                 st.eye_anchor = None;
             }
             // the picture follows the time shown
-            let key = (
-                st.t.to_bits(),
-                st.sim.cells(),
-                st.colour == StockColour::Compare,
-                st.stock,
-            );
+            let key = (st.t.to_bits(), st.sim.cells(), st.colour, st.stock);
             if st.drawn_key != Some(key) || moved {
                 v.dirty = true;
             }
@@ -390,12 +385,7 @@ pub fn geometry(
     let setup = st.setup_now();
     // the stock, as played to now (its mesh kept until the time or the colouring changes)
     if st.stock {
-        let key = (
-            st.t.to_bits(),
-            st.sim.cells(),
-            st.colour == StockColour::Compare,
-            true,
-        );
+        let key = (st.t.to_bits(), st.sim.cells(), st.colour, true);
         if st.drawn_key != Some(key) {
             let colour = st.colour;
             let tol = st.sim.setups.get(setup).map_or(0.01, |s| s.tol) as f32;
@@ -405,7 +395,7 @@ pub fn geometry(
             if st.sim.stock_at(t).is_some() {
                 // the detail window about the tool (the material's own look: its cusps and
                 // stepover), drawn in place of the whole grid's columns under it
-                let hole = if st.detail && colour == StockColour::Material {
+                let hole = if st.detail && (colour == StockColour::Material || colour.tinted()) {
                     st.sim.detail_near(t, !st.playing).map(|(z, cols)| {
                         draw::stock(z, None, colour, tol, &mut mesh);
                         cols
@@ -622,8 +612,11 @@ impl Gui {
                 "colour" | "color" => {
                     st.colour = match v {
                         "compare" => StockColour::Compare,
-                        "material" => StockColour::Material,
-                        _ => return Err(format!("`{cmd}`: material or compare")),
+                        "material" | "off" => StockColour::Material,
+                        "tool" => StockColour::ByTool,
+                        "op" => StockColour::ByOp,
+                        "surface" => StockColour::BySurface,
+                        _ => return Err(format!("`{cmd}`: material, tool, op, surface or compare")),
                     }
                 }
                 "part" => {

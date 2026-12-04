@@ -221,3 +221,46 @@ fn the_flange_on_the_vf2_clip() {
         &[(1.0, &|_| "t=0".into()), (22.0, &play), (3.0, &end)],
     );
 }
+
+/// The flange's five ops (skim, top, prof, bore, bolts: four tools), the cut faces tinted by the
+/// tool that cut them as the program plays, then the end turned about by tool, by op and by the
+/// kind of surface each cut left (floor, wall, fillet or blend, freeform), the Display tab's
+/// legend beside it.
+#[test]
+fn the_flange_tinted_clip() {
+    let dir = copied("tint", &["flange.fg", "flange_cam.fg"]);
+    let Some(mut h) = open(&dir.join("flange_cam.fg")) else {
+        return;
+    };
+    let total = h.gui.shell.camsim.as_ref().unwrap().sim.tl.total;
+    h.gui
+        .camsim_command("t=0;tab=display;colour=tool;part=hidden;tool=1;played=1;follow=0;fit=stock")
+        .unwrap();
+    let play = move |u: f64| format!("t={}", u * total);
+    let by = |c: &'static str| move |_u: f64| format!("at=1;colour={c};paths=0;tool=0");
+    let (tool, op, surface) = (by("tool"), by("op"), by("surface"));
+    clip(
+        &mut h,
+        "camsim-flange-tinted",
+        &[(14.0, &play), (3.0, &tool), (3.0, &op), (4.0, &surface)],
+    );
+}
+
+/// The mould core's machining by surface kind (the ball-end finishing's slopes freeform, its
+/// flats floor), then by tool.
+#[test]
+fn the_mould_core_by_surface_clip() {
+    let dir = copied("tint-mould", &["mold_core.fg", "mold_core_finish_cam.fg"]);
+    let Some(mut h) = open(&dir.join("mold_core_finish_cam.fg")) else {
+        return;
+    };
+    let total = h.gui.shell.camsim.as_ref().unwrap().sim.tl.total;
+    h.gui
+        .camsim_command(
+            "t=0;tab=display;colour=surface;part=hidden;tool=1;played=1;follow=0;paths=0;fit=stock",
+        )
+        .unwrap();
+    let play = move |u: f64| format!("t={}", u * total);
+    let end = |_u: f64| "at=1;colour=tool;tool=0".to_string();
+    clip(&mut h, "camsim-mould-by-surface", &[(10.0, &play), (3.0, &end)]);
+}

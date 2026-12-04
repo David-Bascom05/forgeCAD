@@ -350,6 +350,34 @@ impl Sim {
         }
     }
 
+    /// The paint a piece's cuts are recorded with (`ZMap::paint`): its (op, tool) as one id from
+    /// 1, op × tools + tool + 1 (0, no record, past what a mark holds), and whether its op is a
+    /// 3D surfacing or finishing one.
+    pub fn paint_of(&self, g: &timeline::Seg) -> (u16, bool) {
+        let n = self.cutters.len().max(1);
+        let id = g.op as usize * n + g.tool as usize + 1;
+        let free = self
+            .tl
+            .ops
+            .get(g.op as usize)
+            .is_some_and(|o| forge_cam_lang::surf3d(o.kind));
+        (if id < (1 << 14) { id as u16 } else { 0 }, free)
+    }
+
+    /// A paint id's op and tool (`paint_of`'s inverse).
+    pub fn paint_parts(&self, id: u16) -> (usize, usize) {
+        let n = self.cutters.len().max(1);
+        let i = id.saturating_sub(1) as usize;
+        (i / n, i % n)
+    }
+
+    /// Cuts piece `g` from u0 to u1 into `z`, recording its paint.
+    fn cut_into(&self, z: &mut ZMap, g: &timeline::Seg, u0: f64, u1: f64, c: &Cutter) {
+        (z.paint, z.freeform) = self.paint_of(g);
+        z.tools = self.cutters.len().max(1) as u16;
+        z.cut(g, u0, u1, c);
+    }
+
     fn setup_of_seg(&self, i: usize) -> usize {
         self.tl.ops[self.tl.segs[i].op as usize].setup
     }
@@ -397,7 +425,7 @@ impl Sim {
             }
             let g = self.tl.segs[i];
             if let Some(Some(c)) = self.cutters.get(g.tool as usize) {
-                play.cur.cut(&g, 0.0, 1.0, c);
+                self.cut_into(&mut play.cur, &g, 0.0, 1.0, c);
             }
             play.done += 1;
             if play.done.is_multiple_of(play.every) && !play.checkpoints.iter().any(|(d, _)| *d == play.done)
@@ -436,7 +464,7 @@ impl Sim {
             1.0
         };
         if let Some(Some(c)) = self.cutters.get(g.tool as usize) {
-            z.cut(&g, 0.0, u, c);
+            self.cut_into(&mut z, &g, 0.0, u, c);
         }
         self.shown = Some((t, s, z));
         let (_, s, z) = self.shown.as_ref()?;
@@ -565,7 +593,7 @@ impl Sim {
             if let Some(Some(c)) = self.cutters.get(g.tool as usize)
                 && reaches(&g, c.r)
             {
-                d.z.cut(&g, 0.0, 1.0, c);
+                self.cut_into(&mut d.z, &g, 0.0, 1.0, c);
             }
             d.done += 1;
         }
@@ -579,7 +607,7 @@ impl Sim {
         if let Some(Some(c)) = self.cutters.get(g.tool as usize)
             && reaches(&g, c.r)
         {
-            z.cut(&g, 0.0, u, c);
+            self.cut_into(&mut z, &g, 0.0, u, c);
         }
         d.shown = Some(z);
         self.detail = Some(d);
