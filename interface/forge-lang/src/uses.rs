@@ -224,12 +224,9 @@ pub fn call(ev: &mut Eval, args: &[crate::syntax::Arg], span: Span) -> R<Value> 
     });
     let fail = |e: Error| in_file(&lib, span, e);
     let prog = crate::syntax::parse(&text).map_err(fail)?;
-    let mut sub = Eval::new(&text, ev.rules, false, Default::default());
+    let mut sub = ev.inside(&text, false, Default::default());
     sub.dir = path.parent().map(|p| p.to_path_buf());
-    sub.root = ev.root.clone();
-    sub.use_chain = ev.use_chain.clone();
     sub.use_chain.push(path.clone());
-    sub.use_files = ev.use_files.clone();
     sub.use_files.push(file.clone());
     // only what a used file gives: its shared values, its functions and the files it uses
     for s in &prog {

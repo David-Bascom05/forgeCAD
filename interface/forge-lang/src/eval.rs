@@ -358,6 +358,38 @@ impl ParamIx {
 pub(crate) struct Total {
     run: std::cell::Cell<(usize, usize)>,
     pub(crate) steps: std::cell::Cell<u64>,
+    /// What ran out first, for good: every evaluation sharing this stops, whoever drops the
+    /// error that said so.
+    out: RefCell<Option<(String, usize)>>,
+}
+
+/// What an evaluation spent: function calls, component evaluations, statements.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Spend {
+    pub calls: usize,
+    pub comps: usize,
+    pub steps: u64,
+}
+
+impl Spend {
+    /// Adds one load's. The budget passed, once a run's loads together are past `DEPTH` runs'
+    /// worth: a file placed with params is evaluated again by each file it is inside, at most
+    /// that many.
+    pub(crate) fn add(&mut self, o: Spend) -> Option<usize> {
+        const LOADS: usize = crate::asm::DEPTH;
+        self.calls += o.calls;
+        self.comps += o.comps;
+        self.steps += o.steps;
+        [
+            (self.calls, TOTAL_CALLS),
+            (self.comps, TOTAL_COMPONENTS),
+            (self.steps as usize, STEP_BUDGET as usize),
+        ]
+        .into_iter()
+        .map(|(n, one)| (n, one.saturating_mul(LOADS)))
+        .find(|(n, most)| n > most)
+        .map(|x| x.1)
+    }
 }
 
 impl Total {
@@ -368,6 +400,49 @@ impl Total {
 
     pub(crate) fn set(&self, v: (usize, usize)) {
         self.run.set(v);
+    }
+
+    pub(crate) fn spend(&self) -> Spend {
+        let (calls, comps) = self.run.get();
+        Spend {
+            calls,
+            comps,
+            steps: self.steps.get(),
+        }
+    }
+
+    /// The run is out of `func`: the error, now and at every `check` after.
+    pub(crate) fn exhaust(&self, span: Span, func: &str, budget: usize) -> Error {
+        self.out
+            .borrow_mut()
+            .get_or_insert_with(|| (func.to_string(), budget));
+        Error::Fuel {
+            span,
+            func: func.into(),
+            budget,
+        }
+    }
+
+    pub(crate) fn check(&self, span: Span) -> R<()> {
+        match &*self.out.borrow() {
+            None => Ok(()),
+            Some((func, budget)) => Err(Error::Fuel {
+                span,
+                func: func.clone(),
+                budget: *budget,
+            }),
+        }
+    }
+
+    /// One more component or placed file evaluated.
+    pub(crate) fn charge(&self, span: Span, what: &str) -> R<()> {
+        self.check(span)?;
+        let (calls, comps) = self.get();
+        if comps + 1 > TOTAL_COMPONENTS {
+            return Err(self.exhaust(span, what, TOTAL_COMPONENTS));
+        }
+        self.set((calls, comps + 1));
+        Ok(())
     }
 }
 
@@ -470,6 +545,12 @@ pub struct Eval<'s> {
     pub use_chain: Vec<std::path::PathBuf>,
     /// The same files as the documents name them, for what errors say (never a real path).
     pub use_files: Vec<String>,
+    /// The placed files (with `with:`) and used files' components this evaluation is in,
+    /// outermost first: one already here places itself.
+    pub placed_chain: Vec<(std::path::PathBuf, Option<String>)>,
+    /// How many component calls and placed files this evaluation is inside (at most
+    /// `asm::DEPTH`), in whatever document.
+    pub(crate) level: usize,
     /// Inside a used file's function: that file's names.
     lib: Option<Rc<crate::uses::Lib>>,
     /// Inside a used file's function: the call in this document, where what it makes is shown.
@@ -591,6 +672,8 @@ impl<'s> Eval<'s> {
             libs: vec![],
             use_chain: vec![],
             use_files: vec![],
+            placed_chain: vec![],
+            level: 0,
             lib: None,
             lib_call: None,
             props: Default::default(),
@@ -606,23 +689,41 @@ impl<'s> Eval<'s> {
         }
     }
 
+    /// An evaluator over `src` made while this one runs: the one way to make one. It spends the
+    /// same budget and goes on from the same depth, chains and fence.
+    pub(crate) fn inside<'t>(&self, src: &'t str, building: bool, cache: Cache) -> Eval<'t> {
+        let mut c = Eval::new(src, self.rules, building, cache);
+        c.root = self.root.clone();
+        c.use_chain = self.use_chain.clone();
+        c.use_files = self.use_files.clone();
+        c.placed_chain = self.placed_chain.clone();
+        c.level = self.level;
+        c.total = self.total.clone();
+        c.depth0 = self.depth0 + self.ctx.in_fn;
+        c
+    }
+
+    /// A spent run says so even where the error that found it was dropped.
+    pub(crate) fn close(&mut self) {
+        if self.errors.is_empty()
+            && let Err(e) = self.total.check(Span::default())
+        {
+            self.errors.push(e);
+        }
+    }
+
     /// An evaluator for a part of this document (a component's call, its defaults, a check of
     /// its definition) over the same text: the session's fence and every context a read of a
     /// file obeys go with it (root, directory, the use chain, its used files), with the shared
     /// params and functions it may see.
     pub(crate) fn child(&self, building: bool, cache: Cache) -> Eval<'s> {
-        let mut c = Eval::new(self.src, self.rules, building, cache);
-        c.root = self.root.clone();
+        let mut c = self.inside(self.src, building, cache);
         c.dir = self.dir.clone();
         c.volumes = self.volumes;
-        c.use_chain = self.use_chain.clone();
-        c.use_files = self.use_files.clone();
         c.libs = self.libs.clone();
         c.shared = self.shared.clone();
         c.fns = self.fns.clone();
         c.comp_path = self.comp_path.clone();
-        c.total = self.total.clone();
-        c.depth0 = self.depth0 + self.ctx.in_fn;
         // the component definitions above it, as functions are: a block may place them
         for (n, (v, sp)) in &self.scopes[0] {
             if let Value::Asm(a) = v
@@ -1243,6 +1344,7 @@ impl<'s> Eval<'s> {
         {
             return Ok(());
         }
+        self.total.check(s.span)?;
         // loops in loops can ask for any number of statements, and each feature is kept
         let n = self.total.steps.get() + 1;
         self.total.steps.set(n);
@@ -1252,11 +1354,7 @@ impl<'s> Eval<'s> {
             } else {
                 ("features", MAX_FEATURES)
             };
-            return Err(Error::Fuel {
-                span: s.span,
-                func: func.into(),
-                budget,
-            });
+            return Err(self.total.exhaust(s.span, func, budget));
         }
         match &s.kind {
             StmtKind::Shared { name, value } | StmtKind::Param { name, value, .. }
@@ -2231,8 +2329,10 @@ impl<'s> Eval<'s> {
         self.calls += 1;
         let (calls, comps) = self.total.get();
         self.total.set((calls + 1, comps));
-        if self.calls > CALL_BUDGET || calls + 1 > TOTAL_CALLS || self.depth0 + self.ctx.in_fn >= DEPTH_BUDGET
-        {
+        if calls + 1 > TOTAL_CALLS {
+            return Err(self.total.exhaust(span, &def.name, TOTAL_CALLS));
+        }
+        if self.calls > CALL_BUDGET || self.depth0 + self.ctx.in_fn >= DEPTH_BUDGET {
             return Err(Error::Fuel {
                 span,
                 func: def.name.clone(),
@@ -3071,3 +3171,39 @@ fn locals_of<'a>(stmts: &'a [Stmt], top: bool, out: &mut Vec<(&'a str, Span)>) {
 
 /// A name a loop body bound: its value at each key, and where it was bound.
 type Collected = (String, Vec<(Option<Key>, Value)>, Span);
+
+#[cfg(test)]
+mod spend_tests {
+    use super::*;
+
+    #[test]
+    fn what_ran_out_stays_out_for_every_evaluation_of_the_run() {
+        let mut top = Eval::new("", Rules::default(), false, Default::default());
+        let mut under = top.inside("", false, Default::default());
+        assert!(top.total.check(Span::default()).is_ok());
+        let _ = under.total.exhaust(Span::default(), "f", TOTAL_CALLS);
+        // the first one is what every later one says, dropped or not
+        under.errors.clear();
+        let _ = under.total.exhaust(Span::default(), "g", TOTAL_COMPONENTS);
+        assert!(matches!(
+            top.total.charge(Span::default(), "h"),
+            Err(Error::Fuel { func, budget: TOTAL_CALLS, .. }) if func == "f"
+        ));
+        top.close();
+        assert_eq!(top.errors.len(), 1);
+    }
+
+    #[test]
+    fn a_runs_loads_are_bounded_together() {
+        let one = Spend {
+            calls: TOTAL_CALLS,
+            comps: 1,
+            steps: 1,
+        };
+        let mut all = Spend::default();
+        for _ in 0..crate::asm::DEPTH {
+            assert_eq!(all.add(one), None);
+        }
+        assert_eq!(all.add(one), Some(crate::asm::DEPTH * TOTAL_CALLS));
+    }
+}
