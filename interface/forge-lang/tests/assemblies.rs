@@ -1847,3 +1847,460 @@ fn grounded_root_rechecks_each_nested_file_binding_even_when_the_set_of_parts_is
         "b.fg"
     );
 }
+
+/// A 10 mm block, `w` its length along x, and `sub.fg`: the block `gap` along x.
+fn with_dir(name: &str) -> PathBuf {
+    let d = dir(name);
+    write(
+        &d,
+        "block.fg",
+        "shared w = 10\nsketch a(on: xy) {\n  o = rect(corner: (0, 0), size: (w, 10))\n  c = pt(w, 0)\n}\nb = extrude(a, 10)\nend = anchor(plane(at: a.c, normal: a.plane.normal, x: a.o[0].dir))\n",
+    );
+    write(
+        &d,
+        "sub.fg",
+        "assembly\nshared gap = 0\np = part(\"block.fg\", at: (gap, 0, 0), ground: true)\n",
+    );
+    d
+}
+
+fn clashes(r: &Run) -> Vec<(String, String, i64)> {
+    let mut out: Vec<_> = r
+        .warnings
+        .iter()
+        .filter_map(|w| match w {
+            Warning::Asm(n) => match &n.issue {
+                forge_lang::asm::Issue::Interference { a, b, volume, .. } => {
+                    let (a, b) = (a.min(b), a.max(b));
+                    Some((a.clone(), b.clone(), volume.map_or(-1, |v| v.round() as i64)))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+fn problem(r: &Run) -> Option<(String, forge_lang::asm::FileProblem)> {
+    r.errors.iter().find_map(|e| match e {
+        Error::Asm(n) => match &n.issue {
+            forge_lang::asm::Issue::PartFile { file, problem } => Some((file.clone(), problem.clone())),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+fn bom(r: &Run) -> Vec<(String, usize)> {
+    r.asm.as_ref().expect("an assembly").bom.clone()
+}
+
+#[test]
+fn a_subassembly_placed_with_params_is_expanded_checked_and_counted() {
+    let d = with_dir("sub-with");
+    let r = run_in(
+        &d,
+        "assembly\na = subassembly(\"sub.fg\", with: {gap: 0}, ground: true)\nb = subassembly(\"sub.fg\", with: {gap: 5}, ground: true)\nc = subassembly(\"sub.fg\", with: {gap: 5}, at: (100, 0, 0), ground: true)\n",
+    );
+    assert!(r.ok(), "{:?}", errors(&r));
+    assert_eq!(clashes(&r), [("a.p".into(), "b.p".into(), 500)]);
+    assert_eq!(bom(&r), [("block.fg".to_string(), 3)]);
+    let a = r.asm.as_ref().unwrap();
+    let x = |p: &str| {
+        a.occurrences
+            .iter()
+            .find(|o| o.0 == p)
+            .expect("placed")
+            .2
+            .origin
+            .x
+    };
+    assert_eq!((x("a.p"), x("b.p"), x("c.p")), (0.0, 5.0, 105.0));
+    assert!(a.insts.iter().any(|i| i.path == "b.p" && !i.sub));
+}
+
+#[test]
+fn with_params_reach_every_level_and_references_go_through() {
+    let d = with_dir("sub-with-deep");
+    // the middle level passes its own param on, to a subassembly and to a part
+    write(
+        &d,
+        "mid.fg",
+        "assembly\nshared g = 0\nshared long = 10\ns = subassembly(\"sub.fg\", with: {gap: g}, at: (0, 0, 50), ground: true)\nq = part(\"block.fg\", with: {w: long}, ground: true)\n",
+    );
+    let r = run_in(
+        &d,
+        "assembly\nm = subassembly(\"mid.fg\", with: {g: 30, long: 20}, ground: true)\nn = subassembly(\"mid.fg\", at: (0, 200, 0), ground: true)\nz = part(\"block.fg\", at: (15, 0, 0), ground: true)\ne = part(\"block.fg\")\nj = fastened(e.end, m.q.end)\n",
+    );
+    assert!(r.ok(), "{:?}", errors(&r));
+    let a = r.asm.as_ref().unwrap();
+    let x = |p: &str| {
+        a.occurrences
+            .iter()
+            .find(|o| o.0 == p)
+            .expect("placed")
+            .2
+            .origin
+            .x
+    };
+    assert_eq!((x("m.s.p"), x("n.s.p")), (30.0, 0.0));
+    // q is 20 long in m: z from 15 cuts it by 5, and e's end meets q's
+    assert!(
+        clashes(&r).contains(&("m.q".into(), "z".into(), 500)),
+        "{:?}",
+        clashes(&r)
+    );
+    assert!((pose(&r, "e").origin.x - 10.0).abs() < 1e-9);
+    assert_eq!(
+        bom(&r),
+        [
+            ("block.fg".to_string(), 4),
+            ("block.fg|with:w=10".to_string(), 1),
+            ("block.fg|with:w=20".to_string(), 1)
+        ]
+    );
+}
+
+#[test]
+fn a_component_of_this_file_places_a_part_with_its_params() {
+    let d = with_dir("comp-with");
+    let r = run_in(
+        &d,
+        "assembly\ncomponent frame(d: 3) {\n  p = part(\"block.fg\", with: {w: 20}, ground: true)\n  q = part(\"block.fg\", at: (15, 0, 0), ground: true)\n}\na = part(frame, ground: true)\n",
+    );
+    assert!(r.ok(), "{:?}", errors(&r));
+    assert_eq!(clashes(&r), [("a.p".into(), "a.q".into(), 500)]);
+}
+
+#[test]
+fn a_subassembly_of_its_own_components_takes_params_for_each_occurrence() {
+    let d = with_dir("own-with");
+    write(
+        &d,
+        "own.fg",
+        "assembly\nshared h = 10\ncomponent peg(k: 1) {\n  sketch s(on: xy) {\n    o = rect(corner: (0, 0), size: (10, 10))\n  }\n  b = extrude(s, h)\n}\np = part(peg, ground: true)\n",
+    );
+    let r = run_in(
+        &d,
+        "assembly\na = subassembly(\"own.fg\", with: {h: 20}, ground: true)\nb = subassembly(\"own.fg\", with: {h: 30}, ground: true, at: (100, 0, 0))\nc = part(\"block.fg\", at: (0, 0, 15), ground: true)\ne = part(\"block.fg\", at: (100, 0, 25), ground: true)\n",
+    );
+    assert!(r.ok(), "{:?}", errors(&r));
+    assert_eq!(
+        clashes(&r),
+        [("a.p".into(), "c".into(), 500), ("b.p".into(), "e".into(), 500)]
+    );
+}
+
+#[test]
+fn a_subassembly_that_cannot_be_expanded_is_a_typed_error() {
+    use forge_lang::asm::FileProblem;
+    let d = with_dir("sub-with-refused");
+    let part = run_in(
+        &d,
+        "assembly\na = part(\"block.fg\", with: {zz: 1}, ground: true)\n",
+    );
+    let sub = run_in(
+        &d,
+        "assembly\na = subassembly(\"sub.fg\", with: {zz: 1}, ground: true)\n",
+    );
+    let no_param = FileProblem::NoParam { param: "zz".into() };
+    assert_eq!(
+        problem(&part),
+        Some(("block.fg|with:zz=1".into(), no_param.clone()))
+    );
+    assert_eq!(problem(&sub), Some(("sub.fg|with:zz=1".into(), no_param)));
+    // a part file is still told apart
+    let r = run_in(
+        &d,
+        "assembly\na = subassembly(\"block.fg\", with: {w: 1}, ground: true)\n",
+    );
+    assert_eq!(problem(&r).unwrap().1, FileProblem::WrongKind { assembly: false });
+    // a file that places itself, its params new each time
+    write(
+        &d,
+        "rec.fg",
+        "assembly\nshared n = 1\np = part(\"block.fg\", ground: true)\na = subassembly(\"rec.fg\", with: {n: n + 1}, ground: true)\n",
+    );
+    let r = run_in(
+        &d,
+        "assembly\nr = subassembly(\"rec.fg\", with: {n: 5}, ground: true)\n",
+    );
+    assert_eq!(problem(&r).unwrap().1, FileProblem::Cyclic);
+    // a used file's component that places others, either way of placing it
+    write(
+        &d,
+        "lib.fg",
+        "component frame(d: 3) {\n  p = part(\"block.fg\", at: (d, 0, 0), ground: true)\n}\np = part(\"block.fg\", ground: true)\n",
+    );
+    for call in ["part", "subassembly"] {
+        let r = run_in(
+            &d,
+            &format!("assembly\nt = use(\"lib.fg\")\na = {call}(t.frame(d: 3), ground: true)\n"),
+        );
+        assert_eq!(
+            problem(&r).unwrap().1,
+            FileProblem::ComponentPlaces { name: "frame".into() },
+            "{call}: {:?}",
+            errors(&r)
+        );
+    }
+}
+
+#[test]
+fn a_kept_run_and_a_step_export_follow_a_subassemblys_params() {
+    let d = with_dir("sub-with-kept");
+    let text = |gap: f64| {
+        format!(
+            "assembly\nshared g = {gap}\na = subassembly(\"sub.fg\", with: {{gap: 0}}, ground: true)\nb = subassembly(\"sub.fg\", with: {{gap: g}}, ground: true)\n"
+        )
+    };
+    let opts = || Options {
+        dir: Some(d.clone()),
+        step: Some("top".into()),
+        ..Options::default()
+    };
+    let (r, cache) = forge_lang::run(&text(5.0), opts(), Default::default());
+    assert_eq!(clashes(&r), [("a.p".into(), "b.p".into(), 500)]);
+    let step = r
+        .asm
+        .as_ref()
+        .unwrap()
+        .step
+        .clone()
+        .unwrap()
+        .expect("a STEP file");
+    // the two subassemblies in the top document, the block in each
+    assert_eq!(step.matches("NEXT_ASSEMBLY_USAGE_OCCURRENCE(").count(), 4);
+    let (r, _) = forge_lang::run(&text(8.0), opts(), cache);
+    assert_eq!(clashes(&r), [("a.p".into(), "b.p".into(), 200)]);
+}
+
+fn fuel(r: &Run) -> Vec<usize> {
+    r.errors
+        .iter()
+        .filter_map(|e| match e {
+            Error::Fuel { budget, .. } => Some(*budget),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_file_placed_again_through_a_used_component_ends_typed() {
+    let d = with_dir("mixed-cycle");
+    write(
+        &d,
+        "rec.fg",
+        "assembly\nshared n = 1\nt = use(\"lib.fg\")\na = part(t.frame(d: n + 1), ground: true)\n",
+    );
+    write(
+        &d,
+        "lib.fg",
+        "component frame(d: 1) {\n  s = subassembly(\"rec.fg\", with: {n: d + 1}, ground: true)\n}\n",
+    );
+    for src in [
+        "assembly\nr = subassembly(\"rec.fg\", with: {n: 5}, ground: true)\n",
+        "assembly\nr = subassembly(\"rec.fg\", ground: true)\n",
+        "assembly\nt = use(\"lib.fg\")\na = part(t.frame(d: 3), ground: true)\n",
+    ] {
+        let r = run_in(&d, src);
+        assert_eq!(
+            problem(&r).map(|p| p.1),
+            Some(forge_lang::asm::FileProblem::ComponentPlaces { name: "frame".into() }),
+            "{:?}",
+            errors(&r)
+        );
+    }
+}
+
+#[test]
+fn nested_params_that_fan_out_run_out_of_fuel() {
+    let d = with_dir("fan-out");
+    write(
+        &d,
+        "f12.fg",
+        "assembly\nshared n = 1\np = part(\"block.fg\", ground: true)\n",
+    );
+    for k in 0..12 {
+        write(
+            &d,
+            &format!("f{k}.fg"),
+            &format!(
+                "assembly\nshared n = 1\na = subassembly(\"f{0}.fg\", with: {{n: n * 2}}, ground: true)\nb = subassembly(\"f{0}.fg\", with: {{n: n * 2 + 1}}, ground: true)\n",
+                k + 1
+            ),
+        );
+    }
+    // seen by this document's own evaluation
+    let r = run_in(
+        &d,
+        "assembly\na = subassembly(\"f0.fg\", with: {n: 1}, ground: true)\n",
+    );
+    assert!(
+        fuel(&r).contains(&forge_lang::eval::TOTAL_COMPONENTS),
+        "{:?}",
+        errors(&r)
+    );
+    // only by the loader's of the file placed as it is, which stops there
+    let r = run_in(&d, "assembly\na = subassembly(\"f0.fg\", ground: true)\n");
+    let p: Vec<_> = r.errors.iter().filter(|e| e.kind() == "PartFile").collect();
+    assert_eq!((p.len(), r.errors.len()), (1, 1), "{:?}", errors(&r));
+    assert!(
+        matches!(
+            problem(&r).unwrap().1,
+            forge_lang::asm::FileProblem::Errors { first: "Fuel", .. }
+        ),
+        "{:?}",
+        errors(&r)
+    );
+}
+
+#[test]
+fn files_placed_too_deep_inside_one_another_are_refused() {
+    let d = with_dir("too-deep");
+    write(
+        &d,
+        "g20.fg",
+        "assembly\nshared n = 1\np = part(\"block.fg\", ground: true)\n",
+    );
+    for k in 0..20 {
+        write(
+            &d,
+            &format!("g{k}.fg"),
+            &format!(
+                "assembly\nshared n = 1\na = subassembly(\"g{}.fg\", with: {{n: n + 1}}, ground: true)\n",
+                k + 1
+            ),
+        );
+    }
+    let r = run_in(
+        &d,
+        "assembly\na = subassembly(\"g0.fg\", with: {n: 1}, ground: true)\n",
+    );
+    assert_eq!(fuel(&r), [forge_lang::asm::DEPTH], "{:?}", errors(&r));
+    // sixteen files deep is not
+    let r = run_in(
+        &d,
+        "assembly\na = subassembly(\"g5.fg\", with: {n: 1}, ground: true)\n",
+    );
+    assert!(r.ok(), "{:?}", errors(&r));
+    assert_eq!(bom(&r), [("block.fg".to_string(), 1)]);
+}
+
+#[test]
+fn a_component_that_uses_its_own_file_to_place_itself_ends_typed() {
+    let d = with_dir("self-use");
+    // a component's body may `use`, which no chain of used files sees
+    write(
+        &d,
+        "lib.fg",
+        "component a(d: 1) {\n  me = use(\"lib.fg\")\n  p = part(me.a(d: d + 1), ground: true)\n}\n",
+    );
+    write(
+        &d,
+        "one.fg",
+        "component a(d: 1) {\n  o = use(\"two.fg\")\n  p = part(o.b(d: d + 1), ground: true)\n}\n",
+    );
+    write(
+        &d,
+        "two.fg",
+        "component b(d: 1) {\n  o = use(\"one.fg\")\n  p = part(o.a(d: d + 1), ground: true)\n}\n",
+    );
+    for file in ["lib.fg", "one.fg"] {
+        let r = run_in(
+            &d,
+            &format!("assembly\nt = use(\"{file}\")\nx = part(t.a(d: 3), ground: true)\n"),
+        );
+        assert_eq!(
+            problem(&r).map(|p| p.1),
+            Some(forge_lang::asm::FileProblem::ComponentPlaces { name: "a".into() }),
+            "{file}: {:?}",
+            errors(&r)
+        );
+    }
+}
+
+/// An assembly making `n` times 65 535 function calls.
+fn busy(n: usize) -> String {
+    let mut s = String::from(
+        "assembly\nshared z = 0\nfn g(k) {\n  return 0 if k == 0 else g(k - 1) + g(k - 1)\n}\np = part(\"block.fg\", ground: true)\n",
+    );
+    for k in 0..n {
+        s.push_str(&format!("v{k} = g(15)\n"));
+    }
+    s
+}
+
+#[test]
+fn a_runs_budget_spent_inside_a_subassembly_stops_it() {
+    let d = with_dir("busy");
+    write(&d, "busy.fg", &busy(17));
+    write(&d, "busy2.fg", &busy(17));
+    // in this document's own evaluation, whose nested errors are dropped
+    let r = run_in(
+        &d,
+        "assembly\na = subassembly(\"busy.fg\", with: {z: 1}, ground: true)\nb = subassembly(\"sub.fg\", ground: true)\n",
+    );
+    assert!(
+        fuel(&r).contains(&forge_lang::eval::TOTAL_CALLS),
+        "{:?}",
+        errors(&r)
+    );
+    // in a load of its own: said once, and the next file is not loaded
+    let r = run_in(
+        &d,
+        "assembly\na = subassembly(\"busy.fg\", ground: true)\nb = subassembly(\"busy2.fg\", ground: true)\n",
+    );
+    assert_eq!(r.errors.len(), 1, "{:?}", errors(&r));
+    assert!(matches!(
+        problem(&r).unwrap().1,
+        forge_lang::asm::FileProblem::Errors { first: "Fuel", .. }
+    ));
+}
+
+#[test]
+fn files_each_within_their_budget_are_not_refused_together() {
+    let d = with_dir("busy-many");
+    let mut src = String::from("assembly\n");
+    for k in 0..6 {
+        write(&d, &format!("b{k}.fg"), &busy(3));
+        src.push_str(&format!(
+            "s{k} = subassembly(\"b{k}.fg\", at: ({}, 0, 0), ground: true)\n",
+            20 * k
+        ));
+    }
+    let r = run_in(&d, &src);
+    assert!(r.ok(), "{:?}", errors(&r));
+    assert_eq!(bom(&r), [("block.fg".to_string(), 6)]);
+}
+
+#[test]
+fn a_subassembly_placed_by_configuration_is_expanded_checked_and_counted() {
+    let d = with_dir("sub-config");
+    write(
+        &d,
+        "kit.fg",
+        "assembly\nshared size = configs(default: \"near\",\n  near: {gap: 0},\n  far: {gap: 5})\nshared gap = size.gap\np = part(\"block.fg\", at: (gap, 0, 0), ground: true)\n",
+    );
+    for extra in ["", ", flexible: true"] {
+        let r = run_in(
+            &d,
+            &format!(
+                "assembly\na = subassembly(\"kit.fg\", ground: true)\nb = subassembly(\"kit.fg\", config: \"far\", ground: true{extra})\n"
+            ),
+        );
+        assert!(r.ok(), "{:?}", errors(&r));
+        assert_eq!(clashes(&r), [("a.p".into(), "b.p".into(), 500)]);
+        assert_eq!(bom(&r), [("block.fg".to_string(), 2)]);
+    }
+    let r = run_in(
+        &d,
+        "assembly\nb = subassembly(\"kit.fg\", config: \"none\", ground: true)\n",
+    );
+    assert!(matches!(
+        problem(&r).unwrap().1,
+        forge_lang::asm::FileProblem::NoConfig { .. }
+    ));
+}

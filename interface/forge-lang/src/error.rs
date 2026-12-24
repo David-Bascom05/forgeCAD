@@ -1360,6 +1360,7 @@ impl Error {
             ),
             Fuel { func, budget, .. } => match func.as_str() {
                 "statements" | "features" => format!("the run makes more than {budget} {func}"),
+                "nested placements" => format!("files place one another more than {budget} deep"),
                 "nested evaluation" => format!("expressions nest more than {budget} deep in evaluation"),
                 _ => format!("{func} ran past its budget of {budget} calls"),
             },

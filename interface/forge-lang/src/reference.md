@@ -1550,8 +1550,13 @@ hinge = revolute(lid.hp, base.hp, turn: open)         # naming bodies makes them
   that occurrence is written (never where the solve moves it), an input of the call.
 - **Other files:** `part(FILE, config: "ROW")` places one of a part family's configurations (see
   Params); `part(FILE, with: {p: v})` sets the file's shared params for that occurrence
-  (a part of its own, `mug.fg|with:p=v`; an unknown one `PartFile NoParam`); `t = use(FILE)`
-  then `part(t.cup(d: 3))` places a used file's component.
+  (a part of its own, `mug.fg|with:p=v`; an unknown one `PartFile NoParam`).
+  `subassembly(FILE, with: {p: v})`, or `config: "ROW"`, does the same for an assembly file, each
+  occurrence with its own values, its parts placed and counted as without it, `flexible:` or not.
+  `t = use(FILE)` then `part(t.cup(d: 3))` places a used file's component; one that places others
+  is `PartFile ComponentPlaces` (give it a file of its own, placed with `subassembly()`). `with:`
+  and used components count in the run's one budget (`Fuel`), at most 16 inside one another; a
+  file placing itself, whatever its params, is `Cyclic`.
 - **Bodies as components:** a joint or constraint end whose first name is a body of this
   document (`lid.end`, `slat[2].side(p.o[1])`) makes that body a component (`#lid`), placed where
   it was made. The end is evaluated here, as written; a name that is not the body feature's own
@@ -1655,7 +1660,7 @@ expect clearance(arm, post) >= 2 at crank.turn = 90deg
 ```
 
 - **Instances:** `part(FILE, body:, at:, ground:, reference:, suppressed:)` and
-  `subassembly(FILE, at:, ..)`. `at:` is a pose: `pose(at: (x, y, z), z: DIR, x: DIR, rz: ANGLE)`,
+  `subassembly(FILE, at:, with:, ..)`. `at:` is a pose: `pose(at: (x, y, z), z: DIR, x: DIR, rz: ANGLE)`,
   a point, or a plane. Written poses are where the solve starts, not design numbers: no
   literals-in-params lint. A reference instance is checked but not counted in the BOM.
 - **Flexible subassemblies:** `door = subassembly("door.fg", flexible: true)` is solved in this

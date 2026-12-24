@@ -9,7 +9,7 @@
 
 use crate::builtins::{ANG, Args, LEN, axis_of, num_of, plane_of, point_of};
 use crate::error::{Error, Literal, Op, ParamKey, Warning, path_text, span_json};
-use crate::eval::{Dimension, Eval, R, Value};
+use crate::eval::{Dimension, Eval, R, Spend, Value};
 use crate::syntax::{Arg, Cmp, Expr, ExprKind, Key, Seg, Span, StmtKind, Unit};
 use crate::values::{Dim, Num, Src, Ty};
 use forge_agent::json::Json;
@@ -402,35 +402,57 @@ pub(crate) fn kept_text(text: String) -> &'static str {
     t
 }
 
+/// One more file or used file's component evaluated under `ev`: at most `DEPTH` inside one
+/// another, and counted in the run's one budget, as a component's call is.
+fn charge(ev: &Eval, file: &str, span: Span) -> R<()> {
+    if ev.level >= DEPTH {
+        return Err(ev.total.exhaust(span, "nested placements", DEPTH));
+    }
+    ev.total.charge(span, file)
+}
+
 /// `part(FILE, with: {..})` evaluated as a call of the file's default part: its shared params
 /// its params (given, or their defaults, a literal one its own handle `STEM.p`), its other
 /// statements the body, over the file's own text. Its features, the params it reads and observes
 /// are this document's report (the solve still loads the file). The evaluation's key, or None
 /// when the file is not one this can read (the loader then says why).
-fn file_call(ev: &mut Eval, file: &str, key: &str, given: &[(String, Value, String)]) -> Option<String> {
-    let path = locate(&ev.dir, &ev.root, file)?;
-    let text = kept_text(read_capped(&path)?);
-    let prog = crate::syntax::parse(text).ok()?;
+fn file_call(
+    ev: &mut Eval,
+    file: &str,
+    key: &str,
+    given: &[(String, Value, String)],
+    span: Span,
+) -> R<Option<String>> {
+    let Some(path) = locate(&ev.dir, &ev.root, file) else {
+        return Ok(None);
+    };
+    let Some(text) = read_capped(&path).map(kept_text) else {
+        return Ok(None);
+    };
+    let Ok(prog) = crate::syntax::parse(text) else {
+        return Ok(None);
+    };
     let stem = std::path::Path::new(file)
         .file_stem()
         .map_or_else(|| file.to_string(), |s| s.to_string_lossy().to_string());
     let traces: Vec<String> = given.iter().map(|g| format!("{}<-{}", g.0, g.2)).collect();
     let eval_key = format!("{key}|{}", traces.join(","));
     if ev.comps.iter().any(|c| c.eval_key == eval_key) {
-        return Some(eval_key);
+        return Ok(Some(eval_key));
     }
-    let mut sub = Eval::new(
-        text,
-        ev.rules,
-        ev.b.building,
-        ev.b.cache.comps.remove(&eval_key).unwrap_or_default(),
-    );
+    // a file placing itself: the loader refuses it, typed
+    let me = (path.clone(), None);
+    if ev.placed_chain.contains(&me) {
+        return Ok(None);
+    }
+    charge(ev, file, span)?;
+    let cache = ev.b.cache.comps.remove(&eval_key).unwrap_or_default();
+    let mut sub = ev.inside(text, ev.b.building, cache);
     sub.dir = path.parent().map(|p| p.to_path_buf());
-    sub.root = ev.root.clone();
-    sub.use_chain = ev.use_chain.clone();
+    sub.placed_chain.push(me);
+    sub.level += 1;
     sub.asm = Some(Doc::default());
     sub.comp_path = format!("{}{stem}?/", ev.comp_path);
-    sub.total = ev.total.clone();
     let mut body = vec![];
     for st in &prog {
         match &st.kind {
@@ -475,6 +497,7 @@ fn file_call(ev: &mut Eval, file: &str, key: &str, given: &[(String, Value, Stri
             ev.observed.insert(k);
         }
     }
+    ev.total.check(span)?;
     // its own errors are the file's (the loader reports them on the placement)
     sub.errors.clear();
     sub.warnings.clear();
@@ -486,7 +509,7 @@ fn file_call(ev: &mut Eval, file: &str, key: &str, given: &[(String, Value, Stri
         span: Span::default(),
         sub: false,
     });
-    Some(eval_key)
+    Ok(Some(eval_key))
 }
 
 /// What a used file's component sees: the file's shared params, functions and uses, and its
@@ -519,30 +542,37 @@ fn foreign_call(
     name: &str,
     key: &str,
     given: &[(String, Value, String)],
-) -> Option<String> {
-    let path = locate(&ev.dir, &ev.root, file)?;
-    let text = kept_text(read_capped(&path)?);
-    let prog = crate::syntax::parse(text).ok()?;
+    span: Span,
+) -> R<Option<String>> {
+    let Some(path) = locate(&ev.dir, &ev.root, file) else {
+        return Ok(None);
+    };
+    let Some(text) = read_capped(&path).map(kept_text) else {
+        return Ok(None);
+    };
+    let Ok(prog) = crate::syntax::parse(text) else {
+        return Ok(None);
+    };
     let stem = std::path::Path::new(file)
         .file_stem()
         .map_or_else(|| file.to_string(), |s| s.to_string_lossy().to_string());
     let traces: Vec<String> = given.iter().map(|g| format!("{}<-{}", g.0, g.2)).collect();
     let eval_key = format!("{key}|{}", traces.join(","));
     if ev.comps.iter().any(|c| c.eval_key == eval_key) {
-        return Some(eval_key);
+        return Ok(Some(eval_key));
     }
-    let (calls, comps) = ev.total.get();
-    if comps + 1 > crate::eval::TOTAL_COMPONENTS {
-        return None;
+    // a used component placing itself: the loader refuses it, typed
+    let me = (path.clone(), Some(name.to_string()));
+    if ev.placed_chain.contains(&me) {
+        return Ok(None);
     }
-    ev.total.set((calls, comps + 1));
-    let mut scope = Eval::new(text, ev.rules, false, Default::default());
+    charge(ev, file, span)?;
+    let mut scope = ev.inside(text, false, Default::default());
     scope.dir = path.parent().map(|p| p.to_path_buf());
-    scope.root = ev.root.clone();
-    scope.use_chain = ev.use_chain.clone();
+    scope.placed_chain.push(me);
     scope.asm = Some(Doc::default());
-    scope.total = ev.total.clone();
     scope.run(&component_scope(&prog, name));
+    ev.total.check(span)?;
     // the file's shared params are its own (`STEM.W`), never this document's of the same name
     for p in scope.shared.iter_mut() {
         p.key.owner = vec![Seg {
@@ -550,16 +580,23 @@ fn foreign_call(
             index: vec![],
         }];
     }
-    let def = scope.top_level().into_iter().find_map(|(n, v)| match v {
+    let Some(def) = scope.top_level().into_iter().find_map(|(n, v)| match v {
         Value::Asm(a) if n == name => match &*a {
             AsmVal::Def(d) => Some(d.clone()),
             _ => None,
         },
         _ => None,
-    })?;
-    let mut values = call_values(&mut scope, &def, &[], def.span).ok()?;
+    }) else {
+        return Ok(None);
+    };
+    let Ok(mut values) = call_values(&mut scope, &def, &[], def.span) else {
+        return Ok(None);
+    };
     for (n, v, _) in given {
-        values.iter_mut().find(|x| x.0 == *n)?.1 = v.clone();
+        let Some(x) = values.iter_mut().find(|x| x.0 == *n) else {
+            return Ok(None);
+        };
+        x.1 = v.clone();
     }
     let cache = ev.b.cache.comps.remove(&eval_key).unwrap_or_default();
     let path = format!("{}{stem}.{name}?/", ev.comp_path);
@@ -572,6 +609,7 @@ fn foreign_call(
             ev.observed.insert(k);
         }
     }
+    ev.total.check(span)?;
     // its own errors are the file's (the loader reports them on the placement)
     sub.errors.clear();
     sub.warnings.clear();
@@ -583,7 +621,7 @@ fn foreign_call(
         span: Span::default(),
         sub: false,
     });
-    Some(eval_key)
+    Ok(Some(eval_key))
 }
 
 /// `t.cup(p: v, ..)` of a used file's component: the call, placed by `part(..)`.
@@ -1065,7 +1103,7 @@ fn asm_call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
                             .collect(),
                         _ => vec![],
                     };
-                    let eval = file_call(ev, &s, &k, &given);
+                    let eval = file_call(ev, &s, &k, &given, span)?;
                     (k, Source::File, eval)
                 }
                 Value::Asm(x) if matches!(&*x, AsmVal::Foreign { .. } | AsmVal::ForeignCall { .. }) => {
@@ -1087,7 +1125,7 @@ fn asm_call(ev: &mut Eval, name: &'static str, args: &[Arg], span: Span) -> R<Va
                     doc(ev).variants.insert(k.clone(), v);
                     // the call evaluated here: its values' provenance and what it observes are
                     // this document's, as a `with:` file's are
-                    let eval = foreign_call(ev, &file, &name, &k, &given);
+                    let eval = foreign_call(ev, &file, &name, &k, &given, span)?;
                     (k, Source::File, eval)
                 }
                 Value::Asm(x) if name == "part" && matches!(&*x, AsmVal::Def(_) | AsmVal::Call { .. }) => {
@@ -1884,6 +1922,12 @@ pub enum FileProblem {
     NoComponent {
         name: String,
     },
+    /// A used file's component that places or joins others: placed only in its own file.
+    ComponentPlaces {
+        name: String,
+    },
+    /// A subassembly whose document was never loaded.
+    NotExpanded,
     /// `version:` given, but the file's folder keeps no history.
     NoHistory,
     /// `version:` names no named version of the file; the newest there is.
@@ -2299,6 +2343,10 @@ fn issue_text(i: &Issue) -> String {
             FileProblem::NoParam { param } => format!("{file} has no shared param {param} for with:"),
             FileProblem::NoConfig { why } => format!("{file}: config: {why}"),
             FileProblem::NoComponent { name } => format!("{file} has no component {name}"),
+            FileProblem::ComponentPlaces { name } => format!(
+                "{file}: component {name} places others, so it can't be placed from another file: place it in a file of its own and use subassembly() of that file"
+            ),
+            FileProblem::NotExpanded => format!("{file} could not be expanded into its parts"),
             FileProblem::NoHistory => format!("{file} has no versions: its folder keeps no history"),
             FileProblem::NoVersion {
                 version,
@@ -2719,8 +2767,10 @@ type PartKey = (
     Option<std::path::PathBuf>,
     (bool, bool, bool),
 );
-/// A subassembly document evaluated, and its errors.
-type SubLoad = (Doc, Vec<Error>);
+/// A subassembly document evaluated, its errors, and what it spent.
+type SubLoad = (Doc, Vec<Error>, Loaded);
+/// What a file's evaluation spent of its own budget, and whether that ran out.
+type Loaded = (Spend, bool);
 
 #[derive(Default)]
 struct LoadInputs {
@@ -2780,7 +2830,7 @@ fn file_env(
     text: &str,
     dir: Option<std::path::PathBuf>,
     fence: Option<std::path::PathBuf>,
-) -> (FileEnv, Doc, Vec<Error>) {
+) -> (FileEnv, SubLoad) {
     let text = kept_text(text.to_string());
     let mut ev = Eval::new(text, crate::eval::Rules::default(), true, Default::default());
     ev.dir = dir;
@@ -2792,7 +2842,7 @@ fn file_env(
                 ev,
                 prepared: BTreeMap::new(),
             };
-            return (env, Doc::default(), vec![e]);
+            return (env, (Doc::default(), vec![e], Loaded::default()));
         }
     };
     ev.asm = Some(Doc {
@@ -2810,8 +2860,15 @@ fn file_env(
     let d = in_file(&mut ev, d);
     let mut prepared = BTreeMap::new();
     prepare_all(&mut ev, &d, &mut prepared);
+    let spent = closed(&mut ev);
     let errors = std::mem::take(&mut ev.errors);
-    (FileEnv { ev, prepared }, d, errors)
+    (FileEnv { ev, prepared }, (d, errors, spent))
+}
+
+/// A loaded file's evaluation done: what it spent, an exhausted budget among its errors.
+fn closed(ev: &mut Eval) -> Loaded {
+    ev.close();
+    (ev.total.spend(), ev.total.check(Span::default()).is_err())
 }
 
 /// A subassembly file's document as placed from here: its own components named through it.
@@ -2947,19 +3004,6 @@ fn variant_split(file: &str) -> Option<(&str, &str)> {
         return None;
     }
     file.split_once('|')
-}
-
-/// What a placement names: a component of this file by its key (`#box(w=40)`, which the solve
-/// finds among the document's evaluations, never on disk), else a part file as `locate` finds it.
-fn locate_part(
-    dir: &Option<std::path::PathBuf>,
-    fence: &Option<std::path::PathBuf>,
-    file: &str,
-) -> Option<std::path::PathBuf> {
-    if is_infile(file) {
-        return Some(std::path::PathBuf::from(file));
-    }
-    locate(dir, fence, file)
 }
 
 pub(crate) fn locate(
@@ -3498,6 +3542,7 @@ fn load_part_with(
     if anchors {
         out.anchors = Some(Arc::new(crate::anchors::find(&mut ev, out.body.as_ref())));
     }
+    ev.close();
     out.errors = std::mem::take(&mut ev.errors);
     let read = watch.done();
     out.ident = crate::store::key("part", |h| {
@@ -3606,51 +3651,62 @@ fn finish_load(ev: &mut Eval, out: &mut PartLoad, refs: &[String], bodies: &[Str
 }
 
 /// A part file's text as a placement asks for it: its own place (`mug.fg|with:..` is
-/// `mug.fg`), the variant the document wrote, and the text with `with:`'s params set (Err: a param
-/// the file has not). The text is None where the file can't be read.
+/// `mug.fg`), the variant a document wrote (`variants`, by located key), and the text with
+/// `with:`'s params set (Err: a param the file has not). The text is None where the file can't
+/// be read.
 fn variant_text<'d>(
-    d: &'d Doc,
-    dir: &Option<std::path::PathBuf>,
+    variants: &'d BTreeMap<String, Variant>,
     fence: &Option<std::path::PathBuf>,
     file: &str,
 ) -> Result<(String, Option<&'d Variant>, Option<String>), FileProblem> {
     let path = variant_split(file).map_or(file, |x| x.0).to_string();
-    let variant = d
-        .variants
-        .iter()
-        .find(|(k, _)| located(dir, fence, k) == *file)
-        .map(|x| x.1);
+    let variant = variants.get(file);
     let text = if path.starts_with('?') {
         None
     } else {
         read_capped(std::path::Path::new(&path))
     };
     let text = match (text, variant) {
-        (Some(mut t), Some(Variant::With(xs))) => {
-            // the placed file's own place, under the same fence
-            let here = crate::edit::At {
-                dir: std::path::Path::new(&path).parent().map(|p| p.to_path_buf()),
-                root: fence.clone(),
-            };
-            for (n, l) in xs {
-                t = crate::edit::apply_at(
-                    &t,
-                    &Op::SetParam {
-                        param: ParamKey::shared(n),
-                        value: *l,
-                    },
-                    &here,
-                )
-                .map_err(|_| FileProblem::NoParam { param: n.clone() })?;
-            }
-            Some(t)
-        }
-        (Some(t), Some(Variant::Config(row))) => {
-            Some(crate::configs::choose(&t, row).map_err(|e| FileProblem::NoConfig { why: e.to_string() })?)
+        (Some(t), Some(v @ (Variant::With(_) | Variant::Config(_)))) => {
+            Some(placed_text(t, &path, fence, v)?)
         }
         (t, _) => t,
     };
     Ok((path, variant, text))
+}
+
+/// The text of the file at `path` as `variant` places it: `with:`'s params set, or its
+/// configuration chosen (a component's call leaves it as it is). Err: a param or a row it has not.
+fn placed_text(
+    mut t: String,
+    path: &str,
+    fence: &Option<std::path::PathBuf>,
+    variant: &Variant,
+) -> Result<String, FileProblem> {
+    let xs = match variant {
+        Variant::With(xs) => xs,
+        Variant::Config(row) => {
+            return crate::configs::choose(&t, row).map_err(|e| FileProblem::NoConfig { why: e.to_string() });
+        }
+        Variant::Component { .. } => return Ok(t),
+    };
+    // the placed file's own place, under the same fence
+    let here = crate::edit::At {
+        dir: std::path::Path::new(path).parent().map(|p| p.to_path_buf()),
+        root: fence.clone(),
+    };
+    for (n, l) in xs {
+        t = crate::edit::apply_at(
+            &t,
+            &Op::SetParam {
+                param: ParamKey::shared(n),
+                value: *l,
+            },
+            &here,
+        )
+        .map_err(|_| FileProblem::NoParam { param: n.clone() })?;
+    }
+    Ok(t)
 }
 
 /// A part file loaded as its placement asks: its default part, or one of its components called.
@@ -3757,10 +3813,19 @@ fn load_component(
     }
     // a part loaded into an assembly: none of its warnings are kept
     let mut sub = sub_eval(&ev, &def, &values, true, Default::default(), false);
+    if sub
+        .asm
+        .as_ref()
+        .is_some_and(|d| !d.insts.is_empty() || !d.links.is_empty())
+    {
+        out.declared = true;
+        return out;
+    }
     finish_load(&mut sub, &mut out, refs, &[], mesh);
     if anchors {
         out.anchors = Some(Arc::new(crate::anchors::find(&mut sub, out.body.as_ref())));
     }
+    sub.close();
     out.errors = std::mem::take(&mut sub.errors);
     out.errors.extend(std::mem::take(&mut ev.errors));
     out
@@ -3782,14 +3847,10 @@ pub const MESH_CHORD: f64 = 0.01;
 /// How far a `clearance` expect looks: everywhere.
 const CLEARANCE_REACH: f64 = 1e9;
 
-fn load_sub(
-    text: &str,
-    dir: Option<std::path::PathBuf>,
-    fence: Option<std::path::PathBuf>,
-) -> (Doc, Vec<Error>) {
+fn load_sub(text: &str, dir: Option<std::path::PathBuf>, fence: Option<std::path::PathBuf>) -> SubLoad {
     let prog = match crate::syntax::parse(text) {
         Ok(p) => p,
-        Err(e) => return (Doc::default(), vec![e]),
+        Err(e) => return (Doc::default(), vec![e], Loaded::default()),
     };
     let mut ev = Eval::new(text, crate::eval::Rules::default(), false, Default::default());
     ev.dir = dir;
@@ -3797,7 +3858,12 @@ fn load_sub(
     ev.asm = Some(Doc::default());
     ev.check_static(&prog);
     ev.run(&prog);
-    (ev.asm.take().unwrap_or_default(), std::mem::take(&mut ev.errors))
+    let spent = closed(&mut ev);
+    (
+        ev.asm.take().unwrap_or_default(),
+        std::mem::take(&mut ev.errors),
+        spent,
+    )
 }
 
 // ---- solving ------------------------------------------------------------------------------------
@@ -4062,10 +4128,8 @@ fn build_doc(
         let mut cur_dir = dir.clone();
         let mut segs: &[Seg] = &r.segs;
         while let Some(c) = cur.filter(|c| c.sub) {
-            let Some(file) = locate_part(&cur_dir, fence, &c.file) else {
-                break;
-            };
-            let Some(sub) = subs.get(&file.to_string_lossy().to_string()) else {
+            let file = located(&cur_dir, fence, &c.file);
+            let Some(sub) = subs.get(&file) else {
                 break;
             };
             let Some(first) = segs.first() else { break };
@@ -4076,7 +4140,7 @@ fn build_doc(
                     cur = Some(x);
                     // an in-file subassembly's parts are found where the document's are
                     if !is_infile(&c.file) {
-                        cur_dir = file.parent().map(|p| p.to_path_buf());
+                        cur_dir = std::path::Path::new(&file).parent().map(|p| p.to_path_buf());
                     }
                     segs = &segs[1..];
                 }
@@ -4206,12 +4270,12 @@ fn structure(
         }
     };
     let sub_of = |dir: &Option<std::path::PathBuf>, file: &str| {
-        let p = locate_part(dir, fence, file)?;
-        let s = subs.get(&p.to_string_lossy().to_string())?;
+        let key = located(dir, fence, file);
+        let s = subs.get(&key)?;
         if is_infile(file) {
             return Some((s, dir.clone()));
         }
-        Some((s, p.parent().map(|x| x.to_path_buf())))
+        Some((s, std::path::Path::new(&key).parent().map(|x| x.to_path_buf())))
     };
     for i in &d.insts {
         let path = join(&i.id);
@@ -4324,6 +4388,29 @@ fn structure(
     }
 }
 
+/// The first subassembly occurrence whose document `catalog` doesn't hold.
+fn unexpanded(top: &fa::Assembly, catalog: &fa::Catalog) -> Option<(u64, fa::DocId)> {
+    std::iter::once(top)
+        .chain(catalog.assemblies.values())
+        .flat_map(|a| &a.instances)
+        .find_map(|i| match &i.of {
+            fa::Component::Assembly(doc) if !catalog.assemblies.contains_key(doc) => {
+                Some((i.id.0, doc.clone()))
+            }
+            _ => None,
+        })
+}
+
+/// Whether component `name` of a file's text places or joins others.
+fn component_places(text: &str, name: &str) -> bool {
+    crate::syntax::parse(text).is_ok_and(|p| {
+        p.iter().any(|s| {
+            matches!(&s.kind, StmtKind::Block { kind: crate::syntax::BlockKind::Component, name: n, body, .. }
+                if n == name && has_components(body))
+        })
+    })
+}
+
 /// Solves an evaluated assembly document: loads its parts and subassemblies (reusing `cache`),
 /// solves, checks interference and the document's expects, and turns every result into typed
 /// errors and warnings on `ev`.
@@ -4332,6 +4419,7 @@ pub fn finish(
     opts: &crate::Options,
     cache: Option<Box<AsmCache>>,
 ) -> (Option<AsmOut>, Option<Box<AsmCache>>) {
+    ev.close();
     let Some(d) = ev.asm.take() else {
         return (None, cache);
     };
@@ -4368,7 +4456,16 @@ pub fn finish(
     let mut envs: BTreeMap<String, FileEnv> = BTreeMap::new();
     let mut stack: Vec<(Doc, Option<std::path::PathBuf>, Vec<String>)> =
         vec![(d.clone(), dir.clone(), vec![])];
+    // every document's files placed another way, by their located keys
+    let mut variants: BTreeMap<String, Variant> = BTreeMap::new();
+    let mut files = 0;
+    // what the loads spent together, those kept from the last run too: the same answer either way
+    let mut loads = Spend::default();
+    let mut spent = false;
     while let Some((doc_, here, chain)) = stack.pop() {
+        for (k, v) in &doc_.variants {
+            variants.insert(located(&here, &fence, k), v.clone());
+        }
         for i in doc_.insts.iter().filter(|i| i.sub) {
             // a call of a component of this file that places or joins its own: its evaluation's
             // document, ready to solve
@@ -4400,7 +4497,7 @@ pub fn finish(
                 if !subs.contains_key(&key)
                     && let Some(doc) = found
                 {
-                    let loaded = Arc::new((doc, vec![]));
+                    let loaded = Arc::new((doc, vec![], Loaded::default()));
                     subs.insert(key.clone(), loaded.clone());
                     let mut c = chain.clone();
                     c.push(key);
@@ -4418,8 +4515,11 @@ pub fn finish(
                 ));
                 continue;
             };
-            let key = p.to_string_lossy().to_string();
-            if chain.contains(&key) {
+            // the file's own place, and the document `with:` makes of it: one of its own
+            let plain = p.to_string_lossy().to_string();
+            let key = located(&here, &fence, &i.file);
+            let itself = |c: &String| variant_split(c).map_or(c.as_str(), |x| x.0) == plain;
+            if chain.iter().any(itself) {
                 ev.errors.push(note(
                     i.span,
                     Issue::PartFile {
@@ -4442,7 +4542,46 @@ pub fn finish(
                 ));
                 continue;
             };
+            // the documents a run expands are bounded, as the components it evaluates are
+            files += 1;
+            if files > crate::eval::TOTAL_COMPONENTS {
+                ev.errors.push(Error::Fuel {
+                    span: i.span,
+                    func: i.file.clone(),
+                    budget: crate::eval::TOTAL_COMPONENTS,
+                });
+                stack.clear();
+                spent = true;
+                break;
+            }
             let parent = p.parent().map(|x| x.to_path_buf());
+            let refused = |problem| {
+                note(
+                    i.span,
+                    Issue::PartFile {
+                        file: i.file.clone(),
+                        problem,
+                    },
+                )
+            };
+            let text = match variants.get(&key) {
+                Some(Variant::Component { name, .. }) => {
+                    ev.errors.push(refused(if component_places(&text, name) {
+                        FileProblem::ComponentPlaces { name: name.clone() }
+                    } else {
+                        FileProblem::WrongKind { assembly: false }
+                    }));
+                    continue;
+                }
+                Some(v) => match placed_text(text, &plain, &fence, v) {
+                    Ok(t) => t,
+                    Err(problem) => {
+                        ev.errors.push(refused(problem));
+                        continue;
+                    }
+                },
+                None => text,
+            };
             let ck = (key.clone(), text_hash(&text), fence.clone());
             let entry = match cache.subs.get(&ck).filter(|x| x.inputs.files.current()) {
                 Some(x) => {
@@ -4476,12 +4615,14 @@ pub fn finish(
             // components of its own: the file evaluated and built as a document, its parts made
             // there, named through it
             let own = |r: &RefDef| loaded.0.insts.iter().any(|x| x.id == r.inst);
+            let mut past = loads.add(loaded.2.0);
             let loaded = if loaded.0.insts.iter().any(|x| x.source != Source::File)
                 || loaded.0.links.iter().any(|l| !own(&l.a) || !own(&l.b))
             {
-                let (env, doc, errors) = file_env(&text, parent.clone(), fence.clone());
+                let (env, (doc, errors, spent)) = file_env(&text, parent.clone(), fence.clone());
+                past = past.or(loads.add(spent.0));
                 envs.insert(key.clone(), env);
-                Arc::new((namespaced(&doc, &key), errors))
+                Arc::new((namespaced(&doc, &key), errors, spent))
             } else {
                 loaded
             };
@@ -4498,13 +4639,30 @@ pub fn finish(
                 ));
             }
             subs.insert(key.clone(), loaded.clone());
+            // a file out of its budget, or the loads together: nothing more is loaded
+            if let Some(budget) = past {
+                ev.errors.push(Error::Fuel {
+                    span: i.span,
+                    func: i.file.clone(),
+                    budget,
+                });
+            }
+            if loaded.2.1 || past.is_some() {
+                stack.clear();
+                spent = true;
+                break;
+            }
             let mut c = chain.clone();
             c.push(key);
             stack.push((loaded.0.clone(), parent, c));
         }
     }
 
-    for (doc, _) in subs.values().map(|x| &**x) {
+    if spent {
+        ev.asm = Some(d);
+        return (None, Some(cache));
+    }
+    for (doc, ..) in subs.values().map(|x| &**x) {
         for i in &doc.insts {
             names.sub_inst.insert(hid(&i.id), i.id.clone());
         }
@@ -4558,6 +4716,27 @@ pub fn finish(
             ),
         );
         catalog.assemblies.insert(doc, a);
+    }
+    // a subassembly with no document would solve as nothing at all
+    if ev.errors.is_empty()
+        && let Some((id, doc)) = unexpanded(&top, &catalog)
+    {
+        let i = d.insts.iter().find(|i| hid(&i.id) == id);
+        let file = i.map_or_else(
+            || {
+                std::path::Path::new(&*doc.0)
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().to_string())
+            },
+            |i| i.file.clone(),
+        );
+        ev.errors.push(note(
+            i.map_or(Span::default(), |i| i.span),
+            Issue::PartFile {
+                file,
+                problem: FileProblem::NotExpanded,
+            },
+        ));
     }
 
     // build_doc uses the evaluated subdocuments, the root/fence and the
@@ -4624,7 +4803,7 @@ pub fn finish(
         if is_infile(file) {
             continue;
         }
-        let Ok((_, _, Some(text))) = variant_text(&d, &dir, &fence, file) else {
+        let Ok((_, _, Some(text))) = variant_text(&variants, &fence, file) else {
             continue;
         };
         let ck = (
@@ -4645,15 +4824,10 @@ pub fn finish(
         let (file, _, refs, bodies, fence, (cosmetic, meshed, named)) = ck;
         let make = || {
             let path = variant_split(file).map_or(file.as_str(), |x| x.0);
-            let variant = d
-                .variants
-                .iter()
-                .find(|(k, _)| located(&dir, fence, k) == *file)
-                .map(|x| x.1);
             Arc::new(make_load(
                 text,
                 path,
-                variant,
+                variants.get(file),
                 fence,
                 refs,
                 bodies,
@@ -4709,7 +4883,7 @@ pub fn finish(
                 None => Arc::new(empty_load(file)),
             }
         } else {
-            let source = observed_source(&mut sources, || variant_text(&d, &dir, &fence, file));
+            let source = observed_source(&mut sources, || variant_text(&variants, &fence, file));
             let (path, variant, text) = match source {
                 Ok(x) => x,
                 Err(problem) => {
@@ -4775,11 +4949,15 @@ pub fn finish(
         };
         loads.push(Arc::clone(&load));
         if load.declared {
+            let problem = match variants.get(file) {
+                Some(Variant::Component { name, .. }) => FileProblem::ComponentPlaces { name: name.clone() },
+                _ => FileProblem::WrongKind { assembly: true },
+            };
             ev.errors.push(note(
                 span,
                 Issue::PartFile {
                     file: shown.clone(),
-                    problem: FileProblem::WrongKind { assembly: true },
+                    problem,
                 },
             ));
             continue;
@@ -6372,7 +6550,7 @@ fn push_diag(ev: &mut Eval, names: &Names, dg: &fa::Diagnostic, d: &Doc) {
         fa::Diagnostic::Inside { path, diagnostic } => {
             let span = names.inst.get(&path[0].0).map_or(first, |x| x.1);
             let mut sub = vec![];
-            let mut tmp = Eval::new("", crate::eval::Rules::default(), false, Default::default());
+            let mut tmp = ev.inside("", false, Default::default());
             push_diag(&mut tmp, &Names::default(), diagnostic, &Doc::default());
             sub.extend(tmp.errors.into_iter().filter_map(|e| match e {
                 Error::Asm(n) => Some(n.issue),
@@ -7208,6 +7386,7 @@ fn sub_eval_at<'s>(
 ) -> Eval<'s> {
     let mut sub = ev.child(building, cache);
     sub.comp_path = path;
+    sub.level += 1;
     sub.asm = Some(Doc::default());
     for (n, v) in values {
         if let Err(e) = sub.bind_name(n, v.clone(), def.span) {
@@ -7308,7 +7487,7 @@ pub fn call_def(ev: &mut Eval, def: &Rc<CompDef>, args: &[Arg], span: Span) -> R
         let cache = ev.b.cache.comps.remove(&eval_key).unwrap_or_default();
         // a placement cycle the static check could not see (through a function): refused, typed,
         // never the evaluator's fuel (R1)
-        if ev.comp_path.split('/').filter(|x| !x.is_empty()).count() >= DEPTH {
+        if ev.level >= DEPTH {
             return Err(comp_error(
                 span,
                 CompProblem::Cycle {
@@ -7318,15 +7497,7 @@ pub fn call_def(ev: &mut Eval, def: &Rc<CompDef>, args: &[Arg], span: Span) -> R
             ));
         }
         // one budget for the run: a wide tree of calls ends in Fuel, not in the machine's memory
-        let (calls, comps) = ev.total.get();
-        if comps + 1 > crate::eval::TOTAL_COMPONENTS {
-            return Err(Error::Fuel {
-                span,
-                func: def.name.clone(),
-                budget: crate::eval::TOTAL_COMPONENTS,
-            });
-        }
-        ev.total.set((calls, comps + 1));
+        ev.total.charge(span, &def.name)?;
         let path = format!("{}{key}/", ev.comp_path);
         let mut sub = sub_eval_at(ev, def, &values, ev.b.building, cache, path, true);
         absorb(ev, &mut sub, def, Some(&def.name));
@@ -7905,5 +8076,40 @@ pub fn cycle_check(prog: &[crate::syntax::Stmt], errors: &mut Vec<Error>) {
                 todo.extend(next.iter().map(|n| (n.clone(), first.clone())));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_subassembly_with_no_document_is_found_at_any_depth() {
+        let inst = |id: u64, doc: &str| fa::Instance {
+            id: fa::InstanceId(id),
+            of: fa::Component::Assembly(fa::DocId(doc.into())),
+            pose: Frame::WORLD,
+            ground: true,
+            suppressed: false,
+            reference: false,
+        };
+        let holds = |i: fa::Instance| fa::Assembly {
+            instances: vec![i],
+            ..Default::default()
+        };
+        let top = holds(inst(1, "a.fg"));
+        let mut catalog = fa::Catalog::default();
+        assert_eq!(unexpanded(&top, &catalog), Some((1, fa::DocId("a.fg".into()))));
+        catalog
+            .assemblies
+            .insert(fa::DocId("a.fg".into()), holds(inst(2, "b.fg|with:n=1")));
+        assert_eq!(
+            unexpanded(&top, &catalog),
+            Some((2, fa::DocId("b.fg|with:n=1".into())))
+        );
+        catalog
+            .assemblies
+            .insert(fa::DocId("b.fg|with:n=1".into()), fa::Assembly::default());
+        assert_eq!(unexpanded(&top, &catalog), None);
     }
 }
