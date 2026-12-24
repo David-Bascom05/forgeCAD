@@ -484,6 +484,105 @@ impl Proto {
         Some(self.edges.len() - 1)
     }
 
+    /// Turns faces written against their neighbours. Along an edge its two faces go opposite ways;
+    /// a file may give a face's loops the wrong way round, or the whole face inside out
+    /// (OpenCascade 7.8 wrote a screw's rounded edges with their loops reversed). Where turning
+    /// fewer than half a shell's faces makes all its edges agree, those are turned: the loops
+    /// alone where they go clockwise about the face's own normal, else the normal with them.
+    pub fn turn_faces(&mut self) {
+        let mut uses: Vec<Vec<(usize, bool)>> = vec![Vec::new(); self.edges.len()];
+        for (i, f) in self.faces.iter().enumerate() {
+            for &(e, fw) in f.loops.iter().flatten() {
+                uses[e].push((i, fw));
+            }
+        }
+        // (a face beside itself along a seam says nothing; more than two uses, nothing certain)
+        let pair = |u: &[(usize, bool)]| match *u {
+            [(a, x), (b, y)] if a != b => Some((a, b, x == y)),
+            _ => None,
+        };
+        if !uses.iter().filter_map(|u| pair(u)).any(|p| p.2) {
+            return;
+        }
+        let mut beside: Vec<Vec<(usize, bool)>> = vec![Vec::new(); self.faces.len()];
+        for (a, b, against) in uses.iter().filter_map(|u| pair(u)) {
+            beside[a].push((b, against));
+            beside[b].push((a, against));
+        }
+        let mut side: Vec<Option<bool>> = vec![None; self.faces.len()];
+        for first in 0..self.faces.len() {
+            if side[first].is_some() {
+                continue;
+            }
+            side[first] = Some(false);
+            let (mut met, mut at, mut agree) = (vec![first], 0, true);
+            while at < met.len() {
+                let f = met[at];
+                at += 1;
+                for &(g, against) in &beside[f] {
+                    let want = side[f].map(|s| s != against);
+                    if side[g].is_none() {
+                        side[g] = want;
+                        met.push(g);
+                    } else if side[g] != want {
+                        agree = false;
+                    }
+                }
+            }
+            let (a, b): (Vec<usize>, Vec<usize>) = met.iter().partition(|&&f| side[f] == Some(true));
+            let few = if a.len() < b.len() { a } else { b };
+            if !agree || few.is_empty() || 2 * few.len() >= met.len() {
+                continue;
+            }
+            let Some(areas) = few
+                .iter()
+                .map(|&f| self.loops_area(f))
+                .collect::<Option<Vec<f64>>>()
+            else {
+                continue;
+            };
+            for (&f, area) in few.iter().zip(areas) {
+                let face = &mut self.faces[f];
+                for l in &mut face.loops {
+                    l.reverse();
+                    l.iter_mut().for_each(|u| u.1 = !u.1);
+                }
+                if (area > 0.0) == face.same_sense {
+                    face.same_sense = !face.same_sense;
+                }
+            }
+        }
+    }
+
+    /// The area a face's loops go round in its surface's parameters, positive anticlockwise. None
+    /// where they do not say which part of the surface they bound: round a pole, or both ways
+    /// round a torus.
+    fn loops_area(&self, f: usize) -> Option<f64> {
+        let s = &self.faces[f].surface;
+        let (mut area, mut round) = (0.0, 0.0);
+        for l in &self.faces[f].loops {
+            let mut pts = Vec::new();
+            for &u in l {
+                self.walk(u, s, 16, &mut pts);
+            }
+            if pts.iter().any(|&q| s.singular(q)) {
+                return None;
+            }
+            let (a, b) = (*pts.first()?, *pts.last()?);
+            if (b.y - a.y).abs() > 1e-6 || (s.domain().v.period.is_some() && (b.x - a.x).abs() > 1e-6) {
+                return None;
+            }
+            round += b.x - a.x;
+            // (v from the loop's own start: a closed loop's area does not depend on it)
+            let base = if (b.x - a.x).abs() > 1e-6 { 0.0 } else { a.y };
+            area -= pts
+                .windows(2)
+                .map(|w| (0.5 * (w[0].y + w[1].y) - base) * (w[1].x - w[0].x))
+                .sum::<f64>();
+        }
+        (round.abs() <= 1e-6 && area != 0.0).then_some(area)
+    }
+
     /// Seams for closed faces that have none. A face whose loops wind round its surface becomes
     /// one loop: both rims joined by a seam used both ways, or a rim and a seam to the pole.
     pub fn add_seams(&mut self) -> Result<(), String> {

@@ -428,7 +428,7 @@ fn report(model: &simplify::ResultModel, source: &Source, document: Option<&Path
         .iter()
         .map(|c| {
             Json::obj(vec![
-                ("part", c.part.as_str().into()),
+                ("part", (&*c.part).into()),
                 ("action", c.action.into()),
                 (
                     "faces",
@@ -691,6 +691,7 @@ pub fn operation(argv: &[String], root: Option<&Path>) -> Result<(Json, String),
             if args.faces
                 && let Json::Obj(fields) = &mut j
             {
+                simplify::names_fit(source.faces().map(|(part, ..)| part))?;
                 fields.push((
                     "source_faces".into(),
                     Json::Arr(

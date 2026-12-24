@@ -750,7 +750,7 @@ fn an_assembly_state_says_which_components_it_hides() {
                 .unwrap()
                 .changes
                 .iter()
-                .any(|c| c.part == "c" && c.action == "exclude")
+                .any(|c| *c.part == *"c" && c.action == "exclude")
     });
     let p = h.gui.shell.simplify.panel.clone().unwrap();
     let want = cli(&[
@@ -763,7 +763,13 @@ fn an_assembly_state_says_which_components_it_hides() {
     // c hidden, said so on its row; b suppressed, not a row at all
     let ids: Vec<String> = p.ready().unwrap().parts.iter().map(|b| b.id.clone()).collect();
     assert!(!ids.contains(&"b".to_string()), "{ids:?}");
-    let c = p.ready().unwrap().changes.iter().find(|c| c.part == "c").unwrap();
+    let c = p
+        .ready()
+        .unwrap()
+        .changes
+        .iter()
+        .find(|c| *c.part == *"c")
+        .unwrap();
     assert!(c.why.as_deref().unwrap().contains("hidden in configuration lean"));
     let (head, _) = forge_render::shell::simplify::summary(
         p.ready().unwrap(),

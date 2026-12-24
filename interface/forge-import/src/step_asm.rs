@@ -48,27 +48,26 @@ pub fn documents(imp: &Imported, model: &str, stem: &str) -> Result<Documents, N
     let read: BTreeSet<u32> = imp.solids.iter().map(|s| s.entity).collect();
     let solids_of =
         |p: &Product| -> Vec<u32> { p.solids.iter().copied().filter(|s| read.contains(s)).collect() };
-    // which products hold anything: their own solids read, or a use of one that does
-    let mut holds = vec![None; ps.len()];
-    fn holds_any(
-        i: usize,
-        ps: &[Product],
-        own: &dyn Fn(&Product) -> bool,
-        memo: &mut [Option<bool>],
-    ) -> bool {
-        if let Some(h) = memo[i] {
-            return h;
-        }
-        memo[i] = Some(false);
-        let h = own(&ps[i]) || ps[i].uses.iter().any(|u| holds_any(u.child, ps, own, memo));
-        memo[i] = Some(h);
-        h
-    }
+    // which products hold anything: their own solids read, or a use of one that does (found from
+    // those up: a chain of products can be any length)
     let own = |p: &Product| !solids_of(p).is_empty();
-    for i in 0..ps.len() {
-        holds_any(i, ps, &own, &mut holds);
+    let mut used_by = vec![Vec::new(); ps.len()];
+    for (i, p) in ps.iter().enumerate() {
+        for u in &p.uses {
+            used_by[u.child].push(i);
+        }
     }
-    let holds = |i: usize| holds[i] == Some(true);
+    let mut holds: Vec<bool> = ps.iter().map(own).collect();
+    let mut todo: Vec<usize> = (0..ps.len()).filter(|&i| holds[i]).collect();
+    while let Some(i) = todo.pop() {
+        for &p in &used_by[i] {
+            if !holds[p] {
+                holds[p] = true;
+                todo.push(p);
+            }
+        }
+    }
+    let holds = |i: usize| holds[i];
     let mut refused = Vec::new();
     for (i, p) in ps.iter().enumerate() {
         if !holds(i) {
