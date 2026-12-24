@@ -8136,7 +8136,7 @@ mod tests {
     /// A run's folder with `kit.fg`, an assembly with a component of its own (so its evaluation
     /// is kept beside its parts), `pad` bytes long and more.
     fn kit(name: &str, pad: usize) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("forge-asm-{name}-{}", std::process::id()));
+        let d = forge_dirs::temp_dir().join(format!("forge-asm-{name}-{}", forge_dirs::process_id()));
         std::fs::create_dir_all(&d).unwrap();
         let text = format!(
             "assembly\nshared gap = 0\n# {name}{}\ncomponent peg(d: 6) {{\n  sketch s(on: xy) {{\n    c = circle((0, 0), d / 2)\n  }}\n  b = extrude(s, 4)\n}}\np = part(peg(d: 6), at: (gap, 0, 0), ground: true)\n",
