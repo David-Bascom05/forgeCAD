@@ -1555,8 +1555,9 @@ hinge = revolute(lid.hp, base.hp, turn: open)         # naming bodies makes them
   occurrence with its own values, its parts placed and counted as without it, `flexible:` or not.
   `t = use(FILE)` then `part(t.cup(d: 3))` places a used file's component; one that places others
   is `PartFile ComponentPlaces` (give it a file of its own, placed with `subassembly()`). `with:`
-  and used components count in the run's one budget (`Fuel`), at most 16 inside one another; a
-  file placing itself, whatever its params, is `Cyclic`.
+  and used components count in the run's one budget (`Fuel`), at most 16 inside one another, a
+  run's subassembly texts at most 256 MB together; a file placing itself, whatever its params, is
+  `Cyclic`.
 - **Bodies as components:** a joint or constraint end whose first name is a body of this
   document (`lid.end`, `slat[2].side(p.o[1])`) makes that body a component (`#lid`), placed where
   it was made. The end is evaluated here, as written; a name that is not the body feature's own

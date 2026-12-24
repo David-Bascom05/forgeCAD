@@ -391,9 +391,7 @@ fn with_text(src: &str, w: &Expr, name: &str) -> String {
 /// evaluation borrows its text as long as the document's). Found by the text itself, never by a
 /// hash of it: two texts are never one.
 pub(crate) fn kept_text(text: String) -> &'static str {
-    use std::sync::{Mutex, OnceLock};
-    static TEXTS: OnceLock<Mutex<std::collections::BTreeSet<&'static str>>> = OnceLock::new();
-    let mut m = TEXTS.get_or_init(Default::default).lock().expect("texts");
+    let mut m = TEXTS.lock().expect("texts");
     if let Some(t) = m.get(text.as_str()) {
         return t;
     }
@@ -401,6 +399,8 @@ pub(crate) fn kept_text(text: String) -> &'static str {
     m.insert(t);
     t
 }
+
+static TEXTS: std::sync::Mutex<BTreeSet<&'static str>> = std::sync::Mutex::new(BTreeSet::new());
 
 /// One more file or used file's component evaluated under `ev`: at most `DEPTH` inside one
 /// another, and counted in the run's one budget, as a component's call is.
@@ -2807,8 +2807,8 @@ type SubEntries = BTreeMap<(String, u64, Option<std::path::PathBuf>), Arc<SubEnt
 
 /// A subassembly file holding components of its own: its evaluation, built, and each call's
 /// document by its path, where its in-file parts are made (as this document's are here).
-struct FileEnv {
-    ev: Eval<'static>,
+struct FileEnv<'t> {
+    ev: Eval<'t>,
     prepared: BTreeMap<String, Doc>,
 }
 
@@ -2826,12 +2826,11 @@ fn is_infile(file: &str) -> bool {
 
 /// `text` evaluated as a document of its own and built: its document ready to solve, its
 /// in-file parts' evaluations, and its errors.
-fn file_env(
-    text: &str,
+fn file_env<'t>(
+    text: &'t str,
     dir: Option<std::path::PathBuf>,
     fence: Option<std::path::PathBuf>,
-) -> (FileEnv, SubLoad) {
-    let text = kept_text(text.to_string());
+) -> (FileEnv<'t>, SubLoad) {
     let mut ev = Eval::new(text, crate::eval::Rules::default(), true, Default::default());
     ev.dir = dir;
     ev.root = fence;
@@ -2992,6 +2991,10 @@ fn content_hash(text: &str) -> fa::ContentHash {
 
 /// The most a document an assembly reads may be (as for any file a part reads).
 pub const LIMIT: u64 = 64 << 20;
+
+/// The most text a run's subassembly documents hold together: a file placed with params is a
+/// text of its own for each set of values.
+const EXPANDED_TEXT: usize = if cfg!(test) { 1 << 20 } else { 4 * LIMIT as usize };
 
 /// A part or subassembly file an assembly names, as media.rs resolves files: relative to the
 /// naming document's own directory, its real path a `.fg` file of at most `LIMIT` bytes under
@@ -4453,6 +4456,9 @@ pub fn finish(
     let mut subs: BTreeMap<String, Arc<SubLoad>> = BTreeMap::new();
     let mut sub_inputs = Vec::new();
     let mut sources = Vec::new();
+    // each document's text, as placed: this run's, never the process's (a text per value tried)
+    let texts: Vec<std::cell::OnceCell<String>> = vec![Default::default(); crate::eval::TOTAL_COMPONENTS];
+    let mut held = 0;
     let mut envs: BTreeMap<String, FileEnv> = BTreeMap::new();
     let mut stack: Vec<(Doc, Option<std::path::PathBuf>, Vec<String>)> =
         vec![(d.clone(), dir.clone(), vec![])];
@@ -4582,14 +4588,26 @@ pub fn finish(
                 },
                 None => text,
             };
-            let ck = (key.clone(), text_hash(&text), fence.clone());
+            held += text.len();
+            if held > EXPANDED_TEXT {
+                ev.errors.push(Error::Fuel {
+                    span: i.span,
+                    func: "subassembly text".into(),
+                    budget: EXPANDED_TEXT,
+                });
+                stack.clear();
+                spent = true;
+                break;
+            }
+            let text = texts[files - 1].get_or_init(|| text).as_str();
+            let ck = (key.clone(), text_hash(text), fence.clone());
             let entry = match cache.subs.get(&ck).filter(|x| x.inputs.files.current()) {
                 Some(x) => {
                     x.inputs.replay();
                     x.clone()
                 }
                 None => {
-                    let is_asm = crate::syntax::parse(&text).is_ok_and(|p| has_components(&p));
+                    let is_asm = crate::syntax::parse(text).is_ok_and(|p| has_components(&p));
                     if !is_asm {
                         ev.errors.push(note(
                             i.span,
@@ -4600,8 +4618,7 @@ pub fn finish(
                         ));
                         continue;
                     }
-                    let (doc, inputs) =
-                        LoadInputs::capture(|| load_sub(&text, parent.clone(), fence.clone()));
+                    let (doc, inputs) = LoadInputs::capture(|| load_sub(text, parent.clone(), fence.clone()));
                     let x = Arc::new(SubEntry {
                         doc: Arc::new(doc),
                         inputs,
@@ -4619,7 +4636,7 @@ pub fn finish(
             let loaded = if loaded.0.insts.iter().any(|x| x.source != Source::File)
                 || loaded.0.links.iter().any(|l| !own(&l.a) || !own(&l.b))
             {
-                let (env, (doc, errors, spent)) = file_env(&text, parent.clone(), fence.clone());
+                let (env, (doc, errors, spent)) = file_env(text, parent.clone(), fence.clone());
                 past = past.or(loads.add(spent.0));
                 envs.insert(key.clone(), env);
                 Arc::new((namespaced(&doc, &key), errors, spent))
@@ -4658,6 +4675,10 @@ pub fn finish(
         }
     }
 
+    // a document of values no longer asked for goes: an edit of one is a document each time
+    cache
+        .subs
+        .retain(|k, _| variant_split(&k.0).is_none() || subs.contains_key(&k.0));
     if spent {
         ev.asm = Some(d);
         return (None, Some(cache));
@@ -8111,5 +8132,66 @@ mod tests {
             .assemblies
             .insert(fa::DocId("b.fg|with:n=1".into()), fa::Assembly::default());
         assert_eq!(unexpanded(&top, &catalog), None);
+    }
+    /// A run's folder with `kit.fg`, an assembly with a component of its own (so its evaluation
+    /// is kept beside its parts), `pad` bytes long and more.
+    fn kit(name: &str, pad: usize) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("forge-asm-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let text = format!(
+            "assembly\nshared gap = 0\n# {name}{}\ncomponent peg(d: 6) {{\n  sketch s(on: xy) {{\n    c = circle((0, 0), d / 2)\n  }}\n  b = extrude(s, 4)\n}}\np = part(peg(d: 6), at: (gap, 0, 0), ground: true)\n",
+            "x".repeat(pad)
+        );
+        std::fs::write(d.join("kit.fg"), text).unwrap();
+        d
+    }
+
+    fn run(d: &std::path::Path, src: &str, cache: crate::build::Cache) -> (crate::Run, crate::build::Cache) {
+        let opts = crate::Options {
+            dir: Some(d.to_path_buf()),
+            ..Default::default()
+        };
+        crate::run(src, opts, cache)
+    }
+
+    #[test]
+    fn editing_a_subassemblys_params_keeps_no_text_or_document_of_each_value() {
+        let d = kit("edited-many-times", 0);
+        let mut cache = Default::default();
+        for n in 1..=60 {
+            let src = format!("assembly\na = subassembly(\"kit.fg\", with: {{gap: {n}}}, ground: true)\n");
+            let (r, c) = run(&d, &src, cache);
+            assert!(r.ok(), "{:?}", r.errors);
+            assert_eq!(r.asm.unwrap().bom.len(), 1);
+            cache = c;
+        }
+        let kept = TEXTS.lock().unwrap();
+        let of_kit = kept.iter().filter(|t| t.contains("# edited-many-times")).count();
+        // the file as it is on disk, once
+        assert_eq!(of_kit, 1);
+        assert_eq!(cache.asm.as_ref().unwrap().subs.len(), 1);
+    }
+
+    #[test]
+    fn the_text_of_a_runs_subassemblies_is_bounded_together() {
+        let d = kit("much-text", EXPANDED_TEXT / 8);
+        let src = |n: usize| {
+            let mut s = String::from("assembly\n");
+            for k in 0..n {
+                s.push_str(&format!(
+                    "s{k} = subassembly(\"kit.fg\", with: {{gap: {}}}, ground: true)\n",
+                    10 * k
+                ));
+            }
+            s
+        };
+        let (r, _) = run(&d, &src(7), Default::default());
+        assert!(r.ok(), "{:?}", r.errors);
+        let (r, _) = run(&d, &src(9), Default::default());
+        assert!(
+            matches!(&r.errors[..], [Error::Fuel { func, budget: EXPANDED_TEXT, .. }] if func == "subassembly text"),
+            "{:?}",
+            r.errors
+        );
     }
 }
