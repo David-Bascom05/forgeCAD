@@ -2217,6 +2217,7 @@ fn heal_rest(
 ) -> Result<(Body, forge_geom::budget::Budget), String> {
     let budget = forge_geom::budget::scoped(lim.max_evals);
     proto.split_closed_splines();
+    proto.turn_faces();
     proto.add_seams()?;
     let size = Box3::from_points(proto.verts.iter().map(|v| v.0)).diagonal();
     proto.tighten(heal_limit(uncertainty, size));
