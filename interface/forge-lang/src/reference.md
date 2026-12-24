@@ -641,7 +641,7 @@ open one is `File`, "is no solid: not closed");
 a missing, wrong-kind or unreadable one is `File`. A STEP assembly imported whole is every use of
 each part placed where the file puts it (a part used 30 times is 30 solids), never the parts laid
 over each other where each stands in its own coordinates; one whose placements cannot all be read
-is `File`, not guessed at. `solids: [N, ..]` takes only those solids (entities `#N`), where their
+is `File`, not guessed at, and so is one with too many uses to follow or copy. `solids: [N, ..]` takes only those solids (entities `#N`), where their
 product has them: `forgecad import ASM.step` writes one part file per product so, an assembly file
 per product using others, and each use an occurrence at its placement (`part(.., ground: true,
 at: pose(..))`, `subassembly(..)` for a nested one); a product none of whose solids reads is left

@@ -149,7 +149,8 @@ pub struct ResultModel {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Change {
-    pub part: String,
+    /// Held once for all a part's changes.
+    pub part: Arc<str>,
     pub action: &'static str,
     pub faces: Vec<Name>,
     pub size: Option<f64>,
@@ -268,6 +269,7 @@ pub fn load(named: &Path, root: Option<&Path>) -> Result<Source, String> {
     if imported.stats.incomplete_placements {
         return Err("Source assembly contains unresolved placements".into());
     }
+    imported.copies_fit()?;
     let parts = if imported.occurrences.is_empty() {
         if imported.stats.assembly > 0 {
             return Err("Source assembly placements could not be resolved".into());
@@ -339,6 +341,21 @@ fn hidden_by(hidden: &BTreeSet<String>, id: &str) -> Option<String> {
         .iter()
         .find(|h| id == h.as_str() || id.strip_prefix(h.as_str()).is_some_and(|r| r.starts_with('/')))
         .cloned()
+}
+
+/// The most bytes the part names in a list may come to, written out.
+const MAX_NAMES: usize = 64 << 20;
+
+/// Err where a list naming a part on every line (its changes, its faces) comes to too much: asked
+/// before it is written.
+pub fn names_fit<'a>(mut names: impl Iterator<Item = &'a str>) -> Result<(), String> {
+    let total = names.try_fold(0usize, |n, name| {
+        n.checked_add(name.len()).filter(|&n| n <= MAX_NAMES)
+    });
+    match total {
+        Some(_) => Ok(()),
+        None => Err("Too many lines to list under part names this long".into()),
+    }
 }
 
 fn step_part_names(occurrences: &[forge_step::Occurrence]) -> Vec<String> {
@@ -465,6 +482,7 @@ pub fn build(source: &Source, rules: &Rules) -> Result<ResultModel, String> {
     };
     for part in &source.parts {
         let id = &part.id;
+        let part_name: Arc<str> = id.as_str().into();
         let body = &part.body;
         let keep = selected_faces(body, id, rules.keep_faces.get(id))?;
         let mut remove = selected_faces(body, id, rules.remove_faces.get(id))?;
@@ -485,7 +503,7 @@ pub fn build(source: &Source, rules: &Rules) -> Result<ResultModel, String> {
         }
         if let Some(by) = hidden_by(&source.hidden, id) {
             result.changes.push(Change {
-                part: id.clone(),
+                part: part_name.clone(),
                 action: "exclude",
                 faces: vec![],
                 size: Some(diagonal),
@@ -500,7 +518,7 @@ pub fn build(source: &Source, rules: &Rules) -> Result<ResultModel, String> {
         let small = source.parts.len() > 1 && rules.component_diagonal.is_some_and(|limit| diagonal <= limit);
         if !protected && (exclude || (small && !envelope && remove.is_empty()) || internal.contains(id)) {
             result.changes.push(Change {
-                part: id.clone(),
+                part: part_name.clone(),
                 action: if internal.contains(id) && !exclude && !small {
                     "remove internal"
                 } else {
@@ -516,7 +534,7 @@ pub fn build(source: &Source, rules: &Rules) -> Result<ResultModel, String> {
         let edited = if cylinder {
             let (solid, radius, axis) = cylinder_envelope(body, id)?;
             result.changes.push(Change {
-                part: id.clone(),
+                part: part_name.clone(),
                 action: "envelope cylinder",
                 faces: vec![],
                 size: Some(2.0 * radius),
@@ -533,7 +551,7 @@ pub fn build(source: &Source, rules: &Rules) -> Result<ResultModel, String> {
             let solid = extrude(&profile, size.z, Name::NONE.with_str(id).0)
                 .map_err(|e| format!("{id}: cannot make envelope: {e:?}"))?;
             result.changes.push(Change {
-                part: id.clone(),
+                part: part_name.clone(),
                 action: "envelope",
                 faces: vec![],
                 size: Some(diagonal),
@@ -551,7 +569,7 @@ pub fn build(source: &Source, rules: &Rules) -> Result<ResultModel, String> {
             }
             if !remove.is_empty() {
                 result.changes.push(Change {
-                    part: id.clone(),
+                    part: part_name.clone(),
                     action: "heal",
                     faces: remove.iter().copied().collect(),
                     size: None,
@@ -563,7 +581,7 @@ pub fn build(source: &Source, rules: &Rules) -> Result<ResultModel, String> {
             let rounded = match rules.fillet_radius {
                 Some(limit) if !rules.keep.contains(id) => {
                     let held: BTreeSet<Name> = protect.union(&remove).copied().collect();
-                    remove_blends(body, id, limit, &held, &mut result.changes)?
+                    remove_blends(body, &part_name, limit, &held, &mut result.changes)?
                 }
                 _ => None,
             };
@@ -571,7 +589,7 @@ pub fn build(source: &Source, rules: &Rules) -> Result<ResultModel, String> {
                 Some(limit) if !rules.keep.contains(id) => {
                     let held: BTreeSet<Name> = protect.union(&remove).copied().collect();
                     let from = rounded.as_ref().unwrap_or(body);
-                    remove_chamfers(from, id, limit, &held, &mut result.changes)?.or(rounded)
+                    remove_chamfers(from, &part_name, limit, &held, &mut result.changes)?.or(rounded)
                 }
                 _ => rounded,
             };
@@ -585,7 +603,7 @@ pub fn build(source: &Source, rules: &Rules) -> Result<ResultModel, String> {
             } else {
                 let held: BTreeSet<Name> = protect.union(&remove).copied().collect();
                 let from = rounded.as_ref().unwrap_or(body);
-                remove_holes(from, id, rules, &held, &mut result.changes)?.or(rounded)
+                remove_holes(from, &part_name, rules, &held, &mut result.changes)?.or(rounded)
             };
             let detail_rules = [
                 rules.curved_pocket_diagonal,
@@ -597,7 +615,7 @@ pub fn build(source: &Source, rules: &Rules) -> Result<ResultModel, String> {
             } else {
                 let held: BTreeSet<Name> = protect.union(&remove).copied().collect();
                 let from = rounded.as_ref().unwrap_or(body);
-                remove_details(from, id, rules, &held, &mut result.changes)?.or(rounded)
+                remove_details(from, &part_name, rules, &held, &mut result.changes)?.or(rounded)
             };
             let body = rounded.as_ref().unwrap_or(body);
             if !rules.keep.contains(id)
@@ -614,7 +632,7 @@ pub fn build(source: &Source, rules: &Rules) -> Result<ResultModel, String> {
                         remove.extend(&bore.walls);
                     }
                     result.changes.push(Change {
-                        part: id.clone(),
+                        part: part_name.clone(),
                         action,
                         faces: bore.walls,
                         size: Some(bore.diameter),
@@ -640,7 +658,7 @@ pub fn build(source: &Source, rules: &Rules) -> Result<ResultModel, String> {
                         remove.extend(&detail.faces);
                     }
                     result.changes.push(Change {
-                        part: id.clone(),
+                        part: part_name.clone(),
                         action: if held { "keep detail" } else { action },
                         faces: detail.faces,
                         size: Some(detail.diagonal),
@@ -676,7 +694,7 @@ pub fn build(source: &Source, rules: &Rules) -> Result<ResultModel, String> {
                 match fill_voids(from) {
                     Some((filled, faces)) => {
                         result.changes.push(Change {
-                            part: id.clone(),
+                            part: part_name.clone(),
                             action: "fill voids",
                             faces,
                             size: None,
@@ -701,7 +719,7 @@ pub fn build(source: &Source, rules: &Rules) -> Result<ResultModel, String> {
             Some(v(e)? - v(body)?)
         });
         result.changes.push(Change {
-            part: id.clone(),
+            part: part_name.clone(),
             action: "include",
             faces: vec![],
             size: Some(diagonal),
@@ -712,6 +730,7 @@ pub fn build(source: &Source, rules: &Rules) -> Result<ResultModel, String> {
     if result.parts.is_empty() {
         return Err("The rules excluded every solid".into());
     }
+    names_fit(result.changes.iter().map(|c| &*c.part))?;
     if rules.merge && result.parts.len() > 1 {
         // each occurrence's names made its own: one part file placed twice has the same names
         let own = |id: &str, mut b: Body| {
@@ -749,7 +768,7 @@ pub fn build(source: &Source, rules: &Rules) -> Result<ResultModel, String> {
 /// the result fails its checks. Returns the healed body, if any group went.
 pub fn remove_blends(
     body: &Body,
-    id: &str,
+    id: &Arc<str>,
     limit: f64,
     held: &BTreeSet<Name>,
     changes: &mut Vec<Change>,
@@ -805,7 +824,7 @@ pub fn remove_blends(
             {
                 refused.extend(&group.faces);
                 changes.push(Change {
-                    part: id.into(),
+                    part: id.clone(),
                     action: "refuse fillet",
                     faces: group.faces,
                     size: Some(group.radius),
@@ -835,7 +854,7 @@ pub fn remove_blends(
                     };
                     refused.extend(&group.faces);
                     changes.push(Change {
-                        part: id.into(),
+                        part: id.clone(),
                         action: "refuse fillet",
                         faces: group.faces,
                         size: Some(group.radius),
@@ -856,7 +875,7 @@ pub fn remove_blends(
             .any(|n| held.contains(n));
         if group.radius > limit || touches {
             changes.push(Change {
-                part: id.into(),
+                part: id.clone(),
                 action: "keep fillet",
                 faces: group.faces,
                 size: Some(group.radius),
@@ -874,7 +893,7 @@ pub fn remove_blends(
 /// material back). Returns the healed body, if any group went.
 pub fn remove_chamfers(
     body: &Body,
-    id: &str,
+    id: &Arc<str>,
     limit: f64,
     held: &BTreeSet<Name>,
     changes: &mut Vec<Change>,
@@ -888,7 +907,7 @@ pub fn remove_chamfers(
             .any(|n| held.contains(n));
         if touches {
             changes.push(Change {
-                part: id.into(),
+                part: id.clone(),
                 action: "keep chamfer",
                 faces: group.faces,
                 size: Some(group.size),
@@ -981,7 +1000,7 @@ struct Removal {
 /// wrong way. Returns the healed body, if any went.
 fn remove_each(
     body: &Body,
-    id: &str,
+    id: &Arc<str>,
     todo: Vec<Removal>,
     refuse: &'static str,
     changes: &mut Vec<Change>,
@@ -1004,7 +1023,7 @@ fn remove_each(
             Ok((healed, volumes))
         };
     let change = |r: Removal, action: &'static str, volume: Option<f64>, why: Option<String>| Change {
-        part: id.into(),
+        part: id.clone(),
         action,
         faces: r.faces,
         size: Some(r.size),
@@ -1043,9 +1062,9 @@ fn remove_each(
     Ok(current)
 }
 
-fn kept(id: &str, action: &'static str, faces: Vec<Name>, size: f64) -> Change {
+fn kept(id: &Arc<str>, action: &'static str, faces: Vec<Name>, size: f64) -> Change {
     Change {
-        part: id.into(),
+        part: id.clone(),
         action,
         faces,
         size: Some(size),
@@ -1057,7 +1076,7 @@ fn kept(id: &str, action: &'static str, faces: Vec<Name>, size: f64) -> Change {
 /// Fill the blind, counterbored and countersunk holes the rules reach, each a whole feature.
 pub fn remove_holes(
     body: &Body,
-    id: &str,
+    id: &Arc<str>,
     rules: &Rules,
     held: &BTreeSet<Name>,
     changes: &mut Vec<Change>,
@@ -1090,7 +1109,7 @@ pub fn remove_holes(
 /// one face. A hole the hole rules recognize is never a pocket here.
 pub fn remove_details(
     body: &Body,
-    id: &str,
+    id: &Arc<str>,
     rules: &Rules,
     held: &BTreeSet<Name>,
     changes: &mut Vec<Change>,
@@ -1154,14 +1173,14 @@ pub fn remove_details(
 }
 
 fn chamfer_change(
-    id: &str,
+    id: &Arc<str>,
     action: &'static str,
     group: ChamferGroup,
     volume: Option<f64>,
     why: Option<String>,
 ) -> Change {
     Change {
-        part: id.into(),
+        part: id.clone(),
         action,
         faces: group.faces,
         size: Some(group.size),
@@ -1174,9 +1193,9 @@ fn faces_of(groups: &[BlendGroup]) -> Vec<&[Name]> {
     groups.iter().map(|g| g.faces.as_slice()).collect()
 }
 
-fn removed(id: &str, group: BlendGroup, volume: Option<f64>) -> Change {
+fn removed(id: &Arc<str>, group: BlendGroup, volume: Option<f64>) -> Change {
     Change {
-        part: id.into(),
+        part: id.clone(),
         action: "remove fillet",
         faces: group.faces,
         size: Some(group.radius),
@@ -1448,4 +1467,16 @@ fn internal_parts(source: &Source) -> Result<BTreeSet<String>, String> {
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_lists_are_refused_before_they_are_written() {
+        let name = "n".repeat(1 << 14);
+        let lines = |n: usize| names_fit(std::iter::repeat_n(name.as_str(), n));
+        assert!(lines(1 << 12).is_ok() && lines((1 << 12) + 1).is_err());
+    }
 }

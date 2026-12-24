@@ -77,7 +77,7 @@ pub fn previewed(source: &Path, rules: &Rules) -> Result<Previewed, String> {
         let Some(diameter) = model
             .changes
             .iter()
-            .find(|c| c.part == b.id && c.action == "envelope cylinder")
+            .find(|c| *c.part == *b.id && c.action == "envelope cylinder")
             .and_then(|c| c.size)
         else {
             continue;

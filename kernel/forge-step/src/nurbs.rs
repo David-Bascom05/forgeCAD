@@ -208,6 +208,11 @@ impl Nurbs {
         Some(n)
     }
 
+    /// How many points its net has.
+    pub fn points(&self) -> usize {
+        self.net.len()
+    }
+
     pub fn surface(self) -> Surface {
         Surface::Procedural(Proc(Arc::new(self)))
     }
@@ -800,6 +805,10 @@ impl Procedural for Nurbs {
         }
         self.nearest_until(p, Some(r)).1.sqrt() <= r
     }
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
     fn transformed(&self, f: &Frame) -> Proc {
         let net = self
             .net

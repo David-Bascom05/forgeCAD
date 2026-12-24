@@ -12,7 +12,8 @@ use forge_geom::{
 };
 use forge_math::{Box3, Frame, Interval, Point2, Point3, UnitVec3, Vec3, dmath};
 use forge_topo::{Body, Name};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// A body read from a file, with the entity it came from.
 pub struct Solid {
@@ -108,6 +109,8 @@ pub enum ImportError {
     /// A Parasolid transmit file that does not read as one.
     Xt(crate::xt::XtError),
     NoSolids,
+    /// Its assembly comes to more than this follows (`MAX_WALK`, `MAX_PATHS`), in plain words.
+    Assembly(&'static str),
 }
 
 impl std::fmt::Display for ImportError {
@@ -118,6 +121,7 @@ impl std::fmt::Display for ImportError {
             ImportError::Iges => write!(f, "not a readable IGES file"),
             ImportError::Xt(e) => write!(f, "not a readable Parasolid file: {e}"),
             ImportError::NoSolids => write!(f, "the file holds no solid"),
+            ImportError::Assembly(why) => write!(f, "{why}"),
         }
     }
 }
@@ -2495,7 +2499,7 @@ fn head<'a>(text: &'a [u8], lim: &Limits, only_measure: bool) -> Result<Head<'a>
         assembly = assembly_asks(&f, &Reader { f: &f, u, depth: 0 });
         if !only_measure {
             (occurrences, products, incomplete_placements) =
-                self::occurrences(&f, &Reader { f: &f, u, depth: 0 });
+                self::occurrences(&f, &Reader { f: &f, u, depth: 0 }).map_err(ImportError::Assembly)?;
         }
     }
     let roots = roots
@@ -2694,15 +2698,72 @@ impl Opened<'_> {
     }
 }
 
+/// The most steps the walk of a file's assembly takes: products, representations, items and solids
+/// met, each counted every time.
+const MAX_WALK: usize = 4_000_000;
+/// The most bytes of a product's or a use's name kept.
+const MAX_NAME: usize = 256;
+/// The most bytes all the occurrences' paths may come to written out: a name is held once, but what
+/// reads the occurrences writes each path in full.
+const MAX_PATHS: usize = 64 << 20;
+/// The most a file's solids used again may come to as copies, in `size` units.
+const MAX_COPIED: usize = 16 << 20;
+
+/// What a copy of a body holds: its entities, the points its splines and traced curves go through,
+/// and an allowance for the body itself.
+fn size(b: &Body) -> usize {
+    let surface = |s: &Surface| match s {
+        Surface::Procedural(p) => {
+            p.0.as_any()
+                .and_then(|a| a.downcast_ref())
+                .map_or(1, Nurbs::points)
+        }
+        _ => 0,
+    };
+    let curve = |c: &Curve| match c {
+        Curve::Intersection(c) => c.pts.len() + surface(&c.a) + surface(&c.b),
+        c => forge_geom::spline::spline_of(c).map_or(0, |s| s.c.breaks_homogeneous().1.len()),
+    };
+    let entities = b.vertices.len() + b.edges.len() + b.coedges.len() + b.loops.len() + b.faces.len();
+    64 + entities
+        + b.faces.iter().map(|f| surface(&f.surface)).sum::<usize>()
+        + b.edges.iter().map(|e| curve(&e.curve)).sum::<usize>()
+}
+
+/// The motion that takes `a` onto `b`: none, exactly, where they are the same.
+fn from_onto(a: &Frame, b: &Frame) -> Frame {
+    if a == b {
+        Frame::WORLD
+    } else {
+        b.compose(&a.inverse())
+    }
+}
+
+impl Imported {
+    /// Err where a body for each use would come to too much: asked before any copy is made.
+    pub fn copies_fit(&self) -> Result<(), &'static str> {
+        let mut uses: BTreeMap<u32, usize> = BTreeMap::new();
+        for u in &self.occurrences {
+            *uses.entry(u.solid).or_default() += 1;
+        }
+        let copies = |s: &Solid| size(&s.body).saturating_mul(uses.get(&s.entity).map_or(0, |n| n - 1));
+        if self.solids.iter().map(copies).fold(0, usize::saturating_add) > MAX_COPIED {
+            return Err("its assembly uses its parts too many times");
+        }
+        Ok(())
+    }
+}
+
 /// One use of a solid in a file's assembly: the solid's entity, the product names from the top
 /// assembly down to the part, and where the part stands in the top assembly's coordinates (mm).
+/// (A name is held once however many uses it is in, and cut to `MAX_NAME` bytes.)
 #[derive(Clone, Debug)]
 pub struct Occurrence {
     pub solid: u32,
-    pub path: Vec<String>,
+    pub path: Arc<[Arc<str>]>,
     /// Product path with named uses (for example PCB reference designators) in place of
     /// product names where provided by the exporter.
-    pub instance_path: Vec<String>,
+    pub instance_path: Arc<[Arc<str>]>,
     pub frame: Frame,
 }
 
@@ -2726,11 +2787,29 @@ pub struct Use {
     pub frame: Frame,
 }
 
+/// `from` and all that leads to it, `up` giving what leads straight to each.
+fn reaching(from: impl Iterator<Item = u32>, up: &BTreeMap<u32, Vec<u32>>) -> BTreeSet<u32> {
+    let mut seen: BTreeSet<u32> = from.collect();
+    let mut todo: Vec<u32> = seen.iter().copied().collect();
+    while let Some(x) = todo.pop() {
+        for &y in up.get(&x).into_iter().flatten() {
+            if seen.insert(y) {
+                todo.push(y);
+            }
+        }
+    }
+    seen
+}
+
 /// The assembly a file's products make (AP203/AP214 PDM usage, §4): from each top product down
 /// its next_assembly_usage_occurrences, each placed by its context dependent shape
 /// representation's item defined transformation, to the solids each product's shape holds. Empty
-/// where the file has no product structure; a use whose placement cannot be read is left out.
-fn occurrences(f: &File<'_>, reader: &Reader<'_>) -> (Vec<Occurrence>, Vec<Product>, bool) {
+/// where the file has no product structure; a use whose placement cannot be read is left out, and
+/// the flag says so. Err where it comes to too much.
+fn occurrences(
+    f: &File<'_>,
+    reader: &Reader<'_>,
+) -> Result<(Vec<Occurrence>, Vec<Product>, bool), &'static str> {
     let mut incomplete = false;
     let refs = |r: &Record| -> Vec<u32> {
         f.args(r)
@@ -2738,20 +2817,25 @@ fn occurrences(f: &File<'_>, reader: &Reader<'_>) -> (Vec<Occurrence>, Vec<Produ
             .filter_map(|v| if let Value::Ref(x) = v { Some(*x) } else { None })
             .collect()
     };
-    let text = |v: Option<&Value>| match v {
-        Some(Value::Str(a, n)) => f.str_of(*a, *n).trim().to_string(),
-        _ => String::new(),
+    let text = |v: Option<&Value>| -> Arc<str> {
+        let Some(Value::Str(a, n)) = v else {
+            return Arc::from("");
+        };
+        let s = f.str_of(*a, *n).trim();
+        Arc::from(&s[..s.floor_char_boundary(MAX_NAME)])
     };
     let mut solids_in: BTreeMap<u32, Vec<u32>> = BTreeMap::new(); // representation -> solids it lists
+    let mut shells_in = BTreeSet::new(); // representations listing a surface model (its shells may read)
+    let mut mapped_in: BTreeMap<u32, Vec<u32>> = BTreeMap::new(); // representation -> mapped items it lists
     let mut linked: BTreeMap<u32, Vec<u32>> = BTreeMap::new(); // representations related untransformed
     let mut shape_of: BTreeMap<u32, u32> = BTreeMap::new(); // product definition shape -> definition
     let mut sdr: Vec<(u32, u32)> = Vec::new(); // (product definition shape, representation)
     let mut nauo = Vec::new(); // (id, parent definition, child definition, instance name)
     let mut cdsr: Vec<(u32, u32)> = Vec::new(); // (relationship, product definition shape)
-    let mut rep_name: BTreeMap<u32, String> = BTreeMap::new();
+    let mut rep_name: BTreeMap<u32, Arc<str>> = BTreeMap::new();
     let mut pd_formation: BTreeMap<u32, u32> = BTreeMap::new();
     let mut formation_product: BTreeMap<u32, u32> = BTreeMap::new();
-    let mut product_name: BTreeMap<u32, String> = BTreeMap::new();
+    let mut product_name: BTreeMap<u32, Arc<str>> = BTreeMap::new();
     let is_solid = |x: u32| matches!(kw(f, x), Some("MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS"));
     for &(id, at, n) in &f.ids {
         let recs = &f.records[at as usize..(at + n) as usize];
@@ -2805,14 +2889,17 @@ fn occurrences(f: &File<'_>, reader: &Reader<'_>) -> (Vec<Occurrence>, Vec<Produ
                 }
                 k if k.ends_with("REPRESENTATION") && !k.contains("RELATIONSHIP") => {
                     if let Some(Value::List(l, ln)) = a.get(1) {
-                        let s: Vec<u32> = f
-                            .run(*l, *ln)
-                            .iter()
-                            .filter_map(|v| if let Value::Ref(x) = v { Some(*x) } else { None })
-                            .filter(|&x| is_solid(x))
-                            .collect();
-                        if !s.is_empty() {
-                            solids_in.entry(id).or_default().extend(s);
+                        for v in f.run(*l, *ln) {
+                            match v {
+                                Value::Ref(x) if is_solid(*x) => solids_in.entry(id).or_default().push(*x),
+                                Value::Ref(x) if kw(f, *x) == Some("MAPPED_ITEM") => {
+                                    mapped_in.entry(id).or_default().push(*x)
+                                }
+                                Value::Ref(x) if kw(f, *x) == Some("SHELL_BASED_SURFACE_MODEL") => {
+                                    shells_in.insert(id);
+                                }
+                                _ => {}
+                            }
                         }
                         rep_name.insert(id, text(a.first()));
                     }
@@ -2822,31 +2909,123 @@ fn occurrences(f: &File<'_>, reader: &Reader<'_>) -> (Vec<Occurrence>, Vec<Produ
         }
     }
     if nauo.is_empty() && sdr.is_empty() {
-        return (Vec::new(), Vec::new(), incomplete);
+        return Ok((Vec::new(), Vec::new(), incomplete));
     }
     // each definition's representations; a representation's solids through untransformed links
-    let mut reps_of: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    let mut reps_of: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
     for &(p, s) in &sdr {
         if let Some(&d) = shape_of.get(&p) {
-            reps_of.entry(d).or_default().push(s);
+            reps_of.entry(d).or_default().insert(s);
         }
     }
-    let rep_solids = |start: u32| -> Vec<u32> {
-        let (mut seen, mut todo, mut out) = (vec![start], vec![start], Vec::new());
+    // every step of the walk, whatever it finds: false once there are too many
+    let steps = std::cell::Cell::new(0usize);
+    let step = |n: usize| {
+        steps.set(steps.get().saturating_add(n));
+        steps.get() <= MAX_WALK
+    };
+    // a representation and those related to it untransformed
+    let joined = |start: Vec<u32>| -> BTreeSet<u32> {
+        let mut seen: BTreeSet<u32> = start.iter().copied().collect();
+        let mut todo = start;
         while let Some(x) = todo.pop() {
-            out.extend(solids_in.get(&x).into_iter().flatten().copied());
-            for &y in linked.get(&x).into_iter().flatten() {
-                if !seen.contains(&y) {
-                    seen.push(y);
+            let to = linked.get(&x).map_or(&[][..], Vec::as_slice);
+            if !step(1 + to.len()) {
+                break;
+            }
+            for &y in to {
+                if seen.insert(y) {
                     todo.push(y);
                 }
             }
         }
-        out.sort_unstable();
-        out.dedup();
-        out
+        seen
     };
-    let name_of = |d: u32| -> String {
+    // a placement in the length unit of the representation it is written in
+    let units = std::cell::RefCell::new(BTreeMap::new());
+    let place_in = |rep: u32, id: u32| -> Option<Frame> {
+        let u = *units.borrow_mut().entry(rep).or_insert_with(|| {
+            let ctx = f.records_of(rep)?.iter().find_map(|r| match f.args(r).get(2) {
+                Some(Value::Ref(c)) if f.name(r).ends_with("REPRESENTATION") => Some(*c),
+                _ => None,
+            });
+            Some(ctx.and_then(|c| units_of(f, c)).unwrap_or(reader.u))
+        });
+        Reader { f, u: u?, depth: 0 }.placement(id).ok()
+    };
+    // a mapped item's origin, and the representation it shows
+    let source_of = |item: u32| -> Option<(u32, u32)> {
+        let Some(Value::Ref(map)) = f.args(&rec(f, item, "MAPPED_ITEM")?).get(1) else {
+            return None;
+        };
+        match f.args(&rec(f, *map, "REPRESENTATION_MAP")?) {
+            [Value::Ref(o), Value::Ref(s), ..] => Some((*o, *s)),
+            _ => None,
+        }
+    };
+    // a mapped item: the representation it shows, and where (none if that cannot be read)
+    let shown = |rep: u32, item: u32| -> Option<(u32, Option<Frame>)> {
+        let (origin, source) = source_of(item)?;
+        let to = match f.args(&rec(f, item, "MAPPED_ITEM")?).get(2) {
+            Some(Value::Ref(t)) => place_in(rep, *t),
+            _ => None,
+        };
+        let from = place_in(source, origin);
+        Some((source, to.zip(from).map(|(t, o)| from_onto(&o, &t))))
+    };
+    // the representations with a solid beneath, and only the mapped items that show one: what holds
+    // none is never walked
+    let mut shown_by: BTreeMap<u32, Vec<u32>> = linked.clone();
+    for (&r, items) in &mapped_in {
+        for &m in items {
+            if let Some(source) = source_of(m) {
+                shown_by.entry(source.1).or_default().push(r);
+            }
+        }
+    }
+    let solid_reps = reaching(solids_in.keys().copied().chain(shells_in), &shown_by);
+    // (each item's place is read once, here)
+    let mapped: BTreeMap<u32, Vec<(u32, Option<Frame>)>> = mapped_in
+        .iter()
+        .map(|(&r, items)| {
+            let holds = |m: &&u32| source_of(**m).is_some_and(|s| solid_reps.contains(&s.1));
+            (
+                r,
+                items.iter().filter(holds).filter_map(|&m| shown(r, m)).collect(),
+            )
+        })
+        .collect();
+    // the solids these representations hold, each where it stands in them; false: some left out
+    let rep_solids = |start: Vec<u32>| -> (Vec<(u32, Frame)>, bool) {
+        let (mut out, mut whole): (Vec<(u32, Frame)>, bool) = (Vec::new(), true);
+        let mut todo = vec![(start, Frame::WORLD, 0)];
+        while let Some((reps, frame, depth)) = todo.pop() {
+            // (a file can map a representation into itself, or each into two of the next)
+            if depth > MAX_WRAP || !step(1) {
+                return (out, false);
+            }
+            let reps = joined(reps);
+            let mut here: Vec<u32> = reps
+                .iter()
+                .flat_map(|r| solids_in.get(r).into_iter().flatten().copied())
+                .collect();
+            let items = reps.iter().map(|r| mapped.get(r).map_or(0, Vec::len));
+            if !step(here.len() + items.sum::<usize>()) {
+                return (out, false);
+            }
+            here.sort_unstable();
+            here.dedup();
+            out.extend(here.into_iter().map(|s| (s, frame)));
+            for (source, at) in reps.iter().filter_map(|r| mapped.get(r)).flatten() {
+                match at {
+                    Some(p) => todo.push((vec![*source], frame.compose(p), depth + 1)),
+                    None => whole = false,
+                }
+            }
+        }
+        (out, whole)
+    };
+    let name_of = |d: u32| -> Arc<str> {
         let p = pd_formation
             .get(&d)
             .and_then(|x| formation_product.get(x))
@@ -2857,7 +3036,7 @@ fn occurrences(f: &File<'_>, reader: &Reader<'_>) -> (Vec<Occurrence>, Vec<Produ
                 .get(&d)
                 .and_then(|r| r.iter().find_map(|x| rep_name.get(x).filter(|n| !n.is_empty())))
                 .cloned()
-                .unwrap_or_else(|| format!("#{d}")),
+                .unwrap_or_else(|| format!("#{d}").into()),
         }
     };
     // each use: its child, and the child's placement in the parent
@@ -2865,7 +3044,7 @@ fn occurrences(f: &File<'_>, reader: &Reader<'_>) -> (Vec<Occurrence>, Vec<Produ
         .iter()
         .filter_map(|&(rel, p)| Some((*shape_of.get(&p)?, rel)))
         .collect();
-    let placement = |use_id: u32, child: u32| -> Option<Frame> {
+    let placement = |use_id: u32, parent: u32, child: u32| -> Option<Frame> {
         let rel = *place_of.get(&use_id)?;
         let rs = f.records_of(rel)?;
         let rr = rs
@@ -2874,7 +3053,7 @@ fn occurrences(f: &File<'_>, reader: &Reader<'_>) -> (Vec<Occurrence>, Vec<Produ
         let rw = rs
             .iter()
             .find(|r| f.name(r) == "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")?;
-        let (rep1, _rep2) = match (f.args(rr).get(2), f.args(rr).get(3)) {
+        let (rep1, rep2) = match (f.args(rr).get(2), f.args(rr).get(3)) {
             (Some(Value::Ref(a)), Some(Value::Ref(b))) => (*a, *b),
             _ => return None,
         };
@@ -2882,127 +3061,167 @@ fn occurrences(f: &File<'_>, reader: &Reader<'_>) -> (Vec<Occurrence>, Vec<Produ
             return None;
         };
         let t = refs(&rec(f, *idt, "ITEM_DEFINED_TRANSFORMATION")?);
-        let (a1, a2) = (
-            reader.placement(*t.first()?).ok()?,
-            reader.placement(*t.get(1)?).ok()?,
-        );
+        let (a1, a2) = (place_in(rep1, *t.first()?)?, place_in(rep2, *t.get(1)?)?);
         // item 1 is in rep 1 and goes onto item 2 in rep 2; the child is whichever rep is its own
-        let child_first = reps_of.get(&child).is_none_or(|r| r.contains(&rep1));
+        // (rep 1, as the standard has it, where neither says)
+        let of = |d: u32, rep: u32| reps_of.get(&d).is_some_and(|r| r.contains(&rep));
+        let child_first = of(child, rep1) || !(of(child, rep2) || of(parent, rep1));
         Some(if child_first {
-            a2.compose(&a1.inverse())
+            from_onto(&a1, &a2)
         } else {
-            a1.compose(&a2.inverse())
+            from_onto(&a2, &a1)
         })
     };
-    let mut children: BTreeMap<u32, Vec<_>> = BTreeMap::new();
-    let mut unvisited = std::collections::BTreeSet::new();
-    for (id, p, c, label) in &nauo {
-        unvisited.insert(*id);
-        children.entry(*p).or_default().push((*id, *c, label.as_str()));
+    // the products with a solid, their own or a part's of theirs: a use of any other has nothing to
+    // place and is not followed
+    let own_solid = reps_of
+        .iter()
+        .filter(|(_, r)| r.iter().any(|r| solid_reps.contains(r)))
+        .map(|(&d, _)| d);
+    let mut parents: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    for (_, p, c, _) in &nauo {
+        parents.entry(*c).or_default().push(*p);
     }
-    let used: std::collections::BTreeSet<u32> = nauo.iter().map(|x| x.2).collect();
+    let solid_products = reaching(own_solid, &parents);
+    // read once each, however many times the walk comes by: a product's name, a use's child, place
+    // and name, and (below) a product's solids
+    let mut names: BTreeMap<u32, Arc<str>> = BTreeMap::new();
+    for d in reps_of
+        .keys()
+        .copied()
+        .chain(nauo.iter().flat_map(|x| [x.1, x.2]))
+    {
+        names.entry(d).or_insert_with(|| name_of(d));
+    }
+    let mut every: BTreeMap<u32, Vec<_>> = BTreeMap::new();
+    let mut children: BTreeMap<u32, Vec<_>> = BTreeMap::new();
+    let mut unvisited = BTreeSet::new();
+    for (id, p, c, label) in &nauo {
+        // Open CASCADE writes an internal reference of this form for unnamed uses.
+        let own = if label.starts_with("=>[") { "" } else { &**label };
+        let at = placement(*id, *p, *c);
+        every.entry(*p).or_default().push((*c, own, at));
+        if solid_products.contains(c) {
+            unvisited.insert(*id);
+            let label = if own.is_empty() { &names[c] } else { label };
+            children.entry(*p).or_default().push((*id, *c, label.clone(), at));
+        }
+    }
+    let used: BTreeSet<u32> = nauo.iter().map(|x| x.2).collect();
     let mut tops: Vec<u32> = reps_of
         .keys()
-        .chain(children.keys())
+        .chain(every.keys())
         .copied()
         .filter(|d| !used.contains(d))
         .collect();
     tops.sort_unstable();
     tops.dedup();
+    let mut held: BTreeMap<u32, (Vec<(u32, Frame)>, bool)> = BTreeMap::new();
     // each definition reachable from a top once, its uses in its own coordinates
-    let mut products: Vec<Product> = Vec::new();
-    let mut index: BTreeMap<u32, usize> = BTreeMap::new();
-    let mut queue: Vec<u32> = Vec::new();
-    for &d in &tops {
-        index.insert(d, products.len());
-        products.push(Product {
-            name: name_of(d),
-            solids: Vec::new(),
-            uses: Vec::new(),
-            top: true,
-        });
-        queue.push(d);
-    }
+    let product = |d: u32, top: bool| Product {
+        name: names[&d].to_string(),
+        solids: Vec::new(),
+        uses: Vec::new(),
+        top,
+    };
+    let mut products: Vec<Product> = tops.iter().map(|&d| product(d, true)).collect();
+    let mut index: BTreeMap<u32, usize> = tops.iter().enumerate().map(|(k, &d)| (d, k)).collect();
+    let mut shapes: BTreeMap<Vec<u32>, usize> = BTreeMap::new();
+    let mut queue = tops.clone();
     let mut k = 0;
     while k < queue.len() {
         let d = queue[k];
-        let me = index[&d];
-        let mut solids: Vec<u32> = reps_of
-            .get(&d)
-            .into_iter()
-            .flatten()
-            .flat_map(|&r| rep_solids(r))
-            .collect();
-        solids.sort_unstable();
-        solids.dedup();
-        let mut uses = Vec::new();
-        for &(id, c, label) in children.get(&d).into_iter().flatten() {
-            let Some(frame) = placement(id, c) else { continue };
-            let child = *index.entry(c).or_insert_with(|| {
+        k += 1;
+        let (mut solids, mut uses) = (BTreeSet::new(), Vec::new());
+        let (own, whole) = held
+            .entry(d)
+            .or_insert_with(|| rep_solids(reps_of.get(&d).into_iter().flatten().copied().collect()));
+        incomplete |= !*whole;
+        // (its own shape shown elsewhere than where it stands, or again: a product of that shape, used)
+        for run in own.chunk_by(|a, b| a.1 == b.1) {
+            if run[0].1 == Frame::WORLD && run.iter().all(|(s, _)| !solids.contains(s)) {
+                solids.extend(run.iter().map(|x| x.0));
+                continue;
+            }
+            let shape: Vec<u32> = run.iter().map(|x| x.0).collect();
+            let child = *shapes.entry(shape.clone()).or_insert_with(|| {
                 products.push(Product {
-                    name: name_of(c),
-                    solids: Vec::new(),
-                    uses: Vec::new(),
-                    top: false,
+                    solids: shape,
+                    ..product(d, false)
                 });
+                products.len() - 1
+            });
+            uses.push(Use {
+                child,
+                name: String::new(),
+                frame: run[0].1,
+            });
+        }
+        for &(c, name, at) in every.get(&d).into_iter().flatten() {
+            let Some(frame) = at else { continue };
+            let child = *index.entry(c).or_insert_with(|| {
+                products.push(product(c, false));
                 queue.push(c);
                 products.len() - 1
             });
-            let name = if label.starts_with("=>[") {
-                String::new()
-            } else {
-                label.to_owned()
-            };
+            let name = name.to_owned();
             uses.push(Use { child, name, frame });
         }
-        products[me].solids = solids;
-        products[me].uses = uses;
-        k += 1;
+        let me = &mut products[index[&d]];
+        me.solids = solids.into_iter().collect();
+        me.uses = uses;
     }
+    let longer = |a: &[Arc<str>], x: &Arc<str>| -> Arc<[Arc<str>]> { a.iter().chain([x]).cloned().collect() };
     let mut out = Vec::new();
     // Depth bounded: a file can make its uses circular.
     let mut todo: Vec<_> = tops
-        .iter()
-        .map(|&d| {
-            let path = vec![name_of(d)];
-            (d, path.clone(), path, Frame::WORLD)
+        .into_iter()
+        .filter(|d| solid_products.contains(d))
+        .map(|d| {
+            let path = longer(&[], &names[&d]);
+            (d, path.clone(), path, 2 * names[&d].len(), Frame::WORLD)
         })
         .collect();
-    while let Some((d, path, instance_path, frame)) = todo.pop() {
-        if out.len() > 1_000_000 || path.len() > 64 {
+    let mut written = 0usize;
+    // (`bytes`: both paths written out)
+    while let Some((d, path, instance_path, bytes, frame)) = todo.pop() {
+        let (solids, _) = &held[&d];
+        let uses = children.get(&d).map_or(&[][..], Vec::as_slice);
+        // (a use's paths are as long as it is deep)
+        let cost = solids.len() + uses.len() * (1 + path.len() / 4);
+        if path.len() > 64 || !step(1 + cost) {
             incomplete = true;
             break;
         }
-        for &r in reps_of.get(&d).into_iter().flatten() {
-            for s in rep_solids(r) {
-                out.push(Occurrence {
-                    solid: s,
-                    path: path.clone(),
-                    instance_path: instance_path.clone(),
-                    frame,
-                });
-            }
+        written = written.saturating_add(solids.len().saturating_mul(bytes));
+        if written > MAX_PATHS {
+            return Err("its assembly's part names come to too much, one path for each use");
         }
-        for &(id, c, label) in children.get(&d).into_iter().flatten() {
-            unvisited.remove(&id);
-            let Some(p) = placement(id, c) else {
+        out.extend(solids.iter().map(|(solid, at)| Occurrence {
+            solid: *solid,
+            path: path.clone(),
+            instance_path: instance_path.clone(),
+            frame: frame.compose(at),
+        }));
+        for (id, c, label, at) in uses {
+            unvisited.remove(id);
+            let Some(p) = at else {
                 incomplete = true;
                 continue;
             };
-            let name = name_of(c);
-            let mut products = path.clone();
-            products.push(name.clone());
-            let mut instances = instance_path.clone();
-            // Open CASCADE writes an internal reference of this form for unnamed uses.
-            instances.push(if label.is_empty() || label.starts_with("=>[") {
-                name
-            } else {
-                label.to_owned()
-            });
-            todo.push((c, products, instances, frame.compose(&p)));
+            todo.push((
+                *c,
+                longer(&path, &names[c]),
+                longer(&instance_path, label),
+                bytes + names[c].len() + label.len() + 2,
+                frame.compose(p),
+            ));
         }
     }
-    (out, products, incomplete || !unvisited.is_empty())
+    if steps.get() > MAX_WALK {
+        return Err("its assembly has too many uses");
+    }
+    Ok((out, products, incomplete || !unvisited.is_empty()))
 }
 
 /// Each styled item's colour: a `STYLED_ITEM` (or `OVER_RIDING_STYLED_ITEM`) followed through

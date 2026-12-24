@@ -58,7 +58,7 @@ fn rounds_mitres_balls_and_rings_come_off_exactly() {
     for (line, faces, gone, bits) in cases {
         let rounded = body(&format!("{BOX}{line}\n"));
         let mut changes = Vec::new();
-        let healed = remove_blends(&rounded, "part", 5.0, &BTreeSet::new(), &mut changes)
+        let healed = remove_blends(&rounded, &"part".into(), 5.0, &BTreeSet::new(), &mut changes)
             .unwrap()
             .unwrap();
         assert_eq!(removed(&changes), vec![("remove fillet", gone, 2.0)], "{line}");
@@ -80,13 +80,13 @@ fn rounds_mitres_balls_and_rings_come_off_exactly() {
     let rounded = body(&boss);
     let mut changes = Vec::new();
     assert!(
-        remove_blends(&rounded, "part", 1.0, &BTreeSet::new(), &mut changes)
+        remove_blends(&rounded, &"part".into(), 1.0, &BTreeSet::new(), &mut changes)
             .unwrap()
             .is_none()
     );
     assert_eq!(removed(&changes), vec![("keep fillet", 1, 2.0)]);
     let mut changes = Vec::new();
-    let healed = remove_blends(&rounded, "part", 2.0, &BTreeSet::new(), &mut changes)
+    let healed = remove_blends(&rounded, &"part".into(), 2.0, &BTreeSet::new(), &mut changes)
         .unwrap()
         .unwrap();
     // Pappus: the fillet's section r^2 (1 - pi/4) about the boss's axis at its centroid
@@ -125,7 +125,7 @@ fn chamfers_come_off_exactly() {
     for (line, gone, added, bits) in cases {
         let cut = body(&format!("{BOX}{line}\n"));
         let mut changes = Vec::new();
-        let healed = remove_chamfers(&cut, "part", 2.0, &BTreeSet::new(), &mut changes)
+        let healed = remove_chamfers(&cut, &"part".into(), 2.0, &BTreeSet::new(), &mut changes)
             .unwrap()
             .unwrap();
         assert_eq!(changes.len(), 1, "{line}");
@@ -141,7 +141,7 @@ fn chamfers_come_off_exactly() {
     let cut = body(&format!("{BOX}edge = chamfer(edges(of: base), 1.5)\n"));
     let mut changes = Vec::new();
     assert!(
-        remove_chamfers(&cut, "part", 1.0, &BTreeSet::new(), &mut changes)
+        remove_chamfers(&cut, &"part".into(), 1.0, &BTreeSet::new(), &mut changes)
             .unwrap()
             .is_none()
     );
@@ -192,7 +192,7 @@ cb = hole(at: top.c, d: 5, depth: thru, cbore: (9, 4))\ncs = hole(at: top.d, d: 
     let before = forge_topo::mass::mass(&drilled).unwrap().volume;
     for (rules, want) in cases {
         let mut changes = Vec::new();
-        let filled = remove_holes(&drilled, "part", &rules, &BTreeSet::new(), &mut changes)
+        let filled = remove_holes(&drilled, &"part".into(), &rules, &BTreeSet::new(), &mut changes)
             .unwrap()
             .unwrap();
         let mut got: Vec<&str> = changes.iter().map(|c| c.action).collect();
@@ -216,7 +216,7 @@ cb = hole(at: top.c, d: 5, depth: thru, cbore: (9, 4))\ncs = hole(at: top.d, d: 
         ..Rules::default()
     };
     let mut changes = Vec::new();
-    let filled = remove_holes(&drilled, "part", &all, &BTreeSet::new(), &mut changes)
+    let filled = remove_holes(&drilled, &"part".into(), &all, &BTreeSet::new(), &mut changes)
         .unwrap()
         .unwrap();
     assert_eq!(filled.face_ids().count(), 6);
@@ -228,9 +228,15 @@ cb = hole(at: top.c, d: 5, depth: thru, cbore: (9, 4))\ncs = hole(at: top.d, d: 
         ..Rules::default()
     };
     assert!(
-        remove_holes(&drilled, "part", &small, &BTreeSet::new(), &mut Vec::new())
-            .unwrap()
-            .is_none()
+        remove_holes(
+            &drilled,
+            &"part".into(),
+            &small,
+            &BTreeSet::new(),
+            &mut Vec::new()
+        )
+        .unwrap()
+        .is_none()
     );
 }
 
@@ -249,7 +255,7 @@ fn curved_details_and_text_come_off() {
         ..Rules::default()
     };
     let mut changes = Vec::new();
-    let plain = remove_details(&shaped, "part", &rules, &BTreeSet::new(), &mut changes)
+    let plain = remove_details(&shaped, &"part".into(), &rules, &BTreeSet::new(), &mut changes)
         .unwrap()
         .unwrap();
     let mut acts: Vec<&str> = changes.iter().map(|c| c.action).collect();
@@ -264,7 +270,7 @@ fn curved_details_and_text_come_off() {
         ..Rules::default()
     };
     let mut changes = Vec::new();
-    remove_details(&shaped, "part", &rules, &BTreeSet::new(), &mut changes).unwrap();
+    remove_details(&shaped, &"part".into(), &rules, &BTreeSet::new(), &mut changes).unwrap();
     let pi = std::f64::consts::PI;
     assert_eq!(changes.len(), 1);
     assert!((changes[0].volume.unwrap() + pi * 36.0 * 3.0).abs() < 1e-9 * 18000.0);
@@ -279,7 +285,7 @@ sketch under(on: base.start) {{\n  tag = text(\"XO\", at: (20, -25), size: 8, fo
         ..Rules::default()
     };
     let mut changes = Vec::new();
-    let plain = remove_details(&lettered, "part", &rules, &BTreeSet::new(), &mut changes)
+    let plain = remove_details(&lettered, &"part".into(), &rules, &BTreeSet::new(), &mut changes)
         .unwrap()
         .unwrap();
     assert_eq!(changes.len(), 6, "{changes:?}");
@@ -291,7 +297,7 @@ sketch under(on: base.start) {{\n  tag = text(\"XO\", at: (20, -25), size: 8, fo
         "{BOX}sketch top(on: base.end) {{\n  label = text(\"I\", at: (10, 10), size: 8, font: \"Open Sans\")\n}}\nengraved = cut(top.label, 1)\n"
     ));
     assert!(
-        remove_details(&one, "part", &rules, &BTreeSet::new(), &mut Vec::new())
+        remove_details(&one, &"part".into(), &rules, &BTreeSet::new(), &mut Vec::new())
             .unwrap()
             .is_none()
     );

@@ -150,6 +150,9 @@ impl Piece {
     }
 }
 
+/// The most corners and triangles the parts a file uses again may come to as copies.
+const MAX_COPIED: usize = 64 << 20;
+
 /// A model file's pieces (its own coordinates and units): a STEP solid each; an STL's parts that
 /// share no corner each.
 pub fn read(name: &str, bytes: &[u8]) -> Result<Vec<Piece>, String> {
@@ -252,11 +255,18 @@ pub fn read_noting(name: &str, bytes: &[u8]) -> Result<(Vec<Piece>, Vec<String>)
             let mut placed = std::collections::BTreeSet::new();
             let mut uses: Vec<&forge_step::Occurrence> = imp.occurrences.iter().collect();
             uses.sort_by(|a, b| a.path.cmp(&b.path).then(a.solid.cmp(&b.solid)));
+            let mut copied = 0;
             for u in uses {
-                let Some((_, Some(p))) = meshed.iter().find(|x| x.0 == u.solid) else {
+                let at = meshed.partition_point(|x| x.0 < u.solid);
+                let Some((_, Some(p))) = meshed.get(at).filter(|x| x.0 == u.solid) else {
                     continue;
                 };
-                placed.insert(u.solid);
+                if !placed.insert(u.solid) {
+                    copied += p.pos.len() + p.tri.len();
+                    if copied > MAX_COPIED {
+                        return Err(format!("{name}: its assembly uses its parts too many times"));
+                    }
+                }
                 let f = u.frame;
                 v.push(Piece {
                     pos: p

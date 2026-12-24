@@ -421,7 +421,7 @@ impl Panel {
         let detail = p
             .changes
             .iter()
-            .find(|c| c.part == part && c.faces.contains(&face) && is_detail(c.action));
+            .find(|c| *c.part == *part && c.faces.contains(&face) && is_detail(c.action));
         let group: Vec<Name> = detail.map_or(vec![face], |c| c.faces.clone());
         let what = detail.map_or("face", |c| kind(c.action));
         let remove = self.remove_faces.entry(part.into()).or_default();
@@ -469,7 +469,7 @@ impl Panel {
             };
             let tint = if self.hover == Some(k) { Tint::Hover } else { tint };
             for &f in &c.faces {
-                out.push((c.part.clone(), f, tint));
+                out.push((c.part.to_string(), f, tint));
             }
         }
         out
@@ -477,7 +477,7 @@ impl Panel {
 
     fn kept_by_pick(&self, c: &Change) -> bool {
         self.keep_faces
-            .get(&c.part)
+            .get(&*c.part)
             .is_some_and(|k| c.faces.iter().any(|f| k.contains(f)))
     }
 
@@ -494,7 +494,7 @@ impl Panel {
             .changes
             .iter()
             .filter(|c| c.action == "envelope")
-            .map(|c| c.part.as_str())
+            .map(|c| &*c.part)
             .collect();
         p.parts
             .iter()
@@ -509,7 +509,7 @@ impl Panel {
             p.changes
                 .iter()
                 .filter(|c| matches!(c.action, "exclude" | "remove internal"))
-                .map(|c| c.part.clone())
+                .map(|c| c.part.to_string())
                 .collect()
         })
     }
@@ -1140,7 +1140,7 @@ fn input(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, sys: System, places: &mut
         r.changes
             .iter()
             .filter(|c| c.action == "exclude" && hidden_by_state(c))
-            .map(|c| c.part.clone())
+            .map(|c| c.part.to_string())
             .collect()
     });
     egui::Grid::new("simplify-components")
@@ -1498,7 +1498,7 @@ fn features(ui: &mut Ui, t: &theme::Theme, p: &mut Panel, sys: System, places: &
             });
             let picked_off = p
                 .remove_faces
-                .get(&c.part)
+                .get(&*c.part)
                 .is_some_and(|r| c.faces.iter().any(|f| r.contains(f)));
             let state = if gone {
                 "removed"

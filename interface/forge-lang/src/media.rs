@@ -355,8 +355,10 @@ fn model(dir: Option<&Path>, root: Option<&Path>, file: &str, span: Span) -> R<A
             return Err(FileProblem::WrongKind);
         }
         // the reader's words would quote the file: only how far it got
-        let imp = forge_step::import(data, &forge_step::Limits::default())
-            .map_err(|_| FileProblem::Unreadable(format!("couldn't be read as a {kind} model")))?;
+        let imp = forge_step::import(data, &forge_step::Limits::default()).map_err(|e| match e {
+            forge_step::ImportError::Assembly(why) => FileProblem::Unreadable(why.into()),
+            _ => FileProblem::Unreadable(format!("couldn't be read as a {kind} model")),
+        })?;
         if imp.solids.is_empty() {
             return Err(FileProblem::Unreadable("no solid this reads".into()));
         }
@@ -394,6 +396,8 @@ pub fn whole(imp: &forge_step::Imported) -> Result<Body, FileProblem> {
             "its assembly's placements could not all be read: not placed, rather than placed wrongly".into(),
         ));
     }
+    imp.copies_fit()
+        .map_err(|why| FileProblem::Unreadable(why.into()))?;
     let named: std::collections::BTreeSet<u32> = imp.occurrences.iter().map(|o| o.solid).collect();
     for s in &imp.solids {
         if !named.contains(&s.entity) {
@@ -403,8 +407,13 @@ pub fn whole(imp: &forge_step::Imported) -> Result<Body, FileProblem> {
     // a solid's first use keeps its names (what `entity()` finds); each later one is salted by
     // its place in the walk, so no two copies share a name
     let mut seen = std::collections::BTreeSet::new();
+    let mut by_entity: HashMap<u32, &forge_step::Solid> = HashMap::new();
+    for s in &imp.solids {
+        // (a Parasolid body placed twice is two solids of one entity: the first)
+        by_entity.entry(s.entity).or_insert(s);
+    }
     for (k, o) in imp.occurrences.iter().enumerate() {
-        if let Some(s) = imp.solids.iter().find(|s| s.entity == o.solid) {
+        if let Some(s) = by_entity.get(&o.solid) {
             let mut placed = forge_asm::check::rigid_copy(&s.body, &o.frame);
             // placed now: what the assembly asked is done
             placed.unplaced = false;
