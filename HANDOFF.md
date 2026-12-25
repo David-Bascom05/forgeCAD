@@ -1,0 +1,2 @@
+CAM-HAAS (Haas machine library, tooling, Haas solid-model import): all work is merged to main, nothing unpushed. 13 Haas machines ship real models (kernel/forge-machine/data/models/haas, Git LFS); rebuild with `python3 tools/machines/import_haas.py ZIP_DIR [MACHINE..]` (zips on branch haas-3d-models).
+Next if picked up: remaining VMCs (VF-2SS, VF-3YT, VF-6/40, Super Mini Mill, TM-0, DT-1), then UMCs and ST/DS/TL lathes (need their own placement rules in import_haas.py AUTO); trap: .gitignore has *.stl, so check `git lfs ls-files` after adding meshes.
