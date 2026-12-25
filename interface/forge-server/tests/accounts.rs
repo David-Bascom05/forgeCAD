@@ -404,7 +404,7 @@ fn accounts_and_documents_on_postgres() {
     {
         let mut c = postgres::Client::connect(&url, postgres::NoTls).unwrap();
         c.batch_execute(
-            "drop table if exists forge_ops, forge_snapshots, forge_documents, forge_tokens, forge_passkeys, forge_accounts cascade",
+            "drop table if exists forge_ops, forge_snapshots, forge_documents, forge_tokens, forge_passkeys, forge_invites, forge_accounts cascade",
         )
         .unwrap();
     }
@@ -414,6 +414,7 @@ fn accounts_and_documents_on_postgres() {
     acc.bootstrap("ada", PW).unwrap();
     let (addr, h) = serve(&root, acc, Some(pg.clone()));
     the_api(&addr);
+    invites_hold(&Accounts::new(Box::new(forge_server::pg::PgDb(pg.clone()))));
     // an edit lands in Postgres
     let r = http(
         &addr,
@@ -478,6 +479,85 @@ fn accounts_and_documents_on_postgres() {
             .unwrap()
             .len(),
         1
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// An invite kept by the store: listed, found by its code only while pending, taken once (the
+/// account made), put back whole by an undo (its id kept), revoked. Run on both stores.
+fn invites_hold(acc: &Accounts) {
+    use forge_server::accounts::{Invite, SiteRole};
+    use forge_server::sharing::Role;
+    let now = forge_server::util::now_s();
+    let inv = |name: &str| Invite {
+        id: 0,
+        sha: [0; 32],
+        name: name.into(),
+        role: SiteRole::Member,
+        teams: vec![7],
+        grants: vec![("acme".into(), Role::Editor)],
+        by: 1,
+        created: now,
+        expires: now + 3600,
+    };
+    let (code, i) = acc.invite_add(inv("zoe")).unwrap();
+    assert!(acc.invite_add(inv("ZOE")).is_err(), "pending already");
+    let listed = acc.invites().unwrap();
+    assert_eq!(listed.iter().filter(|x| x.name == "zoe").count(), 1);
+    let got = acc.invite_by_code(&code).unwrap();
+    assert_eq!(got, i);
+    assert!(acc.invite_by_code("fgi_nope").is_err());
+    let a = acc.invite_take(&got, "a quiet room with a lamp").unwrap();
+    assert_eq!((a.name.as_str(), a.role), ("zoe", SiteRole::Member));
+    assert!(acc.invite_by_code(&code).is_err(), "single use");
+    assert!(acc.invite_take(&got, "a quiet room with a lamp").is_err());
+    // undone: the account gone, the invite pending again with its id
+    acc.invite_undo(a.id, &got).unwrap();
+    assert_eq!(acc.invite_by_code(&code).unwrap().id, got.id);
+    assert!(acc.account(a.id).unwrap().is_none());
+    assert!(acc.invite_revoke(got.id).unwrap());
+    assert!(!acc.invite_revoke(got.id).unwrap());
+    assert!(acc.invite_by_code(&code).is_err());
+    // a name an account has is refused
+    let (code, i) = acc.invite_add(inv("yan")).unwrap();
+    acc.invite_take(&i, "a quiet room with a lamp").unwrap();
+    assert!(acc.invite_add(inv("yan")).unwrap_err().text().contains("taken"));
+    assert!(acc.invite_by_code(&code).is_err());
+    // expired: neither listed nor usable
+    let (code, _) = acc
+        .invite_add(Invite {
+            expires: now - 1,
+            ..inv("old")
+        })
+        .unwrap();
+    assert!(acc.invite_by_code(&code).is_err());
+    assert!(acc.invites().unwrap().iter().all(|x| x.name != "old"));
+}
+
+#[test]
+fn invites_in_the_file_store() {
+    let root = project("invites");
+    let acc = Accounts::new(Box::new(
+        FileDb::open(root.join(".forgecad/server/accounts.json")).unwrap(),
+    ));
+    invites_hold(&acc);
+    // read back from the file as written
+    let again = Accounts::new(Box::new(
+        FileDb::open(root.join(".forgecad/server/accounts.json")).unwrap(),
+    ));
+    assert!(again.invites().unwrap().is_empty());
+    assert!(
+        again
+            .list(&forge_server::accounts::Principal {
+                account: 0,
+                name: "op".into(),
+                role: forge_server::accounts::SiteRole::Owner,
+                via: forge_server::accounts::TokenKind::Device,
+                token: 0,
+            })
+            .unwrap()
+            .iter()
+            .any(|a| a.name == "yan")
     );
     let _ = std::fs::remove_dir_all(&root);
 }

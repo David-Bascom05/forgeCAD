@@ -22,21 +22,18 @@ SwiftShader).
 
 Differences: the two pauses have different causes, as above (the browser keeps no file).
 
-## The server's web console (P4)
+## The server's own page (P4, thinned in Home H2)
 
 1200×800 at 2×, light, quantized to 128 colours. Taken by the console's browser test
 (`interface/forge-server/console/tests/console.cjs`) against the release forge-server on a
-throwaway folder (the token and reset code shown are from that run and are gone with it).
+throwaway folder. Since H2 its admin screens are the app's Home › Organization
+(`home/README.md`, H2); the P4 shots of them (`console-me`, `-accounts`, `-teams`, `-sharing`,
+`-permissions`, `-audit`, `-release-key`, `-member`) were removed with the screens.
 
 - `console-signin.png`: sign in (name and password; a passkey button when the server has its `--origin`).
-- `console-me.png`: my account: site role, change password, sessions and device tokens, passkeys.
-- `console-accounts.png`: accounts (owners and admins): bo added, cy added with a one-time reset code, then disabled.
-- `console-teams.png`: the team buyers with bo in it.
-- `console-sharing.png`: the folder tree with `purchased/` marked restricted; its grants, and bo's editor grant at acme cut by the restriction.
-- `console-permissions.png`: who can see `acme/purchased/bolt.fg`: bo is a viewer through buyers; the editor grant at acme is cut.
-- `console-audit.png`: the audit log, newest first, with the hash chain verified.
-- `console-release-key.png`: the allowed-signers line and how to check a tag with it.
-- `console-member.png`: bo (a member) sees only My account, Permissions and Release key.
+- `console-signed-in.png`: signed in on a copy of the server with no web build: in words, that the admin screens are not on this copy, how to get them (install with the web build: the release package or the install script) and what to use until then (the desktop app or the command line); the paths in the small print, the flags on hover.
+- `console-stock-deploy-signed-in.png`, `console-stock-deploy-org.png` (1400×860): a stock deploy, installed with `deploy/install.sh` into a fresh prefix and started with `forge-server.service`'s flags on loopback and no `--web` (`interface/forge-render/web/tests/stock_deploy.cjs`): signed in at `/`, the page links into the app (Documents, Your account, Organization), and `/console/?home=org` is the app on Organization.
+- `console-reset.png`: a password set with a reset code.
 
 ## The desktop app's phase-2 UI (P4)
 

@@ -5,15 +5,18 @@
 cad.example.com {
 	encode zstd gzip
 
-	# forge-server: plain HTTP on this machine only; Caddy terminates TLS (WSS for /sync)
-	@forge path /sync /api/*
+	# forge-server: plain HTTP on this machine only; Caddy terminates TLS (WSS for /sync). It also
+	# serves the console: the app's web build at /console/ (deploy/install.sh), its page at /
+	@forge path /sync /api/* /console /console/*
 	reverse_proxy @forge 127.0.0.1:7878 {
-		# the client's address, for sign-in throttling (forge-server --proxy reads the last hop)
+		# the client's address, for sign-in throttling (forge-server --proxy reads the last hop),
+		# and the scheme it came over (Home › Settings › Server checks it is https)
 		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto {scheme}
 	}
 
-	# the browser app (built by interface/forge-render/web/build.sh into /srv/forgecad/web)
-	root * /srv/forgecad/web
+	# the browser app (the same web build deploy/install.sh put beside the binary)
+	root * /usr/local/share/forgecad/web
 	file_server
 
 	header {

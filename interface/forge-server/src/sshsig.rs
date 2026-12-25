@@ -41,6 +41,7 @@ impl ReleaseKey {
                     std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
                 }
                 std::fs::rename(&tmp, path)?;
+                let _ = std::fs::write(created_file(path), crate::util::now_s().to_string());
                 s
             }
             Err(e) => return Err(e),
@@ -63,6 +64,12 @@ impl ReleaseKey {
             "ssh-ed25519 {} forge-server",
             forge_ws::base64(&self.public_blob())
         )
+    }
+
+    /// The key's fingerprint as `ssh-keygen -l` prints it (`SHA256:` and the unpadded base64 of
+    /// the public key blob's SHA-256).
+    pub fn fingerprint(&self) -> String {
+        fingerprint_of(&self.public_blob())
     }
 
     /// The armored SSH signature of `message` in `namespace` (`git` for git objects).
@@ -93,6 +100,107 @@ impl ReleaseKey {
         armored.push_str("-----END SSH SIGNATURE-----\n");
         armored
     }
+}
+
+fn fingerprint_of(blob: &[u8]) -> String {
+    format!("SHA256:{}", forge_ws::base64(&sha256(blob)).trim_end_matches('='))
+}
+
+fn created_file(key: &Path) -> std::path::PathBuf {
+    key.with_extension("created")
+}
+
+fn retired_file(key: &Path) -> std::path::PathBuf {
+    key.with_extension("retired")
+}
+
+/// When the key at `key` was made (unix seconds): its stamp, else the file's time (a key from
+/// before the stamp).
+pub fn created(key: &Path) -> Option<u64> {
+    if let Some(t) = std::fs::read_to_string(created_file(key))
+        .ok()
+        .and_then(|t| t.trim().parse().ok())
+    {
+        return Some(t);
+    }
+    std::fs::metadata(key)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+}
+
+/// A key the server signed with before a rotation: its public line stays listed, so the
+/// releases it signed still verify. Its secret is gone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Retired {
+    /// The OpenSSH public line.
+    pub key: String,
+    pub fingerprint: String,
+    pub created: Option<u64>,
+    pub retired: u64,
+}
+
+/// The retired keys of the key at `key`, oldest first.
+pub fn retired(key: &Path) -> Vec<Retired> {
+    let Ok(t) = std::fs::read_to_string(retired_file(key)) else {
+        return vec![];
+    };
+    t.lines()
+        .filter_map(|l| {
+            let mut f = l.splitn(4, '\t');
+            let retired = f.next()?.parse().ok()?;
+            let created = f.next()?.parse().ok();
+            let fingerprint = f.next()?.to_string();
+            let key = f.next()?.to_string();
+            key.starts_with("ssh-ed25519 ").then_some(Retired {
+                key,
+                fingerprint,
+                created,
+                retired,
+            })
+        })
+        .collect()
+}
+
+/// A new key made for `key`, the old one retired: its public line appended to the retired list
+/// first (durably), then the new secret put in its place by a rename, so a release signing at the
+/// same moment uses one whole key or the other, and either verifies. Returns the old fingerprint
+/// and the new key.
+pub fn rotate(key: &Path) -> std::io::Result<(String, ReleaseKey)> {
+    use std::io::Write as _;
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let old = ReleaseKey::load_or_make(key)?;
+    let made = created(key).map_or_else(|| "-".to_string(), |c| c.to_string());
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(retired_file(key))?;
+    writeln!(
+        f,
+        "{}\t{made}\t{}\t{}",
+        crate::util::now_s(),
+        old.fingerprint(),
+        old.public_line()
+    )?;
+    f.sync_all()?;
+    let seed = random_bytes::<32>();
+    let tmp = key.with_extension("tmp");
+    std::fs::write(&tmp, seed)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+    }
+    std::fs::rename(&tmp, key)?;
+    std::fs::write(created_file(key), crate::util::now_s().to_string())?;
+    Ok((
+        old.fingerprint(),
+        ReleaseKey {
+            key: ed25519_dalek::SigningKey::from_bytes(&seed),
+        },
+    ))
 }
 
 // files and processes (ssh-keygen): not in WASI
@@ -141,6 +249,32 @@ mod tests {
             .output()
             .unwrap();
         assert!(!bad.status.success());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A rotation makes a new key and keeps the old one's public line, retired.
+    #[test]
+    fn rotation_retires_the_old_key() {
+        let d = std::env::temp_dir().join(format!("forge-sshsig-rot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let path = d.join("release-key");
+        let k = ReleaseKey::load_or_make(&path).unwrap();
+        assert!(k.fingerprint().starts_with("SHA256:") && !k.fingerprint().ends_with('='));
+        assert!(created(&path).is_some());
+        assert!(retired(&path).is_empty());
+        let (old, new) = rotate(&path).unwrap();
+        assert_eq!(old, k.fingerprint());
+        assert_ne!(new.fingerprint(), k.fingerprint());
+        assert_eq!(
+            ReleaseKey::load_or_make(&path).unwrap().public_line(),
+            new.public_line()
+        );
+        let r = retired(&path);
+        assert_eq!(r.len(), 1);
+        assert_eq!(
+            (r[0].key.as_str(), r[0].fingerprint.as_str()),
+            (k.public_line().as_str(), old.as_str())
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 }

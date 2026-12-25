@@ -10,7 +10,7 @@
 //!
 //! The schema is created at start if missing (idempotent).
 
-use crate::accounts::{Account, Db, Passkey, SiteRole, Token, TokenKind};
+use crate::accounts::{Account, Db, Invite, Passkey, SiteRole, Token, TokenKind};
 use forge_sync::{Entry, Snapshot, Store};
 use postgres::{Client, NoTls};
 use std::io;
@@ -83,6 +83,17 @@ create table if not exists forge_passkeys (
 );
 alter table forge_accounts add column if not exists display text;
 alter table forge_tokens add column if not exists addr text not null default '';
+create table if not exists forge_invites (
+  id bigserial primary key,
+  sha bytea not null unique,
+  name text not null,
+  role text not null,
+  teams text not null,
+  grants text not null,
+  by_account bigint not null,
+  created bigint not null,
+  expires bigint not null
+);
 ";
 
 pub struct Pg {
@@ -337,6 +348,41 @@ fn passkey_row(r: &postgres::Row) -> Passkey {
     }
 }
 
+fn invite_row(r: &postgres::Row) -> io::Result<Invite> {
+    use forge_agent::json::Json;
+    let bad = || io::Error::new(io::ErrorKind::InvalidData, "a bad invite row");
+    let teams = forge_sync::wire::read(&r.get::<_, String>("teams")).map_err(|_| bad())?;
+    let grants = forge_sync::wire::read(&r.get::<_, String>("grants")).map_err(|_| bad())?;
+    let sha: Vec<u8> = r.get("sha");
+    Ok(Invite {
+        id: r.get::<_, i64>("id") as u64,
+        sha: sha.try_into().map_err(|_| bad())?,
+        name: r.get("name"),
+        role: SiteRole::parse(&r.get::<_, String>("role")).ok_or_else(bad)?,
+        teams: crate::util::arr(&teams)
+            .ok_or_else(bad)?
+            .iter()
+            .map(|t| t.num().map(|x| x as u64).ok_or_else(bad))
+            .collect::<io::Result<_>>()?,
+        grants: crate::util::arr(&grants)
+            .ok_or_else(bad)?
+            .iter()
+            .map(|g| {
+                let scope = g.get("scope").and_then(Json::str).ok_or_else(bad)?;
+                let role = g
+                    .get("role")
+                    .and_then(Json::str)
+                    .and_then(crate::sharing::Role::parse)
+                    .ok_or_else(bad)?;
+                Ok((scope.to_string(), role))
+            })
+            .collect::<io::Result<_>>()?,
+        by: r.get::<_, i64>("by_account") as u64,
+        created: r.get::<_, i64>("created") as u64,
+        expires: r.get::<_, i64>("expires") as u64,
+    })
+}
+
 impl Db for PgDb {
     fn list_accounts(&mut self) -> io::Result<Vec<Account>> {
         self.0
@@ -536,6 +582,78 @@ impl Db for PgDb {
             .execute("delete from forge_passkeys where id = $1", &[&(id as i64)])
             .map_err(ioe)?;
         Ok(())
+    }
+    fn delete_account(&mut self, id: u64) -> io::Result<()> {
+        // (its tokens and passkeys go with it: `on delete cascade`)
+        self.0
+            .c()
+            .execute("delete from forge_accounts where id = $1", &[&(id as i64)])
+            .map_err(ioe)?;
+        Ok(())
+    }
+    fn insert_invite(&mut self, i: &Invite) -> io::Result<u64> {
+        use forge_agent::json::Json;
+        let teams = forge_sync::wire::write(&Json::Arr(
+            i.teams.iter().map(|t| Json::from(*t as f64)).collect(),
+        ));
+        let grants = forge_sync::wire::write(&Json::Arr(
+            i.grants
+                .iter()
+                .map(|(scope, role)| {
+                    Json::obj(vec![
+                        ("scope", scope.as_str().into()),
+                        ("role", role.word().into()),
+                    ])
+                })
+                .collect(),
+        ));
+        let cols = "sha, name, role, teams, grants, by_account, created, expires";
+        let vals: [&(dyn postgres::types::ToSql + Sync); 8] = [
+            &i.sha.as_slice(),
+            &i.name,
+            &i.role.word(),
+            &teams,
+            &grants,
+            &(i.by as i64),
+            &(i.created as i64),
+            &(i.expires as i64),
+        ];
+        let r = if i.id == 0 {
+            self.0.c().query_one(
+                &format!("insert into forge_invites ({cols}) values ($1, $2, $3, $4, $5, $6, $7, $8) returning id"),
+                &vals,
+            )
+        } else {
+            // a restored invite keeps its id
+            let id = i.id as i64;
+            let mut all = vals.to_vec();
+            all.push(&id);
+            self.0.c().query_one(
+                &format!(
+                    "insert into forge_invites ({cols}, id) values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id"
+                ),
+                &all,
+            )
+        }
+        .map_err(ioe)?;
+        Ok(r.get::<_, i64>(0) as u64)
+    }
+    fn invites(&mut self) -> io::Result<Vec<Invite>> {
+        self.0
+            .c()
+            .query("select * from forge_invites order by id", &[])
+            .map_err(ioe)?
+            .iter()
+            .map(invite_row)
+            .collect()
+    }
+    fn delete_invite(&mut self, id: u64) -> io::Result<bool> {
+        let n = self
+            .0
+            .c()
+            .execute("delete from forge_invites where id = $1", &[&(id as i64)])
+            .map_err(ioe)?;
+        Ok(n > 0)
     }
 }
 

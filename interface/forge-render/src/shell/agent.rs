@@ -1646,6 +1646,8 @@ impl Shell {
                     self.versions.out.push(super::versions::VersionsAct::Load);
                 }
                 self.agent.tab = tab;
+                self.home.side_open = true;
+                self.home.agent_auto = false;
             }
             if on {
                 p.rect_filled(r, 3.0, t.surface);

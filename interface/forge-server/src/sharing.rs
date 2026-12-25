@@ -475,6 +475,49 @@ impl Sharing {
         })
     }
 
+    /// An invite accepted (invites.rs, which checked the inviter's authority): the new account
+    /// put in `teams` and given `grants`, all in one change of the model (one write: all or
+    /// none), and audited as `invite-accept` by the new account.
+    pub fn admit(
+        &self,
+        account: u64,
+        name: &str,
+        teams: &[u64],
+        grants: &[(String, Role)],
+        detail: &str,
+    ) -> Result<(), ShareError> {
+        if let Some((s, _)) = grants.iter().find(|(s, _)| !scope_ok(s)) {
+            return Err(ShareError::Invalid(format!("not a scope: {s:?}")));
+        }
+        {
+            let mut g = self.lock();
+            let mut m = g.1.clone();
+            for t in teams {
+                let team = m
+                    .teams
+                    .iter_mut()
+                    .find(|x| x.id == *t)
+                    .ok_or_else(|| ShareError::Invalid("a team of this invite is gone".into()))?;
+                team.members.retain(|a| *a != account);
+                team.members.push(account);
+            }
+            for (scope, role) in grants {
+                let who = Who::Account(account);
+                m.grants.retain(|g| !(g.scope == *scope && g.who == who));
+                m.next += 1;
+                m.grants.push(Grant {
+                    id: m.next,
+                    scope: scope.clone(),
+                    who,
+                    role: *role,
+                });
+            }
+            g.0.save(&m).map_err(st)?;
+            g.1 = m;
+        }
+        self.audit(name, "invite-accept", name, detail)
+    }
+
     /// Who can see `path` and why: every account with an effective role on it (site owners and
     /// admins included), each with the grants that give it. `accounts`: (id, name, site role).
     pub fn why(

@@ -1,10 +1,10 @@
-//! Settings: Inventor's Application Options as one floating window from Manage > Settings. Its
-//! tabs hold what was about the app (the theme, part colours, the view's background and
-//! defaults, units, every key, the mouse with the CAD tools' presets); what's set takes effect at
-//! once and is kept in `settings.toml` under `$XDG_CONFIG_HOME/forgecad`.
+//! Settings: what was Inventor's Application Options, now the App scope of Home › Settings
+//! (research/hosted/HOME.md §6, `home/settings.rs` draws the page). Its sections hold what is
+//! about the app (the theme, part colours, the view's background and defaults, units, every key,
+//! the mouse with the CAD tools' presets, the agent); what's set takes effect at once and is kept
+//! in `settings.toml` under `$XDG_CONFIG_HOME/forgecad`.
 
-use super::fgasm::{dialog_frame, dialog_head};
-use super::materials::{button_at, section};
+use super::materials::button_at;
 use super::theme::{Theme, medium, sans, semi};
 use super::{ASM_OVERLAYS, Action, OVERLAY_SWITCHES, Overlays, PART_OVERLAYS, Shell, theme};
 use crate::bindings::{
@@ -13,10 +13,38 @@ use crate::bindings::{
 };
 use crate::look::{self, ImageFit, Look, Toggle};
 use crate::render::{Backdrop, VisualStyle};
-use crate::shell::placed::Placed;
 use egui::{Color32, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 
 pub const ANGLES: [&str; 2] = ["deg", "rad"];
+
+thread_local! {
+    /// The scope note the page draws on each section's header ("This computer, for you"), and
+    /// where each was drawn (`settings:scope:TITLE`), for the page to name.
+    pub static SCOPE_NOTE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    pub static SCOPE_PLACES: std::cell::RefCell<Vec<(String, Rect)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A section's header: its title over a rule, and the scope the page is showing at its right.
+pub fn section(ui: &mut Ui, t: &Theme, text: &str) {
+    super::materials::section(ui, t, text);
+    let Some(note) = SCOPE_NOTE.with(|n| n.borrow().clone()) else {
+        return;
+    };
+    // the header's row, just drawn (20 high, then 4 of space)
+    let row = Rect::from_min_max(
+        pos2(ui.min_rect().left(), ui.cursor().top() - 24.0),
+        pos2(ui.max_rect().right(), ui.cursor().top() - 4.0),
+    );
+    let g = ui.fonts_mut(|f| f.layout_no_wrap(note, sans(11.0), t.ink2));
+    let at = Rect::from_min_size(
+        pos2(row.right() - g.size().x - 6.0, row.center().y - g.size().y / 2.0),
+        g.size() + vec2(6.0, 0.0),
+    );
+    let p = ui.painter();
+    p.rect_filled(at.expand2(vec2(4.0, 1.0)), 3.0, t.surface);
+    p.galley(pos2(at.left() + 3.0, at.top()), g, t.ink2);
+    SCOPE_PLACES.with(|v| v.borrow_mut().push((format!("settings:scope:{text}"), at)));
+}
 
 /// What a section draws: the settings being changed, the window's own state (the key list, the
 /// presets, a key being set), and the names of what it drew, for tests and scripts.
@@ -463,11 +491,6 @@ impl Default for Window {
     }
 }
 
-const WIN_W: f32 = 900.0;
-const WIN_H: f32 = 680.0;
-const HEAD_H: f32 = 48.0;
-const SIDE_W: f32 = 184.0;
-const FOOT_H: f32 = 56.0;
 /// A form row: its words' column and height; a control's usual width.
 pub const LABEL_W: f32 = 170.0;
 pub const ROW_H: f32 = 36.0;
@@ -629,168 +652,6 @@ pub fn cards(
 }
 
 impl Shell {
-    /// Manage > Settings: the window, and what changing it does at once.
-    pub(super) fn settings_window(&mut self, ctx: &egui::Context) {
-        if !self.prefs.open {
-            return;
-        }
-        let t = self.theme;
-        let was = self.settings.clone();
-        let mut s = self.settings.clone();
-        let mut places = Vec::new();
-        let mut close = false;
-        let prefs = &mut self.prefs;
-        let area = super::dialog_area(ctx);
-        let h = WIN_H.min(area.height() - 16.0).max(400.0);
-        // as wide as the window allows: at 480 px it ran off the right, its close with it
-        let win_w = WIN_W.min(area.width() - 16.0).max(320.0);
-        let side_w = if win_w < 640.0 { 120.0 } else { SIDE_W };
-        // centred, as a modal is, over a scrim that sets the app behind it back
-        let at = pos2(
-            area.center().x - win_w * 0.5,
-            (area.center().y - h * 0.5)
-                .min(area.bottom() - h - 8.0)
-                .max(area.top() + 4.0),
-        );
-        ctx.layer_painter(egui::LayerId::background())
-            .rect_filled(ctx.content_rect(), 0.0, t.scrim);
-        let r = egui::Window::new("Settings")
-            .id(egui::Id::unique("settings-window"))
-            .title_bar(false)
-            .collapsible(false)
-            .resizable(false)
-            .movable(true)
-            .fade_in(false)
-            .default_pos(at)
-            .fixed_size(vec2(win_w, h))
-            .constrain_to(area)
-            // over the view's own drawings (Measure's marks), which are a layer of their own
-            .order(egui::Order::Foreground)
-            .frame(dialog_frame(&t).inner_margin(0))
-            .show_placed(ctx, &mut places, |ui, places| {
-                let all = Rect::from_min_size(ui.max_rect().min, vec2(win_w, h));
-                ui.allocate_rect(all, egui::Sense::hover());
-                let head = Rect::from_min_size(all.min, vec2(win_w, HEAD_H));
-                let side = Rect::from_min_max(
-                    pos2(all.left(), head.bottom()),
-                    pos2(all.left() + side_w, all.bottom()),
-                );
-                let main = Rect::from_min_max(pos2(side.right(), head.bottom()), all.max);
-                let foot = Rect::from_min_max(pos2(main.left(), main.bottom() - FOOT_H), main.max);
-                let p = ui.painter().clone();
-                p.rect_filled(
-                    side,
-                    egui::CornerRadius {
-                        nw: 0,
-                        ne: 0,
-                        sw: 6,
-                        se: 0,
-                    },
-                    t.raised,
-                );
-                p.hline(all.x_range(), head.bottom() - 0.5, Stroke::new(1.0, t.line));
-                p.vline(side.right() - 0.5, side.y_range(), Stroke::new(1.0, t.line));
-                p.hline(foot.x_range(), foot.top() + 0.5, Stroke::new(1.0, t.line));
-                ui.scope_builder(
-                    egui::UiBuilder::new().max_rect(head.shrink2(vec2(16.0, 11.0))),
-                    |ui| {
-                        close = dialog_head(ui, &t, "options", "Settings", "settings:close", places);
-                    },
-                );
-                // the sections, Inventor's Application Options' list
-                let mut y = side.top() + 10.0;
-                for (k, (name, _)) in SECTIONS.iter().enumerate() {
-                    let on = k == prefs.tab;
-                    let r = Rect::from_min_size(pos2(side.left() + 8.0, y), vec2(side_w - 16.0, 34.0));
-                    y += 36.0;
-                    let resp = ui.interact(r, ui.scope_id().with(("settings-tab", k)), egui::Sense::click());
-                    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, *name));
-                    if on {
-                        p.rect_filled(r, 4.0, t.on);
-                        p.vline(
-                            r.left() + 1.0,
-                            r.y_range().shrink(7.0),
-                            Stroke::new(2.5, t.on_ink),
-                        );
-                    } else if resp.hovered() {
-                        p.rect_filled(r, 4.0, t.hover);
-                    }
-                    p.text(
-                        pos2(r.left() + 14.0, r.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        *name,
-                        medium(13.0),
-                        if on { t.on_ink } else { t.ink },
-                    );
-                    places.push((format!("settings:tab:{name}"), r));
-                    if resp.clicked() {
-                        prefs.tab = k;
-                        prefs.capture = None;
-                    }
-                }
-                let tab = prefs.tab.min(SECTIONS.len() - 1);
-                let (title, draw) = SECTIONS[tab];
-                let body = Rect::from_min_max(
-                    pos2(main.left() + 24.0, main.top() + 14.0),
-                    pos2(main.right() - 8.0, foot.top() - 4.0),
-                );
-                ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
-                    ui.painter().text(
-                        pos2(body.left(), body.top() + 12.0),
-                        egui::Align2::LEFT_CENTER,
-                        title,
-                        semi(18.0),
-                        t.ink,
-                    );
-                    ui.add_space(28.0);
-                    ui.spacing_mut().scroll = super::theme::solid_scroll();
-                    egui::ScrollArea::vertical()
-                        .id_salt(("settings-body", tab))
-                        .auto_shrink([false, false])
-                        .max_height(body.height() - 28.0)
-                        .show(ui, |ui| {
-                            ui.set_width(body.width() - 20.0);
-                            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                            draw(ui, &t, &mut s, prefs, places);
-                            ui.add_space(12.0);
-                        });
-                });
-                let y = foot.center().y;
-                let b = Rect::from_min_size(pos2(foot.left() + 24.0, y - 15.0), vec2(96.0, 30.0));
-                let defaults = Settings {
-                    extra: s.extra.clone(),
-                    ..Settings::default()
-                };
-                let r = button_at(ui, &t, b, "Reset All", false, s != defaults);
-                places.push(("settings:reset-all".into(), r.rect));
-                if r.clicked() {
-                    // the built-in sections' defaults back; a registered section's own table
-                    // (the Agent's backend, model, trusted folders) is its own, kept
-                    s = Settings {
-                        extra: std::mem::take(&mut s.extra),
-                        ..Settings::default()
-                    };
-                    prefs.capture = None;
-                }
-                let b = Rect::from_min_size(pos2(foot.right() - 20.0 - 84.0, y - 15.0), vec2(84.0, 30.0));
-                let r = button_at(ui, &t, b, "Close", true, true);
-                places.push(("settings:done".into(), r.rect));
-                close |= r.clicked();
-            });
-        if let Some(r) = r {
-            self.view_blocks.push(r.response.rect);
-        }
-        self.places.extend(places);
-        if close {
-            self.prefs.capture = None;
-        }
-        self.prefs.open = !close;
-        if s != was {
-            self.settings = s;
-            self.settings_changed(&was);
-        }
-    }
-
     /// Settings as loaded: everything they decide, without the actions a change makes.
     pub fn use_settings(&mut self, s: Settings) {
         self.theme = s.theme();
@@ -801,6 +662,8 @@ impl Shell {
         self.units = s.length;
         self.prefs.mouse = s.mouse_map();
         self.settings = s;
+        // Capture's sizes and folder, kept in `[capture]` (Home › Settings › App › Files)
+        self.capture_read();
     }
 
     /// What a change does now: the rest is read where it's used (the mouse, the background).

@@ -79,6 +79,7 @@ impl Ui {
                     title: name.to_string(),
                     dirty: false,
                     kind: DocKind::Dwg,
+                    path: None,
                 }];
                 self.shell.active_doc = 0;
             }

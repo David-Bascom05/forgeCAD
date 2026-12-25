@@ -69,9 +69,7 @@ fn every_panel_is_placed_from_its_first_frame_and_is_over_the_view() {
     h.gui.shell.out.push(Action::Inspect(InspectCmd::Materials));
     check(&mut h, "Material Browser", "materials:search");
     h.gui.shell.out.push(Action::Inspect(InspectCmd::Materials));
-    h.gui.shell.prefs.open = true;
-    check(&mut h, "Settings", "settings:close:close");
-    h.gui.shell.prefs.open = false;
+    // Settings is Home's page now (research/hosted/HOME.md §6), not a window over the view
     h.gui.shell.content.open = true;
     check(&mut h, "Content Center", "cc:close");
     h.gui.shell.content.open = false;

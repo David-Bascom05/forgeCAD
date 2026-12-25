@@ -87,15 +87,26 @@ fn m_opens_measure_and_settings_units_are_what_it_reads_in() {
         ),
         "1.00 in"
     );
-    // M again closes it, as its ribbon button does; a key moved in Settings runs it from there
+    // M again closes it, as its ribbon button does; a key moved in Settings runs it from there.
+    // Settings is Home's page (research/hosted/HOME.md §6): closed, the part again
+    h.gui.shell.prefs.open = false;
+    h.step();
+    h.step();
+    assert!(!h.gui.shell.home_active());
     h.key(egui::Key::M);
     h.step();
     assert!(h.gui.shell.inspect.measure.is_none());
+    h.gui.shell.prefs.open = true;
+    h.step();
+    h.step();
     assert!(h.click("settings:tab:Keyboard"));
     h.step();
     assert!(h.click("settings:key:measure"));
     h.step();
     h.key_with(egui::Key::M, egui::Modifiers::SHIFT);
+    h.step();
+    h.step();
+    h.gui.shell.prefs.open = false;
     h.step();
     h.step();
     h.key(egui::Key::M);

@@ -213,6 +213,8 @@ impl Shell {
                 _ => {}
             }
             self.agent.tab = super::agent::SideTab::Agent;
+            self.home.side_open = true;
+            self.home.agent_auto = false;
         }
         let v = &mut self.agent.voice;
         if up && v.held {

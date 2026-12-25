@@ -15,6 +15,12 @@
 //! NAME:TOKEN`, `--token T`, or one made and printed). The `user` and `token` commands act on the
 //! account store as the machine's operator (an owner); the first account added is an owner.
 //! A password is read from the FORGE_PASSWORD environment variable, else from one line of stdin.
+//!
+//! The console: the app's web build is served at `/console/` (research/hosted/HOME.md §5) from
+//! the package's `<exe dir>/../share/forgecad/web` when it is there (deploy/install.sh puts it
+//! there), from `--web DIR` instead, or not at all with `--no-web` (then `/console/` is the
+//! built-in page, as without a web build). `--backup-stamps DIR`: where deploy/backup.sh writes
+//! its stamp (`GET /api/server`; `DIR/.forgecad/server` by default).
 
 use forge_server::accounts::{Accounts, FileDb, Principal, SiteRole, TokenKind};
 use forge_server::{Config, StoreKind, random_token, start};
@@ -23,7 +29,7 @@ use std::sync::Arc;
 
 const USAGE: &str = "forge-server DIR [--port P] [--bind 127.0.0.1|::1] [--accounts | --db URL] [--proxy] \
                      [--token T] [--user NAME:TOKEN]... [--store file|mem] [--origin URL]... [--checkpoint SECONDS] \
-                     [--per-ip N] [--cap-loopback] [--max-conns N] [--max-per-doc N]\n\
+                     [--per-ip N] [--cap-loopback] [--max-conns N] [--max-per-doc N] [--web DIR | --no-web] [--backup-stamps DIR]\n\
                      forge-server DIR user add NAME [--role owner|admin|member] | user reset NAME | user list\n\
                      forge-server DIR token mint NAME LABEL [--days N]\n\
                      It binds this machine only: put a TLS reverse proxy in front to serve a network (docs/deploy.md).";
@@ -32,6 +38,8 @@ struct Opts {
     c: Config,
     accounts: bool,
     db: Option<String>,
+    /// `--web DIR` (Some(Some)), `--no-web` (Some(None)), neither: the packaged build if any.
+    web: Option<Option<std::path::PathBuf>>,
 }
 
 fn parse(args: &[String]) -> Result<Opts, String> {
@@ -41,6 +49,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         c: Config::new(root.into(), vec![]),
         accounts: false,
         db: None,
+        web: None,
     };
     let c = &mut o.c;
     while let Some(a) = it.next() {
@@ -67,6 +76,27 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "--accounts" => o.accounts = true,
             "--db" => o.db = Some(val()?),
             "--proxy" => c.proxy = true,
+            "--web" => {
+                let d = std::path::PathBuf::from(val()?);
+                if !d.join("index.html").is_file() {
+                    return Err(format!(
+                        "--web {}: not a web build of the app (no index.html; build one with \
+                         interface/forge-render/web/build.sh)",
+                        d.display()
+                    ));
+                }
+                if o.web == Some(None) {
+                    return Err("--web and --no-web: one or the other".into());
+                }
+                o.web = Some(Some(d));
+            }
+            "--no-web" => {
+                if matches!(o.web, Some(Some(_))) {
+                    return Err("--web and --no-web: one or the other".into());
+                }
+                o.web = Some(None);
+            }
+            "--backup-stamps" => c.backup_stamps = Some(val()?.into()),
             "--origin" => c.origins.push(val()?),
             "--insecure-lan" => {
                 return Err(
@@ -235,6 +265,16 @@ fn main() -> ExitCode {
         };
     }
     let mut c = o.c.clone();
+    c.web = match &o.web {
+        Some(w) => w.clone(),
+        None => forge_server::console::packaged_web(),
+    };
+    if let Some(w) = &c.web {
+        eprintln!(
+            "forge-server: the console is the app's web build in {}",
+            w.display()
+        );
+    }
     if let Some(url) = &o.db {
         // the documents in the same database as the accounts
         match forge_server::pg::connect(url) {

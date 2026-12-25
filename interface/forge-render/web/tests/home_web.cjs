@@ -1,8 +1,7 @@
 // Home in the page, state by state (research/hosted/HOME.md §3, §4), at 1400x860 and 480x800:
 // Recent with this browser's documents, its project folder as a list and a grid, New folder,
 // Copy and Delete (naming the documents that use it) there, Import's tray, its drop highlight and
-// its result, a server folder the account only views refusing a drag, and Account sending you to
-// the server's own page. Each state is checked; FORGE_WEB_SHOTS=DIR keeps a picture of it.
+// its result, a server folder the account only views refusing a drag, and Account in the page. Each state is checked; FORGE_WEB_SHOTS=DIR keeps a picture of it.
 //   node web/tests/home_web.cjs OUT   (OUT: web/build.sh's output; forge-server and forgecad
 //   built release, or FORGE_SERVER / FORGECAD naming them)
 const assert = require("node:assert/strict");
@@ -201,7 +200,7 @@ async function local(b, app, [w, h]) {
   }
 }
 
-/// A server: a folder the account only views refuses a drag; Account is the server's own page.
+/// A server: a folder the account only views refuses a drag; Account is the app's own page.
 async function hosted(b, app, srvDir, sport, ws, wport, [w, h]) {
   // the page's own project holds the server's document as the server has it: opened with
   // ?sync=, it syncs (a file only this browser has is refused by the server: "no such document")
@@ -251,17 +250,13 @@ async function hosted(b, app, srvDir, sport, ws, wport, [w, h]) {
     assert.ok(!fs.existsSync(path.join(srvDir, "shared/jig.fg")));
     console.log(`ok - ${w}x${h}: a viewer's folder refuses the drop`);
 
-    // Account: the server's own page, a link away
+    // Account: the app's own page in the page too (H2), asked with the session cookie
     await click(p, "home:nav:account");
     await wait(p, (s) => s.section === "Account", "Account");
-    await waitPlaced(p, "account:server_page", "the server page's link");
+    await waitPlaced(p, "account:name", "ana's account, loaded");
+    await waitPlaced(p, "account:passkey:add", "Add passkey, in place");
     await shoot(p, "account", w, h);
-    const opened = p.context().waitForEvent("page", { timeout: 10000 });
-    await click(p, "account:server_page");
-    const tab = await opened;
-    assert.match(tab.url(), new RegExp(`localhost:${sport}/console/#/me`));
-    await tab.close();
-    console.log(`ok - ${w}x${h}: Account links to the server's page`);
+    console.log(`ok - ${w}x${h}: Account in the page`);
     t.check(p);
     await p.close();
   } finally {
