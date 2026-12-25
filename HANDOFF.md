@@ -1,0 +1,5 @@
+# Handoff: VERIFY-RENDER
+
+VERIFY-RENDER ran only the `render` stage of `tools/preverify/stage.py` (forge-render: clippy for wasm32, `cargo test --release`, then debug `cargo test`, on lavapipe) for each `verify <sha>` from TRAIN-CONDUCTOR. It changed no code, pushed no branch other than this one, opened no PR, and never ran with `--publish`. Every verdict went to TRAIN-CONDUCTOR or FAST-VERIFY; the last was train 12's 057b7334 (exit 0), then main 568d5f49 (exit 0). Nothing is queued or unfinished.
+
+To restart one: `git worktree add ~/pv origin/tools/preverify`, `git worktree add --detach ~/verify origin/main`, `apt-get install -y mesa-vulkan-drivers`, `rustup target add wasm32-unknown-unknown`, then `python3 ~/pv/tools/preverify/stage.py render <40-hex sha>`. Traps: `~/pv` is detached, so refresh it with fetch and `checkout --detach FETCH_HEAD`, not `git pull`; the session's disk allowance is about 70 GB, which stage.py's make_room (keeps 25 GB free) and prune_stale (keeps only the copies that ran) now manage.
